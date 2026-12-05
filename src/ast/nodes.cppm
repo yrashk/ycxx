@@ -202,6 +202,10 @@ enum class BuiltinOp : u8 {
   fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
   // The `<math.h>` comparison macros on two operands of one floating type, as int.
   fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered,
+  // `__builtin_clear_padding(p)`: the first operand is the pointer and the second the pointee's
+  // alignment; the rest are `size_t` literals, in threes, each a byte offset, a byte count and
+  // the mask of the bits to clear in each byte.
+  clear_padding,
 };
 struct BuiltinCall {
   ExprInfo info;

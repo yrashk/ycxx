@@ -168,7 +168,7 @@ enum class BuiltinFunction : std::uint8_t {
   source_line, source_location, ctzg, nansl, ctz, atomic, clzll, operator_new, operator_delete, ctzll, clz,
   fp_isnan, fp_issignaling, fp_signbit, clzg, popcountg, parityg, ffsg, clrsbg,
   fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
-  fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered,
+  fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered, clear_padding,
 };
 
 enum class AtomicBuiltin : std::uint8_t {
@@ -205,6 +205,7 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_ctzg", BuiltinFunction::ctzg},
     BuiltinFunctionInfo{"__builtin_clzg", BuiltinFunction::clzg},
     BuiltinFunctionInfo{"__builtin_popcountg", BuiltinFunction::popcountg},
+    BuiltinFunctionInfo{"__builtin_clear_padding", BuiltinFunction::clear_padding},
     BuiltinFunctionInfo{"__builtin_parityg", BuiltinFunction::parityg},
     BuiltinFunctionInfo{"__builtin_ffsg", BuiltinFunction::ffsg},
     BuiltinFunctionInfo{"__builtin_clrsbg", BuiltinFunction::clrsbg},

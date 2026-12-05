@@ -644,9 +644,10 @@ members. [#1997](https://github.com/yrashk/ycxx/issues/1997)
 [#1911](https://github.com/yrashk/ycxx/issues/1911)
 [#1824](https://github.com/yrashk/ycxx/issues/1824)
 
-`__builtin_bit_cast` also converts to and from classes whose members are unsigned integers or
-arrays of them, such as `<charconv>`'s byte view of a floating value.
-[#1875](https://github.com/yrashk/ycxx/issues/1875)
+`__builtin_bit_cast` also converts to and from classes whose members are integers or arrays of
+them, such as `<charconv>`'s byte view of a floating value, and from a `bool` or an object pointer
+(the pointer only at run time). [#1875](https://github.com/yrashk/ycxx/issues/1875)
+[#328](https://github.com/yrashk/ycxx/issues/328)
 
 `__builtin_bit_cast` preserves the representation of `int` and `unsigned int` scalars, including
 through libycxx's `std::bit_cast`. [#1531](https://github.com/yrashk/ycxx/issues/1531)
@@ -703,6 +704,11 @@ Linux they are checked the same way, without code generation yet. `__GCC_ATOMIC_
 predefined on every target.
 [#328](https://github.com/yrashk/ycxx/issues/328) [#1293](https://github.com/yrashk/ycxx/issues/1293)
 [#2004](https://github.com/yrashk/ycxx/issues/2004)
+
+`__has_unique_object_representations` answers for scalars and complete trivially copyable
+classes, and `__builtin_clear_padding` zeroes a trivially copyable object's padding bits, as GCC
+and Clang do. libycxx's `std::atomic` uses both to decide which types need their padding cleared.
+[#328](https://github.com/yrashk/ycxx/issues/328)
 
 ## Structured bindings
 

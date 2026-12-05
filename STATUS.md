@@ -4055,12 +4055,20 @@ session's.*
   [#1303](https://github.com/yrashk/ycxx/issues/1303). `__has_builtin` answers 0 while support is
   partial ([depr.meta.types], [dcl.enum], #1318).
 - `__has_unique_object_representations(T)` peels array extents, including an unknown outer
-  bound. It returns true for narrow character types, and false for modeled standard floats,
-  references, functions and cv `void`. Incomplete class and enum operands have a dedicated
+  bound. It returns true for integer types, enumerations, pointers and pointers to members, and
+  false for floating types, `std::nullptr_t`, references, functions and cv `void`. A trivially
+  copyable class is unique when its non-empty bases, members and bit-field widths are and their
+  value bits fill its size; a union when each member is and fills it (#328). Reference and empty
+  `[[no_unique_address]]` members follow Clang in spec and clang modes and GCC in gcc mode
+  (docs/compatibility.toml). Incomplete class and enum operands have a dedicated
   diagnostic. Complete types with unproved representations have an unsupported-operand
   diagnostic. Supported class-template bases and variable-template initializers replay
   dependent operands and check completeness at demand. `__has_builtin` answers 0 while
-  support is partial ([meta.unary.prop], [basic.fundamental], #1062, #218).
+  trivial copyability is partial ([meta.unary.prop], [basic.fundamental], #1062, #218).
+- `__builtin_clear_padding(p)` zeroes the non-value bits of a complete, non-const, trivially
+  copyable `*p` (padding, unused bit-field bits, empty classes, bits no union member uses, x87
+  `long double`'s tail), as GCC 16.2 and Clang 23 do, so `std::atomic` and `std::atomic_ref` of a
+  padded type compare value bits only. It is not a constant expression (#328).
 - `__is_constructible(T, Args...)`, `__is_nothrow_constructible(T, Args...)` and
   `__is_trivially_constructible(T, Args...)` check concrete operand types at the original source
   point. Their domain includes complete types, cv `void`, and arrays of unknown bound. They fold
@@ -4264,7 +4272,9 @@ global, and a rejected rvalue.
 template substitution. The evaluated subset covers initialized unsigned scalars, binary32 and binary64
 scalars (#1824), and gap-free flat records described by the target's size, byte order and
 member offsets. A record member may be an array of unsigned scalars, read and written element by
-element (#1875). The corresponding nonvolatile `int` and `unsigned int` scalar forms preserve the
+element (#1875). Signed standard integers, as scalars and members, carry their unsigned
+counterparts' bits; a `bool` source is its byte, and an object pointer source its address, which is
+never a constant expression ([bit.cast]/3, #328). The corresponding nonvolatile `int` and `unsigned int` scalar forms preserve the
 four-byte representation in constant evaluation and native code, including libycxx's
 `std::bit_cast<unsigned>(17)` (#1531); the source is evaluated once even if the result is
 discarded. Result storage is

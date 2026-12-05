@@ -861,10 +861,12 @@ auto Sema::bit_cast_operand(QualType type, u32 at_, bool destination) -> bool {
   return true;
 }
 
-auto Sema::bit_cast_representation(QualType type, u64 size) -> bool {
+auto Sema::bit_cast_representation(QualType type, u64 size, bool source) -> bool {
+  // A standard integer's bits; a signed one has its unsigned counterpart's ([basic.fundamental]).
   const auto unsigned_size = [&](QualType t) -> u64 {
     const auto builtin = types().builtin_of(t);
-    if (Types::is_volatile(types().canonical(t)) || !builtin || !ast::is_standard_unsigned(*builtin))
+    if (Types::is_volatile(types().canonical(t)) || !builtin ||
+        !(ast::is_standard_unsigned(*builtin) || ast::is_standard_signed(*builtin)))
       return 0;
     const auto bytes = w_->target[*builtin].size;
     return bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8 ? bytes : 0;
@@ -878,7 +880,17 @@ auto Sema::bit_cast_representation(QualType type, u64 size) -> bool {
     return w_->target[*builtin].size;
   };
   if (!w_->target.little_endian_unsigned_integers || Types::is_volatile(types().canonical(type))) return false;
-  if (!types().is_class(type)) return size != 0 && (unsigned_size(type) == size || float_size(type) == size);
+  // A `bool` source is its byte, and an object pointer source its address's bits; casting a
+  // pointer is never a constant expression ([bit.cast]/3).
+  const auto source_size = [&](QualType t) -> u64 {
+    if (!source) return 0;
+    const QualType c = types().canonical(t);
+    if (types().builtin_of(c) == Builtin::bool_) return w_->target[Builtin::bool_].size;
+    if (types().is_pointer(c) && types().is_object(types().rec(c).inner)) return w_->target.pointer_size;
+    return 0;
+  };
+  if (!types().is_class(type))
+    return size != 0 && (unsigned_size(type) == size || float_size(type) == size || source_size(type) == size);
   const EntityId cls = types().class_of(type);
   const ClassRec* record = class_rec(cls);
   if (!record || record->union_ || record->polymorphic || !record->bases.empty() ||
@@ -935,7 +947,7 @@ auto Sema::bit_cast(QualType destination, Ex source, u32 begin, u32 end, u32 typ
       }
       supported = !source.info.bit_width &&
                   (bit_cast_int_pair(destination, from, *to_size) ||
-                   (bit_cast_representation(destination, *to_size) && bit_cast_representation(from, *from_size)));
+                   (bit_cast_representation(destination, *to_size) && bit_cast_representation(from, *from_size, true)));
     }
   }
   const bool deferred = destination_dependent || dependent(source);
