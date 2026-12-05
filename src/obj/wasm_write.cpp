@@ -163,6 +163,10 @@ std::expected<void, std::string> append_limits(bytes& out, const limits& lim) {
     return std::unexpected("invalid WebAssembly limits flags");
   if (lim.has_max() != lim.max.has_value())
     return std::unexpected("WebAssembly limits has_max flag disagrees with max value");
+  if (lim.is_shared() && !lim.has_max())
+    return std::unexpected("WebAssembly shared limits must specify a maximum");
+  if (lim.max && lim.min > *lim.max)
+    return std::unexpected("WebAssembly limits minimum exceeds maximum");
   if (!lim.is_64()) {
     constexpr std::uint64_t max32 = std::numeric_limits<std::uint32_t>::max();
     if (lim.min > max32 || (lim.max && *lim.max > max32))
@@ -180,6 +184,8 @@ std::expected<void, std::string> append_limits(bytes& out, const limits& lim) {
 }
 
 std::expected<void, std::string> append_table_type(bytes& out, const table_type& tab, bool allow_init_expr) {
+  if (tab.lim.is_shared())
+    return std::unexpected("WebAssembly table limits cannot be shared");
   if (tab.init_expr) {
     if (!allow_init_expr) return std::unexpected("imported WebAssembly table cannot have an init expression");
     out.push_back(0x40);
@@ -215,18 +221,40 @@ void append_linking_subsection(bytes& out, std::uint8_t type, const bytes& paylo
   out.insert(out.end(), payload.begin(), payload.end());
 }
 
-std::expected<bytes, std::string> encode_linking(const linking_info& link) {
+std::expected<bytes, std::string> encode_linking(const module& m, const linking_info& link,
+                                                 std::size_t total_sections) {
   if (link.version != linking_version)
     return std::unexpected(std::format("unsupported WebAssembly linking version {}", link.version));
+
+  const std::uint32_t max_align = m.is_wasm64() ? 63u : 31u;
+
+  std::uint32_t imported_funcs = 0, imported_tables = 0, imported_globals = 0, imported_tags = 0;
+  for (const auto& imp : m.imports) {
+    switch (imp.kind) {
+      case external_kind::func: ++imported_funcs; break;
+      case external_kind::table: ++imported_tables; break;
+      case external_kind::global: ++imported_globals; break;
+      case external_kind::tag: ++imported_tags; break;
+      case external_kind::memory: break;
+    }
+  }
+  const std::uint64_t total_funcs = std::uint64_t{imported_funcs} + m.functions.size();
+  const std::uint64_t total_tables = std::uint64_t{imported_tables} + m.tables.size();
+  const std::uint64_t total_globals = std::uint64_t{imported_globals} + m.globals.size();
+  const std::uint64_t total_tags = std::uint64_t{imported_tags} + m.tags.size();
 
   bytes out;
   append_uleb32(out, link.version);
 
   // 1. WASM_SEGMENT_INFO (5)
   if (!link.segments.empty()) {
+    if (link.segments.size() != m.data.size())
+      return std::unexpected("WASM_SEGMENT_INFO count does not match data segment count");
     bytes sub;
     append_uleb32(sub, static_cast<std::uint32_t>(link.segments.size()));
     for (const auto& seg : link.segments) {
+      if (seg.alignment_log2 > max_align)
+        return std::unexpected("WebAssembly segment alignment exceeds address width");
       append_name(sub, seg.name);
       append_uleb32(sub, seg.alignment_log2);
       append_uleb32(sub, seg.flags);
@@ -239,6 +267,14 @@ std::expected<bytes, std::string> encode_linking(const linking_info& link) {
     bytes sub;
     append_uleb32(sub, static_cast<std::uint32_t>(link.symbols.size()));
     for (const auto& sym : link.symbols) {
+      if (sym.is_common()) {
+        if (sym.kind != symbol_kind::data)
+          return std::unexpected("WASM_SYM_BINDING_COMMON is only valid for data symbols");
+        if (sym.is_undefined())
+          return std::unexpected("WASM_SYM_BINDING_COMMON cannot be combined with WASM_SYM_UNDEFINED");
+        if (sym.common_alignment_log2 > max_align)
+          return std::unexpected("WebAssembly COMMON symbol alignment exceeds address width");
+      }
       sub.push_back(static_cast<std::uint8_t>(sym.kind));
       append_uleb32(sub, sym.flags);
       switch (sym.kind) {
@@ -280,6 +316,8 @@ std::expected<bytes, std::string> encode_linking(const linking_info& link) {
     for (const auto& f : link.init_funcs) {
       if (f.symbol_index >= link.symbols.size())
         return std::unexpected("WASM_INIT_FUNCS symbol index out of range");
+      if (link.symbols[f.symbol_index].kind != symbol_kind::function)
+        return std::unexpected("WASM_INIT_FUNCS symbol must be a function symbol");
       append_uleb32(sub, f.priority);
       append_uleb32(sub, f.symbol_index);
     }
@@ -295,8 +333,33 @@ std::expected<bytes, std::string> encode_linking(const linking_info& link) {
       append_uleb32(sub, c.flags);
       append_uleb32(sub, static_cast<std::uint32_t>(c.symbols.size()));
       for (const auto& s : c.symbols) {
-        if (static_cast<std::uint8_t>(s.kind) > static_cast<std::uint8_t>(comdat_kind::section))
-          return std::unexpected("invalid WebAssembly COMDAT symbol kind");
+        switch (s.kind) {
+          case comdat_kind::data:
+            if (s.index >= m.data.size())
+              return std::unexpected("WASM_COMDAT_INFO data segment index out of range");
+            break;
+          case comdat_kind::function:
+            if (s.index < imported_funcs || s.index >= total_funcs)
+              return std::unexpected("WASM_COMDAT_INFO function index out of range");
+            break;
+          case comdat_kind::global:
+            if (s.index < imported_globals || s.index >= total_globals)
+              return std::unexpected("WASM_COMDAT_INFO global index out of range");
+            break;
+          case comdat_kind::event:
+            if (s.index < imported_tags || s.index >= total_tags)
+              return std::unexpected("WASM_COMDAT_INFO event index out of range");
+            break;
+          case comdat_kind::table:
+            if (s.index < imported_tables || s.index >= total_tables)
+              return std::unexpected("WASM_COMDAT_INFO table index out of range");
+            break;
+          case comdat_kind::section:
+            if (s.index >= total_sections)
+              return std::unexpected("WASM_COMDAT_INFO section index out of range");
+            break;
+          default: return std::unexpected("invalid WebAssembly COMDAT symbol kind");
+        }
         sub.push_back(static_cast<std::uint8_t>(s.kind));
         append_uleb32(sub, s.index);
       }
@@ -306,6 +369,8 @@ std::expected<bytes, std::string> encode_linking(const linking_info& link) {
 
   // 5. WASM_TARGET_ARCH (9)
   if (link.target_arch) {
+    if (*link.target_arch != "wasm32" && *link.target_arch != "wasm64")
+      return std::unexpected(std::format("unsupported WebAssembly target_arch '{}'", *link.target_arch));
     bytes sub;
     append_name(sub, *link.target_arch);
     append_linking_subsection(out, static_cast<std::uint8_t>(linking_subsection_id::target_arch), sub);
@@ -328,7 +393,16 @@ std::expected<bytes, std::string> encode_reloc_section(const reloc_section& sec)
     out.push_back(static_cast<std::uint8_t>(r.type));
     append_uleb32(out, r.offset);
     append_uleb32(out, r.index);
-    if (has_addend(r.type)) append_sleb64(out, r.addend);
+    if (has_addend(r.type)) {
+      if (is_reloc_64(r.type)) {
+        append_sleb64(out, r.addend);
+      } else {
+        if (r.addend < std::numeric_limits<std::int32_t>::min() ||
+            r.addend > std::numeric_limits<std::int32_t>::max())
+          return std::unexpected("32-bit WebAssembly relocation addend out of int32 range");
+        append_sleb32(out, static_cast<std::int32_t>(r.addend));
+      }
+    }
   }
   return out;
 }
@@ -336,13 +410,168 @@ std::expected<bytes, std::string> encode_reloc_section(const reloc_section& sec)
 std::expected<bytes, std::string> encode_target_features(std::span<const target_feature> features) {
   bytes out;
   append_uleb32(out, static_cast<std::uint32_t>(features.size()));
-  for (const auto& feat : features) {
+  for (std::size_t i = 0; i < features.size(); ++i) {
+    const auto& feat = features[i];
     if (feat.prefix != feature_prefix::used && feat.prefix != feature_prefix::disallowed)
       return std::unexpected("invalid WebAssembly target_features prefix");
+    for (std::size_t j = 0; j < i; ++j) {
+      if (features[j].name == feat.name)
+        return std::unexpected(std::format("duplicate target_features entry '{}'", feat.name));
+    }
     out.push_back(static_cast<std::uint8_t>(feat.prefix));
     append_name(out, feat.name);
   }
   return out;
+}
+
+constexpr std::uint16_t valid_empty_standard_mask =
+    static_cast<std::uint16_t>((1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) |
+                               (1u << 7) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 13));
+
+bool is_valid_slot(section_slot s) noexcept {
+  return static_cast<std::uint8_t>(s) <= static_cast<std::uint8_t>(section_slot::after_features);
+}
+
+bool is_post_linking_slot(section_slot s) noexcept {
+  return static_cast<std::uint8_t>(s) >= static_cast<std::uint8_t>(section_slot::after_linking) &&
+         is_valid_slot(s);
+}
+
+enum class emitted_kind : std::uint8_t {
+  standard,
+  linking,
+  target_features,
+  custom,
+  reloc,
+};
+
+struct emitted_section {
+  emitted_kind kind = emitted_kind::standard;
+  section_id std_id = section_id::custom;
+  std::size_t index = 0;
+};
+
+struct ordered_item {
+  emitted_section sec;
+  std::uint32_t order = 0;
+  std::uint8_t canonical_rank = 0;
+  std::size_t seq = 0;
+};
+
+// Single deterministic section emission plan shared by compute_section_layout and write_module.
+std::vector<emitted_section> build_section_plan(const module& m) {
+  std::vector<emitted_section> plan;
+  plan.reserve(16 + m.custom_sections.size() + m.relocs.size());
+
+  auto has_std = [&](section_id id, bool non_empty) {
+    return non_empty || ((m.explicit_empty_standard_mask & (1u << static_cast<std::uint8_t>(id))) != 0);
+  };
+
+  auto sort_and_append = [&](std::vector<ordered_item>& items) {
+    std::ranges::stable_sort(items, [](const ordered_item& a, const ordered_item& b) {
+      const bool a_ord = a.order > 0;
+      const bool b_ord = b.order > 0;
+      if (a_ord != b_ord) return a_ord;
+      if (a_ord && a.order != b.order) return a.order < b.order;
+      if (a.canonical_rank != b.canonical_rank) return a.canonical_rank < b.canonical_rank;
+      return a.seq < b.seq;
+    });
+    for (const auto& it : items) plan.push_back(it.sec);
+  };
+
+  auto emit_pre_slot = [&](section_slot slot) {
+    std::vector<ordered_item> items;
+    for (std::size_t i = 0; i < m.custom_sections.size(); ++i) {
+      if (m.custom_sections[i].slot == slot)
+        items.push_back({{emitted_kind::custom, section_id::custom, i}, m.custom_sections[i].order, 0, i});
+    }
+    if (m.target_features && m.target_features_slot == slot)
+      items.push_back({{emitted_kind::target_features, section_id::custom, 0}, m.target_features_order, 1, 0});
+    if (!items.empty()) sort_and_append(items);
+  };
+
+  emit_pre_slot(section_slot::before_type);
+  if (has_std(section_id::type, !m.types.empty())) plan.push_back({emitted_kind::standard, section_id::type, 0});
+  emit_pre_slot(section_slot::after_type);
+  if (has_std(section_id::import, !m.imports.empty())) plan.push_back({emitted_kind::standard, section_id::import, 0});
+  emit_pre_slot(section_slot::after_import);
+  if (has_std(section_id::function, !m.functions.empty()))
+    plan.push_back({emitted_kind::standard, section_id::function, 0});
+  emit_pre_slot(section_slot::after_function);
+  if (has_std(section_id::table, !m.tables.empty())) plan.push_back({emitted_kind::standard, section_id::table, 0});
+  emit_pre_slot(section_slot::after_table);
+  if (has_std(section_id::memory, !m.memories.empty())) plan.push_back({emitted_kind::standard, section_id::memory, 0});
+  emit_pre_slot(section_slot::after_memory);
+  if (has_std(section_id::tag, !m.tags.empty())) plan.push_back({emitted_kind::standard, section_id::tag, 0});
+  emit_pre_slot(section_slot::after_tag);
+  if (has_std(section_id::global, !m.globals.empty())) plan.push_back({emitted_kind::standard, section_id::global, 0});
+  emit_pre_slot(section_slot::after_global);
+  if (has_std(section_id::export_sec, !m.exports.empty()))
+    plan.push_back({emitted_kind::standard, section_id::export_sec, 0});
+  emit_pre_slot(section_slot::after_export);
+  if (m.start_func) plan.push_back({emitted_kind::standard, section_id::start, 0});
+  emit_pre_slot(section_slot::after_start);
+  if (has_std(section_id::element, !m.elements.empty()))
+    plan.push_back({emitted_kind::standard, section_id::element, 0});
+  emit_pre_slot(section_slot::after_element);
+  if (m.data_count) plan.push_back({emitted_kind::standard, section_id::data_count, 0});
+  emit_pre_slot(section_slot::after_data_count);
+  if (has_std(section_id::code, !m.code.empty())) plan.push_back({emitted_kind::standard, section_id::code, 0});
+  emit_pre_slot(section_slot::after_code);
+  if (has_std(section_id::data, !m.data.empty())) plan.push_back({emitted_kind::standard, section_id::data, 0});
+  emit_pre_slot(section_slot::after_data);
+
+  if (m.linking) plan.push_back({emitted_kind::linking, section_id::custom, 0});
+
+  // Post-linking region: custom sections, reloc.* sections, and post-linking target_features.
+  auto post_custom_rank = [](section_slot s) -> std::uint8_t {
+    switch (s) {
+      case section_slot::after_linking: return 0;
+      case section_slot::after_relocs: return 2;
+      case section_slot::after_late_relocs: return 4;
+      case section_slot::after_features: return 7;
+      default: return 9;
+    }
+  };
+  auto post_reloc_rank = [](section_slot s) -> std::uint8_t {
+    switch (s) {
+      case section_slot::after_linking: return 1;
+      case section_slot::after_relocs: return 3;
+      case section_slot::after_late_relocs: return 5;
+      case section_slot::after_features: return 8;
+      default: return 9;
+    }
+  };
+  auto post_features_rank = [](section_slot s) -> std::uint8_t {
+    switch (s) {
+      case section_slot::after_linking: return 0;
+      case section_slot::after_relocs: return 2;
+      case section_slot::after_late_relocs: return 6;
+      case section_slot::after_features: return 9;
+      default: return 6;
+    }
+  };
+
+  std::vector<ordered_item> post_items;
+  for (std::size_t i = 0; i < m.custom_sections.size(); ++i) {
+    if (is_post_linking_slot(m.custom_sections[i].slot)) {
+      post_items.push_back({{emitted_kind::custom, section_id::custom, i}, m.custom_sections[i].order,
+                            post_custom_rank(m.custom_sections[i].slot), i});
+    }
+  }
+  for (std::size_t i = 0; i < m.relocs.size(); ++i) {
+    if (is_post_linking_slot(m.relocs[i].slot)) {
+      post_items.push_back({{emitted_kind::reloc, section_id::custom, i}, m.relocs[i].order,
+                            post_reloc_rank(m.relocs[i].slot), i});
+    }
+  }
+  if (m.target_features && is_post_linking_slot(m.target_features_slot)) {
+    post_items.push_back({{emitted_kind::target_features, section_id::custom, 0}, m.target_features_order,
+                          post_features_rank(m.target_features_slot), m.custom_sections.size()});
+  }
+  if (!post_items.empty()) sort_and_append(post_items);
+
+  return plan;
 }
 
 }  // namespace
@@ -373,56 +602,35 @@ section_layout compute_section_layout(const module& m) {
   section_layout layout;
   layout.custom_indices.resize(m.custom_sections.size(), 0);
   layout.reloc_indices.resize(m.relocs.size(), 0);
-  std::uint32_t idx = 0;
-
-  auto place_customs = [&](section_slot slot) {
-    for (std::size_t i = 0; i < m.custom_sections.size(); ++i)
-      if (m.custom_sections[i].slot == slot) layout.custom_indices[i] = idx++;
-  };
-  auto place_relocs = [&](section_slot slot) {
-    for (std::size_t i = 0; i < m.relocs.size(); ++i)
-      if (m.relocs[i].slot == slot) layout.reloc_indices[i] = idx++;
-  };
-
-  place_customs(section_slot::before_type);
-  if (!m.types.empty()) layout.type = idx++;
-  place_customs(section_slot::after_type);
-  if (!m.imports.empty()) layout.import_sec = idx++;
-  place_customs(section_slot::after_import);
-  if (!m.functions.empty()) layout.function = idx++;
-  place_customs(section_slot::after_function);
-  if (!m.tables.empty()) layout.table = idx++;
-  place_customs(section_slot::after_table);
-  if (!m.memories.empty()) layout.memory = idx++;
-  place_customs(section_slot::after_memory);
-  if (!m.tags.empty()) layout.tag = idx++;
-  place_customs(section_slot::after_tag);
-  if (!m.globals.empty()) layout.global = idx++;
-  place_customs(section_slot::after_global);
-  if (!m.exports.empty()) layout.export_sec = idx++;
-  place_customs(section_slot::after_export);
-  if (m.start_func) layout.start = idx++;
-  place_customs(section_slot::after_start);
-  if (!m.elements.empty()) layout.element = idx++;
-  place_customs(section_slot::after_element);
-  if (m.data_count) layout.data_count = idx++;
-  place_customs(section_slot::after_data_count);
-  if (!m.code.empty()) layout.code = idx++;
-  place_customs(section_slot::after_code);
-  if (!m.data.empty()) layout.data = idx++;
-  place_customs(section_slot::after_data);
-  if (m.linking) layout.linking = idx++;
-  place_customs(section_slot::after_linking);
-  place_relocs(section_slot::after_linking);
-  place_customs(section_slot::after_relocs);
-  place_relocs(section_slot::after_relocs);
-  place_customs(section_slot::after_late_relocs);
-  place_relocs(section_slot::after_late_relocs);
-  if (m.target_features) layout.target_features = idx++;
-  place_customs(section_slot::after_features);
-  place_relocs(section_slot::after_features);
-
-  layout.total_sections = idx;
+  const auto plan = build_section_plan(m);
+  for (std::uint32_t idx = 0; idx < plan.size(); ++idx) {
+    const auto& entry = plan[idx];
+    switch (entry.kind) {
+      case emitted_kind::standard:
+        switch (entry.std_id) {
+          case section_id::type: layout.type = idx; break;
+          case section_id::import: layout.import_sec = idx; break;
+          case section_id::function: layout.function = idx; break;
+          case section_id::table: layout.table = idx; break;
+          case section_id::memory: layout.memory = idx; break;
+          case section_id::tag: layout.tag = idx; break;
+          case section_id::global: layout.global = idx; break;
+          case section_id::export_sec: layout.export_sec = idx; break;
+          case section_id::start: layout.start = idx; break;
+          case section_id::element: layout.element = idx; break;
+          case section_id::data_count: layout.data_count = idx; break;
+          case section_id::code: layout.code = idx; break;
+          case section_id::data: layout.data = idx; break;
+          case section_id::custom: break;
+        }
+        break;
+      case emitted_kind::linking: layout.linking = idx; break;
+      case emitted_kind::target_features: layout.target_features = idx; break;
+      case emitted_kind::custom: layout.custom_indices[entry.index] = idx; break;
+      case emitted_kind::reloc: layout.reloc_indices[entry.index] = idx; break;
+    }
+  }
+  layout.total_sections = static_cast<std::uint32_t>(plan.size());
   return layout;
 }
 
@@ -433,270 +641,261 @@ std::expected<std::vector<std::uint8_t>, std::string> write_module(const module&
     return std::unexpected("WebAssembly data_count section disagrees with data segment count");
   if (!m.relocs.empty() && !m.linking)
     return std::unexpected("WebAssembly relocation sections require a linking section");
+  if ((m.explicit_empty_standard_mask & ~valid_empty_standard_mask) != 0)
+    return std::unexpected("invalid WebAssembly explicit_empty_standard_mask");
+  if (m.linking && m.linking->target_arch && *m.linking->target_arch == "wasm32" && m.has_wasm64_features())
+    return std::unexpected("WebAssembly target_arch 'wasm32' contradicts 64-bit module features");
+  for (const auto& sec : m.custom_sections) {
+    if (!is_valid_slot(sec.slot))
+      return std::unexpected("invalid WebAssembly custom section slot");
+  }
+  if (m.target_features && !is_valid_slot(m.target_features_slot))
+    return std::unexpected("invalid WebAssembly target_features section slot");
+  for (const auto& sec : m.relocs) {
+    if (!is_post_linking_slot(sec.slot))
+      return std::unexpected("WebAssembly relocation section must be placed in a post-linking slot");
+  }
 
+  const auto plan = build_section_plan(m);
   bytes out = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00};
 
-  auto emit_customs = [&](section_slot slot) {
-    for (const auto& sec : m.custom_sections)
-      if (sec.slot == slot) append_custom_section(out, sec.name, sec.payload);
-  };
-  auto emit_relocs = [&](section_slot slot) -> std::expected<void, std::string> {
-    for (const auto& sec : m.relocs) {
-      if (sec.slot != slot) continue;
-      auto payload = encode_reloc_section(sec);
-      if (!payload) return std::unexpected(std::move(payload.error()));
-      append_custom_section(out, std::format("reloc.{}", sec.name), *payload);
-    }
-    return {};
-  };
+  for (const auto& entry : plan) {
+    switch (entry.kind) {
+      case emitted_kind::standard:
+        switch (entry.std_id) {
+          case section_id::type: {
+            bytes payload;
+            append_uleb32(payload, static_cast<std::uint32_t>(m.types.size()));
+            for (const auto& ft : m.types) {
+              payload.push_back(0x60);
+              append_uleb32(payload, static_cast<std::uint32_t>(ft.params.size()));
+              for (const auto& p : ft.params)
+                if (auto r = append_val_type(payload, p); !r) return std::unexpected(std::move(r.error()));
+              append_uleb32(payload, static_cast<std::uint32_t>(ft.results.size()));
+              for (const auto& res : ft.results)
+                if (auto r = append_val_type(payload, res); !r) return std::unexpected(std::move(r.error()));
+            }
+            append_section(out, section_id::type, payload);
+            break;
+          }
+          case section_id::import: {
+            bytes payload;
+            append_uleb32(payload, static_cast<std::uint32_t>(m.imports.size()));
+            for (const auto& imp : m.imports) {
+              append_name(payload, imp.module_name);
+              append_name(payload, imp.field_name);
+              payload.push_back(static_cast<std::uint8_t>(imp.kind));
+              switch (imp.kind) {
+                case external_kind::func:
+                  append_uleb32(payload, imp.type_index);
+                  break;
+                case external_kind::table:
+                  if (auto r = append_table_type(payload, imp.table, false); !r)
+                    return std::unexpected(std::move(r.error()));
+                  break;
+                case external_kind::memory:
+                  if (auto r = append_limits(payload, imp.memory); !r)
+                    return std::unexpected(std::move(r.error()));
+                  break;
+                case external_kind::global:
+                  if (auto r = append_global_type(payload, imp.global); !r)
+                    return std::unexpected(std::move(r.error()));
+                  break;
+                case external_kind::tag:
+                  if (imp.tag.attribute != 0x00)
+                    return std::unexpected("invalid WebAssembly tag attribute");
+                  payload.push_back(imp.tag.attribute);
+                  append_uleb32(payload, imp.tag.type_index);
+                  break;
+                default: return std::unexpected("invalid WebAssembly import kind");
+              }
+            }
+            append_section(out, section_id::import, payload);
+            break;
+          }
+          case section_id::function: {
+            bytes payload;
+            append_uleb32(payload, static_cast<std::uint32_t>(m.functions.size()));
+            for (std::uint32_t type_idx : m.functions) append_uleb32(payload, type_idx);
+            append_section(out, section_id::function, payload);
+            break;
+          }
+          case section_id::table: {
+            bytes payload;
+            append_uleb32(payload, static_cast<std::uint32_t>(m.tables.size()));
+            for (const auto& tab : m.tables)
+              if (auto r = append_table_type(payload, tab, true); !r) return std::unexpected(std::move(r.error()));
+            append_section(out, section_id::table, payload);
+            break;
+          }
+          case section_id::memory: {
+            bytes payload;
+            append_uleb32(payload, static_cast<std::uint32_t>(m.memories.size()));
+            for (const auto& mem : m.memories)
+              if (auto r = append_limits(payload, mem); !r) return std::unexpected(std::move(r.error()));
+            append_section(out, section_id::memory, payload);
+            break;
+          }
+          case section_id::tag: {
+            bytes payload;
+            append_uleb32(payload, static_cast<std::uint32_t>(m.tags.size()));
+            for (const auto& tag : m.tags) {
+              if (tag.attribute != 0x00)
+                return std::unexpected("invalid WebAssembly tag attribute");
+              payload.push_back(tag.attribute);
+              append_uleb32(payload, tag.type_index);
+            }
+            append_section(out, section_id::tag, payload);
+            break;
+          }
+          case section_id::global: {
+            bytes payload;
+            append_uleb32(payload, static_cast<std::uint32_t>(m.globals.size()));
+            for (const auto& g : m.globals) {
+              if (auto r = append_global_type(payload, g.type); !r) return std::unexpected(std::move(r.error()));
+              if (auto r = append_const_expr(payload, g.init_expr, "global init"); !r)
+                return std::unexpected(std::move(r.error()));
+            }
+            append_section(out, section_id::global, payload);
+            break;
+          }
+          case section_id::export_sec: {
+            bytes payload;
+            append_uleb32(payload, static_cast<std::uint32_t>(m.exports.size()));
+            for (const auto& exp : m.exports) {
+              append_name(payload, exp.name);
+              if (static_cast<std::uint8_t>(exp.kind) > static_cast<std::uint8_t>(external_kind::tag))
+                return std::unexpected("invalid WebAssembly export kind");
+              payload.push_back(static_cast<std::uint8_t>(exp.kind));
+              append_uleb32(payload, exp.index);
+            }
+            append_section(out, section_id::export_sec, payload);
+            break;
+          }
+          case section_id::start: {
+            bytes payload;
+            append_uleb32(payload, *m.start_func);
+            append_section(out, section_id::start, payload);
+            break;
+          }
+          case section_id::element: {
+            bytes payload;
+            append_uleb32(payload, static_cast<std::uint32_t>(m.elements.size()));
+            for (const auto& elem : m.elements) {
+              if (elem.flags > 7) return std::unexpected("invalid WebAssembly element segment flags");
+              append_uleb32(payload, elem.flags);
+              const bool active = (elem.flags & 1u) == 0;
+              const bool has_table_idx = active && ((elem.flags & 2u) != 0);
+              const bool uses_exprs = (elem.flags & 4u) != 0;
+              const bool has_kind_or_type = elem.flags != 0 && elem.flags != 4;
 
-  emit_customs(section_slot::before_type);
-
-  // 1. Type section (1)
-  if (!m.types.empty()) {
-    bytes payload;
-    append_uleb32(payload, static_cast<std::uint32_t>(m.types.size()));
-    for (const auto& ft : m.types) {
-      payload.push_back(0x60);
-      append_uleb32(payload, static_cast<std::uint32_t>(ft.params.size()));
-      for (const auto& p : ft.params)
-        if (auto r = append_val_type(payload, p); !r) return std::unexpected(std::move(r.error()));
-      append_uleb32(payload, static_cast<std::uint32_t>(ft.results.size()));
-      for (const auto& res : ft.results)
-        if (auto r = append_val_type(payload, res); !r) return std::unexpected(std::move(r.error()));
-    }
-    append_section(out, section_id::type, payload);
-  }
-  emit_customs(section_slot::after_type);
-
-  // 2. Import section (2)
-  if (!m.imports.empty()) {
-    bytes payload;
-    append_uleb32(payload, static_cast<std::uint32_t>(m.imports.size()));
-    for (const auto& imp : m.imports) {
-      append_name(payload, imp.module_name);
-      append_name(payload, imp.field_name);
-      payload.push_back(static_cast<std::uint8_t>(imp.kind));
-      switch (imp.kind) {
-        case external_kind::func:
-          append_uleb32(payload, imp.type_index);
-          break;
-        case external_kind::table:
-          if (auto r = append_table_type(payload, imp.table, false); !r)
-            return std::unexpected(std::move(r.error()));
-          break;
-        case external_kind::memory:
-          if (auto r = append_limits(payload, imp.memory); !r)
-            return std::unexpected(std::move(r.error()));
-          break;
-        case external_kind::global:
-          if (auto r = append_global_type(payload, imp.global); !r)
-            return std::unexpected(std::move(r.error()));
-          break;
-        case external_kind::tag:
-          payload.push_back(imp.tag.attribute);
-          append_uleb32(payload, imp.tag.type_index);
-          break;
-        default: return std::unexpected("invalid WebAssembly import kind");
-      }
-    }
-    append_section(out, section_id::import, payload);
-  }
-  emit_customs(section_slot::after_import);
-
-  // 3. Function section (3)
-  if (!m.functions.empty()) {
-    bytes payload;
-    append_uleb32(payload, static_cast<std::uint32_t>(m.functions.size()));
-    for (std::uint32_t type_idx : m.functions) append_uleb32(payload, type_idx);
-    append_section(out, section_id::function, payload);
-  }
-  emit_customs(section_slot::after_function);
-
-  // 4. Table section (4)
-  if (!m.tables.empty()) {
-    bytes payload;
-    append_uleb32(payload, static_cast<std::uint32_t>(m.tables.size()));
-    for (const auto& tab : m.tables)
-      if (auto r = append_table_type(payload, tab, true); !r) return std::unexpected(std::move(r.error()));
-    append_section(out, section_id::table, payload);
-  }
-  emit_customs(section_slot::after_table);
-
-  // 5. Memory section (5)
-  if (!m.memories.empty()) {
-    bytes payload;
-    append_uleb32(payload, static_cast<std::uint32_t>(m.memories.size()));
-    for (const auto& mem : m.memories)
-      if (auto r = append_limits(payload, mem); !r) return std::unexpected(std::move(r.error()));
-    append_section(out, section_id::memory, payload);
-  }
-  emit_customs(section_slot::after_memory);
-
-  // 6. Tag section (13 -- MUST appear BEFORE Global 6!)
-  if (!m.tags.empty()) {
-    bytes payload;
-    append_uleb32(payload, static_cast<std::uint32_t>(m.tags.size()));
-    for (const auto& tag : m.tags) {
-      payload.push_back(tag.attribute);
-      append_uleb32(payload, tag.type_index);
-    }
-    append_section(out, section_id::tag, payload);
-  }
-  emit_customs(section_slot::after_tag);
-
-  // 7. Global section (6)
-  if (!m.globals.empty()) {
-    bytes payload;
-    append_uleb32(payload, static_cast<std::uint32_t>(m.globals.size()));
-    for (const auto& g : m.globals) {
-      if (auto r = append_global_type(payload, g.type); !r) return std::unexpected(std::move(r.error()));
-      if (auto r = append_const_expr(payload, g.init_expr, "global init"); !r)
-        return std::unexpected(std::move(r.error()));
-    }
-    append_section(out, section_id::global, payload);
-  }
-  emit_customs(section_slot::after_global);
-
-  // 8. Export section (7)
-  if (!m.exports.empty()) {
-    bytes payload;
-    append_uleb32(payload, static_cast<std::uint32_t>(m.exports.size()));
-    for (const auto& exp : m.exports) {
-      append_name(payload, exp.name);
-      if (static_cast<std::uint8_t>(exp.kind) > static_cast<std::uint8_t>(external_kind::tag))
-        return std::unexpected("invalid WebAssembly export kind");
-      payload.push_back(static_cast<std::uint8_t>(exp.kind));
-      append_uleb32(payload, exp.index);
-    }
-    append_section(out, section_id::export_sec, payload);
-  }
-  emit_customs(section_slot::after_export);
-
-  // 9. Start section (8)
-  if (m.start_func) {
-    bytes payload;
-    append_uleb32(payload, *m.start_func);
-    append_section(out, section_id::start, payload);
-  }
-  emit_customs(section_slot::after_start);
-
-  // 10. Element section (9 -- supports all 8 Wasm 2.0/3.0 flag forms 0..7)
-  if (!m.elements.empty()) {
-    bytes payload;
-    append_uleb32(payload, static_cast<std::uint32_t>(m.elements.size()));
-    for (const auto& elem : m.elements) {
-      if (elem.flags > 7) return std::unexpected("invalid WebAssembly element segment flags");
-      append_uleb32(payload, elem.flags);
-      const bool active = (elem.flags & 1u) == 0;
-      const bool has_table_idx = active && ((elem.flags & 2u) != 0);
-      const bool uses_exprs = (elem.flags & 4u) != 0;
-      const bool has_kind_or_type = elem.flags != 0 && elem.flags != 4;
-
-      if (has_table_idx) append_uleb32(payload, elem.table_index);
-      if (active) {
-        if (auto r = append_const_expr(payload, elem.offset_expr, "element offset"); !r)
-          return std::unexpected(std::move(r.error()));
-      }
-      if (has_kind_or_type) {
-        if (uses_exprs) {
-          if (!elem.ref_type.is_ref())
-            return std::unexpected("WebAssembly element segment type must be a reference type");
-          if (auto r = append_val_type(payload, elem.ref_type); !r)
-            return std::unexpected(std::move(r.error()));
-        } else {
-          payload.push_back(elem.elem_kind);
+              if (has_table_idx) append_uleb32(payload, elem.table_index);
+              if (active) {
+                if (auto r = append_const_expr(payload, elem.offset_expr, "element offset"); !r)
+                  return std::unexpected(std::move(r.error()));
+              }
+              if (has_kind_or_type) {
+                if (uses_exprs) {
+                  if (!elem.ref_type.is_ref())
+                    return std::unexpected("WebAssembly element segment type must be a reference type");
+                  if (auto r = append_val_type(payload, elem.ref_type); !r)
+                    return std::unexpected(std::move(r.error()));
+                } else {
+                  if (elem.elem_kind != 0x00)
+                    return std::unexpected("invalid WebAssembly element kind");
+                  payload.push_back(elem.elem_kind);
+                }
+              }
+              if (uses_exprs) {
+                append_uleb32(payload, static_cast<std::uint32_t>(elem.init_exprs.size()));
+                for (const auto& expr : elem.init_exprs)
+                  if (auto r = append_const_expr(payload, expr, "element init"); !r)
+                    return std::unexpected(std::move(r.error()));
+              } else {
+                append_uleb32(payload, static_cast<std::uint32_t>(elem.func_indices.size()));
+                for (std::uint32_t fi : elem.func_indices) append_uleb32(payload, fi);
+              }
+            }
+            append_section(out, section_id::element, payload);
+            break;
+          }
+          case section_id::data_count: {
+            bytes payload;
+            append_uleb32(payload, *m.data_count);
+            append_section(out, section_id::data_count, payload);
+            break;
+          }
+          case section_id::code: {
+            bytes payload;
+            append_uleb32(payload, static_cast<std::uint32_t>(m.code.size()));
+            for (const auto& body : m.code) {
+              if (body.expr.empty() || body.expr.back() != 0x0B)
+                return std::unexpected("WebAssembly function body must end with 0x0B");
+              bytes encoded_body;
+              append_uleb32(encoded_body, static_cast<std::uint32_t>(body.locals.size()));
+              std::uint64_t total_locals = 0;
+              for (const auto& loc : body.locals) {
+                total_locals += loc.count;
+                if (total_locals > std::numeric_limits<std::uint32_t>::max())
+                  return std::unexpected("WebAssembly function local count exceeds 32-bit limit");
+                append_uleb32(encoded_body, loc.count);
+                if (auto r = append_val_type(encoded_body, loc.type); !r)
+                  return std::unexpected(std::move(r.error()));
+              }
+              encoded_body.insert(encoded_body.end(), body.expr.begin(), body.expr.end());
+              append_uleb32(payload, static_cast<std::uint32_t>(encoded_body.size()));
+              payload.insert(payload.end(), encoded_body.begin(), encoded_body.end());
+            }
+            append_section(out, section_id::code, payload);
+            break;
+          }
+          case section_id::data: {
+            bytes payload;
+            append_uleb32(payload, static_cast<std::uint32_t>(m.data.size()));
+            for (const auto& seg : m.data) {
+              const auto mode_u = static_cast<std::uint32_t>(seg.mode);
+              if (mode_u > 2) return std::unexpected("invalid WebAssembly data segment mode");
+              append_uleb32(payload, mode_u);
+              if (seg.mode == data_mode::active_mem) append_uleb32(payload, seg.memory_index);
+              if (seg.mode != data_mode::passive) {
+                if (auto r = append_const_expr(payload, seg.offset_expr, "data offset"); !r)
+                  return std::unexpected(std::move(r.error()));
+              }
+              append_uleb32(payload, static_cast<std::uint32_t>(seg.bytes.size()));
+              payload.insert(payload.end(), seg.bytes.begin(), seg.bytes.end());
+            }
+            append_section(out, section_id::data, payload);
+            break;
+          }
+          case section_id::custom: break;
         }
+        break;
+      case emitted_kind::linking: {
+        auto payload = encode_linking(m, *m.linking, plan.size());
+        if (!payload) return std::unexpected(std::move(payload.error()));
+        append_custom_section(out, "linking", *payload);
+        break;
       }
-      if (uses_exprs) {
-        append_uleb32(payload, static_cast<std::uint32_t>(elem.init_exprs.size()));
-        for (const auto& expr : elem.init_exprs)
-          if (auto r = append_const_expr(payload, expr, "element init"); !r)
-            return std::unexpected(std::move(r.error()));
-      } else {
-        append_uleb32(payload, static_cast<std::uint32_t>(elem.func_indices.size()));
-        for (std::uint32_t fi : elem.func_indices) append_uleb32(payload, fi);
+      case emitted_kind::target_features: {
+        auto payload = encode_target_features(*m.target_features);
+        if (!payload) return std::unexpected(std::move(payload.error()));
+        append_custom_section(out, "target_features", *payload);
+        break;
+      }
+      case emitted_kind::custom: {
+        const auto& sec = m.custom_sections[entry.index];
+        append_custom_section(out, sec.name, sec.payload);
+        break;
+      }
+      case emitted_kind::reloc: {
+        const auto& sec = m.relocs[entry.index];
+        auto payload = encode_reloc_section(sec);
+        if (!payload) return std::unexpected(std::move(payload.error()));
+        append_custom_section(out, std::format("reloc.{}", sec.name), *payload);
+        break;
       }
     }
-    append_section(out, section_id::element, payload);
   }
-  emit_customs(section_slot::after_element);
-
-  // 11. DataCount section (12 -- MUST appear BEFORE Code 10!)
-  if (m.data_count) {
-    bytes payload;
-    append_uleb32(payload, *m.data_count);
-    append_section(out, section_id::data_count, payload);
-  }
-  emit_customs(section_slot::after_data_count);
-
-  // 12. Code section (10)
-  if (!m.code.empty()) {
-    bytes payload;
-    append_uleb32(payload, static_cast<std::uint32_t>(m.code.size()));
-    for (const auto& body : m.code) {
-      if (body.expr.empty() || body.expr.back() != 0x0B)
-        return std::unexpected("WebAssembly function body must end with 0x0B");
-      bytes encoded_body;
-      append_uleb32(encoded_body, static_cast<std::uint32_t>(body.locals.size()));
-      for (const auto& loc : body.locals) {
-        append_uleb32(encoded_body, loc.count);
-        if (auto r = append_val_type(encoded_body, loc.type); !r)
-          return std::unexpected(std::move(r.error()));
-      }
-      encoded_body.insert(encoded_body.end(), body.expr.begin(), body.expr.end());
-      append_uleb32(payload, static_cast<std::uint32_t>(encoded_body.size()));
-      payload.insert(payload.end(), encoded_body.begin(), encoded_body.end());
-    }
-    append_section(out, section_id::code, payload);
-  }
-  emit_customs(section_slot::after_code);
-
-  // 13. Data section (11)
-  if (!m.data.empty()) {
-    bytes payload;
-    append_uleb32(payload, static_cast<std::uint32_t>(m.data.size()));
-    for (const auto& seg : m.data) {
-      const auto mode_u = static_cast<std::uint32_t>(seg.mode);
-      if (mode_u > 2) return std::unexpected("invalid WebAssembly data segment mode");
-      append_uleb32(payload, mode_u);
-      if (seg.mode == data_mode::active_mem) append_uleb32(payload, seg.memory_index);
-      if (seg.mode != data_mode::passive) {
-        if (auto r = append_const_expr(payload, seg.offset_expr, "data offset"); !r)
-          return std::unexpected(std::move(r.error()));
-      }
-      append_uleb32(payload, static_cast<std::uint32_t>(seg.bytes.size()));
-      payload.insert(payload.end(), seg.bytes.begin(), seg.bytes.end());
-    }
-    append_section(out, section_id::data, payload);
-  }
-  emit_customs(section_slot::after_data);
-
-  // 14. "linking" custom section (after Data)
-  if (m.linking) {
-    auto payload = encode_linking(*m.linking);
-    if (!payload) return std::unexpected(std::move(payload.error()));
-    append_custom_section(out, "linking", *payload);
-  }
-  emit_customs(section_slot::after_linking);
-
-  // 15. Primary "reloc.*" custom sections (after "linking")
-  if (auto r = emit_relocs(section_slot::after_linking); !r) return std::unexpected(std::move(r.error()));
-  emit_customs(section_slot::after_relocs);
-  if (auto r = emit_relocs(section_slot::after_relocs); !r) return std::unexpected(std::move(r.error()));
-
-  // 16. Metadata custom sections (e.g. "producers", "name") before "target_features"
-  emit_customs(section_slot::after_late_relocs);
-  if (auto r = emit_relocs(section_slot::after_late_relocs); !r) return std::unexpected(std::move(r.error()));
-
-  // 17. "target_features" custom section (after "producers")
-  if (m.target_features) {
-    auto payload = encode_target_features(*m.target_features);
-    if (!payload) return std::unexpected(std::move(payload.error()));
-    append_custom_section(out, "target_features", *payload);
-  }
-  emit_customs(section_slot::after_features);
-  if (auto r = emit_relocs(section_slot::after_features); !r) return std::unexpected(std::move(r.error()));
 
   return out;
 }

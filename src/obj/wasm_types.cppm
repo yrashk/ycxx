@@ -452,6 +452,7 @@ struct reloc_section {
   std::uint32_t target_section_index = 0;
   std::vector<relocation> entries;
   section_slot slot = section_slot::after_linking;
+  std::uint32_t order = 0;  // 0 = canonical slot order; >0 = explicit relative order
   bool operator==(const reloc_section&) const = default;
 };
 
@@ -470,6 +471,7 @@ struct custom_section {
   std::string name;
   std::vector<std::uint8_t> payload;
   section_slot slot = section_slot::after_relocs;
+  std::uint32_t order = 0;  // 0 = canonical slot order; >0 = explicit relative order
   bool operator==(const custom_section&) const = default;
 };
 
@@ -492,9 +494,12 @@ struct module {
   std::vector<reloc_section> relocs;
   std::optional<std::vector<target_feature>> target_features = std::nullopt;
   std::vector<custom_section> custom_sections;
+  // Bitmask (1u << section_id) for standard vector sections explicitly present with 0 entries.
+  std::uint16_t explicit_empty_standard_mask = 0;
+  section_slot target_features_slot = section_slot::after_late_relocs;
+  std::uint32_t target_features_order = 0;
 
-  bool is_wasm64() const noexcept {
-    if (linking && linking->target_arch) return *linking->target_arch == "wasm64";
+  bool has_wasm64_features() const noexcept {
     for (const auto& imp : imports) {
       if (imp.kind == external_kind::memory && imp.memory.is_64()) return true;
       if (imp.kind == external_kind::table && imp.table.lim.is_64()) return true;
@@ -512,6 +517,10 @@ struct module {
         if (is_reloc_64(r.type)) return true;
     }
     return false;
+  }
+
+  bool is_wasm64() const noexcept {
+    return (linking && linking->target_arch && *linking->target_arch == "wasm64") || has_wasm64_features();
   }
 
   bool operator==(const module&) const = default;

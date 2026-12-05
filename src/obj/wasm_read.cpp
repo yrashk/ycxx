@@ -144,6 +144,14 @@ struct reader {
   std::expected<std::int64_t, std::string> s33() { return decode_sleb33(data, pos); }
   std::expected<std::int64_t, std::string> s64() { return decode_sleb64(data, pos); }
 
+  std::expected<std::uint32_t, std::string> count(std::size_t min_elem_bytes = 1) {
+    auto n = u32();
+    if (!n) return std::unexpected(std::move(n.error()));
+    if (std::size_t{*n} > remaining() / min_elem_bytes)
+      return std::unexpected("WebAssembly vector count exceeds remaining section bytes");
+    return *n;
+  }
+
   std::expected<std::string, std::string> name() {
     auto len = u32();
     if (!len) return std::unexpected(std::move(len.error()));
@@ -209,6 +217,8 @@ std::expected<limits, std::string> read_limits(reader& r) {
     return std::unexpected(std::format("invalid WebAssembly limits flags 0x{:02X}", *flags));
   limits lim;
   lim.flags = *flags;
+  if (lim.is_shared() && !lim.has_max())
+    return std::unexpected("WebAssembly shared limits must specify a maximum");
   if (lim.is_64()) {
     auto min_v = r.u64();
     if (!min_v) return std::unexpected(std::move(min_v.error()));
@@ -228,6 +238,8 @@ std::expected<limits, std::string> read_limits(reader& r) {
       lim.max = *max_v;
     }
   }
+  if (lim.max && lim.min > *lim.max)
+    return std::unexpected("WebAssembly limits minimum exceeds maximum");
   return lim;
 }
 
@@ -299,9 +311,9 @@ std::expected<std::vector<std::uint8_t>, std::string> read_const_expr(reader& r)
             if (auto v = r.u32(); !v) return std::unexpected(std::move(v.error()));
             if (auto v = r.u32(); !v) return std::unexpected(std::move(v.error()));
             break;
-          case 26:  // ref.i31
-          case 27:  // any.convert_extern
-          case 28:  // extern.convert_any
+          case 26:  // any.convert_extern
+          case 27:  // extern.convert_any
+          case 28:  // ref.i31
             break;
           default:
             return std::unexpected(std::format("unsupported GC opcode {} in constant expression", *sub));
@@ -327,6 +339,7 @@ std::expected<table_type, std::string> read_table_type(reader& r, bool allow_ini
   if (!elem) return std::unexpected(std::move(elem.error()));
   auto lim = read_limits(r);
   if (!lim) return std::unexpected(std::move(lim.error()));
+  if (lim->is_shared()) return std::unexpected("WebAssembly table limits cannot be shared");
   tab.elem_type = *elem;
   tab.lim = *lim;
   if (has_init) {
@@ -384,14 +397,18 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
       case external_kind::memory: break;
     }
   }
-  const std::uint32_t total_funcs = imported_funcs + static_cast<std::uint32_t>(m.functions.size());
-  const std::uint32_t total_tables = imported_tables + static_cast<std::uint32_t>(m.tables.size());
-  const std::uint32_t total_globals = imported_globals + static_cast<std::uint32_t>(m.globals.size());
-  const std::uint32_t total_tags = imported_tags + static_cast<std::uint32_t>(m.tags.size());
+  const std::uint64_t total_funcs = std::uint64_t{imported_funcs} + m.functions.size();
+  const std::uint64_t total_tables = std::uint64_t{imported_tables} + m.tables.size();
+  const std::uint64_t total_globals = std::uint64_t{imported_globals} + m.globals.size();
+  const std::uint64_t total_tags = std::uint64_t{imported_tags} + m.tags.size();
 
   linking_info link;
   link.version = *ver;
+  bool seen_segment_info = false;
+  bool seen_init_funcs = false;
+  bool seen_comdat_info = false;
   bool seen_symtab = false;
+  bool seen_target_arch = false;
 
   while (!r.at_end()) {
     auto sub_type = r.u8();
@@ -404,7 +421,9 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
 
     switch (*sub_type) {
       case static_cast<std::uint8_t>(linking_subsection_id::segment_info): {
-        auto count = sr.u32();
+        if (std::exchange(seen_segment_info, true))
+          return std::unexpected("duplicate WASM_SEGMENT_INFO subsection");
+        auto count = sr.count(3);
         if (!count) return std::unexpected(std::move(count.error()));
         if (*count != m.data.size())
           return std::unexpected("WASM_SEGMENT_INFO count does not match data segment count");
@@ -414,6 +433,8 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
           if (!seg_name) return std::unexpected(std::move(seg_name.error()));
           auto align = sr.u32();
           if (!align) return std::unexpected(std::move(align.error()));
+          if (*align >= 64)
+            return std::unexpected("WebAssembly segment alignment exceeds address width");
           auto flags = sr.u32();
           if (!flags) return std::unexpected(std::move(flags.error()));
           link.segments.push_back({std::move(*seg_name), *align, *flags});
@@ -422,8 +443,9 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
         break;
       }
       case static_cast<std::uint8_t>(linking_subsection_id::symbol_table): {
-        seen_symtab = true;
-        auto count = sr.u32();
+        if (std::exchange(seen_symtab, true))
+          return std::unexpected("duplicate WASM_SYMBOL_TABLE subsection");
+        auto count = sr.count(3);
         if (!count) return std::unexpected(std::move(count.error()));
         link.symbols.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
@@ -438,6 +460,13 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
           sym.kind = static_cast<symbol_kind>(*kind_u);
           sym.flags = *flags;
 
+          if (sym.is_common()) {
+            if (sym.kind != symbol_kind::data)
+              return std::unexpected("WASM_SYM_BINDING_COMMON is only valid for data symbols");
+            if (sym.is_undefined())
+              return std::unexpected("WASM_SYM_BINDING_COMMON cannot be combined with WASM_SYM_UNDEFINED");
+          }
+
           switch (sym.kind) {
             case symbol_kind::function:
             case symbol_kind::global:
@@ -446,7 +475,8 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
               auto idx = sr.u32();
               if (!idx) return std::unexpected(std::move(idx.error()));
               sym.index = *idx;
-              std::uint32_t imported = 0, total = 0;
+              std::uint32_t imported = 0;
+              std::uint64_t total = 0;
               if (sym.kind == symbol_kind::function) {
                 imported = imported_funcs;
                 total = total_funcs;
@@ -484,6 +514,8 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
                   if (!sz) return std::unexpected(std::move(sz.error()));
                   auto align = sr.u8();
                   if (!align) return std::unexpected(std::move(align.error()));
+                  if (*align >= 64)
+                    return std::unexpected("WebAssembly COMMON symbol alignment exceeds address width");
                   sym.size = *sz;
                   sym.common_alignment_log2 = *align;
                 } else {
@@ -519,8 +551,10 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
         break;
       }
       case static_cast<std::uint8_t>(linking_subsection_id::init_funcs): {
+        if (std::exchange(seen_init_funcs, true))
+          return std::unexpected("duplicate WASM_INIT_FUNCS subsection");
         if (!seen_symtab) return std::unexpected("WASM_INIT_FUNCS must appear after WASM_SYMBOL_TABLE");
-        auto count = sr.u32();
+        auto count = sr.count(2);
         if (!count) return std::unexpected(std::move(count.error()));
         link.init_funcs.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
@@ -538,7 +572,9 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
         break;
       }
       case static_cast<std::uint8_t>(linking_subsection_id::comdat_info): {
-        auto count = sr.u32();
+        if (std::exchange(seen_comdat_info, true))
+          return std::unexpected("duplicate WASM_COMDAT_INFO subsection");
+        auto count = sr.count(3);
         if (!count) return std::unexpected(std::move(count.error()));
         link.comdats.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
@@ -546,7 +582,7 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
           if (!cname) return std::unexpected(std::move(cname.error()));
           auto flags = sr.u32();
           if (!flags) return std::unexpected(std::move(flags.error()));
-          auto sym_count = sr.u32();
+          auto sym_count = sr.count(2);
           if (!sym_count) return std::unexpected(std::move(sym_count.error()));
           comdat_info ci{std::move(*cname), *flags, {}};
           ci.symbols.reserve(*sym_count);
@@ -557,7 +593,31 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
               return std::unexpected(std::format("invalid WebAssembly COMDAT symbol kind {}", *ck));
             auto idx = sr.u32();
             if (!idx) return std::unexpected(std::move(idx.error()));
-            ci.symbols.push_back({static_cast<comdat_kind>(*ck), *idx});
+            const auto kind = static_cast<comdat_kind>(*ck);
+            switch (kind) {
+              case comdat_kind::data:
+                if (*idx >= m.data.size())
+                  return std::unexpected("WASM_COMDAT_INFO data segment index out of range");
+                break;
+              case comdat_kind::function:
+                if (*idx < imported_funcs || *idx >= total_funcs)
+                  return std::unexpected("WASM_COMDAT_INFO function index out of range");
+                break;
+              case comdat_kind::global:
+                if (*idx < imported_globals || *idx >= total_globals)
+                  return std::unexpected("WASM_COMDAT_INFO global index out of range");
+                break;
+              case comdat_kind::event:
+                if (*idx < imported_tags || *idx >= total_tags)
+                  return std::unexpected("WASM_COMDAT_INFO event index out of range");
+                break;
+              case comdat_kind::table:
+                if (*idx < imported_tables || *idx >= total_tables)
+                  return std::unexpected("WASM_COMDAT_INFO table index out of range");
+                break;
+              case comdat_kind::section: break;  // validated post-loop once section count is final
+            }
+            ci.symbols.push_back({kind, *idx});
           }
           link.comdats.push_back(std::move(ci));
         }
@@ -565,6 +625,8 @@ std::expected<linking_info, std::string> parse_linking_section(byte_span payload
         break;
       }
       case static_cast<std::uint8_t>(linking_subsection_id::target_arch): {
+        if (std::exchange(seen_target_arch, true))
+          return std::unexpected("duplicate WASM_TARGET_ARCH subsection");
         auto arch = sr.name();
         if (!arch) return std::unexpected(std::move(arch.error()));
         if (*arch != "wasm32" && *arch != "wasm64")
@@ -593,9 +655,9 @@ std::expected<reloc_section, std::string> parse_reloc_section(
     return std::unexpected("relocation target section index out of range");
   const std::size_t target_size = sections[*target_idx].reloc_payload_size;
 
-  auto count = r.u32();
+  auto count = r.count(3);
   if (!count) return std::unexpected(std::move(count.error()));
-  reloc_section sec{std::move(suffix), *target_idx, {}, slot};
+  reloc_section sec{std::move(suffix), *target_idx, {}, slot, 0};
   sec.entries.reserve(*count);
 
   for (std::uint32_t i = 0; i < *count; ++i) {
@@ -610,9 +672,15 @@ std::expected<reloc_section, std::string> parse_reloc_section(
     if (!index) return std::unexpected(std::move(index.error()));
     std::int64_t addend = 0;
     if (has_addend(rtype)) {
-      auto a = r.s64();
-      if (!a) return std::unexpected(std::move(a.error()));
-      addend = *a;
+      if (is_reloc_64(rtype)) {
+        auto a = r.s64();
+        if (!a) return std::unexpected(std::move(a.error()));
+        addend = *a;
+      } else {
+        auto a = r.s32();
+        if (!a) return std::unexpected(std::move(a.error()));
+        addend = *a;
+      }
     }
     const std::uint32_t width = reloc_patch_width(rtype);
     if (std::uint64_t{*offset} + std::uint64_t{width} > target_size)
@@ -632,7 +700,7 @@ std::expected<reloc_section, std::string> parse_reloc_section(
 
 std::expected<std::vector<target_feature>, std::string> parse_target_features(byte_span payload) {
   reader r{payload};
-  auto count = r.u32();
+  auto count = r.count(2);
   if (!count) return std::unexpected(std::move(count.error()));
   std::vector<target_feature> features;
   features.reserve(*count);
@@ -675,6 +743,14 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
   bool seen_primary_reloc = false;
   bool seen_late_custom = false;
   bool seen_late_reloc = false;
+  bool target_features_after_linking = false;
+  std::uint32_t section_seq = 0;
+  std::vector<std::uint32_t> custom_parsed_idx;
+  std::vector<std::uint32_t> custom_parsed_seq;
+  std::vector<std::uint32_t> reloc_parsed_idx;
+  std::vector<std::uint32_t> reloc_parsed_seq;
+  std::uint32_t target_features_parsed_idx = 0;
+  std::uint32_t target_features_parsed_seq = 0;
   std::vector<section_record> sections;
 
   while (!r.at_end()) {
@@ -693,6 +769,7 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
       auto cname = cr.name();
       if (!cname) return fail(cname.error());
       const byte_span custom_payload = payload.subspan(cr.pos);
+      const auto this_sec_idx = static_cast<std::uint32_t>(sections.size());
 
       if (*cname == "linking") {
         if (m.linking) return fail("duplicate linking section");
@@ -703,8 +780,10 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         current_reloc_slot = section_slot::after_linking;
       } else if (cname->starts_with("reloc.")) {
         section_slot rslot = current_reloc_slot;
-        if (m.target_features) {
+        if (m.target_features && target_features_after_linking) {
           rslot = section_slot::after_features;
+        } else if (current_reloc_slot == section_slot::after_late_relocs) {
+          rslot = section_slot::after_late_relocs;
         } else if (seen_late_custom) {
           rslot = section_slot::after_relocs;
           seen_late_reloc = true;
@@ -717,21 +796,40 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         auto rsec = parse_reloc_section(cname->substr(6), custom_payload, m, sections, rslot);
         if (!rsec) return fail(rsec.error());
         m.relocs.push_back(std::move(*rsec));
+        reloc_parsed_idx.push_back(this_sec_idx);
+        reloc_parsed_seq.push_back(++section_seq);
       } else if (*cname == "target_features") {
         if (m.target_features) return fail("duplicate target_features section");
         auto feats = parse_target_features(custom_payload);
         if (!feats) return fail(feats.error());
         m.target_features = std::move(*feats);
-        current_custom_slot = section_slot::after_features;
-        current_reloc_slot = section_slot::after_features;
+        target_features_parsed_idx = this_sec_idx;
+        target_features_parsed_seq = ++section_seq;
+        if (m.linking) {
+          m.target_features_slot = section_slot::after_late_relocs;
+          target_features_after_linking = true;
+          current_custom_slot = section_slot::after_features;
+          current_reloc_slot = section_slot::after_features;
+        } else {
+          m.target_features_slot = current_custom_slot;
+        }
       } else {
         section_slot cslot = current_custom_slot;
-        if (seen_primary_reloc && !m.target_features && !seen_late_reloc) {
-          cslot = section_slot::after_relocs;
-          seen_late_custom = true;
+        if (m.linking) {
+          if (m.target_features && target_features_after_linking) {
+            cslot = section_slot::after_features;
+          } else if (seen_late_reloc) {
+            cslot = section_slot::after_late_relocs;
+            current_reloc_slot = section_slot::after_late_relocs;
+          } else if (seen_primary_reloc) {
+            cslot = section_slot::after_relocs;
+            seen_late_custom = true;
+          }
         }
         m.custom_sections.push_back(
-            {std::move(*cname), std::vector<std::uint8_t>(custom_payload.begin(), custom_payload.end()), cslot});
+            {std::move(*cname), std::vector<std::uint8_t>(custom_payload.begin(), custom_payload.end()), cslot, 0});
+        custom_parsed_idx.push_back(this_sec_idx);
+        custom_parsed_seq.push_back(++section_seq);
       }
       sections.push_back({0, custom_payload.size()});
       continue;
@@ -749,15 +847,16 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
     reader sr{payload};
     switch (static_cast<section_id>(id)) {
       case section_id::type: {
-        auto count = sr.u32();
+        auto count = sr.count(3);
         if (!count) return fail(count.error());
+        if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.types.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
           auto form = sr.u8();
           if (!form) return fail(form.error());
           if (*form != 0x60) return fail(std::format("unsupported WebAssembly type form 0x{:02X}", *form));
           func_type ft;
-          auto pcount = sr.u32();
+          auto pcount = sr.count(1);
           if (!pcount) return fail(pcount.error());
           ft.params.reserve(*pcount);
           for (std::uint32_t p = 0; p < *pcount; ++p) {
@@ -765,7 +864,7 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
             if (!vt) return fail(vt.error());
             ft.params.push_back(*vt);
           }
-          auto rcount = sr.u32();
+          auto rcount = sr.count(1);
           if (!rcount) return fail(rcount.error());
           ft.results.reserve(*rcount);
           for (std::uint32_t res = 0; res < *rcount; ++res) {
@@ -778,8 +877,9 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         break;
       }
       case section_id::import: {
-        auto count = sr.u32();
+        auto count = sr.count(4);
         if (!count) return fail(count.error());
+        if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.imports.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
           auto mod_name = sr.name();
@@ -838,8 +938,9 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         break;
       }
       case section_id::function: {
-        auto count = sr.u32();
+        auto count = sr.count(1);
         if (!count) return fail(count.error());
+        if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.functions.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
           auto ti = sr.u32();
@@ -850,8 +951,9 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         break;
       }
       case section_id::table: {
-        auto count = sr.u32();
+        auto count = sr.count(3);
         if (!count) return fail(count.error());
+        if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.tables.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
           auto tab = read_table_type(sr, true);
@@ -861,8 +963,9 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         break;
       }
       case section_id::memory: {
-        auto count = sr.u32();
+        auto count = sr.count(2);
         if (!count) return fail(count.error());
+        if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.memories.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
           auto lim = read_limits(sr);
@@ -872,8 +975,9 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         break;
       }
       case section_id::tag: {
-        auto count = sr.u32();
+        auto count = sr.count(2);
         if (!count) return fail(count.error());
+        if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.tags.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
           auto attr = sr.u8();
@@ -887,8 +991,9 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         break;
       }
       case section_id::global: {
-        auto count = sr.u32();
+        auto count = sr.count(3);
         if (!count) return fail(count.error());
+        if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.globals.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
           auto gt = read_global_type(sr);
@@ -900,8 +1005,9 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         break;
       }
       case section_id::export_sec: {
-        auto count = sr.u32();
+        auto count = sr.count(3);
         if (!count) return fail(count.error());
+        if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.exports.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
           auto ename = sr.name();
@@ -923,8 +1029,9 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         break;
       }
       case section_id::element: {
-        auto count = sr.u32();
+        auto count = sr.count(2);
         if (!count) return fail(count.error());
+        if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.elements.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
           auto flags = sr.u32();
@@ -961,7 +1068,7 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
             }
           }
           if (uses_exprs) {
-            auto n = sr.u32();
+            auto n = sr.count(1);
             if (!n) return fail(n.error());
             seg.init_exprs.reserve(*n);
             for (std::uint32_t j = 0; j < *n; ++j) {
@@ -970,7 +1077,7 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
               seg.init_exprs.push_back(std::move(*expr));
             }
           } else {
-            auto n = sr.u32();
+            auto n = sr.count(1);
             if (!n) return fail(n.error());
             seg.func_indices.reserve(*n);
             for (std::uint32_t j = 0; j < *n; ++j) {
@@ -990,10 +1097,11 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         break;
       }
       case section_id::code: {
-        auto count = sr.u32();
+        auto count = sr.count(2);
         if (!count) return fail(count.error());
         if (*count != m.functions.size())
           return fail("WebAssembly code section count disagrees with function section");
+        if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.code.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
           auto body_len = sr.u32();
@@ -1001,13 +1109,17 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
           auto body_bytes = sr.take(*body_len);
           if (!body_bytes) return fail(body_bytes.error());
           reader br{*body_bytes};
-          auto loc_count = br.u32();
+          auto loc_count = br.count(2);
           if (!loc_count) return fail(loc_count.error());
           code_body body;
           body.locals.reserve(*loc_count);
+          std::uint64_t total_locals = 0;
           for (std::uint32_t j = 0; j < *loc_count; ++j) {
             auto n = br.u32();
             if (!n) return fail(n.error());
+            total_locals += *n;
+            if (total_locals > std::numeric_limits<std::uint32_t>::max())
+              return fail("WebAssembly function local count exceeds 32-bit limit");
             auto vt = read_val_type(br);
             if (!vt) return fail(vt.error());
             body.locals.push_back({*n, *vt});
@@ -1021,8 +1133,9 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
         break;
       }
       case section_id::data: {
-        auto count = sr.u32();
+        auto count = sr.count(2);
         if (!count) return fail(count.error());
+        if (*count == 0) m.explicit_empty_standard_mask |= static_cast<std::uint16_t>(1u << id);
         m.data.reserve(*count);
         for (std::uint32_t i = 0; i < *count; ++i) {
           auto mode_u = sr.u32();
@@ -1061,12 +1174,53 @@ std::expected<module, std::string> read_module(std::span<const std::byte> bytes,
     return fail("WebAssembly function section has no matching code section");
   if (m.data_count && *m.data_count != m.data.size())
     return fail("WebAssembly data_count disagrees with data segment count");
+  if (m.linking && m.linking->target_arch && *m.linking->target_arch == "wasm32" && m.has_wasm64_features())
+    return fail("WebAssembly target_arch 'wasm32' contradicts 64-bit module features");
 
   if (m.linking) {
+    const std::uint32_t max_align = m.is_wasm64() ? 63u : 31u;
+    for (const auto& seg : m.linking->segments) {
+      if (seg.alignment_log2 > max_align)
+        return fail("WebAssembly segment alignment exceeds address width");
+    }
     for (const auto& sym : m.linking->symbols) {
+      if (sym.is_common() && sym.common_alignment_log2 > max_align)
+        return fail("WebAssembly COMMON symbol alignment exceeds address width");
       if (sym.kind == symbol_kind::section && sym.index >= sections.size())
         return fail("SYMTAB_SECTION index out of range");
     }
+    for (const auto& comdat : m.linking->comdats) {
+      for (const auto& cs : comdat.symbols) {
+        if (cs.kind == comdat_kind::section && cs.index >= sections.size())
+          return fail("WASM_COMDAT_INFO section index out of range");
+      }
+    }
+  }
+
+  // Reconcile custom/reloc/target_features section ordering so exact section indices always round-trip.
+  auto layout_matches = [&](const section_layout& layout) {
+    for (std::size_t i = 0; i < m.custom_sections.size(); ++i)
+      if (layout.custom_indices[i] != custom_parsed_idx[i]) return false;
+    for (std::size_t i = 0; i < m.relocs.size(); ++i)
+      if (layout.reloc_indices[i] != reloc_parsed_idx[i]) return false;
+    if (m.target_features &&
+        (!layout.target_features || *layout.target_features != target_features_parsed_idx))
+      return false;
+    return true;
+  };
+
+  if (!m.linking && m.target_features && m.target_features_slot != section_slot::after_late_relocs) {
+    const section_slot saved_slot = m.target_features_slot;
+    m.target_features_slot = section_slot::after_late_relocs;
+    if (!layout_matches(compute_section_layout(m))) m.target_features_slot = saved_slot;
+  }
+
+  if (!layout_matches(compute_section_layout(m))) {
+    for (std::size_t i = 0; i < m.custom_sections.size(); ++i)
+      m.custom_sections[i].order = custom_parsed_seq[i];
+    for (std::size_t i = 0; i < m.relocs.size(); ++i)
+      m.relocs[i].order = reloc_parsed_seq[i];
+    if (m.target_features) m.target_features_order = target_features_parsed_seq;
   }
 
   return m;

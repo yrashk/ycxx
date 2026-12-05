@@ -374,9 +374,13 @@ std::expected<std::string, std::string> write(std::span<const member_input> inpu
     // A member is copied unchanged, COMDAT groups included; the link chooses among groups.
     for (auto& symbol : object->symbols) {
       if (symbol.bind == binding::local) continue;
-      const auto name_size = symbol.name_view().size();
+      const auto sym_name = symbol.name_view();
+      const auto name_size = sym_name.size();
       if (name_size == 0)
         return std::unexpected(std::format("{}: empty name for nonlocal {} symbol",
+                                           input.path, is_wasm_member ? "WebAssembly" : "ELF"));
+      if (sym_name.contains('\0'))
+        return std::unexpected(std::format("{}: invalid NUL byte in nonlocal {} symbol name",
                                            input.path, is_wasm_member ? "WebAssembly" : "ELF"));
       if (!symbol.defined()) continue;
       constexpr auto overhead = word_size + 1;  // offset and name terminator

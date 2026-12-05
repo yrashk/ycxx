@@ -506,6 +506,430 @@ void test_malformed_inputs() {
   bad_obj.wasm.emplace();
   bad_obj.wasm->memories.push_back(wasm::limits::make_64(1));
   check(!wasm::write_object(bad_obj).has_value(), "write_object rejects wasm64 features in wasm32 object");
+
+  // Helper builders for raw Wasm binary crafting in negative tests
+  auto make_sec = [](std::uint8_t sid, const bytes& payload) {
+    bytes out = {sid};
+    wasm::append_uleb32(out, static_cast<std::uint32_t>(payload.size()));
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+  };
+  auto make_name = [](std::string_view s) {
+    bytes out;
+    wasm::append_uleb32(out, static_cast<std::uint32_t>(s.size()));
+    out.insert(out.end(), s.begin(), s.end());
+    return out;
+  };
+  auto make_custom = [&](std::string_view cname, const bytes& payload) {
+    bytes full = make_name(cname);
+    full.insert(full.end(), payload.begin(), payload.end());
+    return make_sec(0, full);
+  };
+  auto make_mod = [](std::initializer_list<bytes> secs) {
+    bytes out = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00};
+    for (const auto& s : secs) out.insert(out.end(), s.begin(), s.end());
+    return out;
+  };
+  auto make_link_sub = [](std::uint8_t stype, const bytes& payload) {
+    bytes out = {stype};
+    wasm::append_uleb32(out, static_cast<std::uint32_t>(payload.size()));
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+  };
+  auto make_linking = [&](std::initializer_list<bytes> subs) {
+    bytes p = {2};
+    for (const auto& s : subs) p.insert(p.end(), s.begin(), s.end());
+    return make_custom("linking", p);
+  };
+  const bytes u32_max = {0xFF, 0xFF, 0xFF, 0xFF, 0x0F};
+
+  // --- [P0] All 22+ 0xFFFFFFFF vector count OOM rejections ---
+  expect_err(make_mod({make_sec(1, u32_max)}), "OOM guard: type count 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(1, {1, 0x60, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F})}), "OOM guard: type params 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(1, {1, 0x60, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F})}), "OOM guard: type results 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(2, u32_max)}), "OOM guard: import count 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(3, u32_max)}), "OOM guard: function count 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(4, u32_max)}), "OOM guard: table count 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(5, u32_max)}), "OOM guard: memory count 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(13, u32_max)}), "OOM guard: tag count 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(6, u32_max)}), "OOM guard: global count 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(7, u32_max)}), "OOM guard: export count 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(9, u32_max)}), "OOM guard: element count 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(9, {1, 0, 0x41, 0, 0x0B, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F})}),
+             "OOM guard: element func_indices 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(9, {1, 4, 0x41, 0, 0x0B, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F})}),
+             "OOM guard: element init_exprs 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(10, u32_max)}), "OOM guard: code count 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(1, {1, 0x60, 0, 0}), make_sec(3, {1, 0}),
+                       make_sec(10, {1, 6, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x0B})}),
+             "OOM guard: code locals count 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(11, u32_max)}), "OOM guard: data count 0xFFFFFFFF");
+  expect_err(make_mod({make_linking({make_link_sub(5, u32_max)})}), "OOM guard: WASM_SEGMENT_INFO 0xFFFFFFFF");
+  expect_err(make_mod({make_linking({make_link_sub(8, u32_max)})}), "OOM guard: WASM_SYMBOL_TABLE 0xFFFFFFFF");
+  expect_err(make_mod({make_linking({make_link_sub(8, {0}), make_link_sub(6, u32_max)})}),
+             "OOM guard: WASM_INIT_FUNCS 0xFFFFFFFF");
+  expect_err(make_mod({make_linking({make_link_sub(7, u32_max)})}), "OOM guard: WASM_COMDAT_INFO 0xFFFFFFFF");
+  expect_err(make_mod({make_linking({make_link_sub(7, {1, 1, 'c', 0, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F})})}),
+             "OOM guard: WASM_COMDAT_INFO symbols 0xFFFFFFFF");
+  expect_err(make_mod({make_sec(11, {1, 1, 4, 1, 2, 3, 4}), make_linking({}),
+                       make_custom("reloc.DATA", {0, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F})}),
+             "OOM guard: reloc entries 0xFFFFFFFF");
+  expect_err(make_mod({make_custom("target_features", u32_max)}), "OOM guard: target_features 0xFFFFFFFF");
+
+  // --- Code locals u32 cumulative overflow (read + write) ---
+  expect_err(make_mod({make_sec(1, {1, 0x60, 0, 0}), make_sec(3, {1, 0}),
+                       make_sec(10, {1, 10, 2, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x7F, 1, 0x7F, 0x0B})}),
+             "code locals u32 cumulative overflow rejected on read");
+  {
+    wasm::module bad;
+    bad.types.push_back({{}, {}});
+    bad.functions = {0};
+    bad.code.push_back({{{0xFFFFFFFFu, wasm::val_type::i32()}, {1u, wasm::val_type::i32()}}, {0x0B}});
+    check(!wasm::write_module(bad).has_value(), "code locals u32 cumulative overflow rejected on write");
+  }
+
+  // --- Limits validation (min > max, shared without max, shared table, 32-bit overflow) ---
+  expect_err(make_mod({make_sec(5, {1, 0x01, 10, 5})}), "read: 32-bit limits min > max rejected");
+  expect_err(make_mod({make_sec(5, {1, 0x05, 10, 5})}), "read: 64-bit limits min > max rejected");
+  expect_err(make_mod({make_sec(5, {1, 0x02, 1})}), "read: shared 32-bit limits without max rejected");
+  expect_err(make_mod({make_sec(5, {1, 0x06, 1})}), "read: shared 64-bit limits without max rejected");
+  expect_err(make_mod({make_sec(4, {1, 0x70, 0x03, 1, 2})}), "read: shared defined table rejected");
+  expect_err(make_mod({make_sec(4, {1, 0x70, 0x07, 1, 2})}), "read: shared 64-bit defined table rejected");
+  expect_err(make_mod({make_sec(2, {1, 1, 'e', 1, 't', 1, 0x70, 0x03, 1, 2})}), "read: shared imported table rejected");
+  {
+    wasm::module bad;
+    bad.memories.push_back(wasm::limits::make_32(10, 5));
+    check(!wasm::write_module(bad).has_value(), "write: 32-bit limits min > max rejected");
+    bad.memories[0] = wasm::limits::make_64(10, 5);
+    check(!wasm::write_module(bad).has_value(), "write: 64-bit limits min > max rejected");
+    bad.memories[0] = wasm::limits{wasm::limits_flags::shared, 1, std::nullopt};
+    check(!wasm::write_module(bad).has_value(), "write: shared limits without max rejected");
+    bad.memories[0] = wasm::limits{0, 0x100000000ULL, std::nullopt};
+    check(!wasm::write_module(bad).has_value(), "write: 32-bit limits exceeding uint32_t rejected");
+    bad.memories.clear();
+    bad.tables.push_back({wasm::val_type::funcref(), wasm::limits::make_32(1, 2, true), std::nullopt});
+    check(!wasm::write_module(bad).has_value(), "write: shared defined table rejected");
+    bad.tables.clear();
+    bad.imports.push_back({"e", "t", wasm::external_kind::table, 0,
+                           {wasm::val_type::funcref(), wasm::limits::make_64(1, 2, true), std::nullopt}, {}, {}, {}});
+    check(!wasm::write_module(bad).has_value(), "write: shared imported table rejected");
+  }
+
+  // --- WASM_COMDAT_INFO index & import validation (all 6 kinds, read + write) ---
+  {
+    const bytes base_type = make_sec(1, {1, 0x60, 0, 0});
+    // 1 import of each kind: func 0, table 0, global 0, tag 0
+    const bytes base_imp = make_sec(2, {4,
+        1, 'e', 1, 'f', 0, 0,
+        1, 'e', 1, 't', 1, 0x70, 0, 1,
+        1, 'e', 1, 'g', 3, 0x7F, 0,
+        1, 'e', 1, 'x', 4, 0, 0});
+    const bytes base_fn = make_sec(3, {1, 0});
+    const bytes base_tab = make_sec(4, {1, 0x70, 0, 1});
+    const bytes base_tag = make_sec(13, {1, 0, 0});
+    const bytes base_glob = make_sec(6, {1, 0x7F, 0, 0x41, 0, 0x0B});
+    const bytes base_code = make_sec(10, {1, 2, 0, 0x0B});
+    const bytes base_data = make_sec(11, {1, 1, 1, 0xAA});
+    auto comdat_mod = [&](std::uint8_t ckind, std::uint32_t idx) {
+      bytes sub = {1, 1, 'c', 0, 1, ckind};
+      wasm::append_uleb32(sub, idx);
+      return make_mod({base_type, base_imp, base_fn, base_tab, base_tag, base_glob, base_code, base_data,
+                       make_linking({make_link_sub(7, sub)})});
+    };
+    expect_err(comdat_mod(0, 1), "read: COMDAT data index OOB rejected");
+    expect_err(comdat_mod(1, 0), "read: COMDAT imported function index rejected");
+    expect_err(comdat_mod(1, 2), "read: COMDAT function index OOB rejected");
+    expect_err(comdat_mod(2, 0), "read: COMDAT imported global index rejected");
+    expect_err(comdat_mod(2, 2), "read: COMDAT global index OOB rejected");
+    expect_err(comdat_mod(3, 0), "read: COMDAT imported event index rejected");
+    expect_err(comdat_mod(3, 2), "read: COMDAT event index OOB rejected");
+    expect_err(comdat_mod(4, 0), "read: COMDAT imported table index rejected");
+    expect_err(comdat_mod(4, 2), "read: COMDAT table index OOB rejected");
+    expect_err(comdat_mod(5, 9), "read: COMDAT section index OOB rejected");
+    // Valid indices pass!
+    check(wasm::read_module(comdat_mod(0, 0), "ok").has_value(), "read: COMDAT valid data index accepted");
+    check(wasm::read_module(comdat_mod(1, 1), "ok").has_value(), "read: COMDAT valid defined func index accepted");
+    check(wasm::read_module(comdat_mod(5, 8), "ok").has_value(), "read: COMDAT valid section index accepted");
+
+    // Matching write_module checks
+    wasm::module wm;
+    wm.types.push_back({{}, {}});
+    wm.imports.push_back({"e", "f", wasm::external_kind::func, 0, {}, {}, {}, {}});
+    wm.functions = {0};
+    wm.code.push_back({{}, {0x0B}});
+    wm.linking.emplace();
+    wm.linking->comdats = {{"c", 0, {{wasm::comdat_kind::function, 0}}}};
+    check(!wasm::write_module(wm).has_value(), "write: COMDAT imported function rejected");
+    wm.linking->comdats = {{"c", 0, {{wasm::comdat_kind::data, 0}}}};
+    check(!wasm::write_module(wm).has_value(), "write: COMDAT OOB data rejected");
+    wm.linking->comdats = {{"c", 0, {{wasm::comdat_kind::section, 99}}}};
+    check(!wasm::write_module(wm).has_value(), "write: COMDAT OOB section rejected");
+  }
+
+  // --- Duplicate linking subsections 5..9 ---
+  expect_err(make_mod({make_sec(11, {1, 1, 1, 0}),
+                       make_linking({make_link_sub(5, {1, 1, 'a', 0, 0}), make_link_sub(5, {1, 1, 'b', 0, 0})})}),
+             "duplicate WASM_SEGMENT_INFO rejected");
+  expect_err(make_mod({make_linking({make_link_sub(8, {0}), make_link_sub(8, {0})})}),
+             "duplicate WASM_SYMBOL_TABLE rejected");
+  expect_err(make_mod({make_linking({make_link_sub(8, {0}), make_link_sub(6, {0}), make_link_sub(6, {0})})}),
+             "duplicate WASM_INIT_FUNCS rejected");
+  expect_err(make_mod({make_linking({make_link_sub(7, {0}), make_link_sub(7, {0})})}),
+             "duplicate WASM_COMDAT_INFO rejected");
+  expect_err(make_mod({make_linking({make_link_sub(9, make_name("wasm32")), make_link_sub(9, make_name("wasm64"))})}),
+             "duplicate WASM_TARGET_ARCH rejected");
+
+  // --- COMMON symbol validation & alignment bounds (read + write) ---
+  expect_err(make_mod({make_sec(1, {1, 0x60, 0, 0}), make_sec(3, {1, 0}), make_sec(10, {1, 2, 0, 0x0B}),
+                       make_linking({make_link_sub(8, {1, 0, 0x03, 0, 1, 'f'})})}),
+             "read: COMMON on function symbol rejected");
+  expect_err(make_mod({make_linking({make_link_sub(8, {1, 1, 0x13, 1, 'x'})})}),
+             "read: COMMON | UNDEFINED data symbol rejected");
+  expect_err(make_mod({make_linking({make_link_sub(8, {1, 1, 0x03, 1, 'x', 4, 32})})}),
+             "read: COMMON align=32 on wasm32 rejected");
+  expect_err(make_mod({make_sec(5, {1, 0x04, 1}),
+                       make_linking({make_link_sub(8, {1, 1, 0x03, 1, 'x', 4, 64})})}),
+             "read: COMMON align=64 on wasm64 rejected");
+  expect_err(make_mod({make_sec(11, {1, 1, 4, 0, 0, 0, 0}),
+                       make_linking({make_link_sub(5, {1, 1, 'd', 32, 0})})}),
+             "read: segment align=32 on wasm32 rejected");
+  {
+    wasm::module wm;
+    wm.linking.emplace();
+    wm.linking->symbols.push_back({wasm::symbol_kind::function, wasm::symbol_flags::binding_common, "f", 0, 0, 0, 0, 0});
+    check(!wasm::write_module(wm).has_value(), "write: COMMON on function rejected");
+    wm.linking->symbols[0] = {wasm::symbol_kind::data,
+                              wasm::symbol_flags::binding_common | wasm::symbol_flags::undefined, "d", 0, 0, 0, 0, 0};
+    check(!wasm::write_module(wm).has_value(), "write: COMMON | UNDEFINED rejected");
+    wm.linking->symbols[0] = {wasm::symbol_kind::data, wasm::symbol_flags::binding_common, "d", 0, 0, 0, 4, 32};
+    check(!wasm::write_module(wm).has_value(), "write: COMMON align=32 on wasm32 rejected");
+    wm.linking->target_arch = "arm64";
+    wm.linking->symbols.clear();
+    check(!wasm::write_module(wm).has_value(), "write: invalid target_arch 'arm64' rejected");
+  }
+
+  // --- Contradictory target_arch == "wasm32" + wasm64 features ---
+  expect_err(make_mod({make_sec(5, {1, 0x04, 1}), make_linking({make_link_sub(9, make_name("wasm32"))})}),
+             "read: contradictory target_arch 'wasm32' + memory64 rejected");
+  expect_err(make_mod({make_linking({make_link_sub(9, make_name("wasm32"))}),
+                       make_custom("target_features", {1, 0x2B, 8, 'm', 'e', 'm', 'o', 'r', 'y', '6', '4'})}),
+             "read: contradictory target_arch 'wasm32' + +memory64 feature rejected");
+  {
+    wasm::module wm;
+    wm.memories.push_back(wasm::limits::make_64(1));
+    wm.linking.emplace();
+    wm.linking->target_arch = "wasm32";
+    check(wm.is_wasm64(), "is_wasm64() does not short-circuit on target_arch=='wasm32'");
+    check(!wasm::write_module(wm).has_value(), "write_module rejects target_arch=='wasm32' + memory64");
+    obj::object o;
+    o.name = "contra.o";
+    o.arch = obj::target::wasm32;
+    o.wasm = wm;
+    check(!wasm::write_object(o).has_value(), "write_object rejects contradictory wasm32 + memory64");
+  }
+
+  // --- Invalid reloc_section::slot, tag.attribute, elem_kind, duplicate target_features, 32-bit reloc addend ---
+  {
+    wasm::module wm;
+    wm.linking.emplace();
+    wm.relocs.push_back({"CODE", 0, {}, wasm::section_slot::after_code});
+    check(!wasm::write_module(wm).has_value(), "write_module rejects reloc in pre-linking slot");
+    wm.relocs.clear();
+    wm.tags.push_back({1, 0});
+    check(!wasm::write_module(wm).has_value(), "write_module rejects non-zero tag attribute");
+    wm.tags.clear();
+    wm.elements.push_back({1, 0, {}, 1, wasm::val_type::funcref(), {}, {}});
+    check(!wasm::write_module(wm).has_value(), "write_module rejects non-zero element elem_kind");
+    wm.elements.clear();
+    wm.target_features = std::vector<wasm::target_feature>{
+        {wasm::feature_prefix::used, "simd128"}, {wasm::feature_prefix::disallowed, "simd128"}};
+    check(!wasm::write_module(wm).has_value(), "write_module rejects duplicate target_features");
+    wm.target_features.reset();
+    wm.relocs.push_back({"DATA", 0, {{wasm::reloc_type::memory_addr_i32, 0, 0, 0x100000000LL}},
+                         wasm::section_slot::after_linking});
+    check(!wasm::write_module(wm).has_value(), "write_module rejects >32-bit addend on 32-bit reloc");
+  }
+  // 32-bit relocation with >32-bit SLEB64 addend rejected on read
+  {
+    bytes rp = {0, 1, static_cast<std::uint8_t>(wasm::reloc_type::memory_addr_i32), 0, 0};
+    wasm::append_sleb64(rp, 0x100000000LL);
+    expect_err(make_mod({make_sec(11, {1, 1, 4, 0, 0, 0, 0}),
+                         make_linking({make_link_sub(8, {1, 1, 0, 1, 'x', 0, 0, 4})}),
+                         make_custom("reloc.DATA", rp)}),
+               "read: >32-bit addend on 32-bit reloc rejected");
+  }
+
+  // --- uint32_t wraparound, WASM_INIT_FUNCS non-func, SYMTAB_FUNCTION OOB, R_WASM_TYPE_INDEX_LEB OOB ---
+  {
+    bytes sym_wrap = {1, 1, 0, 1, 'x', 0};
+    wasm::append_uleb32(sym_wrap, 0xFFFFFFFCu);
+    wasm::append_uleb32(sym_wrap, 8u);
+    expect_err(make_mod({make_sec(11, {1, 1, 4, 0, 0, 0, 0}), make_linking({make_link_sub(8, sym_wrap)})}),
+               "read: SYMTAB_DATA uint32 offset+size wraparound rejected");
+
+    bytes rel_wrap = {0, 1, static_cast<std::uint8_t>(wasm::reloc_type::memory_addr_leb)};
+    wasm::append_uleb32(rel_wrap, 0xFFFFFFFCu);
+    wasm::append_uleb32(rel_wrap, 0u);
+    wasm::append_sleb32(rel_wrap, 0);
+    expect_err(make_mod({make_sec(11, {1, 1, 4, 0, 0, 0, 0}),
+                         make_linking({make_link_sub(8, {1, 1, 0, 1, 'x', 0, 0, 4})}),
+                         make_custom("reloc.DATA", rel_wrap)}),
+               "read: reloc uint32 offset+width wraparound rejected");
+
+    expect_err(make_mod({make_sec(11, {1, 1, 4, 0, 0, 0, 0}),
+                         make_linking({make_link_sub(8, {1, 1, 0, 1, 'x', 0, 0, 4}),
+                                       make_link_sub(6, {1, 100, 0})})}),
+               "read: WASM_INIT_FUNCS referencing non-function symbol rejected");
+
+    expect_err(make_mod({make_sec(1, {1, 0x60, 0, 0}),
+                         make_sec(2, {1, 1, 'e', 1, 'f', 0, 0}),
+                         make_linking({make_link_sub(8, {1, 0, 0, 0, 1, 'f'})})}),
+               "read: defined SYMTAB_FUNCTION referencing import index rejected");
+
+    expect_err(make_mod({make_sec(1, {1, 0x60, 0, 0}),
+                         make_sec(11, {1, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0}),
+                         make_linking({}),
+                         make_custom("reloc.DATA", {1, 1, static_cast<std::uint8_t>(wasm::reloc_type::type_index_leb), 0, 1})}),
+               "read: R_WASM_TYPE_INDEX_LEB out-of-range type index rejected");
+  }
+
+  // --- Constant expressions: v128.const with 0x0B bytes, GC opcodes 0xFB 26..28, unterminated ---
+  {
+    bytes g_v128 = {1, 0x7B, 0, 0xFD, 12};
+    g_v128.insert(g_v128.end(), 16, 0x0B);  // 16 bytes of 0x0B inside v128.const immediate!
+    g_v128.push_back(0x0B);                 // real end
+    auto ok_v128 = wasm::read_module(make_mod({make_sec(6, g_v128)}), "v128.o");
+    check(ok_v128.has_value() && ok_v128->globals.size() == 1 && ok_v128->globals[0].init_expr.size() == 19,
+          "read_const_expr parses v128.const containing 0x0B bytes");
+
+    // GC 0xFB 26 (any.convert_extern), 27 (extern.convert_any), 28 (ref.i31)
+    bytes g_gc = {1, 0x6E, 0, 0x41, 7, 0xFB, 28, 0xFB, 27, 0xFB, 26, 0x0B};
+    auto ok_gc = wasm::read_module(make_mod({make_sec(6, g_gc)}), "gc.o");
+    check(ok_gc.has_value() && ok_gc->globals.size() == 1, "read_const_expr parses GC 0xFB 26/27/28");
+
+    // Unterminated constant expression
+    expect_err(make_mod({make_sec(6, {1, 0x7F, 0, 0x41, 1})}), "unterminated global const expr rejected");
+  }
+}
+
+void test_section_ordering_and_empty_sections() {
+  auto make_sec = [](std::uint8_t sid, const bytes& payload) {
+    bytes out = {sid};
+    wasm::append_uleb32(out, static_cast<std::uint32_t>(payload.size()));
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+  };
+  auto make_name = [](std::string_view s) {
+    bytes out;
+    wasm::append_uleb32(out, static_cast<std::uint32_t>(s.size()));
+    out.insert(out.end(), s.begin(), s.end());
+    return out;
+  };
+  auto make_custom = [&](std::string_view cname, const bytes& payload) {
+    bytes full = make_name(cname);
+    full.insert(full.end(), payload.begin(), payload.end());
+    return make_sec(0, full);
+  };
+  auto make_mod = [](std::initializer_list<bytes> secs) {
+    bytes out = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00};
+    for (const auto& s : secs) out.insert(out.end(), s.begin(), s.end());
+    return out;
+  };
+  auto make_link_sub = [](std::uint8_t stype, const bytes& payload) {
+    bytes out = {stype};
+    wasm::append_uleb32(out, static_cast<std::uint32_t>(payload.size()));
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+  };
+  auto make_linking = [&](std::initializer_list<bytes> subs) {
+    bytes p = {2};
+    for (const auto& s : subs) p.insert(p.end(), s.begin(), s.end());
+    return make_custom("linking", p);
+  };
+  auto check_round_trip = [](const bytes& raw, std::string_view label) {
+    auto o1 = wasm::read_object(raw, std::string(label));
+    check(o1.has_value(), o1 ? label : std::format("{}: {}", label, o1.error()));
+    if (!o1) return;
+    auto enc = wasm::write_object(*o1);
+    check(enc.has_value(), enc ? label : std::format("{}: re-encode: {}", label, enc.error()));
+    if (!enc) return;
+    auto o2 = wasm::read_object(*enc, std::string(label));
+    check(o2.has_value(), o2 ? label : std::format("{}: re-parse: {}", label, o2.error()));
+    if (!o2) return;
+    check(*o1 == *o2, std::format("{}: obj::object equality", label));
+    check(*enc == raw, std::format("{}: byte-identical round-trip", label));
+  };
+
+  // 1. Empty standard Type section (id=1, count=0) before Data + linking + reloc.DATA (target=1, offset=40)
+  {
+    bytes data_p = {1, 1, 64};
+    data_p.insert(data_p.end(), 64, 0);
+    const bytes sym = {1, 1, 0, 1, 'd', 0, 0, 64};
+    const bytes rel = {1, 1, static_cast<std::uint8_t>(wasm::reloc_type::memory_addr_i32), 40, 0, 0};
+    check_round_trip(make_mod({make_sec(1, {0}), make_sec(11, data_p),
+                               make_linking({make_link_sub(8, sym)}), make_custom("reloc.DATA", rel)}),
+                     "empty_type_section_roundtrip");
+  }
+
+  // 2. Interleaved reloc.CODE + 2 custom/reloc pairs (.custom_a, reloc..custom_a, .custom_b, reloc..custom_b)
+  {
+    const bytes sym = {1, 0, 0, 0, 3, 'f', 'o', 'o'};
+    const bytes rel_a = {5, 1, static_cast<std::uint8_t>(wasm::reloc_type::function_offset_i32), 0, 0, 0};
+    const bytes rel_b = {7, 1, static_cast<std::uint8_t>(wasm::reloc_type::function_offset_i32), 0, 0, 0};
+    check_round_trip(make_mod({make_sec(1, {1, 0x60, 0, 0}), make_sec(3, {1, 0}), make_sec(10, {1, 2, 0, 0x0B}),
+                               make_linking({make_link_sub(8, sym)}),
+                               make_custom("reloc.CODE", {2, 0}),
+                               make_custom(".custom_a", bytes(4, 0)), make_custom("reloc..custom_a", rel_a),
+                               make_custom(".custom_b", bytes(4, 0)), make_custom("reloc..custom_b", rel_b)}),
+                     "interleaved_2_custom_reloc_after_code_reloc");
+  }
+
+  // 3. 3 interleaved custom/reloc pairs after linking (with 16-byte .c3 and reloc at offset 12)
+  {
+    const bytes sym = {1, 0, 0, 0, 3, 'f', 'o', 'o'};
+    const bytes r1 = {4, 1, static_cast<std::uint8_t>(wasm::reloc_type::function_offset_i32), 0, 0, 0};
+    const bytes r2 = {6, 1, static_cast<std::uint8_t>(wasm::reloc_type::function_offset_i32), 0, 0, 0};
+    const bytes r3 = {8, 1, static_cast<std::uint8_t>(wasm::reloc_type::function_offset_i32), 12, 0, 0};
+    check_round_trip(make_mod({make_sec(1, {1, 0x60, 0, 0}), make_sec(3, {1, 0}), make_sec(10, {1, 2, 0, 0x0B}),
+                               make_linking({make_link_sub(8, sym)}),
+                               make_custom(".c1", bytes(4, 0)), make_custom("reloc..c1", r1),
+                               make_custom(".c2", bytes(4, 0)), make_custom("reloc..c2", r2),
+                               make_custom(".c3", bytes(16, 0)), make_custom("reloc..c3", r3)}),
+                     "interleaved_3_custom_reloc_pairs");
+  }
+
+  // 4. 2 interleaved custom/reloc pairs AFTER target_features (.custom_b = 16B, reloc at offset 12)
+  {
+    const bytes sym = {1, 0, 0, 0, 3, 'f', 'o', 'o'};
+    const bytes ra = {5, 1, static_cast<std::uint8_t>(wasm::reloc_type::function_offset_i32), 0, 0, 0};
+    const bytes rb = {7, 1, static_cast<std::uint8_t>(wasm::reloc_type::function_offset_i32), 12, 0, 0};
+    check_round_trip(make_mod({make_sec(1, {1, 0x60, 0, 0}), make_sec(3, {1, 0}), make_sec(10, {1, 2, 0, 0x0B}),
+                               make_linking({make_link_sub(8, sym)}),
+                               make_custom("target_features", {0}),
+                               make_custom(".custom_a", bytes(4, 0)), make_custom("reloc..custom_a", ra),
+                               make_custom(".custom_b", bytes(16, 0)), make_custom("reloc..custom_b", rb)}),
+                     "interleaved_post_target_features");
+  }
+
+  // 5. target_features BEFORE linking (both at index 0 and sandwiched between custom sections)
+  {
+    const bytes sym1 = {1, 3, 2, 1};  // SYMTAB_SECTION index 1
+    const bytes rel1 = {1, 1, static_cast<std::uint8_t>(wasm::reloc_type::section_offset_i32), 40, 0, 0};
+    check_round_trip(make_mod({make_custom("target_features", {0}),
+                               make_custom(".dbg", bytes(64, 0)),
+                               make_linking({make_link_sub(8, sym1)}),
+                               make_custom("reloc..dbg", rel1)}),
+                     "target_features_before_linking_at_0");
+
+    const bytes sym2 = {1, 3, 2, 2};  // SYMTAB_SECTION index 2
+    const bytes rel2 = {2, 1, static_cast<std::uint8_t>(wasm::reloc_type::section_offset_i32), 40, 0, 0};
+    check_round_trip(make_mod({make_custom(".c0", bytes(4, 0)),
+                               make_custom("target_features", {0}),
+                               make_custom(".dbg", bytes(64, 0)),
+                               make_linking({make_link_sub(8, sym2)}),
+                               make_custom("reloc..dbg", rel2)}),
+                     "target_features_between_pre_linking_customs");
+  }
 }
 
 // Helper to create a minimal valid relocatable Wasm object with custom defined/undefined/local symbols.
@@ -616,6 +1040,53 @@ void test_wasm_archives() {
   auto trunc_err = obj::archive::write(trunc_elf);
   check(!trunc_err.has_value() && trunc_err.error().contains("truncated ELF header"),
         "archive::write preserves truncated ELF header diagnostic");
+
+  // COMMON and visibility_hidden defined symbols ARE indexed; symbol_kind::section is excluded.
+  {
+    wasm::module m;
+    m.types.push_back({{}, {}});
+    m.functions = {0};
+    m.code.push_back({{}, {0x0B}});
+    m.custom_sections.push_back({".dbg", bytes(4, 0), wasm::section_slot::after_data});
+    m.linking.emplace();
+    const auto layout = wasm::compute_section_layout(m);
+    using namespace wasm::symbol_flags;
+    m.linking->symbols = {
+        {wasm::symbol_kind::function, binding_global | visibility_hidden, "fn_hidden", 0, 0, 0, 0, 0},
+        {wasm::symbol_kind::data, binding_common, "data_common", 0, 0, 0, 16, 2},
+        {wasm::symbol_kind::section, binding_local, {}, layout.custom_indices[0], 0, 0, 0, 0},
+    };
+    obj::object o;
+    o.name = "vis.o";
+    o.arch = obj::target::wasm32;
+    o.wasm = std::move(m);
+    auto encoded = wasm::write_object(o);
+    check(encoded.has_value(), "encode hidden/common/section wasm object");
+    if (encoded) {
+      const std::array<obj::archive::member_input, 1> in = {{{"vis.o", as_sv(*encoded)}}};
+      auto ar = obj::archive::write(in);
+      check(ar.has_value(), ar ? "archive::write hidden/common/section" : ar.error());
+      if (ar) {
+        auto parsed = obj::archive::read(*ar, "vis.a", obj::archive::flavor::gnu);
+        check(parsed.has_value(), "archive::read hidden/common/section");
+        if (parsed) {
+          check(parsed->symbols.size() == 2, "hidden + common indexed, section excluded");
+          check(parsed->symbols.count("fn_hidden") == 1, "visibility_hidden symbol indexed in archive");
+          check(parsed->symbols.count("data_common") == 1, "binding_common symbol indexed in archive");
+        }
+      }
+    }
+  }
+
+  // Embedded NUL byte in nonlocal Wasm symbol name rejected
+  {
+    std::string nul_name("bad\0sym", 7);
+    const auto nul_obj = make_simple_wasm_obj(false, nul_name, wasm::symbol_flags::binding_global);
+    const std::array<obj::archive::member_input, 1> bad_nul = {{{"nul.o", as_sv(nul_obj)}}};
+    auto nul_err = obj::archive::write(bad_nul);
+    check(!nul_err.has_value() && nul_err.error().contains("NUL"),
+          "archive::write rejects embedded NUL in nonlocal Wasm symbol name");
+  }
 }
 
 // Build oracle wasm32 relocatable object:
@@ -623,7 +1094,7 @@ void test_wasm_archives() {
 // - defines: our_compute(i32)->i32 = ext_fn(arg) + my_val (40),
 //            read_ptr()->i32 = **(&my_ptr) (= my_val = 40),
 //            data: my_val = 40, my_ptr = &my_val (R_WASM_MEMORY_ADDR_I32).
-bytes build_oracle_wasm32_obj() {
+std::expected<bytes, std::string> build_oracle_wasm32_obj() {
   wasm::module m;
   m.types.push_back({{wasm::val_type::i32()}, {wasm::val_type::i32()}});  // type 0
   m.types.push_back({{}, {wasm::val_type::i32()}});                       // type 1
@@ -694,11 +1165,11 @@ bytes build_oracle_wasm32_obj() {
   o.name = "ycxx_w32.o";
   o.arch = obj::target::wasm32;
   o.wasm = std::move(m);
-  return *wasm::write_object(o);
+  return wasm::write_object(o);
 }
 
 // Build oracle wasm32 archive member: lib_add_ten(i32)->i32 = arg + 10.
-bytes build_oracle_wasm32_lib_member() {
+std::expected<bytes, std::string> build_oracle_wasm32_lib_member() {
   wasm::module m;
   m.types.push_back({{wasm::val_type::i32()}, {wasm::val_type::i32()}});
   m.imports.push_back({"env", "__linear_memory", wasm::external_kind::memory, 0, {},
@@ -715,13 +1186,13 @@ bytes build_oracle_wasm32_lib_member() {
   o.name = "lib_w32_member.o";
   o.arch = obj::target::wasm32;
   o.wasm = std::move(m);
-  return *wasm::write_object(o);
+  return wasm::write_object(o);
 }
 
 // Build oracle wasm64 relocatable object exercising memory64, table64, call_indirect, __stack_pointer,
 // WASM_INIT_FUNCS, WASM_COMDAT_INFO, WASM_SYM_EXPLICIT_NAME, R_WASM_MEMORY_ADDR_I64/SLEB64,
 // R_WASM_TABLE_INDEX_SLEB64, R_WASM_TABLE_NUMBER_LEB, R_WASM_TYPE_INDEX_LEB, R_WASM_GLOBAL_INDEX_LEB.
-bytes build_oracle_wasm64_obj() {
+std::expected<bytes, std::string> build_oracle_wasm64_obj() {
   wasm::module m;
   m.types.push_back({{wasm::val_type::i64()}, {wasm::val_type::i64()}});  // type 0
   m.types.push_back({{}, {}});                                            // type 1
@@ -854,11 +1325,11 @@ bytes build_oracle_wasm64_obj() {
   o.name = "ycxx_w64.o";
   o.arch = obj::target::wasm64;
   o.wasm = std::move(m);
-  return *wasm::write_object(o);
+  return wasm::write_object(o);
 }
 
 // Build oracle wasm64 archive member: lib_add_hundred64(i64)->i64 = arg + 100.
-bytes build_oracle_wasm64_lib_member() {
+std::expected<bytes, std::string> build_oracle_wasm64_lib_member() {
   wasm::module m;
   m.types.push_back({{wasm::val_type::i64()}, {wasm::val_type::i64()}});
   m.imports.push_back({"env", "__linear_memory", wasm::external_kind::memory, 0, {},
@@ -881,7 +1352,7 @@ bytes build_oracle_wasm64_lib_member() {
   o.name = "lib_w64_member.o";
   o.arch = obj::target::wasm64;
   o.wasm = std::move(m);
-  return *wasm::write_object(o);
+  return wasm::write_object(o);
 }
 
 bool write_file(const std::filesystem::path& path, std::span<const std::uint8_t> data) {
@@ -904,10 +1375,18 @@ int emit_oracle_fixtures(const std::filesystem::path& dir) {
   const auto w32_lib_member = build_oracle_wasm32_lib_member();
   const auto w64 = build_oracle_wasm64_obj();
   const auto w64_lib_member = build_oracle_wasm64_lib_member();
+  if (!w32 || !w32_lib_member || !w64 || !w64_lib_member) {
+    const std::string& err = !w32 ? w32.error()
+                           : !w32_lib_member ? w32_lib_member.error()
+                           : !w64 ? w64.error()
+                                  : w64_lib_member.error();
+    std::println(std::cerr, "failed to encode oracle object: {}", err);
+    return 1;
+  }
 
   auto as_sv = [](const bytes& b) { return std::string_view(reinterpret_cast<const char*>(b.data()), b.size()); };
-  const std::array<obj::archive::member_input, 1> w32_ar_in = {{{"lib_w32_member.o", as_sv(w32_lib_member)}}};
-  const std::array<obj::archive::member_input, 1> w64_ar_in = {{{"lib_w64_member.o", as_sv(w64_lib_member)}}};
+  const std::array<obj::archive::member_input, 1> w32_ar_in = {{{"lib_w32_member.o", as_sv(*w32_lib_member)}}};
+  const std::array<obj::archive::member_input, 1> w64_ar_in = {{{"lib_w64_member.o", as_sv(*w64_lib_member)}}};
   auto w32_ar = obj::archive::write(w32_ar_in);
   auto w64_ar = obj::archive::write(w64_ar_in);
   if (!w32_ar || !w64_ar) {
@@ -915,8 +1394,8 @@ int emit_oracle_fixtures(const std::filesystem::path& dir) {
     return 1;
   }
 
-  if (!write_file(dir / "ycxx_w32.o", w32) || !write_file(dir / "libycxx_w32.a", *w32_ar) ||
-      !write_file(dir / "ycxx_w64.o", w64) || !write_file(dir / "libycxx_w64.a", *w64_ar)) {
+  if (!write_file(dir / "ycxx_w32.o", *w32) || !write_file(dir / "libycxx_w32.a", *w32_ar) ||
+      !write_file(dir / "ycxx_w64.o", *w64) || !write_file(dir / "libycxx_w64.a", *w64_ar)) {
     std::println(std::cerr, "failed to write oracle fixtures to {}", dir.native());
     return 1;
   }
@@ -987,6 +1466,7 @@ int main(int argc, char** argv) {
   test_leb128();
   test_wasm3_canonical_and_relocs();
   test_malformed_inputs();
+  test_section_ordering_and_empty_sections();
   test_wasm_archives();
-  return ycxx::unit::result("wasm_obj");
+  return ycxx::unit::result("unit.wasm_obj");
 }

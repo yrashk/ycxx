@@ -6,8 +6,23 @@ find_program(YCXX_WASM_VALIDATE wasm-validate)
 find_program(YCXX_WASM_LD wasm-ld)
 find_program(YCXX_WASMTIME wasmtime)
 find_program(YCXX_WASM_CLANGXX NAMES clang++-23 clang++)
-if(YCXX_WASM_VALIDATE AND YCXX_WASM_LD AND YCXX_WASMTIME AND YCXX_WASM_CLANGXX)
-  set(_wasi_libc "${CMAKE_SOURCE_DIR}/../.cache/wasi-sdk/wasi-sysroot-34.0/lib/wasm32-wasip1/libc.a")
+set(YCXX_WASI_SYSROOT "" CACHE PATH "Optional path to WASI sysroot for WebAssembly oracle archive tests")
+set(_wasm_clang_ok FALSE)
+if(YCXX_WASM_CLANGXX)
+  execute_process(
+    COMMAND ${YCXX_WASM_CLANGXX} --target=wasm64-unknown-unknown -dM -E -x c++ /dev/null
+    RESULT_VARIABLE _wasm_clang_rc
+    OUTPUT_QUIET ERROR_QUIET)
+  if(_wasm_clang_rc EQUAL 0)
+    set(_wasm_clang_ok TRUE)
+  endif()
+endif()
+if(YCXX_WASM_VALIDATE AND YCXX_WASM_LD AND YCXX_WASMTIME AND _wasm_clang_ok)
+  if(YCXX_WASI_SYSROOT)
+    set(_wasi_libc "${YCXX_WASI_SYSROOT}/lib/wasm32-wasip1/libc.a")
+  else()
+    set(_wasi_libc "${PROJECT_SOURCE_DIR}/../.cache/wasi-sdk/wasi-sysroot-34.0/lib/wasm32-wasip1/libc.a")
+  endif()
   add_test(NAME unit.wasm_obj_oracle
     COMMAND ${CMAKE_COMMAND}
       -DWRITER=$<TARGET_FILE:unit_wasm_obj>
