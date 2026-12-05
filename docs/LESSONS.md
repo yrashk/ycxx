@@ -2193,6 +2193,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `::new (p) T(x)`, `delete new T(x)` and `new T[n]` on their own.
   - Learned on #329.
 
+- **A user-generated static assertion can fail before rendering the message.** The location
+  of an unsupported message expression differs from the assertion diagnostic. Matching only
+  an exit code counts both as the same result.
+  - Do: put the assertion and message expression on separate lines and verify the error
+    locations. Compare the rendered diagnostic before and after shifting the data pointer or
+    changing the reported length.
+  - Learned on #2326.
+
 - **A local oracle run can pass by skipping the oracle.** On #2135, two new reject tests passed
   locally and failed CI's oracle job. A container restart had removed Clang 23 (apt-installed
   `clang-23` does not survive one), and `tools/test` skips a missing compiler unless told not to.
