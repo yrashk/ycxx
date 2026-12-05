@@ -717,6 +717,21 @@ auto Sema::canonical_clang_class_argument(TemplateArg arg) -> TemplateArg {
 auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at,
                              std::optional<u32> written_end, bool directly_named, bool* alias_constraint_failed,
                              bool replay_partial_alias, bool record_spelling) -> std::optional<QualType> {
+  // `cpv<Vs...>` for `template <class F, class... Vs>`: a pack expansion for a parameter that is
+  // not a pack. The specialization keeps the arguments as written until substitution matches
+  // them to the parameters ([temp.arg.general]/4, [temp.variadic]/5, #2577).
+  if (tmpl.kind == ast::DeclKind::class_) {
+    const auto params = ins().seqs.elements(tmpl.template_params);
+    Templates t = templates();
+    const auto written = t.flatten(args);
+    if (t.misplaced_expansion(params, written)) {
+      if (!t.expansion_prefix_fits(params, written)) {
+        diag(at, Diag::template_args_mismatch, w_->entities.rec(tmpl.entity).name);
+        return std::nullopt;
+      }
+      return types().class_type(class_specialization(tmpl.entity, written));
+    }
+  }
   auto full = template_arguments(tmpl, args, at);
   if (!full) return std::nullopt;
   if (tmpl.kind == ast::DeclKind::type_alias) {
