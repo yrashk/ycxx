@@ -293,6 +293,12 @@ them in reverse order. A selected arm may call a potentially throwing function i
 without unwind cleanups, where an exception would terminate
 ([#1879](https://github.com/yrashk/ycxx/issues/1879)).
 
+A temporary with a destructor can be created in an operand of `&&`, `||` or `?:` that runs only
+on some paths, as in `!tail && !ends(s).empty()`. It is destroyed at the end of the
+full-expression, or during unwinding, only if it was created. The source of a trivial copy
+assignment can be a selection, as in `out[g] = c ? Cap{…} : Cap{…}`.
+[#740](https://github.com/yrashk/ycxx/issues/740)
+
 A native by-value return can construct the result directly from a nonthrowing built-in
 conditional, including a checked copy from a same-class lvalue, `const` or not
 (`c ? cref : T()` is a `const T`).

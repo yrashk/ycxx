@@ -1127,6 +1127,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     editing a compound gate. (`is_aggregate` looks at access since #2531.)
   - Learned on #2530.
 
+- **A fact that bails out on a case may be computed before the data for that case exists.**
+  `class_trivial_copyability` gave up on constrained special members, so `std::pair`'s trivial
+  copyability was "not supported yet". That blocked `<chrono>` and `<regex>` matching. The
+  eligibility it needed was already computed, by `eligible_special_members`. But the class
+  completion code called it after recording the facts. Swapping the two calls was half the fix.
+  Twelve oracle probes then found the one place where GCC 16 and Clang 23 differ: a kind none of
+  whose declarations is satisfied. That difference became a `-fcompat=clang` row before any
+  test depended on it.
+  - Do: when a computed fact refuses a case, grep for a pass that already computes what it needs,
+    and check the call order at each completion site. Before choosing the rule, probe both
+    oracles on the edge cases: all declarations unsatisfied, a deleted declaration that is more
+    constrained, and the declaration reached through a subobject.
+  - Learned on #2077.
+
 - **Reduce a header regression from a copy of the header, and require the one error alone.**
   `<expected>`'s "IR is ill-formed" (#2564) did not reproduce in hand-written look-alikes of
   `__swap_value_with_error` (union members, `construct_at`, try/catch, the lambda). A line delta
@@ -1821,6 +1835,42 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     variable.
   - Learned on #340.
 
+- **A peer coroutine's promise can be initialized from the coroutine's arguments.** The
+  coroutine-handle peer test read garbage promise values (3, then 41) under Clang. GCC 16.2 and
+  Clang 23 both initialize an aggregate promise from the coroutine's arguments with parentheses,
+  where [dcl.fct.def.coroutine] looks for a viable constructor. A promise with no user-provided
+  constructor took the `limit` argument as its first member.
+  - Do: give promise types in peer files a user-provided default constructor unless the test is
+    about promise construction. Record the aggregate case in `docs/compatibility.toml` with the
+    front-end slice.
+  - Learned on #318.
+
+- **An oracle accepting a value does not show what it computes from it.** A probe showed GCC and
+  Clang both accept `__builtin_coro_promise(p, 3, false)`, and #318 first allowed any alignment
+  with offsets rounded up to a multiple of it. A run test of the offsets showed that both give 16
+  for 3, not 18, and that they disagree with each other from 20 upwards.
+  - Do: when relaxing a check because the oracles accept an input, print what each computes from
+    a range of such inputs before choosing the behaviour.
+  - Learned on #318.
+
+- **Delete a "not supported yet" gate and test before writing the feature behind it.** `<regex>`
+  failed only on `enum { … } kind = __chr;`. The issue was filed as a missing parser form. But
+  `enum_declarators` already parsed and declared the declarators of named enumerations, in a
+  namespace and in a class. A four-line gate rejected them only for unnamed ones, a guard left
+  from when unnamed enumerations were first added. Removing it was the whole fix.
+  - Do: when a diagnostic says "not supported yet", find the gate that emits it, remove it in a
+    scratch build, and run the form and its neighbours before designing anything.
+  - Learned on #2595.
+
+- **A disambiguation rule that lists tokens should list the whole grammar class.**
+  `Parser::params_ahead` reads `T(x)` inside `S s(T(x))` as an initializer when `x` begins with
+  a literal, `+` or `-`, which no declarator can start with. It did not know the other expression
+  keywords, so `const month_day __v(month(static_cast<unsigned>(r.m)), …);` in `<chrono>`
+  declared a function (#2598). Each such case was added only when a header met it.
+  - Do: when a rule says "no declarator begins with X", check [dcl.decl.general] and list every
+    token that cannot begin one, with a test for each.
+  - Learned on #2598.
+
 ## Evidence and tests
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
@@ -1835,6 +1885,27 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a layout fact differs between a class as a base and as a complete object, test it as
     a member, an array element, a `[[no_unique_address]]` member and a base.
   - Learned on #2542.
+
+- **Check which node reaches the lowering before writing a branch for it.** On #740,
+  `out[g] = c ? Cap{…} : Cap{…}` failed in `class_source`. A new branch in `assign_class` for a
+  conditional right operand built cleanly and changed nothing: sema binds the trivial copy
+  assignment's reference parameter first, so the operand reaching IR was a `Materialize` of the
+  conditional, lowered by `materialize`. One rebuild cycle was lost. The fix went into
+  `materialize`, which also covers every other temporary materialized from a selection.
+  - Do: before adding a lowering case, print the node kind at the failing site, or read the sema
+    function that builds the node, and fix the most general place that sees it.
+  - Learned on #740.
+
+- **When a header error does not reproduce by hand, vary the caller before the callee.**
+  `<filesystem>`'s "default arguments of templates are not supported yet" sat on
+  `path::string<C, T, A>(const A& = A())`. Six hand-written callees with the same default all
+  compiled, because each was called from an ordinary function. A line delta of the header ran for
+  over an hour. Moving the same call into a function template reproduced it at once. The header
+  makes the call from `operator<<`, a template, with dependent explicit arguments.
+  - Do: when a callee copied from a header works, rewrite the call the way the header makes it: in a
+    template definition, with dependent or explicit arguments, through an object or a qualified
+    name. Do this before starting a delta reduction.
+  - Learned on #2596.
 
 - **A broad gate can hide a wider gap than the issue that names it.** #1780 listed "the implicit
   copy assignment of classes with virtual bases" as its last step. The gate behind it,

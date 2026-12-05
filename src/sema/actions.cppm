@@ -1515,6 +1515,7 @@ public:
   // (`unique-object-representations-members` in docs/compatibility.toml).
   std::optional<bool> unique_representation(QualType type);
   Ex builtin_clear_padding(std::span<const Ex> args, u32 begin, u32 end);
+  Ex builtin_coro_call(lex::BuiltinFunction function, std::vector<Ex> args, u32 begin, u32 end);
   bool value_bits(QualType type, u64 offset, std::vector<u8>& value);
   // An unnamed bit-field, `: 0` included, which is not a member ([class.bit]); an anonymous
   // struct or union member also has no name, but has class type.
@@ -3603,11 +3604,29 @@ public:
   // expansion), in phase one. In a lambda's body the name can be an enclosing context's local, kept
   // in that context's table, or an init-capture ([expr.prim.lambda.capture]).
   bool is_function_pack_pattern(NameId name);
+  // A template parameter pack that the declared type of function parameter pack `name` of the
+  // definition being analysed expands (`T` for `T... s`, a generic lambda's invented parameter for
+  // `auto... s`); none for another name. A pattern that names `s` only where its type does not
+  // keep it, `decltype(s)...`, stands for its expansion by that pack (#2576).
+  std::optional<PackRef> function_pack_template_pack(NameId name);
   // The pack expansions this definition has (phase one), for its instantiations.
   std::vector<Expansion> expansions;
   // Whether a type or argument names a parameter pack, as a pack expansion's pattern must
   // ([temp.variadic]/5).
   bool names_pack(QualType t) { return names_pack(templates().type_arg(t)); }
+  // Whether `args` name a parameter pack, outside the expansions within them, that `t` does not.
+  bool drops_unexpanded_pack(std::span<const TemplateArg> args, QualType t) {
+    std::vector<std::pair<u16, u16>> named, kept;
+    for (const TemplateArg& a : args) templates().params_in(a, named, false);
+    if (named.empty()) return false;
+    templates().params_in(t, kept, false);
+    for (auto [d, i] : named)
+      if (!std::ranges::contains(kept, std::pair(d, i)))
+        for (const auto& scope : template_scopes)
+          for (const ast::TemplateParamSema& p : scope)
+            if (p.depth == d && p.index == i && p.pack) return true;
+    return false;
+  }
   bool names_pack(const TemplateArg& a) {
     std::vector<std::pair<u16, u16>> refs;
     templates().params_in(a, refs, false);
@@ -3618,8 +3637,10 @@ public:
     return false;
   }
   // `args` with the expansions whose packs are bound here expanded ([temp.variadic]/8); none when
-  // there is none such.
-  std::optional<std::vector<TemplateArg>> expand_bound(std::span<const TemplateArg> args, bool expand_empty = false) {
+  // there is none such. An element of an alias-id that drops the pack (#2575) whose arguments do
+  // not fit the alias is diagnosed at `at` and sets `failed`.
+  std::optional<std::vector<TemplateArg>> expand_bound(std::span<const TemplateArg> args, bool expand_empty = false,
+                                                       bool* failed = nullptr, u32 at = 0) {
     Templates t = templates();
     bool any = false;
     std::vector<TemplateArg> out;
@@ -3630,7 +3651,14 @@ public:
         continue;
       }
       auto xs = t.substitute_expansion(a, template_args);
-      if (!xs) return std::nullopt;
+      if (!xs) {
+        const TemplateArg pattern = t.pattern_of(a);
+        if (failed && pattern.kind == TemplateArgKind::type && types().kind(pattern.type) == TypeKind::deferred_alias) {
+          diag(at, Diag::template_args_mismatch, w_->entities.rec(types().rec(pattern.type).entity).name);
+          *failed = true;
+        }
+        return std::nullopt;
+      }
       out.insert(out.end(), xs->begin(), xs->end());
       any = true;
     }

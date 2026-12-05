@@ -4005,6 +4005,13 @@ std::optional<NodeId> AtItem::replay_function_default(sema::Sema& caller, const 
     all.levels[params.front().depth] = replay.template_args.levels[params.front().depth];
     replay.template_args = std::move(all);
   }
+  // In a template's definition, a call with dependent template arguments (`p.string<C>()`)
+  // instantiates the default when the call is instantiated ([temp.inst]/12): it stays dependent
+  // (#2596).
+  if (caller.in_pattern() && std::ranges::any_of(replay.template_args.levels, [&](const auto& level) {
+        return std::ranges::any_of(level, [&](const auto& a) { return a && caller.dependent(*a); });
+      }))
+    return std::nullopt;
   replay.push_scope();
   const auto written_params = seqs.elements(decl->params);
   auto default_param = std::ranges::find_if(written_params, [&](const ast::ParamSema& param) {
@@ -10783,10 +10790,11 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
   built.friends = std::move(c.friends);
   built.adl_friends = std::move(c.adl_friends);
   if (const auto head = class_heads_.find(k); head != class_heads_.end()) built.is_final = head->second.is_final;
-  // Classify the written declarations before special_members appends implicit ones.
+  // Classify the written declarations before special_members appends implicit ones, and after
+  // their eligibility is known ([special]/6, [class.prop]/1).
+  eligible_special_members(k, spec, built, point);
   if (member_declarations_valid) record_trivial_copyability(k, spec, built, point);
   std::vector<engine::Diagnostic> diags;
-  eligible_special_members(k, spec, built, point);
   special_members(k, spec, built, built.union_ || !built.bases.empty() ? &diags : nullptr, nullptr, point);
   for (engine::Diagnostic& d : diags)
     if (built.union_ || !std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
