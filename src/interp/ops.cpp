@@ -823,6 +823,7 @@ struct Ops {
 
   static Flow eh__match(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow eh__ptr(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow catch__object(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow catch__begin(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow catch__end(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow coro__begin(M& m, Frame&, N n) { return m.unsupported(n); }
