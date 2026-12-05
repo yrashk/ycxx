@@ -3932,10 +3932,15 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   on another parameter (`U...[sizeof(T) - 1]`, `U...[pos_v<rm_t<T>> - 1]`, as `<functional>`'s
   `bind` has) is `template_value`'s placeholder, and the alias is read again in each
   specialization (#2100; `tests/own/templates/pack-index/dependent-index-member-alias.run.cpp`).
-- Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#297), dependent index
-  arithmetic such as `T...[sizeof...(T) - 1]` in a type in a signature (#209; in a body, and for
-  a non-type pack's element, it works), and the `DT <expression> E` encoding of `decltype(t...[I])`
-  in a signature, which is mangled as the type it names (#1802).
+- An index that is another value-dependent expression (`Ts...[J::value]`, `Ts...[idx<J>]`,
+  `T...[sizeof...(T) - 1]`) is kept as a `VDep*` value, as a template argument's is, so it works in
+  a return type, a default template argument and a noexcept-specifier (libycxx's `variant`). Its
+  symbol writes the expression (`srT_5value`, `3idxIT_E`, `misZT_Li1E`), as GCC and Clang do
+  (#297; `tests/own/templates/pack-index/dependent-index-signature.run.cpp`,
+  `tests/own/abi/pack-index-signatures.run.cpp`).
+- Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#2618), and the
+  `DT <expression> E` encoding of `decltype(t...[I])` in a signature, which is mangled as the type
+  it names (#1802).
 
 ## Functional conversions with pack expansions (#915)
 
@@ -7165,10 +7170,14 @@ values, end to end; results match Clang's bit for bit.
   (`Evaluator::closure_callee` for the part being analysed, `Program::closure_ir` otherwise),
   and closure members are constexpr. The interpreter evaluates closure objects (#338); captures by
   reference wait on it (#262).
-- Tests: `tests/own/lambda/p3-*` (33 spec-only + 6 own, one an ABI test against Clang objects):
-  all but 6 pass; those are XFAIL (default arguments #300,
-  dependent `decltype` #199, a generic lambda's conversion #339, explicit
-  template arguments #347).
+- Explicit template arguments work on named call operators, including
+  `f.operator()<3>()` and `f.template operator()<3>()` (#347). An explicit empty list
+  selects only template candidates.
+- Generic lambda calls can use a default such as `T::member` or `sizeof(T)` for an
+  omitted non-type template argument (#2438).
+- The `tests/own/lambda/p3-*` tests cover these calls and include an ABI test against Clang
+  objects. Expected failures include default arguments (#300), dependent `decltype` (#199)
+  and generic lambda conversions (#339).
 - **Packs:** `auto... xs` invents a template parameter pack and `[]<class... Ts>(Ts... xs)`
   declares one; a specialization's parameters are the pack's elements (`open_generic`), and the
   body's expansions are those its definition recorded (`GenericClosure::expansions`, kept in the

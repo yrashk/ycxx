@@ -645,6 +645,7 @@ coverage_tests = [
   'own/static-locals/dtor-order.run.cpp',
   'own/static-locals/inline.run.cpp',
   'own/static-locals/mixed.run.cpp',
+  'own/static-locals/constexpr-static-address.run.cpp',
 ]
 probe = '''
 int calls = 0;
@@ -652,7 +653,7 @@ int init() { return ++calls; }
 int get() { static int v = init(); return v; }
 int main() { get(); return (get() == 1 && calls == 1) ? 0 : 1; }
 '''
-issues = [124, 372]
+issues = [124, 372, 374]
 note = "inline functions' statics are per unit; the guard is always called"
 
 [[feature]]
@@ -1065,9 +1066,10 @@ status = 'partial'
 coverage_tests = [
   'own/lambda/p3-template-lambda.run.cpp',
   'own/lambda/p3-template-explicit-args.run.cpp',
+  'own/lambda/p3-dependent-template-defaults.run.cpp',
   'own/lambda/p3-review-requires.run.cpp',
 ]
-note = 'not yet explicit template arguments or requires-clauses'
+note = 'Explicit call operators and dependent template defaults are covered. Generic lambda requires-clauses remain a gap.'
 issues = [347, 350]
 probe = '''
 int main() { auto f = []<class T>(T x) { return sizeof(T) + x; }; return f(0) == sizeof(int) ? 0 : 1; }
@@ -1220,8 +1222,9 @@ clauses = ['dcl', 'dcl.pre', 'dcl.spec', 'dcl.spec.general', 'dcl.stc', 'dcl.fct
 std = 'C++98'
 core = true
 status = 'done'
-issues = [179, 180, 222, 433, 449]
-note = 'includes grouped function-pointer declarations with qualified names and nested pointer parameters'
+coverage_tests = ['own/declarators/functional-cast-multiplication.run.cpp']
+issues = [179, 180, 222, 433, 449, 1881]
+note = 'Includes grouped function-pointer declarations with qualified names and nested pointer parameters, and multiplication after a functional cast in a direct initializer.'
 probe = '''
 typedef unsigned long ul; const volatile int cv = 1; char s[] = "ab";
 int main() { ul x = cv; int* const p = nullptr; return (x == 1 && sizeof s == 3 && !p) ? 0 : 1; }
@@ -2342,7 +2345,10 @@ std = 'C++98'
 core = true
 status = 'partial'
 issues = [263, 241, 209]
-coverage_tests = ['own/temp-local/namespace-qualified-template-name.reject.cpp']
+coverage_tests = [
+  'own/temp-local/namespace-qualified-template-name.reject.cpp',
+  'own/temp-local/class-template-parameter-name.reject.cpp',
+]
 probe = '''
 template<class T> struct H { using type = int; };
 template<class T> typename H<T>::type g(T) { return 0; }
