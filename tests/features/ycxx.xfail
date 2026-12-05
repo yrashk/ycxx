@@ -127,7 +127,6 @@ draft/dcl/enum.udecl-1.accept.cpp 'enum' not supported yet
 draft/dcl/enum.udecl-3.reject.cpp errors elsewhere: 'enum' not supported yet
 draft/dcl/namespace.udecl-1.accept.cpp 'enum' not supported yet
 draft/dcl/namespace.udecl-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/dcl/namespace.udecl-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/namespace.udecl-8.reject.cpp errors elsewhere: 'namespace' not supported yet
 draft/dcl/namespace.udecl-9.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/except/except.pre-3.accept.cpp 'class' not supported yet
@@ -169,7 +168,6 @@ draft/expr/expr.prim.lambda.capture-7.reject.cpp errors elsewhere: '=' not suppo
 draft/expr/expr.prim.lambda.closure-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/expr/expr.prim.lambda.closure-6.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.closure-7.reject.cpp errors elsewhere: overloading 'g' not supported yet
-draft/expr/expr.prim.lambda.general-1.accept.cpp@darwin-arm64 the SDK's <math.h> under libycxx's <cmath> does not compile yet (#349)
 draft/expr/expr.prim.lambda.general-2.accept.cpp 'auto' not supported yet
 draft/expr/expr.prim.lambda.general-3.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.general-4.accept.cpp 'auto' not supported yet
