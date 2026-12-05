@@ -5,7 +5,6 @@ fingerprint = "9f60c71e26b49902"
 reason = 'Supply the comparison category and check that the written operator< wins over the rewritten candidate.'
 kind = 'run'
 prepend = '#include <compare>'
-xfail = 'The original native fixture stops at the missing comparison category (#2580).'
 replace = [
     { from = 'bool b = S() < S();', to = '''bool operator<(const S&, const S&) { return true; }
 
