@@ -2419,7 +2419,7 @@ public:
         if (member->flags & decl_flag::template_) return std::nullopt;
         return member->type;
       }
-      if (entity.name == name) return types().class_type(naming);
+      if (!entity.typedef_class_name && entity.name == name) return types().class_type(naming);
       const ClassRec incomplete;
       return class_body_type(naming, incomplete, name, at, ClassBodyLookup::qualified_class, /*type_only=*/true).type;
     }

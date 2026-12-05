@@ -99,7 +99,8 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
             found && !found->ambiguous &&
             (found->nested_type == EntityId::none || found->enumerator != EntityId::none))
           return std::nullopt;
-      if (c.name == name && enclosing_class(current_class) != EntityId::none) return types().class_type(current_class);
+      if (!c.typedef_class_name && c.name == name && enclosing_class(current_class) != EntityId::none)
+        return types().class_type(current_class);
       if (auto r = nested_member(current_class, name, true)) {
         if (!aliases && w_->entities.rec(r->first.entity).kind == EntityKind::type_alias) return std::nullopt;
         return r->first.type;
@@ -120,7 +121,8 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
       }
       // The injected-class-name is declared in the class's own scope ([class.pre]). A nested
       // class's is the only declaration of its name lookup reaches from here ([class.nest]).
-      if ((!prefix_bases.empty() || enclosing_class(current_class) != EntityId::none || c.templ != EntityId::none) &&
+      if (!c.typedef_class_name &&
+          (!prefix_bases.empty() || enclosing_class(current_class) != EntityId::none || c.templ != EntityId::none) &&
           c.name == name)
         return types().class_type(current_class);
       if (c.kind == EntityKind::class_) {
@@ -274,7 +276,7 @@ auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, s
         return;
       }
     }
-    if (c.kind == EntityKind::class_ && c.name == name && (!before_parameter || cls != naming)) {
+    if (!c.typedef_class_name && c.kind == EntityKind::class_ && c.name == name && (!before_parameter || cls != naming)) {
       hits.push_back({types().class_type(cls), cls, cls, ast::Access::public_, true, path});
       return;
     }
