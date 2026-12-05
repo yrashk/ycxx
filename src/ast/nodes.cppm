@@ -213,6 +213,16 @@ enum class BuiltinOp : u8 {
   // alignment; the rest are `size_t` literals, in threes, each a byte offset, a byte count and
   // the mask of the bits to clear in each byte.
   clear_padding,
+  // `__builtin_return_address(n)` and `__builtin_frame_address(n)`: the one operand is the level
+  // `n`, an `unsigned int` literal.
+  return_address, frame_address,
+  // `__builtin_coro_*` on a coroutine frame's header (`CoroutineFrameHeader`, #318). Each takes the
+  // frame (or, for `coro_promise`, the frame or the promise) as a `void*`, then a `ptrdiff_t`
+  // literal: the byte offset of the word it reads (`coro_done`: the resume function, which is null
+  // once the coroutine is suspended at its final suspend point; `coro_resume`, `coro_destroy`: the
+  // function they call with the frame), or for `coro_promise` the signed offset from its operand to
+  // the result.
+  coro_done, coro_resume, coro_destroy, coro_promise,
 };
 struct BuiltinCall {
   ExprInfo info;
@@ -638,6 +648,9 @@ struct MemberInit {
   // A variant member of the anonymous union `field` holds ([class.union.anon]): its index in
   // that union, which this initializes, with `type` its type; ~0u for `field` itself.
   u32 variant = ~0u;
+  // With `field` ~0u: 1 for the virtual base of class `type`, 0 for the direct nonvirtual base.
+  // A class can have both (#2511).
+  u32 virtual_ = 0;
 };
 
 // A delegating constructor initializes the same complete object before its body ([class.base.init]).
@@ -655,6 +668,7 @@ struct DestroyMember {
   u32 field;
   QualType type;  // the member's declared type; an array's elements are destroyed last first
   EntityId destructor;
+  u32 virtual_ = 0;  // with `field` ~0u, as for `MemberInit`
 };
 
 // The dynamic initialization of a namespace-scope variable ([basic.start.dynamic]), a statement

@@ -48,8 +48,9 @@ On macOS:
   packs preceded by an ordinary template parameter.
   [#890](https://github.com/yrashk/ycxx/issues/890)
 - Pack expansions can have packs that appear only inside `decltype`, as in
-  `tuple<decltype(get<I>(u))...>`, in function bodies, generic lambdas and member aliases of
-  class templates. [#1819](https://github.com/yrashk/ycxx/issues/1819)
+  `tuple<decltype(get<I>(u))...>` and `common_type_t<decltype(s)...>` for a function parameter
+  pack `s`, in function bodies, generic lambdas and member aliases of class templates.
+  [#1819](https://github.com/yrashk/ycxx/issues/1819) [#2576](https://github.com/yrashk/ycxx/issues/2576)
 - Namespace variable template initializers can recurse with a dependent integral argument such
   as `extent<T, I - 1>`. [#1091](https://github.com/yrashk/ycxx/issues/1091)
 - Fixed braced initializer lists can use this replay while inferring a scalar array's bound.
@@ -58,6 +59,9 @@ On macOS:
   members can pass any value-dependent expression as a template argument, such as the member
   call in `bc<!value<T>.stop_possible()>::value`.
   [#2133](https://github.com/yrashk/ycxx/issues/2133)
+- A pack expansion can name its pack only through an alias template that drops it, as in
+  `regular_invocable<F, repeat<T, I>...>` with `using repeat = T`, anywhere a pattern can be
+  written. [#2575](https://github.com/yrashk/ycxx/issues/2575)
 
 ## Deduction
 
@@ -75,6 +79,10 @@ at namespace scope, including `explicit` and constrained ones. A guide's result 
 value-dependent conditional argument, such as
 `-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
 [#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
+
+A class template's argument list can expand a pack into parameters that are not packs, as in
+`cpv(Vs&&...) -> cpv<all_t<Vs>...>` for `template <class F, class... Vs> struct cpv`; the
+arguments are matched once the pack is known. [#2577](https://github.com/yrashk/ycxx/issues/2577)
 
 ### Deduction through a base
 
@@ -247,6 +255,20 @@ They can be partially specialized in the class (`template<class T> static conste
 also in a class template. They cannot be explicitly specialized yet.
 [#340](https://github.com/yrashk/ycxx/issues/340) [#1594](https://github.com/yrashk/ycxx/issues/1594)
 
+### Member class templates
+
+A class or class template can define a member class template in its body
+(`template<class T> struct O { template<class U> struct M { … }; };`), also after declaring it
+there. It is used as `O<T>::M<args>` anywhere, and as `M<args>` in the class, its members'
+bodies, its default member initializers and the class's other member classes. Its members see
+both argument lists and the class's injected-class-name, and its friends work as in any class
+template, hidden friends and friend function templates included. Its specializations are
+mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). A class that is not a template can
+also declare one and define it outside, in a namespace that encloses the class
+(`struct L { template<class E> class mapping; }; template<class E> class L::mapping { … };`).
+Not yet: one of a class template defined outside it, and partial and explicit specializations.
+[#340](https://github.com/yrashk/ycxx/issues/340)
+
 ### Static data members defined outside the class
 
 A class template's static data members, and its static data member templates, can be defined
@@ -345,6 +367,10 @@ namespace-scope alias templates. [#1243](https://github.com/yrashk/ycxx/issues/1
 A binary operator chooses among the left operand's member operators and the non-member ones
 together, so a better non-member wins over a viable member, as in `std::cout << "hello "`.
 [#1851](https://github.com/yrashk/ycxx/issues/1851)
+
+The member operators include those a base class declares, unless the derived class hides them,
+so `in >> n` works on a `std::istringstream` and an operator inherited from a base works like an
+own member. [#2453](https://github.com/yrashk/ycxx/issues/2453)
 
 In a template, an operator on a member access or a call whose operand types are dependent, such as
 `a.value == b.value` or `x.base() != y.base()`, also finds operators declared after the template,

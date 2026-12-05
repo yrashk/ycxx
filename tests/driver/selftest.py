@@ -651,5 +651,51 @@ endif()
             self.assertLess(len(skip_ids), len(full_ids))
 
 
+class DiagnosticAudit(unittest.TestCase):
+    def setUp(self):
+        self.audit_tool = runpy.run_path(str(REPO / 'tools/diagnostics/audit'))
+        self.commit = 'a' * 40
+        self.main = 'b' * 40
+        self.evidence = {'commit': self.commit, 'regression': 'tests/daemon/trace.py',
+                         'assertion': 'assert exact_range', 'surfaces': ['terminal']}
+
+    def test_rejects_moving_baseline(self):
+        with self.assertRaisesRegex(ValueError, 'full commit ID'):
+            self.audit_tool['inventory_anchors']('origin/main')
+
+    def test_reporting_path_needs_an_applicable_surface(self):
+        route = {'name': 'example', 'inapplicable': dict.fromkeys(self.audit_tool['SURFACES'], 'reason')}
+        with self.assertRaisesRegex(ValueError, 'at least one applicable reporting surface'):
+            self.audit_tool['covered_surfaces'](route, self.main, {}, {})
+
+    def test_regression_assertion_must_exist_on_main(self):
+        with mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, stdout='unrelated code')):
+            route = {'name': 'example', 'verification': [self.evidence]}
+            proof_source = {(self.commit, self.evidence['regression']): self.evidence['assertion']}
+            with self.assertRaisesRegex(ValueError, f'assertion.*absent.*{self.main}'):
+                self.audit_tool['covered_surfaces'](route, self.main, {}, proof_source)
+
+    def test_verification_reads_a_regression_file(self):
+        route = {'name': 'example', 'verification': [{**self.evidence, 'regression': 'tests/daemon'}]}
+        tree = subprocess.CompletedProcess([], 1, stdout='')
+        with mock.patch('subprocess.run', return_value=tree) as command:
+            with self.assertRaisesRegex(ValueError, 'assertion.*absent'):
+                self.audit_tool['covered_surfaces'](route, self.main, {self.commit: True}, {})
+        self.assertEqual(command.call_args.args[0], ['git', 'cat-file', 'blob', f'{self.commit}:tests/daemon'])
+
+    def test_mapping_a_branch_does_not_review_its_anchor(self):
+        audit = self.audit_tool['audit']
+        one_anchor = {'src/pp/unit.cppm:1:1 catalog-use'}
+        route = {'name': 'example', 'anchors': sorted(one_anchor), 'verification': [self.evidence],
+                 'inapplicable': dict.fromkeys(('lsp', 'json', 'interactive'), 'no channel')}
+        ledger = {'baseline': self.commit, 'route': [route]}
+        snapshot = subprocess.CompletedProcess([], 0, stdout=self.evidence['assertion'])
+        with (mock.patch.dict(audit.__globals__, {'inventory_anchors': lambda _: one_anchor}),
+              mock.patch('subprocess.run', return_value=snapshot)):
+            self.assertEqual(audit(ledger, self.main), (one_anchor, [], 1, 1))
+            ledger['reviewed'] = sorted(one_anchor)
+            self.assertEqual(audit(ledger, self.main), (set(), [], 1, 1))
+
+
 if __name__ == '__main__':
     unittest.main()
