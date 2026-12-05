@@ -1,3 +1,24 @@
+["lex.phases-1"]
+fingerprint = "e8050bf1e3193654"
+reason = "Compare a literal angle header name with a macro-generated header name and ordinary identifier expansion."
+kind = 'pp'
+flags = ['-I.']
+files = {"lex_phase_literal.h" = "int literal_header = 1;\n", "lex_phase_expanded.h" = "int expanded_header = 2;\n"}
+source = '''
+#define lex_phase_literal lex_phase_expanded
+#define ANGLE(name) <name.h>
+
+#include <lex_phase_literal.h>
+#include ANGLE(lex_phase_literal)
+
+int lex_phase_literal = 3;
+'''
+output = '''
+int literal_header = 1;
+int expanded_header = 2;
+int lex_phase_expanded = 3;
+'''
+
 ["lex.pptoken-2"]
 fingerprint = "f907787fc2178233"
 reason = "Prose-derived probe for the single preprocessing numbers 0xe+foo and 1E1, with macros and a spaced control."
@@ -38,6 +59,21 @@ reason = "Prose-derived assertions for equivalent decimal, hexadecimal, and digi
 source = '''
 static_assert(49.625 == 0xC.68p+2);
 static_assert(1.602'176'565e-19 == 1.602176565e-19);
+'''
+
+["lex.ext-1"]
+fingerprint = "0d9e064e2f01316c"
+reason = "Observe a cooked integer literal operator call for 123_km and check the built-in type and value of 12LL."
+source = '''
+#include <type_traits>
+
+constexpr unsigned long long operator""_km(unsigned long long value) {
+  return value * 1000;
+}
+
+static_assert(123_km == 123000);
+static_assert(12LL == 12);
+static_assert(std::is_same_v<decltype(12LL), long long>);
 '''
 
 ["lex.ext-3"]
