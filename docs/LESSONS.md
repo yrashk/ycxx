@@ -1886,6 +1886,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     a member, an array element, a `[[no_unique_address]]` member and a base.
   - Learned on #2542.
 
+- **Check which node reaches the lowering before writing a branch for it.** On #740,
+  `out[g] = c ? Cap{…} : Cap{…}` failed in `class_source`. A new branch in `assign_class` for a
+  conditional right operand built cleanly and changed nothing: sema binds the trivial copy
+  assignment's reference parameter first, so the operand reaching IR was a `Materialize` of the
+  conditional, lowered by `materialize`. One rebuild cycle was lost. The fix went into
+  `materialize`, which also covers every other temporary materialized from a selection.
+  - Do: before adding a lowering case, print the node kind at the failing site, or read the sema
+    function that builds the node, and fix the most general place that sees it.
+  - Learned on #740.
+
 - **When a header error does not reproduce by hand, vary the caller before the callee.**
   `<filesystem>`'s "default arguments of templates are not supported yet" sat on
   `path::string<C, T, A>(const A& = A())`. Six hand-written callees with the same default all
