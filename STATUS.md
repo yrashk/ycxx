@@ -507,6 +507,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   Cancel. With the browser's data saver on, it waits for Start. Every load starts a fresh machine:
   the data disk lives in memory only, and the page deletes the disks earlier versions kept in
   IndexedDB (#2462).
+  The image is published under its hash (`try/image/ycxx-<sha256 prefix>.erofs`) and the SDK
+  under its version (`try/unkernel/<version>/`), and the site's stylesheets and scripts carry
+  `?v=<hash>`, so a browser's cache never mixes two deploys (#2641).
 - `.github/workflows/pages.yml` deploys on pushes to main that change the inputs, after each `ci`
   run on main, daily and by hand, and builds without deploying on pull requests.
 - The design (`site/assets/site.css`, Martian Mono and Instrument Sans in `site/fonts/`) is shared
