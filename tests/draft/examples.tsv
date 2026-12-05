@@ -777,7 +777,7 @@ temp.inst-5	temp.inst	6	source/templates.tex:6807	accept
 temp.inst-6	temp.inst	8	source/templates.tex:6856	reject	
 temp.inst-7	temp.inst	9	source/templates.tex:6878	reject	
 temp.inst-8	temp.inst	10	source/templates.tex:6896	accept	
-temp.inst-9	temp.inst	15	source/templates.tex:6987	skip	fragment: both oracles report errors an incomplete example produces (line 1: use of undeclared identifier 'ydef')
+temp.inst-9	temp.inst	15	source/templates.tex:6987	reject	Check the diagnostic in the default argument that the final call instantiates.
 temp.inst-10	temp.inst	18	source/templates.tex:7025	accept	
 temp.inst-11	temp.inst	19	source/templates.tex:7050	reject	
 temp.inst-12	temp.inst	19	source/templates.tex:7069	skip	ill-formed, no diagnostic required: no verdict to test

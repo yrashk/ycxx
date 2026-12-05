@@ -1102,6 +1102,28 @@ auto ItemAnalysis::native_virtual_definition(EntityId cls, const sema::ClassRec&
   return true;
 }
 
+auto AtItem::visible_member_definition(EntityId f) -> std::optional<ast::DeclSema> {
+  const auto& entities = p_->world().entities;
+  const auto& function = entities.rec(f);
+  const auto name = p_->world().ins.names.spelling(function.name);
+  const auto scope = p_->enclosing_namespace_path(function.scope);
+  const auto limit = namespace_lookup_item();
+  if (entities.rec(function.scope).templ != EntityId::none && !p_->explicitly_specialized(function.scope, limit))
+    return std::nullopt;
+  const bool include_limit = namespace_lookup_includes_item();
+  p_->ask(Program::Probe::declares, name, scope);
+  for (auto [item, ordinal] : p_->named(name)) {
+    if (item > limit || (item == limit && !include_limit)) break;
+    const auto& candidate = p_->items().items[item];
+    if (!p_->in_global_scope(item) || candidate.kind != ItemKind::function ||
+        !p_->ix_->qualified[item] || !Program::passes(*p_->ix_, Program::Probe::declares, scope, item, ordinal)) continue;
+    const DeclId id{p_->id(item), ast::make_decl_ord(ast::DeclClass::syntactic, candidate.names[ordinal].ordinal)};
+    if (const auto declaration = p_->decl_sema(id); declaration && declaration->entity == f &&
+        (declaration->flags & sema::decl_flag::definition)) return declaration;
+  }
+  return std::nullopt;
+}
+
 auto ItemAnalysis::define_member(const DeclSpec& spec, const parse::Declarator& d, ast::DeclSema& sem, bool fn, bool definition, bool has_init) -> bool {
   if (spec.is_static) {
     s_.diag(spec.begin, Diag::static_outside_class);  // [class.static.mfct], [class.static.data]
@@ -2409,8 +2431,33 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
           if (!merge_defaults(params, q_.namespace_members(*d.scope.ns, d.name), sem.entity, d)) return false;
           sem.params = b_.seq(std::span<const ast::ParamSema>(params));
         }
-      } else if (!define_member(spec, d, sem, fn, definition, has_init)) {
-        return false;
+      } else {
+        if (!define_member(spec, d, sem, fn, definition, has_init)) return false;
+        if (fn && std::ranges::any_of(params, [](const ast::ParamSema& param) { return param.default_arg != NodeId::none; })) {
+          // [dcl.fct.default]/6: the definition adds defaults to those of its class declaration.
+          const auto& entities = s_.world().entities;
+          const EntityId cls = entities.rec(sem.entity).scope;
+          const auto* record = p_->classes_.find(cls);
+          const auto member = std::ranges::find(record->members, sem.entity, &sema::MemberDeclRec::entity);
+          // [temp.expl.spec]: an explicit class specialization defines its members like an
+          // ordinary class. GCC still rejects defaults added by those definitions (#354).
+          const bool ordinary_class = entities.rec(cls).templ == EntityId::none ||
+              (s_.compatibility() != ast::Compatibility::gcc && p_->explicitly_specialized(cls, k_));
+          const bool can_add_defaults = !template_ && !member->is_template && ordinary_class;
+          for (std::size_t i = 0; i < params.size(); ++i) {
+            const NodeId earlier = i < member->defaults.size() ? member->defaults[i] : NodeId::none;
+            if (params[i].default_arg != NodeId::none) {
+              if (earlier != NodeId::none || !can_add_defaults) {
+                s_.diag(d.params[i].at, earlier != NodeId::none ? Diag::default_arg_redefined : Diag::default_arg_not_allowed);
+                return false;
+              }
+            } else if (earlier != NodeId::none) {
+              params[i].default_arg = b_.adopt(earlier);
+            }
+          }
+          if (!defaults_trail(params, d.params, d.name_at)) return false;
+          sem.params = b_.seq(std::span<const ast::ParamSema>(params));
+        }
       }
       // The rest of the declarator, its initializer included, is in the class's scope
       // ([basic.scope.class]).

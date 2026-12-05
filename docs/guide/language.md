@@ -48,6 +48,9 @@ The facts in this section apply on macOS.
 
 Functions support default arguments, recursion, operator overloading and calls through pointers.
 
+An out-of-class definition of an ordinary member function can add defaults. Calls after
+that definition see the added defaults together with the ones declared in the class.
+
 Default arguments that depend on template parameters are instantiated only when a call uses
 them. This holds for function templates, member function templates, and members and
 constructors of class templates, including virtual functions.

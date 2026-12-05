@@ -184,6 +184,8 @@ public:
   virtual ast::DeclSema decl_sema(DeclId d) = 0;
   // The written in-class declaration of a member from this unit's class record.
   virtual std::optional<ast::DeclSema> written_member(EntityId) { return std::nullopt; }
+  // An out-of-class definition visible at the expression's source point.
+  virtual std::optional<ast::DeclSema> visible_member_definition(EntityId) { return std::nullopt; }
   // The declaration a class template specialization made of a friend function it defines (#259).
   virtual std::optional<ast::DeclSema> class_friend(EntityId) { return std::nullopt; }
   virtual bool peer_pure_dispatch(EntityId) { return false; }
@@ -5423,9 +5425,11 @@ public:
     return candidate;
   }
 
+  std::vector<NodeId> member_call_defaults(const MemberDeclRec& member, std::size_t supplied);
+
   // Those of a function named by `callee` (a DeclRef, perhaps parenthesized): as its lookup found
-  // them, or, for a member, as its class records them.
-  std::vector<NodeId> defaults_of(Ex callee, EntityId f) {
+  // them at this call's source point.
+  std::vector<NodeId> defaults_of(Ex callee, EntityId f, std::size_t supplied) {
     NodeId n = callee.id;
     while (n != NodeId::none && ast::kind_of(n) == ast::Nodes::index_of<ast::Paren>()) n = b_->get<ast::Paren>(n).operand.id;
     if (auto it = defaults_.find(std::to_underlying(n)); it != defaults_.end()) return it->second;
@@ -5433,7 +5437,7 @@ public:
     if (scope != EntityId::none && w_->entities.rec(scope).kind != EntityKind::namespace_)
       if (const ClassRec* cr = class_rec(scope))
         for (const MemberDeclRec& m : cr->members)
-          if (m.entity == f) return m.defaults;
+          if (m.entity == f) return member_call_defaults(m, supplied);
     return {};
   }
 
@@ -8210,7 +8214,7 @@ public:
       // other candidate. Keep the lookup's defaults when rewriting the reference.
       auto dt = deduced_function(d->entity, callee.type(), callee.begin);
       if (!dt) return {NodeId::none, begin, end};
-      defaults = defaults_of(callee, d->entity);
+      defaults = defaults_of(callee, d->entity, args.size());
       ExprInfo ci{*dt, ValueCategory::lvalue, 0};
       callee = node(ast::DeclRef{ci, d->entity}, callee.begin, callee.end, ci);
     }
@@ -8252,7 +8256,7 @@ public:
     const auto declaration = types().is_function(ft) ? as<ast::DeclRef>(named) : std::nullopt;
     const EntityId default_source = declaration ? declaration->entity : EntityId::none;
     if (declaration && defaults.empty()) {
-      defaults = defaults_of(named, default_source);
+      defaults = defaults_of(named, default_source, args.size());
       default_origin = DefaultArgumentOrigin::interned;
     }
     if (declaration && (named.id == callee.id || is_consteval(default_source) ||
