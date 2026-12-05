@@ -127,7 +127,6 @@ draft/dcl/enum.udecl-1.accept.cpp 'enum' not supported yet
 draft/dcl/enum.udecl-3.reject.cpp errors elsewhere: 'enum' not supported yet
 draft/dcl/namespace.udecl-1.accept.cpp 'enum' not supported yet
 draft/dcl/namespace.udecl-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/dcl/namespace.udecl-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/namespace.udecl-8.reject.cpp errors elsewhere: 'namespace' not supported yet
 draft/dcl/namespace.udecl-9.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/except/except.pre-3.accept.cpp 'class' not supported yet
@@ -169,7 +168,6 @@ draft/expr/expr.prim.lambda.capture-7.reject.cpp errors elsewhere: '=' not suppo
 draft/expr/expr.prim.lambda.closure-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/expr/expr.prim.lambda.closure-6.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.closure-7.reject.cpp errors elsewhere: overloading 'g' not supported yet
-draft/expr/expr.prim.lambda.general-1.accept.cpp@darwin-arm64 the SDK's <math.h> under libycxx's <cmath> does not compile yet (#349)
 draft/expr/expr.prim.lambda.general-2.accept.cpp 'auto' not supported yet
 draft/expr/expr.prim.lambda.general-3.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.general-4.accept.cpp 'auto' not supported yet
@@ -192,6 +190,7 @@ draft/over/over.assign-1.accept.cpp 'struct' not supported yet
 draft/over/over.call.func-1.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/over/over.call.object-1.accept.cpp 'operator' is not supported yet
 draft/over/over.ics.list-1.reject.cpp errors elsewhere: 'struct' not supported yet
+draft/over/over.ics.list-2.reject.cpp@darwin-arm64 the SDK's <math.h> under <complex> fails on _Float16 declarations (#349)
 draft/over/over.ics.rank-1.accept.cpp preprocessing directives are not supported yet
 draft/over/over.ics.rank-5.accept.cpp overloading 'f' not supported yet
 draft/over/over.ics.rank-7.accept.cpp 'struct' not supported yet
@@ -221,6 +220,7 @@ draft/stmt/stmt.expand-3.accept.cpp 'struct' not supported yet
 draft/stmt/stmt.return-2.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/temp/temp.alias-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.explicit-2.reject.cpp errors elsewhere: 'template' not supported yet
+draft/temp/temp.arg.general-1.accept.cpp@darwin-arm64 the SDK's <math.h> under <complex> fails on _Float16 declarations (#349)
 draft/temp/temp.arg.general-6.accept.cpp 'template' not supported yet
 draft/temp/temp.arg.nontype-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.nontype-2.reject.cpp errors elsewhere: 'template' not supported yet

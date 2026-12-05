@@ -5032,7 +5032,12 @@ private:
   }
   // A class template's definition ([temp.class]): the template's entity, (scope, name, head), and
   // as its type the current instantiation `X<T…>` ([temp.dep.type]), whose class its members are.
-  ast::DeclSema class_template_decl(NameId name, bool definition = true);
+  // A member class template's scope is its class `owner` ([temp.mem]/1).
+  ast::DeclSema class_template_decl(NameId name, bool definition = true, EntityId owner = EntityId::none);
+  // A member class template's definition in its class ([temp.mem]/1): declared as the class's
+  // member, its members analysed as the current instantiation's.
+  void member_class_template_definition(Tk key, NameId name, u32 name_at, EntityId owner, bool is_final,
+                                        std::vector<sema::BaseRec>& bases, std::function_ref<bool()> read_bases);
 
   ast::DeclSema class_decl(EntityId e, bool definition) {
     ast::DeclSema sem{};
@@ -6125,7 +6130,8 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
         fields.push_back({w_->entities.rec(d.entity).name, d.type, d.entity, inits.contains(i) ? inits[i] : ConstId::none,
                         dmis_.contains(std::to_underlying(d.entity)), d.bit_width, d.is_mutable, member_has_overlap(w_->ins, d),
                         d.field_alignment, d.written_field_alignment, d.wide_bit_width});
-      } else if (d.kind == ast::DeclKind::type_alias && (d.flags & sema::decl_flag::template_))
+      } else if ((d.kind == ast::DeclKind::type_alias || d.kind == ast::DeclKind::class_) &&
+                 (d.flags & sema::decl_flag::template_))
         out.alias_templates.push_back({w_->entities.rec(d.entity).name, d.type, d.entity});
       else if (d.kind == ast::DeclKind::enum_ || d.kind == ast::DeclKind::type_alias)
         nested.push_back({w_->entities.rec(d.entity).name, d.type, d.entity});
@@ -7074,7 +7080,9 @@ void Program::dynamic_special_members(u32 item, EntityId cls, sema::ClassRec& re
   if (rec.copy_ctor == EntityId::none && !rec.copy_deleted && rec.defaulted_copy != sema::CopyState::unsupported &&
       std::ranges::none_of(rec.members, [&](const sema::MemberDeclRec& m) {
         if (m.is_ctor && copy_move_constructor_parameter(m, ct)) return true;
-        const auto assignment = assignment_parameter(m, ct);
+        // [class.copy.ctor]/6: a user-declared move assignment, not the implicit one.
+        const bool implicit = m.copy_assignment != sema::CopyAssignment::none && !m.explicit_defaulted_assignment;
+        const auto assignment = implicit ? std::nullopt : assignment_parameter(m, ct);
         return assignment && types.rec(*assignment).rvalue_ref;
       }))
   {
@@ -8891,7 +8899,8 @@ Program::Classified Program::classify_special_member(u32 item, EntityId cls, con
     return conversion && conversion->conversion == ast::ConversionKind::lvalue_to_rvalue ? trivial : nontrivial;
   };
 
-  auto state = rec.polymorphic ? nontrivial : trivial;
+  // [class.copy.ctor]/11, [class.copy.assign]/9: never trivial with a virtual function or base.
+  auto state = rec.polymorphic || std::ranges::any_of(rec.bases, &sema::BaseRec::virtual_) ? nontrivial : trivial;
   for (const sema::BaseRec& base : rec.bases) state = std::max(state, inspect(types.class_type(base.cls), true, false));
   const auto initialized = [](const sema::FieldRec& f) { return f.dmi || f.init != ConstId::none; };
   if (rec.union_) {
@@ -9756,9 +9765,9 @@ void Program::declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& re
                          : memberwise ? CopyAssignment::memberwise : CopyAssignment::unsupported;
   // [class.copy.assign]/9, /10, /12: otherwise overload resolution selects each base's and
   // member's assignment, an array's element by element; a failed one deletes the operator, and
-  // it is trivial when each selected one is (a member's defaulted operator among them).
-  if ((state == CopyAssignment::unsupported || state == CopyAssignment::memberwise) && !rec.closure &&
-      !rec.layout_requires_virtual_support) {
+  // it is trivial when each selected one is (a member's defaulted operator among them). A class
+  // with virtual functions or bases is classified too; its layout is checked at the first use.
+  if ((state == CopyAssignment::unsupported || state == CopyAssignment::memberwise) && !rec.closure) {
     const auto found = classify_special_member(item, cls, rec, EntityId::none, SpecialMember::copy_assignment,
                                                const_parameter, point);
     calls = found.calls && !rec.union_;
@@ -9805,7 +9814,7 @@ void Program::declare_copy_assignment(u32 item, EntityId cls, sema::ClassRec& re
   // [class.copy.assign]/4: the implicit move assignment `C& operator=(C&&)`. It is declared here
   // only where it can differ from the copy, which an rvalue otherwise selects to the same effect.
   // Defined as deleted, it is no candidate ([over.match.funcs.general]/8).
-  if (!implicit_move || rec.closure || rec.layout_requires_virtual_support || state == CopyAssignment::const_member ||
+  if (!implicit_move || rec.closure || state == CopyAssignment::const_member ||
       (state == CopyAssignment::trivial && !move_differs))
     return;
   const auto moved = classify_special_member(item, cls, rec, EntityId::none, SpecialMember::move_assignment, false, point);
@@ -9828,9 +9837,11 @@ sema::CopyAssignment Program::require_copy_assignment(EntityId f) {
   if (it == copy_assignments_.end() || it->second.checking) return CopyAssignment::unsupported;
   auto& copy = it->second;
   if (copy.body || (copy.state != CopyAssignment::trivial && copy.state != CopyAssignment::memberwise)) return copy.state;
-  copy.checking = true;
   const Synthesized& s = copy.definition;
   const EntityId cls = w_->entities.rec(f).scope;
+  // A class whose virtual layout ycxx cannot give (#309, #310) has no subobjects to assign.
+  if (classes_.rec(cls).virtual_layout_unsupported) return copy.state = CopyAssignment::unsupported;
+  copy.checking = true;
   ast::Builder b(w_->ins, &arena_);
   std::vector<engine::Diagnostic> diags;
   const auto q = synthesis_questions(cls, s.item);

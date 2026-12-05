@@ -482,7 +482,7 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
   std::uint64_t nvsize = size;
   const std::uint64_t nvalign = std::max(align, std::uint64_t(explicit_alignment));
   // Itanium §2.4: the virtual bases follow, in inheritance graph order, by the rules for bases.
-  // Their empty subobjects are not recorded for the class as a component (#310).
+  // Their empty subobjects are not recorded for the class as a component (#2542).
   const std::size_t nonvirtual_empties = empties.size();
   for (const Placed& b : virtual_bases) {
     std::uint64_t at = 0;

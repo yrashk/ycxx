@@ -1915,7 +1915,10 @@ auto ItemAnalysis::member_declared(NameId n, std::optional<QualType> function, b
     if (m == k_) break;
     const ast::ItemSema& ms = earlier(m);
     for (const ast::DeclSema& d : p_->world().ins.seqs.elements(ms.decls))
-      if ((d.entity != EntityId::none && d.kind != ast::DeclKind::class_ && p_->world().entities.rec(d.entity).name == n &&
+      // A class name can be hidden by a member of its name; a member class template's cannot
+      // ([basic.scope.scope]/4, [temp.pre]/7).
+      if ((d.entity != EntityId::none && (d.kind != ast::DeclKind::class_ || (d.flags & sema::decl_flag::template_)) &&
+           p_->world().entities.rec(d.entity).name == n &&
            !p_->scoped_enumerator(d) && clash(d)) || injects(d))
         return true;
   }

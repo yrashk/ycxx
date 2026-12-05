@@ -458,13 +458,17 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
   calls reach the final overrider through the shared subobject, calls during construction and
   destruction use the base being built or torn down, and GCC and Clang classes can derive from
   them. A function with two final overriders is an error.
+- Their implicit copy and move assignments assign each direct base, virtual ones included, then
+  each member, as GCC and Clang do: a virtual base shared by two direct bases is assigned twice.
 - A class with a virtual base that is also its direct nonvirtual base is not constructed
-  natively yet.
+  natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
 - Not supported yet with virtual bases: a nearly empty virtual base as a primary base
   ([#2492](https://github.com/yrashk/ycxx/issues/2492)), covariant return types
   ([#2491](https://github.com/yrashk/ycxx/issues/2491)) and implicit virtual assignment
-  operators ([#2493](https://github.com/yrashk/ycxx/issues/2493)). In `-fcompat=gcc` mode the
-  construction tables still have Clang's shape ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
+  operators ([#2493](https://github.com/yrashk/ycxx/issues/2493)).
+- The construction tables a VTT points into have GCC's shape under `-fcompat=gcc` and Clang's
+  otherwise, so each mode's objects match the oracle's
+  ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
 
 [#310](https://github.com/yrashk/ycxx/issues/310) · [#1780](https://github.com/yrashk/ycxx/issues/1780)
 
@@ -480,7 +484,8 @@ and run. On those targets:
 - Calls through a secondary base reach the final overrider through this-adjusting entries.
 - Virtual functions can take and return classes by value, through either kind of table.
 - Descriptors of classes with several bases are `__vmi_class_type_info`.
-- Objects are constructed by implicit or written constructors, copied and destroyed.
+- Objects are constructed by implicit or written constructors, copied, assigned by the implicit
+  copy and move assignments (which leave the vptrs alone), and destroyed.
 - Virtual calls dispatch to the final overrider, and calls during construction and destruction
   use the class being built or torn down.
 - Virtual members can be defined out of class.
