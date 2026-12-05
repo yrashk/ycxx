@@ -454,6 +454,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the older PR, run its tests on `main` first to see which part is still missing.
   - Learned on #1657.
 
+- **Refresh another branch with main without checking it out.** While the worktree built #1930,
+  #2557 had to take main before it could join the merge train. A checkout would have stopped the
+  build and touched every changed file's timestamp, forcing a rebuild of both branches.
+  - Do: `git merge-tree --write-tree <branch> origin/main` prints the merged tree, or the
+    conflicts. Then `git commit-tree <tree> -p <branch> -p origin/main -m ...`, `git branch -f
+    <branch> <commit>` and push. Check the new commit's author and committer as for any other.
+  - Learned on #1930.
+
 - **Search open XFAIL reasons for the bug before reducing a header failure.** On #2453,
   `istringstream >> int` failed because operator expressions considered only the left operand's
   own member operators, not a base's. The same bug was already filed as #1426 nine days earlier
