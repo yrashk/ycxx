@@ -1,6 +1,7 @@
 // x87 long double (#645), compiled by ycxx: arithmetic, comparisons, conversions, the GNU
 // classification builtins, memory, control flow, and calls in both directions with natively
-// compiled code. A long double passes in memory and returns in ST0 (AMD64 psABI §3.2.3).
+// compiled code. A long double passes in memory and returns in ST0 (AMD64 psABI §3.2.3), and so
+// does a class holding one alone (X87 then X87UP, #1910).
 
 long double native_scale(long double x, int k);
 long double native_mix(int a, long double b, double c, long double d, float e, long long f);
@@ -87,3 +88,46 @@ long double ld_discards(long double x) {
 
 long double (*ld_pointer())(long double, long double) { return ld_add; }
 long double ld_through_pointer(long double (*f)(long double, int), long double x) { return f(x, 2); }
+
+// Classes holding a long double (#1910): X87 and X87UP alone (`LdOne`, `LdArray`, `LdBase`,
+// `LdUnion`) pass in memory and return in ST0; a union whose INTEGER member covers both eightbytes
+// (`LdWords`) uses two GPRs; merged with other classes (`LdInt`) or larger (`LdTagged`) it is MEMORY.
+struct LdOne { long double x; };
+struct LdArray { long double x[1]; };
+struct LdEmpty {};
+struct LdBase : LdEmpty { long double x; };
+union LdUnion { long double x; };
+union LdWords { long double x; unsigned long long w[2]; };
+union LdInt { long double x; int i; };
+struct LdTagged { int tag; long double x; };
+LdOne native_one(LdOne a, int k, LdOne b);
+LdWords native_words(LdWords a);
+
+LdOne ld_one(LdOne a, long double b) { return {a.x * 2 + b}; }
+LdArray ld_array(LdArray a) { return {{-a.x[0]}}; }
+LdBase ld_base(int k, LdBase a) {
+  LdBase r;
+  r.x = a.x * k;
+  return r;
+}
+LdUnion ld_union(LdUnion a) { return {a.x + 1}; }
+LdWords ld_words(LdWords a) {
+  LdWords r;
+  r.x = a.x / 2;
+  return r;
+}
+LdInt ld_int(LdInt a) {
+  LdInt r;
+  r.x = a.x - 1;
+  return r;
+}
+LdTagged ld_tagged(LdTagged a, LdOne b) { return {a.tag + 1, a.x + b.x}; }
+// Seven records and a long double take no registers; the int and the double still use theirs.
+long double ld_records(LdOne a, LdOne b, LdOne c, LdOne d, LdOne e, LdOne f, LdOne g, int h, long double i, double j) {
+  return a.x + b.x * 2 + c.x * 3 + d.x * 4 + e.x * 5 + f.x * 6 + g.x * 7 + h * 8 + i * 9 + j * 10;
+}
+long double ld_records_native(long double x) {
+  LdWords w;
+  w.x = x;
+  return native_one({x}, 3, {x + 1}).x + native_words(w).x;
+}

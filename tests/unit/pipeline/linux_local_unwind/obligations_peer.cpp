@@ -9,6 +9,7 @@ extern "C" void aggregate_base(int*);
 extern "C" void constructed(int*);
 extern "C" void delegated(int*);
 extern "C" void allocated(int*);
+extern "C" void placed(int*);
 extern "C" int guarded(int*, int);
 extern "C" void captured(int*);
 extern "C" void owned(int*);
@@ -83,6 +84,8 @@ constexpr Case base_cases[] = {{-1, 654321}, {3, 321}, {4, 54321}};
 constexpr Case constructed_cases[] = {{-1, 4321}, {5, 321}, {6, 4321}};
 constexpr Case delegated_cases[] = {{-1, 3921}, {7, 21}, {8, 3921}};
 constexpr Case allocated_cases[] = {{-1, 281}, {9, 281}, {10, 1}};
+// The placement function appends 6 plus the slot (#1135).
+constexpr Case placed_cases[] = {{-1, 321}, {13, 271}, {14, 61}};
 // The first pass throws, so the second initializes the variable; later ones do not.
 constexpr Case guarded_cases[] = {{12, 1}, {-1, 51}, {-1, 51}};
 constexpr Case captured_cases[] = {{-1, 885342}, {3, 842}, {5, 88342}, {8, 885342}};
@@ -95,6 +98,7 @@ int main() {
     if (int failed = check(30, constructed_cases, constructed)) return failed;
     if (int failed = check(40, delegated_cases, delegated)) return failed;
     if (int failed = check(50, allocated_cases, allocated)) return failed;
+    if (int failed = check(90, placed_cases, placed)) return failed;
     if (int failed = check(60, guarded_cases, [](int* log) { guarded(log, throw_at < 0 ? 12 : throw_at); })) return failed;
     if (int failed = check(70, captured_cases, captured)) return failed;
     if (int failed = check(80, owned_cases, owned)) return failed;

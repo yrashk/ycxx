@@ -1,6 +1,6 @@
 // [cmath.syn], [c.math]: <math.h> compiles, and its macros HUGE_VAL, HUGE_VALF and INFINITY are
 // constant expressions of type double, float and float; its functions have the C signatures.
-// XFAIL: ycxx <math.h> is libycxx's wrapper of <cmath>, which does not compile yet (#349)
+// PARITY: #349 x86-64 Linux compiles glibc's <math.h> since #1625, #1722 and #2117
 #include <math.h>
 
 constexpr int kind(float) { return 1; }
