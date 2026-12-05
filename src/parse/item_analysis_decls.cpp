@@ -562,10 +562,17 @@ auto ItemAnalysis::analyse() -> void {
     bad();
     break;
   }
+  if (!anonymous_union) return;
+  // [class.union.anon]/1: each declaration of data members must introduce at least one member.
+  // A declaration containing only unnamed bit-fields is accepted in GCC and Clang modes.
+  const bool only_padding = s_.compatibility() == ast::Compatibility::spec &&
+      p_->unnamed_bit_fields_.contains(k_) &&
+      std::ranges::none_of(decls_, [](const ast::DeclSema& decl) { return decl.entity != EntityId::none; });
   // Recovery can reserve a splitter candidate's ordinal without declaring an entity.
-  if (anonymous_union && std::ranges::any_of(decls_, [](const ast::DeclSema& decl) {
-        return decl.entity != EntityId::none && decl.kind != ast::DeclKind::data_member;
-      })) {
+  const bool other_member = std::ranges::any_of(decls_, [](const ast::DeclSema& decl) {
+    return decl.entity != EntityId::none && decl.kind != ast::DeclKind::data_member;
+  });
+  if (only_padding || other_member) {
     s_.diag(0, Diag::anonymous_union_declaration);
     bad();
   }
