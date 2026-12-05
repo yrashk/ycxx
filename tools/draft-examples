@@ -644,6 +644,10 @@ def case_source(ex, part, *, translation_unit=False):
     return source.rstrip() + '\n'
 
 
+def pp_expect(output):
+    return [f'// PP-EXPECT: {line}'.rstrip() for line in output.splitlines() or ['']]
+
+
 def case_artifacts(ex, case):
     kind = case.get('kind', 'syntax')
     parts = case.get('parts')
@@ -689,11 +693,14 @@ def case_artifacts(ex, case):
             directives.append(f'// DRAFT-UNIT: {name}' + (f' {role}' if role else ''))
         source = ''
     elif parts:
-        if kind != 'syntax':
-            raise ValueError(f'{ex.id}: independent parts require syntax checks')
+        if kind not in ('syntax', 'pp'):
+            raise ValueError(f'{ex.id}: independent parts require syntax or preprocessing checks')
         for n, part in enumerate(parts, 1):
             name = f'{ex.id}.part-{n}.cpp'
-            files[name] = case_source(ex, part)
+            source = case_source(ex, part, translation_unit=part.get('translation_unit', False))
+            if kind == 'pp':
+                source += '\n'.join(pp_expect(part['output'])) + '\n'
+            files[name] = source
             directives.append(f'// DRAFT-PART: {name}')
         source = ''
     else:
@@ -701,7 +708,10 @@ def case_artifacts(ex, case):
     if kind == 'syntax':
         kind = 'reject' if any('//! error' in s for s in (source, *files.values())) else 'accept'
     elif kind == 'pp':
-        directives.extend(f'// PP-EXPECT: {line}'.rstrip() for line in case['output'].splitlines() or [''])
+        if not parts:
+            directives.extend(pp_expect(case['output']))
+        if case.get('modules'):
+            directives.append('// PP-MODULES:')
     elif kind == 'run':
         if 'stdout' in case:
             files[f'{ex.id}.run.cpp.stdout'] = case['stdout']

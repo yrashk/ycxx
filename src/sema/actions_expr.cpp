@@ -1456,12 +1456,35 @@ auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_
   }
   if (!require_complete(object, at_) || !require_supported_virtual_layout(object, at_)) return std::nullopt;
   EntityId entity = types().class_of(object);
-  const ClassRec* record = class_rec(entity);
-  if (!record || record->union_ || record->closure || record->layout_requires_virtual_support || !record->bases.empty() ||
-      w_->entities.rec(entity).templ != EntityId::none) {
+  const ClassRec* derived = class_rec(entity);
+  if (!derived || derived->union_ || derived->closure || derived->layout_requires_virtual_support) {
     diag(at_, Diag::binding_unsupported_type, object);
     return std::nullopt;
   }
+  // [dcl.struct.bind]/6: E's non-static data members are all direct members of E or of one
+  // unambiguous base class of E; the bindings name that class's members.
+  std::vector<EntityId> owners;
+  const auto collect = [&](this auto&& self, EntityId c) -> bool {
+    const ClassRec* r = class_rec(c);
+    if (!r || r->union_) return false;
+    if (!r->fields.empty() && !std::ranges::contains(owners, c)) owners.push_back(c);
+    return std::ranges::all_of(r->bases, [&](const BaseRec& b) { return self(b.cls); });
+  };
+  if (!collect(entity)) {
+    diag(at_, Diag::binding_unsupported_type, object);
+    return std::nullopt;
+  }
+  if (owners.size() > 1) {
+    diag(at_, Diag::binding_members_in_bases, object);
+    return std::nullopt;
+  }
+  const EntityId owner = owners.empty() ? entity : owners.front();
+  if (owner != entity) {
+    int paths = 0;
+    const auto path = base_path(entity, owner, paths);
+    if (!check_base_path(object, owner, path, paths, at_)) return std::nullopt;
+  }
+  const ClassRec* record = class_rec(owner);
   if (names != record->fields.size()) {
     diag(at_, Diag::binding_member_arity, names, object, u64(record->fields.size()));
     return std::nullopt;
