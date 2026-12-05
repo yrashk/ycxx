@@ -30,6 +30,29 @@ template int C<B>::g();         // OK, transformation to class member access syn
 int ambiguous(C<B>& value) { return value.f(); }'''},
 ]
 
+["temp.dep.general-1"]
+fingerprint = "49b737fbd163d450"
+reason = "Supply the dependent base, check the nested type, and run the increment through a dependent pointer."
+kind = 'run'
+prepend = '''
+template<class> struct B {
+  static constexpr int i = 2;
+  int j;
+};
+'''
+append = '''
+
+struct HasA { using A = int; };
+static_assert(__is_same(decltype(X<HasA>::pa), int*));
+
+int main() {
+  X<HasA> x{};
+  B<HasA> b{3};
+  x.f(&b);
+  return b.j == 4 ? 0 : 1;
+}
+'''
+
 ["temp.res.general-6"]
 fingerprint = "f624b593353160fd"
 reason = "Put the expression in its own scope to distinguish illegal use of a type from parameter redeclaration."
@@ -52,6 +75,15 @@ fingerprint = "3a567cb7d564c168"
 reason = "Declare the ordinary error-reporting function used by the example."
 prepend = "void error(const char*);\n"
 errors = [28]
+
+["temp.dep.candidate-2"]
+fingerprint = "72b89b83eac0ac41"
+reason = 'Build Std before M, whose dependent call finds swap in the instantiation context.'
+translation_units = [
+  { blocks = [1], module = 'Std' },
+  { blocks = [2], module = 'M' },
+]
+xfail = 'Named module compilation is unsupported (#319).'
 
 ["temp.mem.func-2"]
 fingerprint = "0c7daaa0e27bb602"
@@ -97,6 +129,34 @@ static_assert(__is_same(Vec<int>, vector<int, Alloc<int>>));
 void use_explicit_alias() { f<Vec>(v); }
 '''
 errors = [11, 17]
+
+["temp.dep.candidate-1"]
+fingerprint = "7727b10bf20dca90"
+reason = 'Build both module interfaces with the draft headers and check lookup in the definition context.'
+translation_units = [
+  { blocks = [1], header = 'X.h' },
+  { blocks = [2], header = 'G.h' },
+  { blocks = [3], module = 'M1', replace = [
+    { from = '#include "X.h"', to = '#include "temp.dep.candidate-1.X.h"' },
+    { from = '#include "G.h"', to = '#include "temp.dep.candidate-1.G.h"' },
+  ] },
+  { blocks = [4], module = 'M2', replace = [
+    { from = '#include "X.h"', to = '#include "temp.dep.candidate-1.X.h"' },
+  ] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+["temp.dep.candidate-3"]
+fingerprint = "e043567e3e152f5a"
+reason = 'Build F before its importer, which includes the operator declaration used during instantiation.'
+translation_units = [
+  { blocks = [1], header = 'X.h' },
+  { blocks = [2], module = 'F' },
+  { blocks = [3], module = 'M', replace = [
+    { from = '#include "X.h"', to = '#include "temp.dep.candidate-3.X.h"' },
+  ] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
 
 ["temp.pre-1"]
 fingerprint = "09b9bdcfd08764b6"

@@ -1,6 +1,8 @@
+// Generated machine code mapped into this process to be called through a function pointer, on a
+// host whose architecture it is (x86-64 Linux, and AArch64 Linux).
 module;
 #include <sys/mman.h>
-export module ycxx.unit.x86_64_native;
+export module ycxx.unit.native;
 
 import std;
 
@@ -12,6 +14,8 @@ class Executable {
     void* mapped = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapped == MAP_FAILED) return;
     std::memcpy(mapped, bytes.data(), size_);
+    // AArch64 does not keep its instruction cache coherent with stores (Arm ARM B2.4.4).
+    __builtin___clear_cache(static_cast<char*>(mapped), static_cast<char*>(mapped) + size_);
     if (mprotect(mapped, size_, PROT_READ | PROT_EXEC) != 0) {
       munmap(mapped, size_);
       return;
