@@ -104,6 +104,10 @@ evaluation with a `constexpr operator->`.
   `f({1, 2, 3})` picks `f(std::vector<int>)` over `f(Two)` when `Two` takes two `int`s. With two
   elements, both are viable and the call is ambiguous, as in GCC and Clang.
   [#231](https://github.com/yrashk/ycxx/issues/231)
+- A class template specialization such as `std::pair`, or a class with constructor templates,
+  takes a braced argument by the constructor its list-initialization selects. So
+  `m.insert({4, Counted(40)})` works on a `std::map`.
+  [#231](https://github.com/yrashk/ycxx/issues/231)
 - A function template takes a braced argument too. `count({1, 2, 3})` deduces `T` for
   `count(std::initializer_list<T>)` from the elements, and `take<int>({})` passes `{}` to a
   `const T&`. Other parameters do not deduce from a list, as in GCC and Clang.
@@ -469,8 +473,9 @@ Programs can use:
 - `decltype`;
 - calls through pointers to functions.
 
-Named `const_cast` changes cv-qualification on matching ordinary pointer types and scalar
-glvalues while retaining the original address.
+Named `const_cast` changes cv-qualification on matching ordinary pointer types and on scalar,
+class and array glvalues while retaining the original address. A class prvalue cast to `T&&`
+names its materialized temporary.
 
 Named `reinterpret_cast` converts between object and function pointers, between pointers and
 pointer-width integers, and between object glvalues of different types, in templates too.
@@ -497,6 +502,12 @@ On macOS, constant evaluation runs on ycxx's own interpreter. It supports:
 Errors explain why something is not constant. Native objects can omit eligible private static
 constexpr helpers used only by the constant-evaluated arms.
 [#1174](https://github.com/yrashk/ycxx/issues/1174)
+
+A constant expression can call a non-virtual constexpr member function on a class object it
+cannot read, as long as the call reads nothing, as P2280 allows. Such objects are namespace-scope
+objects and references that are not usable in constant expressions, such as
+`extern const T tok;`, and reference parameters.
+[#2140](https://github.com/yrashk/ycxx/issues/2140)
 
 On macOS, these also hold:
 
@@ -726,15 +737,15 @@ and Clang do. libycxx's `std::atomic` uses both to decide which types need their
 ## Structured bindings
 
 Local bindings can copy or alias scalar-element arrays, including multidimensional arrays. They
-can also copy or alias ordinary non-template classes without bases and bind to their public,
-addressable data members, including array and reference members.
+can also copy or alias classes and class template specializations and bind to their public,
+addressable data members, including array and reference members. The members may come from one
+base class, as in `struct D : B {}`. Bit-fields do not bind yet.
 
 - Tuple-like types bind through `std::tuple_size`, `std::tuple_element` and `get`: a member `get`
   template first, otherwise `get<i>(e)` found by argument-dependent lookup. This covers
-  `std::pair` and `std::array`. `std::tuple` ([#329](https://github.com/yrashk/ycxx/issues/329),
-  [#340](https://github.com/yrashk/ycxx/issues/340)),
-  `std::map` and `std::unordered_map` ([#203](https://github.com/yrashk/ycxx/issues/203)) do not
-  compile yet.
+  `std::pair`, `std::array`, and the elements of `std::map` and `std::unordered_map`.
+  `std::tuple` ([#329](https://github.com/yrashk/ycxx/issues/329),
+  [#340](https://github.com/yrashk/ycxx/issues/340)) does not compile yet.
 - A range-based `for` can declare bindings: `for (auto& [key, value] : pairs)`.
 - In a template or generic lambda, an initializer of dependent type binds at instantiation.
 

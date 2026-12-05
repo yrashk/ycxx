@@ -5489,6 +5489,7 @@ public:
   // A disengaged result is a list conversion this slice does not classify.
   std::optional<Ics> list_ics(const Braced& list, QualType parameter);
   std::optional<Ics> empty_list_ics(QualType object);
+  std::optional<Ics> list_constructor_ics(const Braced& list, QualType object);
 
   static Ics implicit_object_rank(const TypeRec& function, Cv object_cv, bool object_rvalue) {
     if (!cv_within(object_cv, function.fn_cv)) return {};
@@ -6953,7 +6954,9 @@ public:
       return types().is_void(pointee) || types().is_function(pointee) || require_complete(pointee, at_);
     }
     if (!require_complete(object, at_)) return false;
-    if (!types().is_class(object)) return true;
+    // A reference handler binds to the exception object itself ([except.handle]/15–16); a class
+    // object handler copy-initializes its own object, which is not supported yet (#89).
+    if (!types().is_class(object) || types().is_reference(type)) return true;
     diag(at_, Diag::not_supported, lex::Tk::kw_catch);
     return false;
   }

@@ -124,6 +124,7 @@ enum class Diag : std::uint32_t {
   binding_member_arity [[=message{Severity::error, "structured binding declares {0} names for class '{1:t}' with {2} non-static data members"}]],
   binding_member_access [[=message{Severity::error, "structured binding of non-public member '{0:n}' is not supported"}]],
   binding_bit_field [[=message{Severity::error, "structured binding of bit-field '{0:n}' is not supported yet"}]],
+  binding_members_in_bases [[=message{Severity::error, "cannot bind '{0:t}': its non-static data members are not all members of one class"}]],
   binding_tuple_size [[=message{Severity::error, "'std::tuple_size<{0:t}>::value' is not a usable integral constant expression"}]],
   binding_tuple_arity [[=message{Severity::error, "structured binding declares {0} names for tuple-like type '{1:t}' of size {2}"}]],
   binding_tuple_element [[=message{Severity::error, "'std::tuple_element<{0}, {1:t}>' has no member type 'type'"}]],
@@ -298,6 +299,8 @@ enum class Diag : std::uint32_t {
   ambiguous_base [[=message{Severity::error, "'{0:t}' is an ambiguous base of '{1:t}'"}]],
   inaccessible_base [[=message{Severity::error, "'{0:t}' is an inaccessible base of '{1:t}'"}]],
   ambiguous_member [[=message{Severity::error, "member '{0:n}' found in more than one base of '{1:t}'"}]],
+  // [class.virtual]/2: a virtual base's function overridden in two of its derived classes, neither derived from the other.
+  ambiguous_final_overrider [[=message{Severity::error, "virtual function '{0:n}' has more than one final overrider in '{1:t}'"}]],
   ambiguous_conversion_member [[=message{Severity::error, "conversion function to '{0:t}' found in more than one base of '{1:t}'"}]],
   // [class.access]
   private_member [[=message{Severity::error, "'{0:n}' is a private member of '{1:t}'"}]],
