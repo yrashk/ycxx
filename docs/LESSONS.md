@@ -2668,6 +2668,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     with direct lowering reports on the same malformed input.
   - Learned on #2547.
 
+- **An inventory hit is only a starting point for regression coverage.** Reporting paths that
+  share a catalog identifier can differ in cause, source mapping, or presentation. A regression
+  can verify one surface while a different surface still needs evidence.
+  - Do: record the distinct path, ledger anchors, concrete regression, and tested commit. Check
+    each applicable surface before counting the path as verified.
+  - Learned on #2556.
+
 - **A demand without a written call can still have a written ancestor.** A failed member
   specialization omitted both its member-call site and the outer call that required it.
   Taking the address of a specialization could also hide the outer call from the report.
