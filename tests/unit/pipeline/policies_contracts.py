@@ -23,9 +23,9 @@ with tempfile.TemporaryDirectory() as directory:
         path.write_text(textwrap.dedent(source))
         return path
 
-    def syntax(*paths, error=None):
+    def syntax(*paths, error=None, options=()):
         args = [compiler, "cxx", "--no-daemon", "-fcheck-policies", "-fsyntax-only",
-                "-I", include, "-I", examples, *map(str, paths)]
+                "-I", include, "-I", examples, *options, *map(str, paths)]
         result = subprocess.run(args, text=True, capture_output=True, timeout=90)
         if error is None:
             assert result.returncode == 0, (args, result.stderr)
@@ -77,16 +77,30 @@ with tempfile.TemporaryDirectory() as directory:
         #include "resource.hpp"
         void inactive() { checkout::acquire(); }
     """))
-    conflict = syntax(write("conflict.cpp", """\
+    conflicting_mode = write("conflict.cpp", """\
         #include "operations.hpp"
         using CompetingPolicy = ycxx::ownership::use_policy<ycxx::ownership::affine<checkout::Ticket>>;
-    """), error="conflicting ownership policies")
-    assert "conflict.cpp:2:" in conflict and "previous declaration at" in conflict and "resource.hpp:" in conflict, conflict
+    """)
+    conflict = syntax(conflicting_mode, error="conflicting ownership policies")
+    assert "conflict.cpp:2:1: error:" in conflict and "declared affine and linear" in conflict, conflict
+    assert "resource.hpp:10:1: note: a linear owner must be consumed" in conflict, conflict
+    assert "an affine value may be dropped unused or consumed at most once" in conflict, conflict
+    assert "help: activate only one ownership mode" in conflict, conflict
+    lowered = syntax(conflicting_mode, error="conflicting ownership policies", options=("-fproposal=p2688r6",))
+    assert "before leaving scope (at " in lowered and "resource.hpp:10:1)" in lowered, lowered
     syntax(write("bad_signature.cpp", """\
         #include "resource.hpp"
         using Invalid = checkout::own::use_policy<checkout::Resource,
             checkout::own::consumes<decltype(&checkout::acquire), &checkout::acquire>>;
     """), error="ownership operation signature does not match")
+    const_consumer = syntax(write("const_consumer.cpp", """\
+        #include "resource.hpp"
+        void close_const(const checkout::Ticket&&) noexcept;
+        using Invalid = checkout::own::use_policy<checkout::Resource,
+            checkout::own::consumes<decltype(&close_const), &close_const>>;
+    """), error="ownership operation signature does not match")
+    assert "'close_const' has type" in const_consumer, const_consumer
+    assert "take one unqualified registered resource by rvalue reference" in const_consumer, const_consumer
 
     mode = write("mode.cpp", """\
         #include "resource.hpp"
@@ -126,7 +140,7 @@ with tempfile.TemporaryDirectory() as directory:
         using CompetingMode = checkout::own::use_policy<checkout::own::affine<checkout::Ticket>>;
     """)
     diagnostic = syntax(mode, competing_mode, error="conflicting ownership policies")
-    assert "competing_mode.cpp:2:" in diagnostic and "previous declaration at" in diagnostic and "resource.hpp:" in diagnostic, diagnostic
+    assert "competing_mode.cpp:2:1: error:" in diagnostic and "resource.hpp:10:1: note:" in diagnostic, diagnostic
     competing_operation = write("competing_operation.cpp", """\
         #include "resource.hpp"
         namespace checkout {
@@ -134,7 +148,9 @@ with tempfile.TemporaryDirectory() as directory:
         }
     """)
     diagnostic = syntax(mode, operations, competing_operation, error="conflicting contracts for an ownership operation")
-    assert "competing_operation.cpp:3:" in diagnostic and "previous declaration at" in diagnostic and "operations.cpp:5:" in diagnostic, diagnostic
+    assert "competing_operation.cpp:3:" in diagnostic and "declared 'transfers' and 'consumes'" in diagnostic, diagnostic
+    assert "operations.cpp:5:1: note: 'consumes' requires" in diagnostic, diagnostic
+    assert "'transfers' requires the function to take one unqualified registered resource by rvalue reference" in diagnostic, diagnostic
     rejected = subprocess.run([compiler, "cxx", "--no-daemon", "-fcheck-policies", "-c",
                                "-I", include, *map(str, (mode, operations, competing_operation, caller))],
                               cwd=root, text=True, capture_output=True, timeout=30)
@@ -337,7 +353,8 @@ with tempfile.TemporaryDirectory() as directory:
     disagreement = syntax(write("disagree.cpp", annotated_source.replace("CLOSE_CALL", close) + """\
         using OtherMode = own::use_policy<own::affine<Receipt>>;
     """), error="conflicting ownership policies for 'Receipt'")
-    assert "disagree.cpp:10:" in disagreement and "previous declaration at" in disagreement, disagreement
+    assert "disagree.cpp:10:" in disagreement and "disagree.cpp:3:" in disagreement, disagreement
+    assert "note: a linear owner must be consumed" in disagreement, disagreement
     syntax(write("attribute_activation.cpp", """\
         #include <ycxx/ownership.hpp>
         namespace own = ycxx::ownership;
@@ -502,15 +519,20 @@ with tempfile.TemporaryDirectory() as directory:
             effects_line = next(i for i, line in enumerate(textwrap.dedent(reflected).splitlines(), 1)
                                 if line.startswith("struct [[="))
             before_move = mixed_rejection(conflict)
-            assert f"previous declaration at {mixed_rules}:{effects_line}:" in before_move, before_move
+            assert f"{mixed_rules}:{effects_line}:" in before_move and "previous declaration requires verification" in before_move, before_move
+            assert "allows at most 1 use for effect 'mixed::Audit'" in before_move, before_move
+            assert "allows at most 2 uses for effect 'mixed::Audit'" in before_move, before_move
             write(mixed_rules.name, reflected.replace("struct [[=", "\n                struct [[="))
             moved_trace = resident("--trace-engine=json", sources=mixed_sources)
             assert moved_trace.returncode == 1, moved_trace.stderr
-            moved_records = (json.loads(line) for line in moved_trace.stderr.splitlines() if line.startswith("{"))
+            moved_records = [json.loads(line) for line in moved_trace.stderr.splitlines() if line.startswith("{")]
             reexecuted = {record["kind"] for record in moved_records if record.get("outcome") in ("executed", "cutoff")}
             assert {"TuSema", "PolicyDeclarationsFor"}.isdisjoint(reexecuted), reexecuted
             after_move = mixed_rejection(conflict)
-            assert f"previous declaration at {mixed_rules}:{effects_line + 1}:" in after_move, after_move
+            moved_origin = f"{mixed_rules}:{effects_line + 1}:"
+            assert moved_origin in after_move, after_move
+            assert any(moved_origin in record.get("errors", "") and "previous declaration requires verification" in record["errors"]
+                       for record in moved_records), moved_trace.stderr
 
             write(mixed_rules.name, reflected)
             write(mixed_provider.name, mixed_provider_code)

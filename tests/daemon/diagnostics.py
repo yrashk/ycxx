@@ -6,6 +6,7 @@ import select
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from lsp import Editor
 from process import Env
@@ -272,6 +273,54 @@ def editor_quick_fix(env):
     assert editor.finish() == 0
 
 
+def editor_policy_composition(env):
+    scope = env.scope.resolve()
+    unit = scope / 'composition.cpp'
+    header = scope / 'ticket.hpp'
+    declaration = ('#pragma once\n#include <ycxx/ownership.hpp>\nnamespace own = ycxx::ownership;\n'
+                   'struct Ticket {};\nusing TicketRules = own::policy<own::linear<Ticket>>;\n')
+    source = ('#include "ticket.hpp"\n'
+              'using ActiveRules = own::use_policy<TicketRules, own::affine<Ticket>>;\n')
+    header.write_text(declaration)
+    unit.write_text(source)
+    include = Path(__file__).resolve().parents[2] / 'packages' / 'ycxx-policies' / 'include'
+    flags = ['-fcheck-policies', '-I', str(include)]
+    status, report = terminal(env, ['-fsyntax-only', *flags, unit.name])
+    assert status == 1 and b'\x1b[1;31merror' in report and b'declared affine and linear' in report, report
+    assert b'ticket.hpp:5:1: \x1b[1;36mnote' in report and b'\x1b[1;32mhelp' in report, report
+
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name,
+        'arguments': ['c++', *flags, '-c', unit.name, '-o', 'composition.o'],
+    }]))
+    editor = Editor(env, scope)
+    editor.open(header, declaration)
+    editor.open(unit, source)
+
+    def token_range(line):
+        return {'start': {'line': line, 'character': 0}, 'end': {'line': line, 'character': 5}}
+
+    def check_report(version, primary, earlier):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             'policy composition and the preceding declaration')
+        [diagnostic] = report['params']['diagnostics']
+        assert diagnostic['code'] == 'policy.ownership_conflict', diagnostic
+        assert diagnostic['range'] == token_range(primary), diagnostic
+        assert 'activate only one ownership mode' in diagnostic['message'], diagnostic
+        [note] = diagnostic['relatedInformation']
+        assert note['location'] == {'uri': header.as_uri(), 'range': token_range(earlier)}, note
+        assert 'a linear owner must be consumed' in note['message'], note
+
+    check_report(1, 1, 4)
+    editor.change(header, '\n' + declaration, 2)
+    editor.change(unit, '\n' + source, 2)
+    check_report(2, 2, 5)
+    editor.change(unit, source.replace('own::affine<Ticket>', 'own::linear<Ticket>'), 3)
+    assert editor.diagnostics(unit, 3, 'agreeing ownership declarations') == []
+    assert editor.finish() == 0
+
+
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
@@ -285,6 +334,7 @@ def main():
             editor_snapshot(env)
             instantiation_paths(env)
             editor_quick_fix(env)
+            editor_policy_composition(env)
     finally:
         env.close()
 

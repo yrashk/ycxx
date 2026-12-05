@@ -2195,7 +2195,8 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
     for (const auto& operation : registry.external_effect_declarations) {
       const auto origin = registry.effect_origins.at(operation);
       if (origin.unit == tu.n)
-        problems.push_back({origin, "verified effect bound requires a unique supported definition in the checked source inputs"});
+        problems.push_back({origin, "verified effect bound requires a unique supported definition in the checked source inputs",
+                            "policy.effect_definition"});
     }
 
   const pp::FileId file{tu.n};
@@ -2285,28 +2286,40 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   SourceLocations locations(cx, source, file, region, items);
   auto& in = *universe().in;
   auto& messages = result.messages;
-  std::map<ast::u32, SourceLocations> previous_units;
+  std::map<ast::u32, SourceLocations> related_units;
+  const auto declaration_token = [&](SourceLocations& source_locations, ast::Loc at) {
+    return source_locations.tokens(in, {{std::to_underlying(at.item), at.offset}, 1});
+  };
   for (const auto& problem : problems) {
     const auto at = locations.at(in, problem.origin.at);
-    std::string text = problem.message;
-    if (problem.previous) {
-      const auto origin = *problem.previous;
-      SourceLocations* previous_locations = &locations;
-      if (origin.unit != tu.n) {
-        auto it = previous_units.find(origin.unit);
-        if (it == previous_units.end()) {
-          const pp::FileId other{origin.unit};
-          const auto& other_source = cx.fetch<pp::SourceOf>(other);
-          const auto& other_region = co_await cx.fetch<pp::Pp>(other);
-          const auto& other_items = co_await cx.fetch<items::RegionItems>(other);
-          it = previous_units.try_emplace(origin.unit, cx, other_source, other, other_region, other_items).first;
+    Message message{at ? std::optional(at->offset) : std::nullopt, true, problem.message, at ? at->where : ""};
+    message.source = declaration_token(locations, problem.origin.at);
+    message.code = problem.code;
+    message.help = problem.help;
+    for (const auto& note : problem.notes) {
+      DiagnosticNote placed{note.text};
+      if (note.origin) {
+        const auto origin = *note.origin;
+        SourceLocations* note_locations = &locations;
+        if (origin.unit != tu.n) {
+          auto it = related_units.find(origin.unit);
+          if (it == related_units.end()) {
+            const pp::FileId other{origin.unit};
+            const auto& other_source = cx.fetch<pp::SourceOf>(other);
+            const auto& other_region = co_await cx.fetch<pp::Pp>(other);
+            const auto& other_items = co_await cx.fetch<items::RegionItems>(other);
+            it = related_units.try_emplace(origin.unit, cx, other_source, other, other_region, other_items).first;
+          }
+          note_locations = &it->second;
         }
-        previous_locations = &it->second;
+        placed.source = declaration_token(*note_locations, origin.at);
+        if (!placed.source)
+          if (const auto point = note_locations->at(in, origin.at); point && !point->where.empty())
+            placed.text += std::format(" (at {})", point->where);
       }
-      if (const auto previous = previous_locations->at(in, origin.at))
-        text += std::format(" (previous declaration at {})", previous->where);
+      message.notes.push_back(std::move(placed));
     }
-    messages.push_back({at ? std::optional(at->offset) : std::nullopt, true, std::move(text), at ? at->where : ""});
+    messages.push_back(std::move(message));
   }
   for (std::size_t i = 0; i < findings.size(); ++i) {
     const auto& found = findings[i].get().finding;
