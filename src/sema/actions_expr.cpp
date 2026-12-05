@@ -516,16 +516,57 @@ auto Sema::new_class_initializer(QualType t, const std::optional<std::vector<Ex>
   return convert(args->front(), t, open);
 }
 
-auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end, std::optional<Ex> placement) -> Ex {
+auto Sema::placement_allocation_call(std::string_view name, Ex size, std::span<const Ex> placement, u32 begin) -> Ex {
+  Ex fail{NodeId::none, begin, begin};
+  std::vector<Ex> arguments{size};
+  arguments.insert(arguments.end(), placement.begin(), placement.end());
+  const u32 end = placement.back().end;
+  Ex allocation = call(allocation_name_expr(name, begin, begin), std::move(arguments), end, end);
+  if (!allocation.ok() || dependent(allocation)) return allocation;
+  const auto selected = as<ast::Call>(allocation);
+  if (!selected || selected->function == EntityId::none ||
+      w_->entities.rec(selected->function).scope != EntityId::none) {
+    diag(begin, Diag::not_supported, lex::Tk::kw_new);
+    return fail;
+  }
+  return allocation;
+}
+
+auto Sema::matching_placement_deallocation(EntityId allocation, bool array) -> EntityId {
+  // [expr.new]/28: same number of parameters and, after parameter transformations, identical
+  // types after the first. Lookup of the deallocation function's name is global here. A usual
+  // deallocation function never matches a placement allocation function: the one case where it
+  // would, a second parameter of type size_t, is ill-formed and not diagnosed yet.
+  const TypeRec allocating = types().rec(types().canonical(w_->entities.rec(allocation).type));
+  const auto name = allocation_name(AllocationFunction::deallocate, array);
+  EntityId found = EntityId::none;
+  for (const ast::DeclSema& d : written_allocation_declarations(ins().names.intern(name))) {
+    const EntityId candidate = d.entity;
+    if (d.kind != ast::DeclKind::function || w_->matches_allocation_function(name, d.type)) continue;
+    const TypeRec releasing = types().rec(types().canonical(w_->entities.rec(candidate).type));
+    if (releasing.kind != TypeKind::function || releasing.variadic != allocating.variadic ||
+        releasing.params.size() != allocating.params.size())
+      continue;
+    bool same = true;
+    for (std::size_t i = 1; i < releasing.params.size(); ++i)
+      same = same && types().canonical(releasing.params[i]) == types().canonical(allocating.params[i]);
+    if (!same || candidate == found) continue;
+    if (found != EntityId::none) return EntityId::none;  // not unambiguous
+    found = candidate;
+  }
+  return found;
+}
+
+auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end, std::span<const Ex> placement) -> Ex {
   Ex fail{NodeId::none, begin, end};
+  const bool placed = !placement.empty();
   if (types().has_placeholder(t)) {
     diag(begin, Diag::not_supported, lex::Tk::kw_new);
     return fail;
   }
   if (types().is_dependent(t)) {
     // The instantiation analyses the new-expression's tokens again with T bound ([temp.res]).
-    std::vector<Ex> ops;
-    if (placement) ops.push_back(*placement);
+    std::vector<Ex> ops(placement.begin(), placement.end());
     if (args) ops.insert(ops.end(), args->begin(), args->end());
     if (braces)
       for (const Braced::Clause& c : braces->clauses)
@@ -549,7 +590,7 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
     diag(begin, Diag::not_supported, lex::Tk::kw_new);
     return fail;
   }
-  if (placement) {
+  if (placed) {
     auto alignment = layout_of(t, true);
     // [expr.new]: this slice supplies no alignment argument for a new-extended alignment.
     if (!alignment || *alignment > 2u * w_->target.pointer_size) {
@@ -586,42 +627,33 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
     init = types().is(t, Builtin::bool_) && types().is(value.type(), Builtin::nullptr_t)
         ? to_bool(value, value.begin) : convert(value, t, value.begin);
   }
-  if (!init.ok() || (!placement && ambiguous_allocation(begin, false))) return fail;
+  if (!init.ok() || (!placed && ambiguous_allocation(begin, false))) return fail;
   QualType pointer = types().pointer(t);
-  if (!placement && dependent(init)) return dependent_node({init}, begin, end, pointer);
+  if (!placed && dependent(init)) return dependent_node({init}, begin, end, pointer);
 
   Ex size = size_of(t, false, begin, begin);
   if (!size.ok()) return fail;
   Ex allocation;
-  if (placement) {
+  bool reuses_storage = false;
+  EntityId deallocation = EntityId::none;
+  if (placed) {
     const auto name = allocation_name(AllocationFunction::allocate);
-    Ex callee = allocation_name_expr(name, begin, begin);
-    allocation = call(callee, {size, *placement}, placement->end, placement->end);
+    allocation = placement_allocation_call(name, size, placement, begin);
     if (!allocation.ok()) return fail;
     if (dependent(allocation)) return dependent_node({allocation, init}, begin, end, pointer);
-    const auto selected = as<ast::Call>(allocation);
-    if (!selected || selected->function == EntityId::none) {
-      diag(begin, Diag::not_supported, lex::Tk::kw_new);
-      return fail;
-    }
-    const auto& f = w_->entities.rec(selected->function);
-    if (f.scope != EntityId::none || !w_->matches_reserved_placement_function(name, f.type)) {
-      diag(begin, Diag::not_supported, lex::Tk::kw_new);
-      return fail;
-    }
+    const EntityId selected = as<ast::Call>(allocation)->function;
+    reuses_storage = w_->matches_reserved_placement_function(name, w_->entities.rec(selected).type);
+    if (!reuses_storage) deallocation = matching_placement_deallocation(selected, false);
     if (dependent(init)) return dependent_node({allocation, init}, begin, end, pointer);
   } else {
     allocation = usual_allocation_call(size, begin);
-  }
-  // [expr.new]/28: the usual deallocation function matching the global allocation, which takes
-  // the size as the delete-expression's does ([basic.stc.dynamic.deallocation]).
-  EntityId deallocation = EntityId::none;
-  if (!placement) {
+    // [expr.new]/28: the usual deallocation function matching the global allocation, which takes
+    // the size as the delete-expression's does ([basic.stc.dynamic.deallocation]).
     deallocation = w_->allocation_function(AllocationFunction::deallocate_sized).entity;
     q_->use_allocation_function(deallocation);
   }
   ExprInfo info{pointer, ValueCategory::prvalue, 0};
-  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placement.has_value(), deallocation}, begin,
+  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placed, reuses_storage, deallocation}, begin,
               end, info);
 }
 
@@ -706,9 +738,10 @@ auto Sema::arithmetic_array_bound(Ex bound, bool clang_wide) -> bool {
   return true;
 }
 
-auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end) -> Ex {
+auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end, std::span<const Ex> placement) -> Ex {
   Ex fail{NodeId::none, begin, end};
   if (!bound.ok()) return fail;
+  const bool placed = !placement.empty();
   if (!types().is_object(t)) {
     diag(begin, Diag::new_requires_object, t);
     return fail;
@@ -721,7 +754,9 @@ auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const 
     // The specialization checks the allocated element type and its initialization on replay.
     Ex count = convert(bound, builtin(w_->target.size_type), bound.begin);
     if (!count.ok()) return fail;
-    return dependent_node({count}, begin, end, types().pointer(t));
+    std::vector<Ex> ops{count};
+    ops.insert(ops.end(), placement.begin(), placement.end());
+    return dependent_node(ops, begin, end, types().pointer(t));
   }
   if (!require_concrete_object(t, begin)) return fail;
   if (!scalar_allocation_type(t)) {
@@ -734,9 +769,13 @@ auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const 
   }
   const QualType size_type = builtin(w_->target.size_type);
   Ex count = convert(bound, size_type, bound.begin);
-  if (!count.ok() || ambiguous_allocation(begin, true)) return fail;
+  if (!count.ok() || (!placed && ambiguous_allocation(begin, true))) return fail;
   QualType pointer = types().pointer(t);
-  if (dependent(count)) return dependent_node({count}, begin, end, pointer);
+  if (dependent(count)) {
+    std::vector<Ex> ops{count};
+    ops.insert(ops.end(), placement.begin(), placement.end());
+    return dependent_node(ops, begin, end, pointer);
+  }
   bool layout_overflow = false;
   auto size = layout_of(t, false, &layout_overflow);
   if (!size) {
@@ -757,23 +796,35 @@ auto Sema::new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const 
 
   Ex init = braces ? list_init(t, *braces) : args ? value_init(t, end, end) : default_init(t, end, end);
   if (!init.ok()) return fail;
+  // The allocation call's first argument is the element size; the lowering multiplies it by the
+  // bound ([expr.new]/9). Overload resolution sees an argument of type size_t either way.
+  const Ex element_size = literal(size_type, w_->values.integer(size_type, *size), ValueCategory::prvalue, begin, begin);
+  Ex allocation{NodeId::none, begin, begin};
+  if (placed) {
+    allocation = placement_allocation_call(allocation_name(AllocationFunction::allocate, true), element_size,
+                                           placement, begin);
+    if (!allocation.ok()) return fail;
+    if (dependent(allocation)) return dependent_node({count, allocation}, begin, end, pointer);
+  }
   // A bound of literal arithmetic becomes its value; any other bound no wider than size_t is
-  // evaluated, since its conversion keeps every bit.
-  EntityId allocation = EntityId::none;
-  if (!unevaluated && !braces && *size <= std::numeric_limits<u32>::max()) {
+  // evaluated, since its conversion keeps every bit. Other bounds are not lowered yet, and an
+  // unevaluated operand keeps its allocation call for [expr.unary.noexcept].
+  bool lowered = false;
+  if (!unevaluated && !braces) {
     if (literal_arithmetic_bound && checked && arithmetic_array_bound(bound, clang_wide) &&
         ins().values.is<ast::VInt>(*checked) && ins().values.get<ast::VInt>(*checked).bits.hi == 0) {
       count = literal(size_type, w_->values.integer(size_type, ins().values.get<ast::VInt>(*checked).bits.lo),
                       ValueCategory::prvalue, bound.begin, bound.end);
-      allocation = w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity;
+      lowered = true;
     } else if (!clang_wide && bound_builtin && ast::is_integral(*bound_builtin) &&
                ast::width_of(w_->target, *bound_builtin) <= ast::width_of(w_->target, w_->target.size_type)) {
-      allocation = w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity;
+      lowered = true;
     }
-    if (allocation != EntityId::none) q_->use_allocation_function(allocation);
   }
+  if (!placed && lowered) allocation = usual_allocation_call(element_size, begin, /*array=*/true);
+  if (!lowered && !unevaluated) allocation = {NodeId::none, begin, begin};
   ExprInfo info{pointer, ValueCategory::prvalue, 0};
-  return node(ast::NewArray{info, at(count, begin), at(init, begin), allocation, u32(*size)}, begin, end, info);
+  return node(ast::NewArray{info, at(count, begin), at(allocation, begin), at(init, begin)}, begin, end, info);
 }
 
 auto Sema::size_of(QualType t, bool align, u32 begin, u32 end) -> Ex {
@@ -861,10 +912,12 @@ auto Sema::bit_cast_operand(QualType type, u32 at_, bool destination) -> bool {
   return true;
 }
 
-auto Sema::bit_cast_representation(QualType type, u64 size) -> bool {
+auto Sema::bit_cast_representation(QualType type, u64 size, bool source) -> bool {
+  // A standard integer's bits; a signed one has its unsigned counterpart's ([basic.fundamental]).
   const auto unsigned_size = [&](QualType t) -> u64 {
     const auto builtin = types().builtin_of(t);
-    if (Types::is_volatile(types().canonical(t)) || !builtin || !ast::is_standard_unsigned(*builtin))
+    if (Types::is_volatile(types().canonical(t)) || !builtin ||
+        !(ast::is_standard_unsigned(*builtin) || ast::is_standard_signed(*builtin)))
       return 0;
     const auto bytes = w_->target[*builtin].size;
     return bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8 ? bytes : 0;
@@ -878,7 +931,17 @@ auto Sema::bit_cast_representation(QualType type, u64 size) -> bool {
     return w_->target[*builtin].size;
   };
   if (!w_->target.little_endian_unsigned_integers || Types::is_volatile(types().canonical(type))) return false;
-  if (!types().is_class(type)) return size != 0 && (unsigned_size(type) == size || float_size(type) == size);
+  // A `bool` source is its byte, and an object pointer source its address's bits; casting a
+  // pointer is never a constant expression ([bit.cast]/3).
+  const auto source_size = [&](QualType t) -> u64 {
+    if (!source) return 0;
+    const QualType c = types().canonical(t);
+    if (types().builtin_of(c) == Builtin::bool_) return w_->target[Builtin::bool_].size;
+    if (types().is_pointer(c) && types().is_object(types().rec(c).inner)) return w_->target.pointer_size;
+    return 0;
+  };
+  if (!types().is_class(type))
+    return size != 0 && (unsigned_size(type) == size || float_size(type) == size || source_size(type) == size);
   const EntityId cls = types().class_of(type);
   const ClassRec* record = class_rec(cls);
   if (!record || record->union_ || record->polymorphic || !record->bases.empty() ||
@@ -935,7 +998,7 @@ auto Sema::bit_cast(QualType destination, Ex source, u32 begin, u32 end, u32 typ
       }
       supported = !source.info.bit_width &&
                   (bit_cast_int_pair(destination, from, *to_size) ||
-                   (bit_cast_representation(destination, *to_size) && bit_cast_representation(from, *from_size)));
+                   (bit_cast_representation(destination, *to_size) && bit_cast_representation(from, *from_size, true)));
     }
   }
   const bool deferred = destination_dependent || dependent(source);
@@ -1288,7 +1351,82 @@ auto Sema::check_binding_lifetime(Ex e, bool unsupported_path, std::optional<u32
   return true;
 }
 
-auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_) -> std::optional<std::pair<QualType, const ClassRec*>> {
+auto Sema::tuple_size_of(QualType type, u32 at_) -> std::optional<TupleSize> {
+  auto tmpl = std_class_template("tuple_size");
+  if (!tmpl) return std::nullopt;
+  const TemplateArg arg = templates().type_arg(type);
+  auto size = class_template_id(*tmpl, std::span(&arg, 1), at_);
+  if (!size) return TupleSize{.failed = true};  // a diagnosed template-id error
+  if (!types().is_class(*size) || !is_complete(*size)) return std::nullopt;
+  const auto value = find_member(types().class_of(*size), ins().names.intern("value"));
+  if (!value) return std::nullopt;
+  auto unusable = [&] {
+    diag(at_, Diag::binding_tuple_size, type);
+    return TupleSize{.failed = true};
+  };
+  const ClassRec* owner = class_rec(value->owner);
+  if (value->ambiguous || !value->member || !value->member->is_static || value->member->is_function || !owner ||
+      owner->access_of(value->member->entity) != ast::Access::public_ ||
+      !types().is_integral(value->member->type))
+    return unusable();
+  Ex e = static_member(value->owner, value->member->entity, value->member->type, at_, at_);
+  if (!e.ok()) return TupleSize{.failed = true};
+  const QualType size_type = builtin(w_->target.size_type);
+  const auto constant = constant_probe_value(convert(e, size_type, at_), /*runtime_invariant=*/true);
+  if (!constant || !ins().values.is<ast::VInt>(*constant)) return unusable();
+  const auto bits = ast::int_bits(ins(), *constant);
+  if (bits.hi) return unusable();
+  return TupleSize{.size = bits.lo};
+}
+
+auto Sema::tuple_binding_element(u32 hidden, QualType object, u64 i, u32 begin, u32 end) -> std::optional<TupleElement> {
+  const QualType size_type = builtin(w_->target.size_type);
+  const TemplateArg index = templates().value_arg(size_type, w_->values.integer(size_type, i));
+  // Ti: std::tuple_element<i, E>::type.
+  auto missing = [&] {
+    diag(begin, Diag::binding_tuple_element, i, object);
+    return std::nullopt;
+  };
+  auto tmpl = std_class_template("tuple_element");
+  if (!tmpl) return missing();
+  const std::array args{index, templates().type_arg(object)};
+  auto holder = class_template_id(*tmpl, args, begin);
+  if (!holder) return std::nullopt;
+  if (!types().is_class(*holder) || !require_complete(*holder, begin)) return std::nullopt;
+  auto element = member_type(types().class_of(*holder), ins().names.intern("type"));
+  if (!element || types().is_void(*element)) return missing();
+  // e: an lvalue when the hidden variable is an lvalue reference, an xvalue otherwise.
+  const QualType hidden_type = locals_[hidden].type;
+  Ex e = local_ref(hidden, begin, end);
+  if (!types().is_reference(hidden_type) || types().rec(hidden_type).rvalue_ref)
+    e = convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
+  const NameId get = ins().names.intern("get");
+  // Class member access lookup of `get` decides between the member and the free function.
+  bool member_get = false;
+  if (auto found = find_member(types().class_of(object), get); found && found->member && found->member->is_function)
+    for (const MemberDeclRec* m : member_functions(found->owner, get)) {
+      if (!m->is_template) continue;
+      auto td = q_->template_decl(m->entity);
+      if (!td) continue;
+      const auto ps = ins().seqs.elements(td->template_params);
+      if (!ps.empty() && ps.front().kind == TemplateArgKind::value) member_get = true;
+    }
+  Ex init;
+  if (member_get) {
+    Ex callee = member(e, false, get, end, begin, begin);
+    explicit_template_args(callee, {index});
+    init = call(callee, {}, end, end);
+  } else {
+    ExprInfo info{builtin(Builtin::dependent), ValueCategory::lvalue, 0};
+    Ex callee = node(ast::DepName{info, get}, begin, end, info);
+    explicit_template_args(callee, {index});
+    init = call(callee, {e}, end, end, begin);
+  }
+  if (!init.ok()) return std::nullopt;
+  return TupleElement{init, *element};
+}
+
+auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_) -> std::optional<ClassBinding> {
   if (!source.ok()) return std::nullopt;
   if (dependent(source)) {
     diag(at_, Diag::binding_unsupported_type, source.type());
@@ -1297,7 +1435,19 @@ auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_
   auto type = deduce_placeholder(declared, source, source.begin);
   if (!type) return std::nullopt;
   QualType object = types().referee(*type);
-  if (reject_tuple_binding(object, at_)) return std::nullopt;
+  auto checked_hidden = [&] {
+    if (!types().is_reference(*type) || !source.glvalue()) return check_binding_destructor(object, at_);
+    return check_binding_lifetime(source);
+  };
+  if (auto tuple = tuple_size_of(object, at_)) {
+    if (tuple->failed) return std::nullopt;
+    if (names != tuple->size) {
+      diag(at_, Diag::binding_tuple_arity, names, object, tuple->size);
+      return std::nullopt;
+    }
+    if (!checked_hidden()) return std::nullopt;
+    return ClassBinding{.type = *type, .tuple = true};
+  }
   if (!require_complete(object, at_) || !require_supported_virtual_layout(object, at_)) return std::nullopt;
   EntityId entity = types().class_of(object);
   const ClassRec* record = class_rec(entity);
@@ -1324,12 +1474,8 @@ auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_
       return std::nullopt;
     }
   }
-  if (!types().is_reference(*type) || !source.glvalue()) {
-    if (!check_binding_destructor(object, at_)) return std::nullopt;
-  } else if (!check_binding_lifetime(source)) {
-    return std::nullopt;
-  }
-  return std::pair{*type, record};
+  if (!checked_hidden()) return std::nullopt;
+  return ClassBinding{.type = *type, .record = record};
 }
 
 auto Sema::to_base(Ex e, EntityId b, u32 at_, bool binding_lvalue_reference, bool check_access) -> Ex {
@@ -1815,6 +1961,95 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
   return Ex{r.id, begin, end, r.info};
 }
 
+auto Sema::builtin_class_operands(BinOp op, Ex l, Ex r, u32 op_at) -> std::optional<std::pair<Ex, Ex>> {
+  using enum BinOp;
+  bool integral_only = false;
+  switch (op) {
+  case mul: case div: case add: case sub: case lt: case gt: case le: case ge: case eq: case ne: break;
+  case rem: case bit_and: case bit_xor: case bit_or: case shl: case shr: integral_only = true; break;
+  default: return std::nullopt;
+  }
+  const std::array<Ex, 2> operands{l, r};
+  const auto class_operand = [&](const Ex& e) { return types().is_class(types().referee(e.type())); };
+  if (std::ranges::none_of(operands, class_operand) || any_dependent(operands)) return std::nullopt;
+  // [over.built]/13: every pair of promoted arithmetic types; /17: of promoted integral types.
+  std::vector<QualType> promoted;
+  for (Builtin b : {Builtin::int_, Builtin::unsigned_int, Builtin::long_, Builtin::unsigned_long, Builtin::long_long,
+                    Builtin::unsigned_long_long})
+    promoted.push_back(builtin(b));
+  if (!integral_only)
+    for (Builtin b : {Builtin::float_, Builtin::double_, Builtin::long_double}) promoted.push_back(builtin(b));
+  // An argument's conversion: a standard one, or a user-defined one through a conversion
+  // function, then the standard conversion of its result to the parameter ([over.best.ics]).
+  struct Arg {
+    Ics ics;
+    std::optional<ConversionChoice> through;
+    QualType result;  // the conversion function's result, which [over.match.oper]/11 keeps
+  };
+  const auto argument = [&](const Ex& e, QualType p) -> std::optional<Arg> {
+    if (!class_operand(e)) {
+      Ics v = ics(e, p);
+      if (!v.viable) return std::nullopt;
+      return Arg{v, std::nullopt, p};
+    }
+    auto choice = select_conversion(e, p, op_at);
+    if (!choice || choice->ambiguous) return std::nullopt;
+    // A conversion function template's specialization converts to the type it was deduced for.
+    const QualType returned = choice->member->is_template ? p : types().rec(choice->member->type).inner;
+    const QualType value = types().referee(returned);
+    const ValueCategory cat = !types().is_reference(returned)     ? ValueCategory::prvalue
+                              : types().rec(returned).rvalue_ref ? ValueCategory::xvalue
+                                                                 : ValueCategory::lvalue;
+    Ics second = ics(Ex{e.id, e.begin, e.end, ExprInfo{value, cat, 0}}, p);
+    if (!second.viable) return std::nullopt;
+    return Arg{second, std::move(choice), Types::unqualified(value)};
+  };
+  // [over.ics.rank]/2, /3.3: a standard conversion sequence before a user-defined one; two
+  // user-defined ones by their second standard conversion when they use the same function.
+  const auto compare = [](const Arg& a, const Arg& b) {
+    if (a.through.has_value() != b.through.has_value()) return a.through ? 1 : -1;
+    if (a.through && a.through->member != b.through->member) return 0;
+    return a.ics < b.ics ? -1 : b.ics < a.ics ? 1 : 0;
+  };
+  struct Candidate {
+    std::array<Arg, 2> args;
+  };
+  std::vector<std::optional<Arg>> lefts, rights;
+  for (QualType p : promoted) {
+    lefts.push_back(argument(l, p));
+    rights.push_back(argument(r, p));
+  }
+  std::vector<Candidate> viable;
+  for (const auto& a : lefts)
+    for (const auto& c : rights)
+      if (a && c) viable.push_back({{*a, *c}});
+  if (viable.empty()) return std::nullopt;
+  // [over.match.best.general]/2.1: no argument worse and some argument better.
+  const auto better = [&](const Candidate& x, const Candidate& y) {
+    bool some = false;
+    for (std::size_t i = 0; i < 2; ++i) {
+      const int c = compare(x.args[i], y.args[i]);
+      if (c > 0) return false;
+      some = some || c < 0;
+    }
+    return some;
+  };
+  auto winner = viable.begin();
+  for (auto c = std::next(winner); c != viable.end(); ++c)
+    if (better(*c, *winner)) winner = c;
+  for (auto c = viable.begin(); c != viable.end(); ++c)
+    if (c != winner && !better(*winner, *c)) {
+      diag(op_at, Diag::ambiguous_call, ins().names.intern(std::string("operator") + std::string(binary_spellings[std::to_underlying(op)])));
+      return std::pair{Ex{NodeId::none, l.begin, l.end}, r};
+    }
+  // [over.match.oper]/11: a class operand is converted by its conversion function alone; the
+  // second standard conversion is not applied, and the operator is the built-in one.
+  std::array<Ex, 2> result = operands;
+  for (std::size_t i = 0; i < 2; ++i)
+    if (const Arg& a = winner->args[i]; a.through) result[i] = call_conversion(operands[i], *a.through, a.result, op_at);
+  return std::pair{result[0], result[1]};
+}
+
 auto Sema::rewritten_equality(bool not_equal, Ex l, Ex r, u32 begin, u32 end, u32 op_at) -> std::optional<Ex> {
   if (!types().is_class(types().referee(l.type())) && !types().is_class(types().referee(r.type()))) return std::nullopt;
   auto selected = [&](const Ex& e) {
@@ -2037,6 +2272,11 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
   if (three_way_rewrite)
     if (auto o = rewritten_three_way(op, l, r, begin, end, op_at)) return *o;
   if (op == spaceship) return builtin_three_way(l, r, begin, end, op_at);
+  if (auto converted = builtin_class_operands(op, l, r, op_at)) {
+    if (!converted->first.ok() || !converted->second.ok()) return {NodeId::none, begin, end};
+    l = converted->first;
+    r = converted->second;
+  }
   auto bin = [&](ast::BinaryOp k, Ex a, Ex c, QualType t) {
     ExprInfo info{t, ValueCategory::prvalue, 0};
     return node(ast::Binary{info, k, at(a, begin), at(c, begin)}, begin, end, info);

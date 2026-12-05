@@ -1901,14 +1901,11 @@ auto Sema::operand_throwing(Ex operand, bool result_destroyed) -> Throwing {
     }
     if (node.is<ast::AssignmentCall>()) return function_throwing(node.get<ast::AssignmentCall>().function);
     if (node.is<ast::CtorCall>()) return function_throwing(node.get<ast::CtorCall>().ctor);
-    // [except.spec], [expr.new]: array allocation calls the usual global operator new[], which
-    // syntax-only analysis selects without naming it. The visitor still checks the operands.
-    if (node.is<ast::NewArray>()) {
-      const EntityId allocation = node.get<ast::NewArray>().allocation;
-      return function_throwing(allocation != EntityId::none
-                                   ? allocation
-                                   : w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity);
-    }
+    // [except.spec], [expr.new]: array allocation calls its operator new[], a child call the
+    // visitor checks with the operands, or the usual global one where syntax-only analysis
+    // selects it without naming it.
+    if (node.is<ast::NewArray>() && node.get<ast::NewArray>().allocation.id == NodeId::none)
+      return function_throwing(w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity);
     if (node.is<ast::DeleteObject>()) {
       // [expr.unary.noexcept]: the destructor is potentially invoked, then the deallocation.
       const auto d = node.get<ast::DeleteObject>();
@@ -2540,6 +2537,77 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
                   : b.function == fp_issignaling ? ast::BuiltinOp::fp_issignaling : ast::BuiltinOp::fp_signbit;
     return builtin_value_call(op, result, type, operand, begin, end);
   }
+  if (b.function == fp_isinf || b.function == fp_isfinite || b.function == fp_isnormal || b.function == fp_classify) {
+    // Type-generic like `__builtin_isnan`; the operand is the last argument. `__builtin_fpclassify`
+    // first takes the `int` results for NaN, infinite, normal, subnormal and zero.
+    const Ex invalid{NodeId::none, begin, end};
+    const bool classify = b.function == fp_classify;
+    if (!builtin_arity(classify ? 6 : 1, args.size(), begin)) return invalid;
+    if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+    const QualType result = builtin(Builtin::int_);
+    if (any_dependent(args)) return dependent_node(args, begin, end, result);
+    const Ex operand = rvalue(args.back());
+    if (!operand.ok()) return invalid;
+    const QualType type = Types::unqualified(types().canonical(operand.type()));
+    if (!types().is_floating(type)) {
+      diag(operand.begin, Diag::builtin_fp_classify_operand, operand.type());
+      return invalid;
+    }
+    if (!ast::native_values(ast::float_format(ins(), w_->target, type))) {
+      diag(begin, Diag::extended_float_not_supported);
+      return invalid;
+    }
+    std::vector<Child> children;
+    for (std::size_t i = 0; i + 1 < args.size(); ++i) {
+      const Ex value = convert(args[i], result, args[i].begin);
+      if (!value.ok()) return invalid;
+      children.push_back(at(value, begin));
+    }
+    const Ex value = convert(operand, type, operand.begin);
+    if (!value.ok()) return invalid;
+    children.push_back(at(value, begin));
+    const auto op = b.function == fp_isinf      ? ast::BuiltinOp::fp_isinf
+                    : b.function == fp_isfinite ? ast::BuiltinOp::fp_isfinite
+                    : b.function == fp_isnormal ? ast::BuiltinOp::fp_isnormal
+                                                : ast::BuiltinOp::fp_classify;
+    const ExprInfo info{result, ValueCategory::prvalue, 0};
+    return node(ast::BuiltinCall{info, op, b_->list(children)}, begin, end, info);
+  }
+  if (b.function == fp_isgreater || b.function == fp_isgreaterequal || b.function == fp_isless ||
+      b.function == fp_islessequal || b.function == fp_islessgreater || b.function == fp_isunordered) {
+    // The `<math.h>` comparison macros: at least one operand is floating, and both are compared in
+    // their common type after the usual arithmetic conversions ([expr.arith.conv]), as GCC and
+    // Clang have it.
+    const Ex invalid{NodeId::none, begin, end};
+    if (!builtin_arity(2, args.size(), begin)) return invalid;
+    if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+    const QualType result = builtin(Builtin::int_);
+    if (any_dependent(args)) return dependent_node(args, begin, end, result);
+    const Ex l = rvalue(args[0]), r = rvalue(args[1]);
+    if (!l.ok() || !r.ok()) return invalid;
+    const QualType lt = Types::unqualified(types().canonical(l.type()));
+    const QualType rt = Types::unqualified(types().canonical(r.type()));
+    const auto common = types().is_floating(lt) || types().is_floating(rt) ? ast::usual_arithmetic(ins(), w_->target, lt, rt)
+                                                                         : std::nullopt;
+    if (!common) {
+      diag(l.begin, Diag::builtin_fp_compare_operands, l.type(), r.type());
+      return invalid;
+    }
+    if (!ast::native_values(ast::float_format(ins(), w_->target, *common))) {
+      diag(begin, Diag::extended_float_not_supported);
+      return invalid;
+    }
+    const Ex cl = convert(l, *common, l.begin), cr = convert(r, *common, r.begin);
+    if (!cl.ok() || !cr.ok()) return invalid;
+    const auto op = b.function == fp_isgreater        ? ast::BuiltinOp::fp_isgreater
+                    : b.function == fp_isgreaterequal ? ast::BuiltinOp::fp_isgreaterequal
+                    : b.function == fp_isless         ? ast::BuiltinOp::fp_isless
+                    : b.function == fp_islessequal    ? ast::BuiltinOp::fp_islessequal
+                    : b.function == fp_islessgreater  ? ast::BuiltinOp::fp_islessgreater
+                                                      : ast::BuiltinOp::fp_isunordered;
+    const ExprInfo info{result, ValueCategory::prvalue, 0};
+    return node(ast::BuiltinCall{info, op, b_->list({at(cl, begin), at(cr, begin)})}, begin, end, info);
+  }
   if (b.function == ctzg || b.function == clzg || b.function == popcountg || b.function == parityg ||
       b.function == ffsg || b.function == clrsbg) {
     // The GNU type-generic bit operations. Each returns an `int` prvalue and evaluates its operand
@@ -2584,6 +2652,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     const ExprInfo info{result, ValueCategory::prvalue, 0};
     return node(ast::BuiltinCall{info, op, b_->list(children)}, begin, end, info);
   }
+  if (b.function == clear_padding) return builtin_clear_padding(args, begin, end);
   if (b.function == constant_p) {
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
     return builtin_constant_probe(args.front(), begin, end);
@@ -2642,12 +2711,23 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case fp_isnan:
     case fp_issignaling:
     case fp_signbit:
+    case fp_isinf:
+    case fp_isfinite:
+    case fp_isnormal:
+    case fp_classify:
+    case fp_isgreater:
+    case fp_isgreaterequal:
+    case fp_isless:
+    case fp_islessequal:
+    case fp_islessgreater:
+    case fp_isunordered:
     case library:
     case operator_new:
     case operator_delete:
     case constant_p:
     case add_overflow:
     case mul_overflow:
+    case clear_padding:
     case nansl: std::unreachable();  // Handled before floating type selection.
     case inf:
     case huge_val:
@@ -2659,6 +2739,12 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
       Ex a = args[0];
       while (auto p = as<ast::Paren>(a)) a = {p->operand.id, a.begin + p->operand.at, a.end};
       auto lit = as<ast::Literal>(a);
+      if (!lit) {
+        // Another pointer: a run-time call of the C library's `nan`, `nanf` or `nanl`, as GCC and
+        // Clang make it, as libycxx's `std::nan` does.
+        const std::string_view name = b.type == 'f' ? "nanf" : b.type == 'l' ? "nanl" : "nan";
+        return builtin_library_call(*library_function_named(name), std::move(args), begin, end);
+      }
       std::optional<ast::Bits128> payload;
       if (auto text = lit ? w_->values.narrow_string(lit->value) : std::nullopt) {
         std::string_view s = *text;
@@ -3648,6 +3734,122 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
   Viable& chosen = viable[*best];
   return ConversionChoice{.member = chosen.member, .args = std::move(chosen.args), .ambiguous = false,
                           .owner = chosen.owner, .ambiguous_lookup = chosen.ambiguous_lookup};
+}
+
+// `__builtin_clear_padding(p)` (docs/EXTENSIONS.md): sets to zero each bit of `*p` that is not a
+// value bit of its type, as GCC 16 and Clang 23 do. The bits are known here from the layout, so
+// the call carries them as runs of bytes, each with the mask of the bits it clears.
+auto Sema::builtin_clear_padding(std::span<const Ex> args, u32 begin, u32 end) -> Ex {
+  const Ex invalid{NodeId::none, begin, end};
+  const QualType result = builtin(Builtin::void_);
+  if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return invalid;
+  if (dependent(args.front())) return dependent_node({args.front()}, begin, end, result);
+  const Ex pointer = rvalue(args.front());
+  if (!pointer.ok()) return invalid;
+  const QualType type = types().canonical(pointer.type());
+  const QualType object = types().is_pointer(type) ? types().canonical(types().rec(type).inner) : type;
+  const auto reject = [&] {
+    diag(args.front().begin, Diag::builtin_clear_padding_operand, pointer.type());
+    return invalid;
+  };
+  if (!types().is_pointer(type) || Types::is_const(object) || !types().is_object(object) || !is_complete(object))
+    return reject();
+  const QualType element = Types::unqualified(types().canonical(types().innermost_array_element(object)));
+  if (types().is_class(element)) {
+    const ClassRec* record = class_rec(types().class_of(element));
+    const auto copyable = record ? record->trivially_copyable(compatibility()) : std::nullopt;
+    if (!copyable || !*copyable) return reject();
+  }
+  const auto size = layout_of(object, false);
+  const auto align = layout_of(object, true);
+  std::vector<u8> value(size.value_or(0), 0);
+  if (!size || !align || !value_bits(object, 0, value)) {
+    diag(begin, Diag::builtin_clear_padding_layout, object);
+    return invalid;
+  }
+  const QualType size_type = builtin(w_->target.size_type);
+  const auto constant = [&](u64 n) { return at(literal(size_type, w_->values.integer(size_type, n), ValueCategory::prvalue, begin, end), begin); };
+  std::vector<Child> children{at(pointer, begin), constant(*align)};
+  for (u64 i = 0; i < value.size();) {
+    const u8 clear = u8(~value[i]);
+    u64 n = 1;
+    while (i + n < value.size() && u8(~value[i + n]) == clear) ++n;
+    if (clear != 0) {
+      children.push_back(constant(i));
+      children.push_back(constant(n));
+      children.push_back(constant(clear));
+    }
+    i += n;
+  }
+  const ExprInfo info{result, ValueCategory::prvalue, 0};
+  return node(ast::BuiltinCall{info, ast::BuiltinOp::clear_padding, b_->list(children)}, begin, end, info);
+}
+
+// Marks in `value` the value bits of an object of type `type` at byte `offset`: a union's
+// members' together, a class's subobjects' and bit-fields', an array's elements', and each
+// scalar's but the x87 format's six bytes of tail ([basic.types.general]/4).
+bool Sema::value_bits(QualType type, u64 offset, std::vector<u8>& value) {
+  Types& ts = types();
+  type = Types::unqualified(ts.canonical(type));
+  const auto size = layout_of(type, false);
+  if (!size || offset + *size > value.size()) return false;
+  const auto mark = [&](u64 from, u64 bytes) {
+    for (u64 i = 0; i < bytes; ++i) value[from + i] = 0xff;
+  };
+  if (ts.is_array(type)) {
+    const QualType element = ts.canonical(ts.rec(type).inner);
+    const auto element_size = layout_of(element, false);
+    if (!element_size || *element_size == 0) return false;
+    for (u64 at = 0; at < *size; at += *element_size)
+      if (!value_bits(element, offset + at, value)) return false;
+    return true;
+  }
+  if (!ts.is_class(type)) {
+    if (ts.is_floating(type) && ast::float_format(ins(), w_->target, type) == ast::FloatFormat::x87_extended) {
+      mark(offset, 10);
+      return true;
+    }
+    mark(offset, *size);
+    return true;
+  }
+  const EntityId cls = ts.class_of(type);
+  const ClassRec* record = class_rec(cls);
+  const auto layout = class_layout(cls);
+  if (!record || !record->defined || !layout || layout->offsets.size() != record->fields.size() ||
+      layout->base_offsets.size() != record->bases.size())
+    return false;
+  for (std::size_t i = 0; i < record->bases.size(); ++i) {
+    if (record->bases[i].virtual_) return false;
+    if (!value_bits(ts.class_type(record->bases[i].cls), offset + layout->base_offsets[i], value)) return false;
+  }
+  for (std::size_t i = 0; i < record->fields.size(); ++i) {
+    const FieldRec& field = record->fields[i];
+    const u64 at = offset + layout->offsets[i];
+    if (unnamed_bit_field(field)) continue;  // not a member: its bits are padding ([class.bit])
+    if (const ast::BitField bits = i < layout->bit_fields.size() ? layout->bit_fields[i] : ast::BitField{}) {
+      // The bits past the width of a wide bit-field's type are padding ([class.bit]/1).
+      const auto field_size = layout_of(field.type, false);
+      if (!field_size) return false;
+      const u64 width = std::min<u64>(bits.width, *field_size * 8);
+      for (u32 k = 0; k < width; ++k) {
+        const u64 bit = u64(bits.shift) + k;
+        if (at + bit / 8 >= value.size()) return false;
+        value[at + bit / 8] |= u8(1u << (bit % 8));
+      }
+      continue;
+    }
+    if (ts.is_reference(field.type)) {
+      mark(at, w_->target.pointer_size);
+      continue;
+    }
+    if (field.no_unique_address && ts.is_class(field.type)) {
+      const auto empty = class_is_empty(ts.class_of(field.type));
+      if (!empty) return false;
+      if (*empty) continue;
+    }
+    if (!value_bits(field.type, at, value)) return false;
+  }
+  return true;
 }
 
 }  // namespace ycxx::sema

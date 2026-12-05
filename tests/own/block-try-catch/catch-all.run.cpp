@@ -94,6 +94,37 @@ int nested() {
   return seen;
 }
 
+// Throw-expressions in the try block itself, with nothing else to unwind (#2442), as
+// libycxx's std::make_exception_ptr has them.
+int thrown_here(int code) {
+  try {
+    throw Problem{code};
+  } catch (...) {
+    return code;
+  }
+  return 0;
+}
+int rethrown_here() {
+  try {
+    try {
+      throw Problem{1};
+    } catch (...) {
+      throw;
+    }
+  } catch (...) {
+    return 5;
+  }
+  return 0;
+}
+int copied(Problem p) noexcept {
+  try {
+    throw p;
+  } catch (...) {
+    return p.code;
+  }
+  return 0;
+}
+
 // A handler left by `return`, `break` and `continue`.
 int left(int code) {
   int skipped = 0;
@@ -142,6 +173,7 @@ int main() {
   if (left(1) != 12 || left(0) != 5 || left(2) != 6) return 4;
   if (handler_local() != 1) return 9;
   if (nested() != 8) return 10;
+  if (thrown_here(11) != 11 || rethrown_here() != 5 || copied(Problem{12}) != 12) return 11;
   int flag = 0;
   { Sentry s{&flag}; }
   if (flag != 6) return 5;
