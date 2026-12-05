@@ -184,7 +184,6 @@ change are kept here for your next visit.</p>
   <span class="pg-hint-narrow">Each terminal is a tab. Tap one to type: it fills the screen, and the corner button brings the page back.</span>
   <span class="pg-timing" id="pg-timing" hidden></span>
   <div class="pg-warm" id="pg-warm" hidden><progress class="pg-warm-bar" max="1" value="0"></progress><span class="pg-warm-msg" aria-live="polite"></span><button type="button" class="pg-warm-btn" data-act="pause">Pause</button><button type="button" class="pg-warm-btn" data-act="cancel">Cancel</button></div>
-  <button type="button" class="pg-reset" id="pg-reset">Reset the machine</button>
 </div>
 </div>
 <section id="steps">
@@ -206,7 +205,7 @@ what they promise: the output, the exit status, the error, or the policy that yc
   <li><b>Several terminals, one machine.</b> <code>+</code> opens another shell on its own pty in the same Linux: the same files, the same processes, the same resident ycxx.</li>
   <li><b>Layouts.</b> Floating windows, or tiled: main and stack, columns, rows, grid. Drag a title bar to an edge to snap a window to half the screen, to a corner for a quarter, to the top to maximise it.</li>
   <li><b>On a phone.</b> Terminals become tabs, and a row of keys above the dock gives Esc, Tab, Ctrl, Alt, arrows and the symbols a phone keyboard hides. Tapping a terminal fills the screen above the keyboard; the dock's corner button returns to the page.</li>
-  <li><b>Your files stay.</b> Changes are kept on a disk in this browser's storage. <em>Reset the machine</em> discards them.</li>
+  <li><b>A fresh machine each time.</b> Your changes live in the page's memory: reloading or closing the page discards them and starts the machine from scratch.</li>
   <li><b>Browsers.</b> unkernel needs WebAssembly JSPI: Chrome and Edge 137+, Firefox 153+, Safari 27+ (macOS and iOS).</li>
 </ul>
 </section>
