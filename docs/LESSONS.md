@@ -1952,6 +1952,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     token that cannot begin one, with a test for each.
   - Learned on #2598.
 
+- **A class item's order can differ from its declarators' order.** In a typedef with a class
+  definition, the item precedes its members, but the typedef names are declared after the body.
+  - Do: check lookup from a nested class member against an outer declaration of the same name,
+    and check that each typedef name becomes visible after its declarator. Replace tests that
+    expected this spelling to be unsupported with a matching cold and incremental accept case.
+  - Learned on #180.
+
 ## Evidence and tests
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
