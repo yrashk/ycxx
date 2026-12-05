@@ -266,6 +266,11 @@ aggregate can use call-free default member initializers that read the initialize
 with no written default member initializer are value-initialized.
 [#301](https://github.com/yrashk/ycxx/issues/301)
 
+A class with a private or protected data member, or a private or protected base, is not an
+aggregate, as [dcl.init.aggr]/1 says, and `__is_aggregate` reports so. Without a user-declared
+constructor, `N n{}` value-initializes it, `N m{n}` copies it, and `N n{1}` is an error.
+[#2531](https://github.com/yrashk/ycxx/issues/2531)
+
 Constant aggregates with base classes, such as `inline constexpr` function objects deriving from
 their callable (libycxx's ranges algorithm objects), have their bases and members in static
 storage. [#1874](https://github.com/yrashk/ycxx/issues/1874)

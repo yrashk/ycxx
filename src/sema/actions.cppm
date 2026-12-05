@@ -2842,10 +2842,13 @@ public:
     return c.polymorphic || c.vbase_layout || c.dynamic || std::ranges::any_of(c.bases, &BaseRec::virtual_);
   }
   static bool is_aggregate_class(const ClassRec& c) {
-    // [dcl.init.aggr]/1: no user-declared constructors, virtual functions or virtual base
-    // classes; a closure type is none ([expr.prim.lambda.closure]/1). As in GCC and Clang, a
-    // virtual base of a base counts too.
-    return !c.user_ctors && !c.closure && !dynamic_layout(c);
+    // [dcl.init.aggr]/1: no user-declared constructors, private or protected direct non-static
+    // data members, virtual functions, or virtual, private or protected direct base classes; a
+    // closure type is none ([expr.prim.lambda.closure]/1). As in GCC and Clang, a virtual base of
+    // a base counts too.
+    return !c.user_ctors && !c.closure && !dynamic_layout(c) &&
+           std::ranges::all_of(c.fields, [&](const FieldRec& f) { return c.access_of(f.entity) == ast::Access::public_; }) &&
+           std::ranges::all_of(c.bases, [](const BaseRec& b) { return b.access == ast::Access::public_; });
   }
 
   // An aggregate ([dcl.init.aggr]): an array or a class with the required properties.
