@@ -222,7 +222,9 @@ or reject test with any warning marker must get warnings exactly at its warning 
   accept, reject, or run test. Give a module name after a file that provides a module interface
   or partition. The driver keeps compiled module files in the test's private working directory,
   checks each unit's diagnostic markers, and links the objects for a run test. The primary
-  file lists the units and reports their one shared result.
+  file lists the units and reports their one shared result. List a sibling `.h` with
+  `@include` for a textual header or `@header` for a user header unit built before its importer.
+  Textual headers are checked through their including source file.
 - Proposal tests: with `FLAGS: -fproposal=<list>`, an oracle compiles the output of
   `ycxx rewrite --keep-lines` (which keeps lines and names the test in `#line` directives) with
   `-I` the support headers, and GCC also gets `-freflection` (docs/design/p2688-match.md).
