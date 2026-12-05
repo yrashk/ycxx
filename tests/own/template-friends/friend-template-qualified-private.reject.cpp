@@ -22,3 +22,12 @@ template<class T> int value(T) { return Counter{}.value_; } //! error
 }
 
 int main() { return readers::value(0) + readers::value(0, 1) + other::value(0); }
+
+namespace Specifiers {
+template<class T> constexpr int read(T);
+template<class T> consteval int evaluate(T);
+}
+class Inconsistent {
+  template<class T> friend int Specifiers::read(T); //! error
+  template<class T> friend int Specifiers::evaluate(T); //! error
+};

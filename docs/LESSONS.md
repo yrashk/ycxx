@@ -2562,3 +2562,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the reduction already fails there, fix the root cause, and write the test so that nothing else
     in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
   - Learned on #2443.
+
+- **A qualified template friend needs an existing namespace declaration.** Match the template
+  head, type and constraints before granting access. The friend remains the namespace's entity.
+  - Do: test private access through the selected template and use overload and namespace controls.
+    Check qualified friend ADL separately because the reference compilers differ on that lookup.
+  - Learned on #1765.

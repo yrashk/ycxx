@@ -5467,6 +5467,18 @@ def general_template_tests(world, gxx):
     world.same_daemon('compatibility general template modes', pid)
 
 
+def qualified_friend_template_adl(world):
+    source = (Path(__file__).resolve().parents[1] / 'own' / 'template-friends' /
+              'friend-template-qualified-adl.run.cpp')
+    for target in (LINUX, DARWIN):
+        for mode in MODES:
+            args = [target, '-fcompat=' + mode, '-fsyntax-only', str(source)]
+            cold, warm = (world.cxx(args, world.scope, env, timeout=40) for env in (world.cold, world.daemon))
+            assert cold == warm and warm[0] == (mode == 'clang'), (mode, target, cold, warm)
+            if mode == 'clang':
+                assert b'read' in warm[2], warm
+
+
 def general_syntax_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     flat_record_array_lifetime(world)
@@ -5479,6 +5491,7 @@ def general_syntax_tests(world, gxx):
     anonymous_union_nested_types(world)
     parenthesized_scalar_multi_clause_pack(world)
     reference_member_temporaries(world)
+    qualified_friend_template_adl(world)
     world.same_daemon('compatibility general syntax modes', pid)
 
 

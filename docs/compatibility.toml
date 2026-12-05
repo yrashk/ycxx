@@ -3127,3 +3127,16 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1.6 reports that an explicit instantiation cannot have a storage class."
 probe = 'template <class C> int get(C c) { return int(c); } extern template static int get<char>(char);'
 evidence = ["tests/own/explicit-instantiation/storage-class.reject.cpp"]
+
+[[divergence]]
+id = "qualified-friend-template-adl"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[basic.lookup.argdep]/4, #1765"
+prior = "Reject the qualified friend template at its declaration."
+spec = "Find the qualified friend template through the associated class."
+gcc = "Same as spec."
+clang = "Use associated-namespace lookup for the qualified friend template."
+clang_observed = "Clang 23.1.6 requires the qualified call when only the friending class is associated."
+probe = 'class A; namespace N { template<class T> int f(A, T); } class A { template<class T> friend int N::f(A, T); }; int g() { return f(A{}, 0); }'
+evidence = ["tests/own/template-friends/friend-template-qualified-adl.run.cpp", "tests/daemon/compatibility.py"]

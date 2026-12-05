@@ -218,14 +218,13 @@ auto ItemAnalysis::friend_function_template(const DeclSpec& spec, const parse::D
       }
       earlier = candidate;
     }
-    if (d.qualified && !earlier) {
-      s_.diag(d.name_at, Diag::no_friend_match, d.name);
+    if (!earlier) {
+      s_.diag(d.name_at, d.qualified ? Diag::no_friend_match : Diag::inline_friend_requires_prior, d.name);
       return bad();
     }
     // [dcl.inline]/5: a non-defining inline friend follows an inline declaration.
-    if (spec.is_inline &&
-        (!earlier || (!(earlier->flags & (sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) &&
-                      !p_->inline_declared(earlier->entity, k_)))) {
+    if (spec.is_inline && !(earlier->flags & (sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) &&
+        !p_->inline_declared(earlier->entity, k_)) {
       s_.diag(spec.begin, Diag::inline_friend_requires_prior, d.name);
       return bad();
     }
