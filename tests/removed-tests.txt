@@ -2,7 +2,12 @@
 # (tools/trust/check-ratchet, DECISIONS §6.11). One `<path> #N <reason>` per line, the path as it
 # was, kept sorted so that parallel changes touch different lines. Never remove a line: this is
 # the record of every test that stopped guarding something.
+tests/draft/basic/basic.link-1.accept.cpp #2376 Replaced by basic.link-1.run.cpp, which observes the linked functions and the object selected by the nested extern declaration.
 tests/draft/cpp/cpp.concat-3.accept.cpp #78 Replaced with a preprocessing token test of the original input and its specified expansion.
+tests/draft/cpp/cpp.module-2.reject.cpp #2417 The phase-four replacement checks the diagnostic at the dot following the newline and the emitted preprocessing tokens.
+tests/draft/cpp/cpp.module-3.accept.cpp #2417 The phase-four replacement checks the emitted tokens of the attribute list spanning lines.
+tests/draft/cpp/cpp.module-4.accept.cpp #2417 The phase-four replacement checks the emitted tokens of the attribute list beginning after a newline.
+tests/draft/cpp/cpp.module-5.accept.cpp #2417 The phase-four replacement checks the emitted tokens of the module directive and following declaration.
 tests/draft/cpp/cpp.replace.general-1.accept.cpp #78 The draft specifies four invalid redefinitions, now checked in a reject test.
 tests/draft/expr/expr.prim.lambda.capture-13.accept.cpp #350 Replaced by expr.prim.lambda.capture-13.run.cpp, which instantiates both captures and checks the observed values.
 tests/draft/stmt/stmt.ambig-3.accept.cpp #6 The pinned draft says no diagnostic is required; the example stays in the inventory without an accept verdict.

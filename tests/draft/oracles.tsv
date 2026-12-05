@@ -33,8 +33,6 @@ basic.life-4	a5f802d56e07e8ab	clang	0
 basic.life-4	a5f802d56e07e8ab	gcc	0	
 basic.life-5	006cf4aa516c7b26	clang	0	
 basic.life-5	006cf4aa516c7b26	gcc	0	
-basic.link-1	15f77adbaa85ef19	clang	0	
-basic.link-1	15f77adbaa85ef19	gcc	0	
 basic.link-3	dc57f9aaa718d514	clang	1	1: redefinition of parameter 'x' ;; 4: functions that differ only in their return type cannot be overloaded ;; 6: redefinition of 'h' as different kind of symbol
 basic.link-3	dc57f9aaa718d514	gcc	1	1: redefinition of 'int x' ;; 4: ambiguating new declaration of 'int g()' ;; 6: 'namespace h { }' redeclared as different kind of entity
 basic.lookup.argdep-1	42ce062a27b72c27	clang	1	9: use of undeclared identifier 'f'; did you mean 'N::f'?
@@ -337,18 +335,8 @@ cpp.cond-1	1af707b0e89e9a18	clang	0
 cpp.cond-1	1af707b0e89e9a18	gcc	0	
 cpp.cond-2	66c48ff3237e8a50	clang	0	
 cpp.cond-2	66c48ff3237e8a50	gcc	0	
-cpp.module-2	bc6edd904b2de158	clang	1	2: unexpected preprocessing token '.' after module name, only ';' and '[' (start of attribute specifier sequence) are allowed
-cpp.module-2	bc6edd904b2de158	gcc	1	1: 'module' does not name a type
-cpp.module-3	378365ae760a65ff	clang	0	
-cpp.module-3	378365ae760a65ff	gcc	1	1: 'module' does not name a type
-cpp.module-4	0f25d4f65657c5c1	clang	0	
-cpp.module-4	0f25d4f65657c5c1	gcc	1	1: 'module' does not name a type
-cpp.module-5	93ccd2887d7341ff	clang	0	
-cpp.module-5	93ccd2887d7341ff	gcc	1	1: 'module' does not name a type
 cpp.pragma.op-1	41064bec28e97fd8	clang	0	
 cpp.pragma.op-1	41064bec28e97fd8	gcc	0	
-cpp.pre-1	09537c55af1d7958	clang	1	4: header file <string> (aka '~/.local/share/ycxx/toolchains/llvm-23.1.5/bin/../include/c++/v1/string') cannot be imported because it is not known to be a header unit ;; 5: 'squee' file not found
-cpp.pre-1	09537c55af1d7958	gcc	1	2: 'module' does not name a type ;; 3: 'module' does not name a type ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'import' does not name a type ;; 5: 'import' does not name a type ;; 6: 'import' does not name a type ;; 7: found ':' in nested-name-specifier, expected '::' ;; 7: 'import' does not name a type ;; 9: 'module' does not name a type ;; 13: 'import' does not name a type ;; 17: 'import' does not name a type ;; 19: 'import' does not name a type
 cpp.pre-2	5129173b3114c1b6	clang	1	2: module declaration must occur at the start of the translation unit ;; 2: module 'i' not found
 cpp.pre-2	5129173b3114c1b6	gcc	0	
 cpp.replace.general-2	520dab745f5a7f87	clang	0	
@@ -855,8 +843,6 @@ lex.pptoken-1	a8c099d3e3f666e9	clang	1	2: invalid character ' ' in raw string de
 lex.pptoken-1	a8c099d3e3f666e9	gcc	1	2: invalid character ' ' in raw string delimiter ;; 2: stray 'R' in program ;; 2: missing terminating " character ;; 2: missing terminating " character ;; 2: 'x' was not declared in this scope
 module.global.frag-1	bf6d0927fbe5aca7	clang	0	
 module.global.frag-1	bf6d0927fbe5aca7	gcc	0	
-module.import-2	759466885a91c1a0	clang	1	1: module 'M' not found
-module.import-2	759466885a91c1a0	gcc	1	1: 'module' does not name a type ;; 2: 'import' does not name a type
 module.interface-3	98f0bc3b301acf62	clang	0	
 module.interface-3	98f0bc3b301acf62	gcc	1	1: 'module' does not name a type
 module.interface-4	f7afebc8a1f15c11	clang	1	5: cannot export redeclaration 'S' here since the previous declaration has module linkage
