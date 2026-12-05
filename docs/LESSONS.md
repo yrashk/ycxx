@@ -864,6 +864,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: put per-resumption work where the suspension ends (the task that resumes the frame), not
     in the awaitable's `await_resume`.
   - Learned on #274.
+- **A missing feature can still have a measured runtime baseline.** Select positive, runnable
+  cases on the map and record their expected failures. For coroutines, check completion and
+  suspension with observable state. A header or syntax failure alone cannot verify frame behavior.
+  - Learned on #2278.
 - **macOS's `poll` does not support devices.** It flags `/dev/tty` `POLLNVAL` at once, so a TUI
   that polled the terminal and a socket fell into a blocking read and saw the socket only after
   a key.
@@ -1066,6 +1070,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   trivial operations with a written `noexcept(false)` still followed older structural shortcuts.
   An independent review found four P0s there, all where the two disagreed.
   - Learned on #157.
+- **A destroying deallocation test needs both a destructor and a competing delete.**
+  A count of deallocations alone can miss a call to an ordinary deallocator or an
+  early destructor call by the delete-expression.
+  - Do: observe the live object when destroying `operator delete` begins and count each
+    destructor and deallocator separately. An explicitly global `::delete` with a private
+    member deallocator checks where class lookup stops.
+  - Learned on #2325.
+
 - **A class record keeps two sets of special-member facts: settle a selection in both.**
   `ClassRec::trivial_copyability` feeds the traits, while `move_usable`, `move_nontrivial` and
   `copy_nontrivial()` feed `trivial_for_calls`, `construct` and `implicit_move_differs`. On #2079
@@ -1610,6 +1622,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     ([temp.dep.expr]/3, [temp.dep.constexpr]/2), not only the one in the report.
   - Learned on #468.
 
+- **Exercise each condition that can discard a generic lambda's branch.** For the draft's
+  `B && sizeof(a) > 4`, use a wide argument with `B` true to observe the captured value. Then
+  check a wide argument with `B` false and a narrow argument with `B` true, so each condition
+  independently discards the branch.
+  - Learned on #2375.
+
 - **A target picked by a bool sends every new target to the other branch.** The policy body
   queries chose their semantic world with `linux_target ? x86_64_linux : aarch64_darwin`. On
   #1991, AArch64 Linux bodies were read in the Darwin world: effect checks aborted on a missing
@@ -2082,6 +2100,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     destroy until #1931 lands.
   - Learned on #2162.
 
+- **Distinguish a draft example's library prerequisite from the language it exercises.** The
+  sorting lambda in [expr.prim.lambda.general]/1 waits for `<cmath>` (#349). An arithmetic
+  magnitude comparator exercises the same lambda and `std::sort` call. Mixed-sign input whose
+  numeric and magnitude order differ checks that the algorithm uses the closure.
+  - Learned on #2391.
+
 - **A peer's optimizer can remove what an unwind test observes.** On #1932, the native
   `allocated` scenario passed with ycxx's object and with GCC's at `-O0`, and failed with GCC's at
   `-O1`: GCC removed the `new`/`delete` pair of an object that did not escape, so the counting
@@ -2173,6 +2197,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `::new (p) T(x)`, `delete new T(x)` and `new T[n]` on their own.
   - Learned on #329.
 
+- **A user-generated static assertion can fail before rendering the message.** The location
+  of an unsupported message expression differs from the assertion diagnostic. Matching only
+  an exit code counts both as the same result.
+  - Do: put the assertion and message expression on separate lines and verify the error
+    locations. Compare the rendered diagnostic before and after shifting the data pointer or
+    changing the reported length.
+  - Learned on #2326.
+
 - **A local oracle run can pass by skipping the oracle.** On #2135, two new reject tests passed
   locally and failed CI's oracle job. A container restart had removed Clang 23 (apt-installed
   `clang-23` does not survive one), and `tools/test` skips a missing compiler unless told not to.
@@ -2185,6 +2217,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give an oracle's extra error lines `//! error[gcc]` or `//! error[clang]`, which apply
     to that compiler only.
   - Learned on #2135 and #2155.
+
+- **Variadic friendship needs an access check after the expansion.** A compiler can parse
+  a friend pack without granting access to its elements, and a wrong rejection can occur
+  while parsing the friend declaration.
+  - Do: observe private state from multiple expanded friends, including packs of different
+    sizes. Check an unlisted specialization's diagnostic at the private access and verify that
+    adding it to the pack makes the program compile.
+  - Learned on #2319.
 
 - **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
   alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
@@ -2254,6 +2294,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     nearest existing target: on #1991 only two of 21 failures were the new back end's own.
   - Do: measure the new target from any host first: `tools/test --target TRIPLE --sysroot DIR
     --emulator 'qemu-aarch64 -L DIR'` ran the whole core stage in a minute on four cores.
+- **Check whether a fragment's diagnostic is optional before adding a harness.** The pinned
+  [temp.res.general]/6 example deliberately leaves the invalid templates uninstantiated.
+  Record the draft's reason for skipping the example so a compiler's early syntax diagnostic
+  does not become a required conformance verdict. Learned on #2405.
+
 - **Read `DT_NEEDED` before you conclude a library made no difference.** #2084's reproducer
   linked with `-lc` and still hit glibc 2.39's `_dl_fini` assertion, so the issue blamed the
   loader for every libc-free program. Ubuntu's GCC links `--as-needed` by default, and `-lc` never
@@ -2263,6 +2308,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: `readelf -d` every probe binary whose link flags are part of the experiment.
   - Do: to compare loader state black-box, break at the loader's finalizer in `gdb`
     (`break *$rdx` at the program's entry) and walk `r_debug` from `DT_DEBUG`.
+- **A closure capture and its receiver can fail for different constant-evaluation reasons.**
+  The pinned [expr.const.core]/2 example calls through namespace-scope lambda objects whose
+  values are not constant (#2140). A separate case with constexpr factories still exercises
+  copying and invoking the closures created during evaluation. Learned on #2404.
+
 - **Run the real program that a constant-evaluation issue blocks, not only its reduction.** The
   playground calculator's compile-time run (#1990) stopped at #1870 first. Once that was fixed,
   it stopped again at a trivial copy of a result whose `int values[N]` member was never
@@ -2330,6 +2380,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: debug with `ycxx cxx --no-daemon`. Through the daemon, the compiler's own stderr
     (temporary prints) never reaches your terminal.
   - Learned on #1721.
+
+- **A reflection test must see the declaration that evaluation produces.** A successful
+  `define_aggregate` call can hide wrong member order or dropped layout options unless a
+  later declaration uses the synthesized class.
+  - Do: initialize generated members positionally, check named member values and query layout
+    when the member descriptions supply alignment or bit widths. For invalid descriptions,
+    correct only the invalid input to confirm the diagnostic belongs to that constraint.
+  - Learned on #2322.
 
 - **A `PEER:` test runs under every oracle, and the peer is always Clang's.** #1778's
   `own/abi/dependent-operator-args.run.cpp` passed with ycxx and Clang. Under `tools/test --cxx gcc`
@@ -2653,6 +2711,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     objects to find out which convention each one uses, and ask for a decision (#230 chose the
     oracles by default, with `-fclass-call-abi=apple` for Apple Clang).
   - Learned on #116.
+- **Link a draft example that leaves a name undefined in a discarded statement.** Keep the
+  discarded operand undefined and call the function from a linked program. When the same
+  example has recursive pack expansion, make each call observable so the test checks the
+  pack's order and termination.
+  - Learned on #2377.
 - **A recovery loop that may consume nothing hangs only on real headers.** The requires-expression
   loop skipped to `;` after a failed requirement; at a `}` that consumed nothing, so 17 draft
   tests that include libycxx timed out while every small test passed. The next symptom, a 2×

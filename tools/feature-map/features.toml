@@ -759,6 +759,10 @@ std = 'C++20'
 ftm = '__cpp_impl_destroying_delete'
 detect = '\bdestroying_delete\b'
 status = 'missing'
+note = 'cases exercise class destroying delete selection, destructor ordering, sized deallocation, and explicitly global delete'
+coverage_tests = ['own/destroying-delete/selection.run.cpp',
+                  'own/destroying-delete/sized.run.cpp',
+                  'own/destroying-delete/qualified-global.run.cpp']
 issues = [293]
 
 # --- Expressions -----------------------------------------------------------------------------------
@@ -952,6 +956,7 @@ status = 'partial'
 note = 'Closures can be called in declaration-scope static_assert conditions, non-template namespace function defaults and non-template member defaults written inside ordinary classes (#2201, #2210, #2236). Constant evaluation supports explicit copy captures of supported trivial records and captureless reads of enclosing constants in non-odr-uses (#1694, #1447). Other default contexts remain partial (#338).'
 issues = [338]
 coverage_tests = [
+  'own/lambda/sort-comparator.run.cpp',
   'own/lambda/p2-capture-ref.run.cpp',
   'own/lambda/constexpr-record-copy-capture.accept.cpp',
                   'own/lambda-capture-consteval/returned-closure.run.cpp',
@@ -960,6 +965,7 @@ coverage_tests = [
   'own/lambda-declarations/static-assert.reject.cpp',
   'own/default-args/namespace-lambda.run.cpp',
   'own/default-args/namespace-lambda-capture.reject.cpp',
+  'draft/expr/expr.prim.lambda.capture-5.run.cpp',
   'own/default-args/member-lambda.run.cpp',
   'own/default-args/member-lambda-capture.reject.cpp',
   'own/lambda/generic-parameter-forms.run.cpp',
@@ -1015,6 +1021,7 @@ coverage_tests = [
   'own/lambda/p3-constexpr-capture.run.cpp',
   'own/lambda/p3-constexpr-function-template.run.cpp',
   'own/lambda/p3-constexpr-not-constant.reject.cpp',
+  'own/lambda/constexpr-capture-chain.accept.cpp',
 ]
 note = 'not captures by reference in constant evaluation, nor consteval lambdas'
 issues = [262, 350]
@@ -2044,6 +2051,11 @@ std = 'C++26'
 ftm = '__cpp_variadic_friend'
 detect = '\bfriend\s+[\w:<>]+\s*\.\.\.'
 status = 'missing'
+note = 'targeted cases cover expanded class access, independently sized friend packs, ignored non-class entries and rejection of an unlisted specialization'
+coverage_tests = ['own/variadic-friends/class-pack.run.cpp',
+                  'own/variadic-friends/independent-packs.run.cpp',
+                  'own/variadic-friends/mixed-and-empty.run.cpp',
+                  'own/variadic-friends/unlisted-specialization.reject.cpp']
 issues = [259]
 
 [[feature]]
@@ -2464,7 +2476,14 @@ group = 'temp'
 clauses = ['temp.param', 'temp.arg.template']
 std = 'C++26'
 ftm = '__cpp_template_parameters'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'draft/temp/temp.constr.concept-1.accept.cpp',
+  'draft/temp/temp.param-11.reject.cpp',
+  'own/templates/variable-ttp-argument.accept.cpp',
+  'own/templates/variable-ttp-default.accept.cpp',
+]
+note = 'Concept template parameters support the selected higher-order concept and constraint checks. Explicit and default variable template arguments remain open.'
 issues = [271]
 
 # --- Concepts --------------------------------------------------------------------------------------------------
@@ -2583,6 +2602,8 @@ std = 'C++20'
 ftm = '__cpp_impl_coroutine'
 detect = '\bco_(?:await|yield|return)\b'
 status = 'missing'
+coverage_tests = ['own/coroutines/co-return.run.cpp', 'own/coroutines/co-await.run.cpp', 'own/coroutines/co-yield.run.cpp']
+note = 'Completion, awaiting, and yielding have runtime cases. The compiler cannot yet parse coroutine bodies, select a promise, or generate a resumable frame. Its standard-library coroutine header also needs the frame built-ins tracked in #318.'
 probe = '''
 #include <coroutine>
 struct T { struct promise_type { int v = 0; T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
@@ -2837,6 +2858,11 @@ struct Msg { constexpr unsigned long size() const { return 2; } constexpr const 
 static_assert(true, Msg{});
 int main() { return 0; }
 '''
+note = 'cases cover a dependent message, the unevaluated success path, the displayed character range, and rejection when the size is not constant'
+coverage_tests = ['own/static-assert-messages/dependent-message.accept.cpp',
+                  'own/static-assert-messages/unevaluated-message.accept.cpp',
+                  'own/static-assert-messages/character-range.reject.cpp',
+                  'own/static-assert-messages/nonconstant-size.reject.cpp']
 issues = [323]
 
 # --- Reflection and expansion statements -----------------------------------------------------------------------
@@ -2881,6 +2907,11 @@ clauses = ['meta.reflection.define.aggregate']
 std = 'C++26'
 detect = '\bdefine_aggregate\b'
 status = 'missing'
+note = 'selected cases cover ordered public members, alignment and bit-fields, and rejection of complete targets and duplicate names'
+coverage_tests = ['own/define-aggregate/named-members.run.cpp',
+                  'own/define-aggregate/member-options.run.cpp',
+                  'own/define-aggregate/complete-class.reject.cpp',
+                  'own/define-aggregate/duplicate-names.reject.cpp']
 issues = [324, 80]
 
 [[feature]]
