@@ -86,6 +86,10 @@ assertion = '''has_expected_help = all('help: insert' not in line for line in pl
 surfaces = ["interactive"]
 
 [[route]]
+name = "parser.missing_class_semicolon.proposal_source"
+anchors = ["src/parse/parser.cppm:185:47 catalog-use"]
+
+[[route]]
 name = "pp.macro_arity.extra_argument"
 anchors = ["src/pp/unit.cppm:727:64 catalog-use"]
 
