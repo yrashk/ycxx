@@ -2434,6 +2434,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the example's expected failure and use the reduction to verify the compiler fix.
   - Learned on #2246 and #2247.
 
+- **A rejected module interface cannot supply its own importer.** The [basic.link] example
+  checks an invalid redeclaration in the interface and two independent conflicts after import.
+  GCC and Clang diagnose the interface error before they can write a module file.
+  - Do: check the original interface first, then build a second copy with just the offending
+    declaration removed. Compile the positive import and the original invalid importer against
+    that module file, retaining each expected diagnostic location.
+  - Learned on #2472.
+
 - **Probe a standard-library program on a local merge of every queued PR it needs.** On #1786,
   the branch was stacked on #2136, and `v.push_back({1, 2.0})` stopped in `<vector>` at errors
   that #2123 had already fixed (`'~'`, `'default'`, `'friend'`). Those errors said nothing about
