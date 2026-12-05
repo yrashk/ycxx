@@ -267,7 +267,8 @@ On macOS, programs can use:
   return types;
 - `using` declarations and directives;
 - named function-pointer declarations with qualified return types;
-- qualified names in grouped declarators;
+- qualified names in grouped declarators, also in parameters (`const N::B (&table)[K]`) and
+  class members (`N::S(x);`) ([#1722](https://github.com/yrashk/ycxx/issues/1722));
 - unnamed function-pointer parameters.
 
 A block-scope `using N::E;` makes `E` available as a qualifier in `E::member`.
@@ -289,6 +290,10 @@ glibc writes it on `typedef struct`, `extern` functions, members and C-linkage b
 also use the GNU alternate keyword spellings `__inline`, `__inline__`, `__const`,
 `__volatile__`, `__signed__`, `__asm__` and their siblings.
 [#791](https://github.com/yrashk/ycxx/issues/791) · [#1904](https://github.com/yrashk/ycxx/issues/1904)
+
+They can use GNU `__typeof(e)` and `__typeof__(e)`, the type of `e` without a reference, and the
+empty dynamic exception specification `throw ()`, which means `noexcept`, as glibc's `<math.h>`
+does. [#2117](https://github.com/yrashk/ycxx/issues/2117)
 
 ### Attributes, qualifiers and type-trait built-ins
 
@@ -644,9 +649,10 @@ members. [#1997](https://github.com/yrashk/ycxx/issues/1997)
 [#1911](https://github.com/yrashk/ycxx/issues/1911)
 [#1824](https://github.com/yrashk/ycxx/issues/1824)
 
-`__builtin_bit_cast` also converts to and from classes whose members are unsigned integers or
-arrays of them, such as `<charconv>`'s byte view of a floating value.
-[#1875](https://github.com/yrashk/ycxx/issues/1875)
+`__builtin_bit_cast` also converts to and from classes whose members are integers or arrays of
+them, such as `<charconv>`'s byte view of a floating value, and from a `bool` or an object pointer
+(the pointer only at run time). [#1875](https://github.com/yrashk/ycxx/issues/1875)
+[#328](https://github.com/yrashk/ycxx/issues/328)
 
 `__builtin_bit_cast` preserves the representation of `int` and `unsigned int` scalars, including
 through libycxx's `std::bit_cast`. [#1531](https://github.com/yrashk/ycxx/issues/1531)
@@ -703,6 +709,11 @@ Linux they are checked the same way, without code generation yet. `__GCC_ATOMIC_
 predefined on every target.
 [#328](https://github.com/yrashk/ycxx/issues/328) [#1293](https://github.com/yrashk/ycxx/issues/1293)
 [#2004](https://github.com/yrashk/ycxx/issues/2004)
+
+`__has_unique_object_representations` answers for scalars and complete trivially copyable
+classes, and `__builtin_clear_padding` zeroes a trivially copyable object's padding bits, as GCC
+and Clang do. libycxx's `std::atomic` uses both to decide which types need their padding cleared.
+[#328](https://github.com/yrashk/ycxx/issues/328)
 
 ## Structured bindings
 

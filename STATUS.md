@@ -3174,7 +3174,12 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   does. In a template, a qualified alias-template-id such as `s::value_t<I>` names a type without
   `typename` even when the alias denotes a dependent member type; only a qualified name whose
   scope is a dependent class needs `typename` in a block ([stmt.ambig], [temp.res.general]/5,
-  #711). A class member written `N::S(x);` is still rejected (#1722).
+  #711). So does a member declaration `N::S(x);` (but a friend's, which can name another
+  class's constructor), and a parameter `N::S (&a)[3]` or `N::S(x)`: the decl-specifier reader
+  takes the qualified type when the `(` opens a grouped declarator (`Parser::decl_specifiers`,
+  `parameter_specifiers_`, #1722), and the item splitter names the member the grouped
+  declarator's id rather than a constructor of `N::S` (`items::Names::declarator`). A brace
+  initializer after the group is #2122.
 - `T (*p)(args);` with T a typedef-name declares p ([stmt.ambig]), in sema and in the splitter.
 - **`#include <stdio.h>`** (the SDK's) compiles, and `printf`, `puts`, `fputs` and `stdout` run
   (`tests/own/headers/stdio.run.cpp`). `<cstdio>` still waits for static members of class
@@ -3723,6 +3728,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   (compatibility table: `pack-index-expression-symbol`).
 - Tests: `tests/own/templates/pack-index/expression*`, `value-out-of-range.reject.cpp`,
   `tests/own/abi/pack-index-values.run.cpp` and `tests/daemon/compatibility.py`.
+- In a member alias of a class template or of a partial specialization, an index that depends
+  on another parameter (`U...[sizeof(T) - 1]`, `U...[pos_v<rm_t<T>> - 1]`, as `<functional>`'s
+  `bind` has) is `template_value`'s placeholder, and the alias is read again in each
+  specialization (#2100; `tests/own/templates/pack-index/dependent-index-member-alias.run.cpp`).
 - Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#297), dependent index
   arithmetic such as `T...[sizeof...(T) - 1]` in a type in a signature (#209; in a body, and for
   a non-type pack's element, it works), and the `DT <expression> E` encoding of `decltype(t...[I])`
@@ -4084,12 +4093,20 @@ session's.*
   [#1303](https://github.com/yrashk/ycxx/issues/1303). `__has_builtin` answers 0 while support is
   partial ([depr.meta.types], [dcl.enum], #1318).
 - `__has_unique_object_representations(T)` peels array extents, including an unknown outer
-  bound. It returns true for narrow character types, and false for modeled standard floats,
-  references, functions and cv `void`. Incomplete class and enum operands have a dedicated
+  bound. It returns true for integer types, enumerations, pointers and pointers to members, and
+  false for floating types, `std::nullptr_t`, references, functions and cv `void`. A trivially
+  copyable class is unique when its non-empty bases, members and bit-field widths are and their
+  value bits fill its size; a union when each member is and fills it (#328). Reference and empty
+  `[[no_unique_address]]` members follow Clang in spec and clang modes and GCC in gcc mode
+  (docs/compatibility.toml). Incomplete class and enum operands have a dedicated
   diagnostic. Complete types with unproved representations have an unsupported-operand
   diagnostic. Supported class-template bases and variable-template initializers replay
   dependent operands and check completeness at demand. `__has_builtin` answers 0 while
-  support is partial ([meta.unary.prop], [basic.fundamental], #1062, #218).
+  trivial copyability is partial ([meta.unary.prop], [basic.fundamental], #1062, #218).
+- `__builtin_clear_padding(p)` zeroes the non-value bits of a complete, non-const, trivially
+  copyable `*p` (padding, unused bit-field bits, empty classes, bits no union member uses, x87
+  `long double`'s tail), as GCC 16.2 and Clang 23 do, so `std::atomic` and `std::atomic_ref` of a
+  padded type compare value bits only. It is not a constant expression (#328).
 - `__is_constructible(T, Args...)`, `__is_nothrow_constructible(T, Args...)` and
   `__is_trivially_constructible(T, Args...)` check concrete operand types at the original source
   point. Their domain includes complete types, cv `void`, and arrays of unknown bound. They fold
@@ -4293,7 +4310,9 @@ global, and a rejected rvalue.
 template substitution. The evaluated subset covers initialized unsigned scalars, binary32 and binary64
 scalars (#1824), and gap-free flat records described by the target's size, byte order and
 member offsets. A record member may be an array of unsigned scalars, read and written element by
-element (#1875). The corresponding nonvolatile `int` and `unsigned int` scalar forms preserve the
+element (#1875). Signed standard integers, as scalars and members, carry their unsigned
+counterparts' bits; a `bool` source is its byte, and an object pointer source its address, which is
+never a constant expression ([bit.cast]/3, #328). The corresponding nonvolatile `int` and `unsigned int` scalar forms preserve the
 four-byte representation in constant evaluation and native code, including libycxx's
 `std::bit_cast<unsigned>(17)` (#1531); the source is evaluated once even if the result is
 discarded. Result storage is
@@ -4564,7 +4583,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   bound, its function parameters declared and argument-dependent lookup at the point of the
   check; an error there makes it unsatisfied, a non-`bool` or non-constant result and "not
   supported" are hard errors (`survives_substitution`), so a missing feature never picks another
-  overload. Results are memoized per atom (`Program::atom_satisfied`). Where the constraint is
+  overload. Results are memoized per atom (`Program::atom_satisfied`). The specializations a
+  satisfaction check instantiates are checked but not emitted, unless a native use requires them
+  too (`AtomAnalysis::run`, #2443; `tests/own/constraints/satisfaction-instances-not-emitted.run.cpp`).
+  Where the constraint is
   written, a type trait with dependent operands is left for satisfaction
   (`Sema::trait_at_satisfaction`), which judges the classes it needs complete at the point of the
   check (`AtItem::satisfying_atom`). A `bool` type-trait built-in can be a requires-clause's
@@ -4579,6 +4601,13 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   that can still be satisfied keeps its whole form for subsumption ([temp.inst]/17, #2170). Its
   other atoms' mappings are still instantiated with the class, not when the member is used
   (#2178).
+
+  A value-dependent template argument in an atom with no `VDep*` form (`bc<T() == T::value>`,
+  `bc<(!v<T>.f())>`, `bc<(sizeof(T) > 2)>`) is `template_value`'s placeholder there, as in a
+  replayed alias; the satisfaction replay reads it with its arguments bound. Such a clause has no
+  written form, so a symbol carries the vendor constraint encoding
+  (`tests/own/concepts/atom-dependent-template-arguments.run.cpp`). Not yet: in a pack expansion
+  pattern of the atom (#209).
 - **Overload resolution** drops candidates whose constraints are not satisfied
   ([over.match.viable]/3) and, between templates that are otherwise equally specialized, prefers
   the one whose constraints subsume the other's ([temp.constr.order], [temp.func.order]/6).
@@ -5003,6 +5032,10 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - The lexer reads the GNU alternate spellings `__inline`, `__inline__`, `__const`, `__const__`,
   `__volatile`, `__volatile__`, `__signed`, `__signed__`, `__asm` and `__asm__` as the keywords
   they name (`lex::keyword`). See `docs/EXTENSIONS.md`.
+- `__typeof` and `__typeof__` are one keyword, a decl-specifier: a type-id is that type, an
+  expression `decltype(e)` through the `__remove_reference_t` transform. `throw ( )`, C++17's
+  empty dynamic exception specification, becomes one `noexcept` token when the parser's tokens are
+  materialized (`pp/tu.cppm`); glibc's `<math.h>` writes both (#2117).
 - `'x' is not supported yet` names an identifier rather than printing `''`
   (`Parser::unsupported`, `Diag::not_supported_name`).
 
@@ -7837,5 +7870,4 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Not yet:
   - The same arguments in a function template's signature, which needs the member call's
     dependent form (#209).
-  - The concept atom `requires bc<(!value<T>.stop_possible())>::value` waits for PR #2111.
   - libycxx's `unstoppable_token` also calls a member on an object of unknown value (P2280, #2140).
