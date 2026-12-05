@@ -3359,9 +3359,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   - A failure the trial cannot classify leaves the list unranked (`'{' is not supported yet`), for
     example an explicit constructor template in copy-list-initialization. GCC selects it and
     rejects the call; Clang finds no viable function.
-  - A constructor template whose parameter needs a user-defined conversion is not viable in
-    list-initialization (#2474), so `pick({1, 2})` against `Box(T, A)` and `Other(int, int)`
-    picks `Other` where GCC and Clang report ambiguity.
+  - List-initialization's constructor arguments, an ordinary constructor's or a constructor
+    template's, convert by user-defined conversions as direct-initialization's do
+    ([over.match.list], [over.best.ics]/4), so `Box b{1, 2}` with `Box(T, A)` and `A(int)` works,
+    and `pick({1, 2})` against `Box(T, A)` and `Other(int, int)` is ambiguous, as in GCC and
+    Clang (#2474, `tests/own/braced-overloads/constructor-argument-conversions*`).
 - Deducing an array bound and element from a list, nested lists in a constructor's list and array
   cases remain under #231.
 - Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
@@ -6630,7 +6632,7 @@ static argument tracked in #1301 and #209.
   `iterator_adaptors.hpp` conversion templates no longer fail.
 - **Direct-initialization** (#1724 item 4): a constructor's arguments accept user-defined
   conversions, conversion functions included (`Sema::constructor_argument_conversions_`,
-  [over.match.ctor], [over.best.ics]/4). Where `constructor_ics` cannot tell whether a
+  [over.match.ctor], [over.best.ics]/4); so do list-initialization's (#2474). Where `constructor_ics` cannot tell whether a
   converting constructor applies (a class template specialization, constructor templates),
   `Sema::converting_constructor_ics` and `convert` initialize the target by trial and otherwise
   call the conversion function, so `basic_string_view<C, T>(str)` and string `==` work

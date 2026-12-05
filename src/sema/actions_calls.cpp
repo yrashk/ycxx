@@ -1626,9 +1626,11 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   }
   const bool paren_aggregate = form == Construction::direct_paren_aggregate;
   const auto unresolved = diag_count();
-  // Direct-initialization's constructor arguments can convert through a user-defined conversion,
-  // a class's conversion function included ([over.match.ctor], [over.best.ics]/4).
-  constructor_argument_conversions_ = form == Construction::direct || paren_aggregate;
+  // Constructor arguments can convert through a user-defined conversion, a class's conversion
+  // function included, in direct- and list-initialization ([over.match.ctor], [over.match.list],
+  // [over.best.ics]/4). Copy-initialization's converting constructors cannot (/4.4); a nested list
+  // is ranked by `list_ics`.
+  constructor_argument_conversions_ = form != Construction::copy;
   auto chosen = resolve(cands, args, begin, no_name(), std::nullopt, ut, {}, false, paren_aggregate);
   if (!chosen) {
     // The deleted implicit copy stands in for an implicit move that a volatile member's own move
