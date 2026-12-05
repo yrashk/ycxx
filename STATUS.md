@@ -4667,17 +4667,21 @@ proof domain. `__has_builtin` answers 0 while support is partial.
 
 ## Checked integer builtins (#1077, #1636)
 
-The direct GNU `__builtin_add_overflow` and `__builtin_mul_overflow` calls accept matching
-signed target-`intmax_t` operands with a writable destination of the same type during
-constant evaluation. Constant evaluation and native code also accept differing standard
-unsigned integer operand and destination types up to 64 bits. The call evaluates each argument
-once, stores the converted result once and returns whether it differs from the exact arithmetic
-result. The destination uses the usual object and lifetime rules. `__has_builtin` answers 0 for
-the partial domain. [#1636](https://github.com/yrashk/ycxx/issues/1636)
+The direct GNU `__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`
+calls accept operands of any integral or unscoped enumeration type and a writable integer
+destination other than `bool`, each up to 64 bits, in constant evaluation and native code. Sema
+widens both operands to `__int128`, or `unsigned __int128` when both are unsigned, which holds
+the exact result. The call evaluates each argument once, stores the result converted to the
+destination's type once and returns whether that changed its value. The destination uses the
+usual object and lifetime rules. 128-bit operands and results are not supported yet, and a
+scoped enumeration operand is rejected (GCC accepts it; `docs/compatibility.toml`).
+`__has_builtin` answers 0 for the partial domain.
+[#1636](https://github.com/yrashk/ycxx/issues/1636) [#2597](https://github.com/yrashk/ycxx/issues/2597)
 
 Native emission can omit an unreferenced immediate function template specialization. A named
-namespace-scope specialization with checked arithmetic that is retained by the reference
-walk keeps its symbol and entry ABI checks with an unreachable native body. Ordinary external
+namespace-scope specialization that is retained by the reference walk keeps its symbol and
+entry ABI checks with an unreachable native body: it never runs natively ([expr.const.imm]), and
+its body can call immediate functions that have no native definition (#2597). Ordinary external
 definitions of that same specialization coalesce across translation units. Constant evaluation
 uses the original body.
 [#1077](https://github.com/yrashk/ycxx/issues/1077)

@@ -1185,6 +1185,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the new test in each run.
   - Learned on #1135.
 
+- **A policy keyed on an operation that cannot be lowered breaks when it can.** `back.cppm` gave a
+  retained immediate template an unreachable native body only when its IR held `sadd_overflow`
+  or `smul_overflow`, the checked operations native code could not lower. On #2597 the checked
+  builtins moved to 128-bit arithmetic that lowers everywhere, and
+  `unit.linux_immediate_template_link` failed: the now-lowered body called a consteval function
+  with no native definition. The real rule was about immediate functions ([expr.const.imm]: their
+  bodies never run natively), so the fix keyed it on that.
+  - Do: when an operation becomes supported, grep for code that detects it by name
+    (`ir::Op::…` in `pipeline/` and `ir/lower.cppm`) and ask what each check stands for.
+  - Learned on #2597.
+
 ## Data the front end needs
 
 - **When a gate of many conditions refuses, find out which one before relaxing any.** The
