@@ -11,3 +11,10 @@ typedef struct { int method() { return 3; } } Attributed __attribute__((unused))
 typedef struct { int value; } Duplicate;
 typedef Duplicate Duplicate;
 typedef struct { float value; } Duplicate;                          //! error
+
+// [dcl.fct]: a function return type cannot define a class, including through a typedef.
+typedef struct { int value; } (*Factory)();                          //! error
+typedef struct { int value; } (*MixedFactory)(), Value;              //! error
+struct Owner {
+  typedef struct { int value; } (*MemberFactory)(), MemberValue;     //! error
+};

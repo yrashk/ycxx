@@ -2034,6 +2034,20 @@ auto ItemAnalysis::check_class_alignment_redeclaration(u32 cls, const Program::C
   return true;
 }
 
+static bool contains_function_type(const sema::Types& types, QualType t) {
+  for (;;) {
+    const sema::TypeRec r = types.rec(t);
+    switch (r.kind) {
+    case sema::TypeKind::function: return true;
+    case sema::TypeKind::pointer:
+    case sema::TypeKind::reference:
+    case sema::TypeKind::member_pointer:
+    case sema::TypeKind::array: t = r.inner; break;
+    default: return false;
+    }
+  }
+}
+
 auto ItemAnalysis::class_definition() -> void {
   // A template's attribute could name its parameters, which are not in scope yet.
   std::optional<Program::ClassAlignment> trailing;
@@ -2325,6 +2339,12 @@ auto ItemAnalysis::class_definition() -> void {
   spec.annotations = std::move(leading_annotations);
   do {
     parse::Declarator d = ps_.declarator(spec.type, false, spec.is_typedef);
+    if (d.ok && d.named && td && !has_tag && contains_function_type(s_.types(), d.type)) {
+      s_.diag(d.name_at, Diag::new_type_in_return_type);  // [dcl.fct]/12
+      bad();
+      ps_.skip_to_semi();
+      return;
+    }
     if (!d.ok || !d.named || !declare(spec, d, LangLinkage::cxx, false, false)) {
       bad();
       ps_.skip_to_semi();
@@ -2448,8 +2468,12 @@ auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, Ent
     // `typedef class-specifier declarators;` in a class: member typedef-names ([dcl.typedef]).
     do {
       parse::Declarator d = ps_.declarator(spec.type, false, true);
-      if (!d.ok || !d.named || d.qualified || !member_alias(class_decl(owner, true), d.name, d.name_at, d.type))
+      if (!d.ok || !d.named || d.qualified) return bad();
+      if (!has_tag && contains_function_type(s_.types(), d.type)) {
+        s_.diag(d.name_at, Diag::new_type_in_return_type);  // [dcl.fct]/12
         return bad();
+      }
+      if (!member_alias(class_decl(owner, true), d.name, d.name_at, d.type)) return bad();
     } while (ps_.accept(Tk::comma));
     if (!ps_.expect(Tk::semi)) bad();
     return;
@@ -2530,20 +2554,6 @@ auto ItemAnalysis::member_class_template_definition(Tk key, NameId name, u32 nam
   q_.own_class_complete = true;
   if (ps_.at_end()) ps_.expect_class_semicolon();  // the `;` is missing; the definition stands
   else if (!ps_.expect(Tk::semi)) bad();
-}
-
-static bool contains_function_type(const sema::Types& types, QualType t) {
-  for (;;) {
-    const sema::TypeRec r = types.rec(t);
-    switch (r.kind) {
-    case sema::TypeKind::function: return true;
-    case sema::TypeKind::pointer:
-    case sema::TypeKind::reference:
-    case sema::TypeKind::member_pointer:
-    case sema::TypeKind::array: t = r.inner; break;
-    default: return false;
-    }
-  }
 }
 
 auto ItemAnalysis::unnamed_nested_class_member() -> void {
