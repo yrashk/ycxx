@@ -387,6 +387,69 @@ def policy_budget(env):
     assert editor.finish() == 0
 
 
+def policy_budget_missing_limit(env):
+    scope = env.scope.resolve()
+    unit = scope / 'missing-limit.cpp'
+    header = scope / 'uncapped.hpp'
+    declaration = '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+struct Send;
+using One = fx::set<fx::at_most<Send, 1>>;
+using Unbounded = fx::set<Send>;
+[[=fx::trusted_contract<Unbounded>{}]] int send(int) noexcept;
+'''
+    body = '''\
+#include "uncapped.hpp"
+[[=fx::contract<One>{}]] int run(int n) noexcept {
+  return send(n);
+}
+'''
+    unit.write_text(body)
+    flags = ['-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name,
+        'arguments': ['c++', *flags, '-c', unit.name, '-o', 'missing-limit.o'],
+    }]))
+    header_line = declaration.count('\n')
+    for blank_lines in (0, 2):
+        header.write_text('\n' * blank_lines + declaration)
+        args = ['--trace-engine=json', '-fsyntax-only', *flags, unit.name]
+        details = []
+        for mode in (env.cold, env.daemon):
+            status, _, stderr = env.cxx(args, scope, mode)
+            assert status == 1, stderr
+            [origin] = [event for event in map(json.loads, stderr.splitlines())
+                        if event.get('kind') == 'Build' and event.get('errors')]
+            details.append(origin['errors'])
+        cold, resident = details
+        assert cold == resident, details
+        assert 'missing-limit.cpp:3:10: error:' in cold and '^~~~~~~' in cold, cold
+        assert f'uncapped.hpp:{header_line + blank_lines}:3: note:' in cold, cold
+        assert '\x1b' not in cold, cold
+
+    editor = Editor(env, scope)
+    editor.open(header, declaration)
+    editor.open(unit, body)
+
+    def diagnostic(version, callee_line):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             'effect budget diagnostic with a related callee contract')
+        [finding] = report['params']['diagnostics']
+        assert finding['code'] == 'policy.effect_budget' and "'send' declares no limit" in finding['message'], finding
+        assert finding['range'] == {'start': {'line': 2, 'character': 9}, 'end': {'line': 2, 'character': 16}}, finding
+        caller, callee = [note['location'] for note in finding['relatedInformation']]
+        assert caller['uri'] == unit.as_uri() and caller['range']['start'] == {'line': 1, 'character': 2}, caller
+        assert callee['uri'] == header.as_uri() and callee['range']['start'] == {'line': callee_line, 'character': 2}, callee
+
+    diagnostic(1, header_line - 1)
+    editor.change(header, '\n\n' + declaration, 2)
+    editor.change(unit, body + '\n', 2)
+    diagnostic(2, header_line + 1)
+    assert editor.finish() == 0
+
+
 def editor_quick_fix(env):
     scope = env.scope.resolve()
     editor = Editor(env, scope, capabilities={
@@ -490,6 +553,7 @@ def main():
             editor_quick_fix(env)
             policy_budget(env)
             editor_multicharacter_literal(env)
+            policy_budget_missing_limit(env)
     finally:
         env.close()
 

@@ -3174,6 +3174,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     each applicable surface before counting the path as verified.
   - Learned on #2556.
 
+- **Effect budget checks can stop before counting calls.** A callee can supply no finite limit,
+  and the checker can encounter a `goto` or `switch` before it can verify the caller's limit.
+  - Do: carry the limiting contract into both reports. Point at the callee contract or the
+    control-flow keyword and give help specific to the reason the check stopped.
+  - Learned on #2590.
+
 - **Check the trace node that owns the diagnostic.** The translation-unit trace had a complete
   macro error while the preprocessing node only had a headline.
   - Do: verify the source range and related locations at the earliest failing query in JSON
