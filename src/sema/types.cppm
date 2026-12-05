@@ -1086,8 +1086,9 @@ struct ClassRec {
     EntityId base = EntityId::none;
   };
   std::vector<UsingMember> using_members;
-  // Member alias templates ([temp.alias], [temp.mem]): `type` is the pattern, at the member's own
-  // depth; named only with arguments (`Sema::member_alias_template`), so not among `types`.
+  // Member alias and class templates ([temp.alias], [temp.mem]): `type` is the pattern, at the
+  // member's own depth; named only with arguments (`Sema::member_alias_template`), so not among
+  // `types`.
   std::vector<NestedType> alias_templates;
   std::vector<EntityId> pure_final_overriders;
   bool is_abstract() const { return !pure_final_overriders.empty(); }
