@@ -56,6 +56,39 @@ files = { 'expr.prim.lambda.capture-11.run.cpp.stdout' = '123234' }
 replace = [{ from = 'int a = 1, b = 1, c = 1;', to = "int main() {\nint a = 1, b = 1, c = 1;" }]
 append = '}'
 
+['expr.prim.lambda.capture-13']
+fingerprint = "e794c9fec5ed7987"
+reason = 'Define g and invoke f to observe the copy capture and the move init-capture.'
+kind = 'run'
+prepend = '''
+struct Argument {
+  int value;
+  explicit Argument(int n) : value(n) {}
+  Argument(const Argument& other) : value(other.value) {}
+  Argument(Argument&& other) : value(other.value + 1) {}
+};
+
+int calls = 0;
+int observed[4] = {};
+
+void record(int value) {
+  if (calls < 4) observed[calls] = value;
+  ++calls;
+}
+void g() { record(0); }
+void g(const Argument& arg) { record(arg.value); }
+
+'''
+append = '''
+
+int main() {
+  f();
+  f(Argument(41));
+  return calls != 4 || observed[0] != 0 || observed[1] != 0 ||
+         observed[2] != 41 || observed[3] != 42;
+}
+'''
+
 ['expr.prim.req.compound-1']
 fingerprint = "03e1725285de9a0d"
 reason = 'Instantiate the types and expressions in the two equivalent requires-expressions and exercise positive and negative inputs.'
@@ -146,7 +179,6 @@ xfail = "The valid parenthesized allocation reports 'new' is not supported yet."
 fingerprint = "246f4d1d428ad5a2"
 reason = 'Declare the callee that consumes the allocated buffers. Both allocation examples can then be syntax-checked.'
 prepend = "void g(char*, char*, char*);\n"
-xfail = "'new' is not supported yet"
 
 ['expr.yield-1']
 fingerprint = "42ad4f7ca0c6ecd6"

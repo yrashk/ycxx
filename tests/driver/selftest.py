@@ -77,6 +77,83 @@ class Fixtures(unittest.TestCase):
             manifest_test.write_text('// DRAFT-PART: ../outside.cpp\n')
             self.assertIn('DRAFT-PART', check('UNRESOLVED'))
 
+    def test_draft_units_check_dependencies_runtime_and_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.run.cpp'
+            provider = '// DRAFT-UNIT: provider.cpp Fixture\n'
+            importer = '// DRAFT-UNIT: importer.cpp\n'
+            (chapter / 'provider.cpp').write_text('export module Fixture;\nexport int value() { return 7; }\n')
+            consumer = chapter / 'importer.cpp'
+            for name in toolchain.ORACLES:
+                compiler = self.compilers[name]
+                if not compiler.available:
+                    continue
+                ctx = kinds.Ctx(REPO, compiler, self.compilers, 'clang', self.ctx.work, self.ctx.timeout)
+
+                def check(want):
+                    test, = discover.discover(root)
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, want, output)
+                    return output
+
+                with self.subTest(compiler=name):
+                    consumer.write_text('import Fixture;\nint main() { return value(); }\n')
+                    primary.write_text(provider + importer + '// EXIT: 7\n')
+                    test, = discover.discover(root)
+                    self.assertEqual(state.affected(['tests/draft/provider.cpp'], [test])[0], [test])
+                    self.assertIn('exit status 7, expected 7', check('PASS'))
+                    primary.write_text(importer + provider + '// EXIT: 7\n')
+                    check('FAIL')
+                    primary.write_text(provider + importer + '// EXIT: 0\n')
+                    self.assertIn('exit status 7, expected 0', check('FAIL'))
+                    reject = primary.rename(chapter / 'example.reject.cpp')
+                    reject.write_text(provider + importer)
+                    consumer.write_text('import Fixture;\nint x = missing; //! error\n')
+                    check('PASS')
+                    consumer.write_text('import Fixture; //! error\nint x = missing;\n')
+                    self.assertIn('unexpected error', check('FAIL'))
+                    reject.rename(primary)
+
+    def test_draft_units_track_textual_headers_and_build_header_units(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.run.cpp'
+            header = '// DRAFT-UNIT: imported.h @header\n'
+            consumer = '// DRAFT-UNIT: consumer.cpp\n'
+            source = chapter / 'consumer.cpp'
+            (chapter / 'imported.h').write_text('inline constexpr int imported = 7;\n')
+            (chapter / 'textual.h').write_text('#error expected textual error //! error\n')
+            for name in toolchain.ORACLES:
+                compiler = self.compilers[name]
+                if not compiler.available:
+                    continue
+                ctx = kinds.Ctx(REPO, compiler, self.compilers, 'clang', self.ctx.work, self.ctx.timeout)
+
+                def check(want):
+                    test, = discover.discover(root)
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, want, output)
+                    return test
+
+                with self.subTest(compiler=name):
+                    source.write_text('import "imported.h";\nint main() { return imported; }\n')
+                    primary.write_text(header + consumer + '// EXIT: 7\n')
+                    test = check('PASS')
+                    self.assertEqual(state.affected(['tests/draft/imported.h'], [test])[0], [test])
+                    primary.write_text(consumer + header + '// EXIT: 7\n')
+                    check('FAIL')
+                    reject = primary.rename(chapter / 'example.reject.cpp')
+                    reject.write_text('// DRAFT-UNIT: textual.h @include\n' + consumer)
+                    source.write_text('#include "textual.h"\n')
+                    test = check('PASS')
+                    self.assertEqual(state.affected(['tests/draft/textual.h'], [test])[0], [test])
+                    reject.rename(primary)
+
     def test_preprocess_expectations_use_tokens_and_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -97,6 +174,32 @@ class Fixtures(unittest.TestCase):
             check('"//! error"\n// PP-EXPECT: "//! error"\n', 'PASS')
             check('#error expected //! error\n// PP-EXPECT:\n', 'PASS')
             check('#error unexpected\n// PP-EXPECT:\n', 'FAIL')
+
+    def test_draft_preprocess_parts_check_each_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.pp.cpp'
+            first = chapter / 'example.part-1.cpp'
+            second = chapter / 'example.part-2.cpp'
+            primary.write_text(f'// DRAFT-PART: {first.name}\n// DRAFT-PART: {second.name}\n')
+            first.write_text('#error expected //! error\n// PP-EXPECT:\n')
+            second.write_text('#define TOKEN 42\nTOKEN\n// PP-EXPECT: 42\n')
+            test, = discover.discover(root)
+            self.assertEqual(state.affected([f'tests/draft/{second.name}'], [test])[0], [test])
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'PASS', output)
+            self.assertIn(first.name, output)
+            self.assertIn(second.name, output)
+            second.write_text('#define TOKEN 41\nTOKEN\n// PP-EXPECT: 42\n')
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'FAIL', output)
+            self.assertIn('-E output differs from PP-EXPECT', output)
+            second.write_text('#define TOKEN 42\nTOKEN\n')
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'UNRESOLVED', output)
+            self.assertIn(f'{second.name}: a preprocessing part needs PP-EXPECT', output)
 
 
 class Parts(unittest.TestCase):
@@ -546,6 +649,52 @@ endif()
             full_ids = [l.split('\t')[0] for l in full.stdout.splitlines() if l and not l.startswith('#')]
             skip_ids = [l.split('\t')[0] for l in skipped.stdout.splitlines() if l and not l.startswith('#')]
             self.assertLess(len(skip_ids), len(full_ids))
+
+
+class DiagnosticAudit(unittest.TestCase):
+    def setUp(self):
+        self.audit_tool = runpy.run_path(str(REPO / 'tools/diagnostics/audit'))
+        self.commit = 'a' * 40
+        self.main = 'b' * 40
+        self.evidence = {'commit': self.commit, 'regression': 'tests/daemon/trace.py',
+                         'assertion': 'assert exact_range', 'surfaces': ['terminal']}
+
+    def test_rejects_moving_baseline(self):
+        with self.assertRaisesRegex(ValueError, 'full commit ID'):
+            self.audit_tool['inventory_anchors']('origin/main')
+
+    def test_reporting_path_needs_an_applicable_surface(self):
+        route = {'name': 'example', 'inapplicable': dict.fromkeys(self.audit_tool['SURFACES'], 'reason')}
+        with self.assertRaisesRegex(ValueError, 'at least one applicable reporting surface'):
+            self.audit_tool['covered_surfaces'](route, self.main, {}, {})
+
+    def test_regression_assertion_must_exist_on_main(self):
+        with mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, stdout='unrelated code')):
+            route = {'name': 'example', 'verification': [self.evidence]}
+            proof_source = {(self.commit, self.evidence['regression']): self.evidence['assertion']}
+            with self.assertRaisesRegex(ValueError, f'assertion.*absent.*{self.main}'):
+                self.audit_tool['covered_surfaces'](route, self.main, {}, proof_source)
+
+    def test_verification_reads_a_regression_file(self):
+        route = {'name': 'example', 'verification': [{**self.evidence, 'regression': 'tests/daemon'}]}
+        tree = subprocess.CompletedProcess([], 1, stdout='')
+        with mock.patch('subprocess.run', return_value=tree) as command:
+            with self.assertRaisesRegex(ValueError, 'assertion.*absent'):
+                self.audit_tool['covered_surfaces'](route, self.main, {self.commit: True}, {})
+        self.assertEqual(command.call_args.args[0], ['git', 'cat-file', 'blob', f'{self.commit}:tests/daemon'])
+
+    def test_mapping_a_branch_does_not_review_its_anchor(self):
+        audit = self.audit_tool['audit']
+        one_anchor = {'src/pp/unit.cppm:1:1 catalog-use'}
+        route = {'name': 'example', 'anchors': sorted(one_anchor), 'verification': [self.evidence],
+                 'inapplicable': dict.fromkeys(('lsp', 'json', 'interactive'), 'no channel')}
+        ledger = {'baseline': self.commit, 'route': [route]}
+        snapshot = subprocess.CompletedProcess([], 0, stdout=self.evidence['assertion'])
+        with (mock.patch.dict(audit.__globals__, {'inventory_anchors': lambda _: one_anchor}),
+              mock.patch('subprocess.run', return_value=snapshot)):
+            self.assertEqual(audit(ledger, self.main), (one_anchor, [], 1, 1))
+            ledger['reviewed'] = sorted(one_anchor)
+            self.assertEqual(audit(ledger, self.main), (set(), [], 1, 1))
 
 
 if __name__ == '__main__':

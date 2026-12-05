@@ -69,6 +69,29 @@ EOF
 mkdir -p "$work/kwbase"
 tar -xzf "$tgz" -O package/dist/unkernel.wasm > "$work/kwbase/unkernel.wasm"
 
+# The Debian build's xwayland-satellite RPM, put where its fetch looks first (vendor/downloads),
+# from the pinned URL or a Fedora mirror. Koji drops its signed copies of a build after a while,
+# and the mirrors keep only a release's newest build, so no single URL lasts; the pinned SHA-256
+# decides, as it does in unkernel's own fetch (pithings/unkernel#217).
+(
+	. "$unk/guest/distro/debian/pins.sh"
+	rpm="$unk/vendor/downloads/$XWS_RPM"
+	ok() { echo "$XWS_SHA256  $1" | sha256sum -c --status 2>/dev/null; }
+	ok "$rpm" && exit 0
+	mkdir -p "$(dirname "$rpm")"
+	fedora=$(sed -n 's/.*\.fc\([0-9]*\)$/\1/p' <<< "$XWS_VERSION")
+	for url in "$XWS_URL" \
+		"https://dl.fedoraproject.org/pub/fedora/linux/updates/$fedora/Everything/aarch64/Packages/x/$XWS_RPM" \
+		"https://dl.fedoraproject.org/pub/fedora/linux/releases/$fedora/Everything/aarch64/os/Packages/x/$XWS_RPM" \
+		"https://archives.fedoraproject.org/pub/archive/fedora/linux/updates/$fedora/Everything/aarch64/Packages/x/$XWS_RPM"; do
+		curl -fsSL --retry 3 -o "$rpm.part" "$url" 2>/dev/null && ok "$rpm.part" && mv "$rpm.part" "$rpm" && exit 0
+		echo "build-image: $XWS_RPM: not at $url, or not the pinned build" >&2
+	done
+	rm -f "$rpm.part"
+	echo "build-image: no copy of $XWS_RPM matches XWS_SHA256 in unkernel's guest/distro/debian/pins.sh" >&2
+	exit 1
+)
+
 # 1. The root file system, with what it was built from.
 gcc=$(tar -tf "$base" | sed -n 's|^\(\./\)\{0,1\}usr/local/lib/gcc/aarch64-linux-gnu/\([0-9.]*\)/$|\2|p' | sort -u | xargs)
 debian=$(tar -xOf "$base" ./etc/debian_version 2>/dev/null || tar -xOf "$base" etc/debian_version)
