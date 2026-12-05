@@ -1598,6 +1598,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     initialization's own gaps: #2474 turns an ambiguity into a choice.
   - Learned on #231.
 
+- **Never pass an out-parameter and its value in one call.** On #285,
+  `check_base_path(object, owner, base_path(entity, owner, paths), paths, at_)` reported every
+  base as ambiguous. GCC evaluated the by-value `paths` before the `base_path` call that sets it,
+  so the count was 0. Function arguments are indeterminately sequenced ([expr.call]/7).
+  - Do: call the function with the out-parameter in a statement of its own, then pass the result
+    and the out-parameter.
+  - Learned on #285.
+
 ## Evidence and tests
 
 - **When two builds of one commit disagree on a reduction, suspect undefined behavior first.** On

@@ -15,7 +15,7 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 - Lambdas in default member initializers, in default arguments involving templates, and in
   default arguments added to out-of-class definitions
   ([#338](https://github.com/yrashk/ycxx/issues/338)),
-  tuple-like structured bindings, structured bindings to bit-fields or inherited members,
+  structured bindings to bit-fields,
   and inheriting constructors.
 - Broader native construction, virtual dispatch and table emission, constructing classes with
   virtual bases ([#1780](https://github.com/yrashk/ycxx/issues/1780)),

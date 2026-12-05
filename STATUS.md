@@ -6543,8 +6543,10 @@ static argument tracked in #1301 and #209.
   `decltype(x)` gives the element type, and `decltype((x))` gives its lvalue reference.
 - **Class-member structured bindings** ([dcl.struct.bind], #285): a block-scope declaration
   initializes a hidden object or reference once, then binds the names to public non-static data
-  members in declaration order. The class is a non-template, non-union class with no bases,
-  virtual layout, or bit-fields.
+  members in declaration order. The class may be a class template specialization, and its
+  members may all be in one unambiguous, accessible base class ([dcl.struct.bind]/6): members
+  in two classes of the hierarchy are diagnosed (`tests/own/structured-bindings/members.*`).
+  Unions, virtual layout and bit-fields are not bound yet.
   Array and class members each take one binding. A reference member keeps its declared reference
   type in `decltype(x)` and aliases its referent, including through a const hidden object.
   Reference bindings extend a temporary's lifetime, including through a comma's right operand.
@@ -6560,8 +6562,6 @@ static argument tracked in #1301 and #209.
 - **Structured bindings in range-for and templates** (#285): a for-range-declaration can be a
   structured binding, bound from `*__begin` as a copy-initialized declaration. A dependent
   initializer gives the names a dependent type in the pattern; the instantiation binds them.
-  Class template specializations still take only the tuple-like path; their data members do
-  not bind yet.
 - **Deduced return types:** each `return` deduces and the first fixes the type for the rest of
   the body ([dcl.spec.auto.general]/11); no return deduces `void`. `BodySema` carries the deduced
   function type (`deduced`, `deduced_type`). Naming the function (`Sema::deduced_function`) asks
