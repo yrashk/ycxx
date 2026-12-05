@@ -6797,6 +6797,10 @@ static argument tracked in #1301 and #209.
 - **Variables:** block scope (`= e`, `(e)`, `{e}`; the name is declared first, so its own
   initializer cannot use it), namespace scope and variable templates (`= e`, `{e}`), static data
   members; several declarators must deduce one type.
+- **Name-independent locals** ([basic.scope.scope], #2290): automatic variables named `_`
+  can repeat in the same block. Each initializer runs. A use or simple capture is ambiguous
+  after the second declaration, and an inner block can introduce its own binding.
+  The other name-independent forms, including structured bindings, remain in #302.
 - **Constrained block variables** (#286): `C auto x = expression;` uses a prior bare unqualified
   type concept. Sema evaluates the constraint on the invented parameter before completing the
   variable type, including for cv- and reference-qualified declarators. Namespace declarations,

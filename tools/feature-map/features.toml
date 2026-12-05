@@ -1626,7 +1626,13 @@ clauses = ['basic.scope.scope']
 std = 'C++26'
 ftm = '__cpp_placeholder_variables'
 detect = '\b(?:auto|int|[\w:]+)\s+_\s*=|\[\s*_\s*,|,\s*_\s*[,\]]'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/name-independent/automatic-underscore.run.cpp',
+  'own/name-independent/ambiguous-underscore.reject.cpp',
+  'own/name-independent/structured-binding-underscore.accept.cpp',
+]
+note = 'Ordinary automatic block declarations named _ may repeat, with all initializers evaluated. Lookup is ambiguous after a second declaration in the same scope. Structured bindings and other name-independent forms remain open.'
 probe = '''
 int f() { return 1; }
 int main() { int _ = f(); int _ = 2; return 0; }
