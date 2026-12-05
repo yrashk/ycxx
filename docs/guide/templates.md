@@ -48,8 +48,9 @@ On macOS:
   packs preceded by an ordinary template parameter.
   [#890](https://github.com/yrashk/ycxx/issues/890)
 - Pack expansions can have packs that appear only inside `decltype`, as in
-  `tuple<decltype(get<I>(u))...>`, in function bodies, generic lambdas and member aliases of
-  class templates. [#1819](https://github.com/yrashk/ycxx/issues/1819)
+  `tuple<decltype(get<I>(u))...>` and `common_type_t<decltype(s)...>` for a function parameter
+  pack `s`, in function bodies, generic lambdas and member aliases of class templates.
+  [#1819](https://github.com/yrashk/ycxx/issues/1819) [#2576](https://github.com/yrashk/ycxx/issues/2576)
 - Namespace variable template initializers can recurse with a dependent integral argument such
   as `extent<T, I - 1>`. [#1091](https://github.com/yrashk/ycxx/issues/1091)
 - Fixed braced initializer lists can use this replay while inferring a scalar array's bound.
@@ -58,6 +59,9 @@ On macOS:
   members can pass any value-dependent expression as a template argument, such as the member
   call in `bc<!value<T>.stop_possible()>::value`.
   [#2133](https://github.com/yrashk/ycxx/issues/2133)
+- A pack expansion can name its pack only through an alias template that drops it, as in
+  `regular_invocable<F, repeat<T, I>...>` with `using repeat = T`, anywhere a pattern can be
+  written. [#2575](https://github.com/yrashk/ycxx/issues/2575)
 
 ## Deduction
 
@@ -76,11 +80,25 @@ value-dependent conditional argument, such as
 `-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
 [#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
 
+A class template's argument list can expand a pack into parameters that are not packs, as in
+`cpv(Vs&&...) -> cpv<all_t<Vs>...>` for `template <class F, class... Vs> struct cpv`; the
+arguments are matched once the pack is known. [#2577](https://github.com/yrashk/ycxx/issues/2577)
+
 ### Deduction through a base
 
 Fixed reference and single-pointer arguments can deduce through a unique most-derived base that
 matches a named class-template parameter.
 [#1144](https://github.com/yrashk/ycxx/issues/1144)
+
+### Non-deduced parameters and arrays
+
+A parameter whose template parameters are all in non-deduced contexts takes no part in
+deduction, even inside a template-id, as in `std::format_string<Args...>`; its argument converts
+instead. `const T` deduces `T = char[2]` from `const char[2]`, so `std::remove_const_t` works on
+arrays. An alias such as `format_string<Args...>` expands over the function's pack, including an
+empty one, so `std::println("text")` works.
+[#2509](https://github.com/yrashk/ycxx/issues/2509) [#2513](https://github.com/yrashk/ycxx/issues/2513)
+[#2518](https://github.com/yrashk/ycxx/issues/2518)
 
 ## Template arguments
 
@@ -154,8 +172,21 @@ On macOS, programs can use these dependent forms in template arguments:
   such as `std::constant_wrapper`'s hidden-friend operators returning
   `constant_wrapper<(+T::value)>`. A failed substitution removes the candidate.
   [#1748](https://github.com/yrashk/ycxx/issues/1748)
+- Conditionals as template arguments in function template signatures, such as `<span>`'s
+  `span<const byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>`, and value-dependent
+  array bounds of static data members of class templates (`T a[sizeof...(E) + 1]`).
+  [#209](https://github.com/yrashk/ycxx/issues/209)
 - Calls through a dependent qualified name, as in `bool_constant<(G::min() < G::max())>`.
   [#1855](https://github.com/yrashk/ycxx/issues/1855)
+- Explicit type conversions to a dependent type, as in `bool_constant<T() == T::value>`,
+  `ic<T{1, 2} + 0>` and `ic<static_cast<int>(T())>`. [#2392](https://github.com/yrashk/ycxx/issues/2392)
+- Any value-dependent template argument inside a concept's definition, a requires-clause or a
+  nested requirement, such as `bool_constant<T() == T::value>` or
+  `bool_constant<(!v<T>.stop_possible())>`. It is evaluated when satisfaction is checked.
+  [#209](https://github.com/yrashk/ycxx/issues/209)
+- A pack index that depends on another template parameter in a member alias of a class template
+  or of a partial specialization, as in `U...[pos_v<T> - 1]`.
+  [#2100](https://github.com/yrashk/ycxx/issues/2100)
 - Unqualified static members of the current instantiation, as in
   `constant_wrapper<(value = R::value)>` and a data member of type
   `__subrange_size<size_type, _StoreSize>`. [#1775](https://github.com/yrashk/ycxx/issues/1775)
@@ -166,6 +197,10 @@ On macOS, programs can use these dependent forms in template arguments:
 - Unqualified dependent `bool` variable template-ids as `bool` template arguments, and logical
   negation of a qualified dependent `bool` variable template-id in a `bool` template argument or
   default. [#209](https://github.com/yrashk/ycxx/issues/209)
+- A non-type parameter whose type depends on earlier parameters takes a default that does not:
+  `T N = 0`, `enable_if_t<C<T>, int> = 0` and `enable_if_t<C<T>, int>* = nullptr`. The default is
+  converted to the substituted type, and a type that cannot be formed removes the candidate.
+  [#2481](https://github.com/yrashk/ycxx/issues/2481)
 - Dependent `alignof(type-id)` in integral class-template base arguments, including forwarding
   through alias templates. [#1067](https://github.com/yrashk/ycxx/issues/1067)
 - Dependent `alignof(type-id)` and `sizeof(type-id)` arguments to namespace variable templates
@@ -190,6 +225,15 @@ An explicitly specialized class can name a flat structural argument directly, as
 `template<> struct Pick<Key{1}>`. A later use with an equivalent named constant selects the same
 specialization. [#1248](https://github.com/yrashk/ycxx/issues/1248)
 
+## Explicit instantiation
+
+Programs can explicitly instantiate a function template specialization or a member function of a
+class template specialization, as in `extern template int get<char>(char);`,
+`template long twice(long);` or `template int Box<int>::size();`. An `extern template`
+declaration leaves a non-inline function to the unit that defines its instantiation. Classes,
+variables and member templates cannot be explicitly instantiated yet.
+[#2394](https://github.com/yrashk/ycxx/issues/2394) [#315](https://github.com/yrashk/ycxx/issues/315)
+
 ## Members of class templates
 
 ### Member alias templates and static data member templates
@@ -207,8 +251,23 @@ They can also declare static data member templates
 - as `C::v<args>`
 - as `object.v<args>`
 
-They cannot be partially or explicitly specialized yet.
+They can be partially specialized in the class (`template<class T> static constexpr int v<T*> = 2;`),
+also in a class template. They cannot be explicitly specialized yet.
 [#340](https://github.com/yrashk/ycxx/issues/340) [#1594](https://github.com/yrashk/ycxx/issues/1594)
+
+### Member class templates
+
+A class or class template can define a member class template in its body
+(`template<class T> struct O { template<class U> struct M { … }; };`), also after declaring it
+there. It is used as `O<T>::M<args>` anywhere, and as `M<args>` in the class, its members'
+bodies, its default member initializers and the class's other member classes. Its members see
+both argument lists and the class's injected-class-name, and its friends work as in any class
+template, hidden friends and friend function templates included. Its specializations are
+mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). A class that is not a template can
+also declare one and define it outside, in a namespace that encloses the class
+(`struct L { template<class E> class mapping; }; template<class E> class L::mapping { … };`).
+Not yet: one of a class template defined outside it, and partial and explicit specializations.
+[#340](https://github.com/yrashk/ycxx/issues/340)
 
 ### Static data members defined outside the class
 
@@ -308,6 +367,10 @@ namespace-scope alias templates. [#1243](https://github.com/yrashk/ycxx/issues/1
 A binary operator chooses among the left operand's member operators and the non-member ones
 together, so a better non-member wins over a viable member, as in `std::cout << "hello "`.
 [#1851](https://github.com/yrashk/ycxx/issues/1851)
+
+The member operators include those a base class declares, unless the derived class hides them,
+so `in >> n` works on a `std::istringstream` and an operator inherited from a base works like an
+own member. [#2453](https://github.com/yrashk/ycxx/issues/2453)
 
 In a template, an operator on a member access or a call whose operand types are dependent, such as
 `a.value == b.value` or `x.base() != y.base()`, also finds operators declared after the template,

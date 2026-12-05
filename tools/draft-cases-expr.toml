@@ -178,7 +178,6 @@ xfail = "The valid parenthesized allocation reports 'new' is not supported yet."
 fingerprint = "246f4d1d428ad5a2"
 reason = 'Declare the callee that consumes the allocated buffers. Both allocation examples can then be syntax-checked.'
 prepend = "void g(char*, char*, char*);\n"
-xfail = "'new' is not supported yet"
 
 ['expr.mptr.oper-1']
 fingerprint = "8d5fddd8f501963a"

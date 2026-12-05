@@ -24,6 +24,28 @@ bool Sema::is_function_pack_pattern(NameId name) {
   return types().kind(l.type) == TypeKind::pack_expansion;
 }
 
+auto Sema::function_pack_template_pack(NameId name) -> std::optional<PackRef> {
+  auto src = capture_source(name);
+  if (!src) return std::nullopt;
+  auto [ctx, key] = *src;
+  QualType type;
+  if (key & capture_bit) {
+    const u32 field = key & ~capture_bit;
+    if (ctx == 0 || field >= lambdas_[ctx - 1].fields.size()) return std::nullopt;
+    type = lambdas_[ctx - 1].fields[field].type;
+  } else {
+    type = (ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key]).type;
+  }
+  if (types().kind(type) != TypeKind::pack_expansion) return std::nullopt;
+  std::vector<std::pair<u16, u16>> refs;
+  templates().params_in(types().rec(type).inner, refs, false);
+  for (auto [d, i] : refs)
+    for (const auto& scope : template_scopes)
+      for (const ast::TemplateParamSema& p : scope)
+        if (p.depth == d && p.index == i && p.pack) return PackRef{d, i, {}};
+  return std::nullopt;
+}
+
 auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<u32> type_at, bool search_locals, std::optional<EntityId>* qualifier_namespace) -> std::optional<QualType> {
   // Innermost block first: a block-scope typedef-name, block using-declaration, or a local that hides the type.
   for (std::size_t d = search_locals ? scopes_.size() : 0; d-- > 0;) {
@@ -109,8 +131,7 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
       if (!elaborated && (name == static_initializer_name_ || own_initializer_static(name))) return std::nullopt;
       if (!elaborated && q_->dependent_member_using(current_class, name)) return std::nullopt;
       if (auto m = q_->earlier_member(name, elaborated)) {
-        if (m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_))
-          return std::nullopt;  // a member alias template, not a type
+        if (is_member_type_template(*m)) return std::nullopt;  // a member alias or class template, not a type
         if (m->kind == ast::DeclKind::type_alias && !aliases) return std::nullopt;
         if (m->kind == ast::DeclKind::enum_ || m->kind == ast::DeclKind::type_alias || m->kind == ast::DeclKind::class_)
           return m->type;
@@ -430,7 +451,7 @@ auto Sema::injected_class_template(NameId name, std::optional<u32> at, bool* hid
       auto m = cls == current_class ? q_->earlier_member(name) : q_->enclosing_earlier_member(cls, name, false);
       if (m && !(m->kind == ast::DeclKind::function && c.name == name)) {
         stop = true;
-        if (hidden && !(m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_))) *hidden = true;
+        if (hidden && !is_member_type_template(*m)) *hidden = true;
         return EntityId::none;
       }
     }
@@ -694,6 +715,21 @@ auto Sema::canonical_clang_class_argument(TemplateArg arg) -> TemplateArg {
 }
 
 auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at, bool directly_named, bool* alias_constraint_failed, bool replay_partial_alias, bool record_spelling) -> std::optional<QualType> {
+  // `cpv<Vs...>` for `template <class F, class... Vs>`: a pack expansion for a parameter that is
+  // not a pack. The specialization keeps the arguments as written until substitution matches
+  // them to the parameters ([temp.arg.general]/4, [temp.variadic]/5, #2577).
+  if (tmpl.kind == ast::DeclKind::class_) {
+    const auto params = ins().seqs.elements(tmpl.template_params);
+    Templates t = templates();
+    const auto written = t.flatten(args);
+    if (t.misplaced_expansion(params, written)) {
+      if (!t.expansion_prefix_fits(params, written)) {
+        diag(at, Diag::template_args_mismatch, w_->entities.rec(tmpl.entity).name);
+        return std::nullopt;
+      }
+      return types().class_type(class_specialization(tmpl.entity, written));
+    }
+  }
   auto full = template_arguments(tmpl, args, at);
   if (!full) return std::nullopt;
   if (tmpl.kind == ast::DeclKind::type_alias) {
@@ -708,6 +744,14 @@ auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const Template
     const auto diagnosed = diagnosed_constant_calls;
     const auto use = replaying_type_default ? AliasSubstitution::type_default : AliasSubstitution::ordinary;
     auto t = substitute_alias(tmpl, *full, bindings, at, use, replay_partial_alias);
+    // An argument naming a pack outside every expansion that the alias's type drops (`repeat<T, I>`
+    // of `using repeat = T`): the alias-id is still a pattern that names the pack
+    // ([temp.alias]/2, [temp.variadic]/5). It keeps its identity, a deferred alias, so the
+    // expansion enclosing it expands over the pack (#2575). It keeps the arguments as written:
+    // each element is converted to its parameter's type when it is substituted, as a written
+    // argument is, so `-1` for an `unsigned` parameter fails there.
+    if (t && drops_unexpanded_pack(*full, *t))
+      t = types().deferred_alias(tmpl.entity, args, *t, use == AliasSubstitution::type_default);
     // A producer body or the nesting limit may have been diagnosed in another cell
     // ([temp.inst]/16). Keep that diagnostic as the cause of the failed alias.
     if (!t && !has_error_since(before) && diagnosed == diagnosed_constant_calls && !q_->instantiation_gave_up())
@@ -1298,18 +1342,91 @@ auto Sema::unique_object_representations_expr(QualType operand, u32 begin, u32 e
     } else if (const EnumRec* record = classes().find_enum(e); record && !record->fixed && !record->defined) {
       return fail(Diag::unique_object_representations_incomplete, element);
     }
-  } else if (auto b = ts.builtin_of(element)) {
-    using enum Builtin;
-    // Each bit pattern of a narrow character type represents a distinct value ([basic.fundamental]).
-    if (*b == char_ || *b == signed_char || *b == unsigned_char || *b == char8_t_)
-      return bool_literal(true, begin, end);
-    if (ast::is_standard_floating(*b)) {
-      const ast::FloatFormat format = w_->target[*b].format;
-      // Each format ycxx holds values of encodes positive and negative zero differently.
-      if (ast::native_values(format)) return bool_literal(false, begin, end);
-    }
   }
+  if (auto unique = unique_representation(element)) return bool_literal(*unique, begin, end);
   return fail(Diag::unique_object_representations_unsupported, operand);
+}
+
+auto Sema::unique_representation(QualType type) -> std::optional<bool> {
+  const Types& ts = types();
+  type = Types::unqualified(ts.canonical(ts.innermost_array_element(ts.canonical(type))));
+  if (ts.is_reference(type) || ts.is_function(type)) return false;
+  // Integers, `bool` and characters have no padding bits in ycxx's targets, and an enumeration's
+  // values are its underlying type's. Pointers and pointers to members are addresses and
+  // offsets. A floating type has two zeros, `nullptr_t` no value bits ([basic.fundamental]).
+  if (ts.is_pointer(type) || ts.is_member_pointer(type) || ts.is_enum(type)) return true;
+  if (auto b = ts.builtin_of(type)) return ast::is_integral(*b);
+  if (!ts.is_class(type)) return std::nullopt;
+  const EntityId cls = ts.class_of(type);
+  const ClassRec* record = class_rec(cls);
+  if (!record || !record->defined || !record->member_declarations_valid) return std::nullopt;
+  // [meta.unary.prop]: only a trivially copyable class has unique object representations.
+  const auto copyable = record->trivially_copyable(compatibility());
+  if (!copyable || !*copyable) return copyable;
+  const auto size = layout_of(type, false);
+  if (!size) return std::nullopt;
+  const bool gcc = compatibility() == ast::Compatibility::gcc;
+  // A union's value is its active member's: each member has to fill the union with value bits.
+  if (record->union_) {
+    if (record->fields.empty()) return false;
+    for (const FieldRec& field : record->fields) {
+      if (unnamed_bit_field(field)) {  // not a member; GCC says no for one
+        if (gcc) return false;
+        continue;
+      }
+      if (field.bit_width || ts.is_reference(field.type)) return false;
+      const auto unique = unique_representation(field.type);
+      if (!unique || !*unique) return unique;
+      if (layout_of(field.type, false) != size) return false;
+    }
+    return true;
+  }
+  // Otherwise the value bits of the subobjects have to add up to the whole object: no padding.
+  u64 bits = 0;
+  for (const BaseRec& base : record->bases) {
+    if (base.virtual_) return false;
+    const auto empty = class_is_empty(base.cls);
+    if (!empty) return std::nullopt;
+    if (*empty) continue;  // an empty base subobject occupies no storage ([intro.object])
+    const QualType base_type = types().class_type(base.cls);
+    const auto unique = unique_representation(base_type);
+    if (!unique || !*unique) return unique;
+    const auto base_size = layout_of(base_type, false);
+    if (!base_size) return std::nullopt;
+    bits += *base_size * 8;
+  }
+  for (const FieldRec& field : record->fields) {
+    if (unnamed_bit_field(field)) continue;  // not a member, so its bits are padding ([class.bit])
+    if (field.bit_width || field.wide_bit_width) {
+      // The bits past a wide bit-field's type are padding ([class.bit]/1).
+      const auto field_size = layout_of(field.type, false);
+      if (!field_size) return std::nullopt;
+      const u64 width = field.wide_bit_width ? field.wide_bit_width : field.bit_width;
+      bits += std::min<u64>(width, *field_size * 8);
+      continue;
+    }
+    // A reference member holds an address. GCC says no for one.
+    if (ts.is_reference(field.type)) {
+      if (gcc) return false;
+      bits += w_->target.pointer_size * 8;
+      continue;
+    }
+    // An empty potentially-overlapping member occupies no storage; GCC says no for one.
+    if (field.no_unique_address && ts.is_class(field.type)) {
+      const auto empty = class_is_empty(ts.class_of(field.type));
+      if (!empty) return std::nullopt;
+      if (*empty) {
+        if (gcc) return false;
+        continue;
+      }
+    }
+    const auto unique = unique_representation(field.type);
+    if (!unique || !*unique) return unique;
+    const auto field_size = layout_of(field.type, false);
+    if (!field_size) return std::nullopt;
+    bits += *field_size * 8;
+  }
+  return bits == *size * 8;
 }
 
 namespace {
@@ -3003,6 +3120,13 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
     if (!temporary.ok()) return fail;
     return bind_reference(temporary, t, b.begin, extend_reference);
   }
+  // [dcl.init.list]/3.5, /3.7: a class that is not an aggregate and declares no constructor, as
+  // one with a private data member ([dcl.init.aggr]/1): `{}` value-initializes it, else its
+  // implicit copy and move constructors take the list (#2531).
+  if (types().is_class(t) && !is_aggregate(t)) {
+    if (b.clauses.empty()) return value_init(t, b.begin, b.end);
+    return construct_from_list(t, b, form);
+  }
   if (is_aggregate(t)) {
     std::size_t next = 0;
     Ex r = aggregate(t, b, next, b.begin, b.end);
@@ -3268,7 +3392,7 @@ auto Sema::template_name_arg(std::optional<EntityId> ns, NameId name, std::optio
           auto m = cls == current_class ? q_->earlier_member(name) : q_->enclosing_earlier_member(cls, name, false);
           if (m && !(m->kind == ast::DeclKind::function && c.name == name)) {
             stop = true;
-            if (!(m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_))) hidden = true;
+            if (!is_member_type_template(*m)) hidden = true;
             return std::nullopt;
           }
         }
@@ -3608,10 +3732,30 @@ auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
     if (!named.ok() || named.begin == at) return named;
     return unary(ast::UnaryOp::address_of, named, at, at + 1, at);
   }
+  // `T(args…)`, `T{args…}` or `static_cast<T>(e)` with its type substituted ([expr.type.conv],
+  // [expr.static.cast]).
+  const bool construct = ast::is_type_conversion(op.op);
+  if (construct && (operands.empty() || operands.front().kind != TemplateArgKind::type))
+    return {NodeId::none, at, at};
   std::vector<Ex> xs;
-  for (const TemplateArg& operand : operands) {
+  for (const TemplateArg& operand : std::span(operands).subspan(construct ? 1 : 0)) {
     xs.push_back(formed_dependent_operand(operand, at));
     if (!xs.back().ok()) return {NodeId::none, at, at};
+  }
+  if (construct) {
+    const QualType t = operands.front().type;
+    if (op.op == D::op_construct) return functional_cast(t, std::move(xs), at, at);
+    if (op.op == D::op_static_cast)
+      return xs.size() == 1 ? static_cast_to(xs[0], t, at, /*named_static_cast=*/true) : Ex{NodeId::none, at, at};
+    Braced list{at, at, {}};
+    for (Ex x : xs) {
+      Braced::Clause clause;
+      clause.expr = x;
+      clause.begin = at;
+      list.clauses.push_back(std::move(clause));
+    }
+    if (!unevaluated && !check_destructor_access(t, at)) return {NodeId::none, at, at};
+    return list_init(t, list);
   }
   if (op.op == D::op_call) {  // `Q::f(args…)`, called again with the substituted callee (#1855)
     if (xs.empty()) return {NodeId::none, at, at};
@@ -3637,7 +3781,7 @@ auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
                                   BinOp::shl,     BinOp::shr,         BinOp::lt,      BinOp::gt,      BinOp::le,
                                   BinOp::ge,      BinOp::eq,          BinOp::ne,      BinOp::spaceship, BinOp::bit_and,
                                   BinOp::bit_xor, BinOp::bit_or,      BinOp::logical_and, BinOp::logical_or,
-                                  BinOp::arrow_star};
+                                  BinOp::arrow_star, BinOp::comma};
   static_assert(std::size(binary_ops) == std::size_t(D::op_assign) - std::size_t(D::op_mul));
   return binary(binary_ops[std::size_t(op.op) - std::size_t(D::op_mul)], xs[0], xs[1], at);
 }

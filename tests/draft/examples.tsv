@@ -57,7 +57,7 @@ namespace.qual-3	namespace.qual	3	source/basic.tex:2724	accept
 namespace.qual-4	namespace.qual	4	source/basic.tex:2756	reject	
 basic.lookup.elab-1	basic.lookup.elab	3	source/basic.tex:2804	reject	
 basic.splice-1	basic.splice	3	source/basic.tex:2888	reject	
-basic.link-1	basic.link	6	source/basic.tex:3044	accept	
+basic.link-1	basic.link	6	source/basic.tex:3044	run	Call the functions and read the nested extern variable to verify which declarations refer to the same entity.
 basic.link-2	basic.link	10	source/basic.tex:3106	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
 basic.link-3	basic.link	11	source/basic.tex:3173	reject	
 basic.link-4	basic.link	19	source/basic.tex:3330	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
@@ -238,7 +238,7 @@ dcl.pre-1	dcl.pre	4	source/declarations.tex:169	accept
 dcl.pre-2	dcl.pre	6	source/declarations.tex:208	reject	
 dcl.pre-3	dcl.pre	7	source/declarations.tex:231	reject	
 dcl.pre-4	dcl.pre	8	source/declarations.tex:268	reject	
-dcl.pre-5	dcl.pre	14	source/declarations.tex:371	skip	fragment: both oracles report errors an incomplete example produces (line 7: use of undeclared identifier 'use')
+dcl.pre-5	dcl.pre	14	source/declarations.tex:371	reject	Check both static assertion locations and verify that the int instantiation discards the failing branch.
 dcl.pre-6	dcl.pre	15	source/declarations.tex:404	reject	
 dcl.spec.general-1	dcl.spec.general	3	source/declarations.tex:477	reject	
 dcl.spec.general-2	dcl.spec.general	4	source/declarations.tex:504	accept	
@@ -302,7 +302,7 @@ dcl.fct-6	dcl.fct	12	source/declarations.tex:4052	accept
 dcl.fct-7	dcl.fct	14	source/declarations.tex:4074	accept	Include the declaration of FILE.
 dcl.fct-8	dcl.fct	19	source/declarations.tex:4110	reject	
 dcl.fct-9	dcl.fct	21	source/declarations.tex:4129	accept	
-dcl.fct-10	dcl.fct	23	source/declarations.tex:4236	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected expression)
+dcl.fct-10	dcl.fct	23	source/declarations.tex:4236	run	Define the abbreviated and explicit templates in separate namespaces and exercise both forms and the specialization.
 dcl.fct-11	dcl.fct	24	source/declarations.tex:4266	accept	Give the placeholder concept a valid constraint expression.
 dcl.fct-12	dcl.fct	26	source/declarations.tex:4301	accept	
 dcl.fct.default-1	dcl.fct.default	2	source/declarations.tex:4346	accept	Give the three calls that illustrate default arguments a function scope.
@@ -350,7 +350,7 @@ dcl.init.ref-3	dcl.init.ref	5	source/declarations.tex:6402	accept
 dcl.init.ref-4	dcl.init.ref	5	source/declarations.tex:6421	reject	
 dcl.init.ref-5	dcl.init.ref	5	source/declarations.tex:6459	reject	
 dcl.init.ref-6	dcl.init.ref	5	source/declarations.tex:6512	reject	
-dcl.init.list-1	dcl.init.list	1	source/declarations.tex:6589	skip	fragment: both oracles report errors an incomplete example produces (line 7: expected unqualified-id)
+dcl.init.list-1	dcl.init.list	1	source/declarations.tex:6589	run	Put the expression and return fragments in functions and verify the initialized values.
 dcl.init.list-2	dcl.init.list	3	source/declarations.tex:6637	reject	
 dcl.init.list-3	dcl.init.list	3	source/declarations.tex:6673	reject	
 dcl.init.list-4	dcl.init.list	3	source/declarations.tex:6700	accept	
@@ -427,15 +427,15 @@ dcl.attr.annotation-3	dcl.attr.annotation	3	source/declarations.tex:10491	accept
 dcl.attr.annotation-4	dcl.attr.annotation	4	source/declarations.tex:10501	reject	
 module.unit-1	module.unit	4	source/modules.tex:79	accept	Compile both partitions before the primary interface and its implementation unit.
 module.unit-2	module.unit	8	source/modules.tex:169	skip	5 translation unit(s) (codeblocktu): needs a multi-unit test
-module.interface-1	module.interface	4	source/modules.tex:244	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
-module.interface-2	module.interface	5	source/modules.tex:272	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
+module.interface-1	module.interface	4	source/modules.tex:244	reject	Check the export in the textual header and all three invalid exports within the interface unit.
+module.interface-2	module.interface	5	source/modules.tex:272	reject	Build the header unit and X before checking which imported declarations can be re-exported from M.
 module.interface-3	module.interface	5	source/modules.tex:305	accept	
 module.interface-4	module.interface	6	source/modules.tex:320	reject	
-module.interface-5	module.interface	7	source/modules.tex:346	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+module.interface-5	module.interface	7	source/modules.tex:346	skip	The comment beside export void f(S) says OK. [basic.link] forbids exposing the unnamed-namespace type S. GCC rejects M at that declaration. Clang accepts M and reaches the intended incomplete-type diagnostic in the importer (#78).
 module.interface-6	module.interface	8	source/modules.tex:393	reject	
-module.import-1	module.import	8	source/modules.tex:539	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
-module.import-2	module.import	9	source/modules.tex:555	skip	fragment: both oracles report errors an incomplete example produces (line 1: module 'M' not found)
-module.import-3	module.import	10	source/modules.tex:568	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+module.import-1	module.import	8	source/modules.tex:539	skip	Pinned Clang rejects re-export of the compiled implementation partition at export import :Part. Pinned GCC accepts it. Both accept the interface-partition control.
+module.import-2	module.import	9	source/modules.tex:555	reject	Compile a primary interface for M before checking the explicit self-import in its implementation unit.
+module.import-3	module.import	10	source/modules.tex:568	skip	Pinned dependency scans show M1 imports M2, M2 imports M3, and M3 imports M1. Testing the required cycle diagnostic needs a module dependency graph. An ordered compile stops at a missing provider (#319).
 module.global.frag-1	module.global.frag	4	source/modules.tex:733	accept	
 module.global.frag-2	module.global.frag	5	source/modules.tex:753	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
 module.private.frag-1	module.private.frag	3	source/modules.tex:853	reject	
@@ -799,7 +799,7 @@ temp.arg.explicit-2	temp.arg.explicit	4	source/templates.tex:7815	reject
 temp.arg.explicit-3	temp.arg.explicit	6	source/templates.tex:7855	reject	
 temp.arg.explicit-4	temp.arg.explicit	9	source/templates.tex:7905	accept	
 temp.deduct.general-1	temp.deduct.general	1	source/templates.tex:7928	accept	Supply the declarations that the example's deduction calls refer to.
-temp.deduct.general-2	temp.deduct.general	3	source/templates.tex:7955	skip	no code: the example is prose
+temp.deduct.general-2	temp.deduct.general	3	source/templates.tex:7955	accept	Substitute the written function type, check its adjusted pointer type, and invoke the callback.
 temp.deduct.general-3	temp.deduct.general	3	source/templates.tex:7964	accept	
 temp.deduct.general-4	temp.deduct.general	5	source/templates.tex:8004	reject	
 temp.deduct.general-5	temp.deduct.general	5	source/templates.tex:8047	accept	
@@ -827,7 +827,7 @@ temp.deduct.partial-1	temp.deduct.partial	8	source/templates.tex:8902	accept	Put
 temp.deduct.partial-2	temp.deduct.partial	12	source/templates.tex:8968	accept	
 temp.deduct.partial-3	temp.deduct.partial	13	source/templates.tex:8984	accept	Put the four Tuple overload calls in a function.
 temp.deduct.type-1	temp.deduct.type	5	source/templates.tex:9132	reject	
-temp.deduct.type-2	temp.deduct.type	6	source/templates.tex:9147	skip	no code: the example is prose
+temp.deduct.type-2	temp.deduct.type	6	source/templates.tex:9147	reject	Check the three prose patterns independently, including explicit controls and deduction from the separate A<T> parameter.
 temp.deduct.type-3	temp.deduct.type	7	source/templates.tex:9180	skip	fragment: both oracles report errors an incomplete example produces (line 44: unknown template name 'B')
 temp.deduct.type-4	temp.deduct.type	9	source/templates.tex:9351	accept	
 temp.deduct.type-5	temp.deduct.type	10	source/templates.tex:9386	accept	
@@ -858,7 +858,7 @@ except.handle-2	except.handle	7	source/exceptions.tex:650	accept
 except.spec-1	except.spec	2	source/exceptions.tex:793	reject	
 except.spec-2	except.spec	5	source/exceptions.tex:834	reject	
 except.spec-3	except.spec	12	source/exceptions.tex:961	accept	
-cpp.pre-1	cpp.pre	2	source/preprocessor.tex:238	skip	fragment: both oracles report errors an incomplete example produces (line 4: header file <string> (aka '~/.local/share/ycxx/toolchains/llvm-23.1.5/bin/../include/c++/v1/string') cannot be imported because it is not known to be a header unit)
+cpp.pre-1	cpp.pre	2	source/preprocessor.tex:238	skip	Directive classification needs prepared <string> and "squee" header units and an oracle for the phase-four keyword tokens. Clang exposes processed keywords in -E output, while GCC prints the same spellings for directive and ordinary tokens (#320).
 cpp.pre-2	cpp.pre	3	source/preprocessor.tex:266	accept	
 cpp.pre-3	cpp.pre	8	source/preprocessor.tex:318	pp	reviewed draft example harness
 cpp.cond-1	cpp.cond	14	source/preprocessor.tex:646	accept	
@@ -876,12 +876,12 @@ cpp.embed.param.suffix-1	cpp.embed.param.suffix	2	source/preprocessor.tex:1201	a
 cpp.embed.param.if.empty-1	cpp.embed.param.if.empty	2	source/preprocessor.tex:1232	accept	reviewed draft example harness
 cpp.embed.param.if.empty-2	cpp.embed.param.if.empty	2	source/preprocessor.tex:1246	accept	reviewed draft example harness
 cpp.embed.param.if.empty-3	cpp.embed.param.if.empty	2	source/preprocessor.tex:1263	pp	Supply the one-byte resource and check the replacement printed by the example.
-cpp.module-1	cpp.module	3	source/preprocessor.tex:1332	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
-cpp.module-2	cpp.module	3	source/preprocessor.tex:1353	reject	
-cpp.module-3	cpp.module	3	source/preprocessor.tex:1360	accept	
-cpp.module-4	cpp.module	3	source/preprocessor.tex:1368	accept	
-cpp.module-5	cpp.module	3	source/preprocessor.tex:1376	accept	
-cpp.import-1	cpp.import	7	source/preprocessor.tex:1504	skip	7 translation unit(s) (codeblocktu): needs a multi-unit test
+cpp.module-1	cpp.module	3	source/preprocessor.tex:1332	pp	Check the rejected name extension and accepted module attribute in separate preprocessing runs.
+cpp.module-2	cpp.module	3	source/preprocessor.tex:1353	pp	Check the required preprocessing diagnostic for a module-name dot on the next line.
+cpp.module-3	cpp.module	3	source/preprocessor.tex:1360	pp	Check a module directive whose attribute list starts on its first line and continues on the next.
+cpp.module-4	cpp.module	3	source/preprocessor.tex:1368	pp	Check a module directive whose attribute list starts on the line after the module name.
+cpp.module-5	cpp.module	3	source/preprocessor.tex:1376	pp	Check that preprocessing preserves a declaration split across lines after the module semicolon.
+cpp.import-1	cpp.import	7	source/preprocessor.tex:1504	skip	Needs ordered builds of the header units and named module f. GCC diagnoses the conflicting imported definitions of Z in e.h, while Clang accepts the transitive import and expands Z to a (#320, #78).
 cpp.replace.general-1	cpp.replace.general	3	source/preprocessor.tex:1581	reject	reviewed draft example harness
 cpp.replace.general-2	cpp.replace.general	12	source/preprocessor.tex:1687	accept	
 cpp.replace.general-3	cpp.replace.general	15	source/preprocessor.tex:1741	accept	

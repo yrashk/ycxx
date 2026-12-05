@@ -83,6 +83,34 @@ extern "C" void allocated(int* log) {
     delete heap;
 }
 
+// A placement new-expression's storage, when a constructor or a scalar initializer throws: the
+// matching placement function receives the storage and the same placement arguments
+// ([expr.new]/28, #1135). It appends 6 plus the slot, or 9 if an argument differs.
+struct Pool {
+    alignas(16) unsigned char storage[32];
+};
+void* operator new(decltype(sizeof 0), Pool& pool, int* log, int slot) {
+    (void)log;
+    return pool.storage + 16 * slot;
+}
+void operator delete(void* storage, Pool& pool, int* log, int slot) noexcept {
+    *log = *log * 10 + (storage == pool.storage + 16 * slot ? 6 + slot : 9);
+}
+struct Placed {
+    Logged m;
+    Placed(int* log) : m{log, 2} { raise_at(13); }
+};
+
+extern "C" void placed(int* log) {
+    Logged outer{log, 1};
+    Pool pool;
+    Placed* object = new (pool, log, 1) Placed(log);
+    keep(object);
+    int* value = new (pool, log, 0) int(raise_value(14) + 2);
+    *log = *log * 10 + *value;
+    object->~Placed();
+}
+
 // A static local whose initializer throws is not initialized; the next pass tries again
 // ([stmt.dcl]/3).
 extern "C" int guarded(int* log, int at) {
