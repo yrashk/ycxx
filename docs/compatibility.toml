@@ -3012,3 +3012,18 @@ clang_observed = "Clang 23.1.5 gives the same types; plain typeof is likewise GN
 limits = "A dependent __typeof in a function signature mangles as a __remove_reference_t transform of the decltype, not as GCC does."
 probe = 'int i; int& r = i; static_assert(__is_same(__typeof(r), int));'
 evidence = ["tests/own/gnu-spellings/typeof.run.cpp"]
+
+[[divergence]]
+id = "explicit-constructor-braced-argument"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "pending", clang = "pending" }
+reference = "[over.ics.list]/7, [over.match.list]/1, [over.best.ics]/4, #231"
+prior = "A braced argument to a class template specialization or a class with constructor templates was not ranked: '{' is not supported yet."
+spec = "Rank the list by the constructor that copy-list-initialization of the parameter would select; an explicit one makes that initialization ill-formed ([over.match.list]/1). Whether such a candidate stays viable is CWG 1228 territory."
+gcc = "Reports '{' is not supported yet: the trial copy-list-initialization (Sema::list_constructor_ics) does not classify the explicit-constructor failure."
+gcc_observed = "GCC 16.2 counts the explicit constructor template as a conversion, selects f(Ex) for f({1, 2}) and rejects it: converting to 'Ex' from initializer list would use explicit constructor."
+clang = "Same as gcc."
+clang_observed = "Clang 23.1.6 treats f(Ex) as not viable for the same call and reports no matching function, f(long) taking no two-element list."
+limits = "All three reject the probe; only the reason differs."
+probe = 'struct Ex { template <class T> explicit Ex(T, T) {} }; int f(Ex); int f(long); int g() { return f({1, 2}); }'
+evidence = ["GCC 16.2 and Clang 23.1.6 probes on #231"]

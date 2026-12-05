@@ -3287,10 +3287,22 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   `count({1, 2, 3})` work. A `std::initializer_list<X>` parameter takes the worst element
   conversion to `X` ([over.ics.list]/5). A reference to a scalar takes `{}` as a temporary and
   `{e}` as `e` binds (/9, /10). `std::max({...})` reaches the comparator gap of #1893.
-- Constructor templates of a class without a viable initializer-list constructor (`f({"a", "b"})`
-  against `std::vector<int>`'s iterator pair), deducing an array bound and element from a list,
-  class-valued clauses, and array cases remain under #231. So does `m.insert({4, Counted(40)})`
-  on a `std::map`, whose `pair` the list would initialize through constructor templates.
+- A class template specialization, a class with constructor templates, or a list with
+  class-valued clauses takes a braced argument by the constructor its copy-list-initialization
+  selects, a user-defined conversion ([over.ics.list]/7, [over.match.list]/1.2). A trial
+  initialization (`Sema::list_constructor_ics`) decides, as `converting_constructor_ics` does for
+  one argument. So `m.insert({4, Counted(40)})` on a `std::map` or `std::unordered_map` picks
+  `insert(value_type&&)`, an aggregate class template specialization takes a list as well, and
+  `f({"a", "b"})` against `f(std::vector<int>)` and `f(std::string)` is ambiguous, as in GCC and
+  Clang (`tests/own/braced-overloads/constructor-templates*`).
+  - A failure the trial cannot classify leaves the list unranked (`'{' is not supported yet`), for
+    example an explicit constructor template in copy-list-initialization. GCC selects it and
+    rejects the call; Clang finds no viable function.
+  - A constructor template whose parameter needs a user-defined conversion is not viable in
+    list-initialization (#2474), so `pick({1, 2})` against `Box(T, A)` and `Other(int, int)`
+    picks `Other` where GCC and Clang report ambiguity.
+- Deducing an array bound and element from a list, nested lists in a constructor's list and array
+  cases remain under #231.
 - Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
   `p->f({...})`, `b[{1, 2}]`, `b({1, 2})`, explicit object member functions, members of class
   template specializations and member templates, and `std::vector<P>::push_back({1, 2.0})`
