@@ -147,8 +147,9 @@ enum class Diag : std::uint32_t {
   bound_not_constant [[=message{Severity::error, "an array bound must be a positive integral constant expression"}]],
   invalid_array_element [[=message{Severity::error, "an array element cannot have type '{0:t}'"}]],
   bit_field_width [[=message{Severity::error, "a bit-field width must be an integral constant expression between 1 and 255"}]],
-  bit_field_excess_width [[=message{Severity::warning, "width of '{0:n}::{1:n}' exceeds its type"}]],
+  bit_field_excess_width [[=message{Severity::warning, "width of '{0:n}::{1:n}' exceeds its type: {2} bits requested, the type has {3} bits"}]],
   bit_field_truncated_width [[=message{Severity::warning, "width of bit-field '{0:n}' ({1} bits) exceeds its type and is truncated to {2} bits", lex::Warning::bit_field_width}]],
+  bit_field_width_help [[=message{Severity::error, "use a width of {0} bits or less, or choose a type that can store the intended values"}]],
   bit_field_declaration [[=message{Severity::error, "only unqualified integer bit-fields in ordinary records are supported"}]],
   bit_field_initializer [[=message{Severity::error, "a default member initializer on a bit-field is not supported yet"}]],
   unnamed_bit_field_width [[=message{Severity::error, "an unnamed bit-field width must be an integral constant expression between 0 and 255"}]],
@@ -593,6 +594,8 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
+    case Diag::bit_field_excess_width:
+    case Diag::bit_field_truncated_width: return {"sema.bit_field_excess_width", "class.bit"};
     case Diag::expected_token:
       if (insertion) return {"syntax.missing_class_semicolon", "dcl.pre"};
       break;

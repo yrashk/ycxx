@@ -2562,3 +2562,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the reduction already fails there, fix the root cause, and write the test so that nothing else
     in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
   - Learned on #2443.
+
+- **A compatibility warning can keep its oracle policy with a better source range.** The
+  over-width bit-field warnings pointed to the member name, or to the colon for an unnamed field.
+  - Do: use the parsed width expression and the evaluated width and capacity. Verify that the
+    compatibility mode, warning flags, and cached build still decide when it is reported.
+  - Learned on #2553.
