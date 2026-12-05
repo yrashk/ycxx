@@ -10790,10 +10790,11 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
   built.friends = std::move(c.friends);
   built.adl_friends = std::move(c.adl_friends);
   if (const auto head = class_heads_.find(k); head != class_heads_.end()) built.is_final = head->second.is_final;
-  // Classify the written declarations before special_members appends implicit ones.
+  // Classify the written declarations before special_members appends implicit ones, and after
+  // their eligibility is known ([special]/6, [class.prop]/1).
+  eligible_special_members(k, spec, built, point);
   if (member_declarations_valid) record_trivial_copyability(k, spec, built, point);
   std::vector<engine::Diagnostic> diags;
-  eligible_special_members(k, spec, built, point);
   special_members(k, spec, built, built.union_ || !built.bases.empty() ? &diags : nullptr, nullptr, point);
   for (engine::Diagnostic& d : diags)
     if (built.union_ || !std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
