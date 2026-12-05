@@ -102,6 +102,52 @@ fingerprint = "46b1174dd0507c29"
 reason = 'The draft puts each ill-formed verdict in the continuation of the relevant trailing comment.'
 errors = [40, 43]
 
+['intro.execution-4']
+fingerprint = "40e93ff31fcff42a"
+reason = 'Record the tagged placement allocation, construction, and implicit conversion in order. An aligned byte-array member supplies storage for the object.'
+kind = 'run'
+source = '''
+int calls = 0;
+
+struct Observation {
+  int value;
+
+  explicit Observation(int input) : value(input) {
+    calls = calls * 10 + 2;
+  }
+
+  operator int() const {
+    calls = calls * 10 + 3;
+    return value;
+  }
+};
+
+struct Placement {
+  void* storage;
+};
+
+struct Storage {
+  alignas(Observation) unsigned char bytes[sizeof(Observation)];
+};
+
+void* operator new(decltype(sizeof(0)), const Placement& placement) noexcept {
+  calls = calls * 10 + 1;
+  return placement.storage;
+}
+
+int main() {
+  Storage storage;
+  Placement placement{storage.bytes};
+  Observation* object = new (placement) Observation(42);
+  int value = *object;
+  return calls == 123 && value == 42 ? 0 : 1;
+}
+'''
+
+['intro.progress-1']
+fingerprint = "cf14f5da03da4b9d"
+skip = 'The draft attributes abstract execution steps to blocking I/O while waiting, without a portable check count or time bound.'
+
 ['intro.object-1']
 fingerprint = "f4da679c21c79241"
 reason = 'Provide the max overload used by the example’s two-type AlignedUnion instantiation.'
