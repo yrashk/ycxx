@@ -402,6 +402,16 @@ Preprocessed to_region(Session& s, const Flat& flat) {
       std::string_view name = s.spellings.name(tok.payload);
       if (auto k = lex::keyword(name)) tok = Tok{*k, tok.flags, 0};
       else tok.payload = tables.name(name);
+      // `throw ( )` is C++17's empty dynamic exception specification, `noexcept(true)`
+      // ([diff.cpp17.except]), which GNU headers still write (glibc's <math.h>) and GCC and Clang
+      // keep as an extension. No expression is `()`, so the three tokens are nothing else
+      // (docs/EXTENSIONS.md, #2117).
+      if (tok.kind == Tk::kw_throw && i + 2 < pp.size() && pp[i + 1].tok.kind == Tk::l_paren &&
+          pp[i + 2].tok.kind == Tk::r_paren) {
+        emit(Tok{Tk::kw_noexcept, tok.flags, 0}, i);
+        i += 2;
+        break;
+      }
       emit(tok, i);
       break;
     }

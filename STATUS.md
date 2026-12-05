@@ -3141,7 +3141,12 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   does. In a template, a qualified alias-template-id such as `s::value_t<I>` names a type without
   `typename` even when the alias denotes a dependent member type; only a qualified name whose
   scope is a dependent class needs `typename` in a block ([stmt.ambig], [temp.res.general]/5,
-  #711). A class member written `N::S(x);` is still rejected (#1722).
+  #711). So does a member declaration `N::S(x);` (but a friend's, which can name another
+  class's constructor), and a parameter `N::S (&a)[3]` or `N::S(x)`: the decl-specifier reader
+  takes the qualified type when the `(` opens a grouped declarator (`Parser::decl_specifiers`,
+  `parameter_specifiers_`, #1722), and the item splitter names the member the grouped
+  declarator's id rather than a constructor of `N::S` (`items::Names::declarator`). A brace
+  initializer after the group is #2122.
 - `T (*p)(args);` with T a typedef-name declares p ([stmt.ambig]), in sema and in the splitter.
 - **`#include <stdio.h>`** (the SDK's) compiles, and `printf`, `puts`, `fputs` and `stdout` run
   (`tests/own/headers/stdio.run.cpp`). `<cstdio>` still waits for static members of class
@@ -4994,6 +4999,10 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - The lexer reads the GNU alternate spellings `__inline`, `__inline__`, `__const`, `__const__`,
   `__volatile`, `__volatile__`, `__signed`, `__signed__`, `__asm` and `__asm__` as the keywords
   they name (`lex::keyword`). See `docs/EXTENSIONS.md`.
+- `__typeof` and `__typeof__` are one keyword, a decl-specifier: a type-id is that type, an
+  expression `decltype(e)` through the `__remove_reference_t` transform. `throw ( )`, C++17's
+  empty dynamic exception specification, becomes one `noexcept` token when the parser's tokens are
+  materialized (`pp/tu.cppm`); glibc's `<math.h>` writes both (#2117).
 - `'x' is not supported yet` names an identifier rather than printing `''`
   (`Parser::unsupported`, `Diag::not_supported_name`).
 

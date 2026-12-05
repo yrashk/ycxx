@@ -267,7 +267,8 @@ On macOS, programs can use:
   return types;
 - `using` declarations and directives;
 - named function-pointer declarations with qualified return types;
-- qualified names in grouped declarators;
+- qualified names in grouped declarators, also in parameters (`const N::B (&table)[K]`) and
+  class members (`N::S(x);`) ([#1722](https://github.com/yrashk/ycxx/issues/1722));
 - unnamed function-pointer parameters.
 
 A block-scope `using N::E;` makes `E` available as a qualifier in `E::member`.
@@ -289,6 +290,10 @@ glibc writes it on `typedef struct`, `extern` functions, members and C-linkage b
 also use the GNU alternate keyword spellings `__inline`, `__inline__`, `__const`,
 `__volatile__`, `__signed__`, `__asm__` and their siblings.
 [#791](https://github.com/yrashk/ycxx/issues/791) · [#1904](https://github.com/yrashk/ycxx/issues/1904)
+
+They can use GNU `__typeof(e)` and `__typeof__(e)`, the type of `e` without a reference, and the
+empty dynamic exception specification `throw ()`, which means `noexcept`, as glibc's `<math.h>`
+does. [#2117](https://github.com/yrashk/ycxx/issues/2117)
 
 ### Attributes, qualifiers and type-trait built-ins
 
