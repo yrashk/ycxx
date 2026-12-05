@@ -2050,6 +2050,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   (`constexpr` and `consteval`) evaluate, and `T x(args)` at namespace scope is constant-initialized
   when its constructor call is constant. Class-typed fields and bases are not laid out yet
   ([#25](https://github.com/yrashk/ycxx/issues/25)). [#102](https://github.com/yrashk/ycxx/issues/102)
+- A class with private or protected data members and no user-declared constructor, such as
+  `std::formatter`, is laid out the same way, its implicit constructor running its default member
+  initializers ([class.default.ctor]/4). `Sema::is_aggregate` still counts it as an aggregate
+  whatever its members' access (#2531). [#2530](https://github.com/yrashk/ycxx/issues/2530)
 - `static_assert(e)` and `static_assert(e, "message")` at namespace and block scope (the
   `StaticAssert` node); `if consteval` and `if !consteval` (`IfConsteval`, lowered to
   `consteval_br`). Class member assertions check the class prefix and available bases.
@@ -2611,8 +2615,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Tests: `tests/own/classes/nested` (47, including three independent #1216 controls), 5 draft
   examples, and `unit.darwin_nested_classes` / `unit.linux_nested_classes` (two units sharing a
   nested class; on Linux also every run test).
-- Not yet: member class templates (#340) and a class head qualified by a namespace
-  (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
+- Member class templates of a class that is not a template, defined in the class
+  (`ItemAnalysis::member_class_template_definition`, #340). The template entity's scope is the
+  class, so its specializations are nested names; the class record lists it with the member
+  alias templates (`ClassRec::alias_templates`), which lookup treats as type templates
+  (`Sema::is_member_type_template`). A specialization named in a complete-class context of the
+  enclosing class is instantiated at that class's end (`Program::is_complete`).
+- Not yet: member class templates of class templates, declared before their definition or defined
+  outside the class, and their partial and explicit specializations (#340); a class head qualified
+  by a namespace (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
   (hiding in the class's own scope), #124 (`static inline` members are strong).
 
 ## Local classes (#117)
@@ -3191,6 +3202,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Member operators get the [over.oper] checks too; `S::operator@` and `N::operator@` define outside;
   unary `*` and `&` call operator functions; a deleted or ambiguous choice is an error, not the
   built-in operator. `N::T(…)` is a cast only when no function or variable hides N::T.
+- Member candidates of an operator expression are what qualified lookup of `operator@` finds in
+  the left operand's class, bases included ([over.match.oper]/3.1, [class.member.lookup]): a
+  derived stream's `in >> a` finds basic_istream's operator>>, a derived class hides a base's
+  operator, and a lookup that finds the name in two bases or through a private base is an error.
+  [#2453](https://github.com/yrashk/ycxx/issues/2453), [#1426](https://github.com/yrashk/ycxx/issues/1426)
+- A conditional whose arms are glvalues of one class category that differ only in cv
+  (`c ? const_pos : pos`) is a glvalue of the more qualified type ([expr.cond]/4.1, /5); it no
+  longer makes a prvalue copy. With these, `std::istringstream` input (`in >> n >> word`) runs
+  (`tests/own/headers/sstream-input.run.cpp`).
 - Ordinary nonmember operators can be called explicitly as `operator+(a, b)`, `::operator+(a, b)`
   or `N::operator+(a, b)`. Unqualified calls use ordinary lookup and argument-dependent lookup.
   Qualified calls use namespace lookup. An unqualified member operator name can also use the
@@ -3830,6 +3850,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   limited (`-ftemplate-depth`). Member functions, in the class or defined outside it
   (`template<class T> R X<T>::f() {…}`, constructors and destructors too), are instantiated only
   when an emitted body names them ([temp.inst]/4), found by walking the bodies' trees.
+  Overload resolution of a constructor call with one argument postpones a candidate whose
+  parameter is a class not yet defined. If another candidate takes the argument by a standard
+  conversion sequence, the postponed class is never instantiated ([temp.inst]/9). Without this,
+  `<valarray>` failed: copying a member while its class was being instantiated instantiated
+  classes derived from that class (#2533).
 - **Deduction and substitution** through specializations: `const Box<T>&` from `Box<int>`,
   `Arr<N>` deducing `N` ([temp.deduct.type]/8); `substitute` rebuilds `X<T>` as `X<int>`.
 - **Mangling:** specializations as `<template-name> <template-args>` with both as substitution
@@ -5833,7 +5858,9 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   virtual base. The VTT's part 3 adds polymorphic virtual bases and the non-primary bases inside
   virtual bases. C2 and D2 install the other tables' vptrs from the class's own `_ZTV`
   (`static_vptrs`). The VTT and construction groups of a polymorphic class come with its table.
-  Their shape is Clang's in every mode; GCC's is #2489.
+  Their shape is Clang's, or GCC's under `-fcompat=gcc` (#2489, `construction_shape`): no
+  vcall offsets in a virtual base's primary construction table, and null words for destructor
+  entries.
 - **Thunks.** A this-adjusting entity has a vcall offset (`EntityRec::vcall_offset`). Its body
   adds the vcall offset read through the moved `this`'s vptr. Each definition of a function
   emits the thunks its own class's group names, which are all any table needs. A table also marks
@@ -5859,7 +5886,8 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   unspecified). The vptrs are not assigned. A class whose virtual layout is not supported is
   refused at the operator's first use. `tests/own/virtual-bases/assignment.run.cpp` and
   `tests/own/classes/dynamic-bases/assignment.run.cpp` cover it.
-- **Next:** #2489–#2493, and a direct nonvirtual base that is also a virtual base (#2511).
+- **Next:** #2490–#2493, a direct nonvirtual base that is also a virtual base (#2511), and the
+  empty subobjects of virtual bases in a member or base (#2542).
 
 ## Virtual base classes, step 3: diamonds and deeper hierarchies (#1780, 2026-12-05)
 
@@ -6881,8 +6909,11 @@ values, end to end; results match Clang's bit for bit.
   HFAs, structs and variadic callees, and `<math.h>`); 11 are XFAIL on other features (#25, #94,
   #117/#349, #196, #267, #291, #298, #307). Breaking HFA passing or the `lt` condition turns
   them red. `unit.aarch64`: the FP encodings against the Arm ARM. Five draft examples pass.
-- Not yet: the extended floating-point types (#351), floating non-type template parameters
-  (#317), `-ffast-math`-style options, and `<cmath>` (#349).
+- `_Float16` is a typedef-name the implementation declares for `Builtin::float16` where the
+  target has binary16, beside `__int128_t`, so the macOS SDK's `math.h` declarations of it
+  parse. Exact-match overloads on it resolve, and symbols spell it `DF16_` (#351).
+- Not yet: the extended floating-point types' values and conversions (#351), floating
+  non-type template parameters (#317), `-ffast-math`-style options, and `<cmath>` (#349).
 
 ## Generic lambdas, θ step 3 (#281, 2026-11-19)
 
@@ -7221,7 +7252,7 @@ for calls and for selection against a static function-pointer target.
   templates named by a using-declarator, an enumerator of a non-base enumeration
   (`using button::up;`), and elaborated type specifiers naming a member type a using-declarator
   introduced (`struct D::X`) (#1425). Conversions do not consider a class with bases
-  (#339). Operator expressions do not find a base's member operators (#1426). Access to an inherited injected-class-name is not checked (#1427).
+  (#339). Access to an inherited injected-class-name is not checked (#1427).
 
 ## Pointer-to-member types and declarators (#238)
 
