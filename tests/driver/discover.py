@@ -19,7 +19,7 @@ KINDS = {  # file suffix -> kind
 SUITE_STAGE = {'draft': 'core', 'own': 'core', 'diff': 'wider', 'incremental': 'wider'}
 NOT_SUITES = {'driver', 'features', 'bootstrap'}  # bootstrap: #4's toolchain smoke test, run by tools/build
 
-DIRECTIVE = re.compile(r'^\s*//\s*(REQUIRES|XFAIL|FLAGS|TIMEOUT|EXIT|STDOUT|PP-COMPARE|PP-EXPECT|DRAFT-PART|DRAFT-UNIT|ORACLE|DIFF|ACTION|MAIN|TIER|PEER|PEER-WITH|PARITY):(.*)$')
+DIRECTIVE = re.compile(r'^\s*//\s*(REQUIRES|XFAIL|FLAGS|TIMEOUT|EXIT|STDOUT|PP-COMPARE|PP-EXPECT|PP-MODULES|DRAFT-PART|DRAFT-UNIT|ORACLE|DIFF|ACTION|MAIN|TIER|PEER|PEER-WITH|PARITY):(.*)$')
 PP_EXPECT = re.compile(r'^\s*//\s*PP-EXPECT:')
 # An expected error: `//! error` on its line, `//! error@+1` / `@-2` relative, `@12` absolute,
 # and an optional column, `//! error@+1:5`. `//! error[gcc]` applies only to GCC.

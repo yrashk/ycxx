@@ -604,17 +604,57 @@ std::filesystem::path object_name(const std::string& source) {
 }
 
 // Preprocesses one source to `d.out` (`-E`), with no engine work; false after reporting errors.
-bool preprocess_unit(Done& d, const pp::Config& config, const Options& options, bool terminal, const std::string& path,
-                     const std::string& text) {
-  pp::Session& ps = pp::session_for(config);
-  std::unique_lock lock(ps.mutex);
-  auto [out, messages] = pp::preprocess_to_text(ps, text, path);
-  lock.unlock();
+bool preprocess_unit(Done& d, pp::Session& ps, pp::Host& host, const Options& options,
+                     bool terminal, const std::string& path, const std::string& text,
+                     std::vector<pipeline::Message>* diagnostics) {
+  const bool rich_diagnostics = diagnostics || !options.plain_diagnostics;
+  std::map<pp::FileId, pipeline::DiagnosticFile> files;
+  auto [out, messages] = [&] {
+    std::lock_guard lock(ps.mutex);
+    pp::HostScope source_snapshot(ps.files, host);
+    auto result = pp::preprocess_to_text(ps, text, path);
+    auto& messages = result.second;
+    std::erase_if(messages, [&](const pp::TextDiagnostic& value) {
+      return !options.warnings.emits(value.message.error, value.message.warning);
+    });
+    // Save excerpts from this request's source generation. Proposal lowering cannot yet
+    // map offsets from the lowered file back to its authored text.
+    if (rich_diagnostics && ps.config.proposals.empty() && !messages.empty()) {
+      const pp::FileId main = ps.files.id(path);
+      const auto capture = [&](pp::FileId file) {
+        if (files.contains(file)) return;
+        const std::string& name = file == main ? path : ps.files.path(file);
+        if (name.starts_with('<')) return;
+        if (const auto* source = ps.files.content(file)) files.try_emplace(file, name, source->text, true);
+      };
+      for (const auto& message : messages) {
+        capture(message.primary.file);
+        if (message.macro_definition) capture(message.macro_definition->file);
+      }
+    }
+    return result;
+  }();
+  const auto range = [&](pp::TextDiagnostic::Site site) -> std::optional<pipeline::DiagnosticSource> {
+    const auto file = files.find(site.file);
+    if (file == files.end()) return std::nullopt;
+    return file->second.range(site.offset, site.offset, false);
+  };
   d.out += out;
   bool errors = false;
-  Renderer render(d.err, path, options, terminal);
-  for (const pp::Message& m : messages)
-    errors |= render.diagnostic({std::nullopt, m.error, m.text, std::format("{}:{}:{}", m.file, m.line, m.column), 0, m.warning});
+  Renderer render(d.err, path, options, terminal, diagnostics);
+  for (auto& [message, kind, primary, definition] : messages) {
+    pipeline::Message placed{primary.offset, message.error, std::move(message.text),
+                             std::format("{}:{}:{}", message.file, message.line, message.column), 0, message.warning};
+    if (rich_diagnostics) {
+      placed.source = range(primary);
+      pipeline::describe_lexical_diagnostic(placed, kind);
+      if (definition) {
+        if (auto source = range(*definition))
+          placed.notes.push_back({lex::render(lex::LexDiag::macro_defined_here, {}), std::move(source)});
+      }
+    }
+    errors |= render.diagnostic(placed);
+  }
   return !errors;
 }
 
@@ -1019,7 +1059,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         failed = true;
         continue;
       }
-      failed = !preprocess_unit(d, config, *opts, r.color_diagnostics, s, *text) || failed;
+      failed = !preprocess_unit(d, ps, host, *opts, r.color_diagnostics, s, *text, diagnostics) || failed;
     }
     count_regions();
     if (failed) d.exit_status = 1;

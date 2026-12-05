@@ -674,7 +674,7 @@ class Server {
     }
     if (!cancelled()) send(fd, Kind::project_build_done, ProjectBuildDone{
         report.status, std::move(report.output), std::move(report.diagnostics), report.actions_executed,
-        started_at.value_or(0), std::move(watched)});
+        started_at.value_or(0), std::move(watched), std::move(report.planning_diagnostic)});
   }
 
   void serve_compile(int fd, const compile::Request& r) {

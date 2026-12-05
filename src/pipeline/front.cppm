@@ -9,6 +9,7 @@ export module ycxx.pipeline:front;
 
 import std;
 import ycxx.ast;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.ir.lower;
 import ycxx.pp;
@@ -21,43 +22,12 @@ import :policy_registry;
 
 export namespace ycxx::pipeline {
 
-struct DiagnosticNote {
-  std::string text;
-  std::optional<DiagnosticSource> source = std::nullopt;
-  bool operator==(const DiagnosticNote&) const = default;
-};
+using diagnostics::DiagnosticInsertion;
+using diagnostics::DiagnosticNote;
+using diagnostics::Message;
+using diagnostics::describe_lexical_diagnostic;
+using diagnostics::render_diagnostic;
 
-struct DiagnosticInsertion {
-  std::string file;
-  LineColumn at;
-  std::uint32_t utf16_column;
-  std::string text;
-  bool operator==(const DiagnosticInsertion&) const = default;
-};
-
-// A placed diagnostic. The legacy position remains the first-line anchor.
-struct Message {
-  std::optional<std::uint32_t> offset;
-  bool error = true;
-  std::string text;
-  std::string where;  // file:line:column, or the tool name for file-level errors
-  // The region token it is at or before: messages are in this order, across files.
-  std::uint32_t token = 0;
-  lex::Warning warning = lex::Warning::uncontrolled;
-  std::optional<DiagnosticSource> source = std::nullopt;
-  std::vector<DiagnosticNote> notes{};
-  std::optional<DiagnosticInsertion> insertion = std::nullopt;
-  std::string code{};
-  std::string clause{};
-  std::string help{};
-
-  void append_trace_error(std::string& out, const engine::Tracer* tracer) const;
-};
-
-// Both the command line and the engine trace use this text layout. The trace stores plain text
-// so that streamed JSON and the interactive view can choose their own presentation.
-void render_diagnostic(std::string& out, const Message& m, std::string_view fallback,
-                       bool error, bool plain, bool colors);
 Message unreadable_source_diagnostic(std::string_view path);
 
 // A function body of the unit, for an editor's position requests (#170): its item, the
@@ -753,8 +723,23 @@ struct VirtualBaseModel {
   std::vector<irgen::FunctionInput::SecondaryVptr> static_vptrs;
 };
 
+// How the construction tables (§2.6.3) are shaped, where the compilers differ (#2489,
+// docs/compatibility.toml `virtual-base-construction-tables`). Each compiler's VTT points into
+// its own `_ZTC` groups, so either shape links with the other's objects.
+struct ConstructionShape {
+  // Clang: the primary table of a group for a virtual base of the complete class (VTT part 4)
+  // has that base's vcall offsets. GCC leaves them out.
+  bool virtual_root_vcalls = true;
+  // GCC: a construction table's destructor entries, direct or thunks, are null words.
+  bool null_destructors = false;
+};
+
+constexpr ConstructionShape construction_shape(ast::Compatibility mode) {
+  return mode == ast::Compatibility::gcc ? ConstructionShape{false, true} : ConstructionShape{};
+}
+
 std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, const sema::Classes& classes, EntityId c,
-                                                   std::uint64_t word) {
+                                                   std::uint64_t word, ConstructionShape shape) {
   const auto& top = *classes.rec(c).vbase_layout;
   const auto vpositions = program.virtual_base_offsets(c);
   if (!vpositions || vpositions->size() != top.virtual_bases.size()) return std::nullopt;
@@ -822,10 +807,10 @@ std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, cons
       t.in_vtt = in_vtt;
       if (const auto& layout = classes.rec(k).vbase_layout)
         for (EntityId v : layout->vbase_offsets) t.vbase_offsets.push_back(std::int64_t(vpos(v)) - std::int64_t(pos));
-      // A virtual base's table has its vcall offsets; so has, in Clang's form, the primary table
-      // of a construction group for a virtual base (#2489).
+      // A virtual base's table has its vcall offsets; so has, in Clang's shape, the primary table
+      // of a construction group for a virtual base.
       const std::vector<sema::Subobject>* vcalls = symbolic && s.path.empty() ? &symbolic->vcall_overriders : nullptr;
-      if (root && virtual_root && d) vcalls = &d->vcall_overriders;
+      if (root && virtual_root && d && shape.virtual_root_vcalls) vcalls = &d->vcall_overriders;
       if (vcalls)
         for (const sema::Subobject& overrider : *vcalls) t.vcall_offsets.push_back(std::int64_t(at(overrider)) - std::int64_t(pos));
       if (root && d) {
@@ -844,6 +829,10 @@ std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, cons
           t.entries.push_back(e);
         }
       }
+      // A null word is a slot naming no function.
+      if (construction && shape.null_destructors)
+        for (VirtualBaseModel::Entry& e : t.entries)
+          if (e.slot.kind != sema::VirtualSlotKind::function) e = {{EntityId::none, e.slot.kind}};
       g.size += word * (t.vcall_offsets.size() + t.vbase_offsets.size());
       t.address_point = g.size + 2 * word;
       g.size += 2 * word + word * t.entries.size();
@@ -1048,8 +1037,8 @@ bool unwind_aggregate_result(parse::Program& program, QualType type) {
 
 // Prove a subset of the typed tree. Static initialization, calls with separately analysed
 // default arguments, and any unfamiliar operation need their own proof. NewObject stays out:
-// function_ir lowers a class new-expression without releasing the storage when its constructor
-// throws ([expr.new]/28, #1135), which is safe only in a frame without unwind information.
+// releasing its storage when the initializer throws ([expr.new]/28, #1135) needs a landing pad,
+// which only a frame with `unwind_cleanups` has.
 using UnwindNodes = ast::closed_list<
     ast::Compound, ast::Return, ast::ExprStmt, ast::If, ast::While, ast::Do, ast::For, ast::Break,
     ast::Continue, ast::DeclStmt, ast::LocalVar, ast::CondDecl, ast::Switch, ast::Case, ast::Default,
@@ -1898,6 +1887,7 @@ void emit_dynamic_tables(TranslationUnit& tu, sema::World& world, const std::vec
   }
   const auto slot_entry = [&](const sema::VirtualSlot& slot, std::int64_t adjustment, std::uint32_t vcall) {
     EntityId e = slot.function;
+    if (e == EntityId::none && !slot.pure) return e;  // a null word (`construction_shape`)
     if (slot.pure) e = sema::pure_virtual_handler(world);
     else if (slot.kind == sema::VirtualSlotKind::deleting_destructor)
       e = destructor_variant(world, slot.function, sema::EntityKind::deleting_destructor);
@@ -2447,7 +2437,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
             d.entity = entry;
             d.type = world.entities.rec(entry).type;
             declare(d, ast::Loc{f.item, f.body_offset});
-            members.push_back({b.add(ast::DestroyMember{destroy.field, destroy.type, entry}, 0), m.at});
+            members.push_back({b.add(ast::DestroyMember{destroy.field, destroy.type, entry, destroy.virtual_}, 0), m.at});
             changed = true;
             continue;
           }
@@ -2896,8 +2886,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   std::vector<DynamicClassEmission> dynamic_classes;
   std::set<EntityId> peer_primary_bases;
   // The classes with virtual bases whose tables, VTTs, constructors and destructors this unit
-  // emits (#1780): every polymorphic class in their hierarchies is a dynamic one, and no virtual
-  // base of a class there is also its direct nonvirtual base. Others are refused below.
+  // emits (#1780): every polymorphic class in their hierarchies is a dynamic one, and no dynamic
+  // virtual base of a class there is also its direct nonvirtual base (#2511). Others are refused
+  // below.
   std::set<EntityId> virtual_base_classes;
   std::map<EntityId, VirtualBaseModel> virtual_base_models;
   const auto virtual_base_tables = [&](EntityId c) {
@@ -2912,7 +2903,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if ((r->vbase_layout || r->dynamic) && (r->has_explicit_alignment() || internal_class(k) ||
                               names_tu_local(program, k, /*include_value_types=*/true) ||
                               (r->vbase_layout && std::ranges::any_of(r->bases, [&](const sema::BaseRec& base) {
-                                return !base.virtual_ && std::ranges::contains(r->vbase_layout->virtual_bases, base.cls);
+                                // A dynamic class that is both a direct nonvirtual base and a
+                                // virtual base needs a table per occurrence (#2511).
+                                const auto* repeated = classes.find(base.cls);
+                                return !base.virtual_ && std::ranges::contains(r->vbase_layout->virtual_bases, base.cls) &&
+                                       (!repeated || repeated->dynamic || repeated->polymorphic || repeated->vbase_layout);
                               }))))
         return false;
       return std::ranges::all_of(r->bases, [&](const sema::BaseRec& base) { return self(base.cls); });
@@ -2997,7 +2992,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       // destructor installs it. Without one, its constructors and destructors are refused below.
       if (!virtual_base_tables(c)) continue;
       auto rtti = rtti_shape(c);
-      auto model = virtual_base_model(program, classes, c, world.target.pointer_size);
+      auto model = virtual_base_model(program, classes, c, world.target.pointer_size,
+                                      construction_shape(program.compatibility()));
       if (!rtti || !model || !plain_bases(*rtti) || hidden_value(c)) continue;
       const sema::DynamicClass* dynamic = record.dynamic ? &*record.dynamic : nullptr;
       const EntityId key_function = dynamic ? dynamic->key_function : EntityId::none;
@@ -3608,14 +3604,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     Message m{d.at.offset, spec.severity == lex::Severity::error, pp::render_diagnostic(region, *kind, args),
               locations.at(at), 0, spec.warning};
     m.source = locations.range(at, at, false);
-    if (*kind == lex::LexDiag::multichar) {
-      m.code = "lex.multichar";
-      m.clause = "lex.ccon";
-      m.help = "use a string literal for text, or spell out the integer value if that is what you intend";
-    } else if (*kind == lex::LexDiag::too_few_arguments || *kind == lex::LexDiag::too_many_arguments) {
-      m.code = "pp.macro_arity";
-      m.clause = "cpp.replace.general";
-    }
+    describe_lexical_diagnostic(m, *kind);
     for (const auto& note : d.notes) {
       const auto note_kind = lex::lex_diag_of(note.id);
       if (!note_kind || !note.range) continue;
