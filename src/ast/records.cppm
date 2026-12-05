@@ -224,6 +224,13 @@ struct LocalRec {
   constexpr bool operator==(const LocalRec&) const = default;
 };
 
+// A block-scope using-enum visible at the definition of a generic lambda.
+struct UsingEnumRec {
+  u32 depth;
+  EntityId enumeration;
+  constexpr bool operator==(const UsingEnumRec&) const = default;
+};
+
 // A lambda-expression's closure type and its members' definitions, made by the analysis of the
 // part it is in (docs/design/closures.md): the closure class, its function call operator (its
 // type with the return type deduced, its body and the body's own locals, parameters first), and
@@ -251,6 +258,7 @@ struct ClosureDef {
   SeqId<LocalRec> consts;
   SeqId<ConstId> const_values;  // object values or VEntity referents for constexpr references
   SeqId<NameId> captures;  // the names its body knows its closure's fields by
+  SeqId<UsingEnumRec> using_enums{};
   constexpr bool operator==(const ClosureDef&) const = default;
 };
 
@@ -306,7 +314,7 @@ struct WrittenRequirement {
 using SeqElements = closed_list<NodeId, EntityId, QualType, NameId, ParamSema, DeclSema, BaseSpec,
                                 MemberRec, LocalRec, u8, u32, ConstId, TemplateArg, TemplateParamSema, PackRefRec,
                                 ExpansionRec, ClosureDef, AnnotationSema, VirtualMemberSelection, WrittenRequirement,
-                                TemplateTypeSpelling, FoldPackBinding, AtomLambdaScope>;
+                                TemplateTypeSpelling, FoldPackBinding, AtomLambdaScope, UsingEnumRec>;
 
 static_assert(std::ranges::all_of(SeqElements::infos, [](std::meta::info t) {
   if (std::meta::is_class_type(t)) return check_record(t);

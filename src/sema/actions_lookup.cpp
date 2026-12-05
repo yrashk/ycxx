@@ -4281,7 +4281,9 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   std::vector<std::size_t> alias_depths;
   std::vector<u8> alias_is_tag;
   std::vector<GenericClosure::CapturedUsing> usings;
+  std::vector<ast::UsingEnumRec> using_enums;
   if (generic) {
+    for (const auto& [depth, enumeration] : using_enums_) using_enums.push_back({u32(depth), enumeration});
     std::set<u32> seen;
     for (std::size_t d = scopes_.size(); d-- > 0;) {
       const u32 ctx = context_of(d);
@@ -4359,7 +4361,7 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
     std::vector<std::vector<ast::TemplateParamSema>> outer(template_scopes.begin(), template_scopes.end() - (template_scopes.empty() ? 0 : 1));
     generic_closures_[std::to_underlying(fr.call)] = {fr.closure, fr.call, call_type, fr.head, names, captures, body_begin, flags, consts,
                                                        values, const_depths, exps, outer, template_args, aliases, alias_depths, alias_is_tag, usings,
-                                                       diag_count() > fr.diags_at};
+                                                       using_enums, diag_count() > fr.diags_at};
     generic_closures_[std::to_underlying(fr.call)].init_capture_packs = std::move(fr.init_capture_packs);
     if (declaration_part)
       generic_closures_[std::to_underlying(fr.call)].part = GenericClosure::Part{item_, loc_base_, current_class};
@@ -4371,7 +4373,8 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   closures.push_back({fr.closure, fr.call, call_type, body.id, b_->seq(std::span<const ast::LocalRec>(locals)), invoker,
                       EntityId::none, invoker_body, NodeId::none, fr.begin, body_begin, end, flags,
                       b_->seq(std::span<const ast::TemplateParamSema>(fr.head)), b_->seq(std::span<const ast::LocalRec>(consts)),
-                      b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names))});
+                      b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names)),
+                      b_->seq(std::span<const ast::UsingEnumRec>(using_enums))});
   std::vector<Child> inits;
   for (std::size_t i = 0; i < fr.inits.size(); ++i) {
     const Ex& x = fr.inits[i];

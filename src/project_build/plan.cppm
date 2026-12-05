@@ -75,10 +75,13 @@ struct ProjectPlan {
 };
 
 struct UnknownManifestField {
-  SourceRange range;
+  SourceLocation location;
+  std::optional<SourceRange> range;
   std::string message;
   std::string help;
-  std::string snapshot{};
+  std::string path = "build.ycxx";
+  std::optional<std::string> snapshot{};
+  std::string context{};
 };
 
 struct RuleInputPlan {
@@ -142,17 +145,20 @@ std::expected<RulePackageRef, std::string> capability_package(std::string_view p
 std::expected<RulePackagePlan, std::string> plan_rule_package(
     const std::filesystem::path& cwd, const RulePackageRef& package, std::string_view sdk_header,
     const RuleToolchain& toolchain, std::vector<std::string>* failed_paths = nullptr,
-    RuleCompilerFingerprints* compiler_fingerprints = nullptr);
+    RuleCompilerFingerprints* compiler_fingerprints = nullptr,
+    std::optional<UnknownManifestField>* diagnostic = nullptr);
 // Reobserve the reachable producers of a rule's generated planning inputs.
 // Include paths observed before an incomplete plan.
 std::expected<RuleInputPlan, std::string> plan_rule_inputs(
     const std::filesystem::path& cwd, const RuleDemand& demand, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, std::vector<std::string>* paths = nullptr);
+    std::string_view native_triple, std::vector<std::string>* paths = nullptr,
+    std::optional<UnknownManifestField>* diagnostic = nullptr);
 // Capture the witness and its artifact producers, or demand the first missing rule expansion.
 // Include paths observed before an incomplete plan.
 std::expected<std::variant<RuleWitnessPlan, RuleDemand>, std::string> plan_rule_witness(
     const std::filesystem::path& cwd, const RuleExpansion& expansion, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, std::vector<std::string>* paths = nullptr);
+    std::string_view native_triple, std::vector<std::string>* paths = nullptr,
+    std::optional<UnknownManifestField>* diagnostic = nullptr);
 
 }  // namespace ycxx::build
 
@@ -262,7 +268,11 @@ void check_fields(const TargetDecl& decl, std::initializer_list<std::string_view
   for (const auto& [key, val] : decl.fields) {
     if (std::ranges::contains(allowed, key)) continue;
     auto text = std::format("unknown field '{}' for {}", key, decl.kind);
-    if (!val.field_name) fail(val.location, std::move(text));
+    if (!val.field_name) {
+      const auto at = val.location;
+      throw PlanningError{std::format("build.ycxx:{}:{}: {}", at.line, at.column, text),
+                          UnknownManifestField{at, std::nullopt, std::move(text), {}}};
+    }
     std::string_view suggestion;
     for (const auto candidate : allowed) {
       if (field(decl, candidate) || !one_field_edit(key, candidate)) continue;
@@ -275,7 +285,7 @@ void check_fields(const TargetDecl& decl, std::initializer_list<std::string_view
     const auto at = val.field_name->location;
     auto help = suggestion.empty() ? std::string{} : std::format("did you mean '{}'?", suggestion);
     throw PlanningError{std::format("build.ycxx:{}:{}: {}", at.line, at.column, text),
-                        UnknownManifestField{*val.field_name, std::move(text), std::move(help)}};
+                        UnknownManifestField{at, val.field_name, std::move(text), std::move(help)}};
   }
 }
 
@@ -1729,6 +1739,15 @@ Manifest read_workspace_manifest(const fs::path& root, WatchObservations* watch,
   return std::move(*manifest);
 }
 
+void capture_field(std::optional<UnknownManifestField>* diagnostic, PlanningError& error,
+                   std::optional<std::string> snapshot, std::string path = "build.ycxx", std::string context = {}) {
+  if (!diagnostic || !error.field) return;
+  error.field->snapshot = std::move(snapshot);
+  error.field->path = std::move(path);
+  error.field->context = std::move(context);
+  *diagnostic = std::move(error.field);
+}
+
 std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::string_view target,
                                                    WatchObservations* watch, PlanInspection* inspection,
                                                    std::span<const RuleExpansion> expansions,
@@ -1745,10 +1764,7 @@ std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::s
         read_workspace_manifest(root, watch, inspection, definition, diagnostic ? &snapshot : nullptr, syntax);
     return Planner(root, manifest, watch, inspection, expansions, native_triple).run(target);
   } catch (PlanningError& error) {
-    if (diagnostic && error.field) {
-      error.field->snapshot = std::move(snapshot);
-      *diagnostic = std::move(error.field);
-    }
+    capture_field(diagnostic, error, std::move(snapshot));
     return std::unexpected(std::move(error.message));
   }
 }
@@ -1842,13 +1858,15 @@ std::expected<RulePackageRef, std::string> capability_package(std::string_view p
 std::expected<RulePackagePlan, std::string> plan_rule_package(
     const fs::path& cwd, const RulePackageRef& package, std::string_view sdk_header,
     const RuleToolchain& toolchain, std::vector<std::string>* failed_paths,
-    RuleCompilerFingerprints* compiler_fingerprints) {
+    RuleCompilerFingerprints* compiler_fingerprints, std::optional<UnknownManifestField>* diagnostic) {
   std::error_code ec;
   const auto root = fs::absolute(cwd, ec).lexically_normal();
   if (ec) return std::unexpected(std::format("cannot resolve workspace directory: {}", ec.message()));
   WatchObservations observed;
   RuleCompilerFingerprints local_fingerprints;
   auto& fingerprints = compiler_fingerprints ? *compiler_fingerprints : local_fingerprints;
+  std::optional<std::string> snapshot;
+  std::string manifest_path;
   try {
     const auto lower = [&](const fs::path& directory, std::string_view target, std::string_view text,
                            std::span<const EmbeddedInput> inputs) {
@@ -1872,27 +1890,39 @@ std::expected<RulePackagePlan, std::string> plan_rule_package(
     const auto path = directory / "build.ycxx";
     observed.paths.insert(path_text(path));
     (void)regular_file(path, {});
-    return lower(directory, path_text(target.filename()), read_file(path, {}), {});
+    auto text = read_file(path, {});
+    if (!diagnostic) return lower(directory, path_text(target.filename()), text, {});
+    manifest_path = path_text(path.lexically_relative(root));
+    snapshot = std::move(text);
+    return lower(directory, path_text(target.filename()), *snapshot, {});
   } catch (PlanningError& error) {
     if (failed_paths) failed_paths->assign(observed.paths.begin(), observed.paths.end());
+    if (diagnostic && error.field)
+      capture_field(diagnostic, error, std::move(snapshot), std::move(manifest_path),
+                    std::format("while planning rule package '{}'", package.target));
     return std::unexpected(std::format("rule package '{}': {}", package.target, error.message));
   }
 }
 
 std::expected<RuleInputPlan, std::string> plan_rule_inputs(
     const fs::path& cwd, const RuleDemand& demand, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, std::vector<std::string>* paths) {
+    std::string_view native_triple, std::vector<std::string>* paths,
+    std::optional<UnknownManifestField>* diagnostic) {
   if (paths) paths->clear();
   std::error_code ec;
   const auto root = fs::absolute(cwd, ec).lexically_normal();
   if (ec) return std::unexpected(std::format("cannot resolve workspace directory: {}", ec.message()));
   WatchObservations observed;
   std::expected<RuleInputPlan, std::string> result;
+  std::string snapshot;
   try {
     auto* watch = paths ? &observed : nullptr;
-    const auto manifest = read_workspace_manifest(root, watch);
+    const auto manifest = read_workspace_manifest(root, watch, nullptr, nullptr, diagnostic ? &snapshot : nullptr);
     result = Planner(root, manifest, watch, nullptr, expansions, native_triple).planning_inputs(demand);
   } catch (PlanningError& error) {
+    if (diagnostic && error.field)
+      capture_field(diagnostic, error, std::move(snapshot), "build.ycxx",
+                    std::format("while planning inputs for rule '{}'", demand.target));
     result = std::unexpected(std::move(error.message));
   } catch (const RuleDemand& producer) {
     result = std::unexpected(std::format("unresolved planning input producer '{}' for target '{}'",
@@ -1904,7 +1934,8 @@ std::expected<RuleInputPlan, std::string> plan_rule_inputs(
 
 std::expected<std::variant<RuleWitnessPlan, RuleDemand>, std::string> plan_rule_witness(
     const fs::path& cwd, const RuleExpansion& expansion, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, std::vector<std::string>* paths) {
+    std::string_view native_triple, std::vector<std::string>* paths,
+    std::optional<UnknownManifestField>* diagnostic) {
   if (paths) paths->clear();
   std::error_code ec;
   const auto root = fs::absolute(cwd, ec).lexically_normal();
@@ -1912,11 +1943,15 @@ std::expected<std::variant<RuleWitnessPlan, RuleDemand>, std::string> plan_rule_
   WatchObservations observed;
   using PlanResult = std::variant<RuleWitnessPlan, RuleDemand>;
   std::expected<PlanResult, std::string> result;
+  std::string snapshot;
   try {
     auto* watch = paths ? &observed : nullptr;
-    const auto manifest = read_workspace_manifest(root, watch);
+    const auto manifest = read_workspace_manifest(root, watch, nullptr, nullptr, diagnostic ? &snapshot : nullptr);
     result = PlanResult(Planner(root, manifest, watch, nullptr, expansions, native_triple).witness(expansion));
   } catch (PlanningError& error) {
+    if (diagnostic && error.field)
+      capture_field(diagnostic, error, std::move(snapshot), "build.ycxx",
+                    std::format("while planning the witness for rule '{}'", expansion.demand.target));
     result = std::unexpected(std::move(error.message));
   } catch (RuleDemand& demand) {
     result = PlanResult(std::move(demand));

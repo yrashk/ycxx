@@ -8,6 +8,7 @@ export namespace ycxx::build {
 struct SourceLocation {
   std::size_t line = 1;
   std::size_t column = 1;  // one-based byte column
+  std::size_t offset = 0;
 };
 
 struct SourceRange {
@@ -189,7 +190,7 @@ class Parser {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
   }
 
-  SourceLocation location() const { return {line_, column_}; }
+  SourceLocation location() const { return {line_, column_, pos_}; }
   SourceLocation next_location() {
     skip_space();
     return location();
