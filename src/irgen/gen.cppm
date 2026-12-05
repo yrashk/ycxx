@@ -447,8 +447,7 @@ class Gen {
     // `release_args` (a deallocation function, `__cxa_guard_abort`). Normal exits skip it.
     std::uint32_t obligation = 0;
     ast::EntityId release = ast::EntityId::none;
-    std::array<ValueId, 2> release_args{};
-    std::uint8_t release_arity = 0;
+    std::vector<ValueId> release_args{};
     bool free_exception = false;  // or else `exc.free` of the exception object storage at `place`
     // A handler's exception (`place.ptr`, its `!exn`): every exit from the handler, normal or by
     // an exception, ends the catch (`catch.end`, Itanium C++ ABI §2.5.4, [except.handle]/16).
@@ -689,9 +688,16 @@ class Gen {
   ir::NodeId last_node() const { return ir::NodeId(uint32_t(debug_.loc.size() - 1)); }
 
   // Whether a base-object variant leaves the base subobject of `type` (field `~0u`) to the most
-  // derived class: a virtual base ([class.base.init]/7, [class.dtor]/13).
-  bool skipped_base(std::uint32_t field, ast::QualType type) {
-    return field == ~0u && !fn_.skipped_bases.empty() && std::ranges::contains(fn_.skipped_bases, facts_.class_entity(type));
+  // derived class: a virtual base ([class.base.init]/7, [class.dtor]/13). A direct nonvirtual base
+  // of the same class is its own (#2511).
+  bool skipped_base(std::uint32_t field, ast::QualType type, bool virtual_) {
+    return field == ~0u && virtual_ && !fn_.skipped_bases.empty() &&
+           std::ranges::contains(fn_.skipped_bases, facts_.class_entity(type));
+  }
+  // A base subobject of `self`: the virtual base of class `type` at its offset in the complete
+  // object, or the direct nonvirtual base.
+  Place base_subobject(Place self, ast::QualType type, bool virtual_) {
+    return subobject(self, virtual_ ? ir::Step::vbase : ir::Step::base, std::to_underlying(facts_.class_entity(type)), type);
   }
 
   // The destructor a `DestroyMember` calls: a base's base-object entry if it has one.
@@ -704,8 +710,7 @@ class Gen {
   Place destroyed_member(At m) {
     auto d = get<ast::DestroyMember>(m);
     Place self{*this_, facts_.pointee(*fn_.this_type)};
-    return d.field == ~0u ? subobject(self, ir::Step::base, std::to_underlying(facts_.class_entity(d.type)), d.type)
-                          : subobject(self, ir::Step::field, d.field, d.type);
+    return d.field == ~0u ? base_subobject(self, d.type, d.virtual_) : subobject(self, ir::Step::field, d.field, d.type);
   }
 
   void ret_(std::optional<ValueId> v) {
@@ -1108,10 +1113,10 @@ class Gen {
       // [class.base.init]: the member subobject of `*this`.
       auto m = get<ast::MemberInit>(a);
       if (!this_) unsupported(a, "outside a constructor");
-      if (skipped_base(m.field, m.type)) return;  // the most derived class constructs it ([class.base.init]/7)
+      if (skipped_base(m.field, m.type, m.virtual_)) return;  // the most derived class constructs it ([class.base.init]/7)
       // A field of `~0u` is the base class subobject of type `type`.
       Place self{*this_, facts_.pointee(*fn_.this_type)};
-      Place p = m.field == ~0u ? subobject(self, ir::Step::base, std::to_underlying(facts_.class_entity(m.type)), m.type)
+      Place p = m.field == ~0u ? base_subobject(self, m.type, m.virtual_)
               : m.variant == ~0u ? subobject(self, ir::Step::field, m.field, m.type)
                                  : subobject(subobject(self, ir::Step::field, m.field,
                                                        *facts_.field_type(facts_.class_entity(self.type), m.field)),
@@ -1163,7 +1168,7 @@ class Gen {
       if (fn_.destructor_table != ast::EntityId::none) install_vptr(fn_.destructor_table);
       for (ast::Child c : ast_.children(d.members)) {
         const auto destroy = get<ast::DestroyMember>(child(a, c));
-        if (!skipped_base(destroy.field, destroy.type)) epilogue_.push_back(child(a, c));
+        if (!skipped_base(destroy.field, destroy.type, destroy.virtual_)) epilogue_.push_back(child(a, c));
       }
       // An exception from the body destroys them too, the first destroyed last pending
       // ([class.dtor]/13, [except.ctor]/3).
@@ -1852,16 +1857,20 @@ class Gen {
     Ending end{p, destructor, ir::Storage::temporary};
     if (extended == 1) scopes_.back().push_back(end);
     else if (temps_.empty()) unsupported(site, "outside a full-expression");
-    else if (branches_ > 0 && destructor != ast::EntityId::none) unsupported(site, "with a destructor, created conditionally");
+    // In a conditionally evaluated operand, the join passes on the temporary's address, null on
+    // the paths that did not create it, and the full-expression ends it only if it exists
+    // ([class.temporary]/4, #740).
     else temps_.back().push_back(end);
     return p;
   }
 
+  // A selected class prvalue initializes the temporary directly: `x = c ? T{…} : T{…}` binds the
+  // copy assignment's reference parameter to it ([expr.cond]/7, [class.temporary]/2, #740).
   Place materialize(At a, bool select_class = false) {
     const auto m = get<ast::Materialize>(a);
     const At value = child(a, m.operand);
     return materialize_value(a, value, m.info.type, m.destructor, m.extended,
-                             select_class || has_bit_cast_result(value));
+                             select_class || class_selection(value) || has_bit_cast_result(value));
   }
 
   // The object a class prvalue is copied from: a glvalue of the class converted to a prvalue
@@ -2643,6 +2652,19 @@ class Gen {
           }
           return std::nullopt;
         }
+        case ast::BuiltinOp::return_address:
+        case ast::BuiltinOp::frame_address: {
+          // Sema gave the level as an `unsigned int` literal.
+          const std::uint64_t level[] = {in_.values.get<ast::VInt>(get<ast::Literal>(child(a, args[0])).value).bits.lo};
+          const ir::Ty r[] = {vty(t)};
+          const ValueId ops[] = {state_};
+          const auto op = b.op == ast::BuiltinOp::return_address ? ir::Op::return_address : ir::Op::frame_address;
+          return b_.result(emit(op, r, ops, level));
+        }
+        case ast::BuiltinOp::coro_done:
+        case ast::BuiltinOp::coro_resume:
+        case ast::BuiltinOp::coro_destroy:
+        case ast::BuiltinOp::coro_promise: return coroutine_builtin(b.op, t, a, args);
         case ast::BuiltinOp::trap:
         case ast::BuiltinOp::unreachable: std::unreachable();
       }
@@ -3468,43 +3490,31 @@ class Gen {
     }
   }
 
-  // The scalar initialization may run after storage is acquired only when it cannot throw.
-  // Calls and temporaries need an exception analysis or an EH cleanup edge ([expr.new]).
-  bool nonthrowing_initializer(At a) {
-    if (is<ast::ConstantProbe>(a)) return true;
-    if (is<ast::ImplicitConversion>(a) &&
-        get<ast::ImplicitConversion>(a).conversion == ast::ConversionKind::user_defined) return false;
-    // A call of a function with a non-throwing exception specification ([except.spec]); its
-    // callee and arguments are proven below.
-    if (is<ast::Call>(a) && potentially_throwing_type(info(child(a, get<ast::Call>(a).callee)).type)) return false;
-    if (!(is<ast::Literal>(a) || is<ast::Call>(a) || is<ast::DeclRef>(a) || is<ast::LocalRef>(a) || is<ast::This>(a) ||
-          is<ast::ValueInit>(a) || is<ast::DefaultInit>(a) || is<ast::Paren>(a) || is<ast::Unary>(a) ||
-          is<ast::Binary>(a) || is<ast::OrderedBinary>(a) || is<ast::Assign>(a) || is<ast::Conditional>(a) ||
-          is<ast::Subscript>(a) || is<ast::Member>(a) || is<ast::ImplicitConversion>(a) ||
-          is<ast::BuiltinCall>(a) || is<ast::AtomicCall>(a) || is<ast::VariadicBuiltin>(a) ||
-          is<ast::ThreeWay>(a) || is<ast::BitCast>(a) ||
-          is<ast::SourceLine>(a) || is<ast::SourceLocation>(a) || is<ast::DefaultSourceContext>(a)))
-      return false;
-    bool proven = true;
-    ast::Red(ast_, a.id).for_each_child([&](const ast::Red& c) {
-      proven = proven && nonthrowing_initializer({c.id(), 0});
-    });
-    return proven;
-  }
-
   ValueId new_object(At a) {
     auto n = get<ast::NewObject>(a);
     At init = child(a, n.init);
     ast::QualType p = n.info.type;
-    // A class's constructor may throw, and [expr.new]/28 then calls the deallocation function:
-    // an `Obligation` while the object is initialized, in a frame with landing pads (#1932).
+    // The initialization may throw, and [expr.new]/28 then calls the deallocation function: an
+    // `Obligation` while the object is initialized, in a frame with landing pads (#1932, #1135).
     // Elsewhere the frame has no unwind information, so such an exception terminates the
-    // program there, before a caller could observe the unreleased storage (#1135). A scalar's
-    // initializer that may throw is refused.
-    if (!fn_.thunk && cls(facts_.pointee(p)) != TypeClass::record && !nonthrowing_initializer(init))
-      throw Unsupported{"cleanup for a potentially throwing new-initializer"};
+    // program there, before a caller could observe the unreleased storage.
     const At allocation = child(a, n.allocation);
-    ValueId storage = rvalue(allocation);
+    // A placement deallocation function takes the storage and the new-placement's arguments,
+    // the values the allocation call received, each evaluated once ([expr.new]/28).
+    const bool placement_release = n.placement && !n.reuses_storage && n.deallocation != ast::EntityId::none &&
+                                   !fn_.thunk && recording();
+    std::vector<ValueId> placement_args;
+    ValueId storage;
+    if (placement_release) {
+      if (!is<ast::Call>(allocation)) unsupported(allocation, "as an allocation");
+      for (ast::Child written : ast_.children(get<ast::Call>(allocation).args))
+        if (argument_object(child(allocation, written)))
+          unsupported(child(allocation, written), "as a new-placement argument of class type whose release follows");
+      Position here(*this, allocation.offset);
+      storage = *call(allocation, std::nullopt, &placement_args);
+    } else {
+      storage = rvalue(allocation);
+    }
     if (n.reuses_storage) {
       ValueId objects[] = {storage};
       std::uint64_t types[] = {word(ty(facts_.pointee(p)))};
@@ -3536,6 +3546,10 @@ class Gen {
         const At size = child(child(a, n.allocation), ast_.children(get<ast::Call>(child(a, n.allocation)).args).front());
         const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(child(a, n.allocation))))};
         allocated.release(n.deallocation, args);
+      } else if (placement_release && placement_args.size() > 1) {
+        // The allocation's first argument is the size; the deallocation's is the storage.
+        placement_args.front() = storage;
+        allocated.release(n.deallocation, placement_args);
       }
       initialize({object, t}, init, zeroed);
     }
@@ -3742,8 +3756,7 @@ class Gen {
       if (!gen.recording() || function == ast::EntityId::none) return;
       Ending e{};
       e.release = function;
-      e.release_arity = std::uint8_t(args.size());
-      std::ranges::copy(args, e.release_args.begin());
+      e.release_args.assign(args.begin(), args.end());
       record(std::move(e));
     }
     // The storage `exc.alloc` gave an exception object, while the object is initialized
@@ -3853,7 +3866,7 @@ class Gen {
   // Itanium C++ ABI §3.3.3), so it leaves the landing pad as a plain call.
   void release(const Ending& e) {
     const std::uint64_t imms[] = {word(e.release), 0, 0, 0};
-    stateful(ir::Op::call, {}, std::span(e.release_args).first(e.release_arity), imms, ir::bit(ir::Flag::not_constexpr));
+    stateful(ir::Op::call, {}, e.release_args, imms, ir::bit(ir::Flag::not_constexpr));
   }
   ir::BlockId resume_pad() {
     if (resume_pad_) return *resume_pad_;
@@ -3919,7 +3932,9 @@ class Gen {
   // A call to a named function ([expr.call]). The callee is not evaluated: naming a function has
   // no effect. Arguments are evaluated in order, which is one of the indeterminately sequenced
   // orders the clause allows.
-  std::optional<ValueId> call(At a, std::optional<ValueId> into = std::nullopt) {
+  // `evaluated`, if given, receives the argument values, without the callee or the result.
+  std::optional<ValueId> call(At a, std::optional<ValueId> into = std::nullopt,
+                              std::vector<ValueId>* evaluated = nullptr) {
     auto c = get<ast::Call>(a);
     if (a.id == fn_.cleanup_call) {
       const auto normal = b_.add_block({});
@@ -3966,6 +3981,7 @@ class Gen {
       }
       args.push_back(argument(x));
     }
+    if (evaluated) evaluated->assign(args.begin() + std::ptrdiff_t(callee_slots + (into ? 1 : 0)), args.end());
     if (through) return call_pointer(*through, result_type(c.info), args, byval, into ? 1 : 0);
     if (c.builtin != ast::LibraryBuiltin::none) return library_builtin(a, c, args);
     return call_fn(c.function, result_type(c.info), args, ImplicitObject::none, false, byval, into ? 1 : 0);
@@ -4044,6 +4060,32 @@ class Gen {
     br(join, {called});
     enter(join);
     return b_.param(join, 1);
+  }
+  // `__builtin_coro_*` (sema's `builtin_coro_call`, #318) on a frame whose header GCC, Clang or
+  // ycxx laid out: the byte at the call's offset from the operand is the promise, or the header
+  // word holding the resume or destroy function, a `void(void*)` that `coro_resume` and
+  // `coro_destroy` call with the frame. The words are reached as by `reinterpret_cast`, so none
+  // is a constant expression. The call may throw: a resumed coroutine's exception reaches its
+  // resumer ([dcl.fct.def.coroutine]/14).
+  std::optional<ValueId> coroutine_builtin(ast::BuiltinOp op, ast::QualType result, At a, auto args) {
+    const ValueId frame = rvalue(child(a, args[0]));
+    const auto offset = std::int64_t(in_.values.get<ast::VInt>(get<ast::Literal>(child(a, args[1])).value).bits.lo);
+    ast::Interners& in = facts_.interners();
+    const ast::QualType byte = ast::builtin(in, ast::Builtin::unsigned_char), bytes_type = facts_.pointer_to(byte);
+    ValueId at = pure(ir::Op::ptr_reinterpret, bytes_type, {frame}, {word(ty(bytes_type))});
+    if (offset != 0) at = pure(ir::Op::ptr_add, bytes_type, {at, int_constant(facts_.ptrdiff_type(), offset)}, {word(ty(byte))});
+    if (op == ast::BuiltinOp::coro_promise) return pure(ir::Op::ptr_reinterpret, result, {at}, {word(ty(result))});
+    const ast::QualType void_type = ast::builtin(in, ast::Builtin::void_);
+    const ast::QualType params[] = {facts_.pointer_to(void_type)};
+    const ast::QualType fn = ast::function_type(in, void_type, params);
+    const ast::QualType fn_pointer = facts_.pointer_to(fn), slot_type = facts_.pointer_to(fn_pointer);
+    const ValueId callee = load(Place{pure(ir::Op::ptr_reinterpret, slot_type, {at}, {word(ty(slot_type))}), fn_pointer});
+    if (op == ast::BuiltinOp::coro_done)
+      return pure(ir::Op::ptr_cmp, result, {callee, constant(fn_pointer, facts_.null_constant(fn_pointer))},
+                  {std::to_underlying(ir::Pred::eq)});
+    const ValueId call_args[] = {callee, frame};
+    call_pointer(fn, void_type, call_args, 0, 0);
+    return std::nullopt;
   }
   // A call through a function pointer, `args[0]`, of function type `fn`: `call_fn`'s `call_ind`.
   // `byval` and `result_arg` already exclude the callee pointer from their indices.
