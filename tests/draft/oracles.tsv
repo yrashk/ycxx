@@ -9,8 +9,6 @@ basic.contract.eval-3	1600b0ea20261154	clang	1	3: use of undeclared identifier '
 basic.contract.eval-3	1600b0ea20261154	gcc	0	
 basic.def-1	55bd98da9f27b4f3	clang	0	
 basic.def-1	55bd98da9f27b4f3	gcc	0	
-basic.def.odr-1	976372a3d0af9e6d	clang	1	3: use of undeclared identifier 'b' ;; 5: expected variable name or 'this' in lambda capture list
-basic.def.odr-1	976372a3d0af9e6d	gcc	1	3: 'b' was not declared in this scope
 basic.def.odr-2	a189d54f88ff7c29	clang	1	11: constexpr variable 'r' must be initialized by a constant expression ;; 14: constexpr variable 'b1' must be initialized by a constant expression ;; 14: constexpr variable 'b2' must be initialized by a constant expression ;; 18: variable 'b1' cannot be implicitly captured in a lambda with no capture-default specified
 basic.def.odr-2	a189d54f88ff7c29	gcc	1	11: '(const volatile A&)(& a)' is not a constant expression ;; 14: 'const B{x}' is not a constant expression ;; 14: 'const B{y}' is not a constant expression ;; 18: 'b1' is not captured
 basic.def.odr-3	51a05d2fb453b4c5	clang	1	2: variable 'n' cannot be implicitly captured in a lambda with no capture-default specified ;; 4: reference to local variable 'n' declared in enclosing function 'f' ;; 6: default argument references parameter 'n' ;; 7: default argument references parameter 'n'

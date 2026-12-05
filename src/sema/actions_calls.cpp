@@ -3376,10 +3376,9 @@ auto Sema::rvalue(Ex e) -> Ex {
   }
   if (!e.ok() || !e.glvalue() || dependent(e)) return e;
   QualType t = e.type();
-  // A static data member usable in constant expressions is read as its value, which is no
-  // odr-use ([basic.def.odr]), so it needs no definition; through an object (`a.x`, the comma
-  // `member` built), the object is still evaluated.
-  if (auto v = static_constant(e)) return literal(Types::unqualified(t), *v, ValueCategory::prvalue, e.begin, e.end);
+  // Reading an integral potential result usable in constant expressions does not odr-use it.
+  if (types().is_integral(t) && !Types::is_volatile(types().canonical(t)))
+    if (auto value = non_odr_use_read(e, Types::unqualified(t), /*fold_static_members=*/true)) return *value;
   if (!unevaluated && is_data_member_pointer(t) && object_cv(t) == Cv::const_) {
     NodeId id = e.id;
     while (ast::kind_of(id) == ast::Nodes::index_of<ast::Paren>()) id = b_->get<ast::Paren>(id).operand.id;
@@ -3389,14 +3388,6 @@ auto Sema::rvalue(Ex e) -> Ex {
     if (auto decl = as<ast::DeclRef>(object); decl && !decl->reference) v = q_->constant_value(decl->entity);
     if (v && ins().values.is<ast::VMemberPtr>(*v))
       return literal(object_unqualified(t), *v, ValueCategory::prvalue, e.begin, e.end);
-  }
-  if (auto c = as<ast::OrderedBinary>(e); c && c->op == ast::OrderedOp::comma && types().is_integral(t)) {
-    Ex rhs{c->rhs.id, e.begin + c->rhs.at, e.end, c->info};
-    if (auto v = static_constant(rhs)) {
-      Ex lit = literal(Types::unqualified(t), *v, ValueCategory::prvalue, rhs.begin, rhs.end);
-      ExprInfo info{Types::unqualified(t), ValueCategory::prvalue, 0};
-      return node(ast::OrderedBinary{info, ast::OrderedOp::comma, c->lhs, at(lit, e.begin)}, e.begin, e.end, info);
-    }
   }
   if (types().is_array(t)) {
     QualType p = types().pointer(types().rec(t).inner);
