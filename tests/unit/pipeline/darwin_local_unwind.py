@@ -1,8 +1,10 @@
-"""Check one automatic destructor on both exits from a hosted Darwin call."""
+"""Check automatic destructors on both exits from hosted Darwin calls: the single hosted cleanup
+(#663) and the local cleanups' landing pads (#1930)."""
 
 import os
 from pathlib import Path
 import resource
+import signal
 import struct
 import subprocess
 import sys
@@ -136,6 +138,36 @@ def main():
                 run(host[0], '-std=c++20', '-pedantic-errors', '-fexceptions', '-fno-lto', optimization,
                     sources / 'peer.cpp', 'checked.o', '-o', 'hosted')
                 run('./hosted')
+
+        # The local cleanups' landing pads (#1930): the Linux scenarios without throw-expressions,
+        # which arm64 Darwin does not lower yet, linked with the same native peers. The peer
+        # compiler's own build of each part is the oracle for the destruction order.
+        parts = (('scenarios', 'scenarios_peer.cpp'), ('obligations', 'obligations_peer.cpp'),
+                 ('arrays', 'arrays_peer.cpp'))
+        for part, _ in parts:
+            compile(sources / f'{part}.cpp', f'{part}.o')
+            image = Image(scope / f'{part}.o', kind=1)
+            assert (b'__TEXT', b'__gcc_except_tab') in image.sections, part
+            assert '__Unwind_Resume' in {name for name, _, _, _ in image.symbols}, part
+        compile(sources / 'terminating.cpp', 'terminating.o')
+        assert (b'__TEXT', b'__eh_frame') not in Image(scope / 'terminating.o', kind=1).sections
+        if host:
+            native = [host[0], '-std=c++26', '-pedantic-errors', '-fexceptions', '-fno-lto']
+            for part, _ in parts:
+                run(*native, '-O1', '-c', sources / f'{part}.cpp', '-o', f'{part}-native.o')
+            for optimization in ('-O0', '-O2'):
+                for suffix in ('', '-native'):
+                    for part, peer in parts:
+                        run(*native, optimization, sources / peer, f'{part}{suffix}.o', '-o', 'mixed')
+                        run('./mixed')
+            # Linked and run by ycxx alone, without an exception.
+            run(ycxx, 'cxx', '--target=arm64-apple-darwin', sources / 'reduction.cpp', '-o', 'reduction')
+            run('./reduction')
+            # A noexcept frame has no unwind information, so the exception terminates there
+            # ([except.spec]/5).
+            run(*native, '-O2', sources / 'terminating_peer.cpp', 'terminating.o', '-o', 'terminating')
+            result = subprocess.run(['./terminating'], cwd=scope, env=env, capture_output=True, timeout=30)
+            assert result.returncode == -signal.SIGABRT, result
 
 
 if __name__ == '__main__':

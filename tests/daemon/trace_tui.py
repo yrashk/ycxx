@@ -22,7 +22,7 @@ The model behind the frames is unit-tested (`unit.trace`); this checks the termi
 import base64, fcntl, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
-from diagnostics import POLICIES_INCLUDE, POLICY_BUDGET
+from diagnostics import MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, POLICIES_INCLUDE, POLICY_BUDGET
 from process import Env
 
 failures = []
@@ -279,6 +279,40 @@ def main(ycxx):
     status, cooked = t.wait()
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'leaving a failed trace gives back the terminal and the compile error')
+
+    source_line = MISSING_CLASS_SEMICOLON.rstrip('\n')
+    brace = len(source_line)
+    examples = (
+        ('missing-semicolon.cpp', MISSING_CLASS_SEMICOLON, f'1:{brace}', source_line, ' ' * (brace - 1) + '^',
+         f"help: insert ';' at missing-semicolon.cpp:1:{brace + 1}"),
+        ('generated-semicolon.cpp', MISSING_MACRO_SEMICOLON, '2:1', '2 | RECORD', '^~~~~~', None),
+    )
+    for name, text, location, excerpt, caret, repair in examples:
+        (scope / name).write_text(text)
+        t = Tui(ycxx, scope, env, name, size=(40, 180))
+        check(t.read_until(lambda out: b'the build has ended' in out), 'the class error ends the build')
+        t.send(b'x')
+
+        headline = f"\x1b[1;31m{name}:{location}: error: expected ';'\x1b[0m"
+
+        def semicolon_diagnostic_is_visible(out):
+            pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            if repair is None:
+                has_expected_help = all('help: insert' not in line for line in plain_lines(pane))
+            else:
+                has_expected_help = any(f'\x1b[1;32m{repair}\x1b[0m' in line for line in pane)
+            return (any(headline in line for line in pane)
+                    and any(excerpt in line for line in pane)
+                    and any(f'\x1b[1;31m    | {caret}\x1b[0m' in line for line in pane)
+                    and any('[dcl.pre]' in line for line in pane)
+                    and has_expected_help)
+
+        check(t.read_until(semicolon_diagnostic_is_visible, timeout=15),
+              f'{name} shows the colored class diagnostic and any available repair: {plain_lines(t.last_frame())}')
+        t.send(b'q')
+        status, cooked = t.wait()
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              'the semicolon error returns the compile error and restores the terminal')
 
     (scope / 'promoted.cpp').write_text("int value = 'az';\n")
     t = Tui(ycxx, scope, env, 'promoted.cpp', size=(40, 150), options=('-Werror',))
