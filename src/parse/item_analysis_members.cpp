@@ -3359,6 +3359,7 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
   for (std::size_t d : gi.g.const_depths) depths.insert(d);
   for (std::size_t d : gi.g.alias_depths) depths.insert(d);
   for (const auto& u : gi.g.usings) depths.insert(u.depth);
+  for (const auto& u : gi.g.using_enums) depths.insert(u.depth);
   const std::size_t const_count = std::min(gi.g.consts.size(), gi.g.const_values.size());
   for (std::size_t d : depths) {
     s_.push_scope();
@@ -3370,6 +3371,8 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
       }
     for (const auto& u : gi.g.usings)
       if (u.depth == d) s_.replay_block_using(u.name, u.decls, u.type_index);
+    for (const auto& u : gi.g.using_enums)
+      if (u.depth == d) s_.replay_block_using_enum(u.enumeration);
     // Innermost first in `consts`: reverse keeps declaration order at the same depth.
     for (std::size_t i = const_count; i-- > 0;)
       if ((i < gi.g.const_depths.size() ? gi.g.const_depths[i] : 0) == d) {

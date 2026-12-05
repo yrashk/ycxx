@@ -368,6 +368,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template. Do: combine the new construct with each neighbouring one it can nest in or call
     (lambdas in templates and templates in lambdas) before the review.
   - Learned on #279; confirmed on #280 and #281.
+- **Generic lambda replay needs the block's enumerator imports and their depths.** A `using enum`
+  declaration is visible in the lambda's definition even when its call operator is instantiated
+  elsewhere. Save the enumeration and its scope depth in both the live closure metadata and
+  the AST record used to reconstruct it. Exercise a closure called after leaving its definition
+  scope and an inner import that shadows an outer enumerator.
+  - Learned on #1744.
 - **`tools/test <paths>` with no stage name runs every stage, `build` included.** Meant to
   check a few tests in a fresh worktree, it started a full build there.
   - Do: name the stages, as in `YCXX=<binary> tools/test core own/pp/x`, or `policy` alone.
