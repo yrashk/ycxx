@@ -2661,8 +2661,16 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   and, unqualified, its sibling member templates (`own_member_alias_template`). Its friends are
   those of a member class of a class template (`member_class_template_friend`), friend function
   templates included.
-- Not yet: member class templates defined outside the class, and their partial and explicit
-  specializations (#340); a class head qualified
+- A member class template of a class that is not a template, declared in the class and defined
+  outside it (`template<class E> class L::mapping { … }`, as `<mdspan>`'s layouts do, #340).
+  `member_class_qualifier` takes the single template-head as the member template's own and finds
+  the template among the class's member type templates; `member_class_template_definition`
+  defines the same entity, which must have an equivalent head and keeps the access and default
+  template arguments of its declaration in the class; a second definition or a repeated default
+  argument is an error.
+- Not yet: member class templates of class templates defined outside the class
+  (`template<class T> template<class U> struct O<T>::M`), and partial and explicit
+  specializations of member class templates (#340); a class head qualified
   by a namespace (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
   (hiding in the class's own scope), #124 (`static inline` members are strong).
 
@@ -4808,13 +4816,17 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   member templates are #832, and head identity for all partials is #833.
 - Class template heads and class partial specializations accept parenthesized constraint
   operands joined by `&&` or `||` ([temp.pre], #839).
+- Fold-expanded constraints check boolean pack elements, including empty conjunctions
+  and disjunctions. In spec mode, subsumption compares compatible concept folds with
+  the same operator ([temp.constr.fold], #234). The GCC ordering and substitution
+  differences are recorded in the compatibility ledger.
 - A fold-expanded constraint's element is substituted where satisfaction is checked
   (`Program::substitute_constraint_at`), so a concept-id whose mapping names a member type of the
   element (`(same<typename decay<Args>::type, Args> && ...)`) is satisfied as outside a fold
   ([temp.constr.fold], #2657). Test: `tests/own/concepts/fold-constraint-member-type.run.cpp`.
 - Not yet: class and variable template constraints outside those cases, members, broader
-  constrained packs, fold-expanded constraints, constrained placeholders
-  outside ordinary block declarations (#234). Open follow-ups include re-verification of satisfaction at END
+  constrained packs, and constrained placeholders outside ordinary block declarations
+  (#234). Open follow-ups include re-verification of satisfaction at END
   (#235), Itanium constraint mangling (#236), recorded discarded extents for `if constexpr` (#237),
   and value-dependent mapping arguments (#209).
 
