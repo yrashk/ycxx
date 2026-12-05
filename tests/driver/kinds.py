@@ -264,6 +264,25 @@ def draft_units(test):
     return units
 
 
+def defer_draft_errors(test, errors_by_path):
+    order = {path: i for i, path in enumerate(errors_by_path)}
+    assigned = set()
+    for spec in test.directives['DRAFT-DIAGNOSTICS']:
+        fields = spec.split()
+        if len(fields) != 2:
+            raise Unresolved(f'DRAFT-DIAGNOSTICS expects a reporting unit and an earlier source: {spec!r}')
+        step, source = (draft_companion(test, name, 'DRAFT-DIAGNOSTICS').resolve() for name in fields)
+        if step not in order or source not in order or order[source] >= order[step]:
+            raise Unresolved(f'DRAFT-DIAGNOSTICS needs a DRAFT-UNIT and an earlier DRAFT-UNIT: {spec!r}')
+        if source in assigned:
+            raise Unresolved(f'DRAFT-DIAGNOSTICS assigns {source.name} to more than one step')
+        assigned.add(source)
+        source_errors = errors_by_path[source]
+        own_errors = {error for error in source_errors if error[0] == str(source)}
+        source_errors.difference_update(own_errors)
+        errors_by_path[step].update(own_errors)
+
+
 def run_draft_units(test, ctx, tr, flags, timeout, work):
     need(ctx.cut, KIND_FEATURE[test.kind])
     work = work.resolve()
@@ -276,6 +295,8 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
                       expected_errors(files, 'warning')))
     if not any(module != '@header' for _, module, _, _ in units):
         raise Unresolved('DRAFT-UNIT needs a source translation unit')
+    if 'DRAFT-DIAGNOSTICS' in test.directives:
+        defer_draft_errors(test, {path: errors for path, _, errors, _ in units})
     if any(errors for _, _, errors, _ in units) != (test.kind == 'reject'):
         raise Unresolved('DRAFT-UNIT error markers must agree with the test kind')
 
@@ -590,6 +611,8 @@ def execute(test, ctx):
     try:
         if 'DRAFT-PART' in test.directives and test.kind not in ('accept', 'reject'):
             raise Unresolved('DRAFT-PART needs an accept or reject test')
+        if 'DRAFT-DIAGNOSTICS' in test.directives and ('DRAFT-UNIT' not in test.directives or test.kind != 'reject'):
+            raise Unresolved('DRAFT-DIAGNOSTICS needs an ordered reject test')
         if 'PP-EXPECT' in test.directives and test.kind != 'preprocess':
             raise Unresolved('PP-EXPECT needs a .pp.cpp test')
         check_requirements(test, ctx.host, ctx.cut.lacks)
