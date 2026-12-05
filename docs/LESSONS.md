@@ -1801,6 +1801,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     variable.
   - Learned on #340.
 
+- **A peer coroutine's promise can be initialized from the coroutine's arguments.** The
+  coroutine-handle peer test read garbage promise values (3, then 41) under Clang. GCC 16.2 and
+  Clang 23 both initialize an aggregate promise from the coroutine's arguments with parentheses,
+  where [dcl.fct.def.coroutine] looks for a viable constructor. A promise with no user-provided
+  constructor took the `limit` argument as its first member.
+  - Do: give promise types in peer files a user-provided default constructor unless the test is
+    about promise construction. Record the aggregate case in `docs/compatibility.toml` with the
+    front-end slice.
+  - Learned on #318.
+
+- **An oracle accepting a value does not show what it computes from it.** A probe showed GCC and
+  Clang both accept `__builtin_coro_promise(p, 3, false)`, and #318 first allowed any alignment
+  with offsets rounded up to a multiple of it. A run test of the offsets showed that both give 16
+  for 3, not 18, and that they disagree with each other from 20 upwards.
+  - Do: when relaxing a check because the oracles accept an input, print what each computes from
+    a range of such inputs before choosing the behaviour.
+  - Learned on #318.
+
 ## Evidence and tests
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
