@@ -284,8 +284,10 @@ auto Sema::finish_coroutine(Ex body, u32 end) -> Ex {
   if (find_member(promise_class, new_name)) {
     const auto callee = class_member(promise_class, new_name, at_, at_, at_);
     if (callee && callee->ok()) {
+      // Appended one at a time: GCC 16.2 at -O3 reports a false -Warray-bounds in libycxx's
+      // range insert here (docs/LESSONS.md, Release warnings).
       std::vector<Ex> args{size};
-      args.insert(args.end(), originals.begin(), originals.end());
+      for (const Ex& original : originals) args.push_back(original);
       const std::size_t mark = diags_->size();
       allocation = call(*callee, std::move(args), at_, at_);
       if (!allocation.ok()) {
