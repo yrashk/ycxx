@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import pp_tokens
+
 KINDS = {  # file suffix -> kind
     '.accept.cpp': 'accept', '.reject.cpp': 'reject', '.pp.cpp': 'preprocess',
     '.run.cpp': 'run', '.diff.cpp': 'diff', '.incr': 'incremental',
@@ -17,7 +19,8 @@ KINDS = {  # file suffix -> kind
 SUITE_STAGE = {'draft': 'core', 'own': 'core', 'diff': 'wider', 'incremental': 'wider'}
 NOT_SUITES = {'driver', 'features', 'bootstrap'}  # bootstrap: #4's toolchain smoke test, run by tools/build
 
-DIRECTIVE = re.compile(r'^\s*//\s*(REQUIRES|XFAIL|FLAGS|TIMEOUT|EXIT|STDOUT|PP-COMPARE|ORACLE|DIFF|ACTION|MAIN|TIER|PEER|PEER-WITH|PARITY):(.*)$')
+DIRECTIVE = re.compile(r'^\s*//\s*(REQUIRES|XFAIL|FLAGS|TIMEOUT|EXIT|STDOUT|PP-COMPARE|PP-EXPECT|DRAFT-PART|DRAFT-UNIT|ORACLE|DIFF|ACTION|MAIN|TIER|PEER|PEER-WITH|PARITY):(.*)$')
+PP_EXPECT = re.compile(r'^\s*//\s*PP-EXPECT:')
 # An expected error: `//! error` on its line, `//! error@+1` / `@-2` relative, `@12` absolute,
 # and an optional column, `//! error@+1:5`. `//! error[gcc]` applies only to GCC.
 # `//! warning` expects a warning the same way.
@@ -60,10 +63,14 @@ def directives_of(text, incremental=False):
     return out
 
 
-def markers_in(text, severity='error', *, compiler=None):
+def markers_in(text, severity='error', *, compiler=None, pp_literals=False):
     """[(line, col or None)] of the diagnostic locations expected for the compiler under test."""
     out = []
+    if pp_literals:
+        text = pp_tokens.without_literals(text)
     for n, line in enumerate(text.splitlines(), 1):
+        if pp_literals and PP_EXPECT.match(line):
+            continue
         for m in MARKER.finditer(line):
             if m['severity'] != severity or m['compiler'] not in (None, compiler):
                 continue

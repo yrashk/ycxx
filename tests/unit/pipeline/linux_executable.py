@@ -184,11 +184,13 @@ int seed() { return 7; }
 int earlier = seed();
 constinit Hook hook{17};
 int main() { return earlier + hook.value; }""")
-        teardown_error = 'teardown.cpp:5:16: error: namespace-scope destruction is not supported on x86-64 Linux'
+        # The startup runs the destructor after main (#400; unit.linux_exit_runtime checks the order).
         compile(target, '-fsyntax-only', 'teardown.cpp')
-        reject('teardown.cpp', error=teardown_error)
-        compile(target, '-c', 'teardown.cpp', status=1, error=teardown_error)
-        assert not (scope / 'teardown.o').exists()
+        compile(target, '-nostdlib', 'teardown.cpp', '-o', 'teardown')
+        run(['./teardown'], status=24)
+        compile(target, '-c', 'teardown.cpp')
+        compile(target, '-nostdlib', 'teardown.o', '-o', 'teardown-object')
+        run(['./teardown-object'], status=24)
         compile(target, 'trivial.cpp', '-o', 'hosted-trivial')  # glibc's startup (#390)
         run(['./hosted-trivial'])
         compile(target, '-c', 'main.cpp')
@@ -224,7 +226,9 @@ int main() { static int base = 20; return base + outer::tick() + outer::tick(); 
         symbols = run([readelf, '-Ws', 'guarded_static.o'])
         assert ' _ZZ8rememberiE5first\n' in symbols
         assert ' _ZGVZ8rememberiE5first\n' in symbols
-        reject('guarded_static.o', error="undefined symbol '__cxa_guard_acquire'")
+        # The startup defines the guard functions the object references (#655).
+        compile(target, '-nostdlib', 'guarded_static.o', '-o', 'guarded-static')
+        run(['./guarded-static'], status=34)
 
         compile(darwin, '-c', 'trivial.cpp', '-o', 'darwin.o')
         compile(darwin, 'darwin.o', '-o', 'darwin-object-program')
@@ -276,7 +280,8 @@ int main() { return 27; }""")
             compile(target, '-nostdlib', 'init-first.cpp', 'init-second.cpp', 'init-main.cpp', '-o', 'init-program', env=daemon)
             run(['./init-program', 'Q'], status=23)
             assert (scope / 'init-program').read_bytes() == init_image
-            reject('teardown.cpp', error=teardown_error, env=daemon)
+            compile(target, '-nostdlib', 'teardown.cpp', '-o', 'teardown-daemon', env=daemon)
+            assert (scope / 'teardown-daemon').read_bytes() == (scope / 'teardown').read_bytes()
         finally:
             run([ycxx, 'ctl', 'shutdown'], env=base)
 

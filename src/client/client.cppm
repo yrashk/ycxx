@@ -673,6 +673,7 @@ int cxx(std::span<const std::string_view> args) {
   if (auto query = compile::driver_query(argv)) return compile::finish(*query);
 
   compile::Request r{std::move(argv), cwd_now(), compile::environment_now(), now_seconds()};
+  r.color_diagnostics = compile::diagnostic_terminal();
   if (watch) {
     if (use == Use::off) {
       std::println(std::cerr, "ycxx: error: --watch needs the daemon, which watches the files (YCXX_NO_DAEMON or --no-daemon is set)");

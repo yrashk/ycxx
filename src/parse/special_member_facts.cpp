@@ -265,9 +265,10 @@ sema::TrivialCopyability Program::class_trivial_copyability(const SubobjectConte
   const auto subobject = [&](QualType type, bool base, bool mutable_) {
     sema::TrivialCopyability selected = subobject_operations(at, type, base, mutable_);
     if (rec.union_) {
-      // The union's destructor is not its variant members' ([class.dtor]/8); one that is not
-      // trivial is not supported (#203).
-      if (selected.destructor != eligible_trivial) return false;
+      // The union's destructor is not its variant members' ([class.dtor]/8). A variant member's
+      // nontrivial or deleted destructor deletes the implicit one (#2135; P3074 is #203).
+      if (selected.destructor == unknown) return false;
+      if (selected.destructor != eligible_trivial) implicit.destructor = ineligible;
       // A variant member's nontrivial operation deletes the union's.
       for (CopyOperation* o : {&selected.copy_constructor, &selected.move_constructor, &selected.copy_assignment,
                                &selected.move_assignment})

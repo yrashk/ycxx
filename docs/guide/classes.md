@@ -38,6 +38,8 @@ matching namespace declaration. This covers friend definitions in:
 
 - namespace-scope classes and class templates;
 - classes nested in non-template classes;
+- member classes of class templates, of their partial specializations and explicit specializations,
+  at any depth, such as an iterator's `operator==` ([#2109](https://github.com/yrashk/ycxx/issues/2109));
 - friend function templates defined there.
 
 Those a class template defines can have a trailing requires-clause, which overload resolution
@@ -48,6 +50,9 @@ On macOS, classes and class templates can also befriend templates and dependent 
 - A class or class template can befriend a class template (`template <class U> friend class X;`),
   granting access to all its specializations.
 - A class template can befriend classes, including ones that depend on its arguments.
+- A class or class template can befriend one specialization of a class template with a class-key
+  (`friend struct hash<vector>;`). The same `struct X<args>` form names that class in any
+  declaration.
 
 [#259](https://github.com/yrashk/ycxx/issues/259)
 
@@ -75,7 +80,8 @@ are not done yet.
 ## Unions
 
 On macOS, ordinary named unions with a written destructor can hold nontrivially destructible
-members. The member's copy constructor can be trivial or deleted. An explicit union constructor
+members. A member with a nontrivial copy constructor or assignment deletes the union's own copy
+operations, as in GCC and Clang. An explicit union constructor
 initializes its selected member. A nonthrowing constructor works on both targets, and the hosted
 Linux subset can unwind the construction.
 [#203](https://github.com/yrashk/ycxx/issues/203) · [#738](https://github.com/yrashk/ycxx/issues/738)
@@ -89,10 +95,23 @@ templates, support the same rules for concrete nontrivially destructible variant
 instantiation.
 [#203](https://github.com/yrashk/ycxx/issues/203) · [#1756](https://github.com/yrashk/ycxx/issues/1756)
 
+On arm64 macOS and Linux x86-64, an anonymous union member of a class or class template can hold
+a variant with a nontrivial constructor or destructor. The class's own constructor and
+destructor neither construct nor destroy it, so you manage it with a mem-initializer, placement
+new and an explicit destructor call. As in GCC and Clang, such a variant deletes the implicit
+default constructor or destructor of the union and of a class that does not write its own. A
+variant with a nontrivial copy constructor or assignment deletes those of the union and of such
+a class in the same way, so a class that needs copies writes them and copies the active member.
+[#2135](https://github.com/yrashk/ycxx/issues/2135) · [#2146](https://github.com/yrashk/ycxx/issues/2146)
+
 ## Bit-fields and alignment
 
 On macOS, programs can use named `int` and `unsigned int` bit-fields of width 1 through 32 in
 ordinary unpacked, non-template classes without bases.
+
+- The same classes can declare unnamed bit-fields, `int : 3;` and `int : 0;`, laid out as GCC
+  and Clang lay them out on each target. They are not members: aggregate initialization and
+  defaulted comparison skip them.
 
 Class-head `alignas` requests up to 16 bytes are supported on:
 
@@ -118,8 +137,9 @@ writes it, raises the class's alignment to N and never lowers it.
 
 On macOS, programs can use:
 
-- implicit lvalue copy assignment for ordinary classes without bases, including class members
-  with their own assignment operators. [#360](https://github.com/yrashk/ycxx/issues/360)
+- implicit copy and move assignment, which assign each base and member with its own operator,
+  an array element by element, also in class templates and local classes. A class whose base or
+  member cannot be assigned gets a deleted operator. [#360](https://github.com/yrashk/ycxx/issues/360)
 - copy and move assignment defaulted in the class, for ordinary classes and class templates.
   The written operator keeps its access and assigns supported members in declaration order.
   [#244](https://github.com/yrashk/ycxx/issues/244)
@@ -128,6 +148,12 @@ On macOS, programs can use:
 - implicit move from an rvalue for ordinary namespace-scope classes without bases when their
   implicit copy is deleted. This covers scalar fields and class fields with proven nonthrowing
   initialization and destruction. [#747](https://github.com/yrashk/ycxx/issues/747)
+- implicit move constructors that move each base and member with its own move constructor,
+  or with a selected constructor template, for classes with bases, arrays, class templates and
+  local classes. An lvalue still copies. [#244](https://github.com/yrashk/ycxx/issues/244)
+- implicit copy constructors that take `C&` when a member's copy constructor takes a
+  non-const reference, so a const `C` cannot be copied.
+  [#244](https://github.com/yrashk/ycxx/issues/244)
 
 An explicit class return can select a written move constructor for an eligible named local or
 parameter. [#749](https://github.com/yrashk/ycxx/issues/749)
@@ -149,6 +175,16 @@ An ordinary class object can be destroyed explicitly through a reference or poin
 `object.~Class()` or `pointer->~Class()`. Templates can use a dependent class name, and unary
 `noexcept` uses the destructor's exception specification.
 [#722](https://github.com/yrashk/ycxx/issues/722)
+
+- A virtual destructor called this way runs the final overrider of the object's dynamic type.
+  [#765](https://github.com/yrashk/ycxx/issues/765) Constant evaluation does not support this
+  call yet. [#322](https://github.com/yrashk/ycxx/issues/322)
+- A scalar object can be destroyed with a pseudo-destructor call. Write `i.~Int()` or
+  `p->~T()`, with a typedef-name, an alias or a template parameter that names the object's
+  type. So `std::destroy_at` and `std::destroy` work for every element type, at run time and
+  in constant evaluation. [#765](https://github.com/yrashk/ycxx/issues/765)
+- A qualified call (`p->N::T::~T()`) is not supported yet.
+  [#2121](https://github.com/yrashk/ycxx/issues/2121)
 
 On macOS, explicit specialization of a class template's written nonvirtual destructor selects
 the specialized destructor for that class instance. The specialization's declaration determines
@@ -176,6 +212,15 @@ initializer takes precedence.
 The same rules apply to ordinary non-inline namespace objects, whose dynamic initialization runs
 in definition order. [#118](https://github.com/yrashk/ycxx/issues/118)
 
+A member of class type can have any default member initializer: `KV slot{1, 2};`, `T slot{};`
+in a class template, `S s = {…};` or `S s = S(…);`, including one that calls a constructor or an
+initializer-list constructor. It applies wherever the object is default-initialized (automatic,
+static and `new` objects, arrays and enclosing classes), in constructors that do not
+mem-initialize the member, in value-initialization and in constant evaluation. Aggregate
+initialization that omits the member uses it too, unless the default may throw
+([#2160](https://github.com/yrashk/ycxx/issues/2160)).
+[#118](https://github.com/yrashk/ycxx/issues/118)
+
 An array member of scalars with a constant default member initializer, such as `T w[N] = {};` in
 a class template or an ordinary class, is initialized by `S s;`, `S{}`, `new S` and aggregate
 initialization that omits it, with omitted elements zero, in constant evaluation too.
@@ -191,6 +236,9 @@ Lookup and checking of default member initializers:
 - YCXX checks the non-dependent parts of a written default member initializer once the class is
   complete, even if no initialization selects that default.
   [#732](https://github.com/yrashk/ycxx/issues/732)
+- Spec and Clang modes diagnose a reference member bound to a temporary by a constructor.
+  A default member initializer is checked for this binding when the constructor uses it.
+  GCC mode follows GCC's acceptance of the same bindings. [#2215](https://github.com/yrashk/ycxx/issues/2215)
 
 In non-template code, ordinary scalar aggregates evaluate written defaults in:
 
@@ -265,6 +313,10 @@ Calling conversion functions:
 - Conversion functions inherited from a base class, virtual bases included, are candidates too,
   so a stream tests as bool through `basic_ios`'s `explicit operator bool` (`if (os << x)`,
   `!os`; input streams still need [#1892](https://github.com/yrashk/ycxx/issues/1892)).
+- Direct-initialization (`V v(s);`, `V(s)`) converts a constructor's argument through a
+  conversion function, so `std::string_view v(str)` and `std::string`'s `==` work. A class
+  template specialization target, such as `view<char>`, converts by value, by reference or as a
+  non-deduced operand, through its converting constructors or the source's conversion function.
 
 References bound directly to a conversion function's result and explicit conversion function
 templates are not supported yet.
@@ -321,6 +373,10 @@ Unevaluated operands can name a preceding non-static data member without an obje
 `sizeof(member)` in an initializer and `decltype(member)` as an underlying type. A call in an
 unevaluated operand can select a preceding static member from an overload set.
 [#760](https://github.com/yrashk/ycxx/issues/760)
+
+The same holds anywhere in the member-specification: `static constexpr int n = sizeof(v);`,
+`sizeof(A::v)`, a member function's leading `decltype(a)&`, an alias or an array bound, also in
+class templates. [#1299](https://github.com/yrashk/ycxx/issues/1299)
 
 ## Lookup in classes
 
@@ -392,7 +448,13 @@ bases:
 - lookup and conversions through the shared subobject.
 
 So code can use objects of such classes that GCC or Clang constructed, such as libycxx's
-`std::cout`. Constructing them natively is not supported yet.
+`std::cout`.
+
+- Classes whose virtual bases are all direct, with nothing polymorphic in them, are constructed,
+  copied and destroyed natively. They get their table and type information, and GCC and Clang
+  classes can derive from them.
+- Diamonds, deeper hierarchies and polymorphic virtual bases are not constructed natively yet.
+
 [#310](https://github.com/yrashk/ycxx/issues/310) · [#1780](https://github.com/yrashk/ycxx/issues/1780)
 
 ## Virtual functions
@@ -478,7 +540,9 @@ virtual functions.
 Class templates and their specializations support in-class definitions of non-template member
 classes. A primary class template's member class can also be defined outside it
 (`template <class T> class O<T>::I { … };`). An implicit instantiation checks the member
-definition when a use requires the member class to be complete.
+definition when a use requires the member class to be complete. Such a member class can default or
+delete its special members (`explicit W() = default;`, `W& operator=(const W&) = delete;`), and can
+name itself in its base-clause (`struct I : B<I> {};`).
 [#306](https://github.com/yrashk/ycxx/issues/306) · [#1187](https://github.com/yrashk/ycxx/issues/1187) · [#1853](https://github.com/yrashk/ycxx/issues/1853)
 
 ### Local classes
