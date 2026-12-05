@@ -4005,8 +4005,11 @@ public:
   }
   // An explicit type conversion `T(args…)`, `T{args…}` ([expr.type.conv], #2392) or
   // `static_cast<T>(e)`, as an operator `VDepOp` whose first operand is the type.
-  void record_dependent_construction(Ex result, QualType t, std::span<const Ex> args, ast::DepOp op) {
-    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result)) return;
+  // A cast to `void` has no value to depend on, but an enclosing comma expression still needs its
+  // form (`((void)Ip, N)...`, #209): `void_operand` records it whenever its operand has one.
+  void record_dependent_construction(Ex result, QualType t, std::span<const Ex> args, ast::DepOp op,
+                                     bool void_operand = false) {
+    if (!recording_dependent_value() || !result.ok() || (!void_operand && !s_->dependent(result))) return;
     std::vector<ast::TemplateArg> operands{ast::TemplateArg{ast::TemplateArgKind::type, s_->types().canonical(t), ConstId::none}};
     for (Ex arg : args) {
       auto a = dependent_operand(arg);
@@ -5749,7 +5752,7 @@ public:
           Ex r = s_->static_cast_to(e, *t, begin);
           if (writing_constraint_atom_) record_written_operator(r, Tk::l_paren, {written_type(*t), written_atom(e)});
           // `(T)e` is `T(e)` ([expr.type.conv]/2), and the ABI spells both `cv` (§5.1.6).
-          record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_construct);
+          record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_construct, s_->types().is_void(*t));
           return {r.id, begin, pos(), r.info};
         }
         s_->truncate_diags(n);
