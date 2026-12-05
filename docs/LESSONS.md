@@ -1596,6 +1596,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A broad gate can hide a wider gap than the issue that names it.** #1780 listed "the implicit
+  copy assignment of classes with virtual bases" as its last step. The gate behind it,
+  `layout_requires_virtual_support`, also refused the implicit assignment of every polymorphic
+  class. A one-class probe without virtual bases showed this before any code was written, and the
+  fix covered both cases in one place.
+  - Do: before you implement a gated case, probe the nearest case the gate also covers. When the
+    probe fails too, fix the general case and test both.
+  - Learned on #1780.
+
 - **When two builds of one commit disagree on a reduction, suspect undefined behavior first.** On
   #2100 a pack index `U...[sizeof(T) - 1]` crashed one build of main, while the same member
   alias shape was accepted by another build and `U...[pos_v<T> - 1]` in a partial specialization
