@@ -6,5 +6,4 @@
 #define d(x //! error
 #define e(..., x) x //! error:14
 #define f(,x) x //! error:11
-#define g(x...) x //! error:12
 int i;

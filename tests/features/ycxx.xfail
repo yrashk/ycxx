@@ -10,13 +10,11 @@ draft/basic/basic.def.odr-3.reject.cpp errors elsewhere: '[' not supported yet
 draft/basic/basic.def.odr-4.reject.cpp errors elsewhere: 'auto' is not supported yet
 draft/basic/basic.fundamental-2.accept.cpp preprocessing directives are not supported yet
 draft/basic/basic.life-2.accept.cpp preprocessing directives are not supported yet
-draft/basic/basic.link-1.accept.cpp 'extern' not supported yet
 draft/basic/basic.lookup.argdep-3.accept.cpp 'namespace' not supported yet
 draft/basic/basic.lookup.qual.general-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/basic/basic.lookup.qual.general-4.accept.cpp 'struct' not supported yet
 draft/basic/basic.lookup.unqual-2.reject.cpp errors elsewhere: 'using' not supported yet
 draft/basic/basic.scope.namespace-1.accept.cpp 'namespace' not supported yet
-draft/basic/basic.scope.pdecl-5.accept.cpp 'typedef' not supported yet
 draft/basic/basic.scope.scope-2.reject.cpp errors elsewhere: 'typedef' not supported yet
 draft/basic/basic.scope.scope-3.reject.cpp errors elsewhere: '(' not supported yet
 draft/basic/basic.scope.scope-4.accept.cpp 'namespace' not supported yet
@@ -34,7 +32,6 @@ draft/class/class.access.general-4.accept.cpp 'class' not supported yet
 draft/class/class.access.general-5.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.access.spec-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.access.virt-1.reject.cpp errors elsewhere: 'class' not supported yet
-draft/class/class.base.init-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.bit-1.accept.cpp 'enum' not supported yet
 draft/class/class.cdtor-4.accept.cpp 'struct' not supported yet
 draft/class/class.cdtor-5.accept.cpp preprocessing directives are not supported yet
@@ -51,13 +48,12 @@ draft/class/class.free-4.accept.cpp preprocessing directives are not supported y
 draft/class/class.friend-2.accept.cpp 'class' not supported yet
 draft/class/class.friend-4.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.friend-8.reject.cpp errors elsewhere: 'template' not supported yet
-draft/class/class.friend-9.reject.cpp errors elsewhere: 'class' not supported yet
+draft/class/class.friend-9.reject.cpp block-scope extern function declarations and local friend lookup (#2376)
 draft/class/class.inhctor.init-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/class/class.inhctor.init-2.accept.cpp 'struct' not supported yet
 draft/class/class.inhctor.init-3.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/class/class.local-1.reject.cpp errors elsewhere: 'static' not supported yet
+draft/class/class.local-1.reject.cpp lookup of a block-scope extern function from a local class (#2376)
 draft/class/class.mem.general-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/class/class.mem.general-4.accept.cpp 'struct' not supported yet
 draft/class/class.mfct-2.accept.cpp 'typedef' not supported yet
 draft/class/class.prop-1.accept.cpp 'struct' not supported yet
 draft/class/class.protected-1.reject.cpp errors elsewhere: 'class' not supported yet
@@ -68,10 +64,6 @@ draft/class/class.virtual-6.reject.cpp errors elsewhere: 'class' not supported y
 draft/class/class.virtual-8.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.virtual-9.accept.cpp 'struct' not supported yet
 draft/class/special-1.accept.cpp 'struct' not supported yet
-draft/cpp/cpp.module-2.reject.cpp 'export' is not supported yet (modules in sema)
-draft/cpp/cpp.module-3.accept.cpp 'export' is not supported yet (modules in sema)
-draft/cpp/cpp.module-4.accept.cpp 'export' is not supported yet (modules in sema)
-draft/cpp/cpp.module-5.accept.cpp 'export' is not supported yet (modules in sema)
 draft/dcl/basic.namespace.general-1.accept.cpp preprocessing directives are not supported yet
 draft/dcl/dcl.align-4.reject.cpp errors elsewhere: 'alignas' not supported yet
 draft/dcl/dcl.ambig.res-1.accept.cpp 'struct' not supported yet
@@ -98,9 +90,8 @@ draft/dcl/dcl.fct.def.delete-2.reject.cpp errors elsewhere: preprocessing direct
 draft/dcl/dcl.fct.def.general-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.fct.default-2.reject.cpp errors elsewhere: '=' not supported yet
 draft/dcl/dcl.fct.default-4.reject.cpp errors elsewhere: 'class' not supported yet
-draft/dcl/dcl.fct.default-5.reject.cpp errors elsewhere: 'extern' not supported yet
+draft/dcl/dcl.fct.default-5.reject.cpp default arguments on block-scope extern function declarations (#2376)
 draft/dcl/dcl.fct.default-8.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/dcl/dcl.init.aggr-10.accept.cpp 'struct' not supported yet
 draft/dcl/dcl.init.aggr-11.reject.cpp reference-member initializer recursion is tracked in #118
 draft/dcl/dcl.init.aggr-18.reject.cpp errors elsewhere: 'union' not supported yet
 draft/dcl/dcl.init.aggr-2.reject.cpp errors elsewhere: 'struct' not supported yet
@@ -109,7 +100,6 @@ draft/dcl/dcl.init.general-3.reject.cpp errors elsewhere: preprocessing directiv
 draft/dcl/dcl.init.list-12.accept.cpp preprocessing directives are not supported yet
 draft/dcl/dcl.init.list-14.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.init.list-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/dcl/dcl.init.list-9.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.init.ref-3.accept.cpp dynamic initialization of a namespace-scope variable is not supported yet
 draft/dcl/dcl.init.ref-5.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.init.ref-6.reject.cpp errors elsewhere: 'struct' not supported yet
@@ -122,7 +112,6 @@ draft/dcl/dcl.pre-6.reject.cpp errors elsewhere: preprocessing directives are no
 draft/dcl/dcl.ref-3.accept.cpp '&' not supported yet
 draft/dcl/dcl.spec.auto.general-5.accept.cpp 'auto' not supported yet
 draft/dcl/dcl.spec.auto.general-7.reject.cpp errors elsewhere: 'auto' not supported yet
-draft/dcl/dcl.spec.auto.general-8.accept.cpp 'template' not supported yet
 draft/dcl/dcl.stc-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.struct.bind-1.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.struct.bind-3.accept.cpp 'struct' not supported yet
@@ -136,13 +125,11 @@ draft/dcl/enum.udecl-1.accept.cpp 'enum' not supported yet
 draft/dcl/enum.udecl-3.reject.cpp errors elsewhere: 'enum' not supported yet
 draft/dcl/namespace.udecl-1.accept.cpp 'enum' not supported yet
 draft/dcl/namespace.udecl-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/dcl/namespace.udecl-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/namespace.udecl-8.reject.cpp errors elsewhere: 'namespace' not supported yet
 draft/dcl/namespace.udecl-9.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/except/except.pre-3.accept.cpp 'class' not supported yet
 draft/except/except.spec-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/except/except.throw-2.accept.cpp preprocessing directives are not supported yet
-draft/expr/basic.lval-1.accept.cpp 'struct' not supported yet
 draft/expr/expr.await-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/expr/expr.call-4.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.const.cast-1.accept.cpp 'typedef' not supported yet
@@ -173,21 +160,16 @@ draft/expr/expr.prim.id.general-4.accept.cpp 'struct' not supported yet
 draft/expr/expr.prim.id.qual-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/expr/expr.prim.id.unqual-1.accept.cpp '[' is not supported yet
 draft/expr/expr.prim.id.unqual-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/expr/expr.prim.lambda.capture-13.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.prim.lambda.capture-4.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.prim.lambda.capture-6.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.capture-7.reject.cpp errors elsewhere: '=' not supported yet
 draft/expr/expr.prim.lambda.closure-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/expr/expr.prim.lambda.closure-3.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.closure-6.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.closure-7.reject.cpp errors elsewhere: overloading 'g' not supported yet
-draft/expr/expr.prim.lambda.closure-9.reject.cpp errors elsewhere: 'auto' not supported yet
-draft/expr/expr.prim.lambda.general-1.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.prim.lambda.general-2.accept.cpp 'auto' not supported yet
 draft/expr/expr.prim.lambda.general-3.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.general-4.accept.cpp 'auto' not supported yet
 draft/expr/expr.prim.req.general-2.reject.cpp errors elsewhere: 'template' not supported yet
-draft/expr/expr.prim.req.type-1.accept.cpp 'template' not supported yet
 draft/expr/expr.prim.splice-1.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/expr/expr.prim.this-1.accept.cpp 'struct' not supported yet
 draft/expr/expr.ref-1.accept.cpp preprocessing directives are not supported yet
@@ -235,7 +217,6 @@ draft/stmt/stmt.expand-3.accept.cpp 'struct' not supported yet
 draft/stmt/stmt.return-2.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/temp/temp.alias-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.explicit-2.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.arg.general-1.accept.cpp preprocessing directives are not supported yet
 draft/temp/temp.arg.general-6.accept.cpp 'template' not supported yet
 draft/temp/temp.arg.nontype-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.nontype-2.reject.cpp errors elsewhere: 'template' not supported yet
@@ -249,16 +230,11 @@ draft/temp/temp.deduct.call-2.reject.cpp errors elsewhere: 'template' not suppor
 draft/temp/temp.deduct.call-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.deduct.call-5.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.general-10.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.deduct.general-11.accept.cpp 'template' not supported yet
-draft/temp/temp.deduct.general-12.accept.cpp 'template' not supported yet
-draft/temp/temp.deduct.general-13.accept.cpp 'template' not supported yet
-draft/temp/temp.deduct.general-14.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-10.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-11.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-13.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.deduct.type-4.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-5.accept.cpp 'template' not supported yet
-draft/temp/temp.deduct.type-6.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-8.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-9.accept.cpp 'template' not supported yet
 draft/temp/temp.dep.expr-1.accept.cpp 'struct' not supported yet
@@ -267,7 +243,6 @@ draft/temp/temp.dep.namespace-1.accept.cpp preprocessing directives are not supp
 draft/temp/temp.dep.splice-1.accept.cpp 'template' not supported yet
 draft/temp/temp.dep.splice-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.dep.type-2.accept.cpp 'template' not supported yet
-draft/temp/temp.dep.type-4.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/temp/temp.dep.type-5.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/temp/temp.dep.type-6.accept.cpp 'template' not supported yet
 draft/temp/temp.expl.spec-3.reject.cpp errors elsewhere: 'template' not supported yet
@@ -277,7 +252,6 @@ draft/temp/temp.expl.spec-8.accept.cpp 'template' not supported yet
 draft/temp/temp.expl.spec-9.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.explicit-1.accept.cpp 'template' not supported yet
 draft/temp/temp.explicit-2.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.explicit-3.accept.cpp 'template' not supported yet
 draft/temp/temp.friend-1.accept.cpp 'template' not supported yet
 draft/temp/temp.friend-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.func.order-6.accept.cpp 'template' not supported yet
@@ -289,15 +263,12 @@ draft/temp/temp.inst-7.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.local-2.accept.cpp 'template' not supported yet
 draft/temp/temp.local-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.local-5.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.mem-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.mem-3.accept.cpp 'template' not supported yet
 draft/temp/temp.mem-6.accept.cpp 'struct' not supported yet
 draft/temp/temp.mem.enum-1.accept.cpp 'template' not supported yet
 draft/temp/temp.names-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/temp/temp.names-3.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/temp/temp.names-4.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.names-5.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.param-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.param-2.accept.cpp 'class' not supported yet
 draft/temp/temp.param-4.reject.cpp errors elsewhere: 'using' not supported yet
 draft/temp/temp.param-7.accept.cpp 'template' not supported yet
@@ -312,16 +283,12 @@ draft/temp/temp.spec.partial.member-2.accept.cpp 'template' not supported yet
 draft/temp/temp.spec.partial.order-1.accept.cpp 'template' not supported yet
 draft/temp/temp.static-2.accept.cpp a non-static data member cannot be an array of unknown bound (#1773)
 draft/temp/temp.variadic-4.accept.cpp 'auto' not supported yet
-draft/temp/temp.variadic-8.accept.cpp 'template' not supported yet
-own/defaulted-comparison/template-friend.run.cpp 'default' is not supported yet (#295)
 own/three-way-comparison/defaulted-mixed.run.cpp no matching constructor: a conversion function between classes (#339)
 own/three-way-comparison/implicit-equality.run.cpp invalid operands: the '==' a defaulted '<=>' declares implicitly (#1196)
 own/function-pointers/iota-template-argument.run.cpp function pointers and references as constant template arguments (#406)
 own/local-classes/enclosing-types.run.cpp 'enum' is not supported yet: block-scope enumerations (#1442)
-own/local-classes/implicit-copy.run.cpp defaulted copy assignment of 'Box' is unsupported for this operation (#360)
 own/local-classes/nested-class.run.cpp expected a type specifier: a member class defined in the block (#1443)
 own/local-classes/virtual-functions.run.cpp 'virtual' is not supported yet: local dynamic classes (#1155)
-own/templates/c2-distinct-types.reject.cpp a namespace-scope reference bound to a variable is not a constant initializer yet, for any class (#367)
 own/templates/variable-ttp-argument.accept.cpp explicit variable template template parameters are not supported yet (#2275)
 own/templates/variable-ttp-default.accept.cpp default variable template template parameters are not supported yet (#2275)
 # AArch64 Linux (linux-arm64: natively, or `tools/test --target aarch64-unknown-linux-gnu`, #1991).

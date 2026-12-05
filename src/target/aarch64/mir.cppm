@@ -64,6 +64,7 @@ export struct UnwindInvoke {
   ir::NodeId call;
   ir::BlockId landing;
   bool handler = false;
+  std::uint32_t chain = 0;  // an `unwind_br`'s handler chain (`CallSite::chain`)
 };
 
 export struct MFunction {

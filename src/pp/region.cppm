@@ -70,6 +70,9 @@ struct MacroDef {
   bool function_like = false;
   bool variadic = false;
   std::vector<u32> params;  // `Spellings` ids; `__VA_ARGS__` is not listed
+  // A GNU named variadic parameter (`rest...`, docs/EXTENSIONS.md): the spelling that stands for
+  // the variable arguments in place of `__VA_ARGS__`, not listed in `params` either.
+  std::optional<u32> va_name;
   // The replacement list: tokens with their spelling offsets in `file`. `space_before` records
   // whitespace before a token ([cpp.replace.general]/2 compares it), never for the first.
   std::vector<Tok> body;
@@ -88,7 +91,8 @@ struct MacroDef {
   // [cpp.replace.general]/2: the same parameters and replacement list, whitespace separations
   // compared by presence.
   bool same_as(const MacroDef& o) const {
-    if (dynamic != o.dynamic || function_like != o.function_like || variadic != o.variadic || params != o.params)
+    if (dynamic != o.dynamic || function_like != o.function_like || variadic != o.variadic || params != o.params ||
+        va_name != o.va_name)
       return false;
     if (body.size() != o.body.size()) return false;
     for (std::size_t i = 0; i < body.size(); ++i) {
@@ -163,6 +167,14 @@ struct Diag {
   // the #line gave one; 0 when there was none.
   u32 presumed_line = 0;
   std::optional<u32> presumed_name;
+  struct MacroArity {
+    u32 name;
+    TokLoc definition;
+    std::optional<TokLoc> written_call;
+    bool variadic;
+    bool operator==(const MacroArity&) const = default;
+  };
+  std::optional<MacroArity> macro_arity = std::nullopt;
   bool operator==(const Diag&) const = default;
 };
 
@@ -253,8 +265,10 @@ struct Region {
   std::vector<std::string> file_names;
   // The expansions `TokLoc::expansion` indexes; [0] is unused.
   std::vector<Expansion> expansions{Expansion{}};
-  // Directive messages keyed by text fingerprint, independent of session spelling numbers.
-  std::vector<std::pair<Fp128, std::string>> directive_messages;
+  // Spelled diagnostics keyed by text fingerprint, independent of session spelling numbers.
+  std::vector<std::pair<Fp128, std::string>> diagnostic_texts;
+  // Function-like macro names still in the token stream after a failed arity check.
+  std::vector<TokLoc> unexpanded_macro_calls;
   // Engine trace details, rendered while the source files of this preprocessing run are open.
   std::string error_details;
   // Token ranges where a pack pragma can change a record's layout. Layout still uses its

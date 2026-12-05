@@ -149,13 +149,19 @@ struct Call {
 };
 
 // A single-object new-expression ([expr.new]): allocation is sequenced before initialization.
-// If the initialization throws, the usual sized `deallocation` function releases the storage
-// ([expr.new]/28); none for a placement new so far (#1135).
+// `allocation` calls the selected allocation function with the size, then the new-placement's
+// arguments, if `placement`. A non-allocating form ([new.delete.placement]) reuses the storage it
+// is given. Any other allocation function with a non-throwing exception specification may return
+// null, and the object is then not initialized ([expr.new]/20). `deallocation` is the matching
+// deallocation function an exception from the initialization calls ([expr.new]/28), none when
+// there is none: the usual sized function without a new-placement; a placement form's is not
+// called yet (#1135).
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
   bool placement = false;
+  bool reuses_storage = false;
   EntityId deallocation = EntityId::none;
 };
 
@@ -172,15 +178,16 @@ struct DeleteObject {
 
 // One-dimensional array new ([expr.new]). The bound is converted to size_t, a literal when sema
 // folded written literal arithmetic, and the initializer describes each element. A cookie-free
-// allocation calls the usual operator new[] `allocation` (none: not supported yet) for bound ×
-// `element_size` bytes, or for SIZE_MAX bytes past that product's range, which no allocation
-// can satisfy ([expr.new]/9).
+// allocation is the call `allocation` (none: not supported yet) of the selected operator new[]:
+// its first argument is the element size, a literal, and the rest are the new-placement's. The
+// function receives bound × element size bytes instead, or SIZE_MAX bytes past that product's
+// range, which no allocation can satisfy ([expr.new]/9). A non-throwing allocation function may
+// return null, and the elements are then not initialized ([expr.new]/20).
 struct NewArray {
   ExprInfo info;
   [[=sequenced(0)]] Child bound;
-  [[=sequenced(1)]] Child element_init;
-  EntityId allocation = EntityId::none;
-  u32 element_size = 0;
+  [[=sequenced(1)]] Child allocation;
+  [[=sequenced(2)]] Child element_init;
 };
 
 // Array delete ([expr.delete]) preserves the typed pointer operand and the usual unsized deallocator.
@@ -197,6 +204,25 @@ enum class BuiltinOp : u8 {
   // GNU type-generic bit operations on the operand's own integer type, as int. `ctzg` and `clzg`
   // take a second, `int` operand when the call gives a fallback for zero.
   ctzg, clzg, popcountg, parityg, ffsg, clrsbg,
+  // GNU classification of a floating operand, as int: `fp_classify` takes the five `int` results
+  // for NaN, infinite, normal, subnormal and zero first, then the operand.
+  fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
+  // The `<math.h>` comparison macros on two operands of one floating type, as int.
+  fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered,
+  // `__builtin_clear_padding(p)`: the first operand is the pointer and the second the pointee's
+  // alignment; the rest are `size_t` literals, in threes, each a byte offset, a byte count and
+  // the mask of the bits to clear in each byte.
+  clear_padding,
+  // `__builtin_return_address(n)` and `__builtin_frame_address(n)`: the one operand is the level
+  // `n`, an `unsigned int` literal.
+  return_address, frame_address,
+  // `__builtin_coro_*` on a coroutine frame's header (`CoroutineFrameHeader`, #318). Each takes the
+  // frame (or, for `coro_promise`, the frame or the promise) as a `void*`, then a `ptrdiff_t`
+  // literal: the byte offset of the word it reads (`coro_done`: the resume function, which is null
+  // once the coroutine is suspended at its final suspend point; `coro_resume`, `coro_destroy`: the
+  // function they call with the frame), or for `coro_promise` the signed offset from its operand to
+  // the result.
+  coro_done, coro_resume, coro_destroy, coro_promise,
 };
 struct BuiltinCall {
   ExprInfo info;
@@ -622,6 +648,9 @@ struct MemberInit {
   // A variant member of the anonymous union `field` holds ([class.union.anon]): its index in
   // that union, which this initializes, with `type` its type; ~0u for `field` itself.
   u32 variant = ~0u;
+  // With `field` ~0u: 1 for the virtual base of class `type`, 0 for the direct nonvirtual base.
+  // A class can have both (#2511).
+  u32 virtual_ = 0;
 };
 
 // A delegating constructor initializes the same complete object before its body ([class.base.init]).
@@ -639,6 +668,7 @@ struct DestroyMember {
   u32 field;
   QualType type;  // the member's declared type; an array's elements are destroyed last first
   EntityId destructor;
+  u32 virtual_ = 0;  // with `field` ~0u, as for `MemberInit`
 };
 
 // The dynamic initialization of a namespace-scope variable ([basic.start.dynamic]), a statement
@@ -677,11 +707,16 @@ struct Attribute {
   ChildList args;
 };
 
-// [expr.throw]: a rethrow has no operand.
+// [expr.throw]: a rethrow has no operand. A class exception object's operand is its
+// copy-initialization ([except.throw]/3), and `destructor` the destructor it potentially invokes
+// (none when trivial). `staged` 1 marks a trivial one-field class built in a temporary and copied
+// into the runtime's storage; otherwise the object is built in place.
 struct Throw {
   ExprInfo info;
   [[=sequenced]] Child operand;
-  EntityId exception_class = EntityId::none;  // a certified class exception object
+  EntityId exception_class = EntityId::none;
+  EntityId destructor = EntityId::none;
+  u32 staged = 0;
 };
 
 // [except.pre], [except.handle]: the protected block and its ordered handlers.
