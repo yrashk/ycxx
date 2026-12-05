@@ -1173,6 +1173,26 @@ auto Sema::empty_list_ics(QualType object) -> std::optional<Ics> {
   return Ics{true, Ics::user_defined};
 }
 
+// [over.ics.list]/7, [over.match.list]/1.2: a class whose list-initialization selects no
+// initializer-list constructor converts the list by the constructor it selects, a user-defined
+// conversion. Where `constructor_ics` cannot tell without deduction (a class template
+// specialization, constructor templates, or class-valued clauses, as `std::pair`'s
+// `{k, Counted(v)}`), a trial copy-list-initialization decides, as `converting_constructor_ics`
+// does for one argument. A failure it cannot classify leaves the list unranked. The demands the
+// trial made are discarded: the initialization it stands for is not performed.
+auto Sema::list_constructor_ics(const Braced& list, QualType object) -> std::optional<Ics> {
+  if (types().is_dependent(object) ||
+      std::ranges::any_of(list.clauses, [&](const Braced::Clause& c) { return c.list || !c.expr.ok() || dependent(c.expr); }))
+    return std::nullopt;
+  const auto demanded = demands.size();
+  const PointerConversion r =
+      trial_initialization([&] { return list_init(object_unqualified(object), list, Construction::copy_list); });
+  demands.erase(demands.begin() + static_cast<std::ptrdiff_t>(demanded), demands.end());
+  if (r == PointerConversion::yes) return Ics{true, Ics::user_defined};
+  if (r == PointerConversion::no) return Ics{};
+  return std::nullopt;
+}
+
 auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics> {
   const bool flat = std::ranges::none_of(list.clauses, [](const Braced::Clause& c) { return c.list || c.designated; });
   const QualType object = types().referee(parameter);
@@ -1218,7 +1238,19 @@ auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics
       if (auto by_default = empty_list_ics(object)) return by_default;
     std::vector<Ex> args;
     for (const Braced::Clause& c : list.clauses) args.push_back(c.expr);
-    return constructor_ics(args, object, Construction::copy_list);
+    if (auto by_constructor = constructor_ics(args, object, Construction::copy_list)) return by_constructor;
+    return list_constructor_ics(list, object);
+  }
+  // The same with a class-valued clause, unless the list is a single clause of the class or a
+  // derived class, which converts as that clause does ([over.ics.list]/2).
+  if (types().is_class(object) && has_user_ctors(object) &&
+      std::ranges::none_of(list.clauses, &Braced::Clause::designated) &&
+      !(list.clauses.size() == 1 && !list.clauses.front().list && list.clauses.front().expr.ok() &&
+        types().is_class(list.clauses.front().expr.type()) &&
+        (same_unqualified(list.clauses.front().expr.type(), object) || base_depth(list.clauses.front().expr.type(), object)))) {
+    if (types().is_reference(parameter) && !types().rec(parameter).rvalue_ref && object_cv(object) != Cv::const_)
+      return Ics{};
+    return list_constructor_ics(list, object);
   }
   // [over.ics.list]/10: a scalar from `{}` is the identity conversion, from `{e}` e's conversion.
   // Narrowing does not affect the sequence; it makes the selected initialization ill-formed.
@@ -1238,7 +1270,16 @@ auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics
   // its field, a nested list by its own list-initialization; the field conversions establish
   // viability, and neither their ranks nor narrowing rank the list.
   const EntityId entity = types().class_of(object);
-  if (w_->entities.rec(entity).templ != EntityId::none) return std::nullopt;
+  const bool single_class_clause = list.clauses.size() == 1 && !list.clauses.front().list &&
+                                   list.clauses.front().expr.ok() && types().is_class(list.clauses.front().expr.type());
+  // A class template specialization, its constructors or fields known once it is instantiated:
+  // the trial list-initialization instantiates it and decides.
+  if (w_->entities.rec(entity).templ != EntityId::none) {
+    if (single_class_clause) return std::nullopt;
+    if (types().is_reference(parameter) && !types().rec(parameter).rvalue_ref && object_cv(object) != Cv::const_)
+      return Ics{};
+    return list_constructor_ics(list, object);
+  }
   const ClassRec* record = class_rec(entity);
   if (!record || record->union_ || record->closure || record->user_ctors || !record->bases.empty() ||
       !std::ranges::all_of(record->fields, [&](const FieldRec& f) {
@@ -1901,14 +1942,11 @@ auto Sema::operand_throwing(Ex operand, bool result_destroyed) -> Throwing {
     }
     if (node.is<ast::AssignmentCall>()) return function_throwing(node.get<ast::AssignmentCall>().function);
     if (node.is<ast::CtorCall>()) return function_throwing(node.get<ast::CtorCall>().ctor);
-    // [except.spec], [expr.new]: array allocation calls the usual global operator new[], which
-    // syntax-only analysis selects without naming it. The visitor still checks the operands.
-    if (node.is<ast::NewArray>()) {
-      const EntityId allocation = node.get<ast::NewArray>().allocation;
-      return function_throwing(allocation != EntityId::none
-                                   ? allocation
-                                   : w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity);
-    }
+    // [except.spec], [expr.new]: array allocation calls its operator new[], a child call the
+    // visitor checks with the operands, or the usual global one where syntax-only analysis
+    // selects it without naming it.
+    if (node.is<ast::NewArray>() && node.get<ast::NewArray>().allocation.id == NodeId::none)
+      return function_throwing(w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity);
     if (node.is<ast::DeleteObject>()) {
       // [expr.unary.noexcept]: the destructor is potentially invoked, then the deallocation.
       const auto d = node.get<ast::DeleteObject>();
@@ -2655,6 +2693,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     const ExprInfo info{result, ValueCategory::prvalue, 0};
     return node(ast::BuiltinCall{info, op, b_->list(children)}, begin, end, info);
   }
+  if (b.function == clear_padding) return builtin_clear_padding(args, begin, end);
   if (b.function == constant_p) {
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
     return builtin_constant_probe(args.front(), begin, end);
@@ -2729,6 +2768,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case constant_p:
     case add_overflow:
     case mul_overflow:
+    case clear_padding:
     case nansl: std::unreachable();  // Handled before floating type selection.
     case inf:
     case huge_val:
@@ -3735,6 +3775,122 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
   Viable& chosen = viable[*best];
   return ConversionChoice{.member = chosen.member, .args = std::move(chosen.args), .ambiguous = false,
                           .owner = chosen.owner, .ambiguous_lookup = chosen.ambiguous_lookup};
+}
+
+// `__builtin_clear_padding(p)` (docs/EXTENSIONS.md): sets to zero each bit of `*p` that is not a
+// value bit of its type, as GCC 16 and Clang 23 do. The bits are known here from the layout, so
+// the call carries them as runs of bytes, each with the mask of the bits it clears.
+auto Sema::builtin_clear_padding(std::span<const Ex> args, u32 begin, u32 end) -> Ex {
+  const Ex invalid{NodeId::none, begin, end};
+  const QualType result = builtin(Builtin::void_);
+  if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return invalid;
+  if (dependent(args.front())) return dependent_node({args.front()}, begin, end, result);
+  const Ex pointer = rvalue(args.front());
+  if (!pointer.ok()) return invalid;
+  const QualType type = types().canonical(pointer.type());
+  const QualType object = types().is_pointer(type) ? types().canonical(types().rec(type).inner) : type;
+  const auto reject = [&] {
+    diag(args.front().begin, Diag::builtin_clear_padding_operand, pointer.type());
+    return invalid;
+  };
+  if (!types().is_pointer(type) || Types::is_const(object) || !types().is_object(object) || !is_complete(object))
+    return reject();
+  const QualType element = Types::unqualified(types().canonical(types().innermost_array_element(object)));
+  if (types().is_class(element)) {
+    const ClassRec* record = class_rec(types().class_of(element));
+    const auto copyable = record ? record->trivially_copyable(compatibility()) : std::nullopt;
+    if (!copyable || !*copyable) return reject();
+  }
+  const auto size = layout_of(object, false);
+  const auto align = layout_of(object, true);
+  std::vector<u8> value(size.value_or(0), 0);
+  if (!size || !align || !value_bits(object, 0, value)) {
+    diag(begin, Diag::builtin_clear_padding_layout, object);
+    return invalid;
+  }
+  const QualType size_type = builtin(w_->target.size_type);
+  const auto constant = [&](u64 n) { return at(literal(size_type, w_->values.integer(size_type, n), ValueCategory::prvalue, begin, end), begin); };
+  std::vector<Child> children{at(pointer, begin), constant(*align)};
+  for (u64 i = 0; i < value.size();) {
+    const u8 clear = u8(~value[i]);
+    u64 n = 1;
+    while (i + n < value.size() && u8(~value[i + n]) == clear) ++n;
+    if (clear != 0) {
+      children.push_back(constant(i));
+      children.push_back(constant(n));
+      children.push_back(constant(clear));
+    }
+    i += n;
+  }
+  const ExprInfo info{result, ValueCategory::prvalue, 0};
+  return node(ast::BuiltinCall{info, ast::BuiltinOp::clear_padding, b_->list(children)}, begin, end, info);
+}
+
+// Marks in `value` the value bits of an object of type `type` at byte `offset`: a union's
+// members' together, a class's subobjects' and bit-fields', an array's elements', and each
+// scalar's but the x87 format's six bytes of tail ([basic.types.general]/4).
+bool Sema::value_bits(QualType type, u64 offset, std::vector<u8>& value) {
+  Types& ts = types();
+  type = Types::unqualified(ts.canonical(type));
+  const auto size = layout_of(type, false);
+  if (!size || offset + *size > value.size()) return false;
+  const auto mark = [&](u64 from, u64 bytes) {
+    for (u64 i = 0; i < bytes; ++i) value[from + i] = 0xff;
+  };
+  if (ts.is_array(type)) {
+    const QualType element = ts.canonical(ts.rec(type).inner);
+    const auto element_size = layout_of(element, false);
+    if (!element_size || *element_size == 0) return false;
+    for (u64 at = 0; at < *size; at += *element_size)
+      if (!value_bits(element, offset + at, value)) return false;
+    return true;
+  }
+  if (!ts.is_class(type)) {
+    if (ts.is_floating(type) && ast::float_format(ins(), w_->target, type) == ast::FloatFormat::x87_extended) {
+      mark(offset, 10);
+      return true;
+    }
+    mark(offset, *size);
+    return true;
+  }
+  const EntityId cls = ts.class_of(type);
+  const ClassRec* record = class_rec(cls);
+  const auto layout = class_layout(cls);
+  if (!record || !record->defined || !layout || layout->offsets.size() != record->fields.size() ||
+      layout->base_offsets.size() != record->bases.size())
+    return false;
+  for (std::size_t i = 0; i < record->bases.size(); ++i) {
+    if (record->bases[i].virtual_) return false;
+    if (!value_bits(ts.class_type(record->bases[i].cls), offset + layout->base_offsets[i], value)) return false;
+  }
+  for (std::size_t i = 0; i < record->fields.size(); ++i) {
+    const FieldRec& field = record->fields[i];
+    const u64 at = offset + layout->offsets[i];
+    if (unnamed_bit_field(field)) continue;  // not a member: its bits are padding ([class.bit])
+    if (const ast::BitField bits = i < layout->bit_fields.size() ? layout->bit_fields[i] : ast::BitField{}) {
+      // The bits past the width of a wide bit-field's type are padding ([class.bit]/1).
+      const auto field_size = layout_of(field.type, false);
+      if (!field_size) return false;
+      const u64 width = std::min<u64>(bits.width, *field_size * 8);
+      for (u32 k = 0; k < width; ++k) {
+        const u64 bit = u64(bits.shift) + k;
+        if (at + bit / 8 >= value.size()) return false;
+        value[at + bit / 8] |= u8(1u << (bit % 8));
+      }
+      continue;
+    }
+    if (ts.is_reference(field.type)) {
+      mark(at, w_->target.pointer_size);
+      continue;
+    }
+    if (field.no_unique_address && ts.is_class(field.type)) {
+      const auto empty = class_is_empty(ts.class_of(field.type));
+      if (!empty) return false;
+      if (*empty) continue;
+    }
+    if (!value_bits(field.type, at, value)) return false;
+  }
+  return true;
 }
 
 }  // namespace ycxx::sema

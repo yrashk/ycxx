@@ -631,6 +631,21 @@ limits = "arm64 Darwin leaves the macro undefined until its frames have landing 
 evidence = ["tests/own/pp/predefined-exceptions-linux.pp.cpp", "tests/own/pp/predefined-exceptions-aarch64-linux.pp.cpp", "tests/own/pp/predefined-exceptions-disabled.pp.cpp", "tests/own/pp/predefined-exceptions-darwin.accept.cpp", "tests/daemon/no_exceptions.py"]
 
 [[divergence]]
+id = "noexcept-try-terminate"
+status = "shared"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "[except.spec]/5, [except.terminate]/2, [except.handle]/7, #2454"
+prior = "A noexcept function's try block could have only catch (...), which takes every exception."
+spec = "In a noexcept function, an exception from a try block that none of the function's handlers takes lands, runs no destructors, enters the exception's catch (`__cxa_begin_catch`) and calls std::terminate, so a terminate handler sees it as the current exception. An exception from outside every try block terminates in the personality's search phase, as before."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 13.3 destroys the frame's objects and then calls std::terminate with no active exception (libstdc++'s handler prints 'terminate called without an active exception')."
+clang_observed = "Clang 18.1.3 calls std::terminate with the exception active (libstdc++'s handler prints 'terminate called after throwing an instance of ...')."
+probe = "int f(int) noexcept; // try { throw B{}; } catch (A&) {} inside f, called through a non-noexcept pointer"
+limits = "Whether the stack is unwound before std::terminate is implementation-defined ([except.terminate]/2), and so is what the terminate handler can observe. GCC mode keeps ycxx's shape."
+evidence = ["tests/own/block-try-catch/class-handler-noexcept.run.cpp", "tests/own/block-try-catch/noexcept-escape.run.cpp"]
+
+[[divergence]]
 id = "preprocessor-text-format"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -858,7 +873,7 @@ prior = "Omit constraints from symbols, matching the Darwin Clang oracle recorde
 spec = "Use the current Itanium proposal for supported template-head and trailing Q constraints and the Tk prefix for a constrained parameter."
 gcc = "Use the current primary encoding. Qualified concept expressions use unqualified names and converted arguments. A bare boolean template-parameter constraint is omitted as in GCC 16.2."
 clang = "Use the Q and Tk encodings tested against upstream Clang 23.1.6, with qualified concept names and written arguments."
-limits = "The Itanium proposal is open. The interoperable cases are the concept names, literals, parameters, logical combinations, and written expression forms specified in this table. The vendor encoding keeps other retained clauses distinct. Builtin emission diagnostics and nested-name rules have their own entries."
+limits = "The Itanium proposal is open. The interoperable cases are the concept names, literals, parameters, logical combinations, and written expression forms specified in this table. The vendor encoding keeps other retained clauses distinct, including an atom whose value-dependent template argument has no dependent value form (`bc<T() == T::value>::value`, #209). Builtin emission diagnostics and nested-name rules have their own entries."
 evidence = ["docs/design/ast.md", "tests/own/templates/c6-overloads.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
@@ -1178,6 +1193,44 @@ static_assert(__builtin_is_virtual_base_of(Direct, Child));
 static_assert(!__builtin_is_virtual_base_of(Parent, Child));
 '''
 evidence = ["tests/own/virtual-bases/virtual-base-of-virtual-ancestor.accept.cpp", "tests/daemon/compatibility.py", "docs/EXTENSIONS.md", "https://github.com/yrashk/ycxx/issues/310", "GCC 16.2 and upstream Clang 23.1.6 syntax probes, with both result assertions and both Clang targets"]
+
+[[divergence]]
+id = "virtual-base-construction-tables"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "Itanium C++ ABI §2.6.2-§2.6.4, [class.cdtor]/4, #1780, #2489"
+prior = "Classes with polymorphic virtual bases were not constructed natively."
+spec = "A construction table group (_ZTC) has Clang's shape. In a group for a virtual base of the complete class, the primary table has that base's vcall offsets. Destructor entries name D1 and D0 and their thunks. The VTT points into that shape."
+gcc = "Same as spec. GCC 16.2 omits those vcall offsets, so its VTT points 16 bytes earlier into such a group. It also writes null words for every destructor entry of a construction table. Matching it is #2489."
+clang = "Same as spec."
+limits = "Mixing is link-safe. Each compiler's VTT points into its own construction groups, which have no external layout dependence, and every unit that emits a class's VTT emits all its construction groups (§2.6.2: constructors use the VTT rather than assuming a construction table exists). The design check for #1780 step 3 (Fable) found the difference."
+probe = '''
+struct X { virtual int x(); int xv; };
+struct A { virtual int f(); int a; };
+struct V : X, virtual A { int f() override; int v; };
+struct W : virtual A, virtual V { int f() override; int w; W(); };
+int X::x() { return 0; } int A::f() { return 0; } int V::f() { return 1; } int W::f() { return 2; } W::W() {}
+'''
+evidence = ["tests/own/virtual-bases/vcall-peer.run.cpp", "tests/own/virtual-bases/polymorphic.run.cpp", "https://github.com/yrashk/ycxx/issues/2489", "GCC 16.2 and Clang 23 table dumps of _ZTC1W32_1V and _ZTT1W"]
+
+[[divergence]]
+id = "vcall-offset-order"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "Itanium C++ ABI §2.5.3 category 3, #1780"
+prior = "Classes with polymorphic virtual bases were not constructed natively."
+spec = "A virtual base's vcall offsets come in this order, one per signature: its primary base's whole list, its own virtual functions, then each other nonvirtual dynamic base's whole list, recursively. The ABI's text orders the non-primary bases' functions in inheritance graph preorder instead. Both compilers recurse, and the offsets are in externally named tables, so every mode follows them."
+gcc = "Same as spec."
+clang = "Same as spec."
+probe = '''
+struct X { virtual int x(); int xv; };
+struct NP { virtual int np(); int a; };
+struct N2 { virtual int n2(); int a; };
+struct N : NP, N2 { virtual int n(); int n2() override; int nv; };
+struct K : X, N { int k; };
+struct W : virtual K { int w; W(); int np() override; int n() override; int n2() override; };
+'''
+evidence = ["tests/own/virtual-bases/vcall.run.cpp", "GCC 16.2 and Clang 23 dumps of _ZTV1W: the thunks _ZTvn16_n32_N1W2npEv, _ZTvn16_n40_N1W1nEv and _ZTvn16_n48_N1W2n2Ev"]
 
 [[divergence]]
 id = "layout-compatible-member-alignment"
@@ -2610,7 +2663,7 @@ gcc = "Write `Dt <expression> E`, and use the expression's type when it is known
 clang = "Same as spec."
 gcc_observed = "GCC 16.2.0 on arm64 Darwin: `template <auto X, class = decltype(X)> struct cw; template <class T> cw<(+T::value)> plus(T);` is `_Z4plusI1CE2cwIXpssrT_5valueEDtpssrS2_5valueEES2_`, and `template <int N> cw<N * 2 + 1> linear();` is `_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEiEv`."
 clang_observed = "Upstream Clang 23.1.5 and Apple Clang 21 on arm64 Darwin: `_Z4plusI1CE2cwIXpssrT_5valueEDTpssrS2_5valueEES2_` and `_Z6linearILi5EE2cwIXplmlT_Li2ELi1EEDTplmlT_Li2ELi1EEEv`. The template argument itself (`X <expression> E`) is the same in both oracles."
-limits = "An unqualified member of the current instantiation (`value` inside a class template) as an operand is not represented, so `constant_wrapper::operator=` still reports it unsupported (#1775). Operands are qualified names, template parameters, literals and named variables; calls, casts, conditionals and subscripts are not (#209)."
+limits = "An unqualified member of the current instantiation (`value` inside a class template) as an operand is not represented, so `constant_wrapper::operator=` still reports it unsupported (#1775). Operands are qualified names, template parameters, literals, named variables, `sizeof(T)` and `alignof(T)`, and conditionals with integral alternatives (`gcc-conditional-argument-inversion`); casts and subscripts are not (#209)."
 probe = '''
 template <auto X, class = decltype(X)> struct cw { static constexpr auto value = X; };
 struct C { static constexpr int value = 3; };
@@ -2661,6 +2714,43 @@ struct B {
 int use() { B b; return b.c(1) + b.g(1); }
 '''
 evidence = ["tests/own/trailing-return-decltype/this-members.run.cpp", "tests/own/trailing-return-decltype/this-members.reject.cpp", "tests/own/trailing-return-decltype/this-symbols.run.cpp"]
+
+[[divergence]]
+id = "gcc-conditional-argument-inversion"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "[temp.arg.nontype]/1, [expr.cond], [temp.over.link]/5, Itanium C++ ABI §5.1.6, #209"
+prior = "A conditional template argument in a function template's signature was rejected as unsupported unless its alternatives were constants, so `<span>`'s `as_bytes` (`span<const byte, E == dynamic_extent ? dynamic_extent : sizeof(T) * E>`) stopped `<span>`, `<mdspan>` and `<spanstream>`."
+spec = "Mangle the conditional as written: `qu <condition> <then> <else>`. Each specialization substitutes the condition and evaluates only the chosen alternative."
+gcc = "Where GCC was observed to rewrite the conditional, write it as GCC does. That applies to a conditional that is a whole template argument, or the false alternative of one it rewrites, when the true alternative names a variable, the false one is an operator expression, `sizeof`, `alignof`, a call or such a conditional, the condition is a comparison, `!`, `&&` or `||`, and no operand names a dependent member. GCC then inverts the condition and swaps the alternatives. A comparison inverts (`eq`/`ne`, and for non-floating operands `lt`/`ge`, `gt`/`le`), `!c` becomes `c`, and `&&` and `||` follow De Morgan's laws with `nt` on an operand that does not invert."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on x86_64 Linux: `template <class T, size_t E> sp<const char, E == dynamic_extent ? dynamic_extent : sizeof(T) * E> as_bytes(sp<T, E>);` is `_Z8as_bytesIiLm3EE2spIKcXquneT0_L_Z14dynamic_extentEmlstT_T0_L_Z14dynamic_extentEEES0_IS2_XT0_EE`. `E < 4 && !(E == 1) ? dynamic_extent : E * 2` is `quoogeT0_Li4EeqT0_Li1EmlT0_Li2EL_Z14dynamic_extentE`. Conditionals with a literal, a template parameter or `T::v` as an alternative, a dependent member in the condition, or a plain `E` as the condition are written as in Clang, and so is a conditional that is an operand of an operator (`(E == 1 ? D : sizeof(T)) + 1`) or the condition or true alternative of another. A floating `<` is not inverted, but a floating `==` is."
+clang_observed = "Upstream Clang 23.1.5 on x86_64 Linux: `_Z8as_bytesIiLm3EE2spIKcXqueqT0_L_Z14dynamic_extentEL_Z14dynamic_extentEmlstT_T0_EES0_IS2_XT0_EE` and `quaaltT0_Li4EnteqT0_Li1EL_Z14dynamic_extentEmlT0_Li2E`. Both oracles agree on `E > 2 ? E : 2` (`qugtT0_Li2ET0_Li2E`) and on every conditional whose true alternative is not a variable."
+limits = "GCC folds further than this rule models. `E == 1 ? K : E * K` becomes `E * K`, and `(E > 1) == true` as a condition becomes `E > 1` before it is inverted. Below a rewritten conditional, GCC also rewrites a false alternative whose true one is a literal (`E == 1 ? D : (E == 2 ? 5 : (E == 3 ? D : sizeof(T)))`), and converts that literal (`Lm5E`). ycxx writes those as the rule gives, so a gcc-mode symbol can differ from GCC's for them. Some conditionals are still unsupported (#209): those whose alternatives have a dependent or class type, which includes a unary operator on a parameter (`-E`) and `T::v`, and those with a non-dependent alternative other than a literal or a variable (`D + 0`)."
+probe = '''
+using size_t = decltype(sizeof 0);
+inline constexpr size_t dynamic_extent = size_t(-1);
+template <class T, size_t E> struct sp { static constexpr size_t extent = E; };
+template <class T, size_t E>
+sp<const char, E == dynamic_extent ? dynamic_extent : sizeof(T) * E> as_bytes(sp<T, E>) { return {}; }
+int use() { return int(as_bytes(sp<int, 3>{}).extent); }
+'''
+evidence = ["tests/daemon/compatibility.py", "tests/own/abi/conditional-signature-args.run.cpp", "tests/own/templates/conditional-signature-operands.run.cpp"]
+
+[[divergence]]
+id = "clang-nullptr-template-argument"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.arg.nontype]/1, Itanium C++ ABI §5.1.5.7 and §5.1.6, #2481"
+prior = "A null pointer or `std::nullptr_t` template argument had no symbol (\"a template argument that is not a type or an integer\"), so `template <class T, enable_if_t<C<T>, int>* = nullptr>` could not be emitted."
+spec = "A null object pointer argument is `L <pointer type> 0 E`, as a null function pointer is. A `std::nullptr_t` argument is the `nullptr` literal, `LDnE`."
+gcc = "Same as spec."
+clang = "A `std::nullptr_t` argument is `LDn0E`. Null pointer arguments follow spec."
+gcc_observed = "GCC 16.2.0 on x86_64 Linux: `template <class T, decltype(nullptr) P = nullptr> int g(T)` called as `g(1)` is `_Z1gIiLDnEEiT_`; `template <int* P = nullptr> int g()` is `_Z1gILPi0EEiv`."
+clang_observed = "Upstream Clang 23.1.5 on x86_64 Linux: `_Z1gIiLDn0EEiT_` and `_Z1gILPi0EEiv`."
+limits = "Pointer-to-member template parameters, and so their null values, are not supported yet (#411)."
+probe = 'template <class T, decltype(nullptr) P = nullptr> int g(T) { return 0; } int use() { return g(1); }'
+evidence = ["tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "subscript-expression-list"
@@ -2931,3 +3021,109 @@ clang = "Diagnose both bindings."
 gcc_observed = "GCC 16.2 accepts both pinned examples."
 clang_observed = "Clang 23 rejects both. Its defaulted-constructor diagnostic points to the initializer's declaration."
 evidence = ["tests/draft/class/class.base.init-5.reject.cpp", "tests/draft/class/class.base.init-8.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "unique-object-representations-members"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[meta.unary.prop] (has_unique_object_representations), [basic.types.general], [dcl.attr.nouniqueaddr], #328"
+prior = "`__has_unique_object_representations` answered only narrow character and floating types, and rejected every other type as unsupported."
+spec = "A reference member counts as pointer-sized value bits, an empty `[[no_unique_address]]` member as none, and a union's unnamed bit-field, which is not a member, is ignored. So `struct { int& r; }`, `struct { [[no_unique_address]] Empty e; int i; }` and `union { int a; unsigned : 8; }` have unique object representations. A class with a reference member is still trivially copyable; the draft does not say what a reference's representation is, and spec mode follows Clang."
+gcc = "A class with a reference member, or with an empty `[[no_unique_address]]` member first or last, and a union with an unnamed bit-field do not have unique object representations."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 answers false for the three classes on x86-64 Linux."
+clang_observed = "Clang 23.1.5 answers true for the three classes on x86-64 Linux."
+limits = "ycxx does not accept unnamed bit-fields yet (#307), so the union case is implemented but untested; tests/daemon/compatibility.py covers the reference and empty-member cases in each mode."
+probe = 'struct Empty {}; struct R { int& r; }; struct N { [[no_unique_address]] Empty e; int i; }; static_assert(__has_unique_object_representations(R) && __has_unique_object_representations(N));'
+evidence = ["tests/daemon/compatibility.py", "tests/own/builtins/unique-object-representations-scalars-classes.accept.cpp"]
+
+[[divergence]]
+id = "clear-padding-array"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "`__builtin_clear_padding` (docs/EXTENSIONS.md), #328"
+prior = "`__builtin_clear_padding` was not declared."
+spec = "`__builtin_clear_padding(p)` with `p` of type `T(*)[N]` clears the padding of each element, as it does for a member array."
+gcc = "Same as spec."
+clang = "Same as spec, a shared policy: `std::atomic` never names an array type, and clearing is what the builtin is for."
+gcc_observed = "GCC 16.2 clears the 3 tail bytes of each `struct { int a; char c; }` element through `IC(*)[2]`."
+clang_observed = "Clang 23.1.5 leaves all 16 bytes unchanged through `IC(*)[2]`, and clears them when the array is a member."
+probe = 'struct IC { int a; char c; }; void f(IC (*p)[2]) { __builtin_clear_padding(p); }'
+evidence = ["tests/own/builtins/clear-padding.run.cpp"]
+
+[[divergence]]
+id = "gnu-empty-throw-specification"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[except.spec], [diff.cpp17.except], #2117"
+prior = "throw () was reported as not supported."
+spec = "An extension in every mode (docs/EXTENSIONS.md): throw () is noexcept, as C++17 had it. The draft has no dynamic exception specification, so a conforming implementation diagnoses it; system headers rely on the extension."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -std=c++26 -Wall accepts void g() throw (); and static_assert(noexcept(S::f(1))) for a member declared throw (), without a diagnostic. It rejects throw (int): ISO C++17 does not allow dynamic exception specifications."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.5 with -std=c++26 -Wall accepts the same program without a diagnostic and rejects throw (int) under -Wdynamic-exception-spec as an error."
+limits = "Only the empty form. Diagnostics name it noexcept."
+probe = 'void g() throw (); static_assert(noexcept(g()));'
+evidence = ["tests/own/gnu-spellings/empty-throw-specification.run.cpp", "tests/own/gnu-spellings/dynamic-exception-specification.reject.cpp"]
+
+[[divergence]]
+id = "gnu-typeof"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.type.decltype], #2117"
+prior = "__typeof was an undeclared identifier."
+spec = "An extension in every mode (docs/EXTENSIONS.md): __typeof(e) is decltype(e) without a reference, its cv-qualifiers kept; __typeof(type-id) is the type."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -std=c++26 gives int for __typeof(i), __typeof((i)), __typeof(r) with int& r and __typeof(static_cast<int&&>(i)), const int for __typeof(c) with const int c, and int* for __typeof(int*). Plain typeof is rejected in -std=c++26 and accepted in -std=gnu++26."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.5 gives the same types; plain typeof is likewise GNU-mode only."
+limits = "A dependent __typeof in a function signature mangles as a __remove_reference_t transform of the decltype, not as GCC does."
+probe = 'int i; int& r = i; static_assert(__is_same(__typeof(r), int));'
+evidence = ["tests/own/gnu-spellings/typeof.run.cpp"]
+
+[[divergence]]
+id = "explicit-constructor-braced-argument"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "pending", clang = "pending" }
+reference = "[over.ics.list]/7, [over.match.list]/1, [over.best.ics]/4, #231"
+prior = "A braced argument to a class template specialization or a class with constructor templates was not ranked: '{' is not supported yet."
+spec = "Rank the list by the constructor that copy-list-initialization of the parameter would select; an explicit one makes that initialization ill-formed ([over.match.list]/1). Whether such a candidate stays viable is CWG 1228 territory."
+gcc = "Reports '{' is not supported yet: the trial copy-list-initialization (Sema::list_constructor_ics) does not classify the explicit-constructor failure."
+gcc_observed = "GCC 16.2 counts the explicit constructor template as a conversion, selects f(Ex) for f({1, 2}) and rejects it: converting to 'Ex' from initializer list would use explicit constructor."
+clang = "Same as gcc."
+clang_observed = "Clang 23.1.6 treats f(Ex) as not viable for the same call and reports no matching function, f(long) taking no two-element list."
+limits = "All three reject the probe; only the reason differs."
+probe = 'struct Ex { template <class T> explicit Ex(T, T) {} }; int f(Ex); int f(long); int g() { return f({1, 2}); }'
+evidence = ["GCC 16.2 and Clang 23.1.6 probes on #231"]
+
+[[divergence]]
+id = "constexpr-unknown-object-virtual-call"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[expr.const] (P2280, constexpr-unknown dynamic type), #2140, #2151"
+prior = "Every use of a class object not usable in constant expressions was unsupported in constant evaluation."
+spec = "Treat a namespace-scope class object or reference that is not usable in constant expressions, and a class reference parameter, as a specific object of constexpr-unknown dynamic type. Non-virtual member calls that read nothing are constant. A virtual call on it is not."
+gcc = "Same as spec while this compatibility behavior is pending."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 evaluates a virtual call on an extern const object of a polymorphic class with the declared type's final overrider. It rejects one through a reference parameter."
+clang_observed = "Clang 23.1.5 rejects the virtual call in both cases."
+evidence = ["tests/own/consteval/unknown-objects/virtual-object.reject.cpp", "tests/own/consteval/unknown-objects/calls.accept.cpp"]
+example = '''
+struct V { virtual constexpr int g() const { return 2; } };
+extern const V v;
+static_assert(v.g() == 2);  // GCC accepts; the draft and Clang reject
+'''
+
+[[divergence]]
+id = "explicit-instantiation-storage-class"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.explicit]/3, #2394"
+prior = "An explicit instantiation of a function was not supported: 'template' is not supported yet."
+spec = "Reject a storage class other than thread_local in an explicit instantiation, as for inline, constexpr and consteval."
+gcc = "Same as spec: accepting the ill-formed declaration buys no header compatibility."
+gcc_observed = "GCC 16.2 accepts extern template static int get<char>(char); silently. It rejects inline and constexpr with errors that -fpermissive downgrades."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.6 reports that an explicit instantiation cannot have a storage class."
+probe = 'template <class C> int get(C c) { return int(c); } extern template static int get<char>(char);'
+evidence = ["tests/own/explicit-instantiation/storage-class.reject.cpp"]
