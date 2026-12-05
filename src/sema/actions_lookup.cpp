@@ -24,6 +24,28 @@ bool Sema::is_function_pack_pattern(NameId name) {
   return types().kind(l.type) == TypeKind::pack_expansion;
 }
 
+auto Sema::function_pack_template_pack(NameId name) -> std::optional<PackRef> {
+  auto src = capture_source(name);
+  if (!src) return std::nullopt;
+  auto [ctx, key] = *src;
+  QualType type;
+  if (key & capture_bit) {
+    const u32 field = key & ~capture_bit;
+    if (ctx == 0 || field >= lambdas_[ctx - 1].fields.size()) return std::nullopt;
+    type = lambdas_[ctx - 1].fields[field].type;
+  } else {
+    type = (ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key]).type;
+  }
+  if (types().kind(type) != TypeKind::pack_expansion) return std::nullopt;
+  std::vector<std::pair<u16, u16>> refs;
+  templates().params_in(types().rec(type).inner, refs, false);
+  for (auto [d, i] : refs)
+    for (const auto& scope : template_scopes)
+      for (const ast::TemplateParamSema& p : scope)
+        if (p.depth == d && p.index == i && p.pack) return PackRef{d, i, {}};
+  return std::nullopt;
+}
+
 auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<u32> type_at, bool search_locals, std::optional<EntityId>* qualifier_namespace) -> std::optional<QualType> {
   // Innermost block first: a block-scope typedef-name, block using-declaration, or a local that hides the type.
   for (std::size_t d = search_locals ? scopes_.size() : 0; d-- > 0;) {
@@ -109,8 +131,7 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
       if (!elaborated && (name == static_initializer_name_ || own_initializer_static(name))) return std::nullopt;
       if (!elaborated && q_->dependent_member_using(current_class, name)) return std::nullopt;
       if (auto m = q_->earlier_member(name, elaborated)) {
-        if (m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_))
-          return std::nullopt;  // a member alias template, not a type
+        if (is_member_type_template(*m)) return std::nullopt;  // a member alias or class template, not a type
         if (m->kind == ast::DeclKind::type_alias && !aliases) return std::nullopt;
         if (m->kind == ast::DeclKind::enum_ || m->kind == ast::DeclKind::type_alias || m->kind == ast::DeclKind::class_)
           return m->type;
@@ -430,7 +451,7 @@ auto Sema::injected_class_template(NameId name, std::optional<u32> at, bool* hid
       auto m = cls == current_class ? q_->earlier_member(name) : q_->enclosing_earlier_member(cls, name, false);
       if (m && !(m->kind == ast::DeclKind::function && c.name == name)) {
         stop = true;
-        if (hidden && !(m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_))) *hidden = true;
+        if (hidden && !is_member_type_template(*m)) *hidden = true;
         return EntityId::none;
       }
     }
@@ -694,6 +715,21 @@ auto Sema::canonical_clang_class_argument(TemplateArg arg) -> TemplateArg {
 }
 
 auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at, bool directly_named, bool* alias_constraint_failed, bool replay_partial_alias, bool record_spelling) -> std::optional<QualType> {
+  // `cpv<Vs...>` for `template <class F, class... Vs>`: a pack expansion for a parameter that is
+  // not a pack. The specialization keeps the arguments as written until substitution matches
+  // them to the parameters ([temp.arg.general]/4, [temp.variadic]/5, #2577).
+  if (tmpl.kind == ast::DeclKind::class_) {
+    const auto params = ins().seqs.elements(tmpl.template_params);
+    Templates t = templates();
+    const auto written = t.flatten(args);
+    if (t.misplaced_expansion(params, written)) {
+      if (!t.expansion_prefix_fits(params, written)) {
+        diag(at, Diag::template_args_mismatch, w_->entities.rec(tmpl.entity).name);
+        return std::nullopt;
+      }
+      return types().class_type(class_specialization(tmpl.entity, written));
+    }
+  }
   auto full = template_arguments(tmpl, args, at);
   if (!full) return std::nullopt;
   if (tmpl.kind == ast::DeclKind::type_alias) {
@@ -708,6 +744,14 @@ auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const Template
     const auto diagnosed = diagnosed_constant_calls;
     const auto use = replaying_type_default ? AliasSubstitution::type_default : AliasSubstitution::ordinary;
     auto t = substitute_alias(tmpl, *full, bindings, at, use, replay_partial_alias);
+    // An argument naming a pack outside every expansion that the alias's type drops (`repeat<T, I>`
+    // of `using repeat = T`): the alias-id is still a pattern that names the pack
+    // ([temp.alias]/2, [temp.variadic]/5). It keeps its identity, a deferred alias, so the
+    // expansion enclosing it expands over the pack (#2575). It keeps the arguments as written:
+    // each element is converted to its parameter's type when it is substituted, as a written
+    // argument is, so `-1` for an `unsigned` parameter fails there.
+    if (t && drops_unexpanded_pack(*full, *t))
+      t = types().deferred_alias(tmpl.entity, args, *t, use == AliasSubstitution::type_default);
     // A producer body or the nesting limit may have been diagnosed in another cell
     // ([temp.inst]/16). Keep that diagnostic as the cause of the failed alias.
     if (!t && !has_error_since(before) && diagnosed == diagnosed_constant_calls && !q_->instantiation_gave_up())
@@ -3076,6 +3120,13 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
     if (!temporary.ok()) return fail;
     return bind_reference(temporary, t, b.begin, extend_reference);
   }
+  // [dcl.init.list]/3.5, /3.7: a class that is not an aggregate and declares no constructor, as
+  // one with a private data member ([dcl.init.aggr]/1): `{}` value-initializes it, else its
+  // implicit copy and move constructors take the list (#2531).
+  if (types().is_class(t) && !is_aggregate(t)) {
+    if (b.clauses.empty()) return value_init(t, b.begin, b.end);
+    return construct_from_list(t, b, form);
+  }
   if (is_aggregate(t)) {
     std::size_t next = 0;
     Ex r = aggregate(t, b, next, b.begin, b.end);
@@ -3341,7 +3392,7 @@ auto Sema::template_name_arg(std::optional<EntityId> ns, NameId name, std::optio
           auto m = cls == current_class ? q_->earlier_member(name) : q_->enclosing_earlier_member(cls, name, false);
           if (m && !(m->kind == ast::DeclKind::function && c.name == name)) {
             stop = true;
-            if (!(m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_))) hidden = true;
+            if (!is_member_type_template(*m)) hidden = true;
             return std::nullopt;
           }
         }
@@ -3519,6 +3570,65 @@ auto Sema::is_template_name(NameId name) -> bool {
   for (DeclId d : q_->visible_decls(name, directives()))
     if (q_->decl_sema(d).flags & decl_flag::template_) return true;
   return false;
+}
+
+// The same walk as `is_template_name`, answering [temp.names]/3's other case. Wherever the walk
+// is unsure (a member of the class being defined, a pack), it says no, and `<` stays an operator.
+auto Sema::adl_template_name(NameId name) -> bool {
+  const auto functions = [](std::span<const ast::DeclSema> decls) {
+    return !decls.empty() &&
+           std::ranges::all_of(decls, [](const ast::DeclSema& d) { return d.kind == ast::DeclKind::function; });
+  };
+  for (std::size_t d = scopes_.size(); d-- > 0;) {
+    if (std::ranges::any_of(scopes_[d], [&](const auto& p) { return p.first == name; })) return false;
+    if (std::ranges::any_of(block_aliases_, [&](const BlockAlias& a) { return a.depth == d && a.name == name; }))
+      return false;
+    std::vector<ast::DeclSema> used;
+    for (const BlockUsing& u : block_usings_)
+      if (u.depth == d && u.name == name) used.insert(used.end(), u.decls.begin(), u.decls.end());
+    if (!used.empty()) return functions(used);
+    for (const auto& [scope, e] : using_enums_)
+      if (scope == d)
+        if (const EnumRec* record = enum_rec(e); record && std::ranges::contains(record->enumerators, name, &EnumeratorRec::name))
+          return false;
+    if (std::ranges::any_of(block_types_, [&](const BlockType& t) { return t.depth == d && t.name == name; }))
+      return false;
+  }
+  if (find_param_pack(name) != param_packs_.end() || template_param(name)) return false;
+  for (EntityId cls = current_class; cls != EntityId::none; cls = enclosing_class(cls)) {
+    if (!class_rec(cls)) continue;
+    if (auto member = find_member(cls, name, /*unqualified=*/true))
+      return !member->ambiguous && member->member && member->member->is_function;
+  }
+  if (names_member(name)) return false;
+  for (const OuterBlock* b = outer(); b; b = b->outer.get())
+    for (const OuterBlock::Name& n : b->names)
+      if (n.name == name) return n.kind == OuterBlock::Name::Kind::using_ && functions(n.decls);
+  std::vector<ast::DeclSema> found;
+  for (const OwnDecl& o : own)
+    if (o.name == name) found.push_back(o.sema);
+  for (DeclId d : q_->visible_decls(name, directives())) found.push_back(q_->decl_sema(d));
+  return found.empty() || functions(found);
+}
+
+auto Sema::adl_template_id(Ex callee, NameId name, std::vector<TemplateArg> args) -> Ex {
+  if (!callee.ok() || as<ast::DepName>(callee) || types().is(callee.type(), Builtin::overload_set)) {
+    explicit_template_args(callee, std::move(args));
+    return callee;
+  }
+  // One function: an overload set of it, if argument-dependent lookup may add to it.
+  const auto found = unqualified_.find(std::to_underlying(callee.id));
+  if (found == unqualified_.end()) {
+    diag(callee.begin, Diag::not_a_template, name);
+    return {NodeId::none, callee.begin, callee.end};
+  }
+  std::vector<ast::DeclSema> set = found->second;
+  ExprInfo info{builtin(Builtin::overload_set), ValueCategory::lvalue, 0};
+  Ex r = node(ast::DeclRef{info, set.front().entity}, callee.begin, callee.end, info);
+  unqualified_[std::to_underlying(r.id)] = set;
+  overloads_[std::to_underlying(r.id)] = std::move(set);
+  explicit_template_args(r, std::move(args));
+  return r;
 }
 
 auto Sema::dependent_immediate_template_call(Ex callee, std::span<const TemplateArg> args, u32 end, bool allow_class_result) -> std::optional<Ex> {
@@ -3730,7 +3840,7 @@ auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
                                   BinOp::shl,     BinOp::shr,         BinOp::lt,      BinOp::gt,      BinOp::le,
                                   BinOp::ge,      BinOp::eq,          BinOp::ne,      BinOp::spaceship, BinOp::bit_and,
                                   BinOp::bit_xor, BinOp::bit_or,      BinOp::logical_and, BinOp::logical_or,
-                                  BinOp::arrow_star};
+                                  BinOp::arrow_star, BinOp::comma};
   static_assert(std::size(binary_ops) == std::size_t(D::op_assign) - std::size_t(D::op_mul));
   return binary(binary_ops[std::size_t(op.op) - std::size_t(D::op_mul)], xs[0], xs[1], at);
 }
@@ -4066,6 +4176,9 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
   f.declared_return = declared_return_;
   f.return_deduced = return_deduced_;
   f.return_seen = return_seen_;
+  f.coroutine = std::exchange(coroutine_, std::nullopt);
+  f.first_return = std::exchange(first_return_, std::nullopt);
+  f.handler_depth = std::exchange(handler_depth, 0);
   f.no_return_deduction = std::exchange(no_return_deduction, 0);
   f.loop_depth = std::exchange(loop_depth, 0);
   set_return_type(declared);
@@ -4112,6 +4225,9 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   declared_return_ = fr.declared_return;
   return_deduced_ = fr.return_deduced;
   return_seen_ = fr.return_seen;
+  coroutine_ = std::move(fr.coroutine);
+  first_return_ = fr.first_return;
+  handler_depth = fr.handler_depth;
   no_return_deduction = fr.no_return_deduction;
   loop_depth = fr.loop_depth;
   completed_closures_.push_back({fr.scope, fr.sig});

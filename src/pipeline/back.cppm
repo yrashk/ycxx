@@ -83,12 +83,14 @@ class Constants {
 };
 
 // An entity the translation unit declares (or defines): what its symbol is made of.
-// These symbols use special Itanium encodings (§5.1.4.3, §5.1.4.5).
+// These symbols use special Itanium encodings (Itanium C++ ABI §5.1.4.1-§5.1.4.3).
 enum class Special : std::uint8_t {
   none, constructor, destructor, virtual_table, deleting_destructor, type_info, base_object_destructor, base_object_constructor,
   template_parameter_object,
   vtt,  // a class's VTT (Itanium C++ ABI §2.6.2)
-  this_adjusting_entry  // `scope` is its target: `Th <offset> _` before the target's encoding (§5.1.4.5)
+  // `scope` is its target: `Th <offset> _`, or `Tv <offset> _ <vcall offset> _`, before the
+  // target's encoding (§5.1.4.2)
+  this_adjusting_entry
 };
 struct Entity {
   EntityId id = EntityId::none;
@@ -102,6 +104,7 @@ struct Entity {
   EntityId scope = EntityId::none;  // the enclosing namespace or class
   Special special = Special::none;
   std::int64_t this_adjustment = 0;  // a this-adjusting entry's (negative: toward the derived object)
+  std::uint32_t vcall_offset = 0;    // a virtual this-adjusting entry's, in bytes before the address point
   // A function template specialization: its template's function type and its template arguments,
   // which its name encodes (Itanium §5.1.5.7–8).
   std::optional<QualType> template_type{};
@@ -193,6 +196,7 @@ struct FunctionDef {
   // A this-adjusting entry of a secondary table: calls this target with `this` moved (#1154).
   EntityId adjusted_target = EntityId::none;
   std::int64_t this_adjustment = 0;
+  std::uint32_t vcall_offset = 0;  // `irgen::FunctionInput::vcall_offset`
   bool emit_if_referenced = false;  // an eligible immediate definition (#1097)
   // A named namespace-scope immediate function template instance without local statics or closures.
   bool plain_immediate_template = false;
@@ -291,6 +295,8 @@ struct OwnedVirtualTable {
 struct ConstructionTable {
   std::int64_t offset_to_top = 0;
   std::vector<std::int64_t> vbase_offsets{};  // in the order of the table's class's (§2.5.2)
+  std::vector<std::int64_t> vcall_offsets{};  // the one nearest the address point first (§2.5.3)
+  std::uint32_t slots = 0;  // its entries, after the class's own tables' in `DynamicTable::slots`
 };
 struct ConstructionGroup {
   EntityId base = EntityId::none;
@@ -323,6 +329,8 @@ struct DynamicTable {
   std::vector<std::pair<EntityId, std::int64_t>> vmi_bases{};
   std::vector<std::int64_t> vbase_offsets{};  // the primary table's (#1780), entry i is i + 3 words before its address point
   std::vector<std::vector<std::int64_t>> secondary_vbase_offsets{};  // each secondary table's, as `vbase_offsets`
+  // Each secondary table's vcall offsets (#1780), the one nearest the address point first (§2.5.3).
+  std::vector<std::vector<std::int64_t>> secondary_vcall_offsets{};
   std::vector<ConstructionGroup> construction_groups{};
   std::vector<VttEntry> vtt{};  // empty: no VTT
 };
@@ -695,7 +703,17 @@ class QueryLayout {
 struct FnKey {
   TuId tu;
   EntityId fn = EntityId::none;
+  // A coroutine's L2 functions (#318): 0 is the function itself (its ramp), 1 its resume function
+  // and 2 its destroy function, which `Lower` splits from its one L1 body.
+  std::uint8_t piece = 0;
   bool operator==(const FnKey&) const = default;
+
+  // A function's own key hashes as before the pieces were added.
+  friend void hash_into(Hasher& h, const FnKey& k) noexcept {
+    hash_append(h, k.tu);
+    hash_append(h, k.fn);
+    if (k.piece != 0) h.uint(k.piece);
+  }
 };
 
 // Names in engine traces (#245): a unit by its source file, a function by its qualified name
@@ -781,6 +799,7 @@ struct FunctionSourceQ {
 struct Generated {
   std::optional<irgen::FunctionIr> ir;
   std::optional<BackError> error;
+  bool plain_immediate_template = false;  // FunctionDef::plain_immediate_template
 };
 struct FunctionGen {
   using Key = FnKey;
@@ -797,6 +816,7 @@ struct FunctionIrValue {
   bool unwinds = false;     // irgen::FunctionIr::unwinds
   bool terminates = false;  // irgen::FunctionIr::terminates
   bool throws = false;      // irgen::FunctionIr::throws
+  bool plain_immediate_template = false;  // FunctionDef::plain_immediate_template
 };
 struct FunctionIr {
   using Key = FnKey;
@@ -821,6 +841,11 @@ struct Lowered {
   std::optional<BackError> error;
   bool unreachable_immediate = false;
   std::vector<RuntimeUse> runtime{};  // in order of first use
+  // A coroutine's resume and destroy functions (#318): their entities, which have local symbols,
+  // and, in its own key's value, their bodies, which `FnKey::piece` 1 and 2 return. `objects` and
+  // `runtime` cover all three.
+  std::vector<EntityId> pieces{};
+  std::vector<L2Body> piece_bodies{};
 };
 struct Lower {
   using Key = FnKey;
@@ -1422,14 +1447,19 @@ ir::SubObject QueryLayout::step(QualType q, ir::PathStep s) const {
   }
   if (s.step == ir::Step::field)
     if (auto r = class_layout(c); r && s.index < r->fields.size()) return r->fields[s.index];
-  // A direct base's subobject, by the base class's entity (direct bases are distinct), or an
-  // indirect virtual base's.
-  if (s.step == ir::Step::base)
+  // A direct base's subobject, by the base class's entity (direct bases are distinct), or else an
+  // indirect virtual base's. `vbase` names the virtual base alone, at its offset in the complete
+  // object, when the class is also a direct nonvirtual base (#2511).
+  const auto entity = [&](const ir::SubObject& b) {
+    return std::to_underlying(in.types.get<ast::TClass>(in.types.canon(b.type)).entity);
+  };
+  if (s.step == ir::Step::base || s.step == ir::Step::vbase)
     if (auto r = class_layout(c)) {
-      for (const ir::SubObject& b : r->bases)
-        if (std::to_underlying(in.types.get<ast::TClass>(in.types.canon(b.type)).entity) == s.index) return b;
+      if (s.step == ir::Step::base)
+        for (const ir::SubObject& b : r->bases)
+          if (entity(b) == s.index) return b;
       for (const ir::SubObject& b : r->virtual_bases)
-        if (std::to_underlying(in.types.get<ast::TClass>(in.types.canon(b.type)).entity) == s.index) return b;
+        if (entity(b) == s.index) return b;
     }
   return {};
 }
@@ -1696,6 +1726,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   input.vtt_table = d.vtt_table;
   input.adjusted_target = d.adjusted_target;
   input.this_adjustment = d.this_adjustment;
+  input.vcall_offset = d.vcall_offset;
   const auto& seqs = universe().in->seqs;
   const auto locals = d.body.locals;
   bool needs_nonthrowing = facts.classify(facts.return_type(d.decl.type)) == irgen::TypeClass::record;
@@ -1748,7 +1779,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
                                         std::move(f.error().message));
     co_return Generated{std::nullopt, std::move(error)};
   }
-  co_return Generated{std::move(*f), std::nullopt};
+  co_return Generated{std::move(*f), std::nullopt, d.plain_immediate_template};
 }
 
 namespace {
@@ -1825,7 +1856,8 @@ std::string Optimized::show(const Machine& m) {
 engine::query_task<FunctionIrValue> FunctionIr::run(engine::Ctx& cx, FnKey k) {
   const Generated& g = co_await cx.fetch<FunctionGen>(k);
   if (!g.ir) co_return FunctionIrValue{std::nullopt, g.error};
-  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates, g.ir->throws};
+  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates, g.ir->throws,
+                            g.plain_immediate_template};
 }
 
 engine::query_task<ir::FunctionDebug> FunctionDebug::run(engine::Ctx& cx, FnKey k) {
@@ -1917,6 +1949,11 @@ std::string_view linux_ellipsis_error(const ast::Interners& in, const QueryLayou
 }  // namespace
 
 engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
+  if (k.piece != 0) {  // a coroutine's resume or destroy function, split with its ramp
+    const Lowered& whole = co_await cx.fetch<Lower>(FnKey{k.tu, k.fn});
+    if (!whole.body || k.piece > whole.piece_bodies.size()) co_return Lowered{std::nullopt, {}, whole.error};
+    co_return Lowered{whole.piece_bodies[k.piece - 1], whole.objects, std::nullopt, false, whole.runtime, whole.pieces};
+  }
   const FunctionIrValue& f = co_await cx.fetch<FunctionIr>(k);
   const auto* source_config = unit_config(cx, k.tu);
   const ast::Target& target = source_config ? *source_config->target : *universe().target;
@@ -1937,18 +1974,11 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   config.eight_byte_stack_slots = aapcs64_linux;
   config.aapcs64_va_list = aapcs64_linux;
   config.binary128 = aapcs64_linux;
-  if (f.body) {
-    const auto checked = std::ranges::find_if(f.body->nodes, [](ir::Op op) {
-      return op == ir::Op::sadd_overflow || op == ir::Op::smul_overflow;
-    }, &ir::Node::op);
-    if (checked != f.body->nodes.end()) {
-      const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
-      // A retained immediate caller can reference this definition. Keep its ABI and symbol
-      // while constant evaluation continues to execute the original L1.
-      if (src.def.plain_immediate_template)
-        config.unreachable_body = ir::NodeId(std::uint32_t(checked - f.body->nodes.begin()));
-    }
-  }
+  // A retained immediate caller can reference this definition, which never runs natively
+  // ([expr.const.imm]). Keep its ABI and symbol while constant evaluation continues to execute
+  // the original L1: its body can call immediate functions that have no native definition.
+  // FunctionIr carries the flag so that Lower reads no FunctionSourceQ off Linux.
+  if (f.body && !f.body->nodes.empty() && f.plain_immediate_template) config.unreachable_body = ir::NodeId(0);
   if (target_is_linux) {
     const ast::Interners& in = *universe().in;
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
@@ -2048,11 +2078,32 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     // Every AArch64 Linux frame has its unwind information (aarch64::FrameUnwind), so a throw
     // with nothing to destroy unwinds through it as well (#2162).
     if (def.unwind_throws && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
-  } else if (!config.unreachable_body && std::ranges::contains(f.body->nodes, ir::Op::invoke, &ir::Node::op)) {
+  } else if (!config.unreachable_body && std::ranges::any_of(f.body->nodes, unwinds_to_pad)) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
+    // arm64 Darwin's local cleanups' landing pads, as on Linux (#1930).
+    if (src.def.unwind_cleanups) {
+      const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
+      config.unwind_cleanups = true;
+      config.cleanup_resume = tu.cleanup_resume;
+    }
   }
-  auto l2 = ir::lower(*f.body, k.fn, layout, config);
+  // A coroutine splits into its ramp, which is its own symbol, and its resume and destroy
+  // functions, whose entities are made here from its own (docs/design/coroutines.md).
+  std::vector<EntityId> pieces;
+  std::vector<l2::Function> piece_l2;
+  auto l2 = [&]() -> std::expected<l2::Function, ir::LowerError> {
+    if (!ir::is_coroutine(*f.body)) return ir::lower(*f.body, k.fn, layout, config);
+    ast::Interners& in = *universe().in;
+    for (std::string_view piece : {"resume", "destroy"})
+      pieces.push_back(in.entities.add<EntityId>(
+          ast::mix(ast::mix(ast::seed("ycxx.pipeline.coroutine"), ast::seed(piece)), in.entities.fp(k.fn))));
+    auto split = ir::lower_coroutine(*f.body, k.fn, {pieces[0], pieces[1]}, layout, config);
+    if (!split) return std::unexpected(split.error());
+    piece_l2.push_back(std::move(split->resume));
+    piece_l2.push_back(std::move(split->destroy));
+    return std::move(split->ramp);
+  }();
   if (layout.overflowed()) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     auto error = co_await located_error(cx, k.tu, ast::Loc{src.def.item, src.def.body_offset},
@@ -2069,14 +2120,24 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   }
   // Both targets' general registers hold 64 bits: an `i128` becomes two of them (#1172).
   std::vector<RuntimeUse> runtime;
-  auto legal = ir::legalize(std::move(*l2), ir::Int128Support{}, [&](ir::Runtime r) {
-    auto used = std::ranges::find(runtime, r, &RuntimeUse::function);
-    if (used != runtime.end()) return used->entity;
-    const EntityId e = universe().in->entities.add<EntityId>(
-        ast::mix(ast::seed("ycxx.pipeline.runtime"), ast::seed(ir::name_of(r))));
-    runtime.push_back({r, e});
-    return e;
-  });
+  auto legalize = [&](l2::Function body) {
+    return ir::legalize(std::move(body), ir::Int128Support{}, [&](ir::Runtime r) {
+      auto used = std::ranges::find(runtime, r, &RuntimeUse::function);
+      if (used != runtime.end()) return used->entity;
+      const EntityId e = universe().in->entities.add<EntityId>(
+          ast::mix(ast::seed("ycxx.pipeline.runtime"), ast::seed(ir::name_of(r))));
+      runtime.push_back({r, e});
+      return e;
+    });
+  };
+  auto legal = legalize(std::move(*l2));
+  std::vector<L2Body> piece_bodies;
+  for (l2::Function& piece : piece_l2) {
+    if (!legal) break;
+    auto legal_piece = legalize(std::move(piece));
+    if (!legal_piece) legal = std::unexpected(legal_piece.error());
+    else piece_bodies.push_back(L2Body{std::move(*legal_piece)});
+  }
   if (!legal) {
     // The L2 node came from an L1 node, whose position it takes.
     const ir::FunctionDebug& debug = co_await cx.fetch<FunctionDebug>(k);
@@ -2086,7 +2147,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     co_return Lowered{std::nullopt, {}, std::move(error)};
   }
   co_return Lowered{L2Body{std::move(*legal)}, {layout.objects().begin(), layout.objects().end()}, std::nullopt,
-                    config.unreachable_body.has_value(), std::move(runtime)};
+                    config.unreachable_body.has_value(), std::move(runtime), std::move(pieces),
+                    std::move(piece_bodies)};
 }
 
 // The entities a function's code refers to (address and direct call operands).
@@ -2180,7 +2242,7 @@ engine::query_task<UnitRef> UnitQ::run(engine::Ctx& cx, FnKey k) {
   std::vector<SymbolKey> asked;
   for (const SymbolReference& r : refs)
     if (!std::ranges::contains(lowered.objects, r.entity, &ConstantObjectUse::entity) &&
-        !std::ranges::contains(asked, r.entity, &SymbolKey::entity))
+        !std::ranges::contains(lowered.pieces, r.entity) && !std::ranges::contains(asked, r.entity, &SymbolKey::entity))
       asked.push_back({k.tu, r.entity});
   const auto access = co_await cx.par_map<SymbolAccessQ>(asked);
   for (auto [e, op] : refs) {
@@ -2591,6 +2653,10 @@ constexpr std::string_view class_type_info = "_ZTVN10__cxxabiv117__class_type_in
 constexpr std::string_view si_class_type_info = "_ZTVN10__cxxabiv120__si_class_type_infoE";
 constexpr std::string_view vmi_class_type_info = "_ZTVN10__cxxabiv121__vmi_class_type_infoE";
 
+// A table slot that is a null word rather than a symbol: a construction table's destructor entry
+// in GCC's shape (#2489).
+constexpr std::uint32_t null_slot = ~std::uint32_t{0};
+
 void emit_rtti_pointer(obj::object& o, std::uint32_t index, std::uint32_t symbol, std::int64_t addend = 0) {
   auto& section = o.sections[index];
   section.emit64(0);
@@ -2704,6 +2770,7 @@ struct DynamicTableOut {
   std::vector<std::pair<std::string, std::int64_t>> vmi_bases{};  // by type encoding
   std::vector<std::int64_t> vbase_offsets{};  // `DynamicTable::vbase_offsets`
   std::vector<std::vector<std::int64_t>> secondary_vbase_offsets{};  // `DynamicTable::secondary_vbase_offsets`
+  std::vector<std::vector<std::int64_t>> secondary_vcall_offsets{};  // `DynamicTable::secondary_vcall_offsets`
   std::vector<ConstructionGroup> construction_groups{};  // `DynamicTable::construction_groups`
   std::vector<std::string> construction_bases{};  // their bases' type encodings
   std::vector<VttEntry> vtt{};  // `DynamicTable::vtt`
@@ -2744,10 +2811,14 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     descriptors.emplace(table.type_encoding, table_symbol);
     return;
   }
-  std::size_t vbase_offset_count = table.vbase_offsets.size();
-  for (const auto& offsets : table.secondary_vbase_offsets) vbase_offset_count += offsets.size();
+  std::size_t offset_count = table.vbase_offsets.size();
+  for (const auto& offsets : table.secondary_vbase_offsets) offset_count += offsets.size();
+  for (const auto& offsets : table.secondary_vcall_offsets) offset_count += offsets.size();
+  std::size_t construction_slots = 0;
+  for (const ConstructionGroup& group : table.construction_groups)
+    for (const ConstructionTable& t : group.tables) construction_slots += t.slots;
   const std::uint64_t table_size = rtti_address_point * (1 + table.secondaries.size()) +
-                                  rtti_pointer_size * (slots.size() + vbase_offset_count);
+                                  rtti_pointer_size * (slots.size() - construction_slots + offset_count);
   const auto pointers = section(S::data_const);
   o.sections[pointers].align(3);
   auto& symbol = o.symbols[table_symbol];
@@ -2774,8 +2845,10 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
   const auto emit_vbase_offsets = [&](std::uint32_t section, std::span<const std::int64_t> offsets) {
     for (auto offset = offsets.rbegin(); offset != offsets.rend(); ++offset) o.sections[section].emit64(std::uint64_t(*offset));
   };
-  emit_table(0, slots.size() - secondary_slots);
+  emit_table(0, slots.size() - secondary_slots - construction_slots);
+  // A secondary table's vcall offsets precede its vbase offsets, each list the last first (§2.5.2).
   for (std::size_t i = 0; i < table.secondaries.size(); ++i) {
+    if (i < table.secondary_vcall_offsets.size()) emit_vbase_offsets(pointers, table.secondary_vcall_offsets[i]);
     if (i < table.secondary_vbase_offsets.size()) emit_vbase_offsets(pointers, table.secondary_vbase_offsets[i]);
     emit_table(table.secondaries[i].first, table.secondaries[i].second);
   }
@@ -2789,7 +2862,8 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     const std::string name = std::format("{}_ZTC{}{}_{}", prefix, table.type_encoding, group.offset, table.construction_bases[g]);
     const auto group_symbol = named(name);
     std::uint64_t size = 0;
-    for (const ConstructionTable& t : group.tables) size += rtti_address_point + rtti_pointer_size * t.vbase_offsets.size();
+    for (const ConstructionTable& t : group.tables)
+      size += rtti_address_point + rtti_pointer_size * (t.vcall_offsets.size() + t.vbase_offsets.size() + t.slots);
     auto& defined = o.symbols[group_symbol];
     defined.section = section_index;
     defined.offset = o.sections[section_index].size();
@@ -2798,9 +2872,14 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     if (elf && table.weak) o.comdat_groups.push_back({name, {section_index}});
     const auto base_typeinfo = named(prefix + "_ZTI" + table.construction_bases[g]);
     for (const ConstructionTable& t : group.tables) {
+      emit_vbase_offsets(section_index, t.vcall_offsets);
       emit_vbase_offsets(section_index, t.vbase_offsets);
       o.sections[section_index].emit64(std::uint64_t(t.offset_to_top));
       emit_rtti_pointer(o, section_index, base_typeinfo);
+      for (std::uint32_t i = 0; i < t.slots; ++i, ++next) {
+        if (slots[next] == null_slot) o.sections[section_index].emit64(0);
+        else emit_rtti_pointer(o, section_index, slots[next]);
+      }
     }
     construction_symbols.push_back(group_symbol);
   }
@@ -3099,6 +3178,10 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
     if (symbol == symbol_of.end()) return missing(dynamic.entity);
     std::vector<std::uint32_t> slots;
     for (EntityId slot : dynamic.slots) {
+      if (slot == EntityId::none) {
+        slots.push_back(null_slot);
+        continue;
+      }
       const auto target = symbol_of.find(slot);
       if (target == symbol_of.end()) return missing(slot);
       slots.push_back(target->second);
@@ -3460,6 +3543,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       if (l.unreachable_immediate) unreachable_immediate.insert(keys[i].fn);
       use_entity(ir::raw(keys[i].fn), false);
       for (const auto& ref : references(l.body->f)) use_entity(ir::raw(ref.entity));
+      for (const L2Body& piece : l.piece_bodies)
+        for (const auto& ref : references(piece.f)) use_entity(ir::raw(ref.entity));
     }
   };
   {
@@ -3535,7 +3620,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   }
   for (const DynamicTable& table : tu.dynamic_tables) {
     use_entity(ir::raw(table.entity));
-    for (EntityId slot : table.slots) use_entity(ir::raw(slot));
+    for (EntityId slot : table.slots)
+      if (slot != EntityId::none) use_entity(ir::raw(slot));
   }
   for (const aarch64::DataDef& d : data) {
     use_entity(ir::raw(d.entity));
@@ -3564,14 +3650,32 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     for (const ConstantObjectUse& u : uses)
       if (!std::ranges::contains(objects, u.object, &ConstantObjectUse::object)) objects.push_back(u);
   };
+  // A coroutine's resume and destroy functions follow it, with local symbols named after its own
+  // (#318).
+  std::vector<EntityId> code_entities;  // by `fns`: the entity whose symbol names the code
+  std::set<EntityId> coroutines;
   {
     const auto ls = co_await cx.par_map<Lower>(fns);  // all hits
-    for (const Lowered& l : ls) {
+    std::vector<FnKey> with_pieces;
+    std::vector<const FunctionDef*> piece_definitions;
+    for (std::size_t i = 0; i < fns.size(); ++i) {
+      const Lowered& l = ls[i];
+      with_pieces.push_back(fns[i]);
+      piece_definitions.push_back(definitions[i]);
+      code_entities.push_back(fns[i].fn);
       if (!l.body) continue;
       use(l.objects);
       for (const RuntimeUse& r : l.runtime)
         if (!std::ranges::contains(runtime, r.entity, &RuntimeUse::entity)) runtime.push_back(r);
+      if (!l.pieces.empty()) coroutines.insert(fns[i].fn);
+      for (std::size_t p = 0; p < l.pieces.size(); ++p) {
+        with_pieces.push_back({id, fns[i].fn, std::uint8_t(p + 1)});
+        piece_definitions.push_back(definitions[i]);
+        code_entities.push_back(l.pieces[p]);
+      }
     }
+    fns = std::move(with_pieces);
+    definitions = std::move(piece_definitions);
   }
   for (const RuntimeUse& r : runtime)
     symbols.push_back({r.entity, std::format("{}{}", elf ? "" : "_", ir::name_of(r.function)), obj::binding::global});
@@ -3683,7 +3787,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         dynamic_tables.push_back({e.id, *encoding, dynamic->slots, std::move(base), dynamic->weak, emit_table_type_info,
                                   dynamic->rtti_only, dynamic->secondaries, dynamic->vmi, dynamic->vmi_flags,
                                   std::move(vmi_bases), dynamic->vbase_offsets, dynamic->secondary_vbase_offsets,
-                                  dynamic->construction_groups});
+                                  dynamic->secondary_vcall_offsets, dynamic->construction_groups});
         for (const ConstructionGroup& group : dynamic->construction_groups)
           if (auto name = base_name(group.base)) dynamic_tables.back().construction_bases.push_back(std::move(*name));
         if (dynamic_tables.back().construction_bases.size() != dynamic->construction_groups.size()) continue;
@@ -3749,18 +3853,21 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     }
     symbols.push_back({e.id, std::move(*name), binding, e.weak_reference});
   }
-  // Itanium C++ ABI §5.1.4.5: `_ZThn<offset>_` and the target's encoding, of its C++ name.
+  // Itanium C++ ABI §5.1.4.2: `_ZThn<offset>_`, or `_ZTv<offset>_n<vcall offset>_` for a
+  // virtual one (#1780), and the target's encoding, of its C++ name.
   for (const Entity* e : adjusting_entries) {
     const auto target = mangled.find(ir::raw(e->scope));
     const auto at = target == mangled.end() ? std::string::npos : target->second.find("_Z");
-    if (at == std::string::npos || e->this_adjustment >= 0) {
+    if (at == std::string::npos || e->this_adjustment > 0 || (e->this_adjustment == 0 && e->vcall_offset == 0)) {
       errors.push_back({e->at, std::format("the this-adjusting entry of '{}' is not supported yet", e->name)});
       continue;
     }
     const auto target_entity = std::ranges::find(tu.entities, e->scope, &Entity::id);
     const bool hidden = target_entity != tu.entities.end() && target_entity->hidden;
-    symbols.push_back({e->id, std::format("{}_ZThn{}_{}", target->second.substr(0, at), -e->this_adjustment,
-                                          target->second.substr(at + 2)),
+    const std::string offset = e->this_adjustment == 0 ? "0" : std::format("n{}", -e->this_adjustment);
+    const std::string call_offset = e->vcall_offset == 0 ? std::format("h{}_", offset)
+                                                          : std::format("v{}_n{}_", offset, e->vcall_offset);
+    symbols.push_back({e->id, std::format("{}_ZT{}{}", target->second.substr(0, at), call_offset, target->second.substr(at + 2)),
                        hidden ? obj::binding::hidden : obj::binding::global});
   }
   for (const AsmHiddenSymbol& directive : tu.asm_hidden_symbols)
@@ -3801,6 +3908,13 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
                                          encoding, e->name.size(), e->name, disc),
                        binding});
   }
+  for (std::size_t i = 0; i < fns.size(); ++i) {
+    if (fns[i].piece == 0) continue;
+    const auto named = std::ranges::find(symbols, fns[i].fn, &aarch64::Symbol::entity);
+    if (named == symbols.end()) continue;  // its function's name was refused above
+    symbols.push_back({code_entities[i], named->name + (fns[i].piece == 1 ? ".resume" : ".destroy"),
+                       obj::binding::local});
+  }
   if (tu.owned_virtual_table && !virtual_table && errors.empty())
     errors.push_back({std::nullopt, "the owned virtual table has no symbol name"});
   if (!errors.empty()) co_return co_await locate_errors(cx, id, std::move(out));
@@ -3826,7 +3940,9 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     for (std::size_t i = 0; i < fns.size(); ++i)
       if (definitions[i]->unwind == UnwindEligibility::none) unwinds[i] = aarch64::FrameUnwind::undescribed;
   if ((arch == obj::target::aarch64_linux || arch == obj::target::x86_64_linux) && exceptions) {
-    const auto irs = co_await cx.par_map<FunctionIr>(fns);
+    const auto irs = co_await cx.par_map<FunctionIr>(fns | std::views::transform([&](FnKey fn) {
+      return FnKey{fn.tu, fn.fn};
+    }));
     for (std::size_t i = 0; i < fns.size(); ++i) {
       // The entity's record has a destructor's implicit exception specification too.
       const auto entity = by_id.find(ir::raw(definitions[i]->entity));
@@ -3842,9 +3958,25 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       if (arch == obj::target::x86_64_linux && unwinds[i] == aarch64::FrameUnwind::terminates &&
           !irs[i].get().throws)
         unwinds[i] = aarch64::FrameUnwind::through;
+      // An exception does not leave a coroutine's frames yet (#318, slice 6): it terminates.
+      if (coroutines.contains(fns[i].fn) && irs[i].get().throws) unwinds[i] = aarch64::FrameUnwind::terminates;
     }
   }
-  const auto weak_definition = [&](const FunctionDef& def) {
+  // An arm64 Darwin frame irgen gave pads for every pending object lets an exception through
+  // where no pad takes it, as a certified cleanup-free one does: it gets an FDE when it makes
+  // calls (#1930). Any other frame has none, so an exception terminates there, a noexcept
+  // function's included ([except.spec]/5).
+  std::vector<bool> darwin_through(fns.size(), false);
+  if (arch == obj::target::aarch64_macos && exceptions) {
+    // A coroutine's resume and destroy functions share its FunctionIr.
+    const auto irs = co_await cx.par_map<FunctionIr>(fns | std::views::transform([&](FnKey fn) {
+      return FnKey{fn.tu, fn.fn};
+    }));
+    for (std::size_t i = 0; i < fns.size(); ++i)
+      darwin_through[i] = irs[i].get().unwinds && !irs[i].get().terminates;
+  }
+  const auto weak_definition = [&](const FunctionDef& def, FnKey key) {
+    if (key.piece != 0) return false;  // a coroutine's local resume or destroy function
     if (def.coalesced || def.explicit_weak) return true;
     if (!unreachable_immediate.contains(def.entity) || def.decl.contracts != ast::NodeId::none ||
         in.seqs.size(def.decl.annotations) != 0)
@@ -3860,10 +3992,11 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       std::vector<LinuxFunction> code;
       for (std::size_t i = 0; i < fns.size(); ++i) {
         const auto& def = *definitions[i];
+        const bool own = fns[i].piece == 0;
         const auto base_name = base_object_names.find(def.entity);
-        const std::string_view name = base_name == base_object_names.end() ? std::string_view{} : base_name->second;
-        const bool catch_int = def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value();
-        code.push_back({fns[i].fn, &*ms[i].get().linux_code, weak_definition(def), unwinds[i], name, catch_int});
+        const std::string_view name = !own || base_name == base_object_names.end() ? std::string_view{} : base_name->second;
+        const bool catch_int = own && def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value();
+        code.push_back({code_entities[i], &*ms[i].get().linux_code, weak_definition(def, fns[i]), unwinds[i], name, catch_int});
       }
       return assemble_linux(tu.name, code, data, symbols, virtual_table, keyless_type_info, asm_hidden, dynamic_tables,
                             template_parameter_objects);
@@ -3871,10 +4004,13 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     std::vector<aarch64::CompiledFunction> code;
     for (std::size_t i = 0; i < fns.size(); ++i) {
       const auto& def = *definitions[i];
-      code.push_back({.entity = fns[i].fn, .code = *ms[i].get().code,
-                      .cleanup_free_unwind = def.unwind == UnwindEligibility::cleanup_free,
-                      .weak = weak_definition(def), .unwind = unwinds[i],
-                      .catch_int = def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value()});
+      const bool own = fns[i].piece == 0;
+      code.push_back({.entity = code_entities[i], .code = *ms[i].get().code,
+                      .cleanup_free_unwind = (own && def.unwind == UnwindEligibility::cleanup_free) ||
+                                             (darwin_through[i] && !ms[i].get().code->calls.empty()),
+                      .weak = weak_definition(def, fns[i]), .unwind = unwinds[i],
+                      .catch_int = own && def.unwind == UnwindEligibility::hosted_catch &&
+                                   def.hosted_catch->int_binding.has_value()});
     }
     auto o = aarch64::assemble(tu.name, code, data, symbols, arch);
     if (!o) return o;
@@ -3923,6 +4059,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       if (!table) return std::expected<obj::object, aarch64::CodegenError>(std::unexpected(table.error()));
       std::vector<std::uint32_t> slots;
       for (EntityId slot : dynamic.slots) {
+        if (slot == EntityId::none) {
+          slots.push_back(null_slot);
+          continue;
+        }
         const auto s = symbol(slot);
         if (!s) return std::expected<obj::object, aarch64::CodegenError>(std::unexpected(s.error()));
         slots.push_back(*s);

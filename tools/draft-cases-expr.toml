@@ -1,7 +1,26 @@
+['expr.call-4']
+fingerprint = "767c5b4db98f0ce8"
+reason = 'Run the chained string replacements and check the original assertion as the exit status.'
+kind = 'run'
+replace = [
+    { from = 'void f() {', to = 'int main() {' },
+    { from = 'assert(s == "I have heard it works only if you believe in it");', to = 'return s == "I have heard it works only if you believe in it" ? 0 : 1;' },
+]
+
 ['conv.lval-2']
 fingerprint = "3d2b2a9a0c60d587"
 reason = 'Include the declaration of memcpy. Check syntax only because the draft illustrates undefined behavior.'
 prepend = "#include <string.h>\n"
+
+['expr.prim.lambda.general-3']
+fingerprint = '8a741b709fa1242c'
+reason = 'Provide the block scope assumed by the capture-default and check both valid return types.'
+prepend = 'void example() {'
+append = '''
+  int (*by_value)(int) = x1;
+  int& by_reference = x3();
+}
+'''
 
 ['expr.prim.lambda.closure-1']
 fingerprint = "0184370066491455"
@@ -16,13 +35,12 @@ xfail = "'this' is not supported yet"
 
 ['expr.prim.lambda.closure-4']
 fingerprint = "955779ed39ec06fa"
-reason = 'Place the runtime assertion in a function and preserve the constant-expression rejection. GCC also diagnoses the lvalue read in the lambda body.'
-prepend = "#include <cassert>\n"
+reason = 'Make the stateless providers constexpr, check the runtime condition without a header, and keep the non-constexpr captured value. GCC diagnoses the invalid read in the lambda body as well.'
 replace = [
-    { from = 'assert(two() == 2);', to = 'void check_two() { assert(two() == 2); }' },
-    { from = 'auto monoid = [](auto v) { return [=] { return v; }; };', to = 'auto monoid = [](auto v) { return [=] { return v; }; }; //! error[gcc]' },
+    { from = 'auto monoid = [](auto v) { return [=] { return v; }; };', to = 'constexpr auto monoid = [](auto v) { return [=] { return v; }; }; //! error[gcc]' },
+    { from = 'auto add = [](auto m1) constexpr {', to = 'constexpr auto add = [](auto m1) constexpr {' },
+    { from = 'assert(two() == 2);', to = 'int check_two() { return two() == 2 ? 0 : 1; }' },
 ]
-xfail = "use of undeclared identifier '__builtin_FILE'"
 
 ['expr.prim.lambda.closure-5']
 fingerprint = "2dcdc8591497ca98"
@@ -47,6 +65,32 @@ reason = 'Call the converted function pointer in main and check its output and r
 kind = 'run'
 files = { 'expr.prim.lambda.closure-8.run.cpp.stdout' = '3' }
 replace = [{ from = 'GL_int(3);', to = 'int main() { return GL_int(3) != 3; }' }]
+
+['expr.prim.lambda.capture-5']
+fingerprint = "c468d9e6a1acef8e"
+reason = 'Instantiate both boolean specializations and observe the captured value for the entered branch and the fallback for both discarded branches.'
+kind = 'run'
+append = '''
+
+struct Wide { char bytes[8]; };
+
+template<bool B, class Arg>
+int observe(int n, Arg input) {
+  return [=](auto a) {
+    if constexpr (B && sizeof(a) > 4)
+      return n;
+    return -1;
+  }(input);
+}
+
+int main() {
+  f<false>(17);
+  f<true>(20);
+  return observe<true>(23, Wide{}) != 23 ||
+         observe<false>(23, Wide{}) != -1 ||
+         observe<true>(23, char{}) != -1;
+}
+'''
 
 ['expr.prim.lambda.capture-11']
 fingerprint = "882136e7b99d7df4"
@@ -342,3 +386,9 @@ static_assert(a < b < c);
 static_assert((a < b) < c);
 static_assert(!(a < b && b < c));
 '''
+
+['expr.prim.lambda.general-4']
+fingerprint = "2bc59ceb2efffcd5"
+reason = 'Place the three original declarations in block scope to check how the lambdas become generic.'
+prepend = 'void example() {'
+append = '}'

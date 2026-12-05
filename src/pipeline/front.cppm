@@ -9,6 +9,7 @@ export module ycxx.pipeline:front;
 
 import std;
 import ycxx.ast;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.ir.lower;
 import ycxx.pp;
@@ -21,43 +22,12 @@ import :policy_registry;
 
 export namespace ycxx::pipeline {
 
-struct DiagnosticNote {
-  std::string text;
-  std::optional<DiagnosticSource> source = std::nullopt;
-  bool operator==(const DiagnosticNote&) const = default;
-};
+using diagnostics::DiagnosticInsertion;
+using diagnostics::DiagnosticNote;
+using diagnostics::Message;
+using diagnostics::describe_lexical_diagnostic;
+using diagnostics::render_diagnostic;
 
-struct DiagnosticInsertion {
-  std::string file;
-  LineColumn at;
-  std::uint32_t utf16_column;
-  std::string text;
-  bool operator==(const DiagnosticInsertion&) const = default;
-};
-
-// A placed diagnostic. The legacy position remains the first-line anchor.
-struct Message {
-  std::optional<std::uint32_t> offset;
-  bool error = true;
-  std::string text;
-  std::string where;  // file:line:column, or the tool name for file-level errors
-  // The region token it is at or before: messages are in this order, across files.
-  std::uint32_t token = 0;
-  lex::Warning warning = lex::Warning::uncontrolled;
-  std::optional<DiagnosticSource> source = std::nullopt;
-  std::vector<DiagnosticNote> notes{};
-  std::optional<DiagnosticInsertion> insertion = std::nullopt;
-  std::string code{};
-  std::string clause{};
-  std::string help{};
-
-  void append_trace_error(std::string& out, const engine::Tracer* tracer) const;
-};
-
-// Both the command line and the engine trace use this text layout. The trace stores plain text
-// so that streamed JSON and the interactive view can choose their own presentation.
-void render_diagnostic(std::string& out, const Message& m, std::string_view fallback,
-                       bool error, bool plain, bool colors);
 Message unreadable_source_diagnostic(std::string_view path);
 
 // A function body of the unit, for an editor's position requests (#170): its item, the
@@ -320,6 +290,10 @@ struct SecondaryEmission {
   std::int64_t offset = 0;
   std::vector<sema::VirtualSlot> slots{};
   std::vector<std::int64_t> adjustments{};
+  // Parallel to `slots`: a virtual thunk's vcall offset position, in bytes before the address
+  // point; zero for a nonvirtual adjustment (#1780). Empty for a class without virtual bases.
+  std::vector<std::uint32_t> vcalls{};
+  std::uint32_t vcall(std::size_t k) const { return k < vcalls.size() ? vcalls[k] : 0; }
 };
 
 struct DynamicClassEmission {
@@ -337,7 +311,10 @@ struct DynamicClassEmission {
   std::vector<std::int64_t> vbase_offsets{};
   // And its secondary tables' (parallel to `secondaries`), construction groups and VTT (§2.6).
   std::vector<std::vector<std::int64_t>> secondary_vbase_offsets{};
+  std::vector<std::vector<std::int64_t>> secondary_vcall_offsets{};
   std::vector<ConstructionGroup> construction_groups{};
+  // Each construction table's entries, in order of the groups and their tables.
+  std::vector<SecondaryEmission> construction_entries{};
   std::vector<VttEntry> vtt{};
 };
 
@@ -705,15 +682,28 @@ EntityId vtt_entity(sema::World& world, EntityId cls) {
                                 .type = world.types.builtin(ast::Builtin::unsigned_char), .scope = cls});
 }
 
-// The tables of a class with virtual bases and nothing polymorphic (#1780), as Itanium C++ ABI
-// §2.5.2 and §2.6 lay them out: its table group (`groups[0]`), the construction groups its VTT
-// names, the VTT, and what its constructors and destructors install and pass.
+// The tables of a class with virtual bases (#1780), as Itanium C++ ABI §2.5.2 and §2.6 lay them
+// out: its table group (`groups[0]`), the construction groups its VTT names, the VTT, and what its
+// constructors and destructors install and pass. The entries and vcall offsets are the sema
+// table group's (`sema::DynamicClass::group`) of the group's class, at the complete class's
+// offsets (§2.6.4); a class with nothing polymorphic has no entries.
 struct VirtualBaseModel {
+  // A table entry: the final overrider, reached through a thunk that moves `this` by
+  // `adjustment` bytes and then, with `vcall`, by the vcall offset that many bytes before the
+  // address point (§3.2.3).
+  struct Entry {
+    sema::VirtualSlot slot{};
+    std::int64_t adjustment = 0;
+    std::uint32_t vcall = 0;
+  };
   struct Table {
     std::uint64_t position = 0;  // of its subobject in the class
     std::int64_t offset_to_top = 0;
     std::vector<std::int64_t> vbase_offsets{};
+    std::vector<std::int64_t> vcall_offsets{};  // the one nearest the address point first
+    std::vector<Entry> entries{};
     std::uint64_t address_point = 0;  // in bytes from the start of its group
+    bool in_vtt = false;  // a secondary vptr a base-object variant installs from its VTT
   };
   struct Group {
     EntityId base = EntityId::none;
@@ -726,12 +716,30 @@ struct VirtualBaseModel {
   // The VTT index of each direct nonvirtual base's sub-VTT (§2.6.2 part 2), and of each
   // virtual base's (part 4), for the bases with virtual bases of their own.
   std::map<EntityId, std::uint32_t> nonvirtual_sub_vtts, virtual_sub_vtts;
-  // The secondary virtual pointers (part 3), which a base-object variant installs from its VTT.
+  // The secondary virtual pointers (part 3), which a base-object variant installs from its VTT,
+  // and those it installs from the class's own table: the nonvirtual bases without virtual bases
+  // outside every virtual base, whose tables do not depend on the complete class (§2.6.2).
   std::vector<irgen::FunctionInput::VttVptr> vtt_vptrs;
+  std::vector<irgen::FunctionInput::SecondaryVptr> static_vptrs;
 };
 
+// How the construction tables (§2.6.3) are shaped, where the compilers differ (#2489,
+// docs/compatibility.toml `virtual-base-construction-tables`). Each compiler's VTT points into
+// its own `_ZTC` groups, so either shape links with the other's objects.
+struct ConstructionShape {
+  // Clang: the primary table of a group for a virtual base of the complete class (VTT part 4)
+  // has that base's vcall offsets. GCC leaves them out.
+  bool virtual_root_vcalls = true;
+  // GCC: a construction table's destructor entries, direct or thunks, are null words.
+  bool null_destructors = false;
+};
+
+constexpr ConstructionShape construction_shape(ast::Compatibility mode) {
+  return mode == ast::Compatibility::gcc ? ConstructionShape{false, true} : ConstructionShape{};
+}
+
 std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, const sema::Classes& classes, EntityId c,
-                                                   std::uint64_t word) {
+                                                   std::uint64_t word, ConstructionShape shape) {
   const auto& top = *classes.rec(c).vbase_layout;
   const auto vpositions = program.virtual_base_offsets(c);
   if (!vpositions || vpositions->size() != top.virtual_bases.size()) return std::nullopt;
@@ -752,53 +760,116 @@ std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, cons
   const auto vpos = [&](EntityId v) {
     return (*vpositions)[std::size_t(std::ranges::find(top.virtual_bases, v) - top.virtual_bases.begin())];
   };
-  const auto has_vptr = [&](EntityId k) { return classes.rec(k).vbase_layout.has_value(); };
+  const auto dynamic = [&](EntityId k) { return classes.rec(k).polymorphic || classes.rec(k).vbase_layout.has_value(); };
+  const auto has_vbases = [&](EntityId k) { return classes.rec(k).vbase_layout.has_value(); };
   // The index in `bases` of a class's primary base, which shares its vptr (§2.4 II.3).
   const auto primary = [&](EntityId k) -> std::optional<std::uint32_t> {
-    const auto& layout = *classes.rec(k).vbase_layout;
-    if (layout.vptr || layout.nonvirtual.empty()) return std::nullopt;
-    return layout.nonvirtual.front();
+    const auto& record = classes.rec(k);
+    if (record.dynamic) return record.dynamic->primary_base ? std::optional(record.dynamic->primary) : std::nullopt;
+    if (!record.vbase_layout || record.vbase_layout->vptr || record.vbase_layout->nonvirtual.empty()) return std::nullopt;
+    return record.vbase_layout->nonvirtual.front();
+  };
+  // A subobject's offset within its root: its class's or its virtual base's.
+  const auto nonvirtual_offset = [&](EntityId root, std::span<const std::uint32_t> path) {
+    std::uint64_t at = 0;
+    for (std::uint32_t step : path) {
+      at += offsets_of(root)[step];
+      root = classes.rec(root).bases[step].cls;
+    }
+    return at;
   };
   VirtualBaseModel out;
-  // §2.5.2: a table for `k` at `pos`, then its nonvirtual bases' in declaration order (a primary
-  // base shares the table), then at the top its virtual bases'.
-  const auto table = [&](VirtualBaseModel::Group& g, EntityId k, std::uint64_t pos) {
-    VirtualBaseModel::Table t{pos, std::int64_t(g.offset) - std::int64_t(pos)};
-    for (EntityId v : classes.rec(k).vbase_layout->vbase_offsets) t.vbase_offsets.push_back(std::int64_t(vpos(v)) - std::int64_t(pos));
-    g.size += word * t.vbase_offsets.size();
-    t.address_point = g.size + 2 * word;
-    g.size += 2 * word;
-    g.tables.push_back(std::move(t));
-  };
-  const auto nonvirtual_tables = [&](this auto&& self, VirtualBaseModel::Group& g, EntityId k, std::uint64_t pos) -> void {
-    const auto& record = classes.rec(k);
-    const auto shared = primary(k);
-    for (std::uint32_t i = 0; i < record.bases.size(); ++i) {
-      const auto& base = record.bases[i];
-      if (base.virtual_ || !has_vptr(base.cls)) continue;
-      const std::uint64_t at = pos + offsets_of(k)[i];
-      if (shared != i) table(g, base.cls, at);
-      self(g, base.cls, at);
-    }
-  };
-  const auto group = [&](EntityId base, std::uint64_t offset) {
+  // The table group of `base` at `offset` (§2.5.2): a table for it, then its nonvirtual bases' in
+  // declaration order (a primary base shares the table), then its virtual bases'. A construction
+  // group keeps the tables whose subobjects have virtual bases or are in a virtual base (§2.6.2).
+  const auto group = [&](EntityId base, std::uint64_t offset, bool construction, bool virtual_root) {
     VirtualBaseModel::Group g{base, offset};
-    table(g, base, offset);
-    nonvirtual_tables(g, base, offset);
-    for (EntityId v : classes.rec(base).vbase_layout->virtual_bases)
-      if (has_vptr(v)) {
-        table(g, v, vpos(v));
-        nonvirtual_tables(g, v, vpos(v));
+    const auto& record = classes.rec(base);
+    const sema::DynamicClass* d = record.dynamic ? &*record.dynamic : nullptr;
+    const auto at = [&](const sema::Subobject& s) {
+      return (s.root == EntityId::none ? offset : vpos(s.root)) + nonvirtual_offset(s.root == EntityId::none ? base : s.root, s.path);
+    };
+    std::size_t next = 0;  // in `d->group`
+    const auto table = [&](const sema::Subobject& s, EntityId k) {
+      const bool root = s.root == EntityId::none && s.path.empty();
+      const sema::GroupTable* symbolic = nullptr;
+      if (!root && d) {
+        if (next >= d->group.size() || d->group[next].subobject != s) {
+          laid_out = false;
+          return;
+        }
+        symbolic = &d->group[next++];
       }
+      const bool in_vtt = !root && (has_vbases(k) || s.root != EntityId::none);
+      if (construction && !root && !in_vtt) return;
+      const std::uint64_t pos = at(s);
+      VirtualBaseModel::Table t{pos, std::int64_t(offset) - std::int64_t(pos)};
+      t.in_vtt = in_vtt;
+      if (const auto& layout = classes.rec(k).vbase_layout)
+        for (EntityId v : layout->vbase_offsets) t.vbase_offsets.push_back(std::int64_t(vpos(v)) - std::int64_t(pos));
+      // A virtual base's table has its vcall offsets; so has, in Clang's shape, the primary table
+      // of a construction group for a virtual base.
+      const std::vector<sema::Subobject>* vcalls = symbolic && s.path.empty() ? &symbolic->vcall_overriders : nullptr;
+      if (root && virtual_root && d && shape.virtual_root_vcalls) vcalls = &d->vcall_overriders;
+      if (vcalls)
+        for (const sema::Subobject& overrider : *vcalls) t.vcall_offsets.push_back(std::int64_t(at(overrider)) - std::int64_t(pos));
+      if (root && d) {
+        for (const sema::VirtualSlot& slot : d->slots) t.entries.push_back({slot});
+      } else if (symbolic) {
+        for (std::size_t i = 0; i < symbolic->slots.size(); ++i) {
+          VirtualBaseModel::Entry e{symbolic->slots[i]};
+          if (const auto vcall = symbolic->vcalls[i]) {
+            const auto& vlayout = classes.rec(s.root).vbase_layout;
+            const std::size_t vbases = vlayout ? vlayout->vbase_offsets.size() : 0;
+            e.adjustment = -std::int64_t(nonvirtual_offset(s.root, s.path));
+            e.vcall = std::uint32_t(word * (3 + vbases + *vcall));
+          } else {
+            e.adjustment = std::int64_t(at(symbolic->overriders[i])) - std::int64_t(pos);
+          }
+          t.entries.push_back(e);
+        }
+      }
+      // A null word is a slot naming no function.
+      if (construction && shape.null_destructors)
+        for (VirtualBaseModel::Entry& e : t.entries)
+          if (e.slot.kind != sema::VirtualSlotKind::function) e = {{EntityId::none, e.slot.kind}};
+      g.size += word * (t.vcall_offsets.size() + t.vbase_offsets.size());
+      t.address_point = g.size + 2 * word;
+      g.size += 2 * word + word * t.entries.size();
+      g.tables.push_back(std::move(t));
+    };
+    const auto nonvirtual_tables = [&](this auto&& self, const sema::Subobject& s, EntityId k) -> void {
+      const auto& r = classes.rec(k);
+      const auto shared = primary(k);
+      for (std::uint32_t i = 0; i < r.bases.size(); ++i) {
+        const auto& b = r.bases[i];
+        if (b.virtual_ || !dynamic(b.cls)) continue;
+        sema::Subobject next_sub = s;
+        next_sub.path.push_back(i);
+        if (shared != i) table(next_sub, b.cls);
+        self(next_sub, b.cls);
+      }
+    };
+    table({}, base);
+    nonvirtual_tables({}, base);
+    for (EntityId v : record.vbase_layout->virtual_bases)
+      if (dynamic(v)) {
+        table({v, {}}, v);
+        nonvirtual_tables({v, {}}, v);
+      }
+    if (d && next != d->group.size()) laid_out = false;
     out.groups.push_back(std::move(g));
     return std::uint32_t(out.groups.size() - 1);
   };
   const auto address_point = [&](std::uint32_t g, std::uint64_t pos) {
     const auto& tables = out.groups[g].tables;
     const auto at = std::ranges::find(tables, pos, &VirtualBaseModel::Table::position);
+    if (at == tables.end()) laid_out = false;
     return VttEntry{g == 0 ? std::nullopt : std::optional(g - 1), at == tables.end() ? 0 : at->address_point};
   };
-  group(c, 0);
+  group(c, 0, false, false);
+  for (const auto& t : out.groups.front().tables | std::views::drop(1))
+    if (!t.in_vtt) out.static_vptrs.push_back({t.position, t.address_point});
   // §2.6.2: the VTT of `k` at `pos`, whose tables are in group `g`.
   const auto vtt = [&](this auto&& self, EntityId k, std::uint64_t pos, std::uint32_t g, bool at_top) -> void {
     out.vtt.push_back(address_point(g, pos));
@@ -806,17 +877,18 @@ std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, cons
     // Part 2: the sub-VTTs of the nonvirtual bases with virtual bases.
     for (std::uint32_t i = 0; i < record.bases.size(); ++i) {
       const auto& base = record.bases[i];
-      if (base.virtual_ || !has_vptr(base.cls)) continue;
+      if (base.virtual_ || !has_vbases(base.cls)) continue;
       const std::uint64_t at = pos + offsets_of(k)[i];
       if (at_top) out.nonvirtual_sub_vtts.emplace(base.cls, std::uint32_t(out.vtt.size()));
-      self(base.cls, at, group(base.cls, at), false);
+      self(base.cls, at, group(base.cls, at, true, false), false);
     }
-    // Part 3: the secondary virtual pointers, in preorder, each virtual base once.
+    // Part 3: the secondary virtual pointers, in preorder, each virtual base once: of each dynamic
+    // subobject that is not a nonvirtual primary base, and that has virtual bases or is in one.
     std::set<EntityId> visited;
     const auto walk = [&](this auto&& walk, EntityId x, std::uint64_t xpos, std::optional<EntityId> anchor,
                           std::uint64_t anchor_pos) -> void {
       const auto& r = classes.rec(x);
-      const auto shared = r.vbase_layout ? primary(x) : std::nullopt;
+      const auto shared = primary(x);
       for (std::uint32_t i = 0; i < r.bases.size(); ++i) {
         const auto& base = r.bases[i];
         std::uint64_t at = 0;
@@ -829,7 +901,7 @@ std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, cons
         } else {
           at = xpos + offsets_of(x)[i];
         }
-        if (has_vptr(base.cls) && (base.virtual_ || shared != i)) {
+        if (dynamic(base.cls) && (base.virtual_ || shared != i) && (has_vbases(base.cls) || base_anchor)) {
           if (at_top) {
             const auto& layout = *record.vbase_layout;
             std::optional<std::uint32_t> vbase;
@@ -845,9 +917,9 @@ std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, cons
     // Part 4, at the top: the virtual bases' VTTs.
     if (at_top)
       for (EntityId v : record.vbase_layout->virtual_bases)
-        if (has_vptr(v)) {
+        if (has_vbases(v)) {
           out.virtual_sub_vtts.emplace(v, std::uint32_t(out.vtt.size()));
-          self(v, vpos(v), group(v, vpos(v)), false);
+          self(v, vpos(v), group(v, vpos(v), true, true), false);
         }
   };
   vtt(c, 0, 0, true);
@@ -965,8 +1037,8 @@ bool unwind_aggregate_result(parse::Program& program, QualType type) {
 
 // Prove a subset of the typed tree. Static initialization, calls with separately analysed
 // default arguments, and any unfamiliar operation need their own proof. NewObject stays out:
-// function_ir lowers a class new-expression without releasing the storage when its constructor
-// throws ([expr.new]/28, #1135), which is safe only in a frame without unwind information.
+// releasing its storage when the initializer throws ([expr.new]/28, #1135) needs a landing pad,
+// which only a frame with `unwind_cleanups` has.
 using UnwindNodes = ast::closed_list<
     ast::Compound, ast::Return, ast::ExprStmt, ast::If, ast::While, ast::Do, ast::For, ast::Break,
     ast::Continue, ast::DeclStmt, ast::LocalVar, ast::CondDecl, ast::Switch, ast::Case, ast::Default,
@@ -1667,11 +1739,13 @@ Special symbol_special(sema::EntityKind kind) {
   }
 }
 
-// The this-adjusting entry that calls `target` with `this` moved by `adjustment` bytes (#1154).
-EntityId adjusting_entry_entity(sema::World& world, EntityId target, std::int64_t adjustment) {
+// The this-adjusting entry that calls `target` with `this` moved by `adjustment` bytes (#1154),
+// and then by the vcall offset `vcall` bytes before its vptr's address point (#1780).
+EntityId adjusting_entry_entity(sema::World& world, EntityId target, std::int64_t adjustment, std::uint32_t vcall = 0) {
   const auto& t = world.entities.rec(target);
   sema::EntityRec r{.kind = sema::EntityKind::this_adjusting_entry, .name = t.name, .type = t.type, .scope = target};
   r.ordinal = std::uint32_t(-adjustment);
+  r.vcall_offset = vcall;
   return world.entities.entity(std::move(r));
 }
 
@@ -1703,13 +1777,15 @@ void emit_adjusting_entries(TranslationUnit& tu, sema::World& world, const std::
       }
       return false;
     };
-    std::set<std::int64_t> adjustments;
+    // Its class's own group names every thunk any table names for it (Itanium C++ ABI §3.2.3).
+    std::set<std::pair<std::int64_t, std::uint32_t>> adjustments;
     for (const SecondaryEmission& table : owner->second->secondaries)
       for (std::size_t k = 0; k < table.slots.size(); ++k)
-        if (table.adjustments[k] != 0 && reaches(table.slots[k])) adjustments.insert(table.adjustments[k]);
-    for (std::int64_t adjustment : adjustments) {
+        if ((table.adjustments[k] != 0 || table.vcall(k) != 0) && reaches(table.slots[k]))
+          adjustments.emplace(table.adjustments[k], table.vcall(k));
+    for (const auto& [adjustment, vcall] : adjustments) {
       FunctionDef entry = tu.functions[i];
-      entry.entity = entry.decl.entity = adjusting_entry_entity(world, f.entity, adjustment);
+      entry.entity = entry.decl.entity = adjusting_entry_entity(world, f.entity, adjustment, vcall);
       declare(entry.decl, ast::Loc{f.item, f.body_offset});
       ast::Builder b(world.ins);
       entry.body.tree = b.commit(ast::Child{b.add(ast::Compound{b.list({})}, 0), 0}).id;
@@ -1721,9 +1797,16 @@ void emit_adjusting_entries(TranslationUnit& tu, sema::World& world, const std::
       entry.constructor_cleanup = entry.constructor_initializer_callee = entry.unwind_through_constructor = EntityId::none;
       entry.constructor_table = entry.destructor_table = EntityId::none;
       entry.secondary_vptrs.clear();
+      entry.address_point = 0;
+      entry.vtt_parameter = false;
+      entry.skipped_bases.clear();
+      entry.vtt_vptrs.clear();
+      entry.base_entries.clear();
+      entry.vtt_table = EntityId::none;
       entry.unwind = f.unwind == UnwindEligibility::none ? UnwindEligibility::none : UnwindEligibility::cleanup_free;
       entry.adjusted_target = f.entity;
       entry.this_adjustment = adjustment;
+      entry.vcall_offset = vcall;
       tu.functions.push_back(std::move(entry));
     }
   }
@@ -1802,8 +1885,9 @@ void emit_dynamic_tables(TranslationUnit& tu, sema::World& world, const std::vec
     declare(d, std::nullopt);
     tu.dynamic_tables.push_back(std::move(table));
   }
-  const auto slot_entry = [&](const sema::VirtualSlot& slot, std::int64_t adjustment) {
+  const auto slot_entry = [&](const sema::VirtualSlot& slot, std::int64_t adjustment, std::uint32_t vcall) {
     EntityId e = slot.function;
+    if (e == EntityId::none && !slot.pure) return e;  // a null word (`construction_shape`)
     if (slot.pure) e = sema::pure_virtual_handler(world);
     else if (slot.kind == sema::VirtualSlotKind::deleting_destructor)
       e = destructor_variant(world, slot.function, sema::EntityKind::deleting_destructor);
@@ -1815,8 +1899,8 @@ void emit_dynamic_tables(TranslationUnit& tu, sema::World& world, const std::vec
       declare(d, std::nullopt);
     };
     declare_function(e);
-    if (slot.pure || adjustment == 0) return e;
-    e = adjusting_entry_entity(world, e, adjustment);
+    if (slot.pure || (adjustment == 0 && vcall == 0)) return e;
+    e = adjusting_entry_entity(world, e, adjustment, vcall);
     declare_function(e);
     return e;
   };
@@ -1830,14 +1914,19 @@ void emit_dynamic_tables(TranslationUnit& tu, sema::World& world, const std::vec
     if (table_here) {
       table.vbase_offsets = record.vbase_offsets;
       table.secondary_vbase_offsets = record.secondary_vbase_offsets;
+      table.secondary_vcall_offsets = record.secondary_vcall_offsets;
       table.construction_groups = record.construction_groups;
       table.vtt = record.vtt;
-      for (const sema::VirtualSlot& slot : record.slots) table.slots.push_back(slot_entry(slot, 0));
+      for (const sema::VirtualSlot& slot : record.slots) table.slots.push_back(slot_entry(slot, 0, 0));
       for (const SecondaryEmission& secondary : record.secondaries) {
         for (std::size_t k = 0; k < secondary.slots.size(); ++k)
-          table.slots.push_back(slot_entry(secondary.slots[k], secondary.adjustments[k]));
+          table.slots.push_back(slot_entry(secondary.slots[k], secondary.adjustments[k], secondary.vcall(k)));
         table.secondaries.emplace_back(-secondary.offset, std::uint32_t(secondary.slots.size()));
       }
+      // The construction tables' entries follow, group by group (§2.6.3).
+      for (const SecondaryEmission& construction : record.construction_entries)
+        for (std::size_t k = 0; k < construction.slots.size(); ++k)
+          table.slots.push_back(slot_entry(construction.slots[k], construction.adjustments[k], construction.vcall(k)));
     }
     ast::DeclSema d{};
     d.kind = ast::DeclKind::variable;
@@ -2265,12 +2354,38 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     out = std::move(g);
     return out;
   };
+  // A virtual destructor's deleting entry: D1, then sized `operator delete` (§5.1.4.3).
+  auto deleting_entry = [&](const FunctionDef& f, const sema::ClassRec& owner) {
+    const auto& entity = world.entities.rec(f.entity);
+    const auto size = program.class_size(entity.scope);
+    if (!size) {
+      block_virtual_emission(tu, program, owner);
+      return false;
+    }
+    if (!root_deallocator) root_deallocator = world.allocation_function(sema::AllocationFunction::deallocate_sized);
+    const ast::Loc location{f.item, f.body_offset};
+    ast::DeclSema deleting = f.decl;
+    deleting.entity = destructor_variant(world, f.entity, sema::EntityKind::deleting_destructor);
+    declare(deleting, location);
+    FunctionDef d0{deleting.entity, deleting, deleting_destructor_body(world, f, *root_deallocator, *size),
+                   f.item, f.body_offset, f.this_type};
+    d0.body.locals = ins.intern_seq(std::span<const ast::LocalRec>{});
+    d0.body.closures = ins.intern_seq(std::span<const ast::ClosureDef>{});
+    d0.coalesced = f.coalesced;
+    d0.vague = f.vague;
+    tu.functions.push_back(std::move(d0));
+    return true;
+  };
   auto dynamic_member = [&](std::size_t index) {
     const FunctionDef f = tu.functions[index];
     const auto& entity = world.entities.rec(f.entity);
     if (entity.kind != sema::EntityKind::constructor && entity.kind != sema::EntityKind::destructor) return true;
     const auto* owner = classes.find(entity.scope);
     if (!owner || !owner->dynamic || f.body.tree == ast::NodeId::none) return true;
+    // A class with virtual bases has its tables installed with its base-object variants, below
+    // (`virtual_base_classes`); here only a virtual destructor gets its deleting entry (#1780).
+    if (owner->vbase_layout)
+      return entity.kind != sema::EntityKind::destructor || !f.decl.is_virtual || deleting_entry(f, *owner);
     // Native layout does not apply every alignment attribute sema erases (#309, #999).
     for (EntityId c = entity.scope; c != EntityId::none;) {
       const auto& record = classes.rec(c);
@@ -2322,7 +2437,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
             d.entity = entry;
             d.type = world.entities.rec(entry).type;
             declare(d, ast::Loc{f.item, f.body_offset});
-            members.push_back({b.add(ast::DestroyMember{destroy.field, destroy.type, entry}, 0), m.at});
+            members.push_back({b.add(ast::DestroyMember{destroy.field, destroy.type, entry, destroy.virtual_}, 0), m.at});
             changed = true;
             continue;
           }
@@ -2335,24 +2450,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       }
     }
     if (!f.decl.is_virtual) return true;
-    const auto size = program.class_size(entity.scope);
-    if (!size) {
-      block_virtual_emission(tu, program, *owner);
-      return false;
-    }
-    if (!root_deallocator) root_deallocator = world.allocation_function(sema::AllocationFunction::deallocate_sized);
-    const ast::Loc location{f.item, f.body_offset};
-    ast::DeclSema deleting = f.decl;
-    deleting.entity = destructor_variant(world, f.entity, sema::EntityKind::deleting_destructor);
-    declare(deleting, location);
-    FunctionDef d0{deleting.entity, deleting, deleting_destructor_body(world, f, *root_deallocator, *size),
-                   f.item, f.body_offset, f.this_type};
-    d0.body.locals = ins.intern_seq(std::span<const ast::LocalRec>{});
-    d0.body.closures = ins.intern_seq(std::span<const ast::ClosureDef>{});
-    d0.coalesced = f.coalesced;
-    d0.vague = f.vague;
-    tu.functions.push_back(std::move(d0));
-    return true;
+    return deleting_entry(f, *owner);
   };
   auto record_class_rtti_abi = [&](const ast::DeclSema& d, std::uint32_t k) {
     if (!target_is_linux || d.kind != ast::DeclKind::class_ || d.entity == EntityId::none) return;
@@ -2742,12 +2840,17 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     used.insert(refs.begin(), refs.end());
   }
   part.dynamic = std::move(dynamic);
-  const auto use_table = [&](EntityId cls) {
+  const auto use_table = [&](this auto&& self, EntityId cls) -> void {
     const auto* record = classes.find(cls);
     if (!record || !record->dynamic) return;
     for (const sema::VirtualSlot& slot : record->dynamic->slots) used.insert(slot.function);
     for (const sema::SecondaryTable& table : record->dynamic->secondaries)
       for (const sema::VirtualSlot& slot : table.slots) used.insert(slot.function);
+    for (const sema::GroupTable& table : record->dynamic->group)
+      for (const sema::VirtualSlot& slot : table.slots) used.insert(slot.function);
+    // Its construction tables hold its bases' entries (Itanium C++ ABI §2.6.4, #1780).
+    for (const sema::BaseRec& base : record->bases)
+      if (const auto* b = classes.find(base.cls); b && b->vbase_layout) self(base.cls);
   };
   // On-demand analysis can publish classes while these loops run (`classes()` is a span).
   for (EntityId c : std::vector<EntityId>(classes.classes().begin(), classes.classes().end()))
@@ -2783,8 +2886,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   std::vector<DynamicClassEmission> dynamic_classes;
   std::set<EntityId> peer_primary_bases;
   // The classes with virtual bases whose tables, VTTs, constructors and destructors this unit
-  // emits (#1780): nothing in their hierarchies is polymorphic, and no virtual base of a class
-  // there is also its direct nonvirtual base. Others are refused below.
+  // emits (#1780): every polymorphic class in their hierarchies is a dynamic one, and no dynamic
+  // virtual base of a class there is also its direct nonvirtual base (#2511). Others are refused
+  // below.
   std::set<EntityId> virtual_base_classes;
   std::map<EntityId, VirtualBaseModel> virtual_base_models;
   const auto virtual_base_tables = [&](EntityId c) {
@@ -2793,14 +2897,18 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     return [&](this auto&& self, EntityId k) -> bool {
       if (!seen.insert(k).second) return true;
       const auto* r = classes.find(k);
-      if (!r || !r->defined || r->polymorphic || r->dynamic || r->virtual_layout_unsupported || r->unapplied_layout ||
-          uncertain_layouts.contains(k) || (!r->vbase_layout && r->layout_requires_virtual_support))
+      if (!r || !r->defined || (r->polymorphic && !r->dynamic) || r->virtual_layout_unsupported || r->unapplied_layout ||
+          uncertain_layouts.contains(k) || (!r->vbase_layout && !r->dynamic && r->layout_requires_virtual_support))
         return false;
-      if (r->vbase_layout && (r->has_explicit_alignment() || internal_class(k) ||
+      if ((r->vbase_layout || r->dynamic) && (r->has_explicit_alignment() || internal_class(k) ||
                               names_tu_local(program, k, /*include_value_types=*/true) ||
-                              std::ranges::any_of(r->bases, [&](const sema::BaseRec& base) {
-                                return !base.virtual_ && std::ranges::contains(r->vbase_layout->virtual_bases, base.cls);
-                              })))
+                              (r->vbase_layout && std::ranges::any_of(r->bases, [&](const sema::BaseRec& base) {
+                                // A dynamic class that is both a direct nonvirtual base and a
+                                // virtual base needs a table per occurrence (#2511).
+                                const auto* repeated = classes.find(base.cls);
+                                return !base.virtual_ && std::ranges::contains(r->vbase_layout->virtual_bases, base.cls) &&
+                                       (!repeated || repeated->dynamic || repeated->polymorphic || repeated->vbase_layout);
+                              }))))
         return false;
       return std::ranges::all_of(r->bases, [&](const sema::BaseRec& base) { return self(base.cls); });
     }(c);
@@ -2878,26 +2986,48 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const auto& record = classes.rec(c);
     if (record.peer_automatic_primary_base != EntityId::none)
       peer_primary_bases.insert(record.peer_automatic_primary_base);
-    if (!record.dynamic) {
-      // A table with vbase offsets alone, weak where a constructor or destructor installs it.
-      // Without one, its constructors and destructors are refused below.
+    if (record.vbase_layout) {
+      // A table group with vbase offsets, and with vcall offsets and entries where it is
+      // polymorphic: strong where its key function is defined, else weak where a constructor or
+      // destructor installs it. Without one, its constructors and destructors are refused below.
       if (!virtual_base_tables(c)) continue;
       auto rtti = rtti_shape(c);
-      auto model = virtual_base_model(program, classes, c, world.target.pointer_size);
+      auto model = virtual_base_model(program, classes, c, world.target.pointer_size,
+                                      construction_shape(program.compatibility()));
       if (!rtti || !model || !plain_bases(*rtti) || hidden_value(c)) continue;
-      DynamicClassEmission emission{c, EntityId::none, EntityId::none, record.defined, false, std::nullopt, {}, {},
-                                    std::move(*rtti)};
+      const sema::DynamicClass* dynamic = record.dynamic ? &*record.dynamic : nullptr;
+      const EntityId key_function = dynamic ? dynamic->key_function : EntityId::none;
+      const auto key = program.member_decl(key_function);
+      DynamicClassEmission emission{c, dynamic && dynamic->primary_base ? record.bases[dynamic->primary].cls : EntityId::none,
+                                    key_function, record.defined,
+                                    key_function != EntityId::none && program.function_defined_before(key_function, program.end()),
+                                    key ? std::optional(ast::Loc{key->item, 0}) : std::nullopt,
+                                    dynamic ? dynamic->slots : std::vector<sema::VirtualSlot>{}, {}, std::move(*rtti)};
+      const auto entries = [](const VirtualBaseModel::Table& t) {
+        SecondaryEmission e{std::int64_t(t.position)};
+        for (const auto& entry : t.entries) {
+          e.slots.push_back(entry.slot);
+          e.adjustments.push_back(entry.adjustment);
+          e.vcalls.push_back(entry.vcall);
+        }
+        return e;
+      };
       const auto& main = model->groups.front();
       emission.vbase_offsets = main.tables.front().vbase_offsets;
       for (std::size_t t = 1; t < main.tables.size(); ++t) {
-        emission.secondaries.push_back({std::int64_t(main.tables[t].position)});
+        emission.secondaries.push_back(entries(main.tables[t]));
         emission.secondary_vbase_offsets.push_back(main.tables[t].vbase_offsets);
+        emission.secondary_vcall_offsets.push_back(main.tables[t].vcall_offsets);
       }
-      // Only the complete-object constructors and destructors that pass sub-VTTs use the VTT.
-      if (!model->nonvirtual_sub_vtts.empty() || !model->virtual_sub_vtts.empty()) {
+      // The construction groups and the VTT (§2.6). A class with nothing polymorphic emits them
+      // only where a constructor or destructor passes a sub-VTT; another emits them with its table.
+      if (dynamic || !model->nonvirtual_sub_vtts.empty() || !model->virtual_sub_vtts.empty()) {
         for (std::size_t g = 1; g < model->groups.size(); ++g) {
           ConstructionGroup group{model->groups[g].base, model->groups[g].offset};
-          for (const auto& t : model->groups[g].tables) group.tables.push_back({t.offset_to_top, t.vbase_offsets});
+          for (const auto& t : model->groups[g].tables) {
+            group.tables.push_back({t.offset_to_top, t.vbase_offsets, t.vcall_offsets, std::uint32_t(t.entries.size())});
+            emission.construction_entries.push_back(entries(t));
+          }
           emission.construction_groups.push_back(std::move(group));
         }
         emission.vtt = model->vtt;
@@ -2907,6 +3037,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       virtual_base_models.emplace(c, std::move(*model));
       continue;
     }
+    if (!record.dynamic) continue;
     const auto& dynamic = *record.dynamic;
     const auto key = program.member_decl(dynamic.key_function);
     const auto& group = dynamic.secondaries.empty() ? std::optional<GroupLayout>(GroupLayout{}) : group_layout(c);
@@ -3145,7 +3276,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         world, complete.entity, constructor ? sema::EntityKind::base_object_constructor : sema::EntityKind::base_object_destructor);
     base.vtt_parameter = true;
     base.skipped_bases = layout.virtual_bases;
-    base.secondary_vptrs.clear();
+    base.secondary_vptrs = model.static_vptrs;
     base.vtt_vptrs = model.vtt_vptrs;
     base.base_entries = std::move(base_entries);
     base.vtt_table = EntityId::none;
@@ -3154,16 +3285,18 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     declare(base.decl, location);
     tu.functions.push_back(std::move(base));
   }
-  // Other classes with virtual bases have their layout (#310); their constructors and destructors
-  // need the VTT and construction tables, and their virtual functions their tables, which are not
-  // emitted yet (#1780). An inline one is left to the units that can emit it: a use refers to
-  // their definition. Another definition here is refused.
+  // The other classes with virtual bases have their layout (#310) but no table group here: a
+  // dynamic class this unit cannot describe (#2491-#2493, or a base that is also a direct
+  // nonvirtual base). Their constructors and destructors need it, and so do their virtual
+  // functions' thunks. An inline one is left to the units that can emit it: a use refers to their
+  // definition. Another definition here is refused.
   std::erase_if(tu.functions, [&](const FunctionDef& f) {
     const auto& entity = world.entities.rec(f.entity);
     const auto* owner = entity.scope == EntityId::none ? nullptr : classes.find(entity.scope);
     if (!owner || !owner->vbase_layout || f.body.tree == ast::NodeId::none || virtual_base_variants.contains(f.entity))
       return false;
-    if (entity.kind != sema::EntityKind::constructor && entity.kind != sema::EntityKind::destructor && !f.decl.is_virtual)
+    if (entity.kind != sema::EntityKind::constructor && entity.kind != sema::EntityKind::destructor &&
+        (!f.decl.is_virtual || virtual_base_classes.contains(entity.scope)))
       return false;
     // Inline, implicit, or of a class template specialization: every unit that uses it may emit it.
     using namespace sema::decl_flag;
@@ -3323,7 +3456,10 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
                     special != Special::vtt;
     tu.entities.push_back({d.entity, std::string(ins.names.spelling(r.name)), d.type, fn, r.lang, r.linkage, false, at, r.scope,
                            special});
-    if (special == Special::this_adjusting_entry) tu.entities.back().this_adjustment = -std::int64_t(r.ordinal);
+    if (special == Special::this_adjusting_entry) {
+      tu.entities.back().this_adjustment = -std::int64_t(r.ordinal);
+      tu.entities.back().vcall_offset = r.vcall_offset;
+    }
     if (fn) tu.entities.back().nonthrowing = world.types.rec(d.type).fn_noexcept;
     tu.entities.back().explicit_object = fn && d.explicit_object;
   };
@@ -3388,14 +3524,17 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
   // exceptional obligations, when a call unwinds (#1929, #1932). irgen decides whether a function
   // needs landing pads, and whether its unwind information can cover every obligation; a
   // noexcept function's exception terminates in its frame instead ([except.spec]), while one
-  // written `noexcept(false)` unwinds as any other.
-  if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple)
+  // written `noexcept(false)` unwinds as any other. arm64 Darwin has the local cleanups' landing
+  // pads too; its throw-expressions and handlers wait for them (#1930).
+  const bool linux_target = world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple;
+  if (linux_target || world.target.triple == ast::aarch64_darwin.triple)
     for (FunctionDef& f : tu.functions) {
       f.unwind_cleanups = f.unwind == UnwindEligibility::none && f.constructor_cleanup == EntityId::none &&
                           f.cleanup_call == ast::NodeId::none && !f.hosted_catch &&
                           f.unwind_through_constructor == EntityId::none;
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
       if (f.unwind_cleanups && !f.guards.empty()) f.guard_abort = runtime.abort();
+      if (!linux_target) continue;
       // Its throw-expressions unwind to its landing pads (#2162).
       if (f.unwind_cleanups)
         f.unwind_throws = certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi,
@@ -3468,14 +3607,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     Message m{d.at.offset, spec.severity == lex::Severity::error, pp::render_diagnostic(region, *kind, args),
               locations.at(at), 0, spec.warning};
     m.source = locations.range(at, at, false);
-    if (*kind == lex::LexDiag::multichar) {
-      m.code = "lex.multichar";
-      m.clause = "lex.ccon";
-      m.help = "use a string literal for text, or spell out the integer value if that is what you intend";
-    } else if (*kind == lex::LexDiag::too_few_arguments || *kind == lex::LexDiag::too_many_arguments) {
-      m.code = "pp.macro_arity";
-      m.clause = "cpp.replace.general";
-    }
+    describe_lexical_diagnostic(m, *kind);
     for (const auto& note : d.notes) {
       const auto note_kind = lex::lex_diag_of(note.id);
       if (!note_kind || !note.range) continue;
