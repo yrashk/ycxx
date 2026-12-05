@@ -3,6 +3,20 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Linux: `__cpp_exceptions` (#2050, 2026-12-04)
+
+- On x86-64 and AArch64 Linux, a unit with exceptions predefines `__cpp_exceptions` as `199711L`,
+  as GCC and Clang do, in every `-fcompat` mode (`pp::exceptions_macro`). libycxx's headers then
+  take their throwing paths: `<stdexcept>`'s classes, `vector::at`, the iostream sentries and
+  `__guarded_io`. `-fno-exceptions` leaves it undefined, and so does arm64 Darwin until its
+  frames have landing pads (#1930). The draft's feature-test table does not list the macro; the
+  flip rule that sets it is in DECISIONS §1.5.
+- Measured before the flip on x86-64 Linux: the 94-header matrix passes 63 syntax and 62 object
+  gates either way, and `tools/test core` gives the same results test by test. AArch64 Linux is
+  checked by CI's linux-arm64 job.
+- `tests/own/pp/predefined-exceptions-*` check the macro against Clang per target;
+  `tests/daemon/no_exceptions.py` checks it resident and cold with and without -fno-exceptions.
+
 ## Linux: try blocks with a catch (...) handler, and rethrow (#2184, 2026-12-04)
 
 - On x86-64 and AArch64 Linux, a block `try` whose one handler is `catch (...)` takes every
@@ -6418,8 +6432,19 @@ static argument tracked in #1301 and #209.
   type in `decltype(x)` and aliases its referent, including through a const hidden object.
   Reference bindings extend a temporary's lifetime, including through a comma's right operand.
   Conditional and array-subscript paths to a temporary need lifetime lowering (#157).
-  A complete `std::tuple_size<E>` with a member named `value` selects the tuple-like protocol,
-  which is diagnosed as unsupported.
+- **Tuple-like structured bindings** ([dcl.struct.bind]/4, #285): a complete `std::tuple_size<E>`
+  with a member named `value` selects the protocol, and its value must be a public integral
+  constant equal to the number of names. `Sema::tuple_binding_element` calls `e.get<i>()` when
+  member lookup finds a `get` template whose first template parameter is a constant parameter,
+  and otherwise `get<i>(e)` with argument-dependent lookup alone (a `DepName` callee carrying
+  explicit template arguments). `e` is an lvalue only for an lvalue-reference hidden variable.
+  Each name is a reference of type `Ti&` or `Ti&&` to the result, extending a temporary, and
+  `decltype(name)` is `Ti` from `std::tuple_element<i, E>::type`.
+- **Structured bindings in range-for and templates** (#285): a for-range-declaration can be a
+  structured binding, bound from `*__begin` as a copy-initialized declaration. A dependent
+  initializer gives the names a dependent type in the pattern; the instantiation binds them.
+  Class template specializations still take only the tuple-like path; their data members do
+  not bind yet.
 - **Deduced return types:** each `return` deduces and the first fixes the type for the rest of
   the body ([dcl.spec.auto.general]/11); no return deduces `void`. `BodySema` carries the deduced
   function type (`deduced`, `deduced_type`). Naming the function (`Sema::deduced_function`) asks
@@ -7308,9 +7333,9 @@ bases' (tests/unit/pipeline/linux_local_unwind/class_throws.cpp). A class with a
 a polymorphic class outside the supported dynamic profiles, and an alignment above 16 bytes
 ([#2185](https://github.com/yrashk/ycxx/issues/2185)) are refused at the throw. A class in a
 namespace with a visibility attribute, as libycxx's are, gets its descriptor under its table's
-rules. With `-D__cpp_exceptions=199711L`, `std::vector::at` throws `std::out_of_range` from
-libycxx's runtime (tests/own/headers/vector-at-exceptions.run.cpp). The macro stays undefined
-until the header matrix is measured with it ([#2050](https://github.com/yrashk/ycxx/issues/2050)).
+rules. On Linux `__cpp_exceptions` is defined (top of this file), so `std::vector::at` throws
+`std::out_of_range` from libycxx's runtime (tests/own/headers/vector-at-exceptions.run.cpp)
+([#2050](https://github.com/yrashk/ycxx/issues/2050)).
 
 More general exception-object construction, native class handlers and exceptional
 cleanup remain under [#89](https://github.com/yrashk/ycxx/issues/89) and
