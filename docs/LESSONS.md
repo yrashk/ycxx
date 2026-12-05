@@ -1811,6 +1811,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     to that compiler only.
   - Learned on #2135 and #2155.
 
+- **Return-reference lifetime checks start at the initialized result.** A static lvalue
+  can create a temporary during reference binding. A call returning a reference can also
+  contain a temporary argument while its result still refers to a retained object.
+  - Do: trace the existing lifetime-preserving expression paths after return conversion.
+    Include both a converted lvalue rejection and a call with a temporary argument that
+    returns a stable reference.
+  - Learned on #2334.
+
 - **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
   alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
   declared, the call reported "no matching function". A single candidate goes straight to

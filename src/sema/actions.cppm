@@ -7406,7 +7406,8 @@ public:
 
   // Follow the glvalue designator through the operations in [class.temporary]. A temporary
   // reached through a conditional branch or array subscript needs additional lowering (#157).
-  bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> reference_member_at = {});
+  bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> forbidden_at = {},
+                              Diag forbidden = Diag::reference_member_temporary);
 
   // [dcl.struct.bind]/1, /4, /8: initialize one hidden object or reference, then bind a
   // tuple-like E's elements (`tuple`), or project its data members in declaration order
