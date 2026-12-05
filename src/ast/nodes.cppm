@@ -220,6 +220,8 @@ enum class BuiltinOp : u8 {
   // function they call with the frame), or for `coro_promise` the signed offset from its operand to
   // the result.
   coro_done, coro_resume, coro_destroy, coro_promise,
+  // GNU `__builtin_sub_overflow`, as `add_overflow` and `mul_overflow`.
+  sub_overflow,
 };
 struct BuiltinCall {
   ExprInfo info;

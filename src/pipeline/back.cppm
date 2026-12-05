@@ -1951,17 +1951,12 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   config.eight_byte_stack_slots = aapcs64_linux;
   config.aapcs64_va_list = aapcs64_linux;
   config.binary128 = aapcs64_linux;
-  if (f.body) {
-    const auto checked = std::ranges::find_if(f.body->nodes, [](ir::Op op) {
-      return op == ir::Op::sadd_overflow || op == ir::Op::smul_overflow;
-    }, &ir::Node::op);
-    if (checked != f.body->nodes.end()) {
-      const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
-      // A retained immediate caller can reference this definition. Keep its ABI and symbol
-      // while constant evaluation continues to execute the original L1.
-      if (src.def.plain_immediate_template)
-        config.unreachable_body = ir::NodeId(std::uint32_t(checked - f.body->nodes.begin()));
-    }
+  if (f.body && !f.body->nodes.empty()) {
+    const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
+    // A retained immediate caller can reference this definition, which never runs natively
+    // ([expr.const.imm]). Keep its ABI and symbol while constant evaluation continues to execute
+    // the original L1: its body can call immediate functions that have no native definition.
+    if (src.def.plain_immediate_template) config.unreachable_body = ir::NodeId(0);
   }
   if (target_is_linux) {
     const ast::Interners& in = *universe().in;

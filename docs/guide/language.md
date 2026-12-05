@@ -637,10 +637,12 @@ function argument. [#327](https://github.com/yrashk/ycxx/issues/327)
 
 ### Checked arithmetic
 
-The checked add and multiply builtins report overflow and store the converted signed `intmax_t`
-result during constant evaluation. In constant expressions and native code they also accept
-standard unsigned operands and a writable unsigned destination with widths up to 64 bits.
-[#1077](https://github.com/yrashk/ycxx/issues/1077) [#1636](https://github.com/yrashk/ycxx/issues/1636)
+The checked add, subtract and multiply builtins (`__builtin_add_overflow` and its siblings)
+take operands of any integer, character, `bool` or unscoped enumeration type and a writable
+integer destination other than `bool`, each up to 64 bits. They store the exact result
+converted to the destination's type and report whether that changed it, in constant
+expressions and native code.
+[#1077](https://github.com/yrashk/ycxx/issues/1077) [#1636](https://github.com/yrashk/ycxx/issues/1636) [#2597](https://github.com/yrashk/ycxx/issues/2597)
 
 ### Bit counting
 

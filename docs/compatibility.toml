@@ -2306,9 +2306,24 @@ prior = "Require matching signed target-intmax_t operands and result."
 spec = "Reject boolean and enumerated result pointers for these builtins, following the documented GNU operand rules."
 gcc = "Same as spec."
 clang = "Accept bool* and pointers to an enum with an unsigned char underlying type in the tested add and multiply calls."
-limits = "ycxx rejects the two tested result pointer types in every mode. The unsigned slice accepts standard unsigned integer operands and a writable standard unsigned integer result up to 64 bits."
+limits = "ycxx rejects the two tested result pointer types in every mode. It accepts integral and unscoped enumeration operands and a pointer to a writable integer result, other than bool, up to 64 bits (#2597)."
 probe = 'enum E : unsigned char { zero = 0 }; bool f(bool* b, E* e) { return __builtin_add_overflow(1u, 2u, b) || __builtin_add_overflow(1u, 2u, e) || __builtin_mul_overflow(1u, 2u, b) || __builtin_mul_overflow(1u, 2u, e); }'
 evidence = ["GCC 16.2.0 Linux x86-64 and upstream Clang 23.1.6 Linux x86-64 and arm64 Darwin strict C++26 syntax probes for both operations and both result types", "docs/EXTENSIONS.md"]
+
+[[divergence]]
+id = "gnu-checked-overflow-scoped-enum-operand"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "GNU Integer Overflow Builtins (https://gcc.gnu.org/onlinedocs/gcc/Integer-Overflow-Builtins.html), [basic.fundamental], [dcl.enum], #2597"
+prior = "Every operand other than a matching signed target-intmax_t or a standard unsigned integer was rejected."
+spec = "Reject a scoped enumeration operand: the builtins take operands of integral type, and a scoped enumeration is not one. Unscoped enumerations are accepted, as both oracles do."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts a scoped enumeration operand of __builtin_add_overflow, __builtin_sub_overflow and __builtin_mul_overflow."
+clang_observed = "Clang 23 rejects it: operand argument to overflow builtin must be an integer type."
+limits = "The gcc mode does not yet accept the scoped operand."
+probe = 'enum class S { a }; bool f(S s, int* r) { return __builtin_sub_overflow(s, 1, r); }'
+evidence = ["GCC 16.2.0 and upstream Clang 23.1.6 Linux x86-64 strict C++26 syntax probes", "tests/own/builtins/checked-overflow-scoped-enum.reject.cpp"]
 
 [[divergence]]
 id = "gnu-atomic-lock-free-zero-size"
