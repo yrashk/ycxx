@@ -6,6 +6,32 @@ parts = [
     { blocks = [2], prepend = "#include <string>\n#include <utility>\n" },
 ]
 
+['basic.def.odr-7']
+fingerprint = "f426cf13c1753565"
+skip = 'Ill-formed, no diagnostic required: the two definitions of the implicit D constructor violate the ODR across ordinary translation units.'
+
+['basic.link-1']
+fingerprint = '80026f09323c1070'
+reason = 'Call the functions and read the nested extern variable to verify which declarations refer to the same entity.'
+kind = 'run'
+prepend = 'int observed;'
+replace = [
+    { from = 'static void f();', to = 'static void f() { observed = observed * 10 + 1; }' },
+    { from = 'extern "C" void h();', to = 'extern "C" void h() { observed = observed * 10 + 3; }' },
+    { from = 'static int i = 0;', to = 'static int i = 4;' },
+    { from = 'int i;                        // #2: i has no linkage', to = "f();\n  g();\n  h();\n  int i = 9;                    // #2: i has no linkage" },
+    { from = 'extern int i;               // #3: internal linkage', to = "extern int i;               // #3: internal linkage\n    f();\n    observed = observed * 10 + i;" },
+]
+append = '''
+void g() { observed = observed * 10 + 2; }
+
+int main() {
+  q();
+  return observed == 12314 ? 0 : 1;
+}
+'''
+xfail = 'Block-scope extern declarations are unsupported (#2376).'
+
 ['basic.scope.pdecl-1']
 fingerprint = "70590a34a8d44545"
 reason = 'Place the compound statement in a function for syntax checking. The draft describes undefined behavior, so the test does not execute it.'
@@ -47,6 +73,18 @@ void example() {
 append = '}'
 errors = [4, 7]
 
+['basic.lookup.general-1']
+fingerprint = "6b7b1dbc053eee6c"
+reason = 'Build Q and its re-export R before checking that the importer returns 81.'
+kind = 'run'
+exit = 81
+translation_units = [
+    { blocks = [1], module = 'Q' },
+    { blocks = [2], module = 'R' },
+    { blocks = [3] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
 ['basic.lookup.qual.general-2']
 fingerprint = "a6b5d5f9967c1206"
 reason = 'Provide the declarations for the member-qualified expression shown in the draft.'
@@ -80,6 +118,61 @@ replace = [
 ]
 append = '''
   return c1.i == 44 ? 0 : 1;
+}
+'''
+
+['basic.compound-1']
+fingerprint = "3c428120827eecc9"
+reason = 'Check the pointer-to-int and pointer-to-X types and use each pointer to modify its object.'
+kind = 'run'
+source = '''
+#include <type_traits>
+
+struct X {
+  int value;
+};
+
+int main() {
+  int number = 17;
+  X object{23};
+  int* to_int = &number;
+  X* to_class = &object;
+  static_assert(std::is_same_v<decltype(&number), int*>);
+  static_assert(std::is_same_v<decltype(&object), X*>);
+
+  *to_int += 2;
+  to_class->value += *to_int;
+  return number == 19 && object.value == 42 ? 0 : 1;
+}
+'''
+
+['basic.start.main-1']
+fingerprint = "306a6b3195862fe4"
+reason = 'Use main as a class name, enumeration name, member function name, and namespace function name in a runnable program.'
+kind = 'run'
+source = '''
+struct main {
+  int value;
+};
+
+struct Member {
+  int main() const { return 2; }
+};
+
+namespace Enumeration {
+  enum class main { value = 4 };
+}
+
+namespace Function {
+  int main() { return 8; }
+}
+
+int main() {
+  struct main object{1};
+  const Member member{};
+  return object.value == 1 && member.main() == 2 &&
+         static_cast<int>(Enumeration::main::value) == 4 &&
+         Function::main() == 8 ? 0 : 1;
 }
 '''
 
@@ -120,4 +213,40 @@ replace = [
 append = '''
   return dest == 42 ? 0 : 1;
 }
+'''
+
+['basic.fundamental-1']
+fingerprint = "f4916a0df552ab69"
+reason = 'Compare the object representations using the corresponding narrow character types, which have no padding bits.'
+kind = 'run'
+source = '''
+#include <climits>
+#include <cstring>
+
+int main() {
+  const signed char minus_one = -1;
+  const unsigned char largest = UCHAR_MAX;
+  return std::memcmp(&minus_one, &largest, sizeof minus_one) != 0;
+}
+'''
+
+['basic.type.qualifier-2']
+fingerprint = "a59fc9f6c4f6a73b"
+reason = 'Check the top-level qualifiers of the three exact type-ids and verify that their nested qualifiers are preserved.'
+source = '''
+#include <type_traits>
+
+struct C {};
+using R = const int&;
+using P = volatile int * const;
+using M = void (C::* volatile)(int) const;
+
+static_assert(!std::is_const_v<R> && !std::is_volatile_v<R>);
+static_assert(std::is_const_v<P> && !std::is_volatile_v<P>);
+static_assert(!std::is_const_v<M> && std::is_volatile_v<M>);
+
+static_assert(std::is_same_v<std::remove_reference_t<R>, const int>);
+static_assert(std::is_same_v<std::remove_cv_t<P>, volatile int*>);
+static_assert(std::is_same_v<std::remove_cv_t<M>, void (C::*)(int) const>);
+static_assert(!std::is_same_v<std::remove_cv_t<M>, void (C::*)(int)>);
 '''

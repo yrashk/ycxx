@@ -95,8 +95,8 @@ constexpr std::array section_kinds{
     section_kind{"__DATA", "__init_array", regular, group::init_array},
     section_kind{"__DATA", "__bss", zerofill, group::bss},
 };
-// AArch64 LSDAs, beside the frames that point at them (#1991).
-constexpr section_kind aarch64_exception_tables{"__TEXT", "__gcc_except", regular, group::read_only};
+// Linux LSDAs, beside the frames that point at them (#1991, #1931).
+constexpr section_kind exception_tables{"__TEXT", "__gcc_except", regular, group::read_only};
 
 struct section_ref { std::size_t object, section; };
 struct definition { std::size_t object; const obj::symbol* symbol; };
@@ -835,16 +835,21 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
     if (!obj::is_elf(o.arch) || o.arch != arch)
       return object_error(o, aarch64 ? "expected an AArch64 Linux object" : "expected an x86-64 Linux object");
     if (!o.comdat_groups.empty()) return object_error(o, "select ELF COMDAT groups before layout");
+    // A handler needs the C++ runtime's catch routines, which a static link does not have.
+    if (!dynamic && std::ranges::any_of(o.symbols, [](const obj::symbol& s) {
+          return !s.defined() && s.name_view() == "__cxa_begin_catch";
+        }))
+      return object_error(o, "native ELF linking of exception handlers is unsupported");
     for (std::size_t si = 0; si < o.sections.size(); ++si) {
       const auto& s = o.sections[si];
-      // AArch64 objects describe every frame, and a frame an exception may not leave has an LSDA
-      // (#1991): its tables are kept as read-only data, as `.eh_frame` is.
-      if (s.is_gcc_except_table() && (!aarch64 || dynamic))
+      // Linux objects describe their frames, and a frame an exception may not leave has an LSDA
+      // (#1991, #1931): its tables are kept as read-only data, as `.eh_frame` is.
+      if (s.is_gcc_except_table() && dynamic)
         return section_error(o, s, "native ELF linking of exception handlers is unsupported");
       const auto found = std::ranges::find_if(section_kinds, [&](const section_kind& k) {
         return s.segment == k.segment && s.name == k.name;
       });
-      const section_kind* kind = s.is_gcc_except_table() ? &aarch64_exception_tables
+      const section_kind* kind = s.is_gcc_except_table() ? &exception_tables
                                  : found == section_kinds.end() ? nullptr : &*found;
       if (!kind) return section_error(o, s, "unsupported ELF section");
       const auto flags = kind->output == group::text ? s.flags & ~instruction_flags : s.flags;
@@ -883,7 +888,7 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       // Without the C++ runtime there is no unwinder to call a personality routine: a frame's
       // personality cell holds zero, as an undefined weak reference would (#1991). Landing pads
       // still need `_Unwind_Resume`.
-      if (aarch64 && !dynamic && name == "__gxx_personality_v0") continue;
+      if (!dynamic && name == "__gxx_personality_v0") continue;
       if (!dynamic && name == "_Unwind_Resume")
         return object_error(o, "undefined symbol '_Unwind_Resume': exception landing pads need the C++ runtime's "
                                "unwinder; compile freestanding code with -fno-exceptions");

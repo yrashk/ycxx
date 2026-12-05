@@ -202,7 +202,8 @@ class GroupFacts {
       range(it.brace_begin, it.brace_end);
     }
     range(it.qualifier_begin, it.qualifier_end);
-    h.uint(it.template_depth).uint(std::uint8_t(it.specialization)).uint(it.unnamed_type_ordinal).uint(it.ordinal);
+    h.uint(it.template_depth).uint(std::uint8_t(it.specialization)).uint(std::uint8_t(it.explicit_instantiation));
+    h.uint(it.unnamed_type_ordinal).uint(it.ordinal);
     str(it.deduction_guide);
     h.fp(it.id).fp(it.body);
     str(it.scope);
@@ -416,6 +417,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         shape.field_names.push_back(f.name);
         shape.has_mutable_field |= f.mutable_;
       }
+      shape.unnamed_bit_fields = record.unnamed_bit_fields;
       if (std::ranges::any_of(fields, [](const sema::FieldRec& f) { return f.bit_width != 0; }))
         for (const sema::FieldRec& f : fields) shape.bit_widths.push_back(f.bit_width);
       if (std::ranges::any_of(fields, [](const sema::FieldRec& f) { return f.wide_bit_width != 0; }))

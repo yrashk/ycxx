@@ -1,4 +1,4 @@
-// #1154 Itanium C++ ABI §2.5.2, §2.9.5, §5.1.4.5, mixed-object ABI (DECISIONS §5.4): classes with
+// #1154 Itanium C++ ABI §2.5.2, §2.9.5, §5.1.4.2, mixed-object ABI (DECISIONS §5.4): classes with
 // several bases, tables and their this-adjusting entries split between this file and a Clang
 // peer. The peer's dynamic_cast and typeid read the `__vmi_class_type_info` descriptors made
 // here; the peer deletes objects made here through a secondary base, and its table for X uses the
