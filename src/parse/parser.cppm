@@ -66,7 +66,7 @@ struct DeclSpec {
   Tk class_key = Tk::eof;
   NameId class_name{};
   u32 class_at = 0;
-  bool defined_class = false;  // a class-specifier: a local class ([class.local])
+  bool defined_local_type = false;  // a local class or enumeration specifier
   bool ok = true;
 };
 
@@ -787,14 +787,14 @@ public:
   // What an elaborated-type-specifier naming no declared class does: at namespace scope it
   // declares the class ([basic.scope.pdecl]); set by the owner where that applies.
   std::function<std::optional<QualType>(NameId, Tk, u32)> declare_class;
-  // A local class's class-specifier at region token `index` ([class.local]), which the splitter cut
-  // as an item of its own: whether there is one; then its type, none after an error, and the
-  // index past its `}`. Set by the owner of a block.
-  struct LocalClass {
+  // A local type's specifier at region token `index`, which the splitter cut as an item of its
+  // own: whether there is one, its type (none after an error), and the index past its `}`.
+  // Set by the owner of a block.
+  struct LocalType {
     std::optional<QualType> type;
     u32 end = 0;
   };
-  std::function<std::optional<LocalClass>(u32)> define_class;
+  std::function<std::optional<LocalType>(u32)> define_class, define_enum;
 
   // decl-specifier-seq ([dcl.spec.general]) with the simple-type-specifiers of [dcl.type.simple],
   // class names and elaborated-type-specifiers ([dcl.type.elab]), and the cv-qualifiers.
@@ -994,6 +994,20 @@ public:
       case Tk::kw_constinit: once(d.is_constinit, k); break;
       case Tk::kw_typedef: once(d.is_typedef, k); break;
       case Tk::kw_enum:
+        if (define_enum) {
+          const u32 at = pos();
+          if (auto local = define_enum(index())) {
+            seek(local->end);
+            d.defined_local_type = true;
+            if (!local->type || any_type()) {
+              if (local->type) s_->diag(at, Diag::conflicting_specifiers, k);
+              d.ok = false;
+              goto done;
+            }
+            cls = *local->type;
+            continue;
+          }
+        }
         if (qualified_ahead(1)) {
           const u32 at = pos();
           const auto diags = s_->diag_count();
@@ -1075,7 +1089,7 @@ public:
               goto done;
             }
             cls = *local->type;
-            d.defined_class = true;
+            d.defined_local_type = true;
             continue;
           }
         }
@@ -2650,6 +2664,7 @@ public:
       // A grouped argument such as `T(name)` leaves both readings open. A later argument
       // can settle the entire list, as in `Holder value(T(name), 2)`.
       const u32 after_group = past_parentheses(after_type);
+      if (kind(after_group) == Tk::star) return false;  // `T(name) * rhs` can only be an expression.
       if (k == Tk::kw_typename) {
         if (kind(after_group) == Tk::period || kind(after_group) == Tk::arrow) return false;
         // Parentheses around an abstract function declarator can enclose its whole parameter list.
@@ -3853,16 +3868,20 @@ public:
       }
       return lit->value;
     }
-    // Value-dependent: in a body its value is known when the body is instantiated; in a declaration
-    // it is part of the template's signature, which needs the expression's `VDep*` form (#88).
+    // A declaration needs the dependent expression's `VDep*` form (#88). An expression in a body
+    // can usually wait for the body to be instantiated.
     if (s_->dependent(e)) {
       if (class_conversion) {
         s_->diag(e.begin, Diag::not_supported, Tk::kw_template);
         return std::nullopt;
       }
       constexpr u8 unavailable = sema::expr_flag::unrepresented_value | sema::expr_flag::deferred_decay_copy;
-      if (body && !(e.info.flags & unavailable))
+      if (body && !(e.info.flags & unavailable)) {
+        // A local lambda's template default is needed for deduction before its call operator
+        // is instantiated.
+        if (const auto formed = recorded_dependent_value(e)) return formed->value;
         return s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
+      }
       // Class bases, type requirements, namespace alias templates and the ordinary member
       // aliases of a class template replay with their arguments bound ([temp.alias]/2). A
       // dependent value whose expression has no representation can wait until replay,
@@ -3941,10 +3960,11 @@ public:
   }
 
   // A declaration's value-dependent template argument keeps its operators and dependent
-  // qualified names as `VDep*` values ([temp.dep.constexpr], [temp.over.link]/5, #1748): the
-  // argument as written, at the unevaluated depth where it begins. A body is reparsed instead.
+  // qualified names as `VDep*` values ([temp.dep.constexpr], [temp.over.link]/5, #1748).
+  // Keep a template parameter's default in a body too. Other body arguments are reparsed.
   bool recording_dependent_value() const {
-    return !body && in_template_value_argument_ && *in_template_value_argument_ == s_->unevaluated;
+    return (!body || in_value_template_default_) && in_template_value_argument_ &&
+           *in_template_value_argument_ == s_->unevaluated;
   }
   // The `VDep*` form recorded for `e` or, for a literal, its own value, with `e`'s type.
   std::optional<ast::TemplateArg> recorded_dependent_value(Ex e) {
@@ -6370,16 +6390,10 @@ public:
           bump();
           bump();
         }
-        // `E.operator@`: a member named by an operator-function-id ([over.oper.general]).
-        if (is(Tk::kw_operator) && !keyword && !punctuator_operator_suffix(1).empty()) {
-          const u32 name_at = pos();
-          const auto n = expression_id(punctuator_operator_suffix(1));
-          if (!n) return {NodeId::none, e.begin, pos()};
-          e = s_->member(e, arrow, *n, pos(), at, name_at, member_class);
-          break;
-        }
+        // The identifier can also be an operator-function-id such as `operator()`.
+        const auto operator_suffix = is(Tk::kw_operator) ? punctuator_operator_suffix(1) : std::string_view{};
         // `E.operator T`: a member named by a conversion-function-id ([class.conv.fct]).
-        if (conversion_id_ahead() && !keyword && !member_class) {
+        if (operator_suffix.empty() && conversion_id_ahead() && !keyword && !member_class) {
           const u32 name_at = pos();
           bump();
           const auto target = conversion_type_id();
@@ -6387,7 +6401,7 @@ public:
           e = s_->conversion_member(e, arrow, *target, pos(), at, name_at);
           break;
         }
-        if (!is(Tk::identifier)) {
+        if (operator_suffix.empty() && !is(Tk::identifier)) {
           if (is(Tk::tilde) || is(Tk::coloncolon) || is(Tk::kw_operator))
             unsupported(pos());
           else
@@ -6395,13 +6409,14 @@ public:
           if (!at_end()) bump();
           return {NodeId::none, e.begin, pos()};
         }
-        u32 name_at = pos();
-        NameId n = name_of(tok());
-        bump();
+        const u32 name_at = pos();
+        const auto name = expression_id(operator_suffix);
+        if (!name) return {NodeId::none, e.begin, pos()};
+        const NameId n = *name;
         // A member template's explicit template arguments ([temp.arg.explicit]): after `template`,
         // or where the member found is a template ([temp.names]/3).
         std::optional<std::vector<ast::TemplateArg>> targs;
-        if (is(Tk::less) && (keyword || s_->names_member_template(e, arrow, n))) {
+        if (!member_class && is(Tk::less) && (keyword || s_->names_member_template(e, arrow, n))) {
           // `object.v<args>`: a static data member template's specialization ([expr.ref]).
           if (auto v = s_->object_variable_template(e, arrow, n)) {
             auto args = template_argument_list();
@@ -6411,6 +6426,14 @@ public:
           }
           targs = template_argument_list();
           if (!targs) return {NodeId::none, e.begin, pos()};
+        }
+        if (!operator_suffix.empty() && !targs) {
+          if (keyword) {
+            s_->diag(pos(), Diag::expected_token, Tk::less);
+            return {NodeId::none, e.begin, pos()};
+          }
+          e = s_->member(e, arrow, n, pos(), at, name_at, member_class);
+          break;
         }
         const Ex object = e;
         const auto written_object = writing_constraint_atom_ ? written_atom(object) : ConstId::none;
@@ -7884,7 +7907,7 @@ public:
         bump();
         bump();
         bump();
-        if (auto ns = namespace_spec()) s_->namespace_alias(alias, *ns);
+        if (auto ns = namespace_spec()) s_->namespace_alias(alias, *ns, begin + 1);
         expect(Tk::semi);
         return s_->node(ast::ExprStmt{}, begin, pos());
       }
@@ -9332,8 +9355,19 @@ public:
       skip_to_semi();
       return {NodeId::none, begin, pos()};
     }
-    // A local class's definition may declare nothing else ([dcl.pre]/5).
-    if (spec.defined_class && spec.ok && accept(Tk::semi)) return s_->node(ast::ExprStmt{}, begin, pos());
+    // A local type definition may omit its declarators if it introduces a name ([dcl.pre]/5).
+    if (spec.defined_local_type && is(Tk::semi)) {
+      if (spec.ok && s_->types().is_enum(spec.type)) {
+        const auto* enumeration = s_->enum_rec(s_->types().enum_of(spec.type));
+        if (enumeration && enumeration->enumerators.empty()) {
+          s_->diag(pos(), Diag::expected_declarator);
+          spec.ok = false;
+        }
+      }
+      bump();
+      if (!spec.ok) return {NodeId::none, begin, pos()};
+      return s_->node(ast::ExprStmt{}, begin, pos());
+    }
     if (spec.is_typedef) {
       // Block-scope typedef-names ([dcl.typedef]).
       do {
@@ -9551,7 +9585,7 @@ public:
         s_->diag(d.name_at, Diag::deleted_constructor, d.type);
       } else if (s_->has_member_inits(d.type)) {
         init = s_->default_init(d.type, d.name_at, pos());
-        if (replay_defaults || s_->as<ast::DefaultInit>(init))
+        if (spec.is_constexpr || replay_defaults || s_->as<ast::DefaultInit>(init))
           constant_local(local, d.type, spec.is_constexpr, init, replay_defaults);
       } else if (spec.is_constexpr && s_->const_default_constructible(d.type)) {
         // Constant-initialized by its default-initialization ([dcl.constexpr], [expr.const.init]).

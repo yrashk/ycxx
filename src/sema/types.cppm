@@ -741,6 +741,8 @@ public:
     // A closure's `head` includes its signature and ordinal in its scope (docs/design/closures.md).
     // A compiler-owned class uses `head` to distinguish it from declarations of the same name.
     if (r.kind == EntityKind::class_) f = ast::mix(f, r.head);
+    // Local enumeration definitions carry their ordinal within the function.
+    if (r.kind == EntityKind::enum_ && r.head != Fp128{}) f = ast::mix(f, r.head);
     if (r.unnamed_type_ordinal)
       f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.unnamed-type-in-class")), *r.unnamed_type_ordinal);
     if (r.enum_linkage_name) {
