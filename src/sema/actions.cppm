@@ -3591,6 +3591,11 @@ public:
   // expansion), in phase one. In a lambda's body the name can be an enclosing context's local, kept
   // in that context's table, or an init-capture ([expr.prim.lambda.capture]).
   bool is_function_pack_pattern(NameId name);
+  // A template parameter pack that the declared type of function parameter pack `name` of the
+  // definition being analysed expands (`T` for `T... s`, a generic lambda's invented parameter for
+  // `auto... s`); none for another name. A pattern that names `s` only where its type does not
+  // keep it, `decltype(s)...`, stands for its expansion by that pack (#2576).
+  std::optional<PackRef> function_pack_template_pack(NameId name);
   // The pack expansions this definition has (phase one), for its instantiations.
   std::vector<Expansion> expansions;
   // Whether a type or argument names a parameter pack, as a pack expansion's pattern must
