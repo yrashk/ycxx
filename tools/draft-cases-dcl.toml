@@ -188,7 +188,6 @@ append = '''
     && anim.size() == 3 && anim["bear"] == 4 && anim["cassowary"] == 2 && anim["tiger"] == 7 ? 0 : 1;
 }
 '''
-xfail = "#1625 and #2156: The pinned complex and map headers require additional compiler support."
 
 ["dcl.init.list-7"]
 fingerprint = "90a651ba33411a07"

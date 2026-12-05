@@ -129,6 +129,9 @@ struct Item {
   u32 brace_end = 0;
   u32 template_depth = 0;  // the number of template-heads
   bool specialization = false;  // `template<>`: an explicit specialization ([temp.expl.spec])
+  // `extern template declaration` or `template declaration`, with no template-head: an explicit
+  // instantiation ([temp.explicit]). It introduces no name ([temp.explicit]/5).
+  bool explicit_instantiation = false;
   // A deduction-guide ([temp.deduct.guide]): the template-name it is for. It declares no name
   // lookup finds; empty for any other item.
   std::string deduction_guide;
@@ -519,6 +522,9 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
     at(k).end = i_ = j + 2;
     return k;
   }
+  if ((kind(j) == Tk::kw_template && kind(j + 1) != Tk::less) ||
+      (kind(j) == Tk::kw_extern && kind(j + 1) == Tk::kw_template && kind(j + 2) != Tk::less))
+    at(k).explicit_instantiation = true;
   // Template heads; `template<>` begins an explicit specialization, which is no template
   // ([temp.expl.spec]/1).
   while (kind(j) == Tk::kw_template && kind(j + 1) == Tk::less) {
@@ -928,7 +934,9 @@ private:
     Item& it = out_.items[k];
     if (it.template_depth > 0 && (flags & name_flag::enumerator) == 0) flags |= name_flag::template_;
     // `template<…> class-key X<args>`, `template<…> T v<args>`: a partial specialization's name.
-    if (it.specialization || (it.template_depth > 0 && kind(at + 1) == Tk::less && !n.starts_with("operator")))
+    // An explicit instantiation's names are no declarations lookup finds either.
+    if (it.specialization || it.explicit_instantiation ||
+        (it.template_depth > 0 && kind(at + 1) == Tk::less && !n.starts_with("operator")))
       flags |= name_flag::specialization;
     it.names.push_back({std::move(n), at - it.begin, static_cast<u32>(it.names.size()), flags});
   }

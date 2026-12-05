@@ -83,12 +83,14 @@ class Constants {
 };
 
 // An entity the translation unit declares (or defines): what its symbol is made of.
-// These symbols use special Itanium encodings (§5.1.4.3, §5.1.4.5).
+// These symbols use special Itanium encodings (Itanium C++ ABI §5.1.4.1-§5.1.4.3).
 enum class Special : std::uint8_t {
   none, constructor, destructor, virtual_table, deleting_destructor, type_info, base_object_destructor, base_object_constructor,
   template_parameter_object,
   vtt,  // a class's VTT (Itanium C++ ABI §2.6.2)
-  this_adjusting_entry  // `scope` is its target: `Th <offset> _` before the target's encoding (§5.1.4.5)
+  // `scope` is its target: `Th <offset> _`, or `Tv <offset> _ <vcall offset> _`, before the
+  // target's encoding (§5.1.4.2)
+  this_adjusting_entry
 };
 struct Entity {
   EntityId id = EntityId::none;
@@ -102,6 +104,7 @@ struct Entity {
   EntityId scope = EntityId::none;  // the enclosing namespace or class
   Special special = Special::none;
   std::int64_t this_adjustment = 0;  // a this-adjusting entry's (negative: toward the derived object)
+  std::uint32_t vcall_offset = 0;    // a virtual this-adjusting entry's, in bytes before the address point
   // A function template specialization: its template's function type and its template arguments,
   // which its name encodes (Itanium §5.1.5.7–8).
   std::optional<QualType> template_type{};
@@ -193,6 +196,7 @@ struct FunctionDef {
   // A this-adjusting entry of a secondary table: calls this target with `this` moved (#1154).
   EntityId adjusted_target = EntityId::none;
   std::int64_t this_adjustment = 0;
+  std::uint32_t vcall_offset = 0;  // `irgen::FunctionInput::vcall_offset`
   bool emit_if_referenced = false;  // an eligible immediate definition (#1097)
   // A named namespace-scope immediate function template instance without local statics or closures.
   bool plain_immediate_template = false;
@@ -204,6 +208,10 @@ struct FunctionDef {
   // With `unwind_cleanups`: its body has a try block or a `throw;`, and the unit declares the
   // handler runtime for them (irgen::FunctionInput::catches, #2184).
   bool catches = false;
+  // With `catches`: the class types its handlers name whose `type_info` the unit certified,
+  // unqualified and sorted, and `std::terminate` (irgen::FunctionInput, #2454).
+  std::vector<QualType> handler_classes{};
+  EntityId terminate = EntityId::none;
 };
 
 // A variable definition at namespace scope with its constant initializer, or `ConstId::none` for
@@ -287,6 +295,8 @@ struct OwnedVirtualTable {
 struct ConstructionTable {
   std::int64_t offset_to_top = 0;
   std::vector<std::int64_t> vbase_offsets{};  // in the order of the table's class's (§2.5.2)
+  std::vector<std::int64_t> vcall_offsets{};  // the one nearest the address point first (§2.5.3)
+  std::uint32_t slots = 0;  // its entries, after the class's own tables' in `DynamicTable::slots`
 };
 struct ConstructionGroup {
   EntityId base = EntityId::none;
@@ -319,6 +329,8 @@ struct DynamicTable {
   std::vector<std::pair<EntityId, std::int64_t>> vmi_bases{};
   std::vector<std::int64_t> vbase_offsets{};  // the primary table's (#1780), entry i is i + 3 words before its address point
   std::vector<std::vector<std::int64_t>> secondary_vbase_offsets{};  // each secondary table's, as `vbase_offsets`
+  // Each secondary table's vcall offsets (#1780), the one nearest the address point first (§2.5.3).
+  std::vector<std::vector<std::int64_t>> secondary_vcall_offsets{};
   std::vector<ConstructionGroup> construction_groups{};
   std::vector<VttEntry> vtt{};  // empty: no VTT
 };
@@ -388,6 +400,8 @@ void hash_into(Hasher& h, const L2Body& b) {
   hash_append(h, f.succs);
   hash_append(h, f.results);
   h.uint(f.indirect_result);  // where the class result's address arrives (x8, or RDI and back in RAX)
+  hash_append(h, f.handler_chains);
+  hash_append(h, f.type_table);
   h.uint(f.origins.size());
   for (std::uint32_t n = 0; n < f.origins.size(); ++n) hash_append(h, f.origins.of(ir::NodeId(n)));
 }
@@ -401,6 +415,8 @@ void serialize_into(engine::Sink& out, const L2Body& b) {
   engine::serialize(out, f.succs);
   engine::serialize(out, f.results);
   engine::serialize(out, f.indirect_result);
+  engine::serialize(out, f.handler_chains);
+  engine::serialize(out, f.type_table);
   std::vector<std::vector<ir::Origin>> origins;
   for (std::uint32_t n = 0; n < f.origins.size(); ++n) origins.emplace_back(std::from_range, f.origins.of(ir::NodeId(n)));
   engine::serialize(out, origins);
@@ -416,6 +432,8 @@ L2Body deserialize_from(engine::Source& in, std::type_identity<L2Body>) {
   f.succs = engine::deserialize<decltype(f.succs)>(in);
   f.results = engine::deserialize<decltype(f.results)>(in);
   f.indirect_result = engine::deserialize<decltype(f.indirect_result)>(in);
+  f.handler_chains = engine::deserialize<decltype(f.handler_chains)>(in);
+  f.type_table = engine::deserialize<decltype(f.type_table)>(in);
   f.origins = ir::OriginMap(engine::deserialize<std::vector<std::vector<ir::Origin>>>(in));
   return b;
 }
@@ -1412,14 +1430,19 @@ ir::SubObject QueryLayout::step(QualType q, ir::PathStep s) const {
   }
   if (s.step == ir::Step::field)
     if (auto r = class_layout(c); r && s.index < r->fields.size()) return r->fields[s.index];
-  // A direct base's subobject, by the base class's entity (direct bases are distinct), or an
-  // indirect virtual base's.
-  if (s.step == ir::Step::base)
+  // A direct base's subobject, by the base class's entity (direct bases are distinct), or else an
+  // indirect virtual base's. `vbase` names the virtual base alone, at its offset in the complete
+  // object, when the class is also a direct nonvirtual base (#2511).
+  const auto entity = [&](const ir::SubObject& b) {
+    return std::to_underlying(in.types.get<ast::TClass>(in.types.canon(b.type)).entity);
+  };
+  if (s.step == ir::Step::base || s.step == ir::Step::vbase)
     if (auto r = class_layout(c)) {
-      for (const ir::SubObject& b : r->bases)
-        if (std::to_underlying(in.types.get<ast::TClass>(in.types.canon(b.type)).entity) == s.index) return b;
+      if (s.step == ir::Step::base)
+        for (const ir::SubObject& b : r->bases)
+          if (entity(b) == s.index) return b;
       for (const ir::SubObject& b : r->virtual_bases)
-        if (std::to_underlying(in.types.get<ast::TClass>(in.types.canon(b.type)).entity) == s.index) return b;
+        if (entity(b) == s.index) return b;
     }
   return {};
 }
@@ -1686,6 +1709,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   input.vtt_table = d.vtt_table;
   input.adjusted_target = d.adjusted_target;
   input.this_adjustment = d.this_adjustment;
+  input.vcall_offset = d.vcall_offset;
   const auto& seqs = universe().in->seqs;
   const auto locals = d.body.locals;
   bool needs_nonthrowing = facts.classify(facts.return_type(d.decl.type)) == irgen::TypeClass::record;
@@ -1696,6 +1720,8 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   }
   input.unwind_cleanups = input.exceptions_enabled && d.unwind_cleanups && src.cleanup_resume != EntityId::none;
   input.catches = input.unwind_cleanups && d.catches;
+  input.handler_classes = d.handler_classes;
+  input.terminate = d.terminate;
   // With exceptions, irgen also tells an x86-64 Linux frame whether its body may raise one
   // (FunctionIr::throws, #1931).
   const ast::Target& target = config ? *config->target : *universe().target;
@@ -2090,6 +2116,9 @@ std::vector<SymbolReference> references(const l2::Function& body) {
     if (op == l2::Op::symbol || op == l2::Op::call || op == l2::Op::invoke || op == l2::Op::invoke_cleanup)
       out.push_back({ir::EntityId(std::uint32_t(body.imms_of(ir::NodeId(n))[0])), op});
   }
+  // The LSDA's type table names its handlers' `type_info` objects, through cells (#2454).
+  for (ir::EntityId type_info : body.type_table)
+    if (type_info != ir::EntityId::none) out.push_back({type_info, l2::Op::unwind_br});
   return out;
 }
 
@@ -2576,6 +2605,10 @@ constexpr std::string_view class_type_info = "_ZTVN10__cxxabiv117__class_type_in
 constexpr std::string_view si_class_type_info = "_ZTVN10__cxxabiv120__si_class_type_infoE";
 constexpr std::string_view vmi_class_type_info = "_ZTVN10__cxxabiv121__vmi_class_type_infoE";
 
+// A table slot that is a null word rather than a symbol: a construction table's destructor entry
+// in GCC's shape (#2489).
+constexpr std::uint32_t null_slot = ~std::uint32_t{0};
+
 void emit_rtti_pointer(obj::object& o, std::uint32_t index, std::uint32_t symbol, std::int64_t addend = 0) {
   auto& section = o.sections[index];
   section.emit64(0);
@@ -2689,6 +2722,7 @@ struct DynamicTableOut {
   std::vector<std::pair<std::string, std::int64_t>> vmi_bases{};  // by type encoding
   std::vector<std::int64_t> vbase_offsets{};  // `DynamicTable::vbase_offsets`
   std::vector<std::vector<std::int64_t>> secondary_vbase_offsets{};  // `DynamicTable::secondary_vbase_offsets`
+  std::vector<std::vector<std::int64_t>> secondary_vcall_offsets{};  // `DynamicTable::secondary_vcall_offsets`
   std::vector<ConstructionGroup> construction_groups{};  // `DynamicTable::construction_groups`
   std::vector<std::string> construction_bases{};  // their bases' type encodings
   std::vector<VttEntry> vtt{};  // `DynamicTable::vtt`
@@ -2729,10 +2763,14 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     descriptors.emplace(table.type_encoding, table_symbol);
     return;
   }
-  std::size_t vbase_offset_count = table.vbase_offsets.size();
-  for (const auto& offsets : table.secondary_vbase_offsets) vbase_offset_count += offsets.size();
+  std::size_t offset_count = table.vbase_offsets.size();
+  for (const auto& offsets : table.secondary_vbase_offsets) offset_count += offsets.size();
+  for (const auto& offsets : table.secondary_vcall_offsets) offset_count += offsets.size();
+  std::size_t construction_slots = 0;
+  for (const ConstructionGroup& group : table.construction_groups)
+    for (const ConstructionTable& t : group.tables) construction_slots += t.slots;
   const std::uint64_t table_size = rtti_address_point * (1 + table.secondaries.size()) +
-                                  rtti_pointer_size * (slots.size() + vbase_offset_count);
+                                  rtti_pointer_size * (slots.size() - construction_slots + offset_count);
   const auto pointers = section(S::data_const);
   o.sections[pointers].align(3);
   auto& symbol = o.symbols[table_symbol];
@@ -2759,8 +2797,10 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
   const auto emit_vbase_offsets = [&](std::uint32_t section, std::span<const std::int64_t> offsets) {
     for (auto offset = offsets.rbegin(); offset != offsets.rend(); ++offset) o.sections[section].emit64(std::uint64_t(*offset));
   };
-  emit_table(0, slots.size() - secondary_slots);
+  emit_table(0, slots.size() - secondary_slots - construction_slots);
+  // A secondary table's vcall offsets precede its vbase offsets, each list the last first (§2.5.2).
   for (std::size_t i = 0; i < table.secondaries.size(); ++i) {
+    if (i < table.secondary_vcall_offsets.size()) emit_vbase_offsets(pointers, table.secondary_vcall_offsets[i]);
     if (i < table.secondary_vbase_offsets.size()) emit_vbase_offsets(pointers, table.secondary_vbase_offsets[i]);
     emit_table(table.secondaries[i].first, table.secondaries[i].second);
   }
@@ -2774,7 +2814,8 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     const std::string name = std::format("{}_ZTC{}{}_{}", prefix, table.type_encoding, group.offset, table.construction_bases[g]);
     const auto group_symbol = named(name);
     std::uint64_t size = 0;
-    for (const ConstructionTable& t : group.tables) size += rtti_address_point + rtti_pointer_size * t.vbase_offsets.size();
+    for (const ConstructionTable& t : group.tables)
+      size += rtti_address_point + rtti_pointer_size * (t.vcall_offsets.size() + t.vbase_offsets.size() + t.slots);
     auto& defined = o.symbols[group_symbol];
     defined.section = section_index;
     defined.offset = o.sections[section_index].size();
@@ -2783,9 +2824,14 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     if (elf && table.weak) o.comdat_groups.push_back({name, {section_index}});
     const auto base_typeinfo = named(prefix + "_ZTI" + table.construction_bases[g]);
     for (const ConstructionTable& t : group.tables) {
+      emit_vbase_offsets(section_index, t.vcall_offsets);
       emit_vbase_offsets(section_index, t.vbase_offsets);
       o.sections[section_index].emit64(std::uint64_t(t.offset_to_top));
       emit_rtti_pointer(o, section_index, base_typeinfo);
+      for (std::uint32_t i = 0; i < t.slots; ++i, ++next) {
+        if (slots[next] == null_slot) o.sections[section_index].emit64(0);
+        else emit_rtti_pointer(o, section_index, slots[next]);
+      }
     }
     construction_symbols.push_back(group_symbol);
   }
@@ -2925,6 +2971,7 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
   if (!functions.empty()) {
     const std::uint32_t text = o.add_section(obj::standard_section::text);
     std::optional<std::uint32_t> frames, exception_tables, personality_cell, int_type_cell;
+    std::map<EntityId, std::uint32_t> type_cells;  // each handler class's `type_info` cell (#2454)
     const bool has_handlers = std::ranges::any_of(functions, [](const LinuxFunction& f) {
       return f.code->unwind_sites.has_value() || f.unwind == aarch64::FrameUnwind::terminates;
     });
@@ -2986,6 +3033,25 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
           lsda_anchor = o.define({}, obj::binding::local, *exception_tables);
           tables.emit(*lsda);
           if (f.catch_int) tables.relocate(obj::reloc_kind::x86_64_pc32, *int_type_cell);
+          // Filter k's type entry, 4k bytes before the table's end: S - P to the class's cell
+          // (#2454). catch (...)'s entry stays zero.
+          if (!f.code->handler_chains.empty())
+            for (std::size_t k = 1; k <= f.code->type_table.size(); ++k) {
+              const EntityId type_info = f.code->type_table[k - 1];
+              if (type_info == EntityId::none) continue;
+              auto target = symbol_of.find(type_info);
+              if (target == symbol_of.end()) return missing(type_info);
+              auto cell = type_cells.find(type_info);
+              if (cell == type_cells.end()) {
+                auto& pointers = o.sections[*data_const];
+                pointers.align(3);
+                cell = type_cells.emplace(type_info, o.define({}, obj::binding::local, *data_const)).first;
+                pointers.emit64(0);
+                pointers.relocate(obj::reloc_kind::abs64, target->second);
+              }
+              tables.relocate(obj::reloc_kind::x86_64_pc32, cell->second, 0,
+                              static_cast<std::uint32_t>(tables.size() - 4 * k));
+            }
         }
         obj::section& frame = o.sections[*frames];
         auto fields = x86_64::append_eh_frame(frame.bytes, cies, *f.code, terminating);
@@ -3064,6 +3130,10 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
     if (symbol == symbol_of.end()) return missing(dynamic.entity);
     std::vector<std::uint32_t> slots;
     for (EntityId slot : dynamic.slots) {
+      if (slot == EntityId::none) {
+        slots.push_back(null_slot);
+        continue;
+      }
       const auto target = symbol_of.find(slot);
       if (target == symbol_of.end()) return missing(slot);
       slots.push_back(target->second);
@@ -3500,7 +3570,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   }
   for (const DynamicTable& table : tu.dynamic_tables) {
     use_entity(ir::raw(table.entity));
-    for (EntityId slot : table.slots) use_entity(ir::raw(slot));
+    for (EntityId slot : table.slots)
+      if (slot != EntityId::none) use_entity(ir::raw(slot));
   }
   for (const aarch64::DataDef& d : data) {
     use_entity(ir::raw(d.entity));
@@ -3648,7 +3719,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         dynamic_tables.push_back({e.id, *encoding, dynamic->slots, std::move(base), dynamic->weak, emit_table_type_info,
                                   dynamic->rtti_only, dynamic->secondaries, dynamic->vmi, dynamic->vmi_flags,
                                   std::move(vmi_bases), dynamic->vbase_offsets, dynamic->secondary_vbase_offsets,
-                                  dynamic->construction_groups});
+                                  dynamic->secondary_vcall_offsets, dynamic->construction_groups});
         for (const ConstructionGroup& group : dynamic->construction_groups)
           if (auto name = base_name(group.base)) dynamic_tables.back().construction_bases.push_back(std::move(*name));
         if (dynamic_tables.back().construction_bases.size() != dynamic->construction_groups.size()) continue;
@@ -3714,18 +3785,21 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     }
     symbols.push_back({e.id, std::move(*name), binding, e.weak_reference});
   }
-  // Itanium C++ ABI §5.1.4.5: `_ZThn<offset>_` and the target's encoding, of its C++ name.
+  // Itanium C++ ABI §5.1.4.2: `_ZThn<offset>_`, or `_ZTv<offset>_n<vcall offset>_` for a
+  // virtual one (#1780), and the target's encoding, of its C++ name.
   for (const Entity* e : adjusting_entries) {
     const auto target = mangled.find(ir::raw(e->scope));
     const auto at = target == mangled.end() ? std::string::npos : target->second.find("_Z");
-    if (at == std::string::npos || e->this_adjustment >= 0) {
+    if (at == std::string::npos || e->this_adjustment > 0 || (e->this_adjustment == 0 && e->vcall_offset == 0)) {
       errors.push_back({e->at, std::format("the this-adjusting entry of '{}' is not supported yet", e->name)});
       continue;
     }
     const auto target_entity = std::ranges::find(tu.entities, e->scope, &Entity::id);
     const bool hidden = target_entity != tu.entities.end() && target_entity->hidden;
-    symbols.push_back({e->id, std::format("{}_ZThn{}_{}", target->second.substr(0, at), -e->this_adjustment,
-                                          target->second.substr(at + 2)),
+    const std::string offset = e->this_adjustment == 0 ? "0" : std::format("n{}", -e->this_adjustment);
+    const std::string call_offset = e->vcall_offset == 0 ? std::format("h{}_", offset)
+                                                          : std::format("v{}_n{}_", offset, e->vcall_offset);
+    symbols.push_back({e->id, std::format("{}_ZT{}{}", target->second.substr(0, at), call_offset, target->second.substr(at + 2)),
                        hidden ? obj::binding::hidden : obj::binding::global});
   }
   for (const AsmHiddenSymbol& directive : tu.asm_hidden_symbols)
@@ -3888,6 +3962,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       if (!table) return std::expected<obj::object, aarch64::CodegenError>(std::unexpected(table.error()));
       std::vector<std::uint32_t> slots;
       for (EntityId slot : dynamic.slots) {
+        if (slot == EntityId::none) {
+          slots.push_back(null_slot);
+          continue;
+        }
         const auto s = symbol(slot);
         if (!s) return std::expected<obj::object, aarch64::CodegenError>(std::unexpected(s.error()));
         slots.push_back(*s);
