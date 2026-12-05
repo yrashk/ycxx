@@ -2316,6 +2316,10 @@ auto ItemAnalysis::class_definition() -> void {
   ps_.seek(it_->brace_end);
   ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
   q_.own_class_complete = true;
+  if (td && !has_tag && ps_.is(Tk::semi)) {
+    s_.diag(ps_.pos(), Diag::expected_unqualified_id);  // [dcl.pre]/6
+    return bad();
+  }
   if (ps_.accept(Tk::semi)) {
     if (!leading_annotations.empty()) s_.diag(leading_annotations.front().offset, Diag::attributes_not_allowed);
     return;
