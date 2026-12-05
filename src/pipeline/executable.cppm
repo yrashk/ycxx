@@ -735,6 +735,10 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
           break;
       }
     }
+    if (obj::is_wasm(archive_link->target)) {
+      out.errors.push_back("WebAssembly archive linking is not implemented yet");
+      co_return out;
+    }
     auto selected = obj::is_elf(archive_link->target) ? link::elf::select_archive_members(operands)
                                                                        : link::select_archive_members(operands, archive_link->undefined);
     if (!selected) {

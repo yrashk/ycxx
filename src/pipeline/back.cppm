@@ -464,10 +464,12 @@ class UnitStore {
   std::map<Fp128, OptUnit> units_;  // node-based: references stay valid as units are added
 };
 
-// The object format and machine code of a target: Mach-O for arm64 Darwin, ELF for Linux.
+// The object format and machine code of a target: Mach-O for arm64 Darwin, ELF for Linux, Wasm for WebAssembly.
 constexpr obj::target object_target(const ast::Target& target) {
   if (target.triple == ast::x86_64_linux.triple) return obj::target::x86_64_linux;
   if (target.triple == ast::aarch64_linux.triple) return obj::target::aarch64_linux;
+  if (target.architecture == ast::Architecture::wasm32) return obj::target::wasm32;
+  if (target.architecture == ast::Architecture::wasm64) return obj::target::wasm64;
   return obj::target::aarch64_macos;
 }
 // The source target of an object target, whose semantic world holds its records.
@@ -475,6 +477,8 @@ constexpr const ast::Target& source_target(obj::target t) {
   switch (t) {
     case obj::target::x86_64_linux: return ast::x86_64_linux;
     case obj::target::aarch64_linux: return ast::aarch64_linux;
+    case obj::target::wasm32: return ast::wasm32_unknown;
+    case obj::target::wasm64: return ast::wasm64_unknown;
     case obj::target::aarch64_macos: break;
   }
   return ast::aarch64_darwin;
@@ -2496,6 +2500,9 @@ engine::query_task<Machine> Optimized::run(engine::Ctx& cx, OptKey k) {
     if (!m) co_return Machine{std::nullopt, m.error(), {}, outcome, candidates, 0, 0, fusion_outcome};
     co_return Machine{std::nullopt, {}, std::move(*m), outcome, candidates, 0, 0, fusion_outcome};
   }
+  if (obj::is_wasm(k.target))
+    co_return Machine{std::nullopt, "WebAssembly code generation is not implemented yet", {},
+                      RewriteOutcome::unsupported_target};
   const auto outcome = k.mode == OptimizationMode::none ? RewriteOutcome::none : RewriteOutcome::unsupported_target;
   const auto& convention = k.target == obj::target::aarch64_linux ? aarch64::aapcs64_linux : aarch64::apple_arm64;
   auto m = aarch64::compile_function(u.body.f, u.local, convention);

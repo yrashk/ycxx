@@ -9,6 +9,7 @@ import ycxx.engine;
 import ycxx.hash;
 import ycxx.obj;
 import ycxx.obj.elf;
+import ycxx.obj.wasm;
 
 export namespace ycxx::obj::archive {
 
@@ -357,18 +358,26 @@ std::expected<std::string, std::string> write(std::span<const member_input> inpu
       member.field = std::string(name).append("/");
     }
 
+    const bool is_wasm_member = input.data.starts_with(std::string_view("\0asm", 4));
     const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(input.data.data()), input.data.size());
-    auto object = elf::read_object(bytes, std::string(input.path));
+    auto object = is_wasm_member ? wasm::read_object(bytes, std::string(input.path))
+                                 : elf::read_object(bytes, std::string(input.path));
     if (!object) return std::unexpected(std::move(object.error()));
-    if (object->arch != machine.value_or(object->arch))
-      return std::unexpected(std::format("{}: archive members must be ELF objects of one machine", input.path));
+    if (is_wasm_member && (!object->wasm || !object->wasm->linking))
+      return std::unexpected(std::format("{}: expected a relocatable WebAssembly object", input.path));
+    if (object->arch != machine.value_or(object->arch)) {
+      const bool both_elf = is_elf(*machine) && is_elf(object->arch);
+      return std::unexpected(std::format("{}: archive members must be {} of one machine",
+                                         input.path, both_elf ? "ELF objects" : "objects"));
+    }
     machine = object->arch;
     // A member is copied unchanged, COMDAT groups included; the link chooses among groups.
     for (auto& symbol : object->symbols) {
       if (symbol.bind == binding::local) continue;
       const auto name_size = symbol.name_view().size();
       if (name_size == 0)
-        return std::unexpected(std::format("{}: empty name for nonlocal ELF symbol", input.path));
+        return std::unexpected(std::format("{}: empty name for nonlocal {} symbol",
+                                           input.path, is_wasm_member ? "WebAssembly" : "ELF"));
       if (!symbol.defined()) continue;
       constexpr auto overhead = word_size + 1;  // offset and name terminator
       const auto remaining = max_member_size - index_size;

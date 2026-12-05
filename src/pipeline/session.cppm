@@ -149,7 +149,8 @@ class Session {
 
  private:
   void init() {
-    for (obj::target t : {obj::target::aarch64_macos, obj::target::x86_64_linux, obj::target::aarch64_linux}) {
+    for (obj::target t : {obj::target::aarch64_macos, obj::target::x86_64_linux, obj::target::aarch64_linux,
+                          obj::target::wasm32, obj::target::wasm64}) {
       db_.set<CostModelIn>(t, {});
       db_.set<OptCacheSnapshot>(t, {});
       db_.set<OptLevel>(t, 0);

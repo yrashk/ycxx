@@ -12,6 +12,7 @@ export module ycxx.compile;
 import std;
 import ycxx.obj.macho;
 import ycxx.obj.elf;
+import ycxx.obj.wasm;
 import ycxx.pipeline;
 import ycxx.engine;
 import ycxx.pp;
@@ -1016,7 +1017,6 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   if (key.until == pipeline::Until::link) {
     std::vector<obj::object> objects;
     std::vector<obj::archive::input> archives;
-    const bool linux_target = config.target->object_format == ast::ObjectFormat::elf;
     // Snapshot disk inputs at ingress, outside the file table (§5.2).
     using Kind = pipeline::LinkOperand::Kind;
     std::optional<pipeline::HostedLinuxInputs> hosted;
@@ -1122,7 +1122,11 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         break;
       }
       const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(text->data()), text->size());
-      auto o = linux_target ? obj::elf::read_object(bytes, path) : obj::macho::read_object(bytes, path);
+      auto o = config.target->object_format == ast::ObjectFormat::elf
+                   ? obj::elf::read_object(bytes, path)
+                   : config.target->object_format == ast::ObjectFormat::wasm
+                         ? obj::wasm::read_object(bytes, path)
+                         : obj::macho::read_object(bytes, path);
       if (!o) {
         bad_input = o.error();
         break;
@@ -1220,6 +1224,14 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       }
       if (obj::is_elf(u.object->arch)) {
         auto bytes = obj::elf::write_object(*u.object);
+        if (!bytes) {
+          render.file_level(bytes.error());
+          failed = true;
+          continue;
+        }
+        output.bytes = std::move(*bytes);
+      } else if (obj::is_wasm(u.object->arch)) {
+        auto bytes = obj::wasm::write_object(*u.object);
         if (!bytes) {
           render.file_level(bytes.error());
           failed = true;
