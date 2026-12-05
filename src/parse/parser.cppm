@@ -6734,7 +6734,11 @@ public:
           if (!args) return {NodeId::none, begin, pos()};
           return written_concept_expression(*c, *args, begin);
         }
-      if (is(Tk::less) && s_->is_template_name(n)) {
+      // A name that lookup finds nothing or only functions for is a template-name too: argument-
+      // dependent lookup finds the function template of `h<int>(n::S{})` ([temp.names]/3, P0846R0).
+      const bool template_name = is(Tk::less) && s_->is_template_name(n);
+      const bool adl_only = is(Tk::less) && !template_name && s_->adl_template_name(n);
+      if (template_name || adl_only) {
         // A template-id ([temp.names]): `f<args>`.
         VariableArgumentReplay replay{{}, template_argument_replay_ == TemplateArgumentReplay::variable_initializer};
         const bool replay_values = template_argument_replay_ != TemplateArgumentReplay::none && !s_->unevaluated &&
@@ -6751,7 +6755,7 @@ public:
         }
         // [temp.dep.expr]/3: a template-id with a dependent argument is type-dependent.
         if (std::ranges::any_of(*args, [&](const ast::TemplateArg& a) { return s_->dependent(a); })) {
-          if (in_template_value_argument_) {
+          if (in_template_value_argument_ && !adl_only) {
             const auto diags = s_->diag_count();
             if (auto v = s_->variable_template(n, begin))
               return s_->dependent_variable_template_id(*v, *args, begin, pos());
@@ -6771,6 +6775,15 @@ public:
           Ex result = s_->dependent_node({}, begin, pos());
           if (is(Tk::l_paren)) record_written_callee(result, n, begin, /*template_id=*/true, *args);
           return result;
+        }
+        if (adl_only) {
+          // The callee is the functions lookup found, or a `DepName`; the call adds what
+          // argument-dependent lookup finds ([basic.lookup.argdep]). Without a call, an
+          // undeclared name is reported.
+          Ex callee = s_->name_expr(n, begin, pos(), is(Tk::l_paren));
+          if (!callee.ok()) return callee;
+          if (is(Tk::l_paren)) record_written_callee(callee, n, begin, /*template_id=*/true, *args);
+          return s_->adl_template_id(callee, n, std::move(*args));
         }
         if (writing_constraint_atom_ && is(Tk::l_paren)) {
           Ex result = s_->template_id(n, *args, begin, pos());

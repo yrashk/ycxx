@@ -18,6 +18,18 @@ fingerprint = "b75fac2079cd44f6"
 reason = "The hiding member causes a type error in the instantiated declaration."
 errors = [9]
 
+["temp.dep.type-5"]
+fingerprint = "f06053398864b2eb"
+reason = "Instantiate both member functions with calls, check the unambiguous base in a constant expression, and mark the error at the ambiguous access."
+replace = [
+  {from = "// finds A::m in the template definition context\n  int g()", to = "//! error: finds both A::m and B::m\n  constexpr int g()"},
+  {from = '''template int C<B>::f();         //! error: finds both A::m and B::m
+template int C<B>::g();         // OK, transformation to class member access syntax
+                                // does not occur in the template definition context; see''', to = '''static_assert(C<B>{{3}, {7}}.g() == 3);
+
+int ambiguous(C<B>& value) { return value.f(); }'''},
+]
+
 ["temp.res.general-6"]
 fingerprint = "f624b593353160fd"
 reason = "Put the expression in its own scope to distinguish illegal use of a type from parameter redeclaration."
@@ -138,6 +150,52 @@ void control(int);
 void check_bool_constraint() { control(0); }
 '''
 
+["temp.constr.order-1"]
+fingerprint = "9589fa332020798a"
+reason = "Check strict subsumption in both overload pairs and self-subsumption of the repeated normalized constraints."
+source = '''
+template<class T> concept A = requires(T t) { t.a(); };
+template<class T> concept B = requires(T t) { t.b(); };
+template<class T> concept Both = A<T> && B<T>;
+template<class T> concept Either = A<T> || B<T>;
+template<class T> concept Guard = requires(T t) { t.guard(); };
+
+struct HasA { void a(); };
+struct HasB { void b(); };
+struct HasBoth { void a(); void b(); };
+struct GuardedA { void a(); void guard(); };
+struct GuardedB { void b(); void guard(); };
+struct GuardedBoth { void a(); void b(); void guard(); };
+
+template<A T> constexpr int conjunction(T) { return 1; }
+template<Both T> constexpr int conjunction(T) { return 2; }
+
+template<Either T> constexpr int disjunction(T) { return 1; }
+template<A T> constexpr int disjunction(T) { return 2; }
+
+// The stricter overload must win while both are viable.
+static_assert(conjunction(HasBoth{}) == 2);
+static_assert(disjunction(HasBoth{}) == 2);
+static_assert(conjunction(HasA{}) == 1);
+static_assert(disjunction(HasB{}) == 1);
+
+// An unrelated guard makes the relation strict. The repeated constraint
+// must still match its own atoms in each branch of the normal form.
+template<Both T> constexpr int repeat_both(T) { return 1; }
+template<class T> requires (Both<T> && Guard<T>)
+constexpr int repeat_both(T) { return 2; }
+
+template<Either T> constexpr int repeat_either(T) { return 1; }
+template<class T> requires (Either<T> && Guard<T>)
+constexpr int repeat_either(T) { return 2; }
+
+static_assert(repeat_both(HasBoth{}) == 1);
+static_assert(repeat_both(GuardedBoth{}) == 2);
+static_assert(repeat_either(HasA{}) == 1);
+static_assert(repeat_either(GuardedA{}) == 2);
+static_assert(repeat_either(GuardedB{}) == 2);
+'''
+
 ["temp.constr.order-2"]
 fingerprint = "2da39d6686d0735e"
 reason = "Put the illustrative calls in a function."
@@ -203,6 +261,41 @@ fingerprint = "b3997cbcdcae8e5d"
 reason = "Forward-declare the array template and complex type used by references."
 prepend = "template<class> struct Array;\nstruct dcomplex;\n"
 
+["temp.variadic-6"]
+fingerprint = "27235b8c3c89bffe"
+reason = "Require the three pack diagnostics, instantiate the unexpanded-pack case, and check the valid zip and nested expansion."
+xfail = 'the zip requires a member class template (#340)'
+prepend = '''
+template<class... T> constexpr int f(const T*...) { return 0; }
+template<class... T> constexpr int f(T... values) { return (0 + ... + values); }
+template<class... T> constexpr int h(T... values) { return (0 + ... + values); }
+
+'''
+replace = [
+  { from = "    f(5 ...);                               // error: pattern does not contain any packs\n", to = '' },
+  { from = "    f(args);                                // error: pack ``args'' is not expanded", to = '    f(args);' },
+]
+append = '''
+
+static_assert(__is_same(T1, Tuple<Pair<short, unsigned short>, Pair<int, unsigned>>));
+
+template<class... Args>
+constexpr int valid_expansions(Args... args) {
+  f(const_cast<const Args*>(&args)...);
+  return f(h(args...) + args ...);
+}
+static_assert(valid_expansions(1, 2) == 9);
+
+void instantiate_pack() { g(1); }
+// A diagnostic for the packless pattern is required in this non-template context.
+void packless_pattern() { f(5 ...); }
+'''
+errors = [10, 22, 38]
+
+["temp.variadic-8"]
+fingerprint = "8300485bb881a7fe"
+reason = "Keep the explicit empty-pack instantiation and verify that x remains a variable of the instantiated class type."
+replace = [{ from = 'X<T...> x(values...);', to = "X<T...> x(values...);\n  static_assert(__is_same(decltype(x), X<T...>));" }]
 ["temp.deduct.general-11"]
 fingerprint = "e40cbfa4c0379000"
 reason = "Use a distinguishable fallback to check that a nonclass qualifier discards the candidate, with a valid nested type as a control."
@@ -385,3 +478,30 @@ int main() {
 units = [
   {blocks = [2], append = "extern int second;\ntemplate<class T> void f(T) { ++second; }\n"},
 ]
+
+["temp.over.link-2"]
+fingerprint = "3747bcefc67a5631"
+reason = "Supply A and call both specializations through function pointers with their distinct return types."
+kind = "run"
+prepend = "template<int> struct A { int value; };\n\n"
+replace = [
+  {from = "A<K+L> f(A<K>, A<L>);", to = "A<K+L> f(A<K>, A<L>) { return {11}; }"},
+  {from = "A<I-J> f(A<I>, A<J>);", to = "A<I-J> f(A<I>, A<J>) { return {22}; }"},
+]
+append = '''
+
+int main() {
+  A<7> (*add)(A<5>, A<2>) = &f<5, 2>;
+  A<3> (*subtract)(A<5>, A<2>) = &f<5, 2>;
+  return add({}, {}).value != 11 || subtract({}, {}).value != 22;
+}
+'''
+
+["temp.over.link-4"]
+fingerprint = "cf668383f37bb111"
+reason = "Define both members and instantiate the class so merging the written constraints would produce a duplicate definition."
+replace = [
+  {from = "f() requires C<42>;", to = "f() requires C<42> {}"},
+  {from = "f() requires true;", to = "f() requires true {}"},
+]
+append = "\nA<int> instance;\n"
