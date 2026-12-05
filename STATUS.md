@@ -7486,7 +7486,25 @@ for calls and for selection against a static function-pointer target.
   each is checked and introduced as a single using-declarator is; an empty pack declares nothing.
   `...` after a declarator that names no pack, and a pack named without `...`, are diagnosed
   (#2587; `tests/own/using-member/pack-expansion.*`).
-- Not yet: inheriting constructors (#308); member
+- Inheriting constructors (#308; `tests/own/inherited-constructors/`): a using-declarator names a
+  direct base's constructors when its name repeats the last component of its nested-name-specifier,
+  even when that component is a typedef-name for the base (`using base::base;`) or a template-id
+  (`using B<T>::B;`) ([namespace.udecl]/3, [class.qual]/2). `member_using_declarator` records the
+  base in `ClassRec::inheriting_bases`. A class with inherited constructors has user constructors
+  for conversions and is not an aggregate. `Sema::construct` adds the base's constructors and
+  constructor-template specializations as candidates. That includes those the base inherits in
+  turn, unless a constructor with the same parameter-type-list in a class along the way hides them
+  (/11), the implicit default constructor included. It leaves out a base's copy and move
+  constructors for one argument ([over.match.funcs.general]/9). Access is the base constructor's
+  (/19). For the chosen candidate, `Program::inheriting_constructor` declares the derived class's
+  constructor on first use (`SpecialMember::inheriting_constructor`). Its body
+  (`implicit_default_constructor` with the base) forwards each parameter to the base's
+  construction and initializes the rest as the implicit default constructor would
+  ([class.inhctor.init]). It is named `CI1 <base type>` for the class that declares the inherited
+  constructor, with a template's arguments and signature (compatibility row
+  `inheriting-constructor-symbol`). Virtual bases, C-variadic base constructors and the extra
+  move of by-value class parameters are #2690.
+- Not yet: member
   templates named by a using-declarator, an enumerator of a non-base enumeration
   (`using button::up;`), and elaborated type specifiers naming a member type a using-declarator
   introduced (`struct D::X`) (#1425). Conversions do not consider a class with bases

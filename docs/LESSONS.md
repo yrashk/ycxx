@@ -2011,6 +2011,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template argument, #2616), file that gap and rewrite the test the way the library spells it.
   - Learned on #297.
 
+- **A partial feature can pick a different overload without any error.** The first version of
+  inherited constructors added only the nominated base's own constructors. `struct C : B { using
+  B::B; }` with `B : A { using A::A; B(long); }` compiled, and `C(1)` silently ran `B(long)`
+  instead of `A(int)`, which B inherits. Only the draft example with two inheritance paths
+  showed that the base's inherited constructors are among those it names. The symbol names
+  had the same problem: precomputing `CI1 1B` as a string hid the base from the substitution
+  table, and that only showed in a signature that names the base again (`B(B*, int)` is
+  `CI11BEPS0_i` for GCC).
+  - Do: for a feature that adds overload candidates, run each draft example of its clauses and a
+    case where two candidates differ only by conversion, and check the result at run time, not just
+    that it compiles. For a new name component, probe a signature that repeats it, in every
+    `-fcompat` mode.
+  - Learned on #308.
+
 ## Evidence and tests
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's

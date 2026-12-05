@@ -1611,6 +1611,100 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       if (m.ineligible || !trailing_constraints_satisfied(m.constraints)) continue;
       cands.push_back(std::move(k));
     }
+  // Inherited constructors ([namespace.udecl]/3, [over.match.funcs.general]/8): each base
+  // constructor a using-declaration names is a candidate as though it were this class's, unless
+  // one of this class's own constructors has the same parameter-type-list (/11). A base's own
+  // inherited constructors are among those it names, unless the base hides them. `inherited`
+  // maps a candidate's index to its path: the direct base first, the class declaring it last.
+  std::map<std::size_t, std::vector<EntityId>> inherited;
+  struct Inheriting {
+    std::vector<EntityId> path;
+    std::vector<const ClassRec*> hiding;  // the classes on the way, whose constructors hide
+  };
+  std::vector<Inheriting> work;
+  for (const EntityId base : cr->inheriting_bases) work.push_back({{base}, {cr}});
+  while (!work.empty()) {
+    const Inheriting at = std::move(work.back());
+    work.pop_back();
+    const EntityId base = at.path.back();
+    const ClassRec* br = class_rec(base);
+    if (!br) continue;
+    for (const EntityId next : br->inheriting_bases) {
+      Inheriting further = at;
+      further.path.push_back(next);
+      further.hiding.push_back(br);
+      work.push_back(std::move(further));
+    }
+    const QualType bt = types().class_type(base);
+    const auto hidden_by = [&](const ClassRec* own_class, const TypeRec& fr) {
+      const auto same = [&](QualType type) {
+        const TypeRec own = types().rec(type);
+        return own.variadic == fr.variadic && std::ranges::equal(own.params, fr.params, {}, [&](QualType t) {
+          return types().canonical(t);
+        }, [&](QualType t) { return types().canonical(t); });
+      };
+      if (fr.params.empty() && !fr.variadic && !own_class->user_ctors) return true;  // the implicit default constructor
+      return std::ranges::any_of(own_class->members, [&](const MemberDeclRec& own) { return own.is_ctor && !own.is_template && same(own.type); });
+    };
+    const auto hidden = [&](const TypeRec& fr) {
+      return std::ranges::any_of(at.hiding, [&](const ClassRec* own_class) { return hidden_by(own_class, fr); });
+    };
+    // [over.match.funcs.general]/9: not one whose first parameter is a reference to the base or
+    // to a class it derives from, for a single argument (the base's copy and move constructors).
+    const auto excluded = [&](const TypeRec& fr) {
+      if (args.size() != 1 || fr.params.empty() || !types().is_reference(fr.params[0])) return false;
+      const QualType p = Types::unqualified(types().canonical(types().referee(fr.params[0])));
+      if (!types().is_class(p)) return false;
+      int paths = 0;
+      return types().class_of(p) == base || base_path(base, types().class_of(p), paths).has_value();
+    };
+    for (const MemberDeclRec& m : br->members) {
+      if (!m.is_ctor || (copy_init && m.is_explicit)) continue;
+      if (m.is_template) {
+        auto tmpl = q_->template_decl(m.entity);
+        if (!tmpl || (copy_init && tmpl->explicit_condition == ConstId::none && tmpl->is_explicit)) continue;
+        const ast::DeclSema& td = patterns.emplace_back(*tmpl);
+        Templates t = templates();
+        auto targs = t.deduce_call(td, shapes, {}, m.defaults);
+        if (!targs) continue;
+        if (td.constraints != ConstId::none) {
+          std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
+          auto nf = t.substitute_for_satisfaction(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
+          auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
+          if (sat && !*sat) continue;
+        }
+        auto st = t.specialization_type(td, *targs);
+        if (!st) continue;
+        const TypeRec sr = types().rec(*st);
+        if (hidden(sr) || excluded(sr)) continue;
+        Candidate k{EntityId::none, *st, true, m.is_deleted, &td, m.defaults, m.is_explicit || td.is_explicit};
+        k.is_consteval = (td.flags & decl_flag::consteval_) != 0;
+        if (td.explicit_condition != ConstId::none) {
+          auto is_explicit = explicit_specialization(td, *targs);
+          if (!is_explicit) continue;
+          k.is_explicit = *is_explicit;
+        }
+        if (copy_init && (k.is_explicit || sr.params.empty() || k.required(sr.params.size()) > 1)) continue;
+        if (sr.params.size() == 1 && Types::unqualified(types().canonical(sr.params[0])) == bt) continue;
+        k.entity = specialization(td, *targs, *st);
+        inherited.emplace(cands.size(), at.path);
+        cands.push_back(std::move(k));
+      } else {
+        const TypeRec fr = types().rec(m.type);
+        if (hidden(fr) || excluded(fr)) continue;
+        if (m.is_deleted && m.defaulted == CopyState::deleted) continue;
+        Candidate k{m.entity, m.type, true, m.is_deleted, nullptr, m.defaults, m.is_explicit};
+        k.is_consteval = m.is_consteval;
+        k.constraints = m.constraints;
+        const std::size_t required = k.required(fr.params.size());
+        if (copy_init && (m.is_explicit || fr.params.empty() || required > 1)) continue;
+        if (args.size() < required || (args.size() > fr.params.size() && !fr.variadic)) continue;
+        if (m.ineligible || !trailing_constraints_satisfied(m.constraints)) continue;
+        inherited.emplace(cands.size(), at.path);
+        cands.push_back(std::move(k));
+      }
+    }
+  }
   QualType void_ = builtin(Builtin::void_);
   if (!user_copy) {
     QualType source = cr->defaulted_copy_const ? types().add_cv(ut, Cv::const_) : ut;
@@ -1693,7 +1787,12 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     diag(begin, Diag::copy_list_explicit_constructor, ut);
     return fail;
   }
-  if (k.entity != EntityId::none && !check_access(c, k.pattern ? k.pattern->entity : k.entity, w_->entities.rec(c).name, begin)) return fail;
+  // An inherited constructor has its base constructor's access ([namespace.udecl]/19).
+  const auto inherited_from = inherited.find(*chosen);
+  const EntityId access_class = inherited_from != inherited.end() ? inherited_from->second.back() : c;
+  if (k.entity != EntityId::none &&
+      !check_access(access_class, k.pattern ? k.pattern->entity : k.entity, w_->entities.rec(access_class).name, begin))
+    return fail;
   if (polymorphic_base || lambda_result) {
     // [class.base.init], [stmt.return]: the destructor is potentially invoked.
     if (!cr->destructor_usable) {
@@ -1824,7 +1923,21 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   // not user-provided.
   const bool not_user_provided = k.entity == cr->implicit_default_ctor || k.entity == cr->defaulted_default_ctor;
   const u32 zero_first = not_user_provided && form != Construction::default_init ? 1 : 0;
-  Ex construction = node(ast::CtorCall{info, k.entity, zero_first, b_->list(cs)}, begin, end, info);
+  EntityId callee = k.entity;
+  if (const auto from = inherited.find(*chosen); from != inherited.end()) {
+    // [class.inhctor.init]: this class's constructor that initializes the base from the
+    // arguments and the rest of the object as its implicit default constructor would.
+    // Through a base that inherits it in turn, that base's inheriting constructor ([namespace.udecl]/3).
+    const std::vector<EntityId>& path = from->second;
+    for (std::size_t i = path.size() - 1; i > 0 && callee != EntityId::none; --i)
+      callee = q_->inheriting_constructor(path[i - 1], path[i], callee, k.type);
+    if (callee != EntityId::none) callee = q_->inheriting_constructor(c, path.front(), callee, k.type);
+    if (callee == EntityId::none) {
+      diag(begin, Diag::not_supported, lex::Tk::kw_using);
+      return fail;
+    }
+  }
+  Ex construction = node(ast::CtorCall{info, callee, zero_first, b_->list(cs)}, begin, end, info);
   if (!k.is_consteval) return construction;
   consteval_.insert(std::to_underlying(k.entity));
   return immediate_invocation(construction);

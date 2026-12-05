@@ -233,6 +233,12 @@ public:
   // Whether the default argument of parameter `parameter` of function `f` still waits for its
   // class to be complete ([class.mem.general]), so a call before then cannot take it.
   virtual bool defaults_pending(EntityId, std::size_t) { return false; }
+  // The constructor of class `cls` that inherits base constructor `base_ctor` (a specialization's
+  // for a template), of function type `type` ([class.inhctor.init]): declared on first use, its
+  // definition initializing the base from the parameters. None when it cannot be declared.
+  virtual EntityId inheriting_constructor(EntityId /*cls*/, EntityId /*base*/, EntityId /*base_ctor*/, QualType /*type*/) {
+    return EntityId::none;
+  }
   // Whether calling function `f` omitting parameter `parameter` is allowed at the current
   // complete-class default-argument site (diagnosing forward non-template defaults).
   virtual bool check_member_default_order(Sema&, EntityId, std::size_t, u32) { return true; }
@@ -2880,7 +2886,7 @@ public:
     // data members, virtual functions, or virtual, private or protected direct base classes; a
     // closure type is none ([expr.prim.lambda.closure]/1). As in GCC and Clang, a virtual base of
     // a base counts too.
-    return !c.user_ctors && !c.closure && !dynamic_layout(c) &&
+    return !c.user_ctors && c.inheriting_bases.empty() && !c.closure && !dynamic_layout(c) &&
            std::ranges::all_of(c.fields, [&](const FieldRec& f) { return c.access_of(f.entity) == ast::Access::public_; }) &&
            std::ranges::all_of(c.bases, [](const BaseRec& b) { return b.access == ast::Access::public_; });
   }
@@ -2894,7 +2900,7 @@ public:
   }
   bool has_user_ctors(QualType t) {
     const ClassRec* c = types().is_class(t) ? class_rec(types().class_of(t)) : nullptr;
-    return c && (c->user_ctors || c->closure || c->dynamic);
+    return c && (c->user_ctors || !c->inheriting_bases.empty() || c->closure || c->dynamic);
   }
   // A class whose implicit default constructor is a function of its own: a dynamic class, or one
   // with a dynamic subobject (#309).

@@ -103,6 +103,9 @@ struct Entity {
   std::optional<ast::Loc> at;  // its first declarator, for diagnostics
   EntityId scope = EntityId::none;  // the enclosing namespace or class
   Special special = Special::none;
+  // An inheriting constructor ([class.inhctor.init]): the base whose constructor it inherits,
+  // which its <ctor-dtor-name> encodes (`CI1 <base type>`, Itanium C++ ABI §5.1.4.3).
+  EntityId inherited_base = EntityId::none;
   std::int64_t this_adjustment = 0;  // a this-adjusting entry's (negative: toward the derived object)
   std::uint32_t vcall_offset = 0;    // a virtual this-adjusting entry's, in bytes before the address point
   // A function template specialization: its template's function type and its template arguments,
@@ -3449,7 +3452,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     return symbol_name(in, name, entity.type, entity.is_function, entity.lang, names, entity.scope,
                        entity.special != Special::none, entity.template_type ? &spec : nullptr, !elf,
                        function_names, object_names, compatibility, target, entity.trailing_constraint,
-                       entity.explicit_object);
+                       entity.explicit_object, entity.inherited_base);
   };
 
   // Checked policy records can require a definition, and raw linker names can refer to
@@ -3816,7 +3819,9 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     }
     // Calls still name the complete-object entry. An eligible definition also emits C2 or D2
     // for a caller constructing or destroying a base subobject (Itanium ABI §5.1.4.3, §5.2.5).
-    const std::string_view entry = e.special == Special::constructor ? "C1" :
+    // An inheriting constructor's is `CI1 <base type>` (Itanium C++ ABI §5.1.4.3).
+    const bool inheriting = e.inherited_base != EntityId::none;
+    const std::string_view entry = e.special == Special::constructor ? (inheriting ? "CI1" : "C1") :
                                    e.special == Special::destructor ? "D1" :
                                    e.special == Special::base_object_destructor ? "D2" :
                                    e.special == Special::base_object_constructor ? "C2" :
@@ -3844,7 +3849,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       }
     }
     if (tu.base_object_variants.contains(e.id)) {
-      auto base_name = encode_symbol(e, e.special == Special::constructor ? "C2" : "D2");
+      auto base_name = encode_symbol(e, e.special == Special::constructor ? (inheriting ? "CI2" : "C2") : "D2");
       if (!base_name) {
         errors.push_back({e.at, std::format("the base-object name of '{}': {} is not supported yet", e.name, base_name.error())});
         continue;

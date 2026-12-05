@@ -3337,3 +3337,17 @@ clang_observed = "Clang 23 on x86-64 Linux refuses a level outside [0, 65535] an
 limits = "GCC mode refuses a level above 65535, which GCC accepts, and refuses a variable level in a syntax-only check, which GCC refuses only when it generates code. ycxx gives no -Wframe-address warning yet (#2625)."
 probe = 'void* f() { return __builtin_return_address(65536); }'
 evidence = ["tests/own/builtins/frame-address.run.cpp", "tests/own/builtins/frame-address-level-one.run.cpp", "tests/own/builtins/frame-address-level.reject.cpp", "tests/own/builtins/frame-address-range.reject.cpp", "tests/own/builtins/frame-address-variable.reject.cpp", "tests/own/builtins/frame-address-convert.accept.cpp"]
+
+[[divergence]]
+id = "inheriting-constructor-symbol"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.inhctor.init], [namespace.udecl], Itanium C++ ABI §5.1.4.3, #308, #2690"
+prior = "A using-declarator naming a base's constructors was refused ('using' is not supported yet)."
+spec = "Name the inheriting constructor `CI1 <base class type>`, for the class that declares the constructor it inherits, also when it is inherited through a base that inherits it in turn. Write a constructor template's arguments and signature as the base's. The base class type and a constructor template's <template-prefix> are substitution candidates, as any other <type> and <template-prefix> are."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 emits CI1 and CI2 and makes the base type and the template prefix candidates: `_ZN1DCI11BEPS0_i`, `_ZN1DCI11BIiEEPT_S2_PS0_`. It refuses to pass arguments to an inherited constructor's ellipsis ('sorry, unimplemented')."
+clang = "Make neither the base type nor the template prefix a candidate: `_ZN1DCI11BEP1Bi`, `_ZN1DCI11BIiEEPT_S0_P1B`."
+clang_observed = "Clang 23 emits only CI2, which complete-object calls use, with the same encoding after the entry. It passes arguments to an inherited constructor's ellipsis."
+limits = "ycxx emits CI1, and CI2 for a base subobject, in every mode. C-variadic base constructors, virtual bases and by-value class parameters (moved once more than GCC and Clang do) are #2690."
+evidence = ["tests/daemon/compatibility.py", "tests/own/inherited-constructors/through-bases.run.cpp", "tests/own/inherited-constructors/template-constructor.run.cpp"]

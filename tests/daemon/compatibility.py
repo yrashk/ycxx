@@ -2548,6 +2548,45 @@ int main() { return plus(C{}).value + linear<5>().value - 14; }
             subprocess.run([scope / 'dependent-operator-link'], cwd=scope, check=True, timeout=20)
 
 
+# #308: an inheriting constructor is `CI1 <base class type>` (Itanium C++ ABI §5.1.4.3), named for
+# the class declaring the constructor it inherits, through a base that inherits it in turn. GCC
+# makes that type and a constructor template's <template-prefix> substitution candidates, as
+# spec mode does; Clang makes neither one.
+INHERITING_CONSTRUCTOR_NAMES = '''\
+struct B { int v; B(B* p, int t) : v(t) {} template <class U> B(U* p, U q, B* r) : v(int(*p) + int(q)) {} };
+struct D : B { using B::B; };
+struct E : D { using D::D; };
+int use() {
+  int x = 2;
+  D a(nullptr, 1);
+  D b(&x, 3, nullptr);
+  E c(nullptr, 4);
+  return a.v + b.v + c.v;
+}
+'''
+INHERITING_CONSTRUCTOR_SYMBOLS = {
+    'spec': ('_ZN1DCI11BEPS0_i', '_ZN1DCI11BIiEEPT_S2_PS0_', '_ZN1ECI11BEPS0_i'),
+    'gcc': ('_ZN1DCI11BEPS0_i', '_ZN1DCI11BIiEEPT_S2_PS0_', '_ZN1ECI11BEPS0_i'),
+    'clang': ('_ZN1DCI11BEP1Bi', '_ZN1DCI11BIiEEPT_S0_P1B', '_ZN1ECI11BEP1Bi'),
+}
+
+
+def inheriting_constructor_symbols(world, _gxx):
+    scope = world.scope
+    (scope / 'inheriting-constructors.cpp').write_text(INHERITING_CONSTRUCTOR_NAMES)
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            command = [target, '-fcompat=' + mode, '-c', 'inheriting-constructors.cpp', '-o', 'inheriting-constructors.o']
+            for env in (world.cold, world.daemon):
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                prefix = '_' if target == DARWIN else ''
+                symbols = (scope / 'inheriting-constructors.o').read_bytes().split(b'\0')
+                for symbol in INHERITING_CONSTRUCTOR_SYMBOLS[mode]:
+                    expected = (prefix + symbol).encode()
+                    assert expected in symbols, (mode, target, expected, [s for s in symbols if b'CI' in s])
+
+
 # #209: a dependent conditional template argument whose true alternative names a variable and whose
 # false one is a compound expression (`<span>`'s `as_bytes`). GCC inverts the condition and swaps
 # the alternatives; Clang and spec mode write the expression as written.
@@ -5631,6 +5670,7 @@ def general_template_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
+    inheriting_constructor_symbols(world, gxx)
     conditional_argument_symbols(world, gxx)
     null_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
@@ -5670,6 +5710,7 @@ def general_mode_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
+    inheriting_constructor_symbols(world, gxx)
     conditional_argument_symbols(world, gxx)
     null_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
