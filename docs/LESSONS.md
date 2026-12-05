@@ -7,6 +7,35 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Orchestration and sessions
 
+- **Merges by several agents race; one operator batches them into a train.** On 2026-12-04 and
+  12-05, several agents gated and merged PRs at once, and each gate tested a `main` that had moved
+  by the time it merged. One driver then held the merge lock for 50 minutes while it waited for a
+  build, which stalled every other merge. With the lock held only briefly, the 4-core machine still
+  ran one 30-minute gate per PR, and nothing merged for 30 minutes with six PRs waiting.
+  - Do: workers queue a PR once its Linux CI is green. The operator merges the queued heads in
+    order onto `main` at M, gates the result once, then, holding the merge lock for seconds, merges
+    each PR with `sha=<head>` while `main` is still M and checks that `main`'s tree equals the gated
+    tree. If `main` moved, gate again.
+  - Do: never wait for the build lock, build, test or debug while holding the merge lock.
+  - Do: add a LESSONS entry at the end of the section it belongs to, not at the end of the file.
+    Entries appended at the end conflict with each other, and the first train dropped two PRs
+    for that.
+  - Learned on #2538 and #2488.
+
+- **`tools/test --fast` does not run the draft XFAILs.** It skips the slow `draft/` expectations,
+  so a change can turn a draft XFAIL into an XPASS or a failure that only `main`'s full run shows.
+  `tools/test build draft` builds and runs no tests.
+  - Do: a merge gate, the train's included, runs `tools/test build core draft` after
+    `tools/test --fast`.
+  - Learned on #2488.
+
+- **A red `main` can hide behind its newer runs.** `ci` on `main` keeps only the running run and
+  the newest pending one, so a merge burst drops the runs between them, and the macOS job, which
+  waits for a scarce runner, often reports late or is cancelled for a given `main` commit.
+  - Do: to see whether `main` is red on macOS, also read a recent PR's `macos-arm64` job, which
+    tests the PR merged with `main`: failures it shares with other PRs are `main`'s.
+  - Learned on #2488 and #2538.
+
 - **A workflow that never starts is a red build nobody sees.** From 2026-12-03T00:56Z every
   `pull_request_target` run of `trust.yml` ended in `startup_failure`: GitHub's new default
   Actions policy for public repositories blocks that trigger. A startup failure has no jobs and
@@ -30,6 +59,22 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a job that runs only on `main` looks stuck, check how its recent runs ended, not only
     the last failure.
   - Learned on #1990.
+
+- **A common idiom with no test can be broken from the start.** `template <class T,
+  enable_if_t<C<T>, int> = 0>` failed in every ycxx binary, and so did `template <class T, T N =
+  0>`, yet no test under `tests/` used either form. Header matrices showed the failure only as
+  `<any>`'s first error, behind a `const_cast` gap, so the defect looked like a corner case.
+  - Do: when a header error names a widely used idiom, write the idiom's three-line form first
+    and grep `tests/` for it. A missing test is the finding.
+  - Learned on #2481.
+
+- **Reduce a header error from the construct outward, not from its context inward.** #2396 was
+  filed as a dependent `const_cast` whose trigger was "not yet isolated". The candidates were the
+  dependent call around it and the current instantiation. A `const_cast<S&>(s)` in a plain
+  function failed the same way: class and array reference casts were simply unsupported.
+  - Do: before suspecting the template context, try the failing construct alone in a
+    non-template function. Then add the context back one layer at a time.
+  - Learned on #2396.
 
 - **A claim on a shared issue does not show unpushed work.** Two sessions held slices of #209.
   One kept a dependent `sizeof(T)` in signatures on a branch it had not pushed yet. The other
@@ -57,6 +102,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     run on the PR merged with the current `main` when that saves a CI round, and say so on the
     PR.
   - Learned on #2061 and #2068.
+
+- **A merge queued on the merge lock must check `main` again once it holds the lock.** On #2521,
+  `flock merge.lock gh api … /merge` waited 25 minutes behind other sessions' landings while
+  `main` moved twice. Had it run when the lock freed, it would have merged a head tested against
+  an old `main`. The first attempt was stopped by hand.
+  - Do: inside the lock, compare `main` with the head (`gh api repos/…/compare/<main>...<head>`
+    must be `ahead` or `identical`), and merge only then. Pass the tested head's SHA to the merge
+    call. Otherwise merge `main` in, rerun the gate and queue again.
+  - Learned on #1780 (#2521).
 
 - **Don't commit a generated file that every feature PR regenerates.** Under the first §6.9, each
   feature PR committed the feature map's `probes.tsv` and rendered table. With five slices
@@ -178,7 +232,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run the own tests with every oracle (`tools/test --cxx gcc core own`, then `--cxx clang`)
     before opening each PR. The oracle job is what blocks a merge, and one error per reject file
     keeps the two compilers in agreement.
-  - Learned on #86.
+  - Learned on #86. Hit again on #2140: GCC reports a read through a constexpr member function at
+    the read inside it, not at the `static_assert`. A direct `g++` run showed the errors but not
+    where the harness expected them. `tools/test --cxx gcc <dir>` finds that in seconds.
 - **Build on unmerged dependencies in a local integration branch, then cherry-pick.** #24 needed
   #36 and #38 while both waited for CI. A local-only branch merging both let the work build and
   test at once. When they landed, the commits, which touched only #24's files, cherry-picked onto
@@ -398,6 +454,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the older PR, run its tests on `main` first to see which part is still missing.
   - Learned on #1657.
 
+- **Search open XFAIL reasons for the bug before reducing a header failure.** On #2453,
+  `istringstream >> int` failed because operator expressions considered only the left operand's
+  own member operators, not a base's. The same bug was already filed as #1426 nine days earlier
+  and cited by an XFAIL in `tests/own/using-member`; the reduction rediscovered it from scratch.
+  The fix (qualified lookup of `operator@` in the class, [over.match.oper]/3.1) closed both.
+  - Do: before reducing, grep the XFAIL and `Not yet:` lines for the construct
+    (`grep -rn "XFAIL.*base" tests/own`, `grep -n "Not yet" STATUS.md`), and reuse the issue.
+  - Learned on #2453.
+
 ## Working with Fable subagents
 
 - **Agree the contract between parts before splitting a design.** #1's engine part and C++ part
@@ -491,6 +556,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     reports. Before a PR, rebuild unpushed history from a soft reset, so stray WIP never ships.
   - Learned on #87.
 
+- **Ask an ABI design check for an executable reference model, and test against it.** For #1780
+  step 3, the Fable check came with a small model of the table groups. It reproduced Clang's and
+  GCC's tables for 1,228 random hierarchies, and found two places where the ABI text and the
+  compilers part ways: the vcall-offset order, and the vcall offsets in construction groups. With
+  it, each thunk's vcall position and each construction table could be checked before anything
+  was linked against a peer. Separately, a run test's expected trace written from reasoning was
+  wrong twice; the trace from a Clang build of the same program was right the first time.
+  - Do: when a design question is a layout or table rule, ask for a model that prints the
+    compilers' answer for random inputs, and keep it as the test oracle (not committed, unless it
+    is rewritten as a project tool). Take a run test's expected values from an oracle build.
+  - Learned on #1780.
+
 ## Bureaucracy loops
 
 - **A design document became a loop.** The query-engine design (#1) grew to 31,500 words over
@@ -553,6 +630,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`irgen::FunctionIr::throws`), and give irgen the nonthrowing functions for every frame that
     flag decides. After changing which frames are described, link a ycxx object with the C driver.
   - Learned on #1931.
+
+- **The ELF writer's LSDA check knew only the shapes that existed.** On #2454, the first object
+  with class handlers failed to write: "invalid ELF int handler type cell relocation". The writer
+  validated a 0x9b LSDA as exactly one `_ZTIi` entry. Once that passed, the link failed with
+  "@N has no symbol name": the handler's `type_info` reached the LSDA only, and the symbol table
+  is built from `references()`, which did not list the type table. Each fix took a full build to
+  find.
+  - Do: when an LSDA, CIE or FDE gains a new shape, grep `src/obj/elf.cppm` for the checks on
+    it and `src/pipeline/back.cppm`'s `references()` for the symbols it names, before the first
+    build. Check type-table entries by position (filter k at `ttype_end - 4k`), not by name.
+  - Do: when a refusal's text or an op's operands change, grep `tests/unit` for the old text and
+    op spelling (`tests/unit/pipeline/*.py`, `ir_test.cpp`, `lower_test.cpp` pin them). Four
+    unit tests failed only at the pre-push gate.
+  - Learned on #2454.
 
 - **GNU ld reads `.rela.eh_frame` in offset order.** On #1991, GCC's link of ycxx's AArch64
   objects printed `error in frames.o(.eh_frame); no .eh_frame_hdr table will be created` for the
@@ -993,7 +1084,50 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the functions it depends on (`gh pr list`, then its diff), and stack on that PR from the start.
   - Learned on #329.
 
+- **Reduce a header failure from its preprocessed text, with the syntax kept valid.** On #2533,
+  `<valarray>` failed with "'__valarray_indexed' is an incomplete type" at two base-specifiers.
+  Hand reductions of the class shapes did not reproduce it, and a line-level delta reduction
+  produced a broken file that still matched the message. Two cheap probes found the trigger: a
+  bisect of top-level prefixes of the preprocessed source, then replacing one statement. A gdb
+  backtrace at `Sema::require_complete` then showed the cycle, with `YCXX_NO_DAEMON=1`, because
+  the daemon otherwise runs the compile and the breakpoints never fire.
+  - Do: strip linemarkers (`grep -v '^# [0-9]'`), since ycxx rejects them in source. Bisect prefixes
+    cut at top-level `}` lines, balancing braces. Require the exact error set when delta-reducing.
+    Debug with `YCXX_NO_DAEMON=1`.
+  - Learned on #2533.
+
 ## Data the front end needs
+
+- **When a gate of many conditions refuses, find out which one before relaxing any.** The
+  constant evaluator's "does not evaluate 'alloc'" for a class with private members (#2530)
+  looked like the `!user_ctors` clause of `constant_record_layout`. Relaxing it changed nothing,
+  and a rebuild cycle was lost. A one-line debug print showed the refusal came from the field
+  loop: `Sema::is_aggregate` ignores access, so the class counted as an aggregate, and aggregates
+  with non-public fields were refused.
+  - Do: print the failing condition (`YCXX_NO_DAEMON=1` so the print reaches the terminal) before
+    editing a compound gate. Remember that `is_aggregate` does not look at access (#2531).
+  - Learned on #2530.
+
+- **Test a pack feature with zero, one and several elements: one element can hide a nested
+  pack.** `format_string<Args...>` (an alias over `type_identity_t<Args>...`) nested the function's
+  pack inside the alias's, so the class always had one pack element (#2518). Calls with one
+  argument passed, which made the zero-argument failure look like an empty-pack special case
+  and the two-argument failure look like a library bug in `std::format`'s argument count.
+  - Do: probe `sizeof...` of the resulting class for 0, 1 and 3 elements before reading the
+    failure as a special case.
+  - Learned on #2518.
+
+- **An array's cv-qualifiers live on its elements, so reading them off the array finds none.**
+  `rc<const T>` did not match `const char[2]` (#2513): deduction compared the cv of A's own type,
+  and `Interner::qualified` had put the `const` on the `char` elements ([basic.type.qualifier]/3).
+  `std::remove_const_t` kept the `const`, `std::formattable` failed, and the error surfaced as a
+  static assertion in `make_format_args`, far from the cause.
+  - Do: when comparing or stripping cv on a type that can be an array, go through its innermost
+    element (`element_cv`, `remove_element_cv` in `src/sema/templates.cppm`).
+  - Do: when a library alias such as `format_string<Args...>` fails to deduce, write the alias
+    out by hand and try its parts alone. The bare `typename ti<A>::type` deduced fine; only the
+    form nested in a template-id did (#2509).
+  - Learned on #2509 and #2513.
 
 - **An expression can fail because the declarations it calls were never admitted.** On #293,
   `new (a, 'm') int` reported "no matching function for call to 'operator new'" after the
@@ -1385,6 +1519,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   splitter cannot tell `<` from less-than either.
   - Do: record the extent in the pattern's analysis (`Program::set_static_initializer`) and
     `seek` to it in the replay, as lazy static members do.
+- **An import keyed to "the receiver" sees only the top-level call.** On #2140, a class reference
+  parameter became an unknown object only when it was the receiver of the whole expression
+  (`direct_local_receiver`), so `r.f()` imported it and `!r.f()` failed with "cannot be evaluated
+  yet". A probe matrix with one wrapped form per case found it at once.
+  - Do: when a rule holds for every use of a name ([expr.const] for unknown references), import
+    the name, not the one position a fast path recognizes, and test the form inside an operator.
 - **A parser mode that every template-id resets cannot describe what encloses the argument.**
   On #2133, `template_argument_list` resets `template_argument_replay_` to `none`, so a template
   argument could not tell that it sat in an initializer each specialization reads again, and a
@@ -1548,7 +1688,77 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     entity keeps it.
   - Learned on #2395.
 
+- **Rank by trial when the ranking would repeat the initialization.** On #231, ranking a braced
+  list against `std::pair`'s constructor templates looked like it needed deduction per candidate
+  inside `constructor_ics`. `converting_constructor_ics` already ranked one argument against such
+  classes with a trial copy-initialization (#2129). A trial copy-list-initialization did the same
+  for lists, in about twenty lines, and it agrees with what initialization will select.
+  - Do: before you model a conversion in the ranking code, look for a `trial_initialization` use
+    for the same shape. Return none when the trial reports something it cannot classify, so a gap
+    in the initialization shows as unsupported and not as a wrong choice.
+  - Do: test the ranking with an ambiguous pair as well as a winning one. A trial inherits the
+    initialization's own gaps: #2474 turns an ambiguity into a choice.
+  - Learned on #231.
+- **A new kind of member template inherits every check written for the old one.** Member alias
+  templates were the only member templates whose template-id is a type, and six lookup sites
+  tested `kind == type_alias && template_` to mean "a member type template". A member class
+  template passed through each of them as a plain class: `M<int> x;` in the class parsed `M` as a
+  type and failed at the `<`, while `O::M<int>` and uses in member bodies already worked.
+  - Do: before routing a new entity kind through an existing path, grep the path's checks for the
+    old kind (`DeclKind::type_alias && … template_`) and name the shared idea in one predicate
+    (`Sema::is_member_type_template`). Probe the new kind in every place a name can appear: in the
+    class, in a member body, in a default member initializer, qualified and as a base.
+  - Learned on #340.
+- **A template-head before a class-head can belong to the enclosing class.** #2535 sent every
+  templated member class head (`member_class && template_`) to the new member class template path.
+  That also caught `template<class C, class T> class basic_ostream<C, T>::sentry { … }`, where the
+  head is the class template's, and every program that includes `<ostream>` failed. Only the new
+  tests had been run before the push. The 1,200 tests in `own/templates` and `own/classes` take 20
+  seconds and fail on it at once (`nested-record/`).
+  - Do: key a new declaration path on where the declaration is (`nested`), not on flags that other
+    forms share. Before pushing a parser change, run the whole test directories of the areas it
+    touches, not only the new tests.
+  - Learned on #340 (#2535).
+
+- **Never pass an out-parameter and its value in one call.** On #285,
+  `check_base_path(object, owner, base_path(entity, owner, paths), paths, at_)` reported every
+  base as ambiguous. GCC evaluated the by-value `paths` before the `base_path` call that sets it,
+  so the count was 0. Function arguments are indeterminately sequenced ([expr.call]/7).
+  - Do: call the function with the out-parameter in a statement of its own, then pass the result
+    and the out-parameter.
+  - Learned on #285.
+
 ## Evidence and tests
+
+- **A broad gate can hide a wider gap than the issue that names it.** #1780 listed "the implicit
+  copy assignment of classes with virtual bases" as its last step. The gate behind it,
+  `layout_requires_virtual_support`, also refused the implicit assignment of every polymorphic
+  class. A one-class probe without virtual bases showed this before any code was written, and the
+  fix covered both cases in one place.
+  - Do: before you implement a gated case, probe the nearest case the gate also covers. When the
+    probe fails too, fix the general case and test both.
+  - Learned on #1780.
+
+- **A Linux XPASS does not clear a marker on macOS.** #2126 removed the XFAILs of
+  `draft/temp/temp.arg.general-1.accept.cpp` and `draft/over/over.ics.list-2.reject.cpp` because
+  they passed on Linux. Both include `<complex>`, which on macOS reaches the SDK's `math.h` and its
+  `_Float16` declarations, so main turned red on darwin-arm64 only. The local gates run on Linux
+  and could not see it.
+  - Do: when an XPASS test includes a system header, either wait for the PR's macos-arm64 job or
+    keep an `@darwin-arm64` marker with the macOS reason until that job passes.
+  - Learned on #351.
+
+- **An `extern template` test needs a definition for every specialization it uses, inline ones
+  included.** The first two-unit test for #2394 left out the explicit instantiation definitions of
+  an inline function and of a member defined in its class, because the using unit instantiates
+  those itself ([temp.inst]/1). GCC 16.2 and Clang 23.1 at `-O0` do not: they emit an external
+  reference, and the oracle link failed, which looked like a ycxx bug.
+  - Do: give every specialization named by an explicit instantiation declaration a definition in
+    some unit ([temp.explicit]/12), and build the oracle-only link before comparing.
+  - Do: to show which unit's copy a call reaches, let the peer's template return a different
+    value (`tests/own/explicit-instantiation/across-units.run.cpp`). A link that merely succeeds
+    proves nothing, since an implicit instantiation would satisfy it as well.
+  - Learned on #2394.
 
 - **When two builds of one commit disagree on a reduction, suspect undefined behavior first.** On
   #2100 a pack index `U...[sizeof(T) - 1]` crashed one build of main, while the same member
@@ -1647,6 +1857,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     probe alone would not have shown.
   - Learned on #307.
 
+- **A module rejection test needs its import providers first.** In the pinned self-import
+  example, an absent primary interface causes the compiler to stop before it checks the explicit
+  import. The interface dependency cycle also needs a graph-level verdict because every ordering
+  leaves at least one provider unavailable.
+  - Do: compile the primary interface, check the exact self-import diagnostic, and verify that
+    removing the explicit import lets the implementation compile. Compare dependency scans when
+    the example has no valid compilation order.
+  - Learned on #2372.
+
 - **A native unwind scenario's caller needs unwind information too.** On #2162, a constructor's
   landing pads were right, yet its scenario terminated: the `extern "C"` function that called the
   constructor had nothing to destroy, so it had no landing pad, and x86-64 Linux writes no FDE
@@ -1686,6 +1905,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Remove cached oracle verdicts when adding a reviewed draft case.** macOS regeneration reruns
   the automatic fragments and leaves reviewed cases to the driver. #2218 caught old rows that
   ordinary regeneration had left behind. Both modes now keep the same set of eligible examples.
+
+- **Linkage examples need observable references to the declared entities.** In [basic.link],
+  syntax alone cannot show whether the block-scope `extern` names select the internal-linkage
+  function and object or the function declared with C language linkage.
+  - Do: call the functions and give the shadowing variables different values. Removing the
+    nested `extern` declaration must make the linked test fail.
+  - Learned on #2376.
 
 - **Compile the phase the example actually describes.** The draft's macro-concatenation example
   gives both an input and its expansion. Joining them into one syntax test redefined an array.
@@ -2434,3 +2660,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the reduction already fails there, fix the root cause, and write the test so that nothing else
     in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
   - Learned on #2443.
+
+- **A source census can miss strings that become compiler input.** The P2688R6 lowerer emits
+  directives and assertions as string literals. It can also report issues directly through
+  `ycxx rewrite`, and the installed support header has its own assertions.
+  - Do: include the generator and shipped headers in the census, and compare generated reports
+    with direct lowering reports on the same malformed input.
+  - Learned on #2547.

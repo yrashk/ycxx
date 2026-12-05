@@ -357,8 +357,16 @@ works with either producer RTTI flag. [#1237](https://github.com/yrashk/ycxx/iss
 On x86-64 and AArch64 Linux, a `try` block whose only handler is `catch (...)` catches any
 exception its body throws, after destroying the objects created there. The handler can rethrow
 with `throw;`, return, break or continue, or throw an exception of its own. Try blocks can nest,
-including inside handlers, lambdas and `noexcept` functions. Typed handlers such as
-`catch (const std::exception&)` are not supported yet. [#2184](https://github.com/yrashk/ycxx/issues/2184) ·
+including inside handlers, lambdas and `noexcept` functions. [#2184](https://github.com/yrashk/ycxx/issues/2184)
+
+A `try` block can also have any number of handlers that catch a class by reference, such as
+`catch (const std::exception& e)` or `catch (Error&)`, optionally followed by `catch (...)`. The
+first handler whose class is the exception's class or one of its public bases takes it, and an
+exception no handler takes goes on to the enclosing `try` block or the caller. This works with
+exceptions thrown by GCC- or Clang-compiled code and by libycxx, such as the `std::out_of_range`
+from `vector::at`. In a `noexcept` function, such an exception calls `std::terminate` with the
+exception still current. Handlers that catch a class by value, a pointer or a scalar, and
+function `try` blocks, are not supported yet. [#2454](https://github.com/yrashk/ycxx/issues/2454) ·
 [#89](https://github.com/yrashk/ycxx/issues/89)
 
 A host-linked ycxx function can use one `catch (...)` to return an integer literal when a direct

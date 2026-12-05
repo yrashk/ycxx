@@ -84,14 +84,14 @@ def main():
             check_authored_frames(*read_unwind(output))
             run_hosted(output)
 
-        # Outside the hosted handler's shape, Linux lowers a try block with one catch (...) through
-        # landing pads (#2184), and refuses the other handlers (#89). arm64 Darwin retains them all
-        # (PARITY: #1930).
+        # Outside the hosted handler's shape, Linux lowers try blocks with catch (...) (#2184) and
+        # class reference handlers (#2454) through landing pads, and refuses the other handlers
+        # (#89). arm64 Darwin retains them all (PARITY: #1930).
         scope = sorted((fixtures / 'scope').glob('*.cpp'))
         linux_scope = {
             'call-in-handler': None,
-            'multiple-handlers': 'with more than one handler',
-            'short-handler': 'of a type other than catch (...)',
+            'multiple-handlers': 'of a type other than a class reference or catch (...)',
+            'short-handler': 'of a type other than a class reference or catch (...)',
             'static-inline-callee': None,
         }
         assert {source.stem for source in scope} == linux_scope.keys(), scope

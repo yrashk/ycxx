@@ -17,6 +17,40 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `tests/own/pp/predefined-exceptions-*` check the macro against Clang per target;
   `tests/daemon/no_exceptions.py` checks it resident and cold with and without -fno-exceptions.
 
+## Linux: typed class handlers (#2454, 2026-12-05)
+
+- On x86-64 and AArch64 Linux, a block `try` can have any number of `catch (T&)` and
+  `catch (const T&)` handlers for complete class types `T`, optionally followed by `catch (...)`.
+  The handlers are tried in order ([except.handle]/5), a handler for a base class takes a derived
+  exception ([except.handle]/3), and the handler's reference binds to the exception object
+  itself. An exception no handler takes runs the try block's destructors and goes on to the
+  enclosing try block, or out of the function ([except.throw]/2).
+- IR: each handler is an `eh.match` (stateful, `Flag::catch_all` for `catch (...)`) and a
+  `cond_br`; catch (...) is the unconditional last branch, so a forced unwind that lands with
+  selector 0 enters it. Lowering stores the landing's selector in a frame slot (I1: no unwinding
+  call between a landing and its dispatch; lowering checks it) and compares the low 32 bits
+  against the filter. It walks each landing's L1 pad graph to build the site's handler chain,
+  innermost try first, with a cleanup action (0) at the end when the no-match path runs any code.
+  `unwind_br` carries the chain index; `l2::Function` has `handler_chains` and `type_table`.
+- LSDAs list one action record per chain element and a type table whose filter k sits at
+  `ttype_end - 4k`, through a local `.data.rel.ro` cell holding the `_ZTI` symbol (encoding
+  0x9b). The ELF writer checks each entry's relocation and cell.
+- In a noexcept function, a try block's chain ends with a cleanup, and the last no-match path
+  calls `__cxa_begin_catch` and then `std::terminate` ([except.spec]/5); calls outside try blocks
+  still have no rows (compatibility.toml `noexcept-try-terminate`).
+- `pipeline::front` certifies each handler class's `type_info` (declared or defined in the unit)
+  and declares `std::terminate` for catching functions. sema accepts reference-to-class handlers
+  only; a by-value class handler is still refused.
+- Not yet: by-value class, pointer, scalar and `std::nullptr_t` handlers and function try blocks
+  (#89); Darwin (#1930). Follow-ups: a destructor or `__cxa_end_catch` that throws during
+  unwinding must terminate (#2457); `type_info` names of internal-linkage classes (#2458); the
+  selector slot under a future L1 inliner (#2459).
+- `own/block-try-catch/class-handlers.run.cpp` covers ordering, bases, duplicate filters, nesting,
+  loops, rethrow and a destructor that catches internally; `class-handler-noexcept.run.cpp` the
+  terminate path; `own/headers/vector-at-catch.run.cpp` libycxx's `std::out_of_range` by its own
+  class and its bases; `unit_x86_64` decodes the LSDAs. GCC-compiled throwers and catchers
+  interoperate both ways, in a GCC link and in ycxx's own.
+
 ## Linux: try blocks with a catch (...) handler, and rethrow (#2184, 2026-12-04)
 
 - On x86-64 and AArch64 Linux, a block `try` whose one handler is `catch (...)` takes every
@@ -29,12 +63,11 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `throw;` lowers to `__cxa_rethrow` with an unwind successor, so it may have objects to destroy
   ([expr.throw]/4). `pipeline::front` declares `__cxa_rethrow` with the handler runtime for a
   function with a try block or a rethrow (`handles_exceptions`, `FunctionDef::catches`).
-- IR: a call, throw or rethrow whose pad leads to a handler carries `Flag::caught`, which
-  lowering passes to its `unwind_br`. The x86-64 and AArch64 LSDAs give such a call the catch
-  (...) action (filter 1, a null type entry), any number of times per frame. A noexcept function
-  with try blocks lists only its pad calls, so an exception from any other terminates
-  ([except.spec]/5).
-- Not yet: typed handlers (#89); a try block in a function where something the stacks do not
+- IR: a call, throw or rethrow whose pad leads to a handler carries `Flag::caught`. Since #2454
+  lowering ignores it and gives `unwind_br` the site's handler chain instead (section above); a
+  catch (...) chain is filter 1 with a null type entry. A noexcept function with try blocks lists
+  only its pad calls, so an exception from any other terminates ([except.spec]/5).
+- Not yet: typed class handlers came with #2454; a try block in a function where something the stacks do not
   record could throw is refused; Darwin (#1930). A forced unwind (`pthread_exit`) through a
   catch (...) runs it in a link with GCC's driver, and aborts in ycxx's own link, as through any
   cleanup there (yrashk/libycxx#174).
@@ -2017,6 +2050,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   (`constexpr` and `consteval`) evaluate, and `T x(args)` at namespace scope is constant-initialized
   when its constructor call is constant. Class-typed fields and bases are not laid out yet
   ([#25](https://github.com/yrashk/ycxx/issues/25)). [#102](https://github.com/yrashk/ycxx/issues/102)
+- A class with private or protected data members and no user-declared constructor, such as
+  `std::formatter`, is laid out the same way, its implicit constructor running its default member
+  initializers ([class.default.ctor]/4). `Sema::is_aggregate` still counts it as an aggregate
+  whatever its members' access (#2531). [#2530](https://github.com/yrashk/ycxx/issues/2530)
 - `static_assert(e)` and `static_assert(e, "message")` at namespace and block scope (the
   `StaticAssert` node); `if consteval` and `if !consteval` (`IfConsteval`, lowered to
   `consteval_br`). Class member assertions check the class prefix and available bases.
@@ -2578,8 +2615,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Tests: `tests/own/classes/nested` (47, including three independent #1216 controls), 5 draft
   examples, and `unit.darwin_nested_classes` / `unit.linux_nested_classes` (two units sharing a
   nested class; on Linux also every run test).
-- Not yet: member class templates (#340) and a class head qualified by a namespace
-  (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
+- Member class templates of a class that is not a template, defined in the class
+  (`ItemAnalysis::member_class_template_definition`, #340). The template entity's scope is the
+  class, so its specializations are nested names; the class record lists it with the member
+  alias templates (`ClassRec::alias_templates`), which lookup treats as type templates
+  (`Sema::is_member_type_template`). A specialization named in a complete-class context of the
+  enclosing class is instantiated at that class's end (`Program::is_complete`).
+- Not yet: member class templates of class templates, declared before their definition or defined
+  outside the class, and their partial and explicit specializations (#340); a class head qualified
+  by a namespace (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
   (hiding in the class's own scope), #124 (`static inline` members are strong).
 
 ## Local classes (#117)
@@ -2969,12 +3013,13 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   The tests in `tests/own/casts` cover identity, qualification, overloads and direct reference
   initialization. [#199](https://github.com/yrashk/ycxx/issues/199)
 - Named `const_cast` changes cv-qualification on ordinary pointers with matching shapes,
-  including cv `void*`, and on scalar lvalues and xvalues ([expr.const.cast],
-  [#1424](https://github.com/yrashk/ycxx/issues/1424)). It keeps the original address and
+  including cv `void*`, and on scalar, class and array lvalues and xvalues ([expr.const.cast],
+  [#1424](https://github.com/yrashk/ycxx/issues/1424), [#2396](https://github.com/yrashk/ycxx/issues/2396)).
+  A class prvalue cast to `T&&` names its materialized temporary. It keeps the original address and
   gives a reference cast the requested value category. In a constant expression, an access
   still respects the qualifiers of the underlying object. A by-value class parameter object uses
   the definition's declared qualifiers ([dcl.fct]/5) and permits writes to mutable members.
-  Pointer-to-member casts and class or array reference casts are tracked in [#199](https://github.com/yrashk/ycxx/issues/199).
+  Pointer-to-member casts and array prvalue casts are tracked in [#199](https://github.com/yrashk/ycxx/issues/199).
 - Named `reinterpret_cast` converts object pointers (including cv `void*`) to pointer-width
   integral types and back, object pointers to other object pointers, function pointers to
   other function pointers and to and from object pointers, and integral, enumeration and
@@ -3157,6 +3202,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Member operators get the [over.oper] checks too; `S::operator@` and `N::operator@` define outside;
   unary `*` and `&` call operator functions; a deleted or ambiguous choice is an error, not the
   built-in operator. `N::T(…)` is a cast only when no function or variable hides N::T.
+- Member candidates of an operator expression are what qualified lookup of `operator@` finds in
+  the left operand's class, bases included ([over.match.oper]/3.1, [class.member.lookup]): a
+  derived stream's `in >> a` finds basic_istream's operator>>, a derived class hides a base's
+  operator, and a lookup that finds the name in two bases or through a private base is an error.
+  [#2453](https://github.com/yrashk/ycxx/issues/2453), [#1426](https://github.com/yrashk/ycxx/issues/1426)
+- A conditional whose arms are glvalues of one class category that differ only in cv
+  (`c ? const_pos : pos`) is a glvalue of the more qualified type ([expr.cond]/4.1, /5); it no
+  longer makes a prvalue copy. With these, `std::istringstream` input (`in >> n >> word`) runs
+  (`tests/own/headers/sstream-input.run.cpp`).
 - Ordinary nonmember operators can be called explicitly as `operator+(a, b)`, `::operator+(a, b)`
   or `N::operator+(a, b)`. Unqualified calls use ordinary lookup and argument-dependent lookup.
   Qualified calls use namespace lookup. An unqualified member operator name can also use the
@@ -3286,10 +3340,22 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   `count({1, 2, 3})` work. A `std::initializer_list<X>` parameter takes the worst element
   conversion to `X` ([over.ics.list]/5). A reference to a scalar takes `{}` as a temporary and
   `{e}` as `e` binds (/9, /10). `std::max({...})` reaches the comparator gap of #1893.
-- Constructor templates of a class without a viable initializer-list constructor (`f({"a", "b"})`
-  against `std::vector<int>`'s iterator pair), deducing an array bound and element from a list,
-  class-valued clauses, and array cases remain under #231. So does `m.insert({4, Counted(40)})`
-  on a `std::map`, whose `pair` the list would initialize through constructor templates.
+- A class template specialization, a class with constructor templates, or a list with
+  class-valued clauses takes a braced argument by the constructor its copy-list-initialization
+  selects, a user-defined conversion ([over.ics.list]/7, [over.match.list]/1.2). A trial
+  initialization (`Sema::list_constructor_ics`) decides, as `converting_constructor_ics` does for
+  one argument. So `m.insert({4, Counted(40)})` on a `std::map` or `std::unordered_map` picks
+  `insert(value_type&&)`, an aggregate class template specialization takes a list as well, and
+  `f({"a", "b"})` against `f(std::vector<int>)` and `f(std::string)` is ambiguous, as in GCC and
+  Clang (`tests/own/braced-overloads/constructor-templates*`).
+  - A failure the trial cannot classify leaves the list unranked (`'{' is not supported yet`), for
+    example an explicit constructor template in copy-list-initialization. GCC selects it and
+    rejects the call; Clang finds no viable function.
+  - A constructor template whose parameter needs a user-defined conversion is not viable in
+    list-initialization (#2474), so `pick({1, 2})` against `Box(T, A)` and `Other(int, int)`
+    picks `Other` where GCC and Clang report ambiguity.
+- Deducing an array bound and element from a list, nested lists in a constructor's list and array
+  cases remain under #231.
 - Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
   `p->f({...})`, `b[{1, 2}]`, `b({1, 2})`, explicit object member functions, members of class
   template specializations and member templates, and `std::vector<P>::push_back({1, 2.0})`
@@ -3352,7 +3418,12 @@ template's tokens again with the arguments bound.
   deduction from a call ([temp.deduct.call], [temp.deduct.type]: decay, forwarding references,
   the cv and qualification allowances of /4), explicit arguments converted to their parameters'
   types, default template arguments, and partial ordering ([temp.func.order],
-  [temp.deduct.partial]).
+  [temp.deduct.partial]). A parameter whose template parameters all sit in non-deduced contexts,
+  even inside a template-id such as `format_string<Args...>`, takes no part in deduction (#2509),
+  and `const T` deduces `T = char[2]` from `const char[2]`, the cv being the elements' (#2513).
+  An alias template whose pack takes a function template's pack expands over that pack's
+  elements, so `format_string<Args...>` has one argument per element, none for an empty pack
+  (#2518).
 - **Overload resolution:** a template contributes the specialization deduction gives; a
   non-template beats an equally good specialization, and the more specialized template wins
   ([over.match.best]/2.4–2.5).
@@ -3363,6 +3434,13 @@ template's tokens again with the arguments bound.
   dependent calls' argument-dependent lookup, completeness and constant evaluation at the end
   (`AtInstantiation`). A specialization needed by constant evaluation is instantiated where it is
   needed ([temp.inst]/8). Diagnostics point into the template.
+- **Explicit instantiation of functions** ([temp.explicit], #2394): `extern template` and
+  `template` declarations of a function template specialization, its arguments explicit or
+  deduced from the declared type, and of a member function of a class template specialization.
+  A declaration leaves a non-inline specialization with no deduced return type to the unit with
+  the definition ([temp.inst]/1): calls reference it externally. A definition instantiates and
+  emits it. The item splitter marks such items `explicit_instantiation`; `Program` records them
+  per entity. Classes, variables and member templates are #315.
 - **Mangling:** `<template-args>` (types, integers as `L…E`), `<template-param>`s and the return
   type in a specialization's name, and function types (`F…E`); checked against Clang's symbols.
 - Dependent array bounds `T (&)[N]` and `int a[N]`, with `N` deduced from an array argument
@@ -3388,6 +3466,13 @@ template's tokens again with the arguments bound.
   still replays its type-id, which diagnoses a zero or negative bound where it is written
   ([dcl.array]/1, [temp.dep.constexpr], [temp.alias]/2, #1191). These alias forms used to crash
   the parser. Tests: `tests/own/templates/dependent-array-bound-*`.
+- A non-type parameter whose type depends on earlier parameters (`T N = 0`,
+  `enable_if_t<C<T>, int> = 0`) keeps a concrete default in the default's own type. Completing
+  the arguments converts it to the substituted parameter type; a type that cannot be formed or
+  a narrowing conversion is a deduction failure ([temp.param]/16, [temp.deduct.general]/5).
+  Null pointer arguments are `L <pointer type> 0 E` and a `std::nullptr_t` one `LDnE`, `LDn0E` in
+  clang mode (`clang-nullptr-template-argument`). Tests:
+  `tests/own/templates/nontype-dependent-type-default.*`. [#2481](https://github.com/yrashk/ycxx/issues/2481)
 - Tests: `tests/own/templates/f1-*` (spec-only, plus ten from the review): 47 of 48 pass; the
   other calls through a function pointer (#24). 9 more draft examples pass ([temp.over], [temp.deduct.general],
   [temp.deduct.partial], [temp.arg.general], [temp.deduct.type]).
@@ -3765,6 +3850,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   limited (`-ftemplate-depth`). Member functions, in the class or defined outside it
   (`template<class T> R X<T>::f() {…}`, constructors and destructors too), are instantiated only
   when an emitted body names them ([temp.inst]/4), found by walking the bodies' trees.
+  Overload resolution of a constructor call with one argument postpones a candidate whose
+  parameter is a class not yet defined. If another candidate takes the argument by a standard
+  conversion sequence, the postponed class is never instantiated ([temp.inst]/9). Without this,
+  `<valarray>` failed: copying a member while its class was being instantiated instantiated
+  classes derived from that class (#2533).
 - **Deduction and substitution** through specializations: `const Box<T>&` from `Box<int>`,
   `Arr<N>` deducing `N` ([temp.deduct.type]/8); `substitute` rebuilds `X<T>` as `X<int>`.
 - **Mangling:** specializations as `<template-name> <template-args>` with both as substitution
@@ -5730,6 +5820,75 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - Not yet: drift of retained bytes over a long daemon session, a peak per request, and small
   inexactness (#284).
 
+## Virtual base classes, step 4: polymorphic virtual bases (#1780, 2026-12-05)
+
+The rules below come from the design check for this step (Fable, on #1780). Its reference model
+reproduced Clang's and GCC's tables for 1,228 random hierarchies.
+
+- **Which classes.** A class with virtual bases, polymorphic or not. Every polymorphic class in its
+  hierarchy must be a dynamic one: external linkage, a namespace-scope class, no unresolved layout
+  attributes. Still refused: a class with a virtual base that is also its direct nonvirtual base,
+  a nearly empty primary virtual base (#2492), covariant returns (#2491), and implicit virtual
+  assignment operators (#2493).
+- **Sema, class only** (`src/parse/virtual_group.cpp`). `dynamic_class` now builds a
+  `sema::DynamicClass` for a class with virtual bases. A virtual base is never primary.
+  - `vcalls`: the vcall entries (§2.5.3), one per signature. The order is the primary base's whole
+    list, the class's own virtual functions, then each other nonvirtual base's whole list. That is
+    the compilers' order, not the ABI text's preorder (`docs/compatibility.toml`,
+    `vcall-offset-order`).
+  - `group`: the tables after the primary one, in §2.5.2 order. Each table names its subobject as
+    a `sema::Subobject`: the class itself or one of its virtual bases, then a path of nonvirtual
+    base indices. For each slot it records:
+    - the final overrider ([class.virtual]/2), found by containment through shared virtual
+      subobjects;
+    - the overrider's subobject;
+    - for an overrider that does not contain the slot's subobject nonvirtually, the vcall entry
+      of the nearest virtual base's class.
+
+    A virtual base's table also records the final overrider of each of its class's vcall entries.
+  - A function with two final overriders is diagnosed at the class (`ambiguous_final_overrider`).
+- **Front end** (`virtual_base_model`). It evaluates the symbolic group of the class, and of each
+  construction group's base, at the complete class's offsets:
+  - the vbase offsets, vcall offsets, offset-to-top and entries;
+  - `Th<k>_` thunks for nonvirtual adjustments;
+  - `Tv<nv>_n<v>_` thunks, where `v` counts the virtual base class's vbase offsets first (§3.2.3,
+    §5.1.4.2).
+
+  Construction groups keep only the tables of subobjects that have virtual bases or are inside a
+  virtual base. The VTT's part 3 adds polymorphic virtual bases and the non-primary bases inside
+  virtual bases. C2 and D2 install the other tables' vptrs from the class's own `_ZTV`
+  (`static_vptrs`). The VTT and construction groups of a polymorphic class come with its table.
+  Their shape is Clang's, or GCC's under `-fcompat=gcc` (#2489, `construction_shape`): no
+  vcall offsets in a virtual base's primary construction table, and null words for destructor
+  entries.
+- **Thunks.** A this-adjusting entity has a vcall offset (`EntityRec::vcall_offset`). Its body
+  adds the vcall offset read through the moved `this`'s vptr. Each definition of a function
+  emits the thunks its own class's group names, which are all any table needs. A table also marks
+  as used the virtual functions of its bases' groups.
+- **Calls.** A virtual call converts the object to the declaring class, through the vbase offset
+  for a virtual base, and calls its slot. A base's D0 slot is a virtual thunk where needed, so a
+  GCC or Clang `delete` through the virtual base works; ycxx's own `delete` through a virtual
+  destructor is still unsupported (#293).
+- **Tests** (`tests/own/virtual-bases/`):
+  - `polymorphic.run.cpp`: overriders on two sides of a diamond, calls during construction and
+    destruction;
+  - `vcall.run.cpp`: the vcall order, combined thunks, shared signatures;
+  - `vcall-peer.run.cpp`: a Clang or GCC class derives from one built here and passes it a sub-VTT
+    into its own construction table;
+  - `stream-like.run.cpp`: a user class derived from one side of a peer's iostream-shaped diamond;
+  - `construction.run.cpp`: #1780's example;
+  - `final-overrider.reject.cpp`.
+- **Implicit assignment** (`declare_copy_assignment` and `classify_special_member` in
+  `src/parse/parse.cppm`). A polymorphic class or a class with virtual bases has implicit copy
+  and move assignments. They are never trivial ([class.copy.assign]/9). Each assigns the direct
+  bases, virtual ones included, then the members, so a shared virtual base is assigned once per
+  class that names it, as GCC and Clang assign it ([class.copy.assign]/12 leaves that
+  unspecified). The vptrs are not assigned. A class whose virtual layout is not supported is
+  refused at the operator's first use. `tests/own/virtual-bases/assignment.run.cpp` and
+  `tests/own/classes/dynamic-bases/assignment.run.cpp` cover it.
+- **Next:** #2490–#2493, a direct nonvirtual base that is also a virtual base (#2511), and the
+  empty subobjects of virtual bases in a member or base (#2542).
+
 ## Virtual base classes, step 3: diamonds and deeper hierarchies (#1780, 2026-12-05)
 
 - **Which classes.** A class with virtual bases, direct or indirect, when nothing in its
@@ -6490,8 +6649,10 @@ static argument tracked in #1301 and #209.
   `decltype(x)` gives the element type, and `decltype((x))` gives its lvalue reference.
 - **Class-member structured bindings** ([dcl.struct.bind], #285): a block-scope declaration
   initializes a hidden object or reference once, then binds the names to public non-static data
-  members in declaration order. The class is a non-template, non-union class with no bases,
-  virtual layout, or bit-fields.
+  members in declaration order. The class may be a class template specialization, and its
+  members may all be in one unambiguous, accessible base class ([dcl.struct.bind]/6): members
+  in two classes of the hierarchy are diagnosed (`tests/own/structured-bindings/members.*`).
+  Unions, virtual layout and bit-fields are not bound yet.
   Array and class members each take one binding. A reference member keeps its declared reference
   type in `decltype(x)` and aliases its referent, including through a const hidden object.
   Reference bindings extend a temporary's lifetime, including through a comma's right operand.
@@ -6507,8 +6668,6 @@ static argument tracked in #1301 and #209.
 - **Structured bindings in range-for and templates** (#285): a for-range-declaration can be a
   structured binding, bound from `*__begin` as a copy-initialized declaration. A dependent
   initializer gives the names a dependent type in the pattern; the instantiation binds them.
-  Class template specializations still take only the tuple-like path; their data members do
-  not bind yet.
 - **Deduced return types:** each `return` deduces and the first fixes the type for the rest of
   the body ([dcl.spec.auto.general]/11); no return deduces `void`. `BodySema` carries the deduced
   function type (`deduced`, `deduced_type`). Naming the function (`Sema::deduced_function`) asks
@@ -6750,8 +6909,11 @@ values, end to end; results match Clang's bit for bit.
   HFAs, structs and variadic callees, and `<math.h>`); 11 are XFAIL on other features (#25, #94,
   #117/#349, #196, #267, #291, #298, #307). Breaking HFA passing or the `lt` condition turns
   them red. `unit.aarch64`: the FP encodings against the Arm ARM. Five draft examples pass.
-- Not yet: the extended floating-point types (#351), floating non-type template parameters
-  (#317), `-ffast-math`-style options, and `<cmath>` (#349).
+- `_Float16` is a typedef-name the implementation declares for `Builtin::float16` where the
+  target has binary16, beside `__int128_t`, so the macOS SDK's `math.h` declarations of it
+  parse. Exact-match overloads on it resolve, and symbols spell it `DF16_` (#351).
+- Not yet: the extended floating-point types' values and conversions (#351), floating
+  non-type template parameters (#317), `-ffast-math`-style options, and `<cmath>` (#349).
 
 ## Generic lambdas, θ step 3 (#281, 2026-11-19)
 
@@ -7090,7 +7252,7 @@ for calls and for selection against a static function-pointer target.
   templates named by a using-declarator, an enumerator of a non-base enumeration
   (`using button::up;`), and elaborated type specifiers naming a member type a using-declarator
   introduced (`struct D::X`) (#1425). Conversions do not consider a class with bases
-  (#339). Operator expressions do not find a base's member operators (#1426). Access to an inherited injected-class-name is not checked (#1427).
+  (#339). Access to an inherited injected-class-name is not checked (#1427).
 
 ## Pointer-to-member types and declarators (#238)
 
@@ -7872,7 +8034,7 @@ the body. A non-generic lambda body uses its own evaluation context.
 - `unit_of` turns paths into offsets (`Program::base_offsets`). Constructors and destructors
   install every secondary vptr with the primary one (`FunctionInput::secondary_vptrs`). The table
   group follows the primary table with each secondary one (offset-to-top, RTTI, entries).
-- This-adjusting entries (`EntityKind::this_adjusting_entry`, `_ZThn<n>_…`, §5.1.4.5): wherever a
+- This-adjusting entries (`EntityKind::this_adjusting_entry`, `_ZThn<n>_…`, §5.1.4.2): wherever a
   virtual function, D1 or D0 that a secondary table reaches with `this` adjusted is defined, an
   entry with its linkage is defined beside it (`emit_adjusting_entries`; irgen
   `adjusting_entry`), as Clang does. Its arguments pass through, a class result's address and
@@ -7887,7 +8049,7 @@ the body. A non-generic lambda body uses its own evaluation context.
   read them; ycxx's own `dynamic_cast`/`typeid` of these classes is #294's.
 - Virtual calls convert the object to the declaring class's subobject first. Constant evaluation
   still models only one base of a dynamic class.
-- Not yet: virtual bases' tables (#1780), `delete` through a virtual destructor (#293).
+- Not yet: `delete` through a virtual destructor (#293).
 - Tests: `tests/own/classes/dynamic-bases` (6 run tests; `interop.run.cpp` with a Clang peer that
   casts, names and deletes objects made here and whose table uses an entry defined here).
 
@@ -7919,3 +8081,23 @@ the body. A non-generic lambda body uses its own evaluation context.
   - The same arguments in a function template's signature, which needs the member call's
     dependent form (#209).
   - libycxx's `unstoppable_token` also calls a member on an object of unknown value (P2280, #2140).
+
+## Objects of unknown value in constant expressions (#2140, 2026-12-03)
+
+- An object or reference whose lifetime began outside a constant evaluation and that is not
+  usable in constant expressions is one object of constexpr-unknown dynamic type ([expr.const],
+  P2280). This covers namespace-scope class objects and references, static data members and
+  variable template specializations of that kind, and class reference parameters. Its address
+  and its non-virtual constexpr member functions can be used, as in libycxx's
+  `__unknown_token<T>.stop_possible()`. Reading it is diagnosed as not usable, and a virtual call
+  on it as having a constexpr-unknown dynamic type (`tests/own/consteval/unknown-objects`).
+- The interpreter builds such a global object lazily (`Machine::unknown_global_object` and
+  `unknown_global_reference`). `Evaluator::evaluate` imports class reference parameters as opaque
+  referents.
+- A namespace-scope reference bound to such a class object, as in `Box<int>& ok = i;`, now has a
+  constant initializer, its address (#367, `class-reference-binding.run.cpp`). A call through a
+  namespace-scope closure object that is not `constexpr`, as in `auto ID = [](auto a) { return a; };`
+  and `static_assert(ID(3) == 3);`, is constant too. Three draft examples no longer fail:
+  [basic.lval] example 1, [expr.prim.lambda.closure] examples 3 and 9.
+- Not yet (#2151): automatic local objects other than parameters, GCC's virtual call on an extern
+  object in gcc mode (`constexpr-unknown-object-virtual-call`), arrays of class type, `typeid`.

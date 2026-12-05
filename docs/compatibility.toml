@@ -631,6 +631,21 @@ limits = "arm64 Darwin leaves the macro undefined until its frames have landing 
 evidence = ["tests/own/pp/predefined-exceptions-linux.pp.cpp", "tests/own/pp/predefined-exceptions-aarch64-linux.pp.cpp", "tests/own/pp/predefined-exceptions-disabled.pp.cpp", "tests/own/pp/predefined-exceptions-darwin.accept.cpp", "tests/daemon/no_exceptions.py"]
 
 [[divergence]]
+id = "noexcept-try-terminate"
+status = "shared"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "[except.spec]/5, [except.terminate]/2, [except.handle]/7, #2454"
+prior = "A noexcept function's try block could have only catch (...), which takes every exception."
+spec = "In a noexcept function, an exception from a try block that none of the function's handlers takes lands, runs no destructors, enters the exception's catch (`__cxa_begin_catch`) and calls std::terminate, so a terminate handler sees it as the current exception. An exception from outside every try block terminates in the personality's search phase, as before."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 13.3 destroys the frame's objects and then calls std::terminate with no active exception (libstdc++'s handler prints 'terminate called without an active exception')."
+clang_observed = "Clang 18.1.3 calls std::terminate with the exception active (libstdc++'s handler prints 'terminate called after throwing an instance of ...')."
+probe = "int f(int) noexcept; // try { throw B{}; } catch (A&) {} inside f, called through a non-noexcept pointer"
+limits = "Whether the stack is unwound before std::terminate is implementation-defined ([except.terminate]/2), and so is what the terminate handler can observe. GCC mode keeps ycxx's shape."
+evidence = ["tests/own/block-try-catch/class-handler-noexcept.run.cpp", "tests/own/block-try-catch/noexcept-escape.run.cpp"]
+
+[[divergence]]
 id = "preprocessor-text-format"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -1178,6 +1193,44 @@ static_assert(__builtin_is_virtual_base_of(Direct, Child));
 static_assert(!__builtin_is_virtual_base_of(Parent, Child));
 '''
 evidence = ["tests/own/virtual-bases/virtual-base-of-virtual-ancestor.accept.cpp", "tests/daemon/compatibility.py", "docs/EXTENSIONS.md", "https://github.com/yrashk/ycxx/issues/310", "GCC 16.2 and upstream Clang 23.1.6 syntax probes, with both result assertions and both Clang targets"]
+
+[[divergence]]
+id = "virtual-base-construction-tables"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "Itanium C++ ABI §2.6.2-§2.6.4, [class.cdtor]/4, #1780, #2489"
+prior = "Classes with polymorphic virtual bases were not constructed natively."
+spec = "A construction table group (_ZTC) has Clang's shape. In a group for a virtual base of the complete class, the primary table has that base's vcall offsets. Destructor entries name D1 and D0 and their thunks. The VTT points into that shape."
+gcc = "GCC 16.2's shape (#2489): that primary table has no vcall offsets, so the VTT points that many words earlier into such a group, and every destructor entry of a construction table, direct or a thunk, is a null word. `construction_shape` in src/pipeline/front.cppm selects it."
+clang = "Same as spec."
+limits = "Mixing is link-safe. Each compiler's VTT points into its own construction groups, which have no external layout dependence, and every unit that emits a class's VTT emits all its construction groups (§2.6.2: constructors use the VTT rather than assuming a construction table exists). The design check for #1780 step 3 (Fable) found the difference."
+probe = '''
+struct X { virtual int x(); int xv; };
+struct A { virtual int f(); int a; };
+struct V : X, virtual A { int f() override; int v; };
+struct W : virtual A, virtual V { int f() override; int w; W(); };
+int X::x() { return 0; } int A::f() { return 0; } int V::f() { return 1; } int W::f() { return 2; } W::W() {}
+'''
+evidence = ["tests/daemon/compatibility.py (mixed_virtual_base_tables)", "tests/own/virtual-bases/vcall-peer.run.cpp", "tests/own/virtual-bases/polymorphic.run.cpp", "https://github.com/yrashk/ycxx/issues/2489", "GCC 16.2 and Clang 23 table dumps of _ZTC1W32_1V and _ZTT1W"]
+
+[[divergence]]
+id = "vcall-offset-order"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "Itanium C++ ABI §2.5.3 category 3, #1780"
+prior = "Classes with polymorphic virtual bases were not constructed natively."
+spec = "A virtual base's vcall offsets come in this order, one per signature: its primary base's whole list, its own virtual functions, then each other nonvirtual dynamic base's whole list, recursively. The ABI's text orders the non-primary bases' functions in inheritance graph preorder instead. Both compilers recurse, and the offsets are in externally named tables, so every mode follows them."
+gcc = "Same as spec."
+clang = "Same as spec."
+probe = '''
+struct X { virtual int x(); int xv; };
+struct NP { virtual int np(); int a; };
+struct N2 { virtual int n2(); int a; };
+struct N : NP, N2 { virtual int n(); int n2() override; int nv; };
+struct K : X, N { int k; };
+struct W : virtual K { int w; W(); int np() override; int n() override; int n2() override; };
+'''
+evidence = ["tests/own/virtual-bases/vcall.run.cpp", "GCC 16.2 and Clang 23 dumps of _ZTV1W: the thunks _ZTvn16_n32_N1W2npEv, _ZTvn16_n40_N1W1nEv and _ZTvn16_n48_N1W2n2Ev"]
 
 [[divergence]]
 id = "layout-compatible-member-alignment"
@@ -2685,6 +2738,21 @@ int use() { return int(as_bytes(sp<int, 3>{}).extent); }
 evidence = ["tests/daemon/compatibility.py", "tests/own/abi/conditional-signature-args.run.cpp", "tests/own/templates/conditional-signature-operands.run.cpp"]
 
 [[divergence]]
+id = "clang-nullptr-template-argument"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.arg.nontype]/1, Itanium C++ ABI §5.1.5.7 and §5.1.6, #2481"
+prior = "A null pointer or `std::nullptr_t` template argument had no symbol (\"a template argument that is not a type or an integer\"), so `template <class T, enable_if_t<C<T>, int>* = nullptr>` could not be emitted."
+spec = "A null object pointer argument is `L <pointer type> 0 E`, as a null function pointer is. A `std::nullptr_t` argument is the `nullptr` literal, `LDnE`."
+gcc = "Same as spec."
+clang = "A `std::nullptr_t` argument is `LDn0E`. Null pointer arguments follow spec."
+gcc_observed = "GCC 16.2.0 on x86_64 Linux: `template <class T, decltype(nullptr) P = nullptr> int g(T)` called as `g(1)` is `_Z1gIiLDnEEiT_`; `template <int* P = nullptr> int g()` is `_Z1gILPi0EEiv`."
+clang_observed = "Upstream Clang 23.1.5 on x86_64 Linux: `_Z1gIiLDn0EEiT_` and `_Z1gILPi0EEiv`."
+limits = "Pointer-to-member template parameters, and so their null values, are not supported yet (#411)."
+probe = 'template <class T, decltype(nullptr) P = nullptr> int g(T) { return 0; } int use() { return g(1); }'
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "subscript-expression-list"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -3012,3 +3080,65 @@ clang_observed = "Clang 23.1.5 gives the same types; plain typeof is likewise GN
 limits = "A dependent __typeof in a function signature mangles as a __remove_reference_t transform of the decltype, not as GCC does."
 probe = 'int i; int& r = i; static_assert(__is_same(__typeof(r), int));'
 evidence = ["tests/own/gnu-spellings/typeof.run.cpp"]
+
+[[divergence]]
+id = "explicit-constructor-braced-argument"
+status = "recorded"
+mode_status = { spec = "unverified", gcc = "pending", clang = "pending" }
+reference = "[over.ics.list]/7, [over.match.list]/1, [over.best.ics]/4, #231"
+prior = "A braced argument to a class template specialization or a class with constructor templates was not ranked: '{' is not supported yet."
+spec = "Rank the list by the constructor that copy-list-initialization of the parameter would select; an explicit one makes that initialization ill-formed ([over.match.list]/1). Whether such a candidate stays viable is CWG 1228 territory."
+gcc = "Reports '{' is not supported yet: the trial copy-list-initialization (Sema::list_constructor_ics) does not classify the explicit-constructor failure."
+gcc_observed = "GCC 16.2 counts the explicit constructor template as a conversion, selects f(Ex) for f({1, 2}) and rejects it: converting to 'Ex' from initializer list would use explicit constructor."
+clang = "Same as gcc."
+clang_observed = "Clang 23.1.6 treats f(Ex) as not viable for the same call and reports no matching function, f(long) taking no two-element list."
+limits = "All three reject the probe; only the reason differs."
+probe = 'struct Ex { template <class T> explicit Ex(T, T) {} }; int f(Ex); int f(long); int g() { return f({1, 2}); }'
+evidence = ["GCC 16.2 and Clang 23.1.6 probes on #231"]
+
+[[divergence]]
+id = "constexpr-unknown-object-virtual-call"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[expr.const] (P2280, constexpr-unknown dynamic type), #2140, #2151"
+prior = "Every use of a class object not usable in constant expressions was unsupported in constant evaluation."
+spec = "Treat a namespace-scope class object or reference that is not usable in constant expressions, and a class reference parameter, as a specific object of constexpr-unknown dynamic type. Non-virtual member calls that read nothing are constant. A virtual call on it is not."
+gcc = "Same as spec while this compatibility behavior is pending."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 evaluates a virtual call on an extern const object of a polymorphic class with the declared type's final overrider. It rejects one through a reference parameter."
+clang_observed = "Clang 23.1.5 rejects the virtual call in both cases."
+evidence = ["tests/own/consteval/unknown-objects/virtual-object.reject.cpp", "tests/own/consteval/unknown-objects/calls.accept.cpp"]
+example = '''
+struct V { virtual constexpr int g() const { return 2; } };
+extern const V v;
+static_assert(v.g() == 2);  // GCC accepts; the draft and Clang reject
+'''
+
+[[divergence]]
+id = "explicit-instantiation-storage-class"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.explicit]/3, #2394"
+prior = "An explicit instantiation of a function was not supported: 'template' is not supported yet."
+spec = "Reject a storage class other than thread_local in an explicit instantiation, as for inline, constexpr and consteval."
+gcc = "Same as spec: accepting the ill-formed declaration buys no header compatibility."
+gcc_observed = "GCC 16.2 accepts extern template static int get<char>(char); silently. It rejects inline and constexpr with errors that -fpermissive downgrades."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.6 reports that an explicit instantiation cannot have a storage class."
+probe = 'template <class C> int get(C c) { return int(c); } extern template static int get<char>(char);'
+evidence = ["tests/own/explicit-instantiation/storage-class.reject.cpp"]
+
+[[divergence]]
+id = "float16-type-name"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[basic.extended.fp], [conv.rank], [over.ics.rank], Itanium C++ ABI §5.1.5.2, #351"
+prior = "_Float16 was an undeclared identifier, so the macOS SDK's math.h failed with 'a declaration needs a type specifier'."
+spec = "An extension in every mode (docs/EXTENSIONS.md): _Float16 names the binary16 extended floating-point type on a target that has one. Exact-match overloads on it resolve, a call with a _Float16 argument to float and double overloads is rejected, and symbols spell the type DF16_."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -std=c++26 on x86-64 Linux (and GCC 13.3 with -std=c++23) accepts _Float16 declarations and an exact-match overload, finds f(float) and f(double) ambiguous for a _Float16 argument, gives float for _Float16 + float and _Float16 for _Float16 + _Float16, and mangles g(_Float16) as _Z1gDF16_."
+clang = "Same as spec."
+clang_observed = "Clang 18.1.3 with -std=c++2c on x86-64 Linux gives the same answers and the same symbols."
+limits = "ycxx has no _Float16 values, conversions or arithmetic yet, so it rejects the probe for want of a viable candidate where GCC and Clang report an ambiguity, and it diagnoses _Float16 + float, which both give type float. f16 literals, std::float16_t and __STDCPP_FLOAT16_T__ are missing too (#351)."
+probe = 'int f(float); int f(double); int g(_Float16* p) { return f(*p); }'
+evidence = ["tests/own/floating/float16-declarations.accept.cpp", "tests/own/floating/float16-overload-conversions.reject.cpp", "tests/own/floating/float16-symbols.run.cpp"]
