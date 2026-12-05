@@ -43,6 +43,21 @@ report can appear under more than one kind. Producers that use a different const
 an inferred value can escape the search rules. Only a reviewed path with a regression contributes
 to the coverage count.
 
+Run `tools/diagnostics/audit` to see unclassified baseline anchors and reporting paths that need
+verification. `--list-unclassified` includes the exact anchor keys. Use `--require-complete` to
+check that all anchors have a classification and all recorded paths have verification on `main`.
+The default verification revision is `origin/main`. `--main` selects an exact checkout or commit.
+
+In `tools/diagnostics/coverage.toml`, group anchors under a stable name for each distinct path.
+An anchor can lead to several paths when its branch or presentation depends on context. Anchor
+keys include the inventory's source path, line, column, and kind. Add an anchor to `reviewed`
+after recording all its distinct paths. Give each verification a regression file, an actual
+assertion from that file, the tested commit on `main`, and the surfaces it exercised. The audit
+checks that the assertion exists at both the proof commit and the target revision. Add a reason
+under `route.inapplicable` when a surface cannot present that report. Classify an anchor with no
+user-facing path as `inapplicable` with a reason, such as a diagnostic catalog reference that
+only filters an already reported error.
+
 Review how each producer reaches the shared diagnostic and where it can be observed. Check the
 cause and the available source or invocation context. Record conditional notes, help, and edits
 when they apply. A driver failure can identify an object or option without a C++ source range.
@@ -71,6 +86,17 @@ used by preprocessing. Terminal text, the editor, and the interactive engine tra
 notes.
 A token range can fall back to a point when its spelling cannot be mapped to the input. An edit
 requires a verified spelling in a physical file.
+
+Preprocessor-only requests reuse the same lexical diagnostic details and excerpt renderer.
+Their headlines honor presumed locations from `#line`, and their excerpts use physical line
+numbers from the files that preprocessing read. Bind the request's host and capture those
+files within one session generation, since a resident compiler can receive the same relative
+file names from different working directories.
+
+The `Pp` query uses the shared diagnostic module before the translation-unit pipeline
+starts. It places hard errors while its physical source snapshots are still available
+and retains the plain rendering for cached trace events. The trace presenter supplies
+color. Warning selection and promotion are applied in the translation-unit trace.
 
 Macro arity diagnostics use the preprocessor's written invocation or extra argument. The
 definition note uses the same bindings as a successful macro expansion, so cached regions

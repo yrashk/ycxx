@@ -4,4 +4,3 @@
 // DRAFT-PART: temp.deduct.type-2.part-1.cpp
 // DRAFT-PART: temp.deduct.type-2.part-2.cpp
 // DRAFT-PART: temp.deduct.type-2.part-3.cpp
-// XFAIL: ycxx Member class template declarations are unsupported (#340).

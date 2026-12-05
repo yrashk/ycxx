@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -1411,6 +1412,23 @@ void check() {
 #endif
 }
 ''')
+    # A kind of special member none of whose declarations has satisfied constraints: the draft and
+    # GCC 16 find none eligible and let the other operations decide; Clang 23 counts it as
+    # nontrivial (docs/compatibility.toml, trivially-copyable-unsatisfied-kind).
+    (world.scope / 'unsatisfied-special-members.cpp').write_text('''\
+template <class T> concept small = sizeof(T) <= 4;
+template <class T> struct Assign { int x; Assign& operator=(const Assign&) requires small<T> { return *this; } };
+template <class T> struct Copy { int x; Copy() = default; Copy(const Copy&) requires small<T> = default; };
+template <class T> struct Member { Assign<T> a; };
+#ifdef CLANG_MODE
+static_assert(!__is_trivially_copyable(Assign<long long>) && !__is_trivially_copyable(Copy<long long>));
+static_assert(!__is_trivially_copyable(Member<long long>));
+#else
+static_assert(__is_trivially_copyable(Assign<long long>) && __is_trivially_copyable(Copy<long long>));
+static_assert(__is_trivially_copyable(Member<long long>));
+#endif
+static_assert(!__is_trivially_copyable(Assign<int>) && __is_trivially_copyable(Copy<int>));
+''')
     (world.scope / 'trait-symbol.cpp').write_text('''\
 #ifdef IN_BODY
 template<class T> auto transform(T n) { using U = __remove_cv(T); return U(n); }
@@ -1495,6 +1513,7 @@ int use() { return transform(7); }
         if mode != 'gcc':
             invoke(*flags, '-fsyntax-only', 'dependent-template-qualifier.cpp', status=1)
         invoke(*flags, '-fsyntax-only', 'alias-identity.cpp')
+        invoke(*flags, '-fsyntax-only', 'unsatisfied-special-members.cpp')
         # [except.throw]/5 and [expr.prim.id.unqual]/4 (docs/compatibility.toml, throw-copy-unrelated-context
         # and throw-parenthesized-move).
         invoke(*flags, '-fsyntax-only', 'throw-copies.cpp')
@@ -3007,6 +3026,117 @@ int main() {
                 subprocess.run([gxx, 'tail-reader.o', 'tail-peer.o', '-o', 'tail-calls'],
                                cwd=scope, check=True, capture_output=True, timeout=40)
                 subprocess.run([scope / 'tail-calls'], cwd=scope, check=True, timeout=20)
+
+
+VIRTUAL_BASE_TABLES = '''\
+extern "C" int printf(const char*, ...);
+inline void note(int v) { printf("%d ", v); }
+struct X { virtual ~X(); virtual int x(); int xv = 1; };
+struct A { virtual ~A(); virtual int f(); int a = 2; };
+struct V : X, virtual A { V(); ~V() override; int f() override; int v = 3; };
+struct W : virtual A, virtual V { W(); ~W() override; int f() override; int w = 4; };
+struct Z : W { Z(); ~Z() override; int x() override; int z = 5; };
+'''
+
+# ycxx's unit: the tables, VTT and construction groups of `W`. Its constructors call through the
+# construction tables, `A& r` through a virtual thunk that reads a vcall offset.
+VIRTUAL_BASE_DEFINITIONS = '''\
+X::~X() { note(10 + x()); }
+int X::x() { return xv; }
+A::~A() { note(20 + f()); }
+int A::f() { return a; }
+V::V() { A& r = *this; note(30 + r.f() + x()); }
+V::~V() { A& r = *this; note(40 + r.f()); }
+int V::f() { return 100 + v; }
+W::W() { A& r = *this; V& s = *this; note(50 + r.f() + s.x()); }
+W::~W() { note(60 + f()); }
+int W::f() { return 200 + w; }
+'''
+
+# The peer's: `Z`'s construction group for `W` names ycxx's thunks, and its constructor passes
+# ycxx's base-object constructor a sub-VTT into it.
+VIRTUAL_BASE_PEER = '''\
+Z::Z() { note(70 + f() + x()); }
+Z::~Z() { note(80 + x()); }
+int Z::x() { return 300 + z; }
+int main() {
+  { W w; A& r = w; X& s = w; note(r.f() + s.x()); }
+  printf("| ");
+  { Z z; A& r = z; X& s = z; note(r.f() + s.x()); }
+  printf("\\n");
+}
+'''
+
+
+def table_words(path, prefixes=('_ZTC', '_ZTT', '_ZTV')):
+    """The words of an ELF64 relocatable object's tables: a number, or a relocation's
+    `symbol+addend`, so that two compilers' objects compare."""
+    data = path.read_bytes()
+    shoff, = struct.unpack_from('<Q', data, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from('<HHH', data, 0x3A)
+    sections = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + i * shentsize) for i in range(shnum)]
+    def string(table, at):
+        start = sections[table][4] + at
+        return data[start:data.index(b'\0', start)].decode()
+    symtab = next(i for i, s in enumerate(sections) if s[1] == 2)
+    symbols = []
+    for i in range(sections[symtab][5] // 24):
+        name, _, _, shndx, value, size = struct.unpack_from('<IBBHQQ', data, sections[symtab][4] + i * 24)
+        symbols.append((string(sections[symtab][6], name), shndx, value, size))
+    relocations = {}
+    for s in sections:
+        if s[1] != 4:  # SHT_RELA
+            continue
+        for i in range(s[5] // 24):
+            offset, info, addend = struct.unpack_from('<QQq', data, s[4] + i * 24)
+            name, shndx = symbols[info >> 32][:2]
+            name = name or string(shstrndx, sections[shndx][0])
+            relocations[(s[7], offset)] = f'{name}{addend:+d}' if addend else name
+    words = {}
+    for name, shndx, value, size in symbols:
+        if size and name.startswith(prefixes):
+            section = sections[shndx]
+            words[name] = [relocations.get((shndx, at)) or
+                           ('0' if section[1] == 8 else str(struct.unpack_from('<q', data, section[4] + at)[0]))
+                           for at in range(value, value + size, 8)]
+    return words
+
+
+def mixed_virtual_base_tables(world, gxx):
+    """#2489: construction tables have GCC's shape in `-fcompat=gcc` and Clang's otherwise, cold
+    and resident, and a GCC class derives from a ycxx one in each shape."""
+    scope = world.scope
+    (scope / 'vbase-tables.cpp').write_text(VIRTUAL_BASE_TABLES + VIRTUAL_BASE_DEFINITIONS)
+    (scope / 'vbase-peer.cpp').write_text(VIRTUAL_BASE_TABLES + VIRTUAL_BASE_PEER)
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    subprocess.run([gxx, '-std=c++26', 'vbase-tables.cpp', 'vbase-peer.cpp', '-o', 'vbase-gcc'],
+                   cwd=scope, check=True, capture_output=True, timeout=40)
+    expected = subprocess.run([scope / 'vbase-gcc'], cwd=scope, check=True, capture_output=True, timeout=20).stdout
+    subprocess.run([gxx, '-std=c++26', '-c', 'vbase-peer.cpp', '-o', 'vbase-peer.o'],
+                   cwd=scope, check=True, capture_output=True, timeout=40)
+    shapes = {}
+    for mode in MODES:
+        oracle = gxx if mode == 'gcc' else clang
+        if oracle:
+            subprocess.run([oracle, '-std=c++26', '-c', 'vbase-tables.cpp', '-o', 'vbase-oracle.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            reference = table_words(scope / 'vbase-oracle.o')
+        objects = []
+        for env in (world.cold, world.daemon):
+            result = world.cxx([LINUX, '-fcompat=' + mode, '-c', 'vbase-tables.cpp', '-o', 'vbase-tables.o'],
+                               scope, env, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            objects.append((scope / 'vbase-tables.o').read_bytes())
+            words = table_words(scope / 'vbase-tables.o')
+            if oracle:
+                assert words == reference, (mode, words, reference)
+            subprocess.run([gxx, 'vbase-tables.o', 'vbase-peer.o', '-o', 'vbase-mixed'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            run = subprocess.run([scope / 'vbase-mixed'], cwd=scope, check=True, capture_output=True, timeout=20)
+            assert run.stdout == expected, (mode, run.stdout, expected)
+        assert objects[0] == objects[1], mode
+        shapes[mode] = words['_ZTC1W32_1V']
+    assert shapes['gcc'] != shapes['clang'] and shapes['spec'] == shapes['clang'], shapes
 
 
 def concrete_transform_signatures(world):
@@ -5686,6 +5816,9 @@ def abi_layout_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     mixed_class_alignment(world, gxx)
     mixed_tail_padding(world, gxx)
+    # PARITY: by design: it compares x86-64 Linux ELF objects with the oracles' and runs them.
+    if NATIVE_LINUX:
+        mixed_virtual_base_tables(world, gxx)
     overlapping_member_layout(world, gxx)
     late_defaulted_special_members(world, gxx)
     wide_enumerations(world, gxx)
@@ -5709,6 +5842,9 @@ def abi_mode_tests(world, gxx):
     mixed_template_moves(world, gxx)
     mixed_class_alignment(world, gxx)
     mixed_tail_padding(world, gxx)
+    # PARITY: by design: it compares x86-64 Linux ELF objects with the oracles' and runs them.
+    if NATIVE_LINUX:
+        mixed_virtual_base_tables(world, gxx)
     overlapping_member_layout(world, gxx)
     late_defaulted_special_members(world, gxx)
     function_language_linkage(world, gxx)
