@@ -173,7 +173,7 @@ enum class BuiltinFunction : std::uint8_t {
 
 enum class AtomicBuiltin : std::uint8_t {
   load, store, exchange, compare_exchange, fetch_add, add_fetch, fetch_sub, sub_fetch,
-  fetch_and, and_fetch, fetch_or, or_fetch, fetch_xor, xor_fetch, fence, always_lock_free,
+  fetch_and, and_fetch, fetch_or, or_fetch, fetch_xor, xor_fetch, fence, signal_fence, always_lock_free,
 };
 
 inline constexpr std::string_view builtin_line_name = "__builtin_LINE";
@@ -439,6 +439,8 @@ inline constexpr std::array builtin_functions{
                         .atomic_op = AtomicBuiltin::xor_fetch},
     BuiltinFunctionInfo{.name = "__atomic_thread_fence", .function = BuiltinFunction::atomic,
                         .atomic_op = AtomicBuiltin::fence},
+    BuiltinFunctionInfo{.name = "__atomic_signal_fence", .function = BuiltinFunction::atomic,
+                        .atomic_op = AtomicBuiltin::signal_fence},
     BuiltinFunctionInfo{.name = "__atomic_always_lock_free", .function = BuiltinFunction::atomic,
                         .atomic_op = AtomicBuiltin::always_lock_free},
 };

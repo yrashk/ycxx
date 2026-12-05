@@ -6,9 +6,9 @@ accepts const. Availability of the selected operation is a separate question. A 
 copy assignment suppresses this declaration. An otherwise implicit copy becomes deleted
 after a user-declared move constructor or move assignment. [#360](https://github.com/yrashk/ycxx/issues/360)
 
-For ordinary, non-template classes with no bases, check and build the selected implicit copy
-on demand in its class's access context. Assign each scalar or class member in declaration
-order, using normal member overload resolution for class fields. An unusable subobject
+Check and build the selected implicit copy on demand in its class's access context. Assign
+each direct base, then each scalar or class member in declaration order, using normal member
+overload resolution for class subobjects, and an array element by element. An unusable subobject
 assignment deletes the implicit operation. Return the original destination as an lvalue.
 A call on a member can observe source and destination aliasing, including self-assignment.
 [Pinned `[class.copy.assign]`](https://github.com/cplusplus/draft/blob/65890fab817ca1dfe7898f481c4fd088bbe2bbce/source/classes.tex#L1707)
@@ -21,10 +21,25 @@ and qualifiers permit that copy. Braced assignment has the same proof requiremen
 [`[expr.assign]`](https://eel.is/c++draft/expr.assign)
 
 Astra reviewed the declaration, selection, availability, sequencing and lowering rules.
-Implicit move and nontrivial base, union and array assignment remain in
-[#360](https://github.com/yrashk/ycxx/issues/360). The surrounding declaration and
-inheritance work is tracked by [#244](https://github.com/yrashk/ycxx/issues/244) and
-[#308](https://github.com/yrashk/ycxx/issues/308).
+The surrounding declaration and inheritance work is tracked by
+[#244](https://github.com/yrashk/ycxx/issues/244) and [#308](https://github.com/yrashk/ycxx/issues/308).
+
+## Classification and the implicit move
+
+Where the quick checks of the subobjects' own records do not decide it, the class classifies its
+implicit copy as a defaulted one is classified: overload resolution selects each subobject's
+assignment from the class's context ([class.copy.assign]/10). The result is trivial, memberwise
+or deleted. A variant member with a nontrivial operator deletes a union's. Only a failure that is
+ycxx's own leaves it unsupported, and that diagnostic is a limit, so a requires-expression
+reports it instead of reading "not satisfied".
+
+The implicit move assignment ([class.copy.assign]/4) is a second implicit `C& operator=(C&&)`.
+It is declared only where it can differ from the copy: some base or member has more than one
+assignment operator, or one that is not a trivial representation copy. Elsewhere an rvalue
+selecting the copy has the same effect, and the class keeps the single operator that braced and
+trivial assignment look for. A move that would be defined as deleted is not declared, because a
+deleted defaulted move is no candidate ([over.match.funcs.general]/8).
+[#360](https://github.com/yrashk/ycxx/issues/360)
 
 ## Effects of user-declared assignment
 
@@ -72,5 +87,4 @@ Classification, the memberwise definition and the implicit exception specificati
 every [special member defaulted on its first declaration](defaulted-special-members.md). A trivial
 operator uses the representation copy of implicit assignment.
 
-Virtual members remain in [#309](https://github.com/yrashk/ycxx/issues/309), and additional implicit
-base, array and union operations in [#360](https://github.com/yrashk/ycxx/issues/360).
+Virtual members remain in [#309](https://github.com/yrashk/ycxx/issues/309).

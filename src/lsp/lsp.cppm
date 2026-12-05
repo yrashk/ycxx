@@ -25,14 +25,35 @@ public:
   virtual bool write(std::string_view bytes) = 0;
 };
 
-// One diagnostic of a translation unit, in the compiler's terms: a file, a 1-based line and byte
-// column.
+// The compiler resolved these positions against the same snapshot it used to diagnose.
+struct DiagnosticSpan {
+  std::string path;
+  std::uint32_t first_line, first_utf16, end_line, end_utf16;
+};
+
+struct DiagnosticNote {
+  DiagnosticSpan span;
+  std::string text;
+};
+
+struct DiagnosticInsertion {
+  std::string path;
+  std::uint32_t line, utf16_column;
+  std::string text;
+};
+
+// The byte position is for legacy diagnostics. A placed span supplies both UTF-16 endpoints.
 struct Diagnostic {
   std::string path;  // absolute
   std::uint32_t line = 0;
   std::uint32_t column = 0;
   int severity = 1;  // LSP's: 1 error, 2 warning, 3 information, 4 hint
   std::string message;
+  std::optional<DiagnosticSpan> span = std::nullopt;
+  std::vector<DiagnosticNote> related{};
+  std::string code{};
+  std::string clause{};
+  std::optional<DiagnosticInsertion> insertion = std::nullopt;
 };
 
 // The open documents: absolute path -> text.
@@ -85,16 +106,36 @@ namespace {
 struct Position {
   std::uint32_t line = 0;       // 0-based
   std::uint32_t character = 0;  // UTF-16 code units
+  auto operator<=>(const Position&) const = default;
 };
 struct Range {
   Position start;
   Position end;
+  bool operator==(const Range&) const = default;
+};
+struct LspLocation {
+  std::string uri;
+  Range range;
+  bool operator==(const LspLocation&) const = default;
+};
+struct RelatedInformation {
+  LspLocation location;
+  std::string message;
+  bool operator==(const RelatedInformation&) const = default;
+};
+struct CodeDescription {
+  std::string href;
+  bool operator==(const CodeDescription&) const = default;
 };
 struct LspDiagnostic {
   Range range;
   int severity = 1;
   std::string source = "ycxx";
   std::string message;
+  std::optional<std::string> code = std::nullopt;
+  std::optional<CodeDescription> codeDescription = std::nullopt;
+  std::optional<std::vector<RelatedInformation>> relatedInformation = std::nullopt;
+  bool operator==(const LspDiagnostic&) const = default;
 };
 struct PublishDiagnostics {
   std::string uri;
@@ -139,19 +180,64 @@ struct SyncOptions {
 struct Capabilities {
   SyncOptions textDocumentSync;
   bool definitionProvider = false;
+  std::optional<bool> codeActionProvider = std::nullopt;
 };
 struct TextDocumentPosition {
   DocumentId textDocument;
   Position position;
 };
-struct LspLocation {
-  std::string uri;
-  Range range;
-};
 struct InitializeResult {
   Capabilities capabilities;
   ServerInfo serverInfo;
 };
+
+struct ActionDiagnostic {
+  Range range;
+  std::string message;
+};
+struct ActionContext {
+  std::vector<ActionDiagnostic> diagnostics;
+  std::optional<std::vector<std::string>> only;
+};
+struct CodeActionParams {
+  DocumentId textDocument;
+  Range range;
+  ActionContext context;
+};
+struct TextEdit {
+  Range range;
+  std::string newText;
+  bool operator==(const TextEdit&) const = default;
+};
+struct TextDocumentEdit {
+  VersionedId textDocument;
+  std::vector<TextEdit> edits;
+};
+struct WorkspaceEdit {
+  std::vector<TextDocumentEdit> documentChanges;
+};
+struct CodeAction {
+  std::string title;
+  std::string kind;
+  std::vector<LspDiagnostic> diagnostics;
+  WorkspaceEdit edit;
+};
+
+struct PublishedFix {
+  LspDiagnostic diagnostic;
+  std::int64_t version;
+  TextEdit insertion;
+  bool operator==(const PublishedFix&) const = default;
+};
+
+const Json* client_capability(const Json& params, std::initializer_list<std::string_view> path) {
+  const Json* value = params["capabilities"];
+  for (std::string_view name : path) {
+    if (!value) break;
+    value = (*value)[name];
+  }
+  return value;
+}
 
 int hex(char c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -255,6 +341,11 @@ private:
       initialized_ = true;
       InitializeResult r{{}, info_};
       r.capabilities.definitionProvider = static_cast<bool>(define_);
+      const Json* changes = client_capability(params, {"workspace", "workspaceEdit", "documentChanges"});
+      const Json* kinds = client_capability(params, {"textDocument", "codeAction", "codeActionLiteralSupport",
+                                                     "codeActionKind", "valueSet"});
+      code_actions_ = changes && changes->boolean() && *changes->boolean() && kinds && kinds->array();
+      if (code_actions_) r.capabilities.codeActionProvider = true;
       reply(*id, to_json(r));
     } else if (*method == "shutdown") {
       shut_down_ = true;
@@ -279,6 +370,8 @@ private:
       }
     } else if (*method == "textDocument/definition" && request && define_) {
       reply(*id, definition(params));
+    } else if (*method == "textDocument/codeAction" && request && code_actions_) {
+      reply(*id, code_actions(params));
     } else if (request) {
       reply_error(*id, -32601, "method not found: " + *method);
     }
@@ -309,6 +402,31 @@ private:
     return to_json(LspLocation{uri == uris_.end() ? uri_of(found->path) : uri->second, {{line, character}, {line, character}}});
   }
 
+  Json code_actions(const Json& params) const {
+    const auto p = from_json<CodeActionParams>(params);
+    if (dirty_ || !p) return Json(Array{});
+    if (p->context.only && std::ranges::none_of(*p->context.only, [](std::string_view kind) {
+          return kind == "quickfix";
+        })) return Json(Array{});
+    const auto path = path_of(p->textDocument.uri);
+    if (!path) return Json(Array{});
+    const auto found = fixes_.find(*path);
+    if (found == fixes_.end()) return Json(Array{});
+
+    std::vector<CodeAction> actions;
+    for (const PublishedFix& fix : found->second) {
+      const auto& diagnostic = fix.diagnostic;
+      if (diagnostic.range.end < p->range.start || p->range.end < diagnostic.range.start) continue;
+      if (!p->context.diagnostics.empty() && std::ranges::none_of(p->context.diagnostics, [&](const auto& context) {
+            return context.range == diagnostic.range && context.message == diagnostic.message;
+          })) continue;
+      TextDocumentEdit document{{uris_.at(*path), fix.version}, {fix.insertion}};
+      WorkspaceEdit edit{{std::move(document)}};
+      actions.push_back({std::format("Insert '{}'", fix.insertion.newText), "quickfix", {diagnostic}, std::move(edit)});
+    }
+    return to_json(actions);
+  }
+
   void set(const std::string& uri, std::string text, std::optional<std::int64_t> version) {
     auto path = path_of(uri);
     if (!path) return;
@@ -322,28 +440,53 @@ private:
   // located in a file the editor has not opened (a header the document includes, #170) are
   // published under that file, and cleared once no document reports them.
   void publish() {
+    fixes_.clear();  // every action belongs to the diagnostics published from this snapshot
     const std::vector<std::string> paths = open_ | std::views::keys | std::ranges::to<std::vector>();
     std::map<std::string, std::vector<LspDiagnostic>> found;
     std::map<std::string, std::optional<std::string>> texts;  // of files not open
     for (const Diagnostic& d : diagnose_(paths, open_)) {
       if (d.path.empty()) continue;  // about no file
-      const std::uint32_t line = d.line ? d.line - 1 : 0;
-      std::uint32_t character = d.column ? d.column - 1 : 0;
-      if (const auto doc = open_.find(d.path); doc != open_.end()) {
-        character = utf16_column(doc->second, d.line, d.column);
+      const auto range_of = [](const DiagnosticSpan& span) -> Range {
+        return {{span.first_line - 1, span.first_utf16}, {span.end_line - 1, span.end_utf16}};
+      };
+      LspDiagnostic x;
+      if (d.span) {
+        x.range = range_of(*d.span);
       } else {
-        auto [t, fresh] = texts.try_emplace(d.path);
-        if (fresh) t->second = read_disk(d.path);
-        if (t->second) character = utf16_column(*t->second, d.line, d.column);
+        const std::uint32_t line = d.line ? d.line - 1 : 0;
+        std::uint32_t character = d.column ? d.column - 1 : 0;
+        if (const auto doc = open_.find(d.path); doc != open_.end()) {
+          character = utf16_column(doc->second, d.line, d.column);
+        } else {
+          auto [t, fresh] = texts.try_emplace(d.path);
+          if (fresh) t->second = read_disk(d.path);
+          if (t->second) character = utf16_column(*t->second, d.line, d.column);
+        }
+        x.range = {{line, character}, {line, character}};
+      }
+      x.severity = d.severity;
+      x.message = d.message;
+      if (!d.code.empty()) x.code = d.code;
+      if (!d.clause.empty()) x.codeDescription = CodeDescription{"https://eel.is/c++draft/" + d.clause};
+      if (!d.related.empty()) {
+        auto& related = x.relatedInformation.emplace();
+        for (const auto& note : d.related) {
+          const auto uri = uris_.find(note.span.path);
+          related.push_back({{uri == uris_.end() ? uri_of(note.span.path) : uri->second, range_of(note.span)}, note.text});
+        }
+      }
+      if (code_actions_ && d.insertion && d.insertion->path == d.path) {
+        const auto version = versions_.find(d.path);
+        if (version != versions_.end() && version->second) {
+          const Position at{d.insertion->line - 1, d.insertion->utf16_column};
+          const PublishedFix fix{x, *version->second, {{at, at}, d.insertion->text}};
+          auto& fixes = fixes_[d.path];
+          if (!std::ranges::contains(fixes, fix)) fixes.push_back(fix);
+        }
       }
       // Once, though several documents include the file and report it.
       std::vector<LspDiagnostic>& list = found[d.path];
-      const LspDiagnostic x{{{line, character}, {line, character}}, d.severity, "ycxx", d.message};
-      if (std::ranges::none_of(list, [&](const LspDiagnostic& y) {
-            return y.range.start.line == line && y.range.start.character == character && y.severity == x.severity &&
-                   y.message == x.message;
-          }))
-        list.push_back(x);
+      if (!std::ranges::contains(list, x)) list.push_back(std::move(x));
     }
     for (const std::string& path : paths) send_diagnostics(path, std::move(found[path]));
     std::set<std::string> elsewhere;
@@ -385,6 +528,8 @@ private:
   Buffers open_;
   std::map<std::string, std::optional<std::int64_t>> versions_;
   std::map<std::string, std::string> uris_;
+  std::map<std::string, std::vector<PublishedFix>> fixes_;
+  bool code_actions_ = false;
   bool initialized_ = false;
   bool dirty_ = false;
   bool shut_down_ = false;

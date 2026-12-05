@@ -244,7 +244,15 @@ class Mangler {
     std::string inner;
     if (auto b = ast::builtin_of(in_, bare)) {
       auto code = builtin_code(*b);
-      if (!code) return std::unexpected("a parameter of an unsupported fundamental type");
+      if (!code) {
+        // The front end's placeholder for a type it left dependent, an overload set or a bound
+        // member function: a front-end gap that reaches the mangler, not a fundamental type
+        // without a code (#1893). Callers append "is not supported yet".
+        if (*b == ast::Builtin::dependent) return std::unexpected("a type the front end left dependent");
+        if (*b == ast::Builtin::overload_set || *b == ast::Builtin::bound_member)
+          return std::unexpected("the type of an unresolved overload set or bound member function");
+        return std::unexpected("a parameter of an unsupported fundamental type");
+      }
       inner = *code;
       if (cv == ast::Cv::none) return inner;  // builtin types are never substitution candidates
     }
@@ -291,6 +299,11 @@ class Mangler {
                    in_.values.get<ast::VDepParam>(a.bound).depth == 0) {
           auto i = in_.values.get<ast::VDepParam>(a.bound).index;
           dim = i == 0 ? "T_" : std::format("T{}_", i - 1);
+        } else if (a.bound != ast::ConstId::none && in_.values.is_dependent(a.bound)) {
+          // Any other value-dependent bound is its <expression> (§5.1.5.6, #1191).
+          auto x = expression(a.bound);
+          if (!x) return x;
+          dim = *x;
         } else if (a.bound != ast::ConstId::none) {
           return std::unexpected("an array of unknown or dependent bound");
         }
@@ -946,18 +959,18 @@ class Mangler {
       // A non-type pack expansion: `sp` and its pattern, an <expression> (§5.1.6).
       if (in_.values.is<ast::VDepExpansion>(a.value)) {
         ast::ConstId pat = in_.values.get<ast::VDepExpansion>(a.value).pattern;
-        if (!in_.values.is<ast::VDepParam>(pat) || in_.values.get<ast::VDepParam>(pat).depth != 0)
+        if (!in_.values.is<ast::VDepParam>(pat) || in_.values.get<ast::VDepParam>(pat).depth != own_depth)
           return std::unexpected("a pack expansion that is not of a template parameter");
         auto i = in_.values.get<ast::VDepParam>(pat).index;
         return i == 0 ? std::string("XspT_E") : std::format("XspT{}_E", i - 1);
       }
       // `sizeof...(P)` of a template parameter pack: `sZ <template-param>` (§5.1.6).
-      if (in_.values.is<ast::VDepSizeofPack>(a.value) && in_.values.get<ast::VDepSizeofPack>(a.value).depth == 0) {
+      if (in_.values.is<ast::VDepSizeofPack>(a.value) && in_.values.get<ast::VDepSizeofPack>(a.value).depth == own_depth) {
         auto i = in_.values.get<ast::VDepSizeofPack>(a.value).index;
         return i == 0 ? std::string("XsZT_E") : std::format("XsZT{}_E", i - 1);
       }
       // A template parameter as an argument: an <expression>, `X T_ E` (§5.1.5.7, §5.1.6).
-      if (in_.values.is<ast::VDepParam>(a.value) && in_.values.get<ast::VDepParam>(a.value).depth == 0) {
+      if (in_.values.is<ast::VDepParam>(a.value) && in_.values.get<ast::VDepParam>(a.value).depth == own_depth) {
         auto i = in_.values.get<ast::VDepParam>(a.value).index;
         return i == 0 ? std::string("XT_E") : std::format("XT{}_E", i - 1);
       }
@@ -1382,13 +1395,26 @@ class Mangler {
       // An operator: its <operator-name> and its operands' <expression>s (§5.1.6).
       if (ast::is_operator(op.op)) {
         std::string encoded(ast::operator_mangling(op.op));
+        // `cv <type> <expression>`, `cv <type> _ <expression>* E`, `tl <type> <expression>* E` or
+        // `sc <type> <expression>`.
+        if (ast::is_type_conversion(op.op)) {
+          if (operands.empty() || operands.front().kind != ast::TemplateArgKind::type)
+            return std::unexpected("an explicit type conversion without its type");
+          auto t = type(operands.front().type);
+          if (!t) return t;
+          encoded += *t;
+          operands.erase(operands.begin());
+          if (op.op == ast::DepOp::op_construct && operands.size() != 1) encoded += '_';
+        }
         for (const ast::TemplateArg& operand : operands) {
           if (operand.kind != ast::TemplateArgKind::value) return std::unexpected("a type operand of an operator");
           auto e = expression(operand.value);
           if (!e) return e;
           encoded += *e;
         }
-        if (op.op == ast::DepOp::op_call) encoded += 'E';  // cl <expression>+ E
+        if (op.op == ast::DepOp::op_call || op.op == ast::DepOp::op_construct_list ||
+            (op.op == ast::DepOp::op_construct && operands.size() != 1))
+          encoded += 'E';  // cl <expression>+ E
         return encoded;
       }
       if (op.op == ast::DepOp::logical_not && operands.size() == 1) {

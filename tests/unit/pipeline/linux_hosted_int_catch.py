@@ -143,12 +143,12 @@ def main():
         source = scope / 'handler.cpp'
         obj = scope / 'handler.o'
 
-        def build(context, *, supported=True):
+        def build(context, *, refused=None):
             obj.unlink(missing_ok=True)
             run(*flags, '-fsyntax-only', source.name, context=context)
-            if not supported:
+            if refused is not None:
                 result = run(*flags, '-c', source.name, '-o', obj.name, context=context, status=1,
-                             error='with a retained try block')
+                             error=refused)
                 assert not obj.exists()
                 return result.stdout, result.stderr
             run(*flags, '-c', source.name, '-o', obj.name, context=context)
@@ -179,12 +179,16 @@ def main():
         try:
             assert build(resident) == first
             pid = daemon_pid()
-            for edit, shape in ((catch_all, 'catch-all'), (short, 'unsupported'), (typed, 'typed'),
-                                (same_unit, 'unsupported'), (typed, 'typed')):
+            # A short handler is refused as a typed handler (#89), since Linux lowers only a try
+            # block with one catch (...) itself (#2184); a same-unit callee leaves the hosted
+            # handler's shape.
+            refusals = {'short': 'of a type other than catch (...)', 'same-unit': 'with a retained try block'}
+            for edit, shape in ((catch_all, 'catch-all'), (short, 'short'), (typed, 'typed'),
+                                (same_unit, 'same-unit'), (typed, 'typed')):
                 source.write_bytes(edit)
-                supported = shape != 'unsupported'
-                current = build(cold, supported=supported)
-                assert current == build(resident, supported=supported), shape
+                refused = refusals.get(shape)
+                current = build(cold, refused=refused)
+                assert current == build(resident, refused=refused), shape
                 if shape == 'catch-all':
                     check_object(current, typed=False)
                 if shape == 'typed':
