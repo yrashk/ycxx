@@ -76,6 +76,7 @@ struct GenericClosure {
   std::vector<std::size_t> alias_depths;
   std::vector<u8> alias_is_tag;
   std::vector<CapturedUsing> usings;
+  std::vector<ast::UsingEnumRec> using_enums;
   bool erroneous = false;  // its definition was diagnosed: its specializations say nothing more
   // Set for a lambda outside every function body: the part it is in, which its specializations
   // are analysed in, and the class it is in, if any. `body_begin` is an offset in that part.
@@ -327,7 +328,8 @@ public:
   // ([namespace.qual]).
   virtual std::optional<EntityId> namespace_named(NameId name, std::span<const EntityId> directives = {}) = 0;
   virtual std::vector<ast::DeclSema> namespace_members(EntityId ns, NameId name, bool type_only = false,
-                                                      bool direct_only = false, bool immediate_call = false) = 0;
+                                                      bool direct_only = false, bool immediate_call = false,
+                                                      bool expression_lookup = false) = 0;
   // [basic.lookup.argdep]: functions in one associated namespace's inline namespace set, and
   // a class's record if complete there. Ask at the lexical point, and for a dependent call
   // also at the point of instantiation ([temp.dep.candidate]).
@@ -1222,6 +1224,9 @@ public:
   }
   void replay_block_using(NameId name, std::vector<ast::DeclSema> decls, std::optional<std::size_t> type_index) {
     block_usings_.push_back({scopes_.size() - 1, name, std::move(decls), type_index});
+  }
+  void replay_block_using_enum(EntityId enumeration) {
+    if (q_->require_enum_definition(enumeration)) using_enums_.push_back({scopes_.size() - 1, enumeration});
   }
 
   // ------------------------------------------------------------ concepts ([temp.concept], [temp.constr])
@@ -2623,13 +2628,15 @@ public:
       for (const OwnDecl& d : own)
         if (d.name == n && d.enum_initializer != ConstId::none)
           return literal(d.sema.type, d.enum_initializer, ValueCategory::prvalue, begin, end);
-    auto found = q_->namespace_members(*s.ns, n, /*type_only=*/false, /*direct_only=*/false, immediate_call);
+    auto found = q_->namespace_members(*s.ns, n, /*type_only=*/false, /*direct_only=*/false,
+                                       immediate_call, /*expression_lookup=*/true);
     if (immediate_call && ambiguous_namespace_call(found, n, name_at)) return {NodeId::none, begin, end};
     if (found.empty()) {
       diag(name_at, Diag::no_namespace_member, n);
       return {NodeId::none, begin, end};
     }
-    return decls_expr(std::move(found), true, n, begin, end);
+    return decls_expr(std::move(found), true, n, begin, end, /*callee=*/false,
+                      ExprLookup::qualified_namespace, name_at);
   }
   // Block-scope `using namespace N;`, `using N::x;` and `namespace A = N;` ([namespace.udir],
   // [namespace.udecl], [namespace.alias]).
@@ -2793,12 +2800,14 @@ public:
     }
     if (!types().is_class(t)) return false;
     const ClassRec* c = class_rec(types().class_of(t));
+    // A closure stores the call operator's template-head separately from item templates.
+    const auto is_template = [](const MemberDeclRec& m) { return m.is_template || !m.head.empty(); };
     if (c && std::ranges::any_of(std::array{std::span(c->members), std::span(c->introduced)} | std::views::join,
-                                 [&](const MemberDeclRec& m) { return m.name == name && m.is_template; }))
+                                 [&](const MemberDeclRec& m) { return m.name == name && is_template(m); }))
       return true;
     // Or one of a base ([class.member.lookup]).
     auto found = c ? find_member(types().class_of(t), name) : std::nullopt;
-    return found && !found->ambiguous && found->member && found->member->is_template;
+    return found && !found->ambiguous && found->member && is_template(*found->member);
   }
   // Explicit template arguments for the function templates `e` names, a member, an overload set,
   // or a name only argument-dependent lookup can find ([temp.arg.explicit], [basic.lookup.argdep]).
@@ -6400,10 +6409,11 @@ public:
 
   // The expression naming what lookup found for `name` ([expr.prim.id]): one entity, or an
   // overload set.
-  // `unqualified`: an unqualified-id looked up at namespace scope or introduced by a block
-  // using-declaration. Calls may add ADL when every result is a namespace function.
+  // Unqualified namespace expressions may add ADL when every result is a namespace function.
+  // Qualified namespace lookup already applied tag hiding in each namespace it searched.
+  enum class ExprLookup { ordinary, unqualified_namespace, qualified_namespace };
   Ex decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u32 begin, u32 end, bool callee = false,
-                bool unqualified = false);
+                ExprLookup lookup = ExprLookup::ordinary, std::optional<u32> name_at = std::nullopt);
 
   // ------------------------------------------------------------ literals ([lex.literal])
 

@@ -395,6 +395,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template. Do: combine the new construct with each neighbouring one it can nest in or call
     (lambdas in templates and templates in lambdas) before the review.
   - Learned on #279; confirmed on #280 and #281.
+- **Generic lambda replay needs the block's enumerator imports and their depths.** A `using enum`
+  declaration is visible in the lambda's definition even when its call operator is instantiated
+  elsewhere. Save the enumeration and its scope depth in both the live closure metadata and
+  the AST record used to reconstruct it. Exercise a closure called after leaving its definition
+  scope and an inner import that shadows an outer enumerator.
+  - Learned on #1744.
 - **`tools/test <paths>` with no stage name runs every stage, `build` included.** Meant to
   check a few tests in a fresh worktree, it started a full build there.
   - Do: name the stages, as in `YCXX=<binary> tools/test core own/pp/x`, or `policy` alone.
@@ -1630,6 +1636,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     probe a named union and a class holding one: on #2135 both were accepted.
   - Learned on #2135.
 
+- **Check a class-template name against its own parameters.** The forward declaration and
+  definition take class-specific paths past the function and variable template checks.
+  Use the declaration-scope lookup from [temp.local]/6 on the class-head before registering
+  the entity, so type, value and template template parameters get the same diagnostic.
+  - Learned on #2397.
+
 - **What an atomic constraint needs from the template arguments can wait.** On #2106, a
   one-element `std::tuple` lost a member because its requires-clause's `_Types...[1]` was
   diagnosed when the class was instantiated. The parser reads every atomic constraint under
@@ -1810,6 +1822,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     field of that type, not only with uses after the closing brace.
   - Learned on #306.
 
+- **A constant-evaluation thunk must preserve the identity of a block-scope static.** Name it
+  through its static entity, as the function body does. Check `constinit` initialization
+  from its address, a `constexpr` read through that address, and rejection of the address
+  of an automatic object.
+  - Learned on #374.
 - **A query that every lookup asks must not start analyses.** On #1150 a `Questions` hook that
   unqualified name lookup calls (`dependent_member_using`) ran `item_sema` on the class's using items
   to be sure they were recorded. On `<iostream>` it re-entered an item whose analysis was running
@@ -2002,6 +2019,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when one slice adds a node and a later slice lowers it, write a rough version of the
     lowering's walk over every part before the node's PR opens, even if it does not compile yet.
   - Learned on #318.
+
+- **A constant expression inside a type reads like a template argument, or its dependence is
+  lost.** `Ts...[J::value]` worked in requires-clauses and member aliases but failed in return
+  types, default template arguments and noexcept-specifiers, which is where libycxx's `variant`
+  has it. The pack-index-specifier parsed its index as a plain constant expression, so only a
+  lone parameter or a literal survived into the type. Reading it with
+  `in_template_value_argument_` set, as a template argument is read, kept `J::value`, `idx<J>`
+  and `sizeof...(T) - 1` as `VDep*` values; the mangler then needed one branch to write them as
+  expressions, which GCC and Clang already agreed on.
+  - Do: when a type holds an expression (a pack index, an array bound, a `noexcept`), read it as a
+    template value argument is read, and probe it in a signature, not only in a body or alias.
+    When a reduced test fails on a second gap (here a dependent `__is_constructible` in a default
+    template argument, #2616), file that gap and rewrite the test the way the library spells it.
+  - Learned on #297.
 
 ## Evidence and tests
 
@@ -2924,11 +2955,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
+- **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
+  Policies stderr reporter explicitly so bare links keep working. Test the same installed package
+  with both interface targets and a failure originating in a separate translation unit. Call
+  POSIX signal-set operations unqualified so Darwin's function-like macros can expand.
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 - **An unreadable input still has an origin.** Keep the operand as written in the per-input build
   result so the compiler and the build trace can identify the same failed input. Test several
   missing operands alongside a readable file with its own diagnostic. Learned on #2220.
+- **An option's operand can look like a diagnostic flag.** Keep the first invocation error and
+  continue reading presentation flags and query options through the same argument parser. Check a
+  late color flag and the same spelling used as the operand of `-o`. An invocation failure can be
+  a trace event before there are any compiler queries. Learned on #2506.
 
 - **A written template call and a synthetic demand can share one worklist (#2197).** Keep the
   source range explicitly on written calls. Attach the caller path when collecting diagnostics
@@ -3041,6 +3080,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give a frequently updated bar no transition, and check a bar by its rendered width in
     Playwright, not by the value the code sets.
   - Learned on #1990.
+- **A `*` after a grouped cast operand resolves direct-initializer ambiguity.** In
+  `Holder h(unsigned(n) * 20)`, the `*` cannot extend the grouped parameter declarator
+  `unsigned(n)`. Keep declaration precedence for `unsigned(n)` and for a pointer inside the
+  group, as in `unsigned(*n)`.
+  - Learned on #1881.
 - **A shared probe prelude can fail every probe for one unrelated reason.** #231's probes shared a
   prelude with an unused `ILd(std::initializer_list<double>) {}` constructor. Each probe then
   reported an x86-64 ABI error at the prelude's line, which looked like a by-value class
