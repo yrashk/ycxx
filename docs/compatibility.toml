@@ -1634,6 +1634,23 @@ limits = "Copies of records the interpreter lays out: a gcc-mode rule needs the 
 evidence = ["tests/own/consteval/record-subobjects/copy-mutable.reject.cpp"]
 
 [[divergence]]
+id = "indeterminate-attribute-constraints"
+status = "recorded"
+mode_status = { spec = "pending", gcc = "pending", clang = "pending" }
+reference = "[dcl.attr.indet]/1-2, #305, #2317"
+prior = "The recognized spelling had no placement, argument or first-declaration checks."
+spec = "The attribute permits automatic block variables and parameters of the first function declaration. An argument clause is ill-formed."
+gcc = "Pending emulation of GCC's attribute constraints and diagnostic severity."
+clang = "Pending emulation of Clang's warning for an unrecognized attribute."
+gcc_observed = "GCC 16.2 accepts the valid declarations, rejects the empty argument clause and late parameter attribute, and warns on static storage."
+clang_observed = "Clang 23.1.6 reports an unknown attribute warning and accepts all four programs."
+limits = "These tests initialize their objects. Erroneous automatic storage and the attribute's indeterminate initialization effect remain tracked in #305."
+evidence = ["tests/own/indeterminate-attribute/automatic-and-parameter.run.cpp",
+            "tests/own/indeterminate-attribute/argument-clause.reject.cpp",
+            "tests/own/indeterminate-attribute/late-parameter.reject.cpp",
+            "tests/own/indeterminate-attribute/static-storage.reject.cpp"]
+
+[[divergence]]
 id = "trivial-copy-erroneous-member"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }

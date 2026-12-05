@@ -11,6 +11,23 @@ replace = [
 ]
 append = "\nconstexpr struct invalid_pixel {}; //! error: a class declaration cannot be constexpr\n"
 
+["dcl.constexpr-2"]
+fingerprint = "1c83e21c62ba0809"
+reason = "Force the uninitialized read in constant evaluation and check the valid constexpr calls. GCC diagnoses the read and ycxx and Clang diagnose the required initializer."
+replace = [
+    { from = '//! error: uninitialized read of s.a', to = '//! error[gcc]: uninitialized read of s.a' },
+]
+append = '''
+
+static_assert(square(3) == 9);
+static_assert(long_max() == 2147483647L);
+static_assert(abs(-4) == 4);
+static_assert(constant_non_42(41) == 41);
+static_assert(prev(7) == 6);
+static_assert(g(2, 3) == 4);
+constexpr int forced_uninit = uninit(); //! error[ycxx] //! error[clang]: uninitialized read of s.a
+'''
+
 ["dcl.type.cv-1"]
 fingerprint = "d1fe1f7bcc59bf3a"
 reason = "Put the declarations and statements in a function scope."
@@ -266,6 +283,58 @@ fingerprint = "1164c8a10f4f96c6"
 reason = "Declare the omitted Bucket type used only through a pointer."
 prepend = "struct Bucket;"
 
+["dcl.attr.unused-1"]
+fingerprint = "408f47c659daa9f1"
+reason = "Check suppression with assertions enabled and disabled. Each translation includes an unmarked control that must warn."
+flags = ["-Wunused-variable", "-Wunused-label"]
+xfail = "unused variable and label warnings are unsupported #2276"
+
+[["dcl.attr.unused-1".parts]]
+prepend = '''
+#undef NDEBUG
+#include <cassert>
+'''
+append = '''
+
+[[maybe_unused]] void unmarked([[maybe_unused]] bool thing1,
+                               [[maybe_unused]] bool thing2) {
+  bool b = thing1 && thing2;
+  assert(b);
+#ifdef NDEBUG
+  goto x;
+#endif
+  x: //! warning
+}
+'''
+
+[["dcl.attr.unused-1".parts]]
+prepend = '''
+#undef NDEBUG
+#define NDEBUG
+#include <cassert>
+'''
+append = '''
+
+[[maybe_unused]] void unmarked([[maybe_unused]] bool thing1,
+                               [[maybe_unused]] bool thing2) {
+  bool b = thing1 && thing2; //! warning
+  assert(b);
+#ifdef NDEBUG
+  goto x;
+#endif
+  x:
+}
+'''
+
+["dcl.attr.annotation-1"]
+fingerprint = "88e908eff4d719f0"
+reason = "Include the reflection declarations so the draft's assertions check parameter and variable annotation identity."
+flags = ["-freflection"]
+xfail = "parameter reflection and annotation queries require #324"
+prepend = '''
+// XFAIL: clang Clang 23 lacks reflection and <meta>.
+#include <meta>
+'''
 ["dcl.init.general-2"]
 fingerprint = "7ab401cc0e59771e"
 reason = "Preserve the nested prvalues and observe one value-initialization of an immovable object."
