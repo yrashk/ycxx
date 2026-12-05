@@ -552,8 +552,9 @@ auto ItemAnalysis::analyse() -> void {
     bad();
     break;
   }
+  // Recovery can reserve a splitter candidate's ordinal without declaring an entity.
   if (anonymous_union && std::ranges::any_of(decls_, [](const ast::DeclSema& decl) {
-        return decl.kind != ast::DeclKind::data_member;
+        return decl.entity != EntityId::none && decl.kind != ast::DeclKind::data_member;
       })) {
     s_.diag(0, Diag::anonymous_union_declaration);
     bad();
@@ -3895,7 +3896,8 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
 }
 
 auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, EntityId owner) -> std::optional<u8> {
-  const items::Item& record = p_->items().items[it_->parent];
+  const auto& items = p_->items().items;
+  const items::Item& record = items[it_->parent];
   // The first slice covers a non-template record without bases or layout attributes.
   auto attributed = [&](u32 begin, u32 end) {
     return layout_attribute(p_->region(), begin, end, LayoutAttributes::any);
@@ -3907,8 +3909,12 @@ auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, E
     s_.diag(ps_.pos(), Diag::unnamed_bit_field_cv);
     return std::nullopt;
   }
+  // An unnamed bit-field in a namespace-scope anonymous union affects the record's layout
+  // but introduces no variant name ([class.bit]/2).
+  const bool namespace_padding = !d.named && record.anonymous_union_variable && record.local_owner == items::none &&
+      (record.parent == items::none || items[record.parent].kind != ItemKind::class_def);
   if (d.name_at != d.begin || d.template_args || member_template_ || spec.is_static || !q_.defining_bases(owner).empty() ||
-      p_->class_rec_is_union(it_->parent) || record.template_depth != 0 || record.specialization ||
+      (p_->class_rec_is_union(it_->parent) && !namespace_padding) || record.template_depth != 0 || record.specialization ||
       sema::Types::cv(s_.types().canonical(d.type)) != sema::Cv::none ||
       !type || !ast::is_integral(*type) || *type == sema::Builtin::bool_ || size == 0 || size > 8 ||
       attributed(record.begin, record.brace_begin) || attributed(it_->begin, ps_.index())) {
