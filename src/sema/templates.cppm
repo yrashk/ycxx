@@ -663,10 +663,13 @@ public:
   }
 
   // `!…!v` over a dependent variable-template-id or concept-id ([temp.dep.constexpr]/2).
-  std::optional<ConstId> negated_variable_value(ConstId v, std::size_t negations)
+  // `structural`: only an operand that substitution can rebuild. Without it, any dependent
+  // variable template-id or concept-id, as the bare one is kept (#2646).
+  std::optional<ConstId> negated_variable_value(ConstId v, std::size_t negations, bool structural = true)
     pre(negations != 0)
   {
-    if (!(ins().values.is<ast::VDepVariable>(v) || ins().values.is<ast::VDepConcept>(v)) || !structural_value(v))
+    if (!(ins().values.is<ast::VDepVariable>(v) || ins().values.is<ast::VDepConcept>(v)) ||
+        (structural && !structural_value(v)))
       return std::nullopt;
     for (std::size_t i = 0; i < negations; ++i) v = logical_not_value(v);
     return v;

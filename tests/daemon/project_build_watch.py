@@ -18,9 +18,10 @@ from runtime_dir import runtime_root
 
 
 class Watch:
-    def __init__(self, ycxx, scope, env, *args):
+    def __init__(self, ycxx, scope, env, *args, json_trace=True):
+        trace = ['--trace-engine=json'] if json_trace else []
         self.process = subprocess.Popen(
-            [ycxx, 'build', 'app', '--watch', '--trace-engine=json', *args],
+            [ycxx, 'build', 'app', '--watch', *trace, *args],
             cwd=scope, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             text=True, encoding='utf-8',
         )
@@ -159,6 +160,25 @@ def check_watch(scope, watch):
     watch.idle('successful recovery and artifact publication')
 
 
+def check_plain_watch(ycxx, scope, env):
+    watch = Watch(ycxx, scope, env, json_trace=False)
+    try:
+        first = watch.lines.get(timeout=25)
+        idle = watch.lines.get(timeout=10)
+        assert first.startswith('app is up to date (') and idle.startswith('Watching '), (first, idle)
+        assert ' files | Ctrl-C to stop' in idle and '\x1b' not in first + idle, (first, idle)
+        replace_source(scope, 'schema.txt', 'rejected\n')
+        diagnostic = watch.lines.get(timeout=25)
+        failure = watch.lines.get(timeout=10)
+        assert 'schema rejected' in diagnostic, diagnostic
+        assert failure.startswith('Build failed · app (') and 'previous executable available at' in failure, failure
+        replace_source(scope, 'schema.txt', '17\n')
+        rebuilt = watch.lines.get(timeout=25)
+        assert rebuilt.startswith(('app is up to date (', 'Built app (')), rebuilt
+    finally:
+        watch.close()
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with (
@@ -178,12 +198,15 @@ def main():
             encoding='utf-8',
         )
         env = env_for(runtime)
-        watch = Watch(ycxx, scope, env)
         try:
-            check_watch(scope, watch)
-            assert rules_cache.read_text(encoding='utf-8') == 'inspection cache unavailable\n'
+            watch = Watch(ycxx, scope, env)
+            try:
+                check_watch(scope, watch)
+                assert rules_cache.read_text(encoding='utf-8') == 'inspection cache unavailable\n'
+            finally:
+                watch.close()
+            check_plain_watch(ycxx, scope, env)
         finally:
-            watch.close()
             subprocess.run([ycxx, 'ctl', 'shutdown'], cwd=scope, env=env, capture_output=True, timeout=10)
 
 

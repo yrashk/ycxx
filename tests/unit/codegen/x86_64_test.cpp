@@ -7,7 +7,8 @@ import ycxx.ir.l2;
 import ycxx.pipeline;
 import ycxx.target.x86_64;
 import ycxx.unit;
-import ycxx.unit.x86_64_native;
+import ycxx.unit.tail_chain;
+import ycxx.unit.native;
 
 namespace ast = ycxx::ast;
 namespace ir = ycxx::ir;
@@ -441,6 +442,33 @@ void handler_tables() {
   check(!x64::exception_lsda(code), "a call site names a chain");
 }
 
+// A guaranteed tail call (#318, coroutine symmetric transfer): `tail_call_ind` releases the frame
+// with `leave` and jumps through R11, so a chain of a million calls runs in one frame's stack, and
+// from the jump on the unwind rules are the caller's, as before `ret`.
+void tail_call() {
+  auto machine = x64::compile_function(ycxx::unit::tail_chain());
+  check(machine.has_value(), machine ? "compile a tail call" : machine.error());
+  if (!machine) return;
+  constexpr std::uint8_t jump[] = {0xc9, 0x41, 0xff, 0xe3};  // leave; jmp r11
+  const auto found = std::ranges::search(machine->bytes, jump);
+  check(!found.empty(), "a tail call releases the frame, then jumps through R11");
+  if (!found.empty()) {
+    const auto at = static_cast<std::uint32_t>(found.begin() - machine->bytes.begin()) + 1;
+    check(machine->frame_rows.back() == x64::FrameRow{at, x64::FrameState::entry},
+          "the caller's unwind rules hold from the jump on");
+  }
+  std::vector<std::uint8_t> section;
+  x64::EhFrameCies cies;
+  auto fde = x64::append_eh_frame(section, cies, *machine);
+  check(fde.has_value(), fde ? "describe a tail-calling frame in .eh_frame" : fde.error());
+  Executable code(machine->bytes);
+  check(static_cast<bool>(code), "map the tail-calling function");
+  if (!code) return;
+  ycxx::unit::Link link{code.function<void(ycxx::unit::Link*)>(), 1'000'000};
+  link.next(&link);
+  check(link.count == 0, "a million tail calls deep in constant stack");
+}
+
 }  // namespace
 
 int main() {
@@ -452,5 +480,6 @@ int main() {
   memory_result();
   frame_probes();
   handler_tables();
+  tail_call();
   return ycxx::unit::result("x86_64");
 }
