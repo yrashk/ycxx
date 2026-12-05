@@ -1,18 +1,26 @@
 """Cold and resident project builds agree across source and generator edits (#1255)."""
 
+import errno
 import json
 import os
 from pathlib import Path
+import pty
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from runtime_dir import runtime_root
 
 
 GENERATOR = r'''
 IFS= read -r value < "$1" || exit 5
+if [ "$value" = slow ]; then
+    /bin/sleep 1
+    value=11
+fi
 if [ "$value" = rejected ]; then
     printf 'partial\n' > "$2"
     printf 'schema rejected\n' >&2
@@ -26,6 +34,35 @@ printf 'inline int header_value() { return 5; }\n' > "$3"
 def run_client(ycxx, cwd, env, *args):
     return subprocess.run([ycxx, *args], cwd=cwd, env=env, capture_output=True,
                           text=True, encoding='utf-8', timeout=120)
+
+
+def terminal_build(ycxx, scope, env):
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen([ycxx, 'build', 'app'], cwd=scope, env=env, stderr=slave,
+                              stdout=subprocess.PIPE) as client:
+            os.close(slave)
+            slave = None
+            deadline = time.monotonic() + 30
+            pieces = []
+            while select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
+                try:
+                    piece = os.read(master, 4096)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break  # Linux reports a hangup this way.
+                if not piece:
+                    break
+                pieces.append(piece)
+            if client.poll() is None and time.monotonic() >= deadline:
+                client.kill()
+            stdout, _ = client.communicate(timeout=5)
+            return client.returncode, stdout, b''.join(pieces)
+    finally:
+        if slave is not None:
+            os.close(slave)
+        os.close(master)
 
 
 def prepare(scope):
@@ -115,6 +152,11 @@ def check_edit_sequence(ycxx, scope, env):
     prepare(scope)
     executable = scope / '.ycxx' / 'out' / 'app'
     schema = scope / 'schema.txt'
+    preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+    assert preview.returncode == 0 and 'needs a current rule result' in preview.stdout, preview
+    assert not list((scope / '.ycxx').iterdir()), 'cold preview wrote workspace build state'
+    tree = run_client(ycxx, scope, env, 'show', 'app', '--tree')
+    assert tree.returncode == 0 and 'Partial tree' in tree.stdout, tree
     summary, events = traced_build(ycxx, scope, env, 'first build')
     check_cold_actions(summary, events)
     assert 'executed' in tu_outcomes(events, 'main.cc'), 'no native main.cc evaluation on first build'
@@ -127,9 +169,23 @@ def check_edit_sequence(ycxx, scope, env):
     assert 'executed' not in tu_outcomes(events, 'main.cc'), 'unchanged native compile executed'
     assert executable.read_bytes() == first, 'unchanged build produced different executable bytes'
     assert executable.stat().st_mtime_ns == installed_at, 'unchanged build replaced the file'
+    tree = run_client(ycxx, scope, env, 'show', 'app', '--tree')
+    assert tree.returncode == 0 and tree.stdout.startswith('"app"\n'), tree
+    assert '"core"' in tree.stdout and '"wire"' in tree.stdout and 'shown above' in tree.stdout, tree
+    preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+    assert preview.returncode == 0 and 'Reuse results from generator "wire"' in preview.stdout, preview
+    assert 'Reuse linked executable' in preview.stdout, preview
+    unchanged = run_client(ycxx, scope, env, 'build', 'app')
+    assert unchanged.returncode == 0 and unchanged.stdout == f'{executable}\n', unchanged
+    assert unchanged.stderr.startswith('app is up to date (') and '\x1b' not in unchanged.stderr, unchanged
+
     executable.unlink()
-    summary, _ = traced_build(ycxx, scope, env, 'restore removed executable')
-    assert summary['actions_executed'] == 0, summary
+    preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+    assert preview.returncode == 0 and 'Restore missing executable' in preview.stdout, preview
+    assert not executable.exists(), 'preview restored the missing output'
+    restore = run_client(ycxx, scope, env, 'build', 'app')
+    assert restore.returncode == 0 and restore.stdout == f'{executable}\n', restore
+    assert restore.stderr.startswith('Restored outputs for app ('), restore
     assert executable.read_bytes() == first, 'restore changed executable bytes'
 
     # The workspace reserves its output directory. A symlink must not redirect publication.
@@ -149,6 +205,10 @@ def check_edit_sequence(ycxx, scope, env):
             saved.rename(out)
 
     schema.write_text('11\n')
+    preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+    assert preview.returncode == 0 and 'Run generator "wire"' in preview.stdout, preview
+    assert 'after generated inputs are available' in preview.stdout, preview
+    assert executable.read_bytes() == first, 'changed-input preview published an executable'
     summary, events = traced_build(ycxx, scope, env, 'generator edit')
     check_wire_action(summary, events)
     assert 'executed' in tu_outcomes(events, 'wire.cc'), 'changed generated source did not recompile'
@@ -168,6 +228,17 @@ def check_edit_sequence(ycxx, scope, env):
     assert any('schema rejected' in diagnostic for diagnostic in summary['diagnostics']), summary
     assert executable.read_bytes() == incremental, 'failed generator replaced the last successful output'
     check_program(executable, 31)
+    schema.write_text('slow\n')
+    terminal_env = dict(env, TERM='xterm')
+    terminal_env.pop('NO_COLOR', None)
+    status, output, log = terminal_build(ycxx, scope, terminal_env)
+    assert status == 0 and output.decode() == f'{executable}\n', (status, log)
+    assert b'Running build tools' in log and b'\r\x1b[2K' in log, log
+    assert b'\x1b[32mBuilt app' in log, log
+    status, _, log = terminal_build(ycxx, scope, dict(terminal_env, NO_COLOR='1'))
+    assert status == 0 and b'up to date' in log and b'\x1b[32m' not in log, log
+    status, _, log = terminal_build(ycxx, scope, dict(terminal_env, TERM='dumb'))
+    assert status == 0 and b'up to date' in log and b'\x1b' not in log, log
     schema.write_text('11\n')
     return executable, incremental
 
@@ -217,6 +288,42 @@ def check_nested_scope(ycxx):
                 run_client(ycxx, root, env, 'ctl', 'shutdown', '--root', str(root))
 
 
+def check_manifest_field_diagnostic(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-manifest-field-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        manifest = scope / 'build.ycxx'
+        (scope / 'main.cpp').write_text('int main() { return 0; }\n')
+        text = 'cpp.executable "app" {\n    soruces = ["main.cpp"]\n}\n'
+        manifest.write_text(text)
+        env = env_for(runtime)
+        expected = ('build.ycxx:2:5: error: unknown field \'soruces\' for cpp.executable\n'
+                    '  2 |     soruces = ["main.cpp"]\n'
+                    '    |     ^~~~~~~\n'
+                    "help: did you mean 'sources'?\n")
+        try:
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 1 and result.stderr.startswith(expected), result.stderr
+            assert result.stderr.removeprefix(expected).startswith('Build failed · app ('), result.stderr
+            summary, events = traced_build(ycxx, scope, env, 'unknown manifest field', succeeds=False)
+            assert expected in summary['diagnostics'], summary
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert event['errors'] == expected, event
+            assert event['span'] == {'file': 'build.ycxx', 'line': 2, 'column': 5,
+                                     'end_line': 2, 'end_column': 5}, event
+
+            manifest.write_text(text.replace('}\n', '    sources = ["main.cpp"]\n}\n'))
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 1 and result.stderr.startswith(
+                expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('
+            ), result.stderr
+            manifest.write_text(text.replace('soruces', 'sources'))
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix='ycxx-project-') as workspace:
@@ -242,6 +349,7 @@ def main():
                 run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
     check_nested_scope(ycxx)
+    check_manifest_field_diagnostic(ycxx)
 
 
 if __name__ == '__main__':
