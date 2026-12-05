@@ -2740,7 +2740,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   }
   // The variable template specializations instantiated ([temp.inst]/7), with their constants.
   for (const parse::Program::VarInstance& v : program.variable_instances()) {
-    if (!v.cell.diags.empty() || !program.emits_instance(v.spec)) continue;
+    if (!sema::no_errors(v.cell.diags) || !program.emits_instance(v.spec)) continue;
     const ast::ItemSema& is = v.cell.value;
     closures_of(is.closures, program.id(v.item), 0, true);
     for (std::size_t i = 0; i < ins.seqs.size(is.decls); ++i) {
@@ -2773,7 +2773,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       closures_of(initializer.closures, program.id(initializer.item), 0, true);
   for (const auto& part : program.replayed_closures()) closures_of(part.closures, program.id(part.item), 0, true);
   for (const parse::Program::MemberInstance& m : program.member_instances()) {
-    if (!m.cell->diags.empty() || world.types.is_dependent(world.types.class_type(m.spec))) continue;
+    if (!sema::no_errors(m.cell->diags) || world.types.is_dependent(world.types.class_type(m.spec))) continue;
     const ast::ItemSema& is = m.cell->value;
     closures_of(is.closures, program.id(m.item), 0, true);
     if (is.tree == ast::NodeId::none || !ins.ast.is<ast::DeclGroup>(is.tree)) continue;

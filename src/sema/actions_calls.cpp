@@ -332,6 +332,8 @@ auto Sema::outer_block_here() -> OuterBlock {
       }
       n.local = ctx == lambdas_.size() ? locals_[p->second] : lambdas_[ctx].outer_locals[p->second];
       n.local.decl = NodeId::none;
+      if (auto tracked = unused_locals_.find({ctx, p->second}); tracked != unused_locals_.end())
+        n.unused_local = diagnostic_location(tracked->second);
       const auto& values = ctx == lambdas_.size() ? local_values_ : lambdas_[ctx].outer_values;
       if (p->second < values.size()) n.value = values[p->second];
       const auto& referents = ctx == lambdas_.size() ? local_referents_ : lambdas_[ctx].outer_referents;
@@ -422,6 +424,7 @@ auto Sema::outer_block_expr(const OuterBlock& b, NameId name, u32 begin, u32 end
       continue;
     case OuterBlock::Name::Kind::local: break;
     }
+    if (n.unused_local) q_->use_outer_local(*n.unused_local);
     const ast::LocalRec& l = n.local;
     if (l.entity != EntityId::none) {  // a static or thread_local local ([basic.stc])
       ExprInfo info{types().referee(l.type), ValueCategory::lvalue, 0};
