@@ -2563,6 +2563,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
   - Learned on #2443.
 
+- **A source census can miss strings that become compiler input.** The P2688R6 lowerer emits
+  directives and assertions as string literals. It can also report issues directly through
+  `ycxx rewrite`, and the installed support header has its own assertions.
+  - Do: include the generator and shipped headers in the census, and compare generated reports
+    with direct lowering reports on the same malformed input.
+  - Learned on #2547.
+
 - **A qualified template friend needs an existing namespace declaration.** Match the template
   head, type and constraints before granting access. The friend remains the namespace's entity.
   - Do: test private access through the selected template and use overload and namespace controls.
