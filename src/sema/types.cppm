@@ -158,6 +158,10 @@ public:
   QualType placeholder(bool decltype_auto, EntityId concept_ = EntityId::none) {
     return ins_->intern_type(ast::TAuto{u8(decltype_auto), concept_});
   }
+  // `C<args> auto`: the type-constraint's arguments after the first ([dcl.spec.auto.general]/2).
+  QualType placeholder(bool decltype_auto, EntityId concept_, ast::SeqId<ast::TemplateArg> args) {
+    return ins_->intern_type(ast::TAuto{u8(decltype_auto), concept_, args});
+  }
   // The placeholder for a deduced class type that names class template `t` ([dcl.type.class.deduct]).
   QualType deduced_class(EntityId t) { return ins_->intern_type(ast::TAuto{0, EntityId::none, {}, t}); }
   // The class template of `q`'s placeholder for a deduced class type, cv-qualified or not; none
@@ -625,7 +629,8 @@ enum class EntityKind : u8 {
   template_parameter_object,  // a const object, identified by its one canonical value argument
   // A this-adjusting entry of a secondary virtual table (#1154): `scope` is the function it calls,
   // `ordinal` the bytes it subtracts from `this`.
-  this_adjusting_entry
+  this_adjusting_entry,
+  base_object_constructor  // an Itanium C2 entry of a class with virtual bases, with its class as `scope`
 };
 
 // The structure behind an entity id (§4.3): for a function `(scope, name, canonical type)`, with
@@ -709,9 +714,11 @@ public:
     // A variable's type is not part of its identity; a function's is ([basic.link]).
     // A data member is never redeclared with a different type in the same class, and two units or
     // revisions in a shared World may define distinct classes of the same name with different
-    // member types (#1730): include its canonical type so `rec(e).type` is never stale.
+    // member types (#1730): include its canonical type so `rec(e).type` is never stale. So does
+    // each constructor's base-object entry (#1780).
     if (r.kind == EntityKind::function || r.kind == EntityKind::constructor || r.kind == EntityKind::destructor ||
-        r.kind == EntityKind::function_template || r.kind == EntityKind::data_member)
+        r.kind == EntityKind::function_template || r.kind == EntityKind::data_member ||
+        r.kind == EntityKind::base_object_constructor)
       f = ast::mix(f, types_->fp(types_->canonical(r.type)));
     if (r.kind == EntityKind::variable) f = ast::mix(f, std::to_underlying(r.lang));
     // A static local's number among its function's statics of its name ([stmt.dcl]/3).
@@ -804,6 +811,17 @@ struct FieldRec {
   u8 explicit_alignment = 0;
   u8 written_alignment = 0;
   u8 wide_bit_width = 0;
+};
+
+// An unnamed bit-field ([class.bit]/2). It is not a member, so aggregate initialization, defaulted
+// comparison and copies pass it by ([dcl.init.aggr]/2, [class.compare.default]); only the layout
+// sees it, before the field `before` (`fields.size()` after the last).
+struct UnnamedBitFieldRec {
+  u32 before = 0;
+  QualType type{};
+  u8 bit_width = 0;  // zero for `T : 0`, which moves the next field to T's next allocation unit
+  u8 wide_bit_width = 0;
+  bool operator==(const UnnamedBitFieldRec&) const = default;
 };
 
 // What a complete class makes of a special member explicitly defaulted on its first declaration,
@@ -996,6 +1014,7 @@ struct ClassRec {
   // The implicitly defined default constructor of a dynamic class without user-declared ones.
   EntityId implicit_default_ctor = EntityId::none;
   std::vector<FieldRec> fields;        // in declaration order
+  std::vector<UnnamedBitFieldRec> unnamed_bit_fields;  // in declaration order
   std::vector<MemberDeclRec> members;  // member functions and static data members
   // The base member functions its using-declarations introduce ([namespace.udecl]/1), each as
   // its base declares it (`entity` is the base's), except those a member of its own with the
@@ -1041,7 +1060,7 @@ struct ClassRec {
   bool copy_deleted = false;
   bool copy_deleted_by_class_subobject = false;
   CopyState defaulted_copy = CopyState::ordinary;
-  bool defaulted_copy_const = true;  // the implicit parameter when it depends on a defaulted copy
+  bool defaulted_copy_const = true;  // whether the implicit copy constructor takes `const C&` ([class.copy.ctor]/7)
   // The move constructor ([class.copy.ctor]/8): whether one is declared and not deleted, and
   // whether it is then not trivial (user-provided, or implicit and a member's move is not).
   bool move_usable = false;
@@ -1393,8 +1412,12 @@ public:
   bool implicit_move_differs(EntityId c, bool defaulted = false) const {
     const ClassRec* r = find(c);
     if (!r || !r->move_usable || declared_move(c, *r)) return false;
-    // It moves a subobject with a constructor template (#2079).
-    if (r->move_template_nontrivial) return true;
+    return moves_subobject(*r, defaulted);
+  }
+  // Whether an implicit move constructor of `r` moves a subobject by a constructor of the
+  // subobject's own, or by a constructor template (#2079), rather than by its copy.
+  bool moves_subobject(const ClassRec& r, bool defaulted = false) const {
+    if (r.move_template_nontrivial) return true;
     const auto moved = [&](QualType t) {
       t = types_->canonical(t);
       while (types_->is_array(t)) t = types_->canonical(types_->add_cv(types_->rec(t).inner, Types::cv(t)));
@@ -1407,8 +1430,8 @@ public:
                !(defaulted && m->defaulted == CopyState::ordinary);
       return implicit_move_differs(type.entity, defaulted);
     };
-    return std::ranges::any_of(r->bases, [&](const BaseRec& b) { return moved(types_->class_type(b.cls)); }) ||
-           std::ranges::any_of(r->fields, [&](const FieldRec& f) { return moved(f.type); });
+    return std::ranges::any_of(r.bases, [&](const BaseRec& b) { return moved(types_->class_type(b.cls)); }) ||
+           std::ranges::any_of(r.fields, [&](const FieldRec& f) { return moved(f.type); });
   }
   // Whether a `t` can be neither copied nor moved: its copy constructor deleted and no move
   // constructor usable; for an array, its elements'.
@@ -1464,7 +1487,11 @@ private:
 // The C library functions builtins call (`lex::BuiltinFunction::library`, `World::library_function`),
 // with the C library's signatures. The search functions return `char*` from a `const char*`, as in
 // C: the C++ library's const-correct overloads are its own functions ([cstring.syn]).
-enum class CType : u8 { int_, size, void_pointer, const_void_pointer, char_pointer, const_char_pointer, float_ };
+enum class CType : u8 {
+  int_, long_, long_long, size, void_pointer, const_void_pointer, char_pointer, const_char_pointer, int_pointer,
+  float_, double_, long_double, float_pointer, double_pointer, long_double_pointer
+};
+constexpr bool floating_ctype(CType t) { return t == CType::float_ || t == CType::double_ || t == CType::long_double; }
 // `constant`: what constant evaluation computes for the builtin's call (`ast::Call::builtin`); a
 // function without one is not a constant expression.
 struct LibraryFunction {
@@ -1476,6 +1503,170 @@ struct LibraryFunction {
 };
 inline constexpr std::array library_functions{
     LibraryFunction{"acosf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"acos", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"acosl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"acoshf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"acosh", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"acoshl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"asinf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"asin", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"asinl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"asinhf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"asinh", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"asinhl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"atanf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"atan", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"atanl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"atan2f", CType::float_, {CType::float_, CType::float_}, 2},
+    LibraryFunction{"atan2", CType::double_, {CType::double_, CType::double_}, 2},
+    LibraryFunction{"atan2l", CType::long_double, {CType::long_double, CType::long_double}, 2},
+    LibraryFunction{"atanhf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"atanh", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"atanhl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"cbrtf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"cbrt", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"cbrtl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"ceilf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"ceil", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"ceill", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"copysignf", CType::float_, {CType::float_, CType::float_}, 2},
+    LibraryFunction{"copysign", CType::double_, {CType::double_, CType::double_}, 2},
+    LibraryFunction{"copysignl", CType::long_double, {CType::long_double, CType::long_double}, 2},
+    LibraryFunction{"cosf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"cos", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"cosl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"coshf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"cosh", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"coshl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"erff", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"erf", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"erfl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"erfcf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"erfc", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"erfcl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"expf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"exp", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"expl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"exp2f", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"exp2", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"exp2l", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"expm1f", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"expm1", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"expm1l", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"fdimf", CType::float_, {CType::float_, CType::float_}, 2},
+    LibraryFunction{"fdim", CType::double_, {CType::double_, CType::double_}, 2},
+    LibraryFunction{"fdiml", CType::long_double, {CType::long_double, CType::long_double}, 2},
+    LibraryFunction{"floorf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"floor", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"floorl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"fmaf", CType::float_, {CType::float_, CType::float_, CType::float_}, 3},
+    LibraryFunction{"fma", CType::double_, {CType::double_, CType::double_, CType::double_}, 3},
+    LibraryFunction{"fmal", CType::long_double, {CType::long_double, CType::long_double, CType::long_double}, 3},
+    LibraryFunction{"fmaxf", CType::float_, {CType::float_, CType::float_}, 2},
+    LibraryFunction{"fmax", CType::double_, {CType::double_, CType::double_}, 2},
+    LibraryFunction{"fmaxl", CType::long_double, {CType::long_double, CType::long_double}, 2},
+    LibraryFunction{"fminf", CType::float_, {CType::float_, CType::float_}, 2},
+    LibraryFunction{"fmin", CType::double_, {CType::double_, CType::double_}, 2},
+    LibraryFunction{"fminl", CType::long_double, {CType::long_double, CType::long_double}, 2},
+    LibraryFunction{"fmodf", CType::float_, {CType::float_, CType::float_}, 2},
+    LibraryFunction{"fmod", CType::double_, {CType::double_, CType::double_}, 2},
+    LibraryFunction{"fmodl", CType::long_double, {CType::long_double, CType::long_double}, 2},
+    LibraryFunction{"frexpf", CType::float_, {CType::float_, CType::int_pointer}, 2},
+    LibraryFunction{"frexp", CType::double_, {CType::double_, CType::int_pointer}, 2},
+    LibraryFunction{"frexpl", CType::long_double, {CType::long_double, CType::int_pointer}, 2},
+    LibraryFunction{"hypotf", CType::float_, {CType::float_, CType::float_}, 2},
+    LibraryFunction{"hypot", CType::double_, {CType::double_, CType::double_}, 2},
+    LibraryFunction{"hypotl", CType::long_double, {CType::long_double, CType::long_double}, 2},
+    LibraryFunction{"ilogbf", CType::int_, {CType::float_}, 1},
+    LibraryFunction{"ilogb", CType::int_, {CType::double_}, 1},
+    LibraryFunction{"ilogbl", CType::int_, {CType::long_double}, 1},
+    LibraryFunction{"ldexpf", CType::float_, {CType::float_, CType::int_}, 2},
+    LibraryFunction{"ldexp", CType::double_, {CType::double_, CType::int_}, 2},
+    LibraryFunction{"ldexpl", CType::long_double, {CType::long_double, CType::int_}, 2},
+    LibraryFunction{"lgammaf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"lgamma", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"lgammal", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"llrintf", CType::long_long, {CType::float_}, 1},
+    LibraryFunction{"llrint", CType::long_long, {CType::double_}, 1},
+    LibraryFunction{"llrintl", CType::long_long, {CType::long_double}, 1},
+    LibraryFunction{"llroundf", CType::long_long, {CType::float_}, 1},
+    LibraryFunction{"llround", CType::long_long, {CType::double_}, 1},
+    LibraryFunction{"llroundl", CType::long_long, {CType::long_double}, 1},
+    LibraryFunction{"logf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"log", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"logl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"log10f", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"log10", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"log10l", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"log1pf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"log1p", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"log1pl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"log2f", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"log2", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"log2l", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"logbf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"logb", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"logbl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"lrintf", CType::long_, {CType::float_}, 1},
+    LibraryFunction{"lrint", CType::long_, {CType::double_}, 1},
+    LibraryFunction{"lrintl", CType::long_, {CType::long_double}, 1},
+    LibraryFunction{"lroundf", CType::long_, {CType::float_}, 1},
+    LibraryFunction{"lround", CType::long_, {CType::double_}, 1},
+    LibraryFunction{"lroundl", CType::long_, {CType::long_double}, 1},
+    LibraryFunction{"modff", CType::float_, {CType::float_, CType::float_pointer}, 2},
+    LibraryFunction{"modf", CType::double_, {CType::double_, CType::double_pointer}, 2},
+    LibraryFunction{"modfl", CType::long_double, {CType::long_double, CType::long_double_pointer}, 2},
+    LibraryFunction{"nearbyintf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"nearbyint", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"nearbyintl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"nextafterf", CType::float_, {CType::float_, CType::float_}, 2},
+    LibraryFunction{"nextafter", CType::double_, {CType::double_, CType::double_}, 2},
+    LibraryFunction{"nextafterl", CType::long_double, {CType::long_double, CType::long_double}, 2},
+    LibraryFunction{"nexttowardf", CType::float_, {CType::float_, CType::long_double}, 2},
+    LibraryFunction{"nexttoward", CType::double_, {CType::double_, CType::long_double}, 2},
+    LibraryFunction{"nexttowardl", CType::long_double, {CType::long_double, CType::long_double}, 2},
+    LibraryFunction{"powf", CType::float_, {CType::float_, CType::float_}, 2},
+    LibraryFunction{"pow", CType::double_, {CType::double_, CType::double_}, 2},
+    LibraryFunction{"powl", CType::long_double, {CType::long_double, CType::long_double}, 2},
+    LibraryFunction{"remainderf", CType::float_, {CType::float_, CType::float_}, 2},
+    LibraryFunction{"remainder", CType::double_, {CType::double_, CType::double_}, 2},
+    LibraryFunction{"remainderl", CType::long_double, {CType::long_double, CType::long_double}, 2},
+    LibraryFunction{"remquof", CType::float_, {CType::float_, CType::float_, CType::int_pointer}, 3},
+    LibraryFunction{"remquo", CType::double_, {CType::double_, CType::double_, CType::int_pointer}, 3},
+    LibraryFunction{"remquol", CType::long_double, {CType::long_double, CType::long_double, CType::int_pointer}, 3},
+    LibraryFunction{"rintf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"rint", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"rintl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"roundf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"round", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"roundl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"scalblnf", CType::float_, {CType::float_, CType::long_}, 2},
+    LibraryFunction{"scalbln", CType::double_, {CType::double_, CType::long_}, 2},
+    LibraryFunction{"scalblnl", CType::long_double, {CType::long_double, CType::long_}, 2},
+    LibraryFunction{"scalbnf", CType::float_, {CType::float_, CType::int_}, 2},
+    LibraryFunction{"scalbn", CType::double_, {CType::double_, CType::int_}, 2},
+    LibraryFunction{"scalbnl", CType::long_double, {CType::long_double, CType::int_}, 2},
+    LibraryFunction{"sinf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"sin", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"sinl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"sinhf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"sinh", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"sinhl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"sqrtf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"sqrt", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"sqrtl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"tanf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"tan", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"tanl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"tanhf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"tanh", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"tanhl", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"tgammaf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"tgamma", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"tgammal", CType::long_double, {CType::long_double}, 1},
+    LibraryFunction{"truncf", CType::float_, {CType::float_}, 1},
+    LibraryFunction{"trunc", CType::double_, {CType::double_}, 1},
+    LibraryFunction{"truncl", CType::long_double, {CType::long_double}, 1},
     LibraryFunction{"memchr", CType::void_pointer, {CType::const_void_pointer, CType::int_, CType::size}, 3,
                     ast::LibraryBuiltin::memchr},
     LibraryFunction{"memcmp", CType::int_, {CType::const_void_pointer, CType::const_void_pointer, CType::size}, 3,
@@ -1483,6 +1674,10 @@ inline constexpr std::array library_functions{
     LibraryFunction{"memcpy", CType::void_pointer, {CType::void_pointer, CType::const_void_pointer, CType::size}},
     LibraryFunction{"memmove", CType::void_pointer, {CType::void_pointer, CType::const_void_pointer, CType::size}},
     LibraryFunction{"memset", CType::void_pointer, {CType::void_pointer, CType::int_, CType::size}},
+    // `__builtin_nan(p)` and its `f` and `l` forms call these when `p` is not a string literal.
+    LibraryFunction{"nan", CType::double_, {CType::const_char_pointer}, 1},
+    LibraryFunction{"nanf", CType::float_, {CType::const_char_pointer}, 1},
+    LibraryFunction{"nanl", CType::long_double, {CType::const_char_pointer}, 1},
     LibraryFunction{"strchr", CType::char_pointer, {CType::const_char_pointer, CType::int_}, 2},
     LibraryFunction{"strcmp", CType::int_, {CType::const_char_pointer, CType::const_char_pointer}, 2},
     LibraryFunction{"strpbrk", CType::char_pointer, {CType::const_char_pointer, CType::const_char_pointer}, 2},
@@ -1601,7 +1796,15 @@ struct World {
       const QualType char_type = types.builtin(Builtin::char_);
       switch (t) {
         case CType::int_: return types.builtin(Builtin::int_);
+        case CType::long_: return types.builtin(Builtin::long_);
+        case CType::long_long: return types.builtin(Builtin::long_long);
+        case CType::int_pointer: return types.pointer(types.builtin(Builtin::int_));
         case CType::float_: return types.builtin(Builtin::float_);
+        case CType::double_: return types.builtin(Builtin::double_);
+        case CType::long_double: return types.builtin(Builtin::long_double);
+        case CType::float_pointer: return types.pointer(types.builtin(Builtin::float_));
+        case CType::double_pointer: return types.pointer(types.builtin(Builtin::double_));
+        case CType::long_double_pointer: return types.pointer(types.builtin(Builtin::long_double));
         case CType::size: return types.builtin(target.size_type);
         case CType::void_pointer: return types.pointer(void_type);
         case CType::const_void_pointer: return types.pointer(types.add_cv(void_type, Cv::const_));
