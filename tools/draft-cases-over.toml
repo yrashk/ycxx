@@ -1,5 +1,11 @@
 # Complete the prose examples and standalone calls in the draft's overloading clause.
 
+['over.match.best.general-5']
+fingerprint = "9f60c71e26b49902"
+reason = 'Include the comparison category required by the defaulted three-way comparison.'
+prepend = '#include <compare>'
+xfail = 'The original native fixture stops at the missing comparison category (#2580).'
+
 ['over.match.funcs.general-1']
 fingerprint = "95aaceb5076d1dbc"
 reason = 'Distinguish the const member overload on a const lvalue from the mutable overload on a mutable lvalue.'

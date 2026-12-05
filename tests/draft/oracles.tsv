@@ -661,8 +661,6 @@ expr.await-1	2e5f933bdd06af08	clang	1	29: this function cannot be a coroutine: '
 expr.await-1	2e5f933bdd06af08	gcc	1	31: unable to find the promise type for this coroutine ;; 36: 'co_await' cannot be used in default arguments ;; 37: 'co_await' cannot be used outside a function
 expr.call-2	3a3d4674d93aa97d	clang	1	2: no matching function for call to 'f'
 expr.call-2	3a3d4674d93aa97d	gcc	1	2: too few arguments to function 'int f(int, T ...) [with T = {int}]'
-expr.call-4	36dabf04e05801ef	clang	1	5: use of undeclared identifier 'assert'
-expr.call-4	36dabf04e05801ef	gcc	1	5: 'assert' was not declared in this scope
 expr.call-5	8d466fb3d7d46799	clang	0	
 expr.call-5	8d466fb3d7d46799	gcc	0	
 expr.cast-1	e1775e6dfe63e6a8	clang	1	6: ambiguous conversion from derived class 'D' to base class 'A': ;; 16: cannot cast from type 'S' to pointer type 'int *'
@@ -935,8 +933,6 @@ over.match.best.general-3	c18075d9766ed7bc	clang	0
 over.match.best.general-3	c18075d9766ed7bc	gcc	0	
 over.match.best.general-4	3c924ef512af93b4	clang	0	
 over.match.best.general-4	3c924ef512af93b4	gcc	0	
-over.match.best.general-5	fe82e77813e46512	clang	1	2: cannot default 'operator<=>' because type 'std::strong_ordering' was not found; include <compare>
-over.match.best.general-5	fe82e77813e46512	gcc	0	
 over.match.best.general-6	587d48481e7af1c0	clang	0	
 over.match.best.general-6	587d48481e7af1c0	gcc	0	
 over.match.best.general-7	b341caeb28e01a80	clang	0	

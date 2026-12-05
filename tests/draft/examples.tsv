@@ -157,7 +157,7 @@ expr.prim.splice-1	expr.prim.splice	1	source/expressions.tex:3622	reject
 expr.call-1	expr.call	5	source/expressions.tex:3957	skip	Requires contracts on virtual functions and a reflection splice. GCC rejects virtual contracts and Clang lacks the syntax used by the example.
 expr.call-2	expr.call	7	source/expressions.tex:4017	reject	
 expr.call-3	expr.call	7	source/expressions.tex:4052	run	Exercise the prose’s access checks at the call site and verify that the callee’s function-try-block handles neither parameter construction nor destruction.
-expr.call-4	expr.call	8	source/expressions.tex:4090	accept	
+expr.call-4	expr.call	8	source/expressions.tex:4090	run	Run the chained string replacements and check the original assertion as the exit status.
 expr.call-5	expr.call	8	source/expressions.tex:4106	accept	
 expr.type.conv-1	expr.type.conv	1	source/expressions.tex:4285	accept	
 expr.ref-1	expr.ref	8	source/expressions.tex:4481	accept	
@@ -592,7 +592,7 @@ over.match.best.general-1	over.match.best.general	2	source/overloading.tex:1888	
 over.match.best.general-2	over.match.best.general	2	source/overloading.tex:1907	accept	
 over.match.best.general-3	over.match.best.general	2	source/overloading.tex:1947	accept	
 over.match.best.general-4	over.match.best.general	2	source/overloading.tex:1968	accept	
-over.match.best.general-5	over.match.best.general	2	source/overloading.tex:1989	accept	
+over.match.best.general-5	over.match.best.general	2	source/overloading.tex:1989	accept	Include the comparison category required by the defaulted three-way comparison.
 over.match.best.general-6	over.match.best.general	2	source/overloading.tex:2005	accept	
 over.match.best.general-7	over.match.best.general	2	source/overloading.tex:2040	accept	
 over.match.best.general-8	over.match.best.general	3	source/overloading.tex:2108	reject	

@@ -1,3 +1,13 @@
+['expr.call-4']
+fingerprint = "767c5b4db98f0ce8"
+reason = 'Run the chained string replacements and check the original assertion as the exit status.'
+kind = 'run'
+xfail = 'The original native fixture stops at undeclared assert before checking the string result (#2580).'
+replace = [
+    { from = 'void f() {', to = 'int main() {' },
+    { from = 'assert(s == "I have heard it works only if you believe in it");', to = 'return s == "I have heard it works only if you believe in it" ? 0 : 1;' },
+]
+
 ['conv.lval-2']
 fingerprint = "3d2b2a9a0c60d587"
 reason = 'Include the declaration of memcpy. Check syntax only because the draft illustrates undefined behavior.'

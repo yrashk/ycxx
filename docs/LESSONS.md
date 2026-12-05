@@ -2716,3 +2716,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: record the distinct path, ledger anchors, concrete regression, and tested commit. Check
     each applicable surface before counting the path as verified.
   - Learned on #2556.
+
+- **A missing library declaration can hide the behavior a draft example checks.** The chained
+  string example stopped at an undeclared assertion, and a defaulted three-way comparison
+  stopped at its undeclared comparison category.
+  - Do: supply the required declaration in the reviewed fixture or preserve the original check
+    through an executable result. Verify the fixture with both reference compilers before
+    counting outcomes from the compiler under test.
+  - Learned on #2580.
