@@ -1,8 +1,7 @@
-// #1780 [class.virtual], [class.cdtor], Itanium C++ ABI §2.5.3, §5.1.4.5: overriders reached
+// #1780 [class.virtual], [class.cdtor], Itanium C++ ABI §2.5.3, §5.1.4.2: overriders reached
 // through a virtual base. A call through the virtual base's table goes through a virtual thunk,
 // which reads its vcall offset. During construction and destruction of a base, its own overriders
 // are called (the construction tables), and every destructor is reached through the virtual base.
-// XFAIL: ycxx tables, vcall offsets and virtual thunks of polymorphic virtual bases (#1780)
 // EXIT: 0
 int trace[64];
 int n;

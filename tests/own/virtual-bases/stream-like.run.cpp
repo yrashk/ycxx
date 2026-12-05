@@ -1,10 +1,9 @@
-// #1780 Itanium C++ ABI §2.5.3, §2.6, §5.1.4.5: a user class derives from one side of a Clang
+// #1780 Itanium C++ ABI §2.5.3, §2.6, §5.1.4.2: a user class derives from one side of a Clang
 // diamond whose virtual base is polymorphic, as `struct Count : std::ostream` does. Its table
 // group, VTT and construction table let Clang's base constructor call its own `put` while it runs,
 // Clang code call `put` and `sync` through the bases' tables (`sync` through a virtual thunk),
 // and Clang's `delete` through the virtual base run its destructor.
 // PEER: stream-like-peer.cpp
-// XFAIL: ycxx tables, vcall offsets and virtual thunks of polymorphic virtual bases (#1780)
 // EXIT: 0
 #include "stream-like-peer.h"
 int trace[32];

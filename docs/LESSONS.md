@@ -491,6 +491,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     reports. Before a PR, rebuild unpushed history from a soft reset, so stray WIP never ships.
   - Learned on #87.
 
+- **Ask an ABI design check for an executable reference model, and test against it.** For #1780
+  step 3, the Fable check came with a small model of the table groups. It reproduced Clang's and
+  GCC's tables for 1,228 random hierarchies, and found two places where the ABI text and the
+  compilers part ways: the vcall-offset order, and the vcall offsets in construction groups. With
+  it, each thunk's vcall position and each construction table could be checked before anything
+  was linked against a peer. Separately, a run test's expected trace written from reasoning was
+  wrong twice; the trace from a Clang build of the same program was right the first time.
+  - Do: when a design question is a layout or table rule, ask for a model that prints the
+    compilers' answer for random inputs, and keep it as the test oracle (not committed, unless it
+    is rewritten as a project tool). Take a run test's expected values from an oracle build.
+  - Learned on #1780.
+
 ## Bureaucracy loops
 
 - **A design document became a loop.** The query-engine design (#1) grew to 31,500 words over

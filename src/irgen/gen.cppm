@@ -142,6 +142,9 @@ struct FunctionInput {
   // calls `adjusted_target` with the same arguments, `this` moved by `this_adjustment` bytes.
   ast::EntityId adjusted_target = ast::EntityId::none;
   std::int64_t this_adjustment = 0;
+  // A virtual thunk (§3.2.3, #1780): then `this` also moves by the vcall offset this many bytes
+  // before the address point of the vptr at the moved `this`.
+  std::uint32_t vcall_offset = 0;
   // The initialized prefix of a flat aggregate while evaluating one selected default.
   struct InitializedFields {
     ast::EntityId owner = ast::EntityId::none;
@@ -924,7 +927,6 @@ class Gen {
     const auto vptr_type = facts_.pointer_to(table_type);
     const auto vptr = pure(ir::Op::ptr_cast, vptr_type, {*this_}, {word(ty(vptr_type))});
     if (vtt_) {
-      if (!fn_.secondary_vptrs.empty()) throw Unsupported{"secondary vptrs from a VTT"};
       store({vptr, table_type}, load({*vtt_, table_type}));
       // The secondary vptrs, some of them in virtual bases found through the table just installed.
       const auto bytes_type = facts_.pointer_to(byte);
@@ -935,6 +937,17 @@ class Gen {
         at = pure(ir::Op::ptr_add, bytes_type, {at, offset}, {word(ty(byte))});
         const auto slot = pure(ir::Op::ptr_cast, vptr_type, {at}, {word(ty(vptr_type))});
         store({slot, table_type}, load({vtt_entry(secondary.vtt_index), table_type}));
+      }
+      // The others from the class's own table group: they do not depend on the complete class.
+      if (fn_.secondary_vptrs.empty()) return;
+      const auto table = pure(ir::Op::global, table_type, {}, {word(table_entity)});
+      const auto bytes = pure(ir::Op::ptr_cast, bytes_type, {*this_}, {word(ty(bytes_type))});
+      for (const FunctionInput::SecondaryVptr& secondary : fn_.secondary_vptrs) {
+        const auto at = int_constant(facts_.ptrdiff_type(), std::int64_t(secondary.object_offset));
+        const auto field = pure(ir::Op::ptr_add, bytes_type, {bytes, at}, {word(ty(byte))});
+        const auto slot = pure(ir::Op::ptr_cast, vptr_type, {field}, {word(ty(vptr_type))});
+        const auto point = int_constant(facts_.ptrdiff_type(), std::int64_t(secondary.address_point));
+        store({slot, table_type}, pure(ir::Op::ptr_add, table_type, {table, point}, {word(ty(byte))}));
       }
       return;
     }
@@ -962,7 +975,19 @@ class Gen {
     const auto bytes_type = facts_.pointer_to(byte);
     const auto bytes = pure(ir::Op::ptr_cast, bytes_type, {*this_}, {word(ty(bytes_type))});
     const auto by = int_constant(facts_.ptrdiff_type(), fn_.this_adjustment);
-    const auto moved = pure(ir::Op::ptr_add, bytes_type, {bytes, by}, {word(ty(byte))});
+    auto moved = pure(ir::Op::ptr_add, bytes_type, {bytes, by}, {word(ty(byte))});
+    if (fn_.vcall_offset) {
+      // this += *(ptrdiff_t*)(*(char**)this - vcall_offset)
+      const auto table_type = facts_.pointer_to(byte);
+      const auto vptr_type = facts_.pointer_to(table_type);
+      const auto vptr = pure(ir::Op::ptr_cast, vptr_type, {moved}, {word(ty(vptr_type))});
+      const auto table = load({vptr, table_type});
+      const auto back = int_constant(facts_.ptrdiff_type(), -std::int64_t(fn_.vcall_offset));
+      const auto entry = pure(ir::Op::ptr_add, table_type, {table, back}, {word(ty(byte))});
+      const auto offset_type = facts_.pointer_to(facts_.ptrdiff_type());
+      const auto offset = load({pure(ir::Op::ptr_cast, offset_type, {entry}, {word(ty(offset_type))}), facts_.ptrdiff_type()});
+      moved = pure(ir::Op::ptr_add, bytes_type, {moved, offset}, {word(ty(byte))});
+    }
     // The overrider takes the same value parameters after `this`: the caller's result address
     // and its argument objects' addresses pass through, so nothing is copied ([expr.call]/7).
     std::vector<ValueId> args{pure(ir::Op::ptr_cast, *fn_.this_type, {moved}, {word(ty(*fn_.this_type))})};
