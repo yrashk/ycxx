@@ -826,7 +826,9 @@ int cxx(std::span<const std::string_view> args) {
   // allocation from here on pays only a load and a branch.
   if (trace_mode == TraceMode::off) memory::disable();
 
-  if (auto query = compile::driver_query(argv)) return compile::finish(*query);
+  const bool diagnostic_terminal = compile::diagnostic_terminal();
+  if (auto query = compile::driver_query(argv, diagnostic_terminal))
+    return query->exit_status != 0 && trace_mode == TraceMode::json ? finish_json(*query) : compile::finish(*query);
 
   if (watch && use == Use::off) {
     std::string help;
@@ -843,7 +845,7 @@ int cxx(std::span<const std::string_view> args) {
   }
 
   compile::Request r{std::move(argv), cwd_now(), compile::environment_now(), now_seconds()};
-  r.color_diagnostics = compile::diagnostic_terminal();
+  r.color_diagnostics = diagnostic_terminal;
   if (watch) {
     if (trace_mode != TraceMode::off)
       r.trace = trace_mode == TraceMode::stream ? compile::Trace::events : compile::Trace::values;
