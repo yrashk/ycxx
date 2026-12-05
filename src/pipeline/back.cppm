@@ -208,9 +208,9 @@ struct FunctionDef {
   // With `unwind_cleanups`: its body has a try block or a `throw;`, and the unit declares the
   // handler runtime for them (irgen::FunctionInput::catches, #2184).
   bool catches = false;
-  // With `catches`: the class types its handlers name whose `type_info` the unit certified,
+  // With `catches`: the types its handlers name whose `type_info` the unit certified,
   // unqualified and sorted, and `std::terminate` (irgen::FunctionInput, #2454).
-  std::vector<QualType> handler_classes{};
+  std::vector<QualType> handler_types{};
   EntityId terminate = EntityId::none;
 };
 
@@ -1720,7 +1720,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   }
   input.unwind_cleanups = input.exceptions_enabled && d.unwind_cleanups && src.cleanup_resume != EntityId::none;
   input.catches = input.unwind_cleanups && d.catches;
-  input.handler_classes = d.handler_classes;
+  input.handler_types = d.handler_types;
   input.terminate = d.terminate;
   // With exceptions, irgen also tells an x86-64 Linux frame whether its body may raise one
   // (FunctionIr::throws, #1931).

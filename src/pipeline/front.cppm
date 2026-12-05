@@ -428,6 +428,27 @@ struct Runtime {
     }
     return abort_;
   }
+  // The runtime supplies these fundamental and pointer descriptors (Itanium C++ ABI §2.9.2).
+  // Register the same types for throws and value handlers, including units that only catch.
+  std::map<QualType, EntityId> nonclass_exception_types() {
+    auto& types = world.types;
+    const auto character = types.builtin(sema::Builtin::char_);
+    const auto integer = int_();
+    const auto void_type = types.builtin(sema::Builtin::void_);
+    const std::pair<QualType, std::string_view> descriptors[] = {
+        {integer, "_ZTIi"},
+        {types.pointer(character), "_ZTIPc"},
+        {types.pointer(types.add_cv(character, sema::Cv::const_)), "_ZTIPKc"},
+        {types.pointer(integer), "_ZTIPi"},
+        {types.pointer(types.add_cv(integer, sema::Cv::const_)), "_ZTIPKi"},
+        {types.pointer(void_type), "_ZTIPv"},
+        {types.pointer(types.add_cv(void_type, sema::Cv::const_)), "_ZTIPKv"},
+    };
+    std::map<QualType, EntityId> result;
+    for (const auto& [type, symbol] : descriptors)
+      result.emplace(type, declared(symbol, character, false));
+    return result;
+  }
   ir::ThrowRuntime throw_runtime() {
     // Itanium EH ABI §2.4. The type information object is opaque to this pipeline.
     const QualType size = world.types.builtin(world.target.size_type);
@@ -436,16 +457,16 @@ struct Runtime {
     const auto lang = ast::LangLinkage::c;
     const QualType destroy = world.types.pointer(world.types.function(v, std::span(&p, 1), false, lang));
     const QualType params[] = {p, p, destroy};
-    return {int_(), declared("__cxa_allocate_exception", world.types.function(p, std::span(&size, 1), false, lang), true),
+    return {declared("__cxa_allocate_exception", world.types.function(p, std::span(&size, 1), false, lang), true),
             declared("__cxa_throw", world.types.function(v, params, false, lang), true),
-            declared("_ZTIi", world.types.builtin(sema::Builtin::char_), false),
-            declared("__cxa_free_exception", world.types.function(v, std::span(&p, 1), false, lang), true)};
+            declared("__cxa_free_exception", world.types.function(v, std::span(&p, 1), false, lang), true),
+            nonclass_exception_types()};
   }
   // `destructor` is the complete-object destructor of a class built in place, or none when it is
   // trivial or the object is staged. A `keyless` descriptor is the unit's own root one; any other
   // comes from the class's table or `plain_rtti`.
   void class_throw(TranslationUnit& tu, EntityId cls, EntityId destructor, bool keyless, ast::Loc at) {
-    auto& types = tu.throw_runtime->class_type_info;
+    auto& types = tu.throw_runtime->type_info;
     const QualType type = world.types.class_type(cls);
     if (destructor != EntityId::none) tu.throw_runtime->class_destructor.emplace(type, destructor);
     if (types.contains(type)) return;
@@ -460,7 +481,7 @@ struct Runtime {
   // The `type_info` a handler of class `cls` matches against, the class's table's or `plain_rtti`'s
   // (Itanium C++ ABI §2.9.5).
   void class_handler(TranslationUnit& tu, EntityId cls, ast::Loc at) {
-    auto& types = tu.catch_runtime->class_type_info;
+    auto& types = tu.catch_runtime->type_info;
     const QualType type = world.types.class_type(cls);
     if (types.contains(type)) return;
     ast::DeclSema d{};
@@ -484,9 +505,10 @@ struct Runtime {
     // Itanium EH ABI §2.5. The unwind header crosses the runtime boundary as a pointer.
     const auto lang = ast::LangLinkage::c;
     const QualType p = vp(), v = world.types.builtin(sema::Builtin::void_);
-    return {declared("__cxa_begin_catch", world.types.function(p, std::span(&p, 1), false, lang), true),
-            declared("__cxa_end_catch", world.types.function(v, {}, false, lang), true),
-            resume()};
+    return {.begin = declared("__cxa_begin_catch", world.types.function(p, std::span(&p, 1), false, lang), true),
+            .end = declared("__cxa_end_catch", world.types.function(v, {}, false, lang), true),
+            .resume = resume(),
+            .type_info = nonclass_exception_types()};
   }
   EntityId caught_object() {
     const QualType p = vp();
@@ -1652,9 +1674,9 @@ EntityId handler_class(const sema::Types& types, const ast::Handler& handler) {
   return types.is_class(object) ? types.class_of(object) : EntityId::none;
 }
 
-// Certify the `type_info` of each class a function's handlers name, as `certify_throws` does for
-// the classes it throws: a described class's descriptor is the one its table or `plain_rtti`
-// names. A handler whose class is not certified has no type-table entry, and irgen refuses it.
+// Certify the type information named by a function's typed handlers. A described class's
+// descriptor is the one its table or `plain_rtti` names. The runtime already supplies the
+// supported nonclass descriptors for value handlers.
 template <class R>
 void certify_handlers(sema::World& world, TranslationUnit& tu, FunctionDef& f, R& runtime,
                       const std::set<EntityId>& uncertain_layouts,
@@ -1665,17 +1687,20 @@ void certify_handlers(sema::World& world, TranslationUnit& tu, FunctionDef& f, R
       const EntityId cls = handler_class(world.types, handler);
       if (cls != EntityId::none && described_exception_classes.contains(cls) && !uncertain_layouts.contains(cls)) {
         runtime.class_handler(tu, cls, ast::Loc{f.item, node.offset()});
-        f.handler_classes.push_back(world.types.class_type(cls));
+        f.handler_types.push_back(world.types.class_type(cls));
         if (handler.parameter.id != ast::NodeId::none && tu.catch_runtime->object == EntityId::none)
           tu.catch_runtime->object = runtime.caught_object();
+      } else if (handler.kind == ast::HandlerKind::typed && !world.types.is_reference(handler.type)) {
+        const auto type = sema::Types::unqualified(world.types.canonical(handler.type));
+        if (tu.catch_runtime->type_info.contains(type)) f.handler_types.push_back(type);
       }
     }
     node.for_each_child(visit);
   };
   collect(ast::Red(world.ins.ast, f.body.tree, f.body_offset));
-  std::ranges::sort(f.handler_classes);
-  const auto [first, last] = std::ranges::unique(f.handler_classes);
-  f.handler_classes.erase(first, last);
+  std::ranges::sort(f.handler_types);
+  const auto [first, last] = std::ranges::unique(f.handler_types);
+  f.handler_types.erase(first, last);
 }
 
 // Whether a body has a try block or a rethrow ([except.pre], [expr.throw]/4).

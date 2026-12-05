@@ -84,14 +84,13 @@ def main():
             check_authored_frames(*read_unwind(output))
             run_hosted(output)
 
-        # Outside the hosted handler's shape, Linux lowers try blocks with catch (...) (#2184) and
-        # class reference handlers (#2454) through landing pads, and refuses the other handlers
-        # (#89). arm64 Darwin retains them all (PARITY: #1930).
+        # Outside the hosted handler's shape, Linux lowers catch (...) and supported typed handlers
+        # through landing pads. arm64 Darwin retains them all (PARITY: #1930).
         scope = sorted((fixtures / 'scope').glob('*.cpp'))
         linux_scope = {
             'call-in-handler': None,
-            'multiple-handlers': 'of a type other than a class object, class reference or catch (...)',
-            'short-handler': 'of a type other than a class object, class reference or catch (...)',
+            'multiple-handlers': None,
+            'short-handler': 'of a type without native handler support',
             'static-inline-callee': None,
         }
         assert {source.stem for source in scope} == linux_scope.keys(), scope
@@ -104,6 +103,8 @@ def main():
                 metadata = run(readelf, '--wide', '--section-headers', '--relocs', 'lowered.o').stdout
                 for expected in ('.gcc_except_table', '__cxa_begin_catch', '__cxa_end_catch'):
                     assert expected in metadata, (source, expected, metadata)
+                if source.stem == 'multiple-handlers':
+                    assert '_ZTIi' in metadata, metadata
                 continue
             blocked = run(*flags, '-c', source, '-o', 'retained.o', status=1)
             assert reason in blocked.stderr, (source, blocked.stderr)

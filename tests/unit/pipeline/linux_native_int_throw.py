@@ -126,9 +126,13 @@ def main():
                     metadata = run(readelf, '--wide', '--relocs', scope / 'scope.o').stdout
                     assert '__cxa_rethrow' in metadata, metadata
                     continue
-                if name == 'retained-handler' and target == LINUX:
-                    # Linux lowers a try block with one catch (...) (#2184); typed handlers are #89.
-                    reason = 'of a type other than a class object, class reference or catch (...)'
+                if target == LINUX and name in ('pointer', 'retained-handler'):
+                    compile_object(source, 'scope.o', target=target)
+                    metadata = run(readelf, '--wide', '--sections', '--relocs', scope / 'scope.o').stdout
+                    symbols = ('_ZTIPi', '__cxa_throw') if name == 'pointer' else (
+                        '_ZTIi', '__cxa_throw', '__cxa_begin_catch', '__cxa_end_catch')
+                    assert all(symbol in metadata for symbol in symbols), metadata
+                    continue
                 compile_object(source, 'scope.o', target=target, rejection=reason)
             compile_object(fixtures / 'scope/normal-only.cpp', 'normal.o', target=target)
         compile('-fsyntax-only', fixtures / 'native/authored.cpp', target=DARWIN)

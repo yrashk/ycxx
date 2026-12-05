@@ -2059,6 +2059,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the same shape without the new feature.
   - Learned on #2184.
 
+- **A by-value exception handler needs its own object.** An integer catch receives the address
+  of the exception object from the runtime, while an ordinary pointer catch receives the
+  adjusted pointer value. Copy the integer or the pointer into separate local storage.
+  Reassign the parameter and rethrow in the regression so the outer handler must see the
+  original exception. Use each handler's type descriptor even in a unit that only catches.
+  - Learned on #2665.
+
 - **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
   whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed
   in C++17. libycxx's mutex uses that form, so four headers stopped on it (#1293).
