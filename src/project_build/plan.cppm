@@ -13,7 +13,6 @@ import ycxx.build.rule_compilers;
 import ycxx.build.rule_protocol;
 import ycxx.ast.target;
 import ycxx.hash;
-import ycxx.pipeline;
 import ycxx.pp;
 import ycxx.proposals;
 
@@ -75,6 +74,13 @@ struct ProjectPlan {
   std::vector<HostExecutablePlan> host_executables = {};
 };
 
+struct UnknownManifestField {
+  SourceRange range;
+  std::string message;
+  std::string help;
+  std::string snapshot{};
+};
+
 struct RuleInputPlan {
   ProjectPlan producers;
   std::vector<ArtifactInputPlan> inputs;
@@ -131,7 +137,7 @@ std::expected<PlanInspection, std::string> inspect_project(
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
     std::optional<Fp128>* definition = nullptr, ProjectWatchState* watch = nullptr,
-    std::string_view native_triple = {}, std::optional<pipeline::Message>* diagnostic = nullptr);
+    std::string_view native_triple = {}, std::optional<UnknownManifestField>* diagnostic = nullptr);
 std::expected<RulePackageRef, std::string> capability_package(std::string_view package);
 std::expected<RulePackagePlan, std::string> plan_rule_package(
     const std::filesystem::path& cwd, const RulePackageRef& package, std::string_view sdk_header,
@@ -188,15 +194,9 @@ std::string path_text(const fs::path& path) {
   return path.generic_string<char>();
 }
 
-struct FieldProblem {
-  SourceRange range;
-  std::string message;
-  std::string help;
-};
-
 struct PlanningError {
   std::string message;
-  std::optional<FieldProblem> field{};
+  std::optional<UnknownManifestField> field{};
 };
 
 struct WatchObservations {
@@ -275,7 +275,7 @@ void check_fields(const TargetDecl& decl, std::initializer_list<std::string_view
     const auto at = val.field_name->location;
     auto help = suggestion.empty() ? std::string{} : std::format("did you mean '{}'?", suggestion);
     throw PlanningError{std::format("build.ycxx:{}:{}: {}", at.line, at.column, text),
-                        FieldProblem{*val.field_name, std::move(text), std::move(help)}};
+                        UnknownManifestField{*val.field_name, std::move(text), std::move(help)}};
   }
 }
 
@@ -1729,7 +1729,7 @@ std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::s
                                                    WatchObservations* watch, PlanInspection* inspection,
                                                    std::span<const RuleExpansion> expansions,
                                                    std::optional<Fp128>* definition, std::string_view native_triple,
-                                                   std::optional<pipeline::Message>* diagnostic = nullptr) {
+                                                   std::optional<UnknownManifestField>* diagnostic = nullptr) {
   if (definition) definition->reset();
   std::error_code ec;
   const auto root = fs::absolute(cwd, ec).lexically_normal();
@@ -1740,18 +1740,8 @@ std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::s
     return Planner(root, manifest, watch, inspection, expansions, native_triple).run(target);
   } catch (PlanningError& error) {
     if (diagnostic && error.field) {
-      const auto& field = *error.field;
-      const pipeline::LineTable lines(snapshot);
-      const auto first = lines.line_column(static_cast<std::uint32_t>(field.range.first));
-      const auto end = lines.line_column(static_cast<std::uint32_t>(field.range.end));
-      const auto begin_of_line = lines.start_of(first.line);
-      const auto end_of_line = snapshot.find_first_of("\r\n", begin_of_line);
-      *diagnostic = pipeline::Message{
-          .offset = static_cast<std::uint32_t>(field.range.first), .text = field.message,
-          .where = std::format("build.ycxx:{}:{}", first.line, first.column),
-          .source = pipeline::DiagnosticSource{"build.ycxx", first, end,
-                                               snapshot.substr(begin_of_line, end_of_line - begin_of_line)},
-          .code = "build.unknown_field", .help = field.help};
+      error.field->snapshot = std::move(snapshot);
+      *diagnostic = std::move(error.field);
     }
     return std::unexpected(std::move(error.message));
   }
@@ -1806,7 +1796,7 @@ std::expected<PlanInspection, std::string> inspect_project(
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const fs::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
     std::optional<Fp128>* definition, ProjectWatchState* watch, std::string_view native_triple,
-    std::optional<pipeline::Message>* diagnostic) {
+    std::optional<UnknownManifestField>* diagnostic) {
   using PlanResult = std::variant<ProjectPlan, RuleDemand>;
   WatchObservations observed;
   auto result = [&]() -> std::expected<PlanResult, std::string> {
