@@ -16,6 +16,7 @@ from tests.driver.discover import kind_of
 KINDS = {'accept', 'reject', 'pp', 'run'}
 PASSING = {'PASS', 'XPASS'}
 OUTCOMES = PASSING | {'FAIL', 'XFAIL', 'UNSUPPORTED'}
+BUILD_REVISION = re.compile(r'\(git ([0-9a-f]{9,40})(-dirty)?, \d{4}-\d{2}-\d{2}\)\Z')
 
 
 def inventory(repo):
@@ -72,6 +73,13 @@ def collect(repo, paths, host, revision):
         if (meta.get('compiler under test'), meta.get('target host'), meta.get('revision'), meta.get('dirty')) != (
                 'ycxx', host, revision, False):
             raise ValueError(f'{path}: expected a clean ycxx run for {host} at {revision}')
+        build = BUILD_REVISION.search(meta.get('ycxx') or '')
+        if build:
+            compiler_revision, compiler_dirty = build.groups()
+            if compiler_dirty:
+                raise ValueError(f'{path}: compiler was built from a dirty checkout at {compiler_revision}')
+            if not revision.startswith(compiler_revision):
+                raise ValueError(f'{path}: compiler revision {compiler_revision} does not match {revision}')
         for result in report['tests']:
             name = result['name']
             if not name.startswith('draft/'):

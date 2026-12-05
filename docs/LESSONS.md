@@ -1776,6 +1776,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   pass count unchanged. Join every draft test to a result from the same CI revision and target,
   and count `PASS` and `XPASS` from the report. Display the measured revision beside the score.
 
+- **A test checkout and its compiler binary can have different revisions.** Switching to a merge
+  commit leaves the candidate executable on disk. The test driver records the checkout revision
+  and the compiler's version separately.
+  - Do: rebuild the compiler at the measured revision and compare its reported revision against
+    each shard's checkout revision. A clean test checkout can still use a stale or dirty binary.
+  - Learned on #2486.
+
 - **An example can name the diagnostic line in another comment.** In [basic.scope.class]/1,
   `error at #1` appears on the line that instantiates a template, and `#1` labels the declaration
   that must be diagnosed. All three compilers reported the declaration line, while the generated
