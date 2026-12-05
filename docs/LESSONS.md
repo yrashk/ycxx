@@ -2738,3 +2738,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: record the distinct path, ledger anchors, concrete regression, and tested commit. Check
     each applicable surface before counting the path as verified.
   - Learned on #2556.
+
+- **Effect budget checks can stop before counting calls.** A callee can supply no finite limit,
+  and the checker can encounter a `goto` or `switch` before it can verify the caller's limit.
+  - Do: carry the limiting contract into both reports. Point at the callee contract or the
+    control-flow keyword and give help specific to the reason the check stopped.
+  - Learned on #2590.

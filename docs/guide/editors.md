@@ -29,10 +29,11 @@ Linux or AArch64 Linux. YCXX:
 
 - checks registered resource policies across branches and loops
 - ends shared borrows after their last reachable use
-- verifies declared effect bounds and usage grades across direct calls in checked sources and
+- verifies declared effects and per-call limits across direct calls in checked sources and
   explicit objects
-- shows the earlier use of a consumed resource and explains effect budgets as a limit per call,
-  with the contract and contributing calls when their locations are available
+- shows the earlier use of a consumed resource and explains per-call effect limits, with the
+  contract and contributing calls where available. If a called function supplies no finite limit,
+  the diagnostic points to that declaration too.
 
 Applications can compose typed C++ declarations and reflection annotations.
 
