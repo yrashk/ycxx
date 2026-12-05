@@ -3519,6 +3519,11 @@ public:
       // A placeholder parameter's default deduces its type as an argument does.
       QualType dt = t;
       if (p.placeholder != ast::Placeholder::none && e.ok()) dt = sema::Types::unqualified(s_->rvalue(e).type());
+      // A value that does not depend on the parameters, for a parameter whose type does
+      // (`enable_if_t<C<T>, int> = 0`, `T N = 0`), keeps its own type: it is converted once the
+      // earlier arguments give the parameter its type ([temp.param]/16, [temp.arg.nontype]/1).
+      else if (e.ok() && s_->types().is_dependent(t) && !s_->dependent(e) && !s_->types().is_class(e.type()))
+        dt = sema::Types::unqualified(s_->rvalue(e).type());
       auto v = s_->types().is(dt, Builtin::bool_) ? negated_template_variable(e) : std::nullopt;
       if (!v) v = template_value(e, dt);
       if (!v) {
@@ -5603,11 +5608,18 @@ public:
     return member_alias_type && in_template_value_argument_ && !s_->unevaluated;
   }
 
-  // A default's conditional whose condition is a recorded operator form (`!C<T>`, `N > 2`) and
-  // whose alternatives are integral or same-enumeration constants: a `VDepConditional` (#1779).
+  // A declaration's conditional whose condition is a recorded operator form (`!C<T>`, `N > 2`)
+  // and whose alternatives have one integral or enumeration type, or integral types: a
+  // `VDepConditional` (#1779). An alternative is a constant, a named variable or a recorded
+  // dependent form (`sizeof(T) * E` in `<span>`'s `as_bytes`, #209).
   void record_dependent_conditional(Ex result, Ex cond, Ex t, Ex f) {
-    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result) || !recorded_dependent_value(cond)) return;
-    if (s_->dependent(t) || s_->dependent(f)) return;
+    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result) || !s_->dependent(cond)) return;
+    // A nested recorded conditional has its own type, though its node's type is dependent
+    // while its condition's is.
+    for (Ex* e : {&t, &f})
+      if (auto formed = recorded_dependent_value(*e); formed && s_->ins().values.is<ast::VDepConditional>(formed->value))
+        e->info.type = s_->ins().values.get<ast::VDepConditional>(formed->value).type;
+    if (s_->types().is_dependent(t.type()) || s_->types().is_dependent(f.type())) return;
     // The alternatives' type, or their common integral type ([expr.cond]/7).
     const QualType a = s_->types().canonical(sema::Types::unqualified(t.type()));
     const QualType b = s_->types().canonical(sema::Types::unqualified(f.type()));
@@ -5617,9 +5629,15 @@ public:
       type = s_->types().canonical(s_->integral_common_type(t, f));
     }
     if (!s_->types().is_integral(type) && !s_->types().is_enum(type)) return;
-    auto c = recorded_dependent_value(cond);
+    auto c = dependent_operand(cond);  // a recorded form, or a template parameter (`E ? E : 1`)
+    if (!c) return;
     auto x = dependent_operand(t), y = dependent_operand(f);
-    if (!x || !y || !s_->ins().values.is<ast::VInt>(x->value) || !s_->ins().values.is<ast::VInt>(y->value)) return;
+    const auto alternative = [&](Ex e, const std::optional<ast::TemplateArg>& operand) {
+      if (!operand) return false;
+      if (s_->dependent(e)) return true;  // its recorded form
+      return s_->ins().values.is<ast::VInt>(operand->value) || s_->ins().values.is<ast::VEntity>(operand->value);
+    };
+    if (!alternative(t, x) || !alternative(f, y)) return;
     const std::array operands{*c, *x, *y};
     dependent_values_.insert_or_assign(
         result.id, s_->ins().intern_value(ast::VDepConditional{type, s_->ins().intern_seq(std::span<const ast::TemplateArg>(operands))}));
@@ -5765,7 +5783,9 @@ public:
     std::optional<QualType> type;
     std::optional<Ex> bound;
     bool literal_arithmetic_bound = false;
-    std::optional<Ex> placement;
+    // new-placement ([expr.new]/1): `( expression-list )`, the allocation function's arguments after
+    // the size.
+    std::vector<Ex> placement;
     bool excluded = false;
     if (is(Tk::l_paren)) {
       u32 past = i_ + past_parentheses(0);
@@ -5786,16 +5806,21 @@ public:
         }
       }
       if (!type) {
-        if (!is(Tk::r_paren)) {
-          int saved = std::exchange(angle_, 0);
-          placement = is(Tk::l_brace) ? s_->braced_argument(braced_init_list()) : assignment_expression();
-          angle_ = saved;
-        }
-        if (!placement || is(Tk::comma)) {
-          excluded = true;  // only one placement argument
+        if (is(Tk::r_paren)) {
+          excluded = true;  // an empty expression-list
           i_ = past;
-        } else if (!expect(Tk::r_paren) || !placement->ok()) {
-          return {NodeId::none, begin, pos()};
+        } else {
+          int saved = std::exchange(angle_, 0);
+          do {
+            // [temp.variadic]/5: an initializer-clause can be the pattern of a pack expansion.
+            auto part = expandable([&] {
+              return is(Tk::l_brace) ? s_->braced_argument(braced_init_list()) : assignment_expression();
+            });
+            placement.insert(placement.end(), part.begin(), part.end());
+          } while (accept(Tk::comma));
+          angle_ = saved;
+          if (!expect(Tk::r_paren) || std::ranges::any_of(placement, [](const Ex& e) { return !e.ok(); }))
+            return {NodeId::none, begin, pos()};
         }
         if (accept(Tk::l_paren)) {
           type = type_id(/*placeholder_ok=*/true);
@@ -5856,7 +5881,7 @@ public:
       angle_ = saved;
       if (!expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
     }
-    if (excluded || (placement && bound)) {
+    if (excluded) {
       s_->diag(begin, Diag::not_supported, Tk::kw_new);
       return {NodeId::none, begin, pos()};
     }
@@ -5873,18 +5898,19 @@ public:
       if (!t) return {NodeId::none, begin, pos()};
       type = s_->types().add_cv(*t, sema::Types::cv(*type));
     }
-    Ex result = bound ? s_->new_array(*type, *bound, literal_arithmetic_bound, args, braces.get(), begin, pos())
+    Ex result = bound ? s_->new_array(*type, *bound, literal_arithmetic_bound, args, braces.get(), begin, pos(), placement)
                       : s_->new_object(*type, args, braces.get(), begin, pos(), placement);
     if (writing_constraint_atom_ && result.ok()) record_written_new(result, *type, bound, placement, args, braces.get());
     return result;
   }
 
   void record_written_new(Ex result, QualType type, const std::optional<Ex>& bound,
-                          const std::optional<Ex>& placement, const std::optional<std::vector<Ex>>& args,
+                          std::span<const Ex> placement, const std::optional<std::vector<Ex>>& args,
                           const sema::Braced* braces) {
     const auto count = bound ? written_atom(*bound) : ConstId::none;
-    const auto place = placement ? written_atom(*placement) : ConstId::none;
-    if ((bound && count == ConstId::none) || (placement && place == ConstId::none)) return;
+    std::vector<ConstId> places;
+    for (const Ex& argument : placement) places.push_back(written_atom(argument));
+    if ((bound && count == ConstId::none) || std::ranges::contains(places, ConstId::none)) return;
     std::vector<ConstId> initializers;
     if (args)
       for (const auto& argument : *args) initializers.push_back(written_atom(argument));
@@ -5894,7 +5920,8 @@ public:
     if (std::ranges::contains(initializers, ConstId::none)) return;
     const bool global = r_->tokens[begin_ + result.begin].kind == Tk::coloncolon;
     written_operators_.insert_or_assign(result.id, s_->ins().intern_value(ast::VWrittenNew{
-        type, count, place, s_->ins().intern_seq(std::span<const ConstId>(initializers)),
+        type, count, s_->ins().intern_seq(std::span<const ConstId>(places)),
+        s_->ins().intern_seq(std::span<const ConstId>(initializers)),
         u8(braces ? 2 : args ? 1 : 0), global}));
   }
 

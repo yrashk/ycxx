@@ -117,6 +117,43 @@ class Fixtures(unittest.TestCase):
                     self.assertIn('unexpected error', check('FAIL'))
                     reject.rename(primary)
 
+    def test_draft_units_track_textual_headers_and_build_header_units(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.run.cpp'
+            header = '// DRAFT-UNIT: imported.h @header\n'
+            consumer = '// DRAFT-UNIT: consumer.cpp\n'
+            source = chapter / 'consumer.cpp'
+            (chapter / 'imported.h').write_text('inline constexpr int imported = 7;\n')
+            (chapter / 'textual.h').write_text('#error expected textual error //! error\n')
+            for name in toolchain.ORACLES:
+                compiler = self.compilers[name]
+                if not compiler.available:
+                    continue
+                ctx = kinds.Ctx(REPO, compiler, self.compilers, 'clang', self.ctx.work, self.ctx.timeout)
+
+                def check(want):
+                    test, = discover.discover(root)
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, want, output)
+                    return test
+
+                with self.subTest(compiler=name):
+                    source.write_text('import "imported.h";\nint main() { return imported; }\n')
+                    primary.write_text(header + consumer + '// EXIT: 7\n')
+                    test = check('PASS')
+                    self.assertEqual(state.affected(['tests/draft/imported.h'], [test])[0], [test])
+                    primary.write_text(consumer + header + '// EXIT: 7\n')
+                    check('FAIL')
+                    reject = primary.rename(chapter / 'example.reject.cpp')
+                    reject.write_text('// DRAFT-UNIT: textual.h @include\n' + consumer)
+                    source.write_text('#include "textual.h"\n')
+                    test = check('PASS')
+                    self.assertEqual(state.affected(['tests/draft/textual.h'], [test])[0], [test])
+                    reject.rename(primary)
+
     def test_preprocess_expectations_use_tokens_and_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -137,6 +174,32 @@ class Fixtures(unittest.TestCase):
             check('"//! error"\n// PP-EXPECT: "//! error"\n', 'PASS')
             check('#error expected //! error\n// PP-EXPECT:\n', 'PASS')
             check('#error unexpected\n// PP-EXPECT:\n', 'FAIL')
+
+    def test_draft_preprocess_parts_check_each_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.pp.cpp'
+            first = chapter / 'example.part-1.cpp'
+            second = chapter / 'example.part-2.cpp'
+            primary.write_text(f'// DRAFT-PART: {first.name}\n// DRAFT-PART: {second.name}\n')
+            first.write_text('#error expected //! error\n// PP-EXPECT:\n')
+            second.write_text('#define TOKEN 42\nTOKEN\n// PP-EXPECT: 42\n')
+            test, = discover.discover(root)
+            self.assertEqual(state.affected([f'tests/draft/{second.name}'], [test])[0], [test])
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'PASS', output)
+            self.assertIn(first.name, output)
+            self.assertIn(second.name, output)
+            second.write_text('#define TOKEN 41\nTOKEN\n// PP-EXPECT: 42\n')
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'FAIL', output)
+            self.assertIn('-E output differs from PP-EXPECT', output)
+            second.write_text('#define TOKEN 42\nTOKEN\n')
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'UNRESOLVED', output)
+            self.assertIn(f'{second.name}: a preprocessing part needs PP-EXPECT', output)
 
 
 class Parts(unittest.TestCase):

@@ -1922,6 +1922,40 @@ auto ItemAnalysis::member_declared(NameId n, std::optional<QualType> function, b
   return false;
 }
 
+// [basic.stc.dynamic.allocation]/1, [basic.stc.dynamic.deallocation]/2: any other global allocation
+// function returns `void*` and takes `size_t` first, and any other deallocation function returns
+// `void` and takes `void*` first; a new-placement supplies the further parameters ([expr.new]).
+// Deallocation stays nonthrowing. Shapes that only the reserved or tagged rules admit stay theirs:
+// two parameters ending in `void*`, or a final `const std::nothrow_t&` without `noexcept`.
+namespace {
+bool placement_allocation_signature(sema::World& world, std::string_view name, QualType written) {
+  const bool allocating = sema::is_allocating_name(name);
+  if (!allocating && !sema::is_deallocation_name(name)) return false;
+  auto& types = world.types;
+  if (types.is_dependent(written)) return false;
+  const sema::TypeRec fn = types.rec(types.canonical(written));
+  if (fn.kind != sema::TypeKind::function || fn.linkage != LangLinkage::cxx || fn.fn_cv != sema::Cv::none ||
+      fn.fn_ref != ast::RefQual::none || fn.params.size() < 2 || (!allocating && !fn.fn_noexcept))
+    return false;
+  const QualType void_type = types.builtin(sema::Builtin::void_);
+  const QualType void_pointer = types.pointer(void_type);
+  if (fn.inner != (allocating ? void_pointer : void_type) ||
+      types.canonical(fn.params.front()) != (allocating ? types.builtin(world.target.size_type) : void_pointer))
+    return false;
+  if (fn.params.size() == 2 && !fn.variadic && types.canonical(fn.params.back()) == void_pointer) return false;
+  const sema::TypeRec last = types.rec(types.canonical(fn.params.back()));
+  if (!fn.fn_noexcept && last.kind == sema::TypeKind::reference && types.rec(last.inner).kind == sema::TypeKind::class_) {
+    const sema::EntityRec& tag = world.entities.rec(types.rec(last.inner).entity);
+    if (world.ins.names.spelling(tag.name) == "nothrow_t" && tag.scope != EntityId::none) {
+      const sema::EntityRec& ns = world.entities.rec(tag.scope);
+      if (ns.kind == sema::EntityKind::namespace_ && ns.scope == EntityId::none && world.ins.names.spelling(ns.name) == "std")
+        return false;
+    }
+  }
+  return true;
+}
+}  // namespace
+
 auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::Declarator& d, LangLinkage lang, std::string_view name) -> bool {
   auto unsupported = [&] {
     s_.diag(d.name_at, Diag::allocation_declaration, d.name);
@@ -1933,11 +1967,17 @@ auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::
 
   auto& world = s_.world();
   if (world.matches_reserved_placement_function(name, d.type)) return defaults_allowed(d.params, true, d.name);
-  if (spec.is_inline || spec.is_constexpr) return unsupported();
-  if (!world.matches_tagged_allocation_function(name, d.type, d.has_noexcept)) {
-    if (!world.matches_allocation_function(name, d.type)) return unsupported();
+  if (world.matches_allocation_function(name, d.type)) {
+    if (spec.is_inline || spec.is_constexpr) return unsupported();
     return defaults_allowed(d.params, true, d.name);
   }
+  // [replacement.functions]/3: a replaceable function is not inline. Other placement functions
+  // may be, but a constexpr one is not supported yet.
+  if (spec.is_constexpr || (spec.is_inline && world.replaceable_allocation_function(name, d.type)))
+    return unsupported();
+  if (!world.matches_tagged_allocation_function(name, d.type, d.has_noexcept) &&
+      !placement_allocation_signature(world, name, d.type))
+    return unsupported();
   // [over.oper.general]/5 and [basic.stc.dynamic.allocation]/1: a tagged overload can use
   // ordinary default arguments, with the sole restriction on the allocation size parameter.
   if (sema::is_allocating_name(name) && !d.params.empty()) {
@@ -3733,8 +3773,9 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     stmts.push_back(sema::Sema::at(stmt, 0));
   };
   if (rec.vbase_layout)
-    for (std::size_t k = 0; k < rec.vbase_layout->virtual_bases.size(); ++k) {
-      const EntityId base = rec.vbase_layout->virtual_bases[k];
+    for (const EntityId base : rec.vbase_layout->construction_order) {
+      const auto& order = rec.vbase_layout->virtual_bases;
+      const auto k = std::size_t(std::ranges::find(order, base) - order.begin());
       const auto direct = std::ranges::find_if(rec.bases, [&](const sema::BaseRec& b) { return b.virtual_ && b.cls == base; });
       base_init(base, direct != rec.bases.end() ? u32(rec.fields.size() + (direct - rec.bases.begin()))
                                                 : u32(rec.fields.size() + rec.bases.size() + k));

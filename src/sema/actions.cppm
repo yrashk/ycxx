@@ -5486,6 +5486,7 @@ public:
   // A disengaged result is a list conversion this slice does not classify.
   std::optional<Ics> list_ics(const Braced& list, QualType parameter);
   std::optional<Ics> empty_list_ics(QualType object);
+  std::optional<Ics> list_constructor_ics(const Braced& list, QualType object);
 
   static Ics implicit_object_rank(const TypeRec& function, Cv object_cv, bool object_rvalue) {
     if (!cv_within(object_cv, function.fn_cv)) return {};
@@ -6950,7 +6951,9 @@ public:
       return types().is_void(pointee) || types().is_function(pointee) || require_complete(pointee, at_);
     }
     if (!require_complete(object, at_)) return false;
-    if (!types().is_class(object)) return true;
+    // A reference handler binds to the exception object itself ([except.handle]/15–16); a class
+    // object handler copy-initializes its own object, which is not supported yet (#89).
+    if (!types().is_class(object) || types().is_reference(type)) return true;
     diag(at_, Diag::not_supported, lex::Tk::kw_catch);
     return false;
   }
@@ -7130,7 +7133,15 @@ public:
 
   // [expr.new]: initialize the object after the call to the global allocation function.
   Ex new_object(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end,
-                std::optional<Ex> placement);
+                std::span<const Ex> placement);
+
+  // [expr.new]: the call of the allocation function `name` selected by overload resolution for the
+  // size and the new-placement's arguments, or a failure. Only a global function qualifies.
+  Ex placement_allocation_call(std::string_view name, Ex size, std::span<const Ex> placement, u32 begin);
+
+  // [expr.new]/28: the placement deallocation function whose parameters after the first are those
+  // of `allocation`'s, when lookup finds exactly one; none otherwise.
+  EntityId matching_placement_deallocation(EntityId allocation, bool array);
 
   // [expr.delete]: cv-qualifiers are ignored when passing the address to the global deallocator.
   Ex delete_object(Ex e, u32 begin, u32 end);
@@ -7173,7 +7184,7 @@ public:
   bool arithmetic_array_bound(Ex bound, bool clang_wide);
 
   Ex new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const std::optional<std::vector<Ex>>& args,
-               const Braced* braces, u32 begin, u32 end);
+               const Braced* braces, u32 begin, u32 end, std::span<const Ex> placement = {});
 
   Ex delete_array(Ex operand, u32 begin, u32 end) {
     Ex fail{NodeId::none, begin, end};

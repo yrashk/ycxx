@@ -1173,6 +1173,26 @@ auto Sema::empty_list_ics(QualType object) -> std::optional<Ics> {
   return Ics{true, Ics::user_defined};
 }
 
+// [over.ics.list]/7, [over.match.list]/1.2: a class whose list-initialization selects no
+// initializer-list constructor converts the list by the constructor it selects, a user-defined
+// conversion. Where `constructor_ics` cannot tell without deduction (a class template
+// specialization, constructor templates, or class-valued clauses, as `std::pair`'s
+// `{k, Counted(v)}`), a trial copy-list-initialization decides, as `converting_constructor_ics`
+// does for one argument. A failure it cannot classify leaves the list unranked. The demands the
+// trial made are discarded: the initialization it stands for is not performed.
+auto Sema::list_constructor_ics(const Braced& list, QualType object) -> std::optional<Ics> {
+  if (types().is_dependent(object) ||
+      std::ranges::any_of(list.clauses, [&](const Braced::Clause& c) { return c.list || !c.expr.ok() || dependent(c.expr); }))
+    return std::nullopt;
+  const auto demanded = demands.size();
+  const PointerConversion r =
+      trial_initialization([&] { return list_init(object_unqualified(object), list, Construction::copy_list); });
+  demands.erase(demands.begin() + static_cast<std::ptrdiff_t>(demanded), demands.end());
+  if (r == PointerConversion::yes) return Ics{true, Ics::user_defined};
+  if (r == PointerConversion::no) return Ics{};
+  return std::nullopt;
+}
+
 auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics> {
   const bool flat = std::ranges::none_of(list.clauses, [](const Braced::Clause& c) { return c.list || c.designated; });
   const QualType object = types().referee(parameter);
@@ -1218,7 +1238,19 @@ auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics
       if (auto by_default = empty_list_ics(object)) return by_default;
     std::vector<Ex> args;
     for (const Braced::Clause& c : list.clauses) args.push_back(c.expr);
-    return constructor_ics(args, object, Construction::copy_list);
+    if (auto by_constructor = constructor_ics(args, object, Construction::copy_list)) return by_constructor;
+    return list_constructor_ics(list, object);
+  }
+  // The same with a class-valued clause, unless the list is a single clause of the class or a
+  // derived class, which converts as that clause does ([over.ics.list]/2).
+  if (types().is_class(object) && has_user_ctors(object) &&
+      std::ranges::none_of(list.clauses, &Braced::Clause::designated) &&
+      !(list.clauses.size() == 1 && !list.clauses.front().list && list.clauses.front().expr.ok() &&
+        types().is_class(list.clauses.front().expr.type()) &&
+        (same_unqualified(list.clauses.front().expr.type(), object) || base_depth(list.clauses.front().expr.type(), object)))) {
+    if (types().is_reference(parameter) && !types().rec(parameter).rvalue_ref && object_cv(object) != Cv::const_)
+      return Ics{};
+    return list_constructor_ics(list, object);
   }
   // [over.ics.list]/10: a scalar from `{}` is the identity conversion, from `{e}` e's conversion.
   // Narrowing does not affect the sequence; it makes the selected initialization ill-formed.
@@ -1238,7 +1270,16 @@ auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics
   // its field, a nested list by its own list-initialization; the field conversions establish
   // viability, and neither their ranks nor narrowing rank the list.
   const EntityId entity = types().class_of(object);
-  if (w_->entities.rec(entity).templ != EntityId::none) return std::nullopt;
+  const bool single_class_clause = list.clauses.size() == 1 && !list.clauses.front().list &&
+                                   list.clauses.front().expr.ok() && types().is_class(list.clauses.front().expr.type());
+  // A class template specialization, its constructors or fields known once it is instantiated:
+  // the trial list-initialization instantiates it and decides.
+  if (w_->entities.rec(entity).templ != EntityId::none) {
+    if (single_class_clause) return std::nullopt;
+    if (types().is_reference(parameter) && !types().rec(parameter).rvalue_ref && object_cv(object) != Cv::const_)
+      return Ics{};
+    return list_constructor_ics(list, object);
+  }
   const ClassRec* record = class_rec(entity);
   if (!record || record->union_ || record->closure || record->user_ctors || !record->bases.empty() ||
       !std::ranges::all_of(record->fields, [&](const FieldRec& f) {
@@ -1901,14 +1942,11 @@ auto Sema::operand_throwing(Ex operand, bool result_destroyed) -> Throwing {
     }
     if (node.is<ast::AssignmentCall>()) return function_throwing(node.get<ast::AssignmentCall>().function);
     if (node.is<ast::CtorCall>()) return function_throwing(node.get<ast::CtorCall>().ctor);
-    // [except.spec], [expr.new]: array allocation calls the usual global operator new[], which
-    // syntax-only analysis selects without naming it. The visitor still checks the operands.
-    if (node.is<ast::NewArray>()) {
-      const EntityId allocation = node.get<ast::NewArray>().allocation;
-      return function_throwing(allocation != EntityId::none
-                                   ? allocation
-                                   : w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity);
-    }
+    // [except.spec], [expr.new]: array allocation calls its operator new[], a child call the
+    // visitor checks with the operands, or the usual global one where syntax-only analysis
+    // selects it without naming it.
+    if (node.is<ast::NewArray>() && node.get<ast::NewArray>().allocation.id == NodeId::none)
+      return function_throwing(w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity);
     if (node.is<ast::DeleteObject>()) {
       // [expr.unary.noexcept]: the destructor is potentially invoked, then the deallocation.
       const auto d = node.get<ast::DeleteObject>();
