@@ -150,9 +150,25 @@ std::optional<DiagnosticSource> SourceLocations::tokens(std::size_t first, std::
   if (first >= region_.locs.size() || last >= region_.locs.size() || last < first) return std::nullopt;
   auto a = region_.site(first);
   auto b = region_.site(last);
-  bool written = a.file == b.file && a.offset <= b.offset && region_.locs[first].expansion == 0 &&
-                 region_.locs[last].expansion == 0;
-  if (!written) b = a;
+  if (a.file != b.file || a.offset > b.offset) return range(a, a, false);
+  const bool written = region_.locs[first].expansion == 0 && region_.locs[last].expansion == 0;
+  if (!written) {
+    // A range can span authored tokens and macro invocation sites even when it cannot be edited.
+    // Only preserve the extent if the projected tokens follow the written source in order.
+    auto previous = a.offset;
+    for (std::size_t token = first + 1; token < last; ++token) {
+      const auto site = region_.site(token);
+      if (site.file != a.file || site.offset < previous || site.offset > b.offset) return range(a, a, false);
+      previous = site.offset;
+    }
+    // Expansion closing offsets are in the invocation's physical file, including a call
+    // whose macro name came from another macro's replacement list.
+    for (auto id = region_.locs[last].expansion; id != 0; id = region_.expansions[id].parent) {
+      const auto& expansion = region_.expansions[id];
+      if (expansion.kind == pp::ExpansionKind::function && expansion.operand_a != 0)
+        b.offset = std::max(b.offset, expansion.operand_a - 1);
+    }
+  }
   return range(a, b, written);
 }
 

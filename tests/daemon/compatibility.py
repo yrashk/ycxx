@@ -4347,7 +4347,7 @@ int main() {
 
 def over_width_bit_field_diagnostics(world):
     scope = world.scope
-    (scope / 'bit-field-diagnostic.cpp').write_text('struct Record { unsigned value : 40; };\n')
+    (scope / 'bit-field-diagnostic.cpp').write_text('struct Record {\n  unsigned value : (20 + 20);\n};\n')
     for target in (LINUX, DARWIN):
         for args in ((), ('-w',), ('-Werror',), ('-Wno-bitfield-width',), ('-Wbitfield-width',),
                      ('-Werror=bitfield-width',), ('-Werror', '-Wno-error=bitfield-width'), ('-pedantic-errors',)):
@@ -4369,6 +4369,11 @@ def over_width_bit_field_diagnostics(world):
                     message = b"'Record::value' exceeds its type" if mode == 'gcc' else b'truncated to 32 bits'
                     severity = b'error: ' if promoted else b'warning: '
                     assert message in resident[2] and severity in resident[2], (mode, target, args, resident)
+                    assert b'bit-field-diagnostic.cpp:2:20:' in resident[2], resident
+                    assert b'    |                    ^~~~~~~~~\n' in resident[2], resident
+                    assert b'help: use a width of 32 bits or less' in resident[2] and b'[class.bit]' in resident[2], resident
+                    if mode == 'gcc':
+                        assert b'40 bits requested, the type has 32 bits' in resident[2], resident
                 else:
                     assert resident[2] == b'', (mode, target, args, resident)
 
@@ -4402,6 +4407,7 @@ static_assert(__builtin_offsetof(Record, b) == 2 && __builtin_offsetof(Record, c
                 elif mode == 'gcc':
                     assert resident[0] == 0 and b"'Record::<anonymous>' exceeds its type" in resident[2], (
                         mode, target, unit, resident)
+                    assert b'40 bits requested, the type has 32 bits' in resident[2] and b'[class.bit]' in resident[2], resident
                 else:
                     assert resident[0] == 1 and b'cannot be cv-qualified' in resident[2], (mode, target, unit, resident)
                     assert b'warning' not in resident[2], (mode, target, unit, resident)
