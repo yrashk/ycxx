@@ -1099,6 +1099,25 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     failed `unit.policies_contracts` because of it.
   - Learned on #244.
 
+- **Two "depth-first" orders of virtual bases differ.** Itanium's inheritance graph order, which
+  lays out the virtual bases and orders the vbase offsets, visits a virtual base before its own
+  bases. [class.base.init]/13 constructs a virtual base only after the virtual bases it has, as
+  GCC and Clang do: in `D : B, C` with `B : virtual V` and `V : virtual A`, `A` before `V`.
+  #2409 used the layout order for both, which only direct virtual bases without virtual bases of
+  their own could not show.
+  - Do: keep the two orders apart (`VirtualBaseLayout::virtual_bases` and
+    `construction_order`), and test a virtual base that has a virtual base of its own.
+  - Learned on #1780.
+
+- **A subobject step that finds nothing is offset zero, silently.** `QueryLayout::step` found a
+  base step's subobject among the class's direct bases only, and returned an empty `SubObject`
+  for anything else. When #1780 let a diamond's complete-object constructor initialize its
+  indirect virtual base, the initializer wrote `A::a` at offset 0, where the vptr goes, and left
+  the real `A::a` zero. Nothing diagnosed it; the program only returned the wrong value.
+  - Do: when a step reaches a new kind of subobject, check that `step` knows it, and test a
+    value read back through another path (a reference to the base), not only that it links.
+  - Learned on #1780.
+
 - **A new entity kind is distinct only by what its identity mixes in.** #2409 gave each
   constructor of a class with virtual bases a base-object entry (C2), made with
   `destructor_variant`: kind, name, type and scope. `Entities::identity` mixes in the type

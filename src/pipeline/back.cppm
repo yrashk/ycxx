@@ -87,6 +87,7 @@ class Constants {
 enum class Special : std::uint8_t {
   none, constructor, destructor, virtual_table, deleting_destructor, type_info, base_object_destructor, base_object_constructor,
   template_parameter_object,
+  vtt,  // a class's VTT (Itanium C++ ABI §2.6.2)
   this_adjusting_entry  // `scope` is its target: `Th <offset> _` before the target's encoding (§5.1.4.5)
 };
 struct Entity {
@@ -186,6 +187,9 @@ struct FunctionDef {
   // A base-object variant of a class with virtual bases (#1780): `irgen::FunctionInput::vtt_parameter`.
   bool vtt_parameter = false;
   std::vector<EntityId> skipped_bases{};
+  std::vector<irgen::FunctionInput::VttVptr> vtt_vptrs{};    // `irgen::FunctionInput::vtt_vptrs`
+  std::vector<irgen::FunctionInput::BaseEntry> base_entries{};  // `irgen::FunctionInput::base_entries`
+  EntityId vtt_table = EntityId::none;                        // `irgen::FunctionInput::vtt_table`
   // A this-adjusting entry of a secondary table: calls this target with `this` moved (#1154).
   EntityId adjusted_target = EntityId::none;
   std::int64_t this_adjustment = 0;
@@ -277,6 +281,25 @@ struct OwnedVirtualTable {
   bool peer_base_rtti = false;  // a peer's key owns the primary base descriptor
 };
 
+// A construction table group of a class with virtual bases (Itanium C++ ABI §2.6.3): the table
+// group of base `base` at `offset` in the class, with the class's virtual base offsets, each
+// table's offset-to-top relative to the base subobject, and the base's RTTI.
+struct ConstructionTable {
+  std::int64_t offset_to_top = 0;
+  std::vector<std::int64_t> vbase_offsets{};  // in the order of the table's class's (§2.5.2)
+};
+struct ConstructionGroup {
+  EntityId base = EntityId::none;
+  std::uint64_t offset = 0;
+  std::vector<ConstructionTable> tables{};
+};
+// A VTT entry (§2.6.2): an address point, in bytes, in the class's own table group or in
+// construction group `*group`.
+struct VttEntry {
+  std::optional<std::uint32_t> group{};
+  std::uint64_t address_point = 0;
+};
+
 // A dynamic class's primary table and RTTI this unit defines (Itanium C++ ABI §2.5.2, §2.9.5,
 // §5.2.3): strong in the unit defining the key function, else weak in every unit that defines the
 // class. `slots` holds the function entries (D1 and D0 for a virtual destructor, the pure virtual
@@ -295,6 +318,9 @@ struct DynamicTable {
   std::uint32_t vmi_flags = 0;
   std::vector<std::pair<EntityId, std::int64_t>> vmi_bases{};
   std::vector<std::int64_t> vbase_offsets{};  // the primary table's (#1780), entry i is i + 3 words before its address point
+  std::vector<std::vector<std::int64_t>> secondary_vbase_offsets{};  // each secondary table's, as `vbase_offsets`
+  std::vector<ConstructionGroup> construction_groups{};
+  std::vector<VttEntry> vtt{};  // empty: no VTT
 };
 
 struct AsmHiddenSymbol {
@@ -530,6 +556,9 @@ struct ClassLayout {
   std::uint32_t align = 1;
   std::vector<ir::SubObject> fields;
   std::vector<ir::SubObject> bases;  // the direct bases' subobjects, in declaration order
+  // Its virtual bases' in a complete object, in inheritance graph order: an indirect one is a
+  // base step of a complete-object constructor or destructor too ([class.base.init]/13).
+  std::vector<ir::SubObject> virtual_bases;
   ast::Placed placed;                // what it says of the class as a component
 };
 
@@ -1342,10 +1371,13 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
     class_layouts_[key] = std::nullopt;
     return std::nullopt;
   }
-  ClassLayout out{r.size, std::uint32_t(r.align), {}, {}, r.placed};
+  ClassLayout out{r.size, std::uint32_t(r.align), {}, {}, {}, r.placed};
   for (std::size_t i = 0; i < r.offsets.size(); ++i)
     out.fields.push_back({r.offsets[i], in.canonical(it->fields[i]), r.bit_fields[i]});
   for (std::size_t i = 0; i < r.base_offsets.size(); ++i) out.bases.push_back({r.base_offsets[i], in.intern_type(ast::TClass{it->bases[i]})});
+  if (const auto& v = it->vbase_layout)
+    for (std::size_t i = 0; i < r.virtual_base_offsets.size() && i < v->virtual_bases.size(); ++i)
+      out.virtual_bases.push_back({r.virtual_base_offsets[i], in.intern_type(ast::TClass{v->virtual_bases[i]})});
   class_layouts_[key] = out;
   return out;
 }
@@ -1380,11 +1412,15 @@ ir::SubObject QueryLayout::step(QualType q, ir::PathStep s) const {
   }
   if (s.step == ir::Step::field)
     if (auto r = class_layout(c); r && s.index < r->fields.size()) return r->fields[s.index];
-  // A direct base's subobject, by the base class's entity (direct bases are distinct).
+  // A direct base's subobject, by the base class's entity (direct bases are distinct), or an
+  // indirect virtual base's.
   if (s.step == ir::Step::base)
-    if (auto r = class_layout(c))
+    if (auto r = class_layout(c)) {
       for (const ir::SubObject& b : r->bases)
         if (std::to_underlying(in.types.get<ast::TClass>(in.types.canon(b.type)).entity) == s.index) return b;
+      for (const ir::SubObject& b : r->virtual_bases)
+        if (std::to_underlying(in.types.get<ast::TClass>(in.types.canon(b.type)).entity) == s.index) return b;
+    }
   return {};
 }
 
@@ -1638,6 +1674,9 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   input.address_point = d.address_point;
   input.vtt_parameter = d.vtt_parameter;
   input.skipped_bases = d.skipped_bases;
+  input.vtt_vptrs = d.vtt_vptrs;
+  input.base_entries = d.base_entries;
+  input.vtt_table = d.vtt_table;
   input.adjusted_target = d.adjusted_target;
   input.this_adjustment = d.this_adjustment;
   const auto& seqs = universe().in->seqs;
@@ -2645,6 +2684,10 @@ struct DynamicTableOut {
   std::uint32_t vmi_flags = 0;
   std::vector<std::pair<std::string, std::int64_t>> vmi_bases{};  // by type encoding
   std::vector<std::int64_t> vbase_offsets{};  // `DynamicTable::vbase_offsets`
+  std::vector<std::vector<std::int64_t>> secondary_vbase_offsets{};  // `DynamicTable::secondary_vbase_offsets`
+  std::vector<ConstructionGroup> construction_groups{};  // `DynamicTable::construction_groups`
+  std::vector<std::string> construction_bases{};  // their bases' type encodings
+  std::vector<VttEntry> vtt{};  // `DynamicTable::vtt`
 };
 
 // Itanium C++ ABI §2.5.2, §2.9.5 and §5.2.3–4 for the general dynamic classes (#309): the table
@@ -2682,8 +2725,10 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     descriptors.emplace(table.type_encoding, table_symbol);
     return;
   }
+  std::size_t vbase_offset_count = table.vbase_offsets.size();
+  for (const auto& offsets : table.secondary_vbase_offsets) vbase_offset_count += offsets.size();
   const std::uint64_t table_size = rtti_address_point * (1 + table.secondaries.size()) +
-                                  rtti_pointer_size * (slots.size() + table.vbase_offsets.size());
+                                  rtti_pointer_size * (slots.size() + vbase_offset_count);
   const auto pointers = section(S::data_const);
   o.sections[pointers].align(3);
   auto& symbol = o.symbols[table_symbol];
@@ -2707,8 +2752,54 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
   // The primary table's vbase offsets precede its offset-to-top, the last first (§2.5.2).
   for (auto offset = table.vbase_offsets.rbegin(); offset != table.vbase_offsets.rend(); ++offset)
     o.sections[pointers].emit64(std::uint64_t(*offset));
+  const auto emit_vbase_offsets = [&](std::uint32_t section, std::span<const std::int64_t> offsets) {
+    for (auto offset = offsets.rbegin(); offset != offsets.rend(); ++offset) o.sections[section].emit64(std::uint64_t(*offset));
+  };
   emit_table(0, slots.size() - secondary_slots);
-  for (const auto& [offset, count] : table.secondaries) emit_table(offset, count);
+  for (std::size_t i = 0; i < table.secondaries.size(); ++i) {
+    if (i < table.secondary_vbase_offsets.size()) emit_vbase_offsets(pointers, table.secondary_vbase_offsets[i]);
+    emit_table(table.secondaries[i].first, table.secondaries[i].second);
+  }
+  // A class with virtual bases: its construction groups and VTT (§2.6), weak as the table is,
+  // each ELF one in a COMDAT group of its own.
+  std::vector<std::uint32_t> construction_symbols;
+  for (std::size_t g = 0; g < table.construction_groups.size(); ++g) {
+    const ConstructionGroup& group = table.construction_groups[g];
+    const auto section_index = elf && table.weak ? o.add_section(S::data_const) : pointers;
+    o.sections[section_index].align(3);
+    const std::string name = std::format("{}_ZTC{}{}_{}", prefix, table.type_encoding, group.offset, table.construction_bases[g]);
+    const auto group_symbol = named(name);
+    std::uint64_t size = 0;
+    for (const ConstructionTable& t : group.tables) size += rtti_address_point + rtti_pointer_size * t.vbase_offsets.size();
+    auto& defined = o.symbols[group_symbol];
+    defined.section = section_index;
+    defined.offset = o.sections[section_index].size();
+    defined.object_size = size;
+    defined.weak = table.weak;
+    if (elf && table.weak) o.comdat_groups.push_back({name, {section_index}});
+    const auto base_typeinfo = named(prefix + "_ZTI" + table.construction_bases[g]);
+    for (const ConstructionTable& t : group.tables) {
+      emit_vbase_offsets(section_index, t.vbase_offsets);
+      o.sections[section_index].emit64(std::uint64_t(t.offset_to_top));
+      emit_rtti_pointer(o, section_index, base_typeinfo);
+    }
+    construction_symbols.push_back(group_symbol);
+  }
+  if (!table.vtt.empty()) {
+    const auto section_index = elf && table.weak ? o.add_section(S::data_const) : pointers;
+    o.sections[section_index].align(3);
+    const std::string name = prefix + "_ZTT" + table.type_encoding;
+    const auto vtt_symbol = named(name);
+    auto& defined = o.symbols[vtt_symbol];
+    defined.section = section_index;
+    defined.offset = o.sections[section_index].size();
+    defined.object_size = rtti_pointer_size * table.vtt.size();
+    defined.weak = table.weak;
+    if (elf && table.weak) o.comdat_groups.push_back({name, {section_index}});
+    for (const VttEntry& entry : table.vtt)
+      emit_rtti_pointer(o, section_index, entry.group ? construction_symbols[*entry.group] : table_symbol,
+                        std::int64_t(entry.address_point));
+  }
   if (!typeinfo) return;
   // A descriptor this object already defines (a peer profile's keyless base) is reused.
   if (!o.symbols[*typeinfo].defined()) emit_dynamic_descriptor(o, table, *typeinfo, pointers, descriptors);
@@ -3552,9 +3643,23 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         if (!named_bases) continue;
         dynamic_tables.push_back({e.id, *encoding, dynamic->slots, std::move(base), dynamic->weak, emit_table_type_info,
                                   dynamic->rtti_only, dynamic->secondaries, dynamic->vmi, dynamic->vmi_flags,
-                                  std::move(vmi_bases), dynamic->vbase_offsets});
+                                  std::move(vmi_bases), dynamic->vbase_offsets, dynamic->secondary_vbase_offsets,
+                                  dynamic->construction_groups});
+        for (const ConstructionGroup& group : dynamic->construction_groups)
+          if (auto name = base_name(group.base)) dynamic_tables.back().construction_bases.push_back(std::move(*name));
+        if (dynamic_tables.back().construction_bases.size() != dynamic->construction_groups.size()) continue;
+        dynamic_tables.back().vtt = dynamic->vtt;
       }
       if (!table && tu.keyless_type_info.contains(e.id)) keyless_type_info.push_back({e.id, std::move(*encoding)});
+      continue;
+    }
+    if (e.special == Special::vtt) {
+      auto encoding = mangled_type(in, in.intern_type(ast::TClass{e.scope}), names, compatibility, target);
+      if (!encoding) {
+        errors.push_back({e.at, std::format("the VTT's type name: {} is not supported yet", encoding.error())});
+        continue;
+      }
+      symbols.push_back({e.id, std::format("{}_ZTT{}", elf ? "" : "_", *encoding), obj::binding::global});
       continue;
     }
     if (e.special == Special::template_parameter_object) {

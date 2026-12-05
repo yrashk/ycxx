@@ -630,7 +630,8 @@ enum class EntityKind : u8 {
   // A this-adjusting entry of a secondary virtual table (#1154): `scope` is the function it calls,
   // `ordinal` the bytes it subtracts from `this`.
   this_adjusting_entry,
-  base_object_constructor  // an Itanium C2 entry of a class with virtual bases, with its class as `scope`
+  base_object_constructor,  // an Itanium C2 entry of a class with virtual bases, with its class as `scope`
+  vtt  // an Itanium VTT, with its class as `scope`
 };
 
 // The structure behind an entity id (§4.3): for a function `(scope, name, canonical type)`, with
@@ -953,6 +954,9 @@ struct VirtualBaseLayout {
   bool vptr = false;
   std::vector<u32> nonvirtual;          // indices into `ClassRec::bases`, in allocation order
   std::vector<EntityId> virtual_bases;  // in inheritance graph order
+  // The order a complete object constructs them in ([class.base.init]/13.1): a depth-first
+  // left-to-right traversal that reaches a virtual base after its own bases.
+  std::vector<EntityId> construction_order;
   // Its tables' vbase offsets ([Itanium §2.5.2]): the primary base's first, then its other
   // virtual bases in inheritance graph order. Entry i is i + 3 words before the address point.
   std::vector<EntityId> vbase_offsets;

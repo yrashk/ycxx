@@ -5649,6 +5649,45 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - Not yet: drift of retained bytes over a long daemon session, a peak per request, and small
   inexactness (#284).
 
+## Virtual base classes, step 3: diamonds and deeper hierarchies (#1780, 2026-12-05)
+
+- **Which classes.** A class with virtual bases, direct or indirect, when nothing in its
+  hierarchy is polymorphic and no class there has a virtual base that is also its direct
+  nonvirtual base (`virtual_base_tables` in `unit_of`, `src/pipeline/front.cppm`). The step 2
+  conditions on linkage and layout apply to every class with virtual bases in the hierarchy.
+- **Model** (Itanium C++ ABI §2.5.2, §2.6). `virtual_base_model` computes, from the class's
+  layout:
+  - its table group: a table for each subobject with a vptr that is not a primary base, in the
+    §2.5.2 order, each with its vbase offsets (`DynamicTable::secondary_vbase_offsets`);
+  - the VTT in its four parts (§2.6.2), with the index of each base's sub-VTT;
+  - a construction table group (`_ZTC<class><offset>_<base>`, §2.6.3) for each sub-VTT, with the
+    base's group shape, the class's vbase offsets and the base's RTTI;
+  - the secondary virtual pointers of part 3, each in `*this` or in a virtual base found through
+    the vptr just installed (`FunctionInput::vtt_vptrs`).
+  The VTT and construction groups are weak, each in its own ELF COMDAT group, and are emitted
+  only by a class whose complete-object entries pass sub-VTTs, as Clang emits them. A new entity
+  kind, `vtt`, names `_ZTT<class>`.
+- **Entries.**
+  - C1 and D1 install every table of the group (`secondary_vptrs`). They call a base's C2 or D2
+    with the address of its sub-VTT in the class's VTT (`FunctionInput::base_entries`,
+    `vtt_table`).
+  - C2 and D2 install the primary vptr and the secondary ones from their VTT parameter. They pass
+    a nonvirtual base its sub-VTT within that VTT.
+  - A delegating constructor's C2 calls its target's C2 with its own VTT. If its body throws, it
+    calls the class's D2.
+- **Order** ([class.base.init]/13). A complete object constructs its virtual bases, indirect ones
+  included, after the virtual bases each of them has (`VirtualBaseLayout::construction_order`),
+  and destroys them in the reverse order. The layout and the vbase offsets keep Itanium's
+  inheritance graph order. The implicit copy and move constructors copy every virtual base first
+  in that order, then the nonvirtual bases. A complete-object constructor or destructor finds an
+  indirect virtual base at its offset in the complete object (`ClassLayout::virtual_bases`).
+- **Tests:** `tests/own/virtual-bases/diamond.run.cpp` (a diamond, a base repeated through
+  another one, implicit members), `diamond-unwind.run.cpp` (throwing initializers and a
+  throwing delegating constructor) and `diamond-vtt.run.cpp`, in which a Clang class derives
+  from a diamond built here, and the diamond calls Clang's base-object entries. The tables, VTTs and
+  construction groups of deeper hierarchies match Clang's word for word.
+- **Next:** polymorphic virtual bases (vcall offsets, virtual thunks), then the rest of #1780.
+
 ## Virtual base classes, step 2: constructors, destructors and tables (#1780, 2026-12-04)
 
 - **Which classes.** A class whose virtual bases are all direct. Neither the class nor any of its

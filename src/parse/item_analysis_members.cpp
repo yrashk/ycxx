@@ -3770,8 +3770,9 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     stmts.push_back(sema::Sema::at(stmt, 0));
   };
   if (rec.vbase_layout)
-    for (std::size_t k = 0; k < rec.vbase_layout->virtual_bases.size(); ++k) {
-      const EntityId base = rec.vbase_layout->virtual_bases[k];
+    for (const EntityId base : rec.vbase_layout->construction_order) {
+      const auto& order = rec.vbase_layout->virtual_bases;
+      const auto k = std::size_t(std::ranges::find(order, base) - order.begin());
       const auto direct = std::ranges::find_if(rec.bases, [&](const sema::BaseRec& b) { return b.virtual_ && b.cls == base; });
       base_init(base, direct != rec.bases.end() ? u32(rec.fields.size() + (direct - rec.bases.begin()))
                                                 : u32(rec.fields.size() + rec.bases.size() + k));
