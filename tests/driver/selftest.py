@@ -687,6 +687,38 @@ endif()
             self.assertLess(len(skip_ids), len(full_ids))
 
 
+class DiagnosticInventory(unittest.TestCase):
+    def test_tracks_error_routes_with_source_coordinates(self):
+        scan = runpy.run_path(str(REPO / 'tools/diagnostics/inventory'))
+        sources = dict.fromkeys(scan['CATALOGS'], '')
+        sources['src/pp/pp.cppm'] = (
+            '  static std::string errors(const Value& v) { return v.error_details; }\n'
+            '  std::format_to(std::back_inserter(result.region.error_details), "here: ");\n'
+            '  result.region.error_details += text;\n'
+            '  // static std::string errors(const Value& v);\n'
+            '  auto example = R"(static std::string errors(const Value& v);)";\n'
+        )
+        sources['src/parse/parse.cppm'] = '    std::println(err, "error: {}", text);\n'
+        sources['src/client/client.cppm'] = '    shared.notes.push_back(text);\n'
+        sources['src/client/compile.cppm'] = '  std::format_to(std::back_inserter(d.err), "error: {}", text);\n'
+        sources['src/project_build/project.cppm'] = (
+            '  return {.exit_status = 1, .err = reason};\n'
+            '  event.errors = publication.error();\n'
+            '  if (event.errors == other.errors) return;\n'
+        )
+        found = [row[:4] for row in scan['inventory'](sources)]
+        self.assertEqual(found, [
+            ('src/client/client.cppm', 1, 5, 'queued-client-note'),
+            ('src/client/compile.cppm', 1, 3, 'direct-error-buffer'),
+            ('src/parse/parse.cppm', 1, 5, 'diagnostic-stream'),
+            ('src/pp/pp.cppm', 1, 3, 'trace-error-callback'),
+            ('src/pp/pp.cppm', 2, 3, 'direct-error-buffer'),
+            ('src/pp/pp.cppm', 3, 3, 'direct-error-buffer'),
+            ('src/project_build/project.cppm', 1, 29, 'direct-error-buffer'),
+            ('src/project_build/project.cppm', 2, 3, 'trace-event-error'),
+        ])
+
+
 class DiagnosticAudit(unittest.TestCase):
     def setUp(self):
         self.audit_tool = runpy.run_path(str(REPO / 'tools/diagnostics/audit'))
