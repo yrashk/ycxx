@@ -1483,6 +1483,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     job too, or gate the test on the target it was checked on with a `PARITY:` issue.
   - Learned on #2390.
 
+- **Test an unwinding construct with the throw in the same function, not only in a callee.**
+  #2184's tests threw only from called functions, so every try block had an `invoke`.
+  `pipeline::back` enabled pad lowering only for an `invoke` or `resume`. A `throw` directly in a
+  try block (libycxx's `std::make_exception_ptr`) was then refused, and the #2050 header matrix
+  did not show it (#2442).
+  - Do: for each new unwind edge, test a direct `throw`, a direct `throw;` and a call, each with
+    nothing else in the function to unwind.
+  - Learned on #2442.
+
 - **Relink an aborting exception test with the peer driver before debugging the code.** In
   #2184, `pthread_exit` through a new `catch (...)` aborted in the unwinder, and the frame's LSDA
   looked right. Linking the same ycxx object with GCC's driver against the same libycxx gave
