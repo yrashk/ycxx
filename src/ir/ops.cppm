@@ -324,13 +324,13 @@ export enum class Op : std::uint16_t {
   unreachable [[=control({}, {}, 0).accepts({not_constexpr, explicit_trap, assumed_unreachable})]],
   consteval_br [[=control({}, {}, 2).accepts({observes_context})]],  // consteval, runtime ([stmt.if])
   // `call` and `call_ind` with an unwind edge: normal, unwind; the immediates and flags as theirs.
-  invoke [[=control({S, Vs}, {S, Vs}, 2).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic, caught})]],
-  invoke_ind [[=control({S, V, Vs}, {S, Vs}, 2).imms({u32, u32, u32}).accepts({not_constexpr, variadic, caught})]],
+  invoke [[=control({S, Vs}, {S, Vs}, 2).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic})]],
+  invoke_ind [[=control({S, V, Vs}, {S, Vs}, 2).imms({u32, u32, u32}).accepts({not_constexpr, variadic})]],
   // The exception object; optional unwind. With `in_place`, the operand is the address exc.alloc
   // returned, whose object is constructed, and the runtime owns it from here on.
-  throw_ [[=control({S, V}, {}, 0, true).imms({type}).accepts({in_place, caught})]],
+  throw_ [[=control({S, V}, {}, 0, true).imms({type}).accepts({in_place})]],
   // `throw;` ([expr.throw]/4): the handled exception again; optional unwind, as throw_'s.
-  rethrow [[=control({S}, {}, 0, true).accepts({caught})]],
+  rethrow [[=control({S}, {}, 0, true)]],
   resume [[=control({S, X}, {}, 0, true)]],               // keep unwinding
   coro__suspend [[=control({S, C}, {}, 2).imms({u32})]],  // resume, destroy; u32 is `final`
   coro__end [[=control({S}, {}, 0)]],
