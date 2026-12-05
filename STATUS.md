@@ -2969,12 +2969,13 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   The tests in `tests/own/casts` cover identity, qualification, overloads and direct reference
   initialization. [#199](https://github.com/yrashk/ycxx/issues/199)
 - Named `const_cast` changes cv-qualification on ordinary pointers with matching shapes,
-  including cv `void*`, and on scalar lvalues and xvalues ([expr.const.cast],
-  [#1424](https://github.com/yrashk/ycxx/issues/1424)). It keeps the original address and
+  including cv `void*`, and on scalar, class and array lvalues and xvalues ([expr.const.cast],
+  [#1424](https://github.com/yrashk/ycxx/issues/1424), [#2396](https://github.com/yrashk/ycxx/issues/2396)).
+  A class prvalue cast to `T&&` names its materialized temporary. It keeps the original address and
   gives a reference cast the requested value category. In a constant expression, an access
   still respects the qualifiers of the underlying object. A by-value class parameter object uses
   the definition's declared qualifiers ([dcl.fct]/5) and permits writes to mutable members.
-  Pointer-to-member casts and class or array reference casts are tracked in [#199](https://github.com/yrashk/ycxx/issues/199).
+  Pointer-to-member casts and array prvalue casts are tracked in [#199](https://github.com/yrashk/ycxx/issues/199).
 - Named `reinterpret_cast` converts object pointers (including cv `void*`) to pointer-width
   integral types and back, object pointers to other object pointers, function pointers to
   other function pointers and to and from object pointers, and integral, enumeration and
