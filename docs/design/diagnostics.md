@@ -6,6 +6,77 @@ The first line remains the driver contract in DECISIONS §4.7. Excerpts and note
 follow it, including in captured logs. The invoking client requests ANSI color when its stderr is
 a terminal. The daemon's stderr and the compilation cache play no part in that choice. The trace keeps the
 shared text layout in its events and adds its own terminal colors.
+Trace error origins include compiler errors and warnings that the current invocation emits as
+errors. Both use the source range recorded by the compiler. Each request applies its own
+warning options to the cached diagnostics.
+
+## Coverage
+
+Run `ctest --test-dir build -R 'daemon\.(diagnostics|member_diagnostics|trace|trace_tui)$'` to check
+representative reports through the CLI, editor, and trace. The rollout issue records the baseline
+and tracks gaps across producers. [#2196](https://github.com/yrashk/ycxx/issues/2196)
+
+| Area | Representative report | Regression |
+| --- | --- | --- |
+| Parser recovery | Missing semicolon after a class definition | `daemon.diagnostics` |
+| Preprocessing and macro locations | Missing included header and malformed pasted token | `daemon.trace`. Macro arity and expansion notes are tracked in [#2196](https://github.com/yrashk/ycxx/issues/2196). |
+| Language warnings | Multicharacter literal under default, suppressed, and promoted warning settings | `daemon.diagnostics` |
+| Ordinary overloads | Failed concept requirement and ambiguous call | `daemon.diagnostics` |
+| Member and operator overloads | Failed member and call-operator candidates | `daemon.member_diagnostics` |
+| Nested template instantiation | Failing body with its nested instantiation sites | [#2197](https://github.com/yrashk/ycxx/issues/2197) |
+| Constant evaluation | Division by zero in a consteval function | [#2196](https://github.com/yrashk/ycxx/issues/2196) |
+| Backend and driver failures | Unsupported variadic ABI and missing primary source file | `daemon.trace` checks the cause and the backend's header location. Rich file-level output is tracked in [#2196](https://github.com/yrashk/ycxx/issues/2196). |
+
+### Full coverage baseline
+
+The rollout inventory starts from `6ae219aad99a220fcb5d0ea348035a3cc25303e3`. List its named
+diagnostics and candidate reporting sites with `tools/diagnostics/inventory 6ae219aa`. Use
+`--summary` to count each kind. The scan reads the tracked files at that revision, so source
+coordinates in the inventory remain reproducible as `main` changes.
+
+The baseline has 87 lexer and preprocessor entries and 527 parser and semantic entries,
+including 19 warning entries in total. A named entry can be emitted in more than one context.
+Review its uses and keep separate coverage for branches that need different evidence or reach
+different presentation paths. Catalog references, error results, and direct writes are search
+results. The scan also finds forwarding code, internal errors, and normal status output, and a
+report can appear under more than one kind. Producers that use a different construction or return
+an inferred value can escape the search rules. Only a reviewed path with a regression contributes
+to the coverage count.
+
+Run `tools/diagnostics/audit` to see unclassified baseline anchors and reporting paths that need
+verification. `--list-unclassified` includes the exact anchor keys. Use `--require-complete` to
+check that all anchors have a classification and all recorded paths have verification on `main`.
+The default verification revision is `origin/main`. `--main` selects an exact checkout or commit.
+
+In `tools/diagnostics/coverage.toml`, group anchors under a stable name for each distinct path.
+An anchor can lead to several paths when its branch or presentation depends on context. Anchor
+keys include the inventory's source path, line, column, and kind. Add an anchor to `reviewed`
+after recording all its distinct paths. Give each verification a regression file, an actual
+assertion from that file, the tested commit on `main`, and the surfaces it exercised. The audit
+checks that the assertion exists at both the proof commit and the target revision. Add a reason
+under `route.inapplicable` when a surface cannot present that report. Classify an anchor with no
+user-facing path as `inapplicable` with a reason, such as a diagnostic catalog reference that
+only filters an already reported error.
+
+Review how each producer reaches the shared diagnostic and where it can be observed. Check the
+cause and the available source or invocation context. Record conditional notes, help, and edits
+when they apply. A driver failure can identify an object or option without a C++ source range.
+A `ycxx build` error can point into `build.ycxx`, or name the target and action that failed.
+Review manifest parsing, planning, and diagnostics from bundled rules. [#2468](https://github.com/yrashk/ycxx/issues/2468)
+A portable policy runtime guard can report at runtime without an editor or engine trace.
+
+Check any generated source an existing producer emits. The P2688R6 proposal lowerer can send
+one issue through `ycxx rewrite` or emit a directive in its compiler input. Generated static
+assertions and the installed support header can also produce reports. Track the native and
+external compiler routes and verify which location belongs to authored input. [#2547](https://github.com/yrashk/ycxx/issues/2547)
+
+Review YCXX Policies from declaration through execution. The registry reports invalid or
+conflicting declarations, the static checker reports ownership and effect violations, checked
+object compilation and linking report contract metadata and verification failures, and the
+standalone package supplies its own constraint and runtime checks. Test the contract, the
+violating operation or path, and any related location the checker can justify. [#2196](https://github.com/yrashk/ycxx/issues/2196)
+
+## Producing and rendering diagnostics
 
 A producer records the cause where it is known. Parse and sema keep item-relative token ranges,
 typed diagnostic arguments, and any related notes or edits on the existing diagnostic value.
@@ -16,6 +87,22 @@ notes.
 A token range can fall back to a point when its spelling cannot be mapped to the input. An edit
 requires a verified spelling in a physical file.
 
+Preprocessor-only requests reuse the same lexical diagnostic details and excerpt renderer.
+Their headlines honor presumed locations from `#line`, and their excerpts use physical line
+numbers from the files that preprocessing read. Bind the request's host and capture those
+files within one session generation, since a resident compiler can receive the same relative
+file names from different working directories.
+
+The `Pp` query uses the shared diagnostic module before the translation-unit pipeline
+starts. It places hard errors while its physical source snapshots are still available
+and retains the plain rendering for cached trace events. The trace presenter supplies
+color. Warning selection and promotion are applied in the translation-unit trace.
+
+Macro arity diagnostics use the preprocessor's written invocation or extra argument. The
+definition note uses the same bindings as a successful macro expansion, so cached regions
+resolve it against the current source snapshot. For a failed written invocation, the front end
+keeps the arity error and suppresses the redundant undeclared-name report at the macro name.
+
 Overload candidates carry evidence from checks that already ran. A failed constraint reports the
 first invalid requirement or false atomic expression the compiler evaluated. A dependent or
 indeterminate result must keep its existing meaning. Emit candidate notes only on a committed
@@ -25,6 +112,10 @@ warning policy, and error counts still see one diagnostic.
 Order diagnostics by the existing primary location in the translation unit. Bound candidate
 lists and show the number omitted. The requesting translation unit is responsible for adding
 its instantiation chain from demand sites, as described in the query-engine design.
+
+For an immediate invocation, the evaluator can place a note at the interpreter's innermost
+failure site using the debug table for the actual callee it evaluated. The note uses a written
+location when the table has one. IR bodies and interpreter queries keep their existing identities.
 
 Use stable diagnostic codes for tooling and stable working-draft clause names for references.
 Use a fix-it for a source edit that the compiler can justify. Advice for a decision that depends

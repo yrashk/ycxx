@@ -13,6 +13,8 @@ targets from C++ source groups and declared external generators. The executable 
 - Use `--trace-engine=interactive` or `--trace-engine=json` to inspect the tool steps and native
   compiler queries.
 - Use `ycxx build app --watch` to rebuild after workspace edits.
+- An unknown field in `build.ycxx` points at the field name and suggests a replacement when
+  there is one clear match among that target's fields.
 
 The bundled C++ rule package builds from source. A workspace can replace its C++ rules with
 `use plugin("tools/custom/rules") as cpp`.

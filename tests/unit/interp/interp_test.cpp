@@ -853,6 +853,19 @@ func {@f} {
   auto u = r.go({i(0)});
   expect_failure(u, Reason::unsupported, "an op the α slice does not evaluate");
   check(interp::message(u.failure) == "the interpreter does not evaluate 'vtable_addr' yet", interp::message(u.failure));
+
+  // #2050: the storage of an exception object built in place.
+  Run thrown(R"(
+func {@f} {
+^0(%0: !state):
+  %1: !state, %2: {int*} = exc.alloc %0 [{int}]
+  %3: !state = exc.free %1, %2
+  ret %3
+}
+)");
+  auto e = thrown.go({});
+  expect_failure(e, Reason::unsupported, "an exception object's storage");
+  check(interp::message(e.failure) == "the interpreter does not evaluate 'exc.alloc' yet", interp::message(e.failure));
 }
 
 // Regressions from the review of #25's first commit.
