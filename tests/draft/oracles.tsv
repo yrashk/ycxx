@@ -857,8 +857,6 @@ lex.pptoken-1	a8c099d3e3f666e9	clang	1	2: invalid character ' ' in raw string de
 lex.pptoken-1	a8c099d3e3f666e9	gcc	1	2: invalid character ' ' in raw string delimiter ;; 2: stray 'R' in program ;; 2: missing terminating " character ;; 2: missing terminating " character ;; 2: 'x' was not declared in this scope
 module.global.frag-1	bf6d0927fbe5aca7	clang	0	
 module.global.frag-1	bf6d0927fbe5aca7	gcc	0	
-module.import-2	759466885a91c1a0	clang	1	1: module 'M' not found
-module.import-2	759466885a91c1a0	gcc	1	1: 'module' does not name a type ;; 2: 'import' does not name a type
 module.interface-3	98f0bc3b301acf62	clang	0	
 module.interface-3	98f0bc3b301acf62	gcc	1	1: 'module' does not name a type
 module.interface-4	f7afebc8a1f15c11	clang	1	5: cannot export redeclaration 'S' here since the previous declaration has module linkage

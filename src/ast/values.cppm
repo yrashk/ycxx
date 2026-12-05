@@ -400,7 +400,7 @@ struct VWrittenTrait {
 struct VWrittenNew {
   QualType allocated;
   ConstId bound;
-  ConstId placement;
+  SeqId<ConstId> placement;  // the new-placement's expression-list, empty without one
   SeqId<ConstId> initializer;
   u8 init_kind;  // 0 for none, 1 for parentheses, 2 for braces
   bool global;
