@@ -781,6 +781,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     verbatim and reduce them. #283's trigger was an inline constructor in an *intermediate*
     module, and #46's was a template specialization instantiated in the imported interface.
   - Learned on #726.
+- **Use the associated function to check a module lookup witness.** Compile the provider first,
+  then check that the importing module can instantiate the call. Remove the associated function
+  once as a control and verify that both oracles diagnose the dependent call. This confirms
+  that the ordered harness exercises lookup across the module boundary.
+  - Learned on #2378.
 - **An in-tree package and its consumers need the same `std` module provider.**
   The standalone benchmark target brought its own module flags and dependency
   into the compiler build. CMake generated a second `std` BMI for its
@@ -2333,6 +2338,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give a host a feature as soon as its suite can pass with expected failures. On #646, 25
     host-qualified XFAIL rows, each naming its issue, made `run` hold on x86-64 Linux, and the
     core stage went from 35 s to 63 s on four cores.
+
+- **Keep the draft's header blocks as headers in an ordered test.** Generate a companion from
+  the pinned block and point its include sites at that file. Give unrelated examples distinct
+  companion names when the prose uses the same header name. Then check the provider and the
+  importer through the driver's ordered-unit path.
+  - Learned on #2379.
 
 - **A new target turns an OS gate into a machine gate.** On #1991, eight tests marked
   `REQUIRES: linux` were about x86-64 Linux (x87 `long double`, the host's x86-64 glibc headers).
