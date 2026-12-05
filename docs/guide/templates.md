@@ -201,7 +201,9 @@ On macOS, programs can use these dependent forms in template arguments:
   negation of a qualified dependent `bool` variable template-id in a `bool` template argument or
   default. [#209](https://github.com/yrashk/ycxx/issues/209)
 - A class template's members can negate a variable template-id over a `decltype` type, as in
-  `cache<!is_ref_v<decltype(*declval<V&>())>, T>`. [#2646](https://github.com/yrashk/ycxx/issues/2646)
+  `cache<!is_ref_v<decltype(*declval<V&>())>, T>`, or use a concept-id over one, as in
+  `cache<reference<Inner>, T>`. [#2646](https://github.com/yrashk/ycxx/issues/2646)
+  [#2653](https://github.com/yrashk/ycxx/issues/2653)
 - A non-type parameter whose type depends on earlier parameters takes a default that does not:
   `T N = 0`, `enable_if_t<C<T>, int> = 0` and `enable_if_t<C<T>, int>* = nullptr`. The default is
   converted to the substituted type, and a type that cannot be formed removes the candidate.
