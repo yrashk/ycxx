@@ -44,3 +44,16 @@ void Derived::rejected(Protected* base, Sibling* sibling) {
   base->Protected::~Protected(); //! error
   sibling->Protected::~Protected(); //! error
 }
+
+namespace LeftTypes { using Alias = Base; }
+namespace RightTypes { using Alias = Other; }
+namespace Imported {
+using namespace LeftTypes;
+using namespace RightTypes;
+using Scope = Base;
+}
+void ambiguous_namespace(Base* base, Other* other) {
+  base->Imported::Alias::~Alias(); //! error
+  other->Imported::Alias::~Alias(); //! error
+  base->Imported::Scope::~Alias(); //! error
+}

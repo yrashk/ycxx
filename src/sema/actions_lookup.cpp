@@ -2620,15 +2620,19 @@ auto Sema::qualified_destructor_type(QualType object, bool global,
                                      NameId name, u32 name_at) -> std::optional<QualType> {
   const std::optional<Scope> object_scope = types().is_class(object) ? std::optional{Scope{std::nullopt, object}}
                                                                    : std::nullopt;
-  const auto member_scope = [&](const Scope& context, NameId member, u32 at) -> std::optional<Scope> {
+  const auto member_scope = [&](const Scope& context, NameId member, u32 at,
+                                bool terminal = false) -> std::optional<Scope> {
+    if (context.ns) {
+      if (auto type = direct_member_introduction(*context.ns, member)) return Scope{std::nullopt, *type};
+      auto declarations = terminal ? q_->namespace_members(*context.ns, member, /*type_only=*/true)
+                                   : q_->qualifier_decls(member, context.ns, {});
+      if (declarations.empty() && *context.ns == EntityId::none)
+        if (auto type = builtin_type_name(member)) return Scope{std::nullopt, *type};
+      return qualifier_scope(member, at, declarations);
+    }
     auto injected = qualified_injected_type(context, member, at, /*type_only=*/true);
     if (injected.found) return injected.type ? std::optional{Scope{std::nullopt, *injected.type}} : std::nullopt;
-    bool ambiguous = false;
-    auto scope = scope_member(context, member, /*assume_dependent_type=*/true, &ambiguous);
-    if (ambiguous) {
-      diag(at, Diag::ambiguous_name, member);
-      return std::nullopt;
-    }
+    auto scope = scope_member(context, member);
     if (scope && scope->type && !type_member_access(context, member, at)) return std::nullopt;
     return scope;
   };
@@ -2669,7 +2673,8 @@ auto Sema::qualified_destructor_type(QualType object, bool global,
   const auto matches = [&](std::optional<QualType> named) { return named && same_unqualified(*named, type); };
   const auto before = diag_count();
   if (before_type) {
-    if (auto named = member_scope(*before_type, name, name_at); named && matches(named->type)) return type;
+    if (auto named = member_scope(*before_type, name, name_at, /*terminal=*/true); named && matches(named->type))
+      return type;
   } else {
     if (matches(class_name(name, /*elaborated=*/true, /*aliases=*/true))) return type;
     if (object_scope)
