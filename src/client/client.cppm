@@ -165,28 +165,27 @@ class TraceOut {
   std::optional<trace::BuildMemory> memory_;
 };
 
+pipeline::Message compiler_worker_failure(unsigned count, std::error_code cause) {
+  pipeline::Message message{
+      .offset = std::nullopt,
+      .text = std::format("cannot start the compiler pool with {} worker thread{}: {}", count,
+                          count == 1 ? "" : "s", cause.message()),
+      .where = "ycxx cxx", .code = "driver.worker_startup"};
+  if (cause == std::errc::resource_unavailable_try_again || cause == std::errc::not_enough_memory)
+    message.help = count > 1 ? "retry with YCXX_THREADS=1, or free host resources before retrying"
+                             : "free host resources before retrying";
+  return message;
+}
+
 std::expected<std::unique_ptr<engine::Pool>, pipeline::Message> compiler_workers() {
   const compile::Threads config = compile::threads();
   try {
     return std::make_unique<engine::Pool>(config.count, config.chaos_seed);
   } catch (const std::system_error& error) {
-    pipeline::Message message{
-        .offset = std::nullopt,
-        .text = std::format("cannot start the compiler pool with {} worker thread{}: {}", config.count,
-                            config.count == 1 ? "" : "s", error.code().message()),
-        .where = "ycxx cxx", .code = "driver.worker_startup"};
-    if (error.code() == std::errc::resource_unavailable_try_again || error.code() == std::errc::not_enough_memory)
-      message.help = config.count > 1 ? "retry with YCXX_THREADS=1, or free host resources before retrying"
-                                      : "free host resources before retrying";
-    return std::unexpected(std::move(message));
+    return std::unexpected(compiler_worker_failure(config.count, error.code()));
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(compiler_worker_failure(config.count, std::make_error_code(std::errc::not_enough_memory)));
   }
-}
-
-compile::Done startup_failure(const pipeline::Message& message, bool colors) {
-  compile::Done failed;
-  failed.exit_status = 2;
-  pipeline::render_diagnostic(failed.err, message, "ycxx", true, false, colors);
-  return failed;
 }
 
 trace::Event worker_failure_event(const pipeline::Message& message) {
@@ -591,7 +590,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
     if (!workers) {
       std::lock_guard g(shared.m);
       shared.events.push_back(worker_failure_event(workers.error()));
-      shared.done = startup_failure(workers.error(), r.color_diagnostics);
+      shared.done = compile::startup_failure(r, workers.error());
       shared.ended = true;
       return;
     }
@@ -615,15 +614,19 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
     shared.ended = true;
   };
   exec::worker_thread builder;
+  const auto cannot_start_browser = [&](std::error_code cause) {
+    auto failed = compile::startup_failure(r, {.offset = std::nullopt,
+        .text = std::format("cannot start the interactive compiler thread: {}", cause.message()),
+        .where = "ycxx cxx", .code = "driver.interactive_worker_startup",
+        .help = "retry with --trace-engine=stream to collect the trace without the interactive browser"});
+    return compile::finish(failed);
+  };
   try {
     exec::start_worker(builder, std::size_t{256} << 20, build);
   } catch (const std::system_error& error) {
-    auto failed = startup_failure({.offset = std::nullopt,
-        .text = std::format("cannot start the interactive compiler thread: {}", error.code().message()),
-        .where = "ycxx cxx", .code = "driver.interactive_worker_startup",
-        .help = "retry with --trace-engine=stream to collect the trace without the interactive browser"},
-        r.color_diagnostics);
-    return compile::finish(failed);
+    return cannot_start_browser(error.code());
+  } catch (const std::bad_alloc&) {
+    return cannot_start_browser(std::make_error_code(std::errc::not_enough_memory));
   }
 
   trace::Tree tree;
@@ -796,7 +799,7 @@ int cxx(std::span<const std::string_view> args) {
       const auto event = worker_failure_event(workers.error());
       traced->events(std::span(&event, 1));
     }
-    auto failed = startup_failure(workers.error(), r.color_diagnostics && trace_mode != TraceMode::json);
+    auto failed = compile::startup_failure(r, workers.error(), trace_mode == TraceMode::json);
     return finish(failed);
   }
   pp::DiskHost disk;

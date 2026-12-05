@@ -28,7 +28,8 @@ compiler = {ycxx!r}
 os.execv(compiler, [compiler, *sys.argv[1:]])
 ''')
         launcher.chmod(0o700)
-        env = dict(os.environ, YCXX_THREADS='8', NO_COLOR='', TERM='xterm-256color')
+        env = dict(os.environ, YCXX_THREADS='8', YCXX_TRACE_ENGINE='0', NO_COLOR='', TERM='xterm-256color')
+        env.pop('YCXX_CHAOS_SEED', None)
         args = ['cxx', '--no-daemon', '-ffreestanding', '-fsyntax-only', 'input.cpp']
 
         def invoke(threads, *flags):
@@ -41,7 +42,12 @@ os.execv(compiler, [compiler, *sys.argv[1:]])
         assert plain.returncode == 2 and not plain.stdout, plain
         assert plain.stderr.startswith(headline) and help_text in plain.stderr, plain.stderr
 
-        traced = invoke('8', '--trace-engine=json')
+        colored = invoke('8', '-fcolor-diagnostics')
+        assert colored.returncode == 2 and '\x1b[1;31merror' in colored.stderr and '\x1b[1;32mhelp' in colored.stderr, colored
+        terse = invoke('8', '-fcolor-diagnostics', '-fdiagnostics-plain-output')
+        assert terse.returncode == 2 and terse.stderr.startswith(headline) and terse.stderr.count('\n') == 1, terse
+
+        traced = invoke('8', '--trace-engine=json', '-fcolor-diagnostics')
         assert traced.returncode == 2 and not traced.stdout, traced
         records = [json.loads(line) for line in traced.stderr.splitlines()]
         [event] = [item for item in records if item.get('kind') == 'CompilerWorkers']
