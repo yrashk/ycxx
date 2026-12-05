@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -2485,6 +2486,130 @@ int main() { return plus(C{}).value + linear<5>().value - 14; }
             subprocess.run([scope / 'dependent-operator-link'], cwd=scope, check=True, timeout=20)
 
 
+# #209: a dependent conditional template argument whose true alternative names a variable and whose
+# false one is a compound expression (`<span>`'s `as_bytes`). GCC inverts the condition and swaps
+# the alternatives; Clang and spec mode write the expression as written.
+CONDITIONAL_ARGUMENT_NAMES = '''\
+using size_t = decltype(sizeof 0);
+inline constexpr size_t dynamic_extent = size_t(-1);
+template <class T, size_t E> struct sp { static constexpr size_t extent = E; };
+template <class T, size_t E>
+sp<const char, E == dynamic_extent ? dynamic_extent : sizeof(T) * E> as_bytes(sp<T, E>)%s
+template <class T, size_t E>
+sp<T, (E < 4 && !(E == 1) ? dynamic_extent : E * 2)> pick(sp<T, E>)%s
+template <class T, size_t E>
+sp<T, (E == 1 ? dynamic_extent : (E == 2 ? dynamic_extent : sizeof(T)))> nest(sp<T, E>)%s
+template <class T, size_t E>
+sp<T, (E == 1 ? dynamic_extent : sizeof(T)) + 1> wrap(sp<T, E>)%s
+'''
+CONDITIONAL_ARGUMENT_SYMBOLS = {
+    'spec': ('_Z8as_bytesIiLm3EE2spIKcXqueqT0_L_Z14dynamic_extentEL_Z14dynamic_extentEmlstT_T0_EES0_IS2_XT0_EE',
+             '_Z4pickIiLm2EE2spIT_XquaaltT0_Li4EnteqT0_Li1EL_Z14dynamic_extentEmlT0_Li2EEES0_IS1_XT0_EE',
+             '_Z4nestIiLm3EE2spIT_XqueqT0_Li1EL_Z14dynamic_extentEqueqT0_Li2EL_Z14dynamic_extentEstS1_EES0_IS1_XT0_EE',
+             '_Z4wrapIiLm3EE2spIT_XplqueqT0_Li1EL_Z14dynamic_extentEstS1_Li1EEES0_IS1_XT0_EE'),
+    'clang': ('_Z8as_bytesIiLm3EE2spIKcXqueqT0_L_Z14dynamic_extentEL_Z14dynamic_extentEmlstT_T0_EES0_IS2_XT0_EE',
+              '_Z4pickIiLm2EE2spIT_XquaaltT0_Li4EnteqT0_Li1EL_Z14dynamic_extentEmlT0_Li2EEES0_IS1_XT0_EE',
+              '_Z4nestIiLm3EE2spIT_XqueqT0_Li1EL_Z14dynamic_extentEqueqT0_Li2EL_Z14dynamic_extentEstS1_EES0_IS1_XT0_EE',
+              '_Z4wrapIiLm3EE2spIT_XplqueqT0_Li1EL_Z14dynamic_extentEstS1_Li1EEES0_IS1_XT0_EE'),
+    'gcc': ('_Z8as_bytesIiLm3EE2spIKcXquneT0_L_Z14dynamic_extentEmlstT_T0_L_Z14dynamic_extentEEES0_IS2_XT0_EE',
+            '_Z4pickIiLm2EE2spIT_XquoogeT0_Li4EeqT0_Li1EmlT0_Li2EL_Z14dynamic_extentEEES0_IS1_XT0_EE',
+            '_Z4nestIiLm3EE2spIT_XquneT0_Li1EquneT0_Li2EstS1_L_Z14dynamic_extentEL_Z14dynamic_extentEEES0_IS1_XT0_EE',
+            # A conditional below an operator keeps its written form in GCC too.
+            '_Z4wrapIiLm3EE2spIT_XplqueqT0_Li1EL_Z14dynamic_extentEstS1_Li1EEES0_IS1_XT0_EE'),
+}
+
+
+def conditional_argument_symbols(world, gxx):
+    scope = world.scope
+    (scope / 'conditional-argument-provider.cpp').write_text(
+        CONDITIONAL_ARGUMENT_NAMES % ((' { return {}; }',) * 4) +
+        'int instantiate() { return int(as_bytes(sp<int, 3>{}).extent + pick(sp<int, 2>{}).extent + nest(sp<int, 3>{}).extent +\n'
+        '                                wrap(sp<int, 3>{}).extent); }\n')
+    (scope / 'conditional-argument-consumer.cpp').write_text(
+        CONDITIONAL_ARGUMENT_NAMES % ((';',) * 4) +
+        'int main() { return as_bytes(sp<int, 3>{}).extent == 12 && pick(sp<int, 2>{}).extent == dynamic_extent &&\n'
+        '                    nest(sp<int, 3>{}).extent == sizeof(int) &&\n'
+        '                    wrap(sp<int, 3>{}).extent == sizeof(int) + 1 ? 0 : 1; }\n')
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    for mode in MODES:
+        flags = ['-fcompat=' + mode]
+        for target in (LINUX, DARWIN):
+            command = [target, *flags, '-c', 'conditional-argument-provider.cpp', '-o', 'conditional-argument.o']
+            for env in (world.cold, world.daemon):
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                prefix = '_' if target == DARWIN else ''
+                symbols = (scope / 'conditional-argument.o').read_bytes().split(b'\0')
+                for symbol in CONDITIONAL_ARGUMENT_SYMBOLS[mode]:
+                    expected = (prefix + symbol).encode()
+                    assert expected in symbols, (mode, target, expected, [s for s in symbols if b'sp' in s])
+        peer = gxx if mode == 'gcc' else clang if mode == 'clang' else None
+        if peer:
+            subprocess.run([peer, '-std=c++26', '-c', 'conditional-argument-consumer.cpp', '-o', 'conditional-argument-consumer.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            command = [*flags, '-c', 'conditional-argument-provider.cpp', '-o', 'conditional-argument-native.o']
+            result = world.cxx(command, scope, world.daemon, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            subprocess.run([gxx, 'conditional-argument-native.o', 'conditional-argument-consumer.o', '-o', 'conditional-argument-link'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            subprocess.run([scope / 'conditional-argument-link'], cwd=scope, check=True, timeout=20)
+
+
+NULL_ARGUMENT_NAMES = '''\
+template <bool B, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { using type = T; };
+template <bool B, class T = void> using enable_if_t = typename enable_if<B, T>::type;
+template <class T> inline constexpr bool integral = false;
+template <> inline constexpr bool integral<int> = true;
+template <int* P = nullptr> int fixed()%s
+template <class T, enable_if_t<integral<T>, int>* = nullptr> int sfinae(T)%s
+template <class T, decltype(nullptr) P = nullptr> int null_value(T)%s
+'''
+NULL_ARGUMENT_SYMBOLS = {
+    'spec': ('_Z5fixedILPi0EEiv', '_Z6sfinaeIiTnPN9enable_ifIX8integralIT_EEiE4typeELPi0EEiS1_',
+             '_Z10null_valueIiLDnEEiT_'),
+    'clang': ('_Z5fixedILPi0EEiv', '_Z6sfinaeIiTnPN9enable_ifIX8integralIT_EEiE4typeELPi0EEiS1_',
+              '_Z10null_valueIiLDn0EEiT_'),
+    'gcc': ('_Z5fixedILPi0EEiv', '_Z6sfinaeIiLPi0EEiT_', '_Z10null_valueIiLDnEEiT_'),
+}
+
+
+def null_argument_symbols(world, gxx):
+    # #2481: null pointer template arguments, including a defaulted `enable_if_t<C, int>* =
+    # nullptr` (`L <pointer type> 0 E`), and a `std::nullptr_t` one, `LDnE` in GCC and `LDn0E` in
+    # Clang (`clang-nullptr-template-argument` in docs/compatibility.toml). Cold and resident.
+    scope = world.scope
+    (scope / 'null-argument-provider.cpp').write_text(
+        NULL_ARGUMENT_NAMES % ((' { return 1; }',) * 3) +
+        'int instantiate() { return fixed() + sfinae(1) + null_value(1); }\n')
+    (scope / 'null-argument-consumer.cpp').write_text(
+        NULL_ARGUMENT_NAMES % ((';',) * 3) +
+        'int main() { return fixed() + sfinae(1) + null_value(1) == 3 ? 0 : 1; }\n')
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    for mode in MODES:
+        flags = ['-fcompat=' + mode]
+        for target in (LINUX, DARWIN):
+            command = [target, *flags, '-c', 'null-argument-provider.cpp', '-o', 'null-argument.o']
+            for env in (world.cold, world.daemon):
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                prefix = '_' if target == DARWIN else ''
+                symbols = (scope / 'null-argument.o').read_bytes().split(b'\0')
+                for symbol in NULL_ARGUMENT_SYMBOLS[mode]:
+                    expected = (prefix + symbol).encode()
+                    assert expected in symbols, (mode, target, expected, [s for s in symbols if b'_Z' in s])
+        peer = gxx if mode == 'gcc' else clang if mode == 'clang' else None
+        if peer:
+            subprocess.run([peer, '-std=c++26', '-c', 'null-argument-consumer.cpp', '-o', 'null-argument-consumer.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            command = [*flags, '-c', 'null-argument-provider.cpp', '-o', 'null-argument-native.o']
+            result = world.cxx(command, scope, world.daemon, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            subprocess.run([gxx, 'null-argument-native.o', 'null-argument-consumer.o', '-o', 'null-argument-link'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            subprocess.run([scope / 'null-argument-link'], cwd=scope, check=True, timeout=20)
+
+
 def trailing_decltype_symbols(world, gxx):
     # #1884: a function template's trailing `decltype` of a dependent call, member access or
     # operator. Clang and GCC write the same symbols; every mode follows them, cold and resident.
@@ -2883,6 +3008,117 @@ int main() {
                 subprocess.run([gxx, 'tail-reader.o', 'tail-peer.o', '-o', 'tail-calls'],
                                cwd=scope, check=True, capture_output=True, timeout=40)
                 subprocess.run([scope / 'tail-calls'], cwd=scope, check=True, timeout=20)
+
+
+VIRTUAL_BASE_TABLES = '''\
+extern "C" int printf(const char*, ...);
+inline void note(int v) { printf("%d ", v); }
+struct X { virtual ~X(); virtual int x(); int xv = 1; };
+struct A { virtual ~A(); virtual int f(); int a = 2; };
+struct V : X, virtual A { V(); ~V() override; int f() override; int v = 3; };
+struct W : virtual A, virtual V { W(); ~W() override; int f() override; int w = 4; };
+struct Z : W { Z(); ~Z() override; int x() override; int z = 5; };
+'''
+
+# ycxx's unit: the tables, VTT and construction groups of `W`. Its constructors call through the
+# construction tables, `A& r` through a virtual thunk that reads a vcall offset.
+VIRTUAL_BASE_DEFINITIONS = '''\
+X::~X() { note(10 + x()); }
+int X::x() { return xv; }
+A::~A() { note(20 + f()); }
+int A::f() { return a; }
+V::V() { A& r = *this; note(30 + r.f() + x()); }
+V::~V() { A& r = *this; note(40 + r.f()); }
+int V::f() { return 100 + v; }
+W::W() { A& r = *this; V& s = *this; note(50 + r.f() + s.x()); }
+W::~W() { note(60 + f()); }
+int W::f() { return 200 + w; }
+'''
+
+# The peer's: `Z`'s construction group for `W` names ycxx's thunks, and its constructor passes
+# ycxx's base-object constructor a sub-VTT into it.
+VIRTUAL_BASE_PEER = '''\
+Z::Z() { note(70 + f() + x()); }
+Z::~Z() { note(80 + x()); }
+int Z::x() { return 300 + z; }
+int main() {
+  { W w; A& r = w; X& s = w; note(r.f() + s.x()); }
+  printf("| ");
+  { Z z; A& r = z; X& s = z; note(r.f() + s.x()); }
+  printf("\\n");
+}
+'''
+
+
+def table_words(path, prefixes=('_ZTC', '_ZTT', '_ZTV')):
+    """The words of an ELF64 relocatable object's tables: a number, or a relocation's
+    `symbol+addend`, so that two compilers' objects compare."""
+    data = path.read_bytes()
+    shoff, = struct.unpack_from('<Q', data, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from('<HHH', data, 0x3A)
+    sections = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + i * shentsize) for i in range(shnum)]
+    def string(table, at):
+        start = sections[table][4] + at
+        return data[start:data.index(b'\0', start)].decode()
+    symtab = next(i for i, s in enumerate(sections) if s[1] == 2)
+    symbols = []
+    for i in range(sections[symtab][5] // 24):
+        name, _, _, shndx, value, size = struct.unpack_from('<IBBHQQ', data, sections[symtab][4] + i * 24)
+        symbols.append((string(sections[symtab][6], name), shndx, value, size))
+    relocations = {}
+    for s in sections:
+        if s[1] != 4:  # SHT_RELA
+            continue
+        for i in range(s[5] // 24):
+            offset, info, addend = struct.unpack_from('<QQq', data, s[4] + i * 24)
+            name, shndx = symbols[info >> 32][:2]
+            name = name or string(shstrndx, sections[shndx][0])
+            relocations[(s[7], offset)] = f'{name}{addend:+d}' if addend else name
+    words = {}
+    for name, shndx, value, size in symbols:
+        if size and name.startswith(prefixes):
+            section = sections[shndx]
+            words[name] = [relocations.get((shndx, at)) or
+                           ('0' if section[1] == 8 else str(struct.unpack_from('<q', data, section[4] + at)[0]))
+                           for at in range(value, value + size, 8)]
+    return words
+
+
+def mixed_virtual_base_tables(world, gxx):
+    """#2489: construction tables have GCC's shape in `-fcompat=gcc` and Clang's otherwise, cold
+    and resident, and a GCC class derives from a ycxx one in each shape."""
+    scope = world.scope
+    (scope / 'vbase-tables.cpp').write_text(VIRTUAL_BASE_TABLES + VIRTUAL_BASE_DEFINITIONS)
+    (scope / 'vbase-peer.cpp').write_text(VIRTUAL_BASE_TABLES + VIRTUAL_BASE_PEER)
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    subprocess.run([gxx, '-std=c++26', 'vbase-tables.cpp', 'vbase-peer.cpp', '-o', 'vbase-gcc'],
+                   cwd=scope, check=True, capture_output=True, timeout=40)
+    expected = subprocess.run([scope / 'vbase-gcc'], cwd=scope, check=True, capture_output=True, timeout=20).stdout
+    subprocess.run([gxx, '-std=c++26', '-c', 'vbase-peer.cpp', '-o', 'vbase-peer.o'],
+                   cwd=scope, check=True, capture_output=True, timeout=40)
+    shapes = {}
+    for mode in MODES:
+        oracle = gxx if mode == 'gcc' else clang
+        if oracle:
+            subprocess.run([oracle, '-std=c++26', '-c', 'vbase-tables.cpp', '-o', 'vbase-oracle.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            reference = table_words(scope / 'vbase-oracle.o')
+        objects = []
+        for env in (world.cold, world.daemon):
+            result = world.cxx([LINUX, '-fcompat=' + mode, '-c', 'vbase-tables.cpp', '-o', 'vbase-tables.o'],
+                               scope, env, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            objects.append((scope / 'vbase-tables.o').read_bytes())
+            words = table_words(scope / 'vbase-tables.o')
+            if oracle:
+                assert words == reference, (mode, words, reference)
+            subprocess.run([gxx, 'vbase-tables.o', 'vbase-peer.o', '-o', 'vbase-mixed'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+            run = subprocess.run([scope / 'vbase-mixed'], cwd=scope, check=True, capture_output=True, timeout=20)
+            assert run.stdout == expected, (mode, run.stdout, expected)
+        assert objects[0] == objects[1], mode
+        shapes[mode] = words['_ZTC1W32_1V']
+    assert shapes['gcc'] != shapes['clang'] and shapes['spec'] == shapes['clang'], shapes
 
 
 def concrete_transform_signatures(world):
@@ -5333,6 +5569,8 @@ def general_template_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
+    conditional_argument_symbols(world, gxx)
+    null_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)
@@ -5370,6 +5608,8 @@ def general_mode_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
+    conditional_argument_symbols(world, gxx)
+    null_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
     template_argument_prefixes(world, gxx)
     placeholder_template_prefixes(world, gxx)
@@ -5552,6 +5792,9 @@ def abi_layout_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     mixed_class_alignment(world, gxx)
     mixed_tail_padding(world, gxx)
+    # PARITY: by design: it compares x86-64 Linux ELF objects with the oracles' and runs them.
+    if NATIVE_LINUX:
+        mixed_virtual_base_tables(world, gxx)
     overlapping_member_layout(world, gxx)
     late_defaulted_special_members(world, gxx)
     wide_enumerations(world, gxx)
@@ -5575,6 +5818,9 @@ def abi_mode_tests(world, gxx):
     mixed_template_moves(world, gxx)
     mixed_class_alignment(world, gxx)
     mixed_tail_padding(world, gxx)
+    # PARITY: by design: it compares x86-64 Linux ELF objects with the oracles' and runs them.
+    if NATIVE_LINUX:
+        mixed_virtual_base_tables(world, gxx)
     overlapping_member_layout(world, gxx)
     late_defaulted_special_members(world, gxx)
     function_language_linkage(world, gxx)

@@ -149,13 +149,19 @@ struct Call {
 };
 
 // A single-object new-expression ([expr.new]): allocation is sequenced before initialization.
-// If the initialization throws, the usual sized `deallocation` function releases the storage
-// ([expr.new]/28); none for a placement new so far (#1135).
+// `allocation` calls the selected allocation function with the size, then the new-placement's
+// arguments, if `placement`. A non-allocating form ([new.delete.placement]) reuses the storage it
+// is given. Any other allocation function with a non-throwing exception specification may return
+// null, and the object is then not initialized ([expr.new]/20). `deallocation` is the matching
+// deallocation function an exception from the initialization calls ([expr.new]/28), none when
+// there is none: the usual sized function without a new-placement; a placement form's is not
+// called yet (#1135).
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
   bool placement = false;
+  bool reuses_storage = false;
   EntityId deallocation = EntityId::none;
 };
 
@@ -172,15 +178,16 @@ struct DeleteObject {
 
 // One-dimensional array new ([expr.new]). The bound is converted to size_t, a literal when sema
 // folded written literal arithmetic, and the initializer describes each element. A cookie-free
-// allocation calls the usual operator new[] `allocation` (none: not supported yet) for bound ×
-// `element_size` bytes, or for SIZE_MAX bytes past that product's range, which no allocation
-// can satisfy ([expr.new]/9).
+// allocation is the call `allocation` (none: not supported yet) of the selected operator new[]:
+// its first argument is the element size, a literal, and the rest are the new-placement's. The
+// function receives bound × element size bytes instead, or SIZE_MAX bytes past that product's
+// range, which no allocation can satisfy ([expr.new]/9). A non-throwing allocation function may
+// return null, and the elements are then not initialized ([expr.new]/20).
 struct NewArray {
   ExprInfo info;
   [[=sequenced(0)]] Child bound;
-  [[=sequenced(1)]] Child element_init;
-  EntityId allocation = EntityId::none;
-  u32 element_size = 0;
+  [[=sequenced(1)]] Child allocation;
+  [[=sequenced(2)]] Child element_init;
 };
 
 // Array delete ([expr.delete]) preserves the typed pointer operand and the usual unsized deallocator.
@@ -631,6 +638,9 @@ struct MemberInit {
   // A variant member of the anonymous union `field` holds ([class.union.anon]): its index in
   // that union, which this initializes, with `type` its type; ~0u for `field` itself.
   u32 variant = ~0u;
+  // With `field` ~0u: 1 for the virtual base of class `type`, 0 for the direct nonvirtual base.
+  // A class can have both (#2511).
+  u32 virtual_ = 0;
 };
 
 // A delegating constructor initializes the same complete object before its body ([class.base.init]).
@@ -648,6 +658,7 @@ struct DestroyMember {
   u32 field;
   QualType type;  // the member's declared type; an array's elements are destroyed last first
   EntityId destructor;
+  u32 virtual_ = 0;  // with `field` ~0u, as for `MemberInit`
 };
 
 // The dynamic initialization of a namespace-scope variable ([basic.start.dynamic]), a statement

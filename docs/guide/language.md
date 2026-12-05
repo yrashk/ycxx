@@ -104,6 +104,10 @@ evaluation with a `constexpr operator->`.
   `f({1, 2, 3})` picks `f(std::vector<int>)` over `f(Two)` when `Two` takes two `int`s. With two
   elements, both are viable and the call is ambiguous, as in GCC and Clang.
   [#231](https://github.com/yrashk/ycxx/issues/231)
+- A class template specialization such as `std::pair`, or a class with constructor templates,
+  takes a braced argument by the constructor its list-initialization selects. So
+  `m.insert({4, Counted(40)})` works on a `std::map`.
+  [#231](https://github.com/yrashk/ycxx/issues/231)
 - A function template takes a braced argument too. `count({1, 2, 3})` deduces `T` for
   `count(std::initializer_list<T>)` from the elements, and `take<int>({})` passes `{}` to a
   `const T&`. Other parameters do not deduce from a list, as in GCC and Clang.
@@ -222,8 +226,9 @@ The facts in this section apply on macOS unless they name another platform.
   `new` with each form of initialization and destroyed by `delete`, except through a virtual
   destructor.
 
-A throwing constructor does not release the storage yet; the exception terminates the program
-([#1135](https://github.com/yrashk/ycxx/issues/1135)).
+On Linux, when the initializer throws, scalar or class, the storage is released before the
+exception propagates ([#1135](https://github.com/yrashk/ycxx/issues/1135)). On arm64 Darwin the
+exception still terminates the program ([#1930](https://github.com/yrashk/ycxx/issues/1930)).
 
 ### Arrays
 
@@ -255,6 +260,14 @@ supported yet (#293).
 
 Runtime placement `new` supports integral, floating-point and ordinary pointer objects with one
 placement argument and a visible written reserved allocation function.
+
+- `new (std::nothrow) T` and `new (std::nothrow) T[n]` call the nothrow allocation functions and
+  yield null, without initializing anything, when they fail.
+- A new-placement can pass several arguments to a user-declared global placement allocation
+  function, for a single object or a scalar array. When the initializer throws, its matching
+  placement deallocation function receives the storage and the same arguments
+  ([#1135](https://github.com/yrashk/ycxx/issues/1135)).
+
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
 
 ## Namespaces and declarations
@@ -267,7 +280,8 @@ On macOS, programs can use:
   return types;
 - `using` declarations and directives;
 - named function-pointer declarations with qualified return types;
-- qualified names in grouped declarators;
+- qualified names in grouped declarators, also in parameters (`const N::B (&table)[K]`) and
+  class members (`N::S(x);`) ([#1722](https://github.com/yrashk/ycxx/issues/1722));
 - unnamed function-pointer parameters.
 
 A block-scope `using N::E;` makes `E` available as a qualifier in `E::member`.
@@ -289,6 +303,10 @@ glibc writes it on `typedef struct`, `extern` functions, members and C-linkage b
 also use the GNU alternate keyword spellings `__inline`, `__inline__`, `__const`,
 `__volatile__`, `__signed__`, `__asm__` and their siblings.
 [#791](https://github.com/yrashk/ycxx/issues/791) · [#1904](https://github.com/yrashk/ycxx/issues/1904)
+
+They can use GNU `__typeof(e)` and `__typeof__(e)`, the type of `e` without a reference, and the
+empty dynamic exception specification `throw ()`, which means `noexcept`, as glibc's `<math.h>`
+does. [#2117](https://github.com/yrashk/ycxx/issues/2117)
 
 ### Attributes, qualifiers and type-trait built-ins
 
@@ -456,8 +474,9 @@ Programs can use:
 - `decltype`;
 - calls through pointers to functions.
 
-Named `const_cast` changes cv-qualification on matching ordinary pointer types and scalar
-glvalues while retaining the original address.
+Named `const_cast` changes cv-qualification on matching ordinary pointer types and on scalar,
+class and array glvalues while retaining the original address. A class prvalue cast to `T&&`
+names its materialized temporary.
 
 Named `reinterpret_cast` converts between object and function pointers, between pointers and
 pointer-width integers, and between object glvalues of different types, in templates too.
@@ -484,6 +503,16 @@ On macOS, constant evaluation runs on ycxx's own interpreter. It supports:
 Errors explain why something is not constant. Native objects can omit eligible private static
 constexpr helpers used only by the constant-evaluated arms.
 [#1174](https://github.com/yrashk/ycxx/issues/1174)
+
+A constant expression can call a non-virtual constexpr member function on a class object it
+cannot read, as long as the call reads nothing, as P2280 allows. Such objects are namespace-scope
+objects and references that are not usable in constant expressions, such as
+`extern const T tok;`, and reference parameters.
+[#2140](https://github.com/yrashk/ycxx/issues/2140)
+
+A constant expression can create and use a local of a class with private or protected data
+members and default member initializers, such as `std::formatter`.
+[#2530](https://github.com/yrashk/ycxx/issues/2530)
 
 On macOS, these also hold:
 
@@ -713,15 +742,15 @@ and Clang do. libycxx's `std::atomic` uses both to decide which types need their
 ## Structured bindings
 
 Local bindings can copy or alias scalar-element arrays, including multidimensional arrays. They
-can also copy or alias ordinary non-template classes without bases and bind to their public,
-addressable data members, including array and reference members.
+can also copy or alias classes and class template specializations and bind to their public,
+addressable data members, including array and reference members. The members may come from one
+base class, as in `struct D : B {}`. Bit-fields do not bind yet.
 
 - Tuple-like types bind through `std::tuple_size`, `std::tuple_element` and `get`: a member `get`
   template first, otherwise `get<i>(e)` found by argument-dependent lookup. This covers
-  `std::pair` and `std::array`. `std::tuple` ([#329](https://github.com/yrashk/ycxx/issues/329),
-  [#340](https://github.com/yrashk/ycxx/issues/340)),
-  `std::map` and `std::unordered_map` ([#203](https://github.com/yrashk/ycxx/issues/203)) do not
-  compile yet.
+  `std::pair`, `std::array`, and the elements of `std::map` and `std::unordered_map`.
+  `std::tuple` ([#329](https://github.com/yrashk/ycxx/issues/329),
+  [#340](https://github.com/yrashk/ycxx/issues/340)) does not compile yet.
 - A range-based `for` can declare bindings: `for (auto& [key, value] : pairs)`.
 - In a template or generic lambda, an initializer of dependent type binds at instantiation.
 

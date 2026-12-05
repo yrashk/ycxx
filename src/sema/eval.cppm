@@ -371,7 +371,9 @@ private:
       } else if (parameter && s_->in_function_or_lambda_body() && l.name != s_->no_name() &&
                  s_->types().is_reference(l.type) && s_->types().is_class(s_->types().referee(l.type))) {
         discardable_reference_parameters.push_back(static_cast<u32>(i));
-        if (virtual_receiver && receiver == i && opaque_dynamic_record(s_->types().referee(l.type)))
+        // The reference binds an unspecified object whose dynamic type is constexpr-unknown
+        // ([expr.const]): its address and non-virtual member functions can be used, not its value.
+        if (evaluation_record_layout(s_->types().referee(l.type)))
           opaque_record_locals.push_back(static_cast<u32>(i));
       }
       l.decl = NodeId::none;  // drafts of the enclosing frame
@@ -640,14 +642,16 @@ private:
     if (!types.is_class(type) || Types::is_volatile(type)) return std::nullopt;
     const EntityId entity = types.class_of(type);
     const ClassRec* record = s_->class_rec(entity);
-    // An aggregate, a closure type, whose captures its lambda-expression initializes
-    // ([expr.prim.lambda.capture]/15), or a class a constructor initializes ([class.ctor]): its
-    // fields are its value whatever their access.
+    // An aggregate, a class with no user-declared constructor, whose implicit default
+    // constructor runs its default member initializers ([class.default.ctor]/4), a closure type,
+    // whose captures its lambda-expression initializes ([expr.prim.lambda.capture]/15), or a class
+    // a constructor initializes ([class.ctor]): its fields are its value whatever their access, as
+    // in `std::formatter`'s private state (#2530). Only a polymorphic class has more.
     const bool aggregate = s_->is_aggregate(type);
     // An unnamed union with a nontrivially destructible variant has a deleted destructor: only an
     // enclosing class, which manages the variant's lifetime itself, holds one (#2135).
     const bool unnamed_union = record && record->union_ && s_->ins().names.spelling(s_->world().entities.rec(entity).name).empty();
-    if (!record || (!aggregate && !record->closure && (!record->user_ctors || record->polymorphic)) ||
+    if (!record || record->polymorphic ||
         (record->union_ && !aggregate) || record->dynamic || record->vbase_layout ||
         std::ranges::any_of(record->bases, &BaseRec::virtual_) || record->unapplied_layout ||
         q_->class_layout_uncertain(entity) ||
@@ -676,8 +680,7 @@ private:
     result.fields.reserve(fields);
     for (std::size_t i = 0; i < fields; ++i) {
       const FieldRec& field = record->fields[i];
-      if ((aggregate && record->access_of(field.entity) != ast::Access::public_) || field.bit_width || field.no_unique_address ||
-          !constant_record_field(field.type))
+      if (field.bit_width || field.no_unique_address || !constant_record_field(field.type))
         return std::nullopt;
       // Preserve the enum type in the field path. The interpreter decodes its underlying value.
       // A reference member holds its referent's address, read through a pointer ([expr.ref]).
