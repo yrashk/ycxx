@@ -3714,7 +3714,12 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   a class template specialization now has an external name for the mangler (`object_names` in
   `pipeline/back.cppm`, #1775). Test: `tests/own/dependent-operators/current-instantiation-members.run.cpp`
   (with a Clang peer).
-- Not yet: other calls, casts, conditionals and subscripts as operands (#209); the explicit-object pseudo-mutators,
+- A comma expression `(a, b)` is the `VDepOp` `op_comma` ([expr.comma]), and a C-style cast
+  `(T)e` is `op_construct` with one argument, which is what `T(e)` means ([expr.type.conv]/2).
+  `<mdspan>`'s `dextents` writes `extents<I, ((void)Ip, dynamic_extent)...>`. Their symbols are
+  `cm <expression> <expression>` and `cv <type> <expression>`, as Clang and GCC write them (#209).
+  Test: `tests/own/dependent-operators/comma-and-casts.run.cpp` (with a Clang peer).
+- Not yet: other calls, other casts, conditionals and subscripts as operands (#209); the explicit-object pseudo-mutators,
   which need explicit object parameters ([#312](https://github.com/yrashk/ycxx/issues/312)).
 
 ## Enumeration-typed template parameters (#774)

@@ -4055,7 +4055,7 @@ public:
     case B::logical_and: return ast::DepOp::op_and;
     case B::logical_or: return ast::DepOp::op_or;
     case B::arrow_star: return ast::DepOp::op_arrow_star;
-    case B::comma:
+    case B::comma: return ast::DepOp::op_comma;
     case B::dot_star: return std::nullopt;
     }
     std::unreachable();
@@ -5512,6 +5512,7 @@ public:
       Ex r = assignment_expression();
       Ex result = s_->binary(sema::Sema::BinOp::comma, e, r, at);
       if (writing_constraint_atom_) record_written_operator(result, Tk::comma, {written_atom(e), written_atom(r)});
+      record_dependent_operator(result, ast::DepOp::op_comma, {e, r});
       e = result;
     }
     return e;
@@ -5747,6 +5748,8 @@ public:
           Ex e = cast_expression();
           Ex r = s_->static_cast_to(e, *t, begin);
           if (writing_constraint_atom_) record_written_operator(r, Tk::l_paren, {written_type(*t), written_atom(e)});
+          // `(T)e` is `T(e)` ([expr.type.conv]/2), and the ABI spells both `cv` (§5.1.6).
+          record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_construct);
           return {r.id, begin, pos(), r.info};
         }
         s_->truncate_diags(n);
