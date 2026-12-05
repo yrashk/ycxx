@@ -18,7 +18,7 @@ export enum class NodeId : std::uint32_t {};
 export enum class BlockId : std::uint32_t {};
 export constexpr std::uint32_t none = ~0u;
 
-export enum class TyKind : std::uint8_t { cxx, state, exn, coro };
+export enum class TyKind : std::uint8_t { cxx, state, exn };
 
 export struct Ty {
   TyKind kind = TyKind::cxx;
@@ -26,7 +26,6 @@ export struct Ty {
   static constexpr Ty of(QualType t) { return {TyKind::cxx, t}; }
   static constexpr Ty state() { return {TyKind::state}; }
   static constexpr Ty exn() { return {TyKind::exn}; }
-  static constexpr Ty coro() { return {TyKind::coro}; }
   constexpr bool operator==(const Ty&) const = default;
 };
 
@@ -72,8 +71,8 @@ export constexpr PathStep decode_step(std::uint64_t w) {
 export constexpr bool is_list(Imm k) { return k == Imm::path || k == Imm::consts; }
 
 // The parameters an edge's destination receives from the operation rather than from the edge's
-// arguments, ahead of them: an unwind edge delivers (!state, !exn), a coroutine resumption or
-// destruction delivers !state.
+// arguments, ahead of them: an unwind edge delivers (!state, !exn), each edge of a coroutine's
+// control op delivers !state.
 export constexpr std::span<const TyKind> implicit_params(Op op, std::uint32_t succ) {
   static constexpr TyKind unwind[] = {TyKind::state, TyKind::exn};
   static constexpr TyKind resumed[] = {TyKind::state};
@@ -85,7 +84,9 @@ export constexpr std::span<const TyKind> implicit_params(Op op, std::uint32_t su
     case Op::throw_:
     case Op::rethrow:
     case Op::resume: return unwind;
-    case Op::coro__suspend: return resumed;
+    case Op::coro__start:
+    case Op::coro__suspend:
+    case Op::coro__transfer: return resumed;
     default: return {};
   }
 }
@@ -166,7 +167,6 @@ bool matches(Arg a, TyKind k) {
   switch (a) {
     case Arg::state: return k == TyKind::state;
     case Arg::exn: return k == TyKind::exn;
-    case Arg::coro: return k == TyKind::coro;
     case Arg::value:
     case Arg::values: return k == TyKind::cxx;
   }

@@ -825,14 +825,10 @@ struct Ops {
   static Flow eh__ptr(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow catch__begin(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow catch__end(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow coro__size(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow coro__frame(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow coro__begin(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__promise(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__from_promise(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__address(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__from_address(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__resume(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__destroy(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__done(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow coro__save(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow meta__call(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow meta__effect(M& m, Frame&, N n) { return m.unsupported(n); }
 
@@ -918,7 +914,9 @@ struct Ops {
   static Flow exc__free(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow rethrow(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow resume(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow coro__start(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow coro__suspend(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow coro__transfer(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow coro__end(M& m, Frame&, N n) { return m.unsupported(n); }
 };
 
