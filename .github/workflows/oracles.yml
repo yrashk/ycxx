@@ -13,17 +13,18 @@ name: oracles
 
 on:
   pull_request:
-    paths: ['tests/draft/**', 'tests/own/**', 'tests/driver/**', 'tools/draft-examples', 'tools/test',
+    paths: ['tests/draft/**', 'tests/own/**', 'tests/driver/**', 'tools/draft-examples', 'tools/draft-cases-*.toml', 'tools/test',
             '.github/workflows/oracles.yml', '.github/actions/setup/**', '.github/actions/setup-linux-oracle/**']
   push:
     branches: [main]
-    paths: ['tests/draft/**', 'tests/own/**', 'tests/driver/**', 'tools/draft-examples', 'tools/test',
+    paths: ['tests/draft/**', 'tests/own/**', 'tests/driver/**', 'tools/draft-examples', 'tools/draft-cases-*.toml', 'tools/test',
             '.github/workflows/oracles.yml', '.github/actions/setup/**', '.github/actions/setup-linux-oracle/**']
   workflow_dispatch:
 
 concurrency:
   group: oracles-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # As in ci.yml: on main the running run finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

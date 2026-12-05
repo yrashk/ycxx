@@ -439,7 +439,8 @@ def _main(argv):
     cut = compilers[args.cxx]
     branch = detect_branch(args)
     st = state.State(args.state, branch, args.cxx)
-    commit = state.git(REPO, 'rev-parse', '--short=12', 'HEAD') or 'unknown'
+    revision = state.git(REPO, 'rev-parse', 'HEAD') or 'unknown'
+    commit = revision[:12]
     dirty = state.git(REPO, 'status', '--porcelain')
     if dirty:
         commit += f' (+{len(dirty.splitlines())} uncommitted changes)'
@@ -505,7 +506,8 @@ def _main(argv):
         ui.info('target', f'{args.target} ({host})' + (f', sysroot {args.sysroot}' if args.sysroot else '') +
                 (f', programs run by {shlex.join(emulator)}' if emulator else ''))
     meta = {'command': 'tools/test ' + shlex.join(sys.argv[1:] if argv is None else argv), 'started': started,
-            'commit': commit, 'branch': branch, 'host': f'{platform.system()} {platform.release()} {platform.machine()}',
+            'commit': commit, 'revision': revision, 'dirty': bool(dirty), 'branch': branch,
+            'host': f'{platform.system()} {platform.release()} {platform.machine()}', 'target host': host,
             'compiler under test': args.cxx}
     if args.target:
         meta['target'] = f'{args.target} ({host})' + (f', run by {shlex.join(emulator)}' if emulator else '')

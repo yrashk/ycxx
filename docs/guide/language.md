@@ -62,13 +62,26 @@ members declared later in the class.
   class template type arguments in ordinary calls.
 - Ordinary free binary operators use argument-dependent lookup, including associated base
   namespaces.
-- Supported dependent binary operators on ordinary non-template classes also find associated
-  nonmember candidates at instantiation.
+- Dependent binary operators on classes, class template specializations included, also find
+  associated nonmember candidates and hidden friends at instantiation
+  ([#2186](https://github.com/yrashk/ycxx/issues/2186)).
 - Unary operators, prefix increment and compound assignments can find hidden friends by
   argument-dependent lookup.
 - Nonmember operators can be called explicitly by name, including with namespace qualification.
+- A class object with a conversion function to an arithmetic type works with the built-in
+  arithmetic, comparison, bitwise and shift operators, as in `w == 0` or `c + 1`
+  ([#2392](https://github.com/yrashk/ycxx/issues/2392)). Unary, pointer and enumeration forms
+  are [#2415](https://github.com/yrashk/ycxx/issues/2415).
 
 [#219](https://github.com/yrashk/ycxx/issues/219)
+
+### Conversions to a reference parameter
+
+An argument of another type converts to a temporary that a `const T&` or `T&&` parameter binds
+to, also when the argument is an lvalue. With both overloads, `T&&` wins, so
+`std::vector<std::string>::push_back("hello")` moves the new string in. The converting
+constructors of class template specializations, and constructor templates, take part in
+overload resolution. [#2129](https://github.com/yrashk/ycxx/issues/2129)
 
 ### Subscript and call operators
 
@@ -76,13 +89,41 @@ A class's `operator[]` takes a C++23 subscript list (`m[i, j]`, `m[]`, `m[args..
 `operator[]` and `operator()` work, also on temporaries.
 [#296](https://github.com/yrashk/ycxx/issues/296)
 
+`x->m` on a class object calls its `operator->` until the result is a pointer: iterators,
+smart-pointer-like classes, and a chain of classes that each return the next. Data members,
+member function calls, `x->operator T()` and `x->~T()` all go through it, as does constant
+evaluation with a `constexpr operator->`.
+[#2150](https://github.com/yrashk/ycxx/issues/2150)
+
 ### Braced arguments and overload selection
 
-- Overloaded free functions can take braced arguments for arithmetic parameters and ordinary
-  aggregates with arithmetic fields.
+- Overloaded free functions can take braced arguments for scalar parameters and for aggregates
+  whose fields the list initializes, including pointers, enumerations, nested lists and classes
+  such as `std::string`.
+- A class with an initializer-list constructor competes for a braced argument, so
+  `f({1, 2, 3})` picks `f(std::vector<int>)` over `f(Two)` when `Two` takes two `int`s. With two
+  elements, both are viable and the call is ambiguous, as in GCC and Clang.
+  [#231](https://github.com/yrashk/ycxx/issues/231)
+- A function template takes a braced argument too. `count({1, 2, 3})` deduces `T` for
+  `count(std::initializer_list<T>)` from the elements, and `take<int>({})` passes `{}` to a
+  `const T&`. Other parameters do not deduce from a list, as in GCC and Clang.
+  [#231](https://github.com/yrashk/ycxx/issues/231)
+- A reference initialized from `{}` or from several elements binds a temporary of its referenced
+  type, so `const int& r = {}` reads 0.
 - A braced argument to a known function can initialize a class temporary for a reference
   parameter, including `const std::initializer_list<int>&` with libycxx.
+- Member function calls take braced arguments as free functions do: `b.f({1, 2})`,
+  `b[{1, 2}]`, `b({1, 2})` and `v.push_back({1, 2.0})`. A member with no overloads also takes a
+  designated list, as in `a.add({.kind = 2})`.
+  [#1786](https://github.com/yrashk/ycxx/issues/1786)
+- A braced list initializes a class through its initializer-list constructor first, so
+  `std::vector<double> v{1.5, 2.5}` holds two elements, and `std::vector<int> v{3, 4}` holds
+  3 and 4, not three 4s. A by-value `std::initializer_list<E>` of any element type takes a braced
+  list too. [#329](https://github.com/yrashk/ycxx/issues/329)
 - A pointer or reference target type can select a free or static member overload.
+- A function can take `std::initializer_list<E>` or another class template specialization by
+  value even when nothing else uses that specialization, including an uncalled member or
+  constructor. [#2165](https://github.com/yrashk/ycxx/issues/2165)
 
 ### Language linkage
 
@@ -116,6 +157,9 @@ A lambda's noexcept-specifier, including one that depends on an enclosing templa
 parameters, is part of its call operator's type. [#807](https://github.com/yrashk/ycxx/issues/807)
 
 ## Constructors and special members
+
+Spec and Clang modes diagnose indirect cycles between delegating constructors. GCC mode
+diagnoses direct self-delegation and accepts indirect cycles. [#1751](https://github.com/yrashk/ycxx/issues/1751)
 
 ### explicit and constraints
 
@@ -161,8 +205,8 @@ are not done.
 
 ### Implicit copy assignment
 
-On macOS, programs can use implicit lvalue copy assignment for ordinary classes without bases,
-including class members with their own assignment operators.
+On macOS, programs can use implicit copy and move assignment, which assign each base and member
+with its own operator, an array element by element, also in class templates and local classes.
 [#360](https://github.com/yrashk/ycxx/issues/360)
 
 ## new and delete
@@ -171,8 +215,8 @@ The facts in this section apply on macOS unless they name another platform.
 
 ### Single objects
 
-- Ordinary scalar `new` and single-object `delete` work for integral and pointer objects,
-  including cv-qualified objects.
+- Ordinary scalar `new` and single-object `delete` work for integral, floating-point and pointer
+  objects, including cv-qualified objects.
 - Scalar allocation uses the global Itanium allocation functions.
 - Single objects of class type, also in templates and with placement `new`, are constructed by
   `new` with each form of initialization and destroyed by `delete`, except through a virtual
@@ -187,7 +231,7 @@ Syntax checking also covers one-dimensional scalar `new T[n]` and `delete[] p`. 
 accounts for the selected global array allocation function.
 
 On arm64 macOS and Linux x86-64, functions can default- or value-initialize one-dimensional
-integral and ordinary pointer arrays with any integer bound no wider than `size_t`, evaluated at
+integral, floating-point and ordinary pointer arrays with any integer bound no wider than `size_t`, evaluated at
 run time. A bound whose array would exceed `SIZE_MAX` bytes, or a negative one, asks the
 allocator for `SIZE_MAX` bytes, as Clang does; `std::bad_array_new_length` is
 [#1878](https://github.com/yrashk/ycxx/issues/1878).
@@ -209,8 +253,8 @@ supported yet (#293).
 
 ### Runtime placement new
 
-Runtime placement `new` supports integral and ordinary pointer objects with one placement
-argument and a visible written reserved allocation function.
+Runtime placement `new` supports integral, floating-point and ordinary pointer objects with one
+placement argument and a visible written reserved allocation function.
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
 
 ## Namespaces and declarations
@@ -256,8 +300,11 @@ Programs can use:
 - the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …).
 
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
-for references, non-enum scalars, and bounded arrays of those scalars. They give false for cv
-`void`, function types, and arrays of unknown bound.
+for references, scalars, enumerations, and bounded arrays of destructible types. They give false
+for cv `void`, function types, and arrays of unknown bound. A complete class or class template
+specialization is destructible unless its destructor is deleted, defined as deleted, private or
+protected; the nothrow and trivial forms follow the destructor's exception specification and
+triviality.
 
 See [docs/EXTENSIONS.md](../EXTENSIONS.md).
 
@@ -292,7 +339,11 @@ Both targets support UTF-16, UTF-32 and wide string literals (`u`, `U` and `L`),
 
 Both targets support cooked integer user-defined literals through namespace-scope literal
 operators with an `unsigned long long` parameter, including constant evaluation.
-[#289](https://github.com/yrashk/ycxx/issues/289)
+Cooked string operators take a pointer to a const code unit of the matching encoding and a
+`size_t` length that excludes the terminating null. Raw strings and adjacent concatenation
+use the same call form. String literal operator template selection remains tracked in
+[#289](https://github.com/yrashk/ycxx/issues/289).
+[#2202](https://github.com/yrashk/ycxx/issues/2202)
 
 ### Binary resources with #embed
 
@@ -309,14 +360,21 @@ On macOS, programs can use placeholder types:
 - deduced and trailing return types, in templates too;
 - `Concept auto` in ordinary block variables with an `= expression` initializer, with a prior
   unqualified type concept;
-- abbreviated function templates (`int f(auto x)`, `Concept auto`, `auto... xs`) at namespace
-  scope and as member functions, also of class templates, with Clang's and GCC's names.
+- abbreviated function templates (`int f(auto x)`, `Concept auto`, `Concept<int> auto`,
+  `auto... xs`) at namespace scope, as member functions and as constructors, also of class
+  templates and defined outside the class, with Clang's and GCC's names.
 
 [#286](https://github.com/yrashk/ycxx/issues/286)
 
 On macOS, a function template's trailing `decltype` can name a dependent call, member call or
 operator. It is found by argument-dependent lookup where it is instantiated, with Clang's and
-GCC's names. [#1884](https://github.com/yrashk/ycxx/issues/1884)
+GCC's names. Member function templates, also of class templates, can too, so the algorithms
+that compare through `std::less<>`, such as `std::max` and `std::max_element`, work. A
+`static_cast<T&&>` operand still gets GCC's name in every mode. A member function's trailing
+return type can use `this` and the class's earlier members (`-> decltype(base + a)`,
+`-> decltype(m(a))`).
+[#1884](https://github.com/yrashk/ycxx/issues/1884), [#1893](https://github.com/yrashk/ycxx/issues/1893),
+[#2181](https://github.com/yrashk/ycxx/issues/2181), [#2182](https://github.com/yrashk/ycxx/issues/2182)
 
 ### auto(x) and auto{x}
 
@@ -369,12 +427,17 @@ Programs can use:
 
 - lambdas in the initializers of namespace-scope variables, static data members (of class
   templates too) and variable templates;
-- lambdas in constraints;
+- lambdas in constraints and declaration-scope `static_assert` conditions
+  ([#2201](https://github.com/yrashk/ycxx/issues/2201));
+- lambdas in default arguments of non-template namespace-scope functions
+  ([#2210](https://github.com/yrashk/ycxx/issues/2210));
+- lambdas in defaults written on non-template member functions inside ordinary class definitions
+  ([#2236](https://github.com/yrashk/ycxx/issues/2236));
 - constexpr lambdas, except captures by reference
   ([#338](https://github.com/yrashk/ycxx/issues/338));
 - captureless lambdas that read enclosing scalar constants and scalar members of supported record
-  constants in non-odr-uses; constant evaluation of explicit record copy captures remains limited
-  ([#1447](https://github.com/yrashk/ycxx/issues/1447), [#1694](https://github.com/yrashk/ycxx/issues/1694));
+  constants in non-odr-uses, and constexpr lambdas that explicitly copy-capture supported trivial
+  records ([#1447](https://github.com/yrashk/ycxx/issues/1447), [#1694](https://github.com/yrashk/ycxx/issues/1694));
 - lambdas in `decltype` and other unevaluated operands of alias-declarations, alias templates,
   member aliases of class templates and function declarators, except a function template's
   ([#1269](https://github.com/yrashk/ycxx/issues/1269)).
@@ -569,6 +632,12 @@ standard unsigned operands and a writable unsigned destination with widths up to
 or `long double` (binary64, x87 or binary128) in constant expressions, and in native code on the
 targets ycxx generates code for.
 
+`__builtin_isinf`, `__builtin_isfinite`, `__builtin_isnormal` and `__builtin_fpclassify` classify
+the same types, and `__builtin_isgreater`, `__builtin_isgreaterequal`, `__builtin_isless`,
+`__builtin_islessequal`, `__builtin_islessgreater` and `__builtin_isunordered` compare them without
+promotion beyond their common type, as libycxx's `<cmath>` uses them.
+[#1625](https://github.com/yrashk/ycxx/issues/1625)
+
 `__builtin_bit_cast` converts between the binary32 and binary64 types and the unsigned integers
 of their width, and an x87 or binary128 `long double` to and from a 16-byte class of unsigned
 members. [#1997](https://github.com/yrashk/ycxx/issues/1997)
@@ -606,8 +675,10 @@ expressions.
 [#248](https://github.com/yrashk/ycxx/issues/248) [#1093](https://github.com/yrashk/ycxx/issues/1093)
 [#1092](https://github.com/yrashk/ycxx/issues/1092) [#1170](https://github.com/yrashk/ycxx/issues/1170)
 
-`__builtin_acosf` calls the C library's float inverse cosine at run time.
-[#1615](https://github.com/yrashk/ycxx/issues/1615)
+The `<math.h>` built-ins that libycxx's `<cmath>`, `<complex>` and `<valarray>` use, such as
+`__builtin_acosf`, `__builtin_acosl`, `__builtin_sqrt`, `__builtin_frexpl` and `__builtin_lroundl`,
+call the C library's `float`, `double` and `long double` functions at run time.
+[#1615](https://github.com/yrashk/ycxx/issues/1615) [#1625](https://github.com/yrashk/ycxx/issues/1625)
 
 ### Allocation
 
@@ -656,6 +727,8 @@ ycxx implements all of translation phase 4:
 
 - includes;
 - object-like and function-like macros;
+- GNU named variadic parameters (`rest...`) and the `, ## __VA_ARGS__` comma elision, which
+  Linux headers use;
 - conditionals;
 - `_Pragma`;
 - the predefined macros.
