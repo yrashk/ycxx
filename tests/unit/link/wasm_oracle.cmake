@@ -659,4 +659,204 @@ if(rc_wide_cc EQUAL 0)
   endif()
 endif()
 
+# ============================================================================
+# Scenario 7: [BUG-I4-1] Mut+immut linker-synthesized constant globals (freestanding)
+#             and real WASI -fPIC / -fPIC -fvisibility=hidden / -fPIE command & reactor
+# ============================================================================
+foreach(arch IN ITEMS wasm32 wasm64)
+  set(TRIPLE "${arch}-unknown-unknown")
+  set(GVT "i32")
+  set(VAL_FLAGS "")
+  set(WT_FLAGS "")
+  set(LLD_FLAGS "")
+  if(arch STREQUAL "wasm64")
+    set(GVT "i64")
+    set(VAL_FLAGS --enable-memory64)
+    set(WT_FLAGS -W memory64=y)
+    set(LLD_FLAGS -mwasm64)
+  endif()
+
+  foreach(gname IN ITEMS __memory_base __table_base __tls_base)
+    file(WRITE "${TMP_DIR}/s7_m_${arch}_${gname}.s"
+      ".globaltype ${gname}, ${GVT}\n.globl get_m\nget_m:\n  .functype get_m () -> (${GVT})\n  global.get ${gname}\n  end_function\n")
+    file(WRITE "${TMP_DIR}/s7_i_${arch}_${gname}.s"
+      ".globaltype ${gname}, ${GVT}, immutable\n.globl get_i\nget_i:\n  .functype get_i () -> (${GVT})\n  global.get ${gname}\n  end_function\n")
+
+    run_checked("clang++ assemble ${arch} ${gname} mut"
+      "${CLANGXX}" --target=${TRIPLE} -c "${TMP_DIR}/s7_m_${arch}_${gname}.s" -o "${TMP_DIR}/s7_m_${arch}_${gname}.o")
+    run_checked("clang++ assemble ${arch} ${gname} immut"
+      "${CLANGXX}" --target=${TRIPLE} -c "${TMP_DIR}/s7_i_${arch}_${gname}.s" -o "${TMP_DIR}/s7_i_${arch}_${gname}.o")
+
+    foreach(ord IN ITEMS mi im)
+      if(ord STREQUAL "mi")
+        set(OBJ1 "${TMP_DIR}/s7_m_${arch}_${gname}.o")
+        set(OBJ2 "${TMP_DIR}/s7_i_${arch}_${gname}.o")
+      else()
+        set(OBJ1 "${TMP_DIR}/s7_i_${arch}_${gname}.o")
+        set(OBJ2 "${TMP_DIR}/s7_m_${arch}_${gname}.o")
+      endif()
+
+      run_checked("ycxx link s7 ${arch} ${gname} ${ord}"
+        "${LINKER}" --link --no-entry --export=get_m --export=get_i
+        -o "${TMP_DIR}/s7_${arch}_${gname}_${ord}_ycxx.wasm" "${OBJ1}" "${OBJ2}")
+      run_checked("wasm-ld s7 ${arch} ${gname} ${ord}"
+        "${WASM_LD}" ${LLD_FLAGS} --no-entry --export=get_m --export=get_i
+        -o "${TMP_DIR}/s7_${arch}_${gname}_${ord}_lld.wasm" "${OBJ1}" "${OBJ2}")
+
+      foreach(tag IN ITEMS ycxx lld)
+        run_checked("wasm-validate s7_${arch}_${gname}_${ord}_${tag}"
+          "${WASM_VALIDATE}" ${VAL_FLAGS} "${TMP_DIR}/s7_${arch}_${gname}_${ord}_${tag}.wasm")
+      endforeach()
+
+      foreach(fn IN ITEMS get_m get_i)
+        execute_process(
+          COMMAND "${WASMTIME}" ${WT_FLAGS} --invoke ${fn} "${TMP_DIR}/s7_${arch}_${gname}_${ord}_ycxx.wasm"
+          OUTPUT_VARIABLE s7_y ERROR_VARIABLE s7_ey OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE s7_ry
+        )
+        execute_process(
+          COMMAND "${WASMTIME}" ${WT_FLAGS} --invoke ${fn} "${TMP_DIR}/s7_${arch}_${gname}_${ord}_lld.wasm"
+          OUTPUT_VARIABLE s7_l ERROR_VARIABLE s7_el OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE s7_rl
+        )
+        if(NOT s7_ry EQUAL 0 OR NOT s7_rl EQUAL 0 OR NOT s7_y STREQUAL "${s7_l}")
+          cleanup_and_fail("Scenario 7 ${arch} ${gname} (${ord}) ${fn} mismatch: ycxx='${s7_y}' (rc=${s7_ry}, ${s7_ey}) vs lld='${s7_l}' (rc=${s7_rl}, ${s7_el})")
+        endif()
+      endforeach()
+    endforeach()
+  endforeach()
+endforeach()
+
+if(EXISTS "${WASI_CRT_CMD}" AND EXISTS "${WASI_CRT_REACTOR}" AND EXISTS "${WASI_LIBC}" AND EXISTS "${WASI_BUILTINS}")
+  file(WRITE "${TMP_DIR}/s7_wasi_cmd.cpp" [=[
+extern "C" {
+  int printf(const char* fmt, ...);
+  void* malloc(unsigned long size);
+  void free(void* ptr);
+}
+
+static volatile int g_pic_val = 42;
+static int add_bias(int x) { return x + g_pic_val; }
+static int (*volatile g_fp)(int) = &add_bias;
+
+struct PicGuard {
+  PicGuard() { printf("pic-ctor:%d\n", g_pic_val); }
+  ~PicGuard() { printf("pic-dtor:%d\n", g_pic_val); }
+};
+static PicGuard g_guard;
+
+int main(int argc, char** argv) {
+  int* p = static_cast<int*>(malloc(sizeof(int)));
+  if (!p) return 2;
+  *p = g_fp(argc);
+  printf("pic-main:%d:%s\n", *p, argc > 1 ? argv[1] : "<none>");
+  free(p);
+  return 0;
+}
+]=])
+
+  foreach(variant IN ITEMS fpic fpic_hidden fpie)
+    if(variant STREQUAL "fpic")
+      set(VFLAGS -fPIC)
+    elseif(variant STREQUAL "fpic_hidden")
+      set(VFLAGS -fPIC -fvisibility=hidden)
+    else()
+      set(VFLAGS -fPIE)
+    endif()
+
+    run_checked("clang++ wasm32-wasip1 ${variant} s7_wasi_cmd.cpp"
+      "${CLANGXX}" --target=wasm32-wasip1 -nostdlibinc -std=c++23 -O2 ${VFLAGS}
+      -fno-exceptions -fno-rtti -c "${TMP_DIR}/s7_wasi_cmd.cpp" -o "${TMP_DIR}/s7_wasi_cmd_${variant}.o")
+
+    set(ORDERS "crt_first")
+    if(variant STREQUAL "fpic")
+      list(APPEND ORDERS "obj_first")
+    endif()
+
+    foreach(ord IN LISTS ORDERS)
+      if(ord STREQUAL "crt_first")
+        set(IN1 "${WASI_CRT_CMD}")
+        set(IN2 "${TMP_DIR}/s7_wasi_cmd_${variant}.o")
+      else()
+        set(IN1 "${TMP_DIR}/s7_wasi_cmd_${variant}.o")
+        set(IN2 "${WASI_CRT_CMD}")
+      endif()
+
+      run_checked("ycxx link WASI ${variant} command (${ord})"
+        "${LINKER}" --link -o "${TMP_DIR}/s7_wasi_cmd_${variant}_${ord}_ycxx.wasm"
+        "${IN1}" "${IN2}" "${WASI_LIBC}" "${WASI_BUILTINS}")
+      run_checked("wasm-ld WASI ${variant} command (${ord})"
+        "${WASM_LD}" -o "${TMP_DIR}/s7_wasi_cmd_${variant}_${ord}_lld.wasm"
+        "${IN1}" "${IN2}" "${WASI_LIBC}" "${WASI_BUILTINS}")
+
+      foreach(tag IN ITEMS ycxx lld)
+        run_checked("wasm-validate s7_wasi_cmd_${variant}_${ord}_${tag}"
+          "${WASM_VALIDATE}" "${TMP_DIR}/s7_wasi_cmd_${variant}_${ord}_${tag}.wasm")
+      endforeach()
+
+      execute_process(
+        COMMAND "${WASMTIME}" "${TMP_DIR}/s7_wasi_cmd_${variant}_${ord}_ycxx.wasm" hello
+        OUTPUT_VARIABLE c7_y ERROR_VARIABLE c7_ey OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE c7_ry
+      )
+      execute_process(
+        COMMAND "${WASMTIME}" "${TMP_DIR}/s7_wasi_cmd_${variant}_${ord}_lld.wasm" hello
+        OUTPUT_VARIABLE c7_l ERROR_VARIABLE c7_el OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE c7_rl
+      )
+      set(S7_CMD_EXPECTED "pic-ctor:42\npic-main:44:hello\npic-dtor:42")
+      if(NOT c7_ry EQUAL 0 OR NOT c7_rl EQUAL 0 OR NOT c7_y STREQUAL "${c7_l}" OR NOT c7_y STREQUAL "${S7_CMD_EXPECTED}")
+        cleanup_and_fail("Scenario 7 WASI ${variant} command (${ord}) mismatch: ycxx='${c7_y}' (rc=${c7_ry}, ${c7_ey}) vs lld='${c7_l}' (rc=${c7_rl}, ${c7_el})")
+      endif()
+    endforeach()
+  endforeach()
+
+  # Real WASI Reactor (-fPIC) with crt1-reactor.o in BOTH object orders
+  file(WRITE "${TMP_DIR}/s7_wasi_reactor.cpp" [=[
+extern "C" int puts(const char* s);
+static volatile int g_react_val = 58;
+__attribute__((constructor))
+static void react_init() {
+  puts("pic-reactor-init");
+}
+extern "C" __attribute__((export_name("get_pic_val")))
+int get_pic_val() { return g_react_val; }
+]=])
+
+  run_checked("clang++ wasm32-wasip1 -fPIC s7_wasi_reactor.cpp"
+    "${CLANGXX}" --target=wasm32-wasip1 -nostdlibinc -std=c++23 -O2 -fPIC
+    -fno-exceptions -fno-rtti -c "${TMP_DIR}/s7_wasi_reactor.cpp" -o "${TMP_DIR}/s7_wasi_reactor.o")
+
+  foreach(ord IN ITEMS crt_first obj_first)
+    if(ord STREQUAL "crt_first")
+      set(IN1 "${WASI_CRT_REACTOR}")
+      set(IN2 "${TMP_DIR}/s7_wasi_reactor.o")
+    else()
+      set(IN1 "${TMP_DIR}/s7_wasi_reactor.o")
+      set(IN2 "${WASI_CRT_REACTOR}")
+    endif()
+
+    run_checked("ycxx link WASI -fPIC reactor (${ord})"
+      "${LINKER}" --link --no-entry -o "${TMP_DIR}/s7_wasi_reactor_${ord}_ycxx.wasm"
+      "${IN1}" "${IN2}" "${WASI_LIBC}" "${WASI_BUILTINS}")
+    run_checked("wasm-ld WASI -fPIC reactor (${ord})"
+      "${WASM_LD}" --no-entry -o "${TMP_DIR}/s7_wasi_reactor_${ord}_lld.wasm"
+      "${IN1}" "${IN2}" "${WASI_LIBC}" "${WASI_BUILTINS}")
+
+    foreach(tag IN ITEMS ycxx lld)
+      run_checked("wasm-validate s7_wasi_reactor_${ord}_${tag}"
+        "${WASM_VALIDATE}" "${TMP_DIR}/s7_wasi_reactor_${ord}_${tag}.wasm")
+    endforeach()
+
+    execute_process(
+      COMMAND "${WASMTIME}" --invoke get_pic_val "${TMP_DIR}/s7_wasi_reactor_${ord}_ycxx.wasm"
+      OUTPUT_VARIABLE r7_y ERROR_VARIABLE r7_ey OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE r7_ry
+    )
+    execute_process(
+      COMMAND "${WASMTIME}" --invoke get_pic_val "${TMP_DIR}/s7_wasi_reactor_${ord}_lld.wasm"
+      OUTPUT_VARIABLE r7_l ERROR_VARIABLE r7_el OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE r7_rl
+    )
+    set(S7_REACT_EXPECTED "pic-reactor-init\n58")
+    if(NOT r7_ry EQUAL 0 OR NOT r7_rl EQUAL 0 OR NOT r7_y STREQUAL "${r7_l}" OR NOT r7_y STREQUAL "${S7_REACT_EXPECTED}")
+      cleanup_and_fail("Scenario 7 WASI -fPIC reactor (${ord}) mismatch: ycxx='${r7_y}' (rc=${r7_ry}, ${r7_ey}) vs lld='${r7_l}' (rc=${r7_rl}, ${r7_el})")
+    endif()
+  endforeach()
+endif()
+
 file(REMOVE_RECURSE "${TMP_DIR}")

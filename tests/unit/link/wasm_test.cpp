@@ -2163,7 +2163,7 @@ void test_hardening_regressions() {
     mb.imports.push_back({"env", "ext_fn", ow::external_kind::func, 1, {}, {}, {}, {}});   // func 0
     mb.imports.push_back({"env", "weak_f", ow::external_kind::func, 1, {}, {}, {}, {}});   // func 1
     mb.imports.push_back({"env", "dead_f", ow::external_kind::func, 1, {}, {}, {}, {}});   // func 2
-    mb.functions = {0, 1};                                                                  // def 0 (_start)=func 3, def 1 (loc_fn)=func 4
+    mb.functions = {0, 1, 1};                                                               // def 0 (_start)=func 3, def 1 (loc_fn)=func 4, def 2 (direct_only_fn)=func 5
 
     bytes start_body;
     auto emit_got_get = [&](std::uint32_t& out_off) {
@@ -2183,14 +2183,19 @@ void test_hardening_regressions() {
     emit_got_get(off_weak_f);
     emit_got_get(off_heap_base);
     emit_got_get(off_abs_d);
+    start_body.push_back(0x10);  // call direct_only_fn (live via direct call only, no table slot)
+    const std::uint32_t off_direct_call = static_cast<std::uint32_t>(start_body.size());
+    ow::append_uleb32_padded5(start_body, 0);
+    start_body.push_back(0x1A);  // drop
     start_body.push_back(0x0B);
 
     mb.code.push_back({{}, std::move(start_body)});
     mb.code.push_back({{}, i32_const_expr(55)});  // loc_fn
+    mb.code.push_back({{}, i32_const_expr(33)});  // direct_only_fn
 
     mb.data.push_back({ow::data_mode::active_mem0, 0, zero_addr, {0x55, 0x66, 0x77, 0x88}});              // seg 0: loc_data
     mb.data.push_back({ow::data_mode::active_mem0, 0, zero_addr, {0, 0, 0, 0, 0, 0, 0, 0}});              // seg 1: gotrefs (retained)
-    mb.custom_sections.push_back({".debug_got", bytes(16, 0xFF), ow::section_slot::after_data, 0});
+    mb.custom_sections.push_back({".debug_got", bytes(20, 0xFF), ow::section_slot::after_data, 0});
 
     mb.linking.emplace();
     mb.linking->segments = {
@@ -2201,7 +2206,7 @@ void test_hardening_regressions() {
     //  0: _start (global func, idx=3)
     //  1: g_ext (undef global data)
     //  2: ext_fn (undef global func, idx=0)
-    //  3: loc_data (local data, seg=0)
+    //  3: loc_data (exported local data, seg=0 -> must deduplicate with GOT global in Phase 16)
     //  4: loc_fn (local func, idx=4)
     //  5: weak_d (weak undef data)
     //  6: weak_f (weak undef func, idx=1)
@@ -2210,11 +2215,12 @@ void test_hardening_regressions() {
     //  9: dead_d (undef global data -> dead, only in .debug_got)
     // 10: dead_f (undef global func, idx=2 -> dead, only in .debug_got)
     // 11: gotrefs_sym (global data, seg=1)
+    // 12: direct_only_fn (local func, idx=5 -> live via direct call only; .debug_got must tombstone to 0)
     mb.linking->symbols = {
         {ow::symbol_kind::function, binding_global, "_start", 3, 0, 0, 0, 0},
         {ow::symbol_kind::data, binding_global | undefined, "g_ext", 0, 0, 0, 0, 0},
         {ow::symbol_kind::function, binding_global | undefined, "", 0, 0, 0, 0, 0},
-        {ow::symbol_kind::data, binding_local, "loc_data", 0, 0, 0, 4, 0},
+        {ow::symbol_kind::data, binding_local | exported, "loc_data", 0, 0, 0, 4, 0},
         {ow::symbol_kind::function, binding_local, "loc_fn", 4, 0, 0, 0, 0},
         {ow::symbol_kind::data, binding_weak | undefined, "weak_d", 0, 0, 0, 0, 0},
         {ow::symbol_kind::function, binding_weak | undefined, "", 1, 0, 0, 0, 0},
@@ -2223,6 +2229,7 @@ void test_hardening_regressions() {
         {ow::symbol_kind::data, binding_global | undefined, "dead_d", 0, 0, 0, 0, 0},
         {ow::symbol_kind::function, binding_global | undefined, "", 2, 0, 0, 0, 0},
         {ow::symbol_kind::data, binding_global, "gotrefs_sym", 0, 1, 0, 8, 0},
+        {ow::symbol_kind::function, binding_local, "direct_only_fn", 5, 0, 0, 0, 0},
     };
     const auto slb = ow::compute_section_layout(mb);
     const auto clb = ow::compute_code_layout(mb);
@@ -2236,17 +2243,19 @@ void test_hardening_regressions() {
                           {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_weak_d, 5, 0},
                           {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_weak_f, 6, 0},
                           {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_heap_base, 7, 0},
-                          {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_abs_d, 8, 0}},
+                          {ow::reloc_type::global_index_leb, clb[0].expr_offset + off_abs_d, 8, 0},
+                          {ow::reloc_type::function_index_leb, clb[0].expr_offset + off_direct_call, 12, 0}},
                          ow::section_slot::after_linking});
     mb.relocs.push_back({"DATA", *slb.data,
                          {{ow::reloc_type::global_index_i32, dlb[1].bytes_offset + 0, 1, 0},
                           {ow::reloc_type::global_index_i32, dlb[1].bytes_offset + 4, 2, 0}},
                          ow::section_slot::after_linking});
     mb.relocs.push_back({".debug_got", slb.custom_indices[0],
-                         {{ow::reloc_type::global_index_i32, 0, 9, 0},    // dead_d -> 0 tombstone
-                          {ow::reloc_type::global_index_i32, 4, 10, 0},   // dead_f -> 0 tombstone
-                          {ow::reloc_type::global_index_i32, 8, 1, 0},    // live g_ext -> existing GOT idx
-                          {ow::reloc_type::global_index_i32, 12, 11, 0}}, // live gotrefs_sym -> synthesized GOT idx
+                         {{ow::reloc_type::global_index_i32, 0, 9, 0},     // dead_d -> 0 tombstone
+                          {ow::reloc_type::global_index_i32, 4, 10, 0},    // dead_f -> 0 tombstone
+                          {ow::reloc_type::global_index_i32, 8, 1, 0},     // live g_ext -> existing GOT idx
+                          {ow::reloc_type::global_index_i32, 12, 11, 0},   // live gotrefs_sym -> synthesized GOT idx
+                          {ow::reloc_type::global_index_i32, 16, 12, 0}},  // live direct-only fn -> 0 tombstone
                          ow::section_slot::after_linking});
     auto ob = make_obj("got_b_" + tag + ".o", is_64, std::move(mb));
 
@@ -2258,8 +2267,9 @@ void test_hardening_regressions() {
     if (r) {
       check(count_imported_kind(*r, ow::external_kind::global) == 0,
             "static GOT (" + tag + ") emits zero imported globals");
-      // 8 unique Code/Data GOT globals (g_ext, ext_fn, loc_data, loc_fn, weak_d, weak_f, __heap_base, abs_d)
-      // + 1 synthesized global for live gotrefs_sym (reused by both .debug_got and export).
+      // 8 unique Code/Data GOT globals (g_ext, ext_fn, loc_data [also exported locally], loc_fn, weak_d, weak_f,
+      // __heap_base, abs_d) + 1 synthesized global for live gotrefs_sym (reused by both .debug_got and export).
+      // Neither dead symbols nor direct_only_fn in .debug_got may synthesize extra GOT globals.
       check(r->globals.size() == 9, "static GOT (" + tag + ") deduplicates globals with zero dead-symbol leaks");
       bool all_got_immut_addr = true;
       for (const auto& g : r->globals) {
@@ -2294,10 +2304,15 @@ void test_hardening_regressions() {
         const auto exp_heap_base = exported_global_value(*r, "__heap_base");
         const auto exp_gotrefs_addr = exported_global_value(*r, "gotrefs_sym");
         const auto* gotrefs_exp = find_export(*r, "gotrefs_sym");
+        const auto* loc_data_exp = find_export(*r, "loc_data");
         check(exp_g_ext_addr.has_value() && decode_const_global(r->globals[gi_g_ext_1]) == *exp_g_ext_addr,
               "static GOT (" + tag + ") g_ext global initialized to exact data vaddr");
-        check(gi_loc_d < r->globals.size() && decode_const_global(r->globals[gi_loc_d]) == *exp_g_ext_addr + 4,
+        check(exp_g_ext_addr.has_value() && gi_loc_d < r->globals.size() &&
+                  decode_const_global(r->globals[gi_loc_d]) == *exp_g_ext_addr + 4,
               "static GOT (" + tag + ") local data global initialized to exact local data vaddr");
+        check(loc_data_exp != nullptr && loc_data_exp->kind == ow::external_kind::global &&
+                  loc_data_exp->index == gi_loc_d,
+              "static GOT (" + tag + ") exported local SYMTAB_DATA reuses exact GOT global without duplication");
         check(gi_abs_d < r->globals.size() && decode_const_global(r->globals[gi_abs_d]) == 0x1234,
               "static GOT (" + tag + ") absolute data global initialized to 0x1234");
         check(gi_heap_base < r->globals.size() && exp_heap_base.has_value() &&
@@ -2328,17 +2343,18 @@ void test_hardening_regressions() {
                 "static GOT (" + tag + ") R_WASM_GLOBAL_INDEX_I32 in Data deduplicates with CODE LEB GOT indices");
         }
 
-        // Verify .debug_got custom section patched dead symbols to tombstone 0 and live symbols to GOT indices.
+        // Verify .debug_got custom section patched dead symbols & direct-only fn to tombstone 0 and live symbols to GOT idx.
         const ow::custom_section* dbg_got = nullptr;
         for (const auto& cs : r->custom_sections) {
           if (cs.name == ".debug_got") dbg_got = &cs;
         }
-        check(dbg_got != nullptr && dbg_got->payload.size() == 16 && gotrefs_exp != nullptr &&
+        check(dbg_got != nullptr && dbg_got->payload.size() == 20 && gotrefs_exp != nullptr &&
                   read_le32(dbg_got->payload, 0) == 0 &&
                   read_le32(dbg_got->payload, 4) == 0 &&
                   read_le32(dbg_got->payload, 8) == gi_g_ext_1 &&
-                  read_le32(dbg_got->payload, 12) == gotrefs_exp->index,
-              "static GOT (" + tag + ") custom section patches dead data/func to tombstone 0 and live symbols to GOT idx");
+                  read_le32(dbg_got->payload, 12) == gotrefs_exp->index &&
+                  read_le32(dbg_got->payload, 16) == 0,
+              "static GOT (" + tag + ") custom section tombstones dead/direct-only targets and patches live GOT idx");
       }
     }
   }
@@ -2386,6 +2402,182 @@ void test_hardening_regressions() {
           "R_WASM_GLOBAL_INDEX_LEB targeting event symbol rejected");
     check(!lw::link(std::array{make_bad_got_kind("bad_got_sec.o", ow::symbol_kind::section)}).has_value(),
           "R_WASM_GLOBAL_INDEX_LEB targeting section symbol rejected");
+  }
+
+  // 17. [Iter5 BUG-I4-1] Undefined linker-synthesized constant global mutability merge & deterministic immutability.
+  {
+    auto make_undef_glob_obj = [&](std::string obj_name, bool is_64, std::string_view gname, ow::val_type gvt,
+                                   bool is_mut, std::string_view fn_name, std::string_view call_target,
+                                   bool add_const_init_glob) {
+      ow::module m;
+      m.types.push_back({{}, {}});  // 0: ()->()
+      m.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {},
+                           is_64 ? ow::limits::make_64(0) : ow::limits::make_32(0), {}, {}});
+      m.imports.push_back({"env", std::string(gname), ow::external_kind::global, 0, {}, {}, {gvt, is_mut}, {}});
+      const bool has_call = !call_target.empty();
+      if (has_call) {
+        m.imports.push_back({"env", std::string(call_target), ow::external_kind::func, 0, {}, {}, {}, {}});
+      }
+      const std::uint32_t fn_idx = has_call ? 1u : 0u;
+      m.functions = {0};
+      bytes body = {0x23};  // global.get 0
+      const std::uint32_t off_g = static_cast<std::uint32_t>(body.size());
+      ow::append_uleb32_padded5(body, 0);
+      body.push_back(0x1A);  // drop
+      std::uint32_t off_call = 0;
+      if (has_call) {
+        body.push_back(0x10);  // call 0
+        off_call = static_cast<std::uint32_t>(body.size());
+        ow::append_uleb32_padded5(body, 0);
+      }
+      body.push_back(0x0B);
+      m.code.push_back({{}, std::move(body)});
+      if (add_const_init_glob) {
+        bytes init = {0x23, 0x00, 0x0B};  // global.get 0; end
+        m.globals.push_back({{gvt, false}, std::move(init)});
+      }
+      m.linking.emplace();
+      m.linking->symbols.push_back({ow::symbol_kind::function, binding_global, std::string(fn_name), fn_idx, 0, 0, 0, 0});
+      m.linking->symbols.push_back({ow::symbol_kind::global, binding_global | undefined, "", 0, 0, 0, 0, 0});
+      if (has_call) {
+        m.linking->symbols.push_back({ow::symbol_kind::function, binding_global | undefined, "", 0, 0, 0, 0, 0});
+      }
+      if (add_const_init_glob) {
+        m.linking->symbols.push_back({ow::symbol_kind::global, binding_global, "g_from_synth", 1, 0, 0, 0, 0});
+      }
+      const auto sl = ow::compute_section_layout(m);
+      const auto cl = ow::compute_code_layout(m);
+      std::vector<ow::relocation> code_relocs = {
+          {ow::reloc_type::global_index_leb, cl[0].expr_offset + off_g, 1, 0},
+      };
+      if (has_call) {
+        code_relocs.push_back({ow::reloc_type::function_index_leb, cl[0].expr_offset + off_call, 2, 0});
+      }
+      m.relocs.push_back({"CODE", *sl.code, std::move(code_relocs), ow::section_slot::after_linking});
+      return make_obj(std::move(obj_name), is_64, std::move(m));
+    };
+
+    auto make_def_glob_obj = [&](std::string obj_name, bool is_64, std::string_view gname, ow::val_type gvt,
+                                 bool is_mut) {
+      ow::module m;
+      m.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {},
+                           is_64 ? ow::limits::make_64(0) : ow::limits::make_32(0), {}, {}});
+      m.globals.push_back({{gvt, is_mut}, is_64 ? i64_const_expr(123) : i32_const_expr(123)});
+      m.linking.emplace();
+      m.linking->symbols = {
+          {ow::symbol_kind::global, binding_global, std::string(gname), 0, 0, 0, 0, 0},
+      };
+      return make_obj(std::move(obj_name), is_64, std::move(m));
+    };
+
+    const std::array<std::string_view, 5> const_synths = {
+        "__memory_base", "__table_base", "__tls_base", "__tls_size", "__tls_align",
+    };
+
+    for (bool is_64 : {false, true}) {
+      const std::string arch_tag = is_64 ? "wasm64" : "wasm32";
+      const ow::val_type addr_vt = is_64 ? ow::val_type::i64() : ow::val_type::i32();
+
+      for (std::string_view sname : const_synths) {
+        auto obj_a_mut = make_undef_glob_obj("a_mut.o", is_64, sname, addr_vt, true, "_start", "helper", false);
+        auto obj_b_immut = make_undef_glob_obj("b_immut.o", is_64, sname, addr_vt, false, "helper", "", true);
+        auto obj_a_immut = make_undef_glob_obj("a_immut.o", is_64, sname, addr_vt, false, "_start", "helper", false);
+        auto obj_b_mut = make_undef_glob_obj("b_mut.o", is_64, sname, addr_vt, true, "helper", "", true);
+
+        lw::options opts;
+        opts.exports = {std::string(sname), "g_from_synth"};
+
+        // Order 1: mut-ref object first, immut-ref object (with init_expr global.get) second.
+        auto bin_mi = lw::link(std::array{obj_a_mut, obj_b_immut}, opts);
+        check(bin_mi.has_value(),
+              std::string("BUG-I4-1 (") + arch_tag + " " + std::string(sname) + ") [mut, immut] links cleanly");
+        // Order 2: immut-ref object first, mut-ref object second.
+        auto bin_im = lw::link(std::array{obj_b_immut, obj_a_mut}, opts);
+        check(bin_im.has_value(),
+              std::string("BUG-I4-1 (") + arch_tag + " " + std::string(sname) + ") [immut, mut] links cleanly");
+        // Identical structure with flipped mutability declarations must yield byte-identical output.
+        auto bin_flipped = lw::link(std::array{obj_a_immut, obj_b_mut}, opts);
+        check(bin_flipped.has_value() && bin_mi.has_value() && *bin_mi == *bin_flipped,
+              std::string("BUG-I4-1 (") + arch_tag + " " + std::string(sname) +
+                  ") mut/immut swap produces byte-identical output");
+
+        for (const auto& [label, bin_ptr] :
+             std::array<std::pair<const char*, decltype(bin_mi)*>, 2>{{{"[mut,immut]", &bin_mi}, {"[immut,mut]", &bin_im}}}) {
+          if (!*bin_ptr) continue;
+          auto dec = ow::read_module(**bin_ptr, "linked.wasm");
+          check(dec.has_value(), std::string("BUG-I4-1 decode ") + arch_tag + " " + std::string(sname) + " " + label);
+          if (!dec) continue;
+          const auto* exp = find_export(*dec, sname);
+          check(exp != nullptr && exp->kind == ow::external_kind::global && exp->index < dec->globals.size(),
+                std::string("BUG-I4-1 export ") + arch_tag + " " + std::string(sname) + " " + label);
+          if (exp && exp->index < dec->globals.size()) {
+            const auto& g = dec->globals[exp->index];
+            check(g.type.type == addr_vt && !g.type.is_mutable,
+                  std::string("BUG-I4-1 ") + arch_tag + " " + std::string(sname) + " " + label +
+                      " synthesized deterministically as immutable " + arch_tag);
+          }
+          const auto* derived_exp = find_export(*dec, "g_from_synth");
+          check(derived_exp != nullptr && derived_exp->kind == ow::external_kind::global &&
+                    derived_exp->index < dec->globals.size() && !dec->globals[derived_exp->index].type.is_mutable,
+                std::string("BUG-I4-1 ") + arch_tag + " " + std::string(sname) + " " + label +
+                    " constant init_expr global.get succeeds");
+        }
+      }
+    }
+
+    // Negative cases: must continue rejecting mutability / value-type / defined mismatches.
+    // 1) __stack_pointer mut + immut (both orders) must reject.
+    {
+      auto sp_mut = make_undef_glob_obj("sp_m.o", false, "__stack_pointer", ow::val_type::i32(), true, "_start", "h", false);
+      auto sp_immut = make_undef_glob_obj("sp_i.o", false, "__stack_pointer", ow::val_type::i32(), false, "h", "", false);
+      check(!lw::link(std::array{sp_mut, sp_immut}).has_value(),
+            "BUG-I4-1 neg: __stack_pointer [mut, immut] still rejected");
+      check(!lw::link(std::array{sp_immut, sp_mut}).has_value(),
+            "BUG-I4-1 neg: __stack_pointer [immut, mut] still rejected");
+    }
+
+    // 2) Regular user global mut + immut (even with --allow-undefined) must reject.
+    {
+      auto u_mut = make_undef_glob_obj("u_m.o", false, "user_glob", ow::val_type::i32(), true, "_start", "h", false);
+      auto u_immut = make_undef_glob_obj("u_i.o", false, "user_glob", ow::val_type::i32(), false, "h", "", false);
+      lw::options opts;
+      opts.allow_undefined = true;
+      check(!lw::link(std::array{u_mut, u_immut}, opts).has_value(),
+            "BUG-I4-1 neg: regular user global [mut, immut] still rejected");
+      check(!lw::link(std::array{u_immut, u_mut}, opts).has_value(),
+            "BUG-I4-1 neg: regular user global [immut, mut] still rejected");
+    }
+
+    // 3) Value-type mismatch (i32 vs i64) on __memory_base must reject.
+    {
+      auto mb_32 = make_undef_glob_obj("mb_32.o", false, "__memory_base", ow::val_type::i32(), false, "_start", "h", false);
+      auto mb_64 = make_undef_glob_obj("mb_64.o", false, "__memory_base", ow::val_type::i64(), false, "h", "", false);
+      check(!lw::link(std::array{mb_32, mb_64}).has_value(),
+            "BUG-I4-1 neg: __memory_base value-type mismatch (i32 vs i64) still rejected");
+    }
+
+    // 4) Defined-vs-undefined mutability mismatch on __memory_base (all 2-obj and 3-obj orders) must reject.
+    {
+      auto mb_def_mut = make_def_glob_obj("mb_def_m.o", false, "__memory_base", ow::val_type::i32(), true);
+      auto mb_def_immut = make_def_glob_obj("mb_def_i.o", false, "__memory_base", ow::val_type::i32(), false);
+      auto mb_ref_mut = make_undef_glob_obj("mb_ref_m.o", false, "__memory_base", ow::val_type::i32(), true, "_start", "", false);
+      auto mb_ref_immut = make_undef_glob_obj("mb_ref_i.o", false, "__memory_base", ow::val_type::i32(), false, "h", "", false);
+      auto mb_ref_immut_start =
+          make_undef_glob_obj("mb_ref_is.o", false, "__memory_base", ow::val_type::i32(), false, "_start", "", false);
+
+      check(!lw::link(std::array{mb_def_mut, mb_ref_immut_start}).has_value(),
+            "BUG-I4-1 neg: __memory_base [def mut, undef immut] rejected");
+      check(!lw::link(std::array{mb_ref_immut_start, mb_def_mut}).has_value(),
+            "BUG-I4-1 neg: __memory_base [undef immut, def mut] rejected");
+      check(!lw::link(std::array{mb_def_immut, mb_ref_mut}).has_value(),
+            "BUG-I4-1 neg: __memory_base [def immut, undef mut] rejected");
+      check(!lw::link(std::array{mb_ref_mut, mb_def_immut}).has_value(),
+            "BUG-I4-1 neg: __memory_base [undef mut, def immut] rejected");
+      check(!lw::link(std::array{mb_ref_immut, mb_ref_mut, mb_def_immut}).has_value(),
+            "BUG-I4-1 neg: __memory_base [undef immut, undef mut, def immut] rejected order-independently");
+      check(!lw::link(std::array{mb_ref_mut, mb_ref_immut, mb_def_immut}).has_value(),
+            "BUG-I4-1 neg: __memory_base [undef mut, undef immut, def immut] rejected order-independently");
+    }
   }
 }
 

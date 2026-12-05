@@ -879,6 +879,7 @@ struct global_symbol {
   // Type / signature metadata for validation and emission.
   ow::func_type func_sig{};
   ow::global_type glob_type{};
+  bool has_conflicting_undef_mutability = false;
   ow::table_type tab_type{};
   std::uint8_t tag_attr = 0;
 
@@ -1457,8 +1458,20 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         return obj_err(*in.obj, std::format("symbol kind mismatch for '{}'", gs.name));
       if (gs.kind == ow::symbol_kind::function && gs.func_sig != func_sig)
         return obj_err(*in.obj, std::format("function signature mismatch for '{}'", gs.name));
-      if (gs.kind == ow::symbol_kind::global && gs.glob_type != glob_type)
-        return obj_err(*in.obj, std::format("global type mismatch for '{}'", gs.name));
+      if (gs.kind == ow::symbol_kind::global) {
+        synth_kind sk = synth_kind::none;
+        const bool both_undef_const_synth =
+            gs.state < sym_state::defined_common && incoming_state < sym_state::defined_common &&
+            sym.is_undefined() && is_known_synth_global(gs.name, sk) && sk != synth_kind::stack_pointer;
+        if (both_undef_const_synth) {
+          if (gs.glob_type.type != glob_type.type)
+            return obj_err(*in.obj, std::format("global type mismatch for '{}'", gs.name));
+          if (gs.glob_type.is_mutable != glob_type.is_mutable)
+            gs.has_conflicting_undef_mutability = true;
+        } else if (gs.glob_type != glob_type || gs.has_conflicting_undef_mutability) {
+          return obj_err(*in.obj, std::format("global type mismatch for '{}'", gs.name));
+        }
+      }
       if (gs.kind == ow::symbol_kind::table &&
           (gs.tab_type.elem_type != tab_type.elem_type || gs.tab_type.lim.is_64() != tab_type.lim.is_64()))
         return obj_err(*in.obj, std::format("table type mismatch for '{}'", gs.name));
@@ -1542,6 +1555,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
           return std::unexpected(std::format("linker-synthesized global '{}' has incompatible value type", gs.name));
         if (sk == synth_kind::stack_pointer && !gs.glob_type.is_mutable)
           return std::unexpected("__stack_pointer must be mutable");
+        gs.glob_type.is_mutable = (sk == synth_kind::stack_pointer);
         gs.synth = sk;
       }
     } else if (gs.kind == ow::symbol_kind::table && gs.name == "__indirect_function_table") {
@@ -2387,12 +2401,9 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
   }
 
   // 8.6 Globals (synthesized globals first, then live defined globals).
-  auto find_synth_mutability = [&](synth_kind sk, bool default_mut) -> bool {
-    for (const auto& gs : global_syms) {
-      if (gs.synth == sk) return gs.glob_type.is_mutable;
-    }
-    return default_mut;
-  };
+  // In static non-shared-memory executables, __stack_pointer is mutable and all other
+  // linker-synthesized globals (__memory_base, __table_base, __tls_base, __tls_size, __tls_align)
+  // are deterministically immutable regardless of input object order.
   auto add_synth_global = [&](bool is_mut, std::uint64_t init_val) -> std::uint32_t {
     const std::uint32_t idx = next_glob_idx++;
     out.globals.push_back({{addr_val_type, is_mut}, make_const_addr_expr(is_64, init_val)});
@@ -2407,16 +2418,11 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
   std::uint32_t tls_align_glob_idx = none_idx;
 
   if (need_stack_pointer) sp_glob_idx = add_synth_global(true, stack_high);
-  if (need_memory_base)
-    mem_base_glob_idx = add_synth_global(find_synth_mutability(synth_kind::memory_base, false), memory_base_val);
-  if (need_table_base)
-    tab_base_glob_idx = add_synth_global(find_synth_mutability(synth_kind::table_base, false), table_base_val);
-  if (need_tls_base)
-    tls_base_glob_idx = add_synth_global(find_synth_mutability(synth_kind::tls_base, false), tls_base);
-  if (need_tls_size)
-    tls_size_glob_idx = add_synth_global(find_synth_mutability(synth_kind::tls_size, false), tls_size);
-  if (need_tls_align)
-    tls_align_glob_idx = add_synth_global(find_synth_mutability(synth_kind::tls_align, false), tls_align);
+  if (need_memory_base) mem_base_glob_idx = add_synth_global(false, memory_base_val);
+  if (need_table_base) tab_base_glob_idx = add_synth_global(false, table_base_val);
+  if (need_tls_base) tls_base_glob_idx = add_synth_global(false, tls_base);
+  if (need_tls_size) tls_size_glob_idx = add_synth_global(false, tls_size);
+  if (need_tls_align) tls_align_glob_idx = add_synth_global(false, tls_align);
 
   // Topologically sort live defined globals on global.get dependencies so every referenced
   // defined global precedes its dependent, preserving deterministic (oi, g) order via min-heap Kahn's sort.
@@ -2455,9 +2461,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         return {};
       }
       if (gs.synth != synth_kind::none) {
-        const bool is_mut =
-            (gs.synth == synth_kind::stack_pointer) || find_synth_mutability(gs.synth, false);
-        if (is_mut)
+        if (gs.synth == synth_kind::stack_pointer)
           return obj_err(*in.obj, "global.get in constant init expression cannot reference mutable global");
         return {};
       }
