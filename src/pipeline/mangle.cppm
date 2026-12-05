@@ -1395,13 +1395,26 @@ class Mangler {
       // An operator: its <operator-name> and its operands' <expression>s (§5.1.6).
       if (ast::is_operator(op.op)) {
         std::string encoded(ast::operator_mangling(op.op));
+        // `cv <type> <expression>`, `cv <type> _ <expression>* E`, `tl <type> <expression>* E` or
+        // `sc <type> <expression>`.
+        if (ast::is_type_conversion(op.op)) {
+          if (operands.empty() || operands.front().kind != ast::TemplateArgKind::type)
+            return std::unexpected("an explicit type conversion without its type");
+          auto t = type(operands.front().type);
+          if (!t) return t;
+          encoded += *t;
+          operands.erase(operands.begin());
+          if (op.op == ast::DepOp::op_construct && operands.size() != 1) encoded += '_';
+        }
         for (const ast::TemplateArg& operand : operands) {
           if (operand.kind != ast::TemplateArgKind::value) return std::unexpected("a type operand of an operator");
           auto e = expression(operand.value);
           if (!e) return e;
           encoded += *e;
         }
-        if (op.op == ast::DepOp::op_call) encoded += 'E';  // cl <expression>+ E
+        if (op.op == ast::DepOp::op_call || op.op == ast::DepOp::op_construct_list ||
+            (op.op == ast::DepOp::op_construct && operands.size() != 1))
+          encoded += 'E';  // cl <expression>+ E
         return encoded;
       }
       if (op.op == ast::DepOp::logical_not && operands.size() == 1) {

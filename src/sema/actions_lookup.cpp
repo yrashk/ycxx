@@ -3608,10 +3608,30 @@ auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
     if (!named.ok() || named.begin == at) return named;
     return unary(ast::UnaryOp::address_of, named, at, at + 1, at);
   }
+  // `T(args…)`, `T{args…}` or `static_cast<T>(e)` with its type substituted ([expr.type.conv],
+  // [expr.static.cast]).
+  const bool construct = ast::is_type_conversion(op.op);
+  if (construct && (operands.empty() || operands.front().kind != TemplateArgKind::type))
+    return {NodeId::none, at, at};
   std::vector<Ex> xs;
-  for (const TemplateArg& operand : operands) {
+  for (const TemplateArg& operand : std::span(operands).subspan(construct ? 1 : 0)) {
     xs.push_back(formed_dependent_operand(operand, at));
     if (!xs.back().ok()) return {NodeId::none, at, at};
+  }
+  if (construct) {
+    const QualType t = operands.front().type;
+    if (op.op == D::op_construct) return functional_cast(t, std::move(xs), at, at);
+    if (op.op == D::op_static_cast)
+      return xs.size() == 1 ? static_cast_to(xs[0], t, at, /*named_static_cast=*/true) : Ex{NodeId::none, at, at};
+    Braced list{at, at, {}};
+    for (Ex x : xs) {
+      Braced::Clause clause;
+      clause.expr = x;
+      clause.begin = at;
+      list.clauses.push_back(std::move(clause));
+    }
+    if (!unevaluated && !check_destructor_access(t, at)) return {NodeId::none, at, at};
+    return list_init(t, list);
   }
   if (op.op == D::op_call) {  // `Q::f(args…)`, called again with the substituted callee (#1855)
     if (xs.empty()) return {NodeId::none, at, at};

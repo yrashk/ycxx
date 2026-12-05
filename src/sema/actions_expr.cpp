@@ -1288,7 +1288,82 @@ auto Sema::check_binding_lifetime(Ex e, bool unsupported_path, std::optional<u32
   return true;
 }
 
-auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_) -> std::optional<std::pair<QualType, const ClassRec*>> {
+auto Sema::tuple_size_of(QualType type, u32 at_) -> std::optional<TupleSize> {
+  auto tmpl = std_class_template("tuple_size");
+  if (!tmpl) return std::nullopt;
+  const TemplateArg arg = templates().type_arg(type);
+  auto size = class_template_id(*tmpl, std::span(&arg, 1), at_);
+  if (!size) return TupleSize{.failed = true};  // a diagnosed template-id error
+  if (!types().is_class(*size) || !is_complete(*size)) return std::nullopt;
+  const auto value = find_member(types().class_of(*size), ins().names.intern("value"));
+  if (!value) return std::nullopt;
+  auto unusable = [&] {
+    diag(at_, Diag::binding_tuple_size, type);
+    return TupleSize{.failed = true};
+  };
+  const ClassRec* owner = class_rec(value->owner);
+  if (value->ambiguous || !value->member || !value->member->is_static || value->member->is_function || !owner ||
+      owner->access_of(value->member->entity) != ast::Access::public_ ||
+      !types().is_integral(value->member->type))
+    return unusable();
+  Ex e = static_member(value->owner, value->member->entity, value->member->type, at_, at_);
+  if (!e.ok()) return TupleSize{.failed = true};
+  const QualType size_type = builtin(w_->target.size_type);
+  const auto constant = constant_probe_value(convert(e, size_type, at_), /*runtime_invariant=*/true);
+  if (!constant || !ins().values.is<ast::VInt>(*constant)) return unusable();
+  const auto bits = ast::int_bits(ins(), *constant);
+  if (bits.hi) return unusable();
+  return TupleSize{.size = bits.lo};
+}
+
+auto Sema::tuple_binding_element(u32 hidden, QualType object, u64 i, u32 begin, u32 end) -> std::optional<TupleElement> {
+  const QualType size_type = builtin(w_->target.size_type);
+  const TemplateArg index = templates().value_arg(size_type, w_->values.integer(size_type, i));
+  // Ti: std::tuple_element<i, E>::type.
+  auto missing = [&] {
+    diag(begin, Diag::binding_tuple_element, i, object);
+    return std::nullopt;
+  };
+  auto tmpl = std_class_template("tuple_element");
+  if (!tmpl) return missing();
+  const std::array args{index, templates().type_arg(object)};
+  auto holder = class_template_id(*tmpl, args, begin);
+  if (!holder) return std::nullopt;
+  if (!types().is_class(*holder) || !require_complete(*holder, begin)) return std::nullopt;
+  auto element = member_type(types().class_of(*holder), ins().names.intern("type"));
+  if (!element || types().is_void(*element)) return missing();
+  // e: an lvalue when the hidden variable is an lvalue reference, an xvalue otherwise.
+  const QualType hidden_type = locals_[hidden].type;
+  Ex e = local_ref(hidden, begin, end);
+  if (!types().is_reference(hidden_type) || types().rec(hidden_type).rvalue_ref)
+    e = convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
+  const NameId get = ins().names.intern("get");
+  // Class member access lookup of `get` decides between the member and the free function.
+  bool member_get = false;
+  if (auto found = find_member(types().class_of(object), get); found && found->member && found->member->is_function)
+    for (const MemberDeclRec* m : member_functions(found->owner, get)) {
+      if (!m->is_template) continue;
+      auto td = q_->template_decl(m->entity);
+      if (!td) continue;
+      const auto ps = ins().seqs.elements(td->template_params);
+      if (!ps.empty() && ps.front().kind == TemplateArgKind::value) member_get = true;
+    }
+  Ex init;
+  if (member_get) {
+    Ex callee = member(e, false, get, end, begin, begin);
+    explicit_template_args(callee, {index});
+    init = call(callee, {}, end, end);
+  } else {
+    ExprInfo info{builtin(Builtin::dependent), ValueCategory::lvalue, 0};
+    Ex callee = node(ast::DepName{info, get}, begin, end, info);
+    explicit_template_args(callee, {index});
+    init = call(callee, {e}, end, end, begin);
+  }
+  if (!init.ok()) return std::nullopt;
+  return TupleElement{init, *element};
+}
+
+auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_) -> std::optional<ClassBinding> {
   if (!source.ok()) return std::nullopt;
   if (dependent(source)) {
     diag(at_, Diag::binding_unsupported_type, source.type());
@@ -1297,7 +1372,19 @@ auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_
   auto type = deduce_placeholder(declared, source, source.begin);
   if (!type) return std::nullopt;
   QualType object = types().referee(*type);
-  if (reject_tuple_binding(object, at_)) return std::nullopt;
+  auto checked_hidden = [&] {
+    if (!types().is_reference(*type) || !source.glvalue()) return check_binding_destructor(object, at_);
+    return check_binding_lifetime(source);
+  };
+  if (auto tuple = tuple_size_of(object, at_)) {
+    if (tuple->failed) return std::nullopt;
+    if (names != tuple->size) {
+      diag(at_, Diag::binding_tuple_arity, names, object, tuple->size);
+      return std::nullopt;
+    }
+    if (!checked_hidden()) return std::nullopt;
+    return ClassBinding{.type = *type, .tuple = true};
+  }
   if (!require_complete(object, at_) || !require_supported_virtual_layout(object, at_)) return std::nullopt;
   EntityId entity = types().class_of(object);
   const ClassRec* record = class_rec(entity);
@@ -1324,12 +1411,8 @@ auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_
       return std::nullopt;
     }
   }
-  if (!types().is_reference(*type) || !source.glvalue()) {
-    if (!check_binding_destructor(object, at_)) return std::nullopt;
-  } else if (!check_binding_lifetime(source)) {
-    return std::nullopt;
-  }
-  return std::pair{*type, record};
+  if (!checked_hidden()) return std::nullopt;
+  return ClassBinding{.type = *type, .record = record};
 }
 
 auto Sema::to_base(Ex e, EntityId b, u32 at_, bool binding_lvalue_reference, bool check_access) -> Ex {
@@ -1815,6 +1898,95 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
   return Ex{r.id, begin, end, r.info};
 }
 
+auto Sema::builtin_class_operands(BinOp op, Ex l, Ex r, u32 op_at) -> std::optional<std::pair<Ex, Ex>> {
+  using enum BinOp;
+  bool integral_only = false;
+  switch (op) {
+  case mul: case div: case add: case sub: case lt: case gt: case le: case ge: case eq: case ne: break;
+  case rem: case bit_and: case bit_xor: case bit_or: case shl: case shr: integral_only = true; break;
+  default: return std::nullopt;
+  }
+  const std::array<Ex, 2> operands{l, r};
+  const auto class_operand = [&](const Ex& e) { return types().is_class(types().referee(e.type())); };
+  if (std::ranges::none_of(operands, class_operand) || any_dependent(operands)) return std::nullopt;
+  // [over.built]/13: every pair of promoted arithmetic types; /17: of promoted integral types.
+  std::vector<QualType> promoted;
+  for (Builtin b : {Builtin::int_, Builtin::unsigned_int, Builtin::long_, Builtin::unsigned_long, Builtin::long_long,
+                    Builtin::unsigned_long_long})
+    promoted.push_back(builtin(b));
+  if (!integral_only)
+    for (Builtin b : {Builtin::float_, Builtin::double_, Builtin::long_double}) promoted.push_back(builtin(b));
+  // An argument's conversion: a standard one, or a user-defined one through a conversion
+  // function, then the standard conversion of its result to the parameter ([over.best.ics]).
+  struct Arg {
+    Ics ics;
+    std::optional<ConversionChoice> through;
+    QualType result;  // the conversion function's result, which [over.match.oper]/11 keeps
+  };
+  const auto argument = [&](const Ex& e, QualType p) -> std::optional<Arg> {
+    if (!class_operand(e)) {
+      Ics v = ics(e, p);
+      if (!v.viable) return std::nullopt;
+      return Arg{v, std::nullopt, p};
+    }
+    auto choice = select_conversion(e, p, op_at);
+    if (!choice || choice->ambiguous) return std::nullopt;
+    // A conversion function template's specialization converts to the type it was deduced for.
+    const QualType returned = choice->member->is_template ? p : types().rec(choice->member->type).inner;
+    const QualType value = types().referee(returned);
+    const ValueCategory cat = !types().is_reference(returned)     ? ValueCategory::prvalue
+                              : types().rec(returned).rvalue_ref ? ValueCategory::xvalue
+                                                                 : ValueCategory::lvalue;
+    Ics second = ics(Ex{e.id, e.begin, e.end, ExprInfo{value, cat, 0}}, p);
+    if (!second.viable) return std::nullopt;
+    return Arg{second, std::move(choice), Types::unqualified(value)};
+  };
+  // [over.ics.rank]/2, /3.3: a standard conversion sequence before a user-defined one; two
+  // user-defined ones by their second standard conversion when they use the same function.
+  const auto compare = [](const Arg& a, const Arg& b) {
+    if (a.through.has_value() != b.through.has_value()) return a.through ? 1 : -1;
+    if (a.through && a.through->member != b.through->member) return 0;
+    return a.ics < b.ics ? -1 : b.ics < a.ics ? 1 : 0;
+  };
+  struct Candidate {
+    std::array<Arg, 2> args;
+  };
+  std::vector<std::optional<Arg>> lefts, rights;
+  for (QualType p : promoted) {
+    lefts.push_back(argument(l, p));
+    rights.push_back(argument(r, p));
+  }
+  std::vector<Candidate> viable;
+  for (const auto& a : lefts)
+    for (const auto& c : rights)
+      if (a && c) viable.push_back({{*a, *c}});
+  if (viable.empty()) return std::nullopt;
+  // [over.match.best.general]/2.1: no argument worse and some argument better.
+  const auto better = [&](const Candidate& x, const Candidate& y) {
+    bool some = false;
+    for (std::size_t i = 0; i < 2; ++i) {
+      const int c = compare(x.args[i], y.args[i]);
+      if (c > 0) return false;
+      some = some || c < 0;
+    }
+    return some;
+  };
+  auto winner = viable.begin();
+  for (auto c = std::next(winner); c != viable.end(); ++c)
+    if (better(*c, *winner)) winner = c;
+  for (auto c = viable.begin(); c != viable.end(); ++c)
+    if (c != winner && !better(*winner, *c)) {
+      diag(op_at, Diag::ambiguous_call, ins().names.intern(std::string("operator") + std::string(binary_spellings[std::to_underlying(op)])));
+      return std::pair{Ex{NodeId::none, l.begin, l.end}, r};
+    }
+  // [over.match.oper]/11: a class operand is converted by its conversion function alone; the
+  // second standard conversion is not applied, and the operator is the built-in one.
+  std::array<Ex, 2> result = operands;
+  for (std::size_t i = 0; i < 2; ++i)
+    if (const Arg& a = winner->args[i]; a.through) result[i] = call_conversion(operands[i], *a.through, a.result, op_at);
+  return std::pair{result[0], result[1]};
+}
+
 auto Sema::rewritten_equality(bool not_equal, Ex l, Ex r, u32 begin, u32 end, u32 op_at) -> std::optional<Ex> {
   if (!types().is_class(types().referee(l.type())) && !types().is_class(types().referee(r.type()))) return std::nullopt;
   auto selected = [&](const Ex& e) {
@@ -2037,6 +2209,11 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
   if (three_way_rewrite)
     if (auto o = rewritten_three_way(op, l, r, begin, end, op_at)) return *o;
   if (op == spaceship) return builtin_three_way(l, r, begin, end, op_at);
+  if (auto converted = builtin_class_operands(op, l, r, op_at)) {
+    if (!converted->first.ok() || !converted->second.ok()) return {NodeId::none, begin, end};
+    l = converted->first;
+    r = converted->second;
+  }
   auto bin = [&](ast::BinaryOp k, Ex a, Ex c, QualType t) {
     ExprInfo info{t, ValueCategory::prvalue, 0};
     return node(ast::Binary{info, k, at(a, begin), at(c, begin)}, begin, end, info);

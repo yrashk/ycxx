@@ -1304,9 +1304,18 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   const bool no_object = spec.is_static || explicit_object;
   if (fn && !member_operator_ok(d, spec.is_static, explicit_object)) return false;
   if (!defaults_allowed(d.params, fn, d.name)) return false;
-  if (!fn && member_template_ && (d.template_args || ps_.is(Tk::less))) {
-    s_.diag(d.name_at, Diag::not_supported, Tk::less);  // a partial specialization (#1594)
-    return false;
+  if (!fn && member_template_ && !var_ && (d.template_args || ps_.is(Tk::less))) {
+    ast::DeclSema sem = class_decl(c.entity, false);
+    u16 flags = sema::decl_flag::member | sema::decl_flag::static_;
+    if (spec.is_constexpr) flags |= sema::decl_flag::constexpr_ | sema::decl_flag::inline_;
+    if (spec.is_inline) flags |= sema::decl_flag::inline_;
+    return static_member_partial(spec, d, c, sem, flags);
+  }
+  // The instantiation of such a partial specialization: its arguments are those bound.
+  if (!fn && member_template_ && var_ && !d.template_args && ps_.is(Tk::less)) {
+    d.template_args_at = ps_.pos();
+    d.template_args = ps_.template_argument_list(&d.replay_template_args_at);
+    if (!d.template_args) return false;
   }
   if (fn) {
     const auto cv = types.rec(d.type).fn_cv;
@@ -1390,7 +1399,10 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   if (spec.is_consteval) flags |= sema::decl_flag::consteval_;
   if (deleted) flags |= sema::decl_flag::deleted;
   if (spec.is_inline || spec.is_constexpr || spec.is_consteval || is_def) flags |= sema::decl_flag::inline_;
-  if (member_declared(d.name, fn ? std::optional(d.type) : std::nullopt, assignment || sem.is_virtual, no_object)) {
+  // A partial specialization's instantiation shares its name with the primary template.
+  const bool partial_instance = !fn && var_ && d.template_args;
+  if (!partial_instance &&
+      member_declared(d.name, fn ? std::optional(d.type) : std::nullopt, assignment || sem.is_virtual, no_object)) {
     if (fn && s_.ins().names.spelling(d.name) == lex::conversion_function_name)
       s_.diag(d.name_at, Diag::conversion_redeclared, types.rec(d.type).inner);
     else
@@ -1802,6 +1814,74 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
                                  d.begin, ps_.pos()));
   decls_.push_back(sem);
   return !has_init || init.ok();
+}
+
+auto ItemAnalysis::static_member_partial(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags) -> bool {
+  sema::Types& types = s_.types();
+  // The declarator stops at `<` when the member template's name was not yet known as one.
+  if (!d.template_args) {
+    d.template_args_at = ps_.pos();
+    d.template_args = ps_.template_argument_list(&d.replay_template_args_at);
+    if (!d.template_args) return false;
+  }
+  auto tmpl = s_.member_variable_template(c.entity, d.name);
+  if (!tmpl || s_.world().entities.rec(tmpl->entity).scope != c.entity) {
+    s_.diag(d.name_at, Diag::not_a_template, d.name);
+    return false;
+  }
+  auto full = partial_arguments(*tmpl, *d.template_args, d.template_args_at);
+  if (!full) return false;
+  if (spec.is_constexpr) d.type = types.add_cv(d.type, sema::Cv::const_);  // [dcl.constexpr]
+  const bool has_init = ps_.is(Tk::equal) || ps_.is(Tk::l_brace);
+  if (spec.is_constexpr && !has_init) {
+    s_.diag(d.name_at, Diag::constexpr_uninitialized, d.name);
+    return false;
+  }
+  sem.kind = ast::DeclKind::variable;
+  sem.storage = ast::Storage::static_;
+  sem.type = d.type;
+  sem.linkage = ast::Linkage::external;
+  sem.entity = s_.variable_specialization(tmpl->entity, *full,
+                                          partial_constraints_ == ConstId::none ? sema::Fp128{} : partial_constraints_fp_);
+  flags |= sema::decl_flag::template_ | sema::decl_flag::partial;
+  if (has_init) flags |= sema::decl_flag::definition;
+  sem.flags = flags;
+  sem.params = b_.seq(std::span<const ast::ParamSema>{});
+  sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
+  sem.constraints = partial_constraints_;
+  if (auto prior = p_->declaration(sem.entity, k_); prior && (prior->flags & sema::decl_flag::definition)) {
+    s_.diag(d.name_at, Diag::redefinition, d.name);
+    return false;
+  }
+  p_->declared(sem, k_);
+  if (d.replay_template_args_at)
+    p_->partial_replays_.emplace(k_, Program::PartialReplay{*d.replay_template_args_at, *tmpl, s_.dependent_calls});
+  // Its initializer is a pattern, checked in the class's definition; a class template
+  // specialization skips it, as it does its member templates' ([temp.inst]/3).
+  Ex init;
+  const u32 ordinal = u32(decls_.size());
+  if (inst_) {
+    if (auto extent = p_->static_initializer(k_, ordinal)) ps_.seek(extent->end);
+    else if (has_init) ps_.skip_to_semi();
+  } else if (has_init) {
+    using Replay = Parser::TemplateArgumentReplay;
+    const Parser::TemplateArgumentReplayScope replay(ps_, Replay::variable_initializer);
+    const sema::Sema::ClosureOwnerScope closures(s_, variable_closures(sem.entity, true));
+    if (ps_.is(Tk::l_brace) || ps_.kind(1) == Tk::l_brace) {
+      const auto form = ps_.accept(Tk::equal) ? sema::Construction::copy_list : sema::Construction::direct_list;
+      auto list = ps_.braced_init_list();
+      init = s_.list_init(d.type, *list, form, /*extend_reference=*/true);
+    } else {
+      ps_.bump();
+      Ex x = ps_.assignment_expression();
+      init = s_.convert(x, d.type, x.begin);
+    }
+    p_->set_static_initializer(k_, ordinal, {ps_.index(), false});
+  }
+  declarators_.push_back(s_.node(ast::Declarator{ordinal, sema::Sema::at(init, d.begin), ConstId::none},
+                                 d.begin, ps_.pos()));
+  decls_.push_back(sem);
+  return inst_ || !has_init || init.ok();
 }
 
 auto ItemAnalysis::variant_member(const parse::Declarator& d) -> bool {
@@ -3667,44 +3747,37 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     return {};
   }
   // [class.base.init]/13: the virtual bases first, in inheritance graph order, then the direct
-  // nonvirtual bases. Their native construction is #1780's.
-  if (rec.vbase_layout)
-    for (std::size_t k = 0; k < rec.vbase_layout->virtual_bases.size(); ++k) {
-      const EntityId base = rec.vbase_layout->virtual_bases[k];
-      if (std::ranges::contains(rec.bases, base, &sema::BaseRec::cls)) continue;  // a direct base, below
-      const QualType bt = s_.types().class_type(base);
-      Ex init;
-      if (auto it = inits.subobjects.find(u32(rec.fields.size() + rec.bases.size() + k)); it != inits.subobjects.end())
-        init = it->second;
-      else if (inits.dependent_bases)
-        continue;
-      else
-        init = s_.default_init(bt, 0, 0);
-      if (!init.ok()) continue;
-      Ex stmt = s_.node(ast::MemberInit{~0u, bt, {init.id, 0}}, init.begin, init.end);
-      stmts.push_back(sema::Sema::at(stmt, 0));
-    }
-  for (std::size_t i = 0; i < rec.bases.size(); ++i) {
-    const EntityId base = rec.bases[i].cls;
+  // nonvirtual bases in declaration order. A base-object constructor skips the virtual ones (#1780).
+  // `key` is the base's mem-initializer key.
+  const auto base_init = [&](EntityId base, u32 key) {
     const QualType bt = s_.types().class_type(base);
     Ex init;
-    if (auto it = inits.subobjects.find(u32(rec.fields.size() + i)); it != inits.subobjects.end()) {
+    if (auto it = inits.subobjects.find(key); it != inits.subobjects.end()) {
       init = it->second;
     } else if (inits.dependent_bases) {
-      continue;
+      return;
     } else if (const auto* record = p_->classes_.find(base); record && record->polymorphic) {
       if (!record->dynamic) {
         s_.check_polymorphic_base_default_init(bt, 0);
-        continue;
+        return;
       }
       init = s_.construct(bt, {}, 0, 0, sema::Construction::default_init, sema::ConstructorDestination::polymorphic_base);
     } else {
       init = s_.default_init(bt, 0, 0);
     }
-    if (!init.ok()) continue;
+    if (!init.ok()) return;
     Ex stmt = s_.node(ast::MemberInit{~0u, bt, {init.id, 0}}, init.begin, init.end);
     stmts.push_back(sema::Sema::at(stmt, 0));
-  }
+  };
+  if (rec.vbase_layout)
+    for (std::size_t k = 0; k < rec.vbase_layout->virtual_bases.size(); ++k) {
+      const EntityId base = rec.vbase_layout->virtual_bases[k];
+      const auto direct = std::ranges::find_if(rec.bases, [&](const sema::BaseRec& b) { return b.virtual_ && b.cls == base; });
+      base_init(base, direct != rec.bases.end() ? u32(rec.fields.size() + (direct - rec.bases.begin()))
+                                                : u32(rec.fields.size() + rec.bases.size() + k));
+    }
+  for (std::size_t i = 0; i < rec.bases.size(); ++i)
+    if (!rec.bases[i].virtual_ || !rec.vbase_layout) base_init(rec.bases[i].cls, u32(rec.fields.size() + i));
   for (u32 i = 0; i < rec.fields.size(); ++i) {
     const sema::FieldRec& f = rec.fields[i];
     Ex init;

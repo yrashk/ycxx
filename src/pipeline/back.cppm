@@ -85,7 +85,8 @@ class Constants {
 // An entity the translation unit declares (or defines): what its symbol is made of.
 // These symbols use special Itanium encodings (§5.1.4.3, §5.1.4.5).
 enum class Special : std::uint8_t {
-  none, constructor, destructor, virtual_table, deleting_destructor, type_info, base_object_destructor, template_parameter_object,
+  none, constructor, destructor, virtual_table, deleting_destructor, type_info, base_object_destructor, base_object_constructor,
+  template_parameter_object,
   this_adjusting_entry  // `scope` is its target: `Th <offset> _` before the target's encoding (§5.1.4.5)
 };
 struct Entity {
@@ -181,6 +182,10 @@ struct FunctionDef {
   EntityId constructor_table = EntityId::none;
   // The secondary vptrs installed with `constructor_table` or `destructor_table` (#1154).
   std::vector<irgen::FunctionInput::SecondaryVptr> secondary_vptrs{};
+  std::uint64_t address_point = 0;  // `irgen::FunctionInput::address_point`
+  // A base-object variant of a class with virtual bases (#1780): `irgen::FunctionInput::vtt_parameter`.
+  bool vtt_parameter = false;
+  std::vector<EntityId> skipped_bases{};
   // A this-adjusting entry of a secondary table: calls this target with `this` moved (#1154).
   EntityId adjusted_target = EntityId::none;
   std::int64_t this_adjustment = 0;
@@ -192,6 +197,9 @@ struct FunctionDef {
   // A potentially throwing x86-64 Linux definition outside the certified shapes above: its calls
   // can unwind to landing pads that destroy pending objects (irgen::FunctionInput, #1929).
   bool unwind_cleanups = false;
+  // With `unwind_cleanups`: its body has a try block or a `throw;`, and the unit declares the
+  // handler runtime for them (irgen::FunctionInput::catches, #2184).
+  bool catches = false;
 };
 
 // A variable definition at namespace scope with its constant initializer, or `ConstId::none` for
@@ -286,6 +294,7 @@ struct DynamicTable {
   bool vmi = false;
   std::uint32_t vmi_flags = 0;
   std::vector<std::pair<EntityId, std::int64_t>> vmi_bases{};
+  std::vector<std::int64_t> vbase_offsets{};  // the primary table's (#1780), entry i is i + 3 words before its address point
 };
 
 struct AsmHiddenSymbol {
@@ -1414,6 +1423,13 @@ static_assert(ir::layout_source<QueryLayout>);
 // Every function's source re-runs after any edit to the unit and scans it: quadratic in the
 // unit's functions per edit, cheap at α sizes (#121 indexes it).
 namespace {
+// Whether an IR node reaches a landing pad irgen made: an invoke, a resume, or a throw or rethrow
+// with an unwind successor (one into a try block's handler need not involve the others, #2442).
+bool unwinds_to_pad(const ir::Node& node) {
+  return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume ||
+         ((node.op == ir::Op::throw_ || node.op == ir::Op::rethrow) && node.nsucc != 0);
+}
+
 // An entity's qualified name from the bound universe's sema records, else its handle.
 std::string entity_name(EntityId e) {
   std::string out;
@@ -1626,6 +1642,9 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   input.destructor_table = d.destructor_table;
   input.constructor_table = d.constructor_table;
   input.secondary_vptrs = d.secondary_vptrs;
+  input.address_point = d.address_point;
+  input.vtt_parameter = d.vtt_parameter;
+  input.skipped_bases = d.skipped_bases;
   input.adjusted_target = d.adjusted_target;
   input.this_adjustment = d.this_adjustment;
   const auto& seqs = universe().in->seqs;
@@ -1637,6 +1656,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     needs_nonthrowing = facts.classify(type) == irgen::TypeClass::record;
   }
   input.unwind_cleanups = input.exceptions_enabled && d.unwind_cleanups && src.cleanup_resume != EntityId::none;
+  input.catches = input.unwind_cleanups && d.catches;
   // With exceptions, irgen also tells an x86-64 Linux frame whether its body may raise one
   // (FunctionIr::throws, #1931).
   const ast::Target& target = config ? *config->target : *universe().target;
@@ -1947,12 +1967,11 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     config.sysv_amd64 = true;
     if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
       config.throw_runtime = &*tu.throw_runtime;
-    if (def.unwind == UnwindEligibility::hosted_catch) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = tu.cleanup_resume;
-    // irgen emits these only for local cleanups when the function's input allowed them.
-    if (def.unwind_cleanups && std::ranges::any_of(body.nodes, [](const ir::Node& node) {
-          return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume;
-        })) {
+    // irgen emits these only for local cleanups and handlers when the function's input allowed
+    // them; a throw or rethrow straight into a handler has no invoke or resume (#2442).
+    if (def.unwind_cleanups && std::ranges::any_of(body.nodes, unwinds_to_pad)) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
     }
@@ -1969,11 +1988,9 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
     if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
       config.throw_runtime = &*tu.throw_runtime;
-    if (def.unwind == UnwindEligibility::hosted_catch) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
-    if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, [](const ir::Node& node) {
-          return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume;
-        })) {
+    if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, unwinds_to_pad)) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
     }
@@ -2631,6 +2648,7 @@ struct DynamicTableOut {
   bool vmi = false;
   std::uint32_t vmi_flags = 0;
   std::vector<std::pair<std::string, std::int64_t>> vmi_bases{};  // by type encoding
+  std::vector<std::int64_t> vbase_offsets{};  // `DynamicTable::vbase_offsets`
 };
 
 // Itanium C++ ABI §2.5.2, §2.9.5 and §5.2.3–4 for the general dynamic classes (#309): the table
@@ -2668,7 +2686,8 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     descriptors.emplace(table.type_encoding, table_symbol);
     return;
   }
-  const std::uint64_t table_size = rtti_address_point * (1 + table.secondaries.size()) + rtti_pointer_size * slots.size();
+  const std::uint64_t table_size = rtti_address_point * (1 + table.secondaries.size()) +
+                                  rtti_pointer_size * (slots.size() + table.vbase_offsets.size());
   const auto pointers = section(S::data_const);
   o.sections[pointers].align(3);
   auto& symbol = o.symbols[table_symbol];
@@ -2689,6 +2708,9 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     else o.sections[pointers].emit64(0);
     for (std::size_t i = 0; i < count; ++i) emit_rtti_pointer(o, pointers, slots[next++]);
   };
+  // The primary table's vbase offsets precede its offset-to-top, the last first (§2.5.2).
+  for (auto offset = table.vbase_offsets.rbegin(); offset != table.vbase_offsets.rend(); ++offset)
+    o.sections[pointers].emit64(std::uint64_t(*offset));
   emit_table(0, slots.size() - secondary_slots);
   for (const auto& [offset, count] : table.secondaries) emit_table(offset, count);
   if (!typeinfo) return;
@@ -2864,7 +2886,7 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
         if (f.code->unwind_sites || terminating) {
           // A weak definition's copy keeps its own frame and table: both relocate against local
           // anchors in this object's single text section, whichever copy the linker binds.
-          auto lsda = f.code->unwind_sites ? x86_64::exception_lsda(*f.code, f.catch_int)
+          auto lsda = f.code->unwind_sites ? x86_64::exception_lsda(*f.code, f.catch_int, terminating)
                                            : std::expected<std::vector<std::uint8_t>, std::string>(x86_64::terminating_lsda());
           if (!lsda) return std::unexpected(aarch64::CodegenError{f.entity, lsda.error()});
           auto& tables = o.sections[*exception_tables];
@@ -3534,7 +3556,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         if (!named_bases) continue;
         dynamic_tables.push_back({e.id, *encoding, dynamic->slots, std::move(base), dynamic->weak, emit_table_type_info,
                                   dynamic->rtti_only, dynamic->secondaries, dynamic->vmi, dynamic->vmi_flags,
-                                  std::move(vmi_bases)});
+                                  std::move(vmi_bases), dynamic->vbase_offsets});
       }
       if (!table && tu.keyless_type_info.contains(e.id)) keyless_type_info.push_back({e.id, std::move(*encoding)});
       continue;
@@ -3553,6 +3575,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     const std::string_view entry = e.special == Special::constructor ? "C1" :
                                    e.special == Special::destructor ? "D1" :
                                    e.special == Special::base_object_destructor ? "D2" :
+                                   e.special == Special::base_object_constructor ? "C2" :
                                    e.special == Special::deleting_destructor ? "D0" : std::string_view(e.name);
     auto name = encode_symbol(e, entry);
     if (!name) {
@@ -3671,6 +3694,9 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       unwinds[i] = definitions[i]->unwind != UnwindEligibility::none || irs[i].get().unwinds
                        ? aarch64::FrameUnwind::through
                        : nonthrowing ? aarch64::FrameUnwind::terminates : aarch64::FrameUnwind::undescribed;
+      // A noexcept function with try blocks has pads for their calls only; an exception from
+      // any other terminates (#2184).
+      if (irs[i].get().unwinds && irs[i].get().terminates) unwinds[i] = aarch64::FrameUnwind::terminates;
       // No exception arises in an x86-64 frame whose body neither calls a function that may throw
       // nor throws, so it needs no terminating LSDA, nor the personality routine one names.
       if (arch == obj::target::x86_64_linux && unwinds[i] == aarch64::FrameUnwind::terminates &&
