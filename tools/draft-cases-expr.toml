@@ -228,7 +228,6 @@ append = '''
   return 1;
 }
 '''
-xfail = 'function_ir: TryBlock with a retained try block is not supported yet'
 
 ['expr.assign-1']
 fingerprint = "e78e0ddc5badb923"

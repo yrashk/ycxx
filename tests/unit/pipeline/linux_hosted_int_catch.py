@@ -179,9 +179,12 @@ def main():
         try:
             assert build(resident) == first
             pid = daemon_pid()
-            # A same-unit handler uses the general landing-pad path. A short handler still has
+            # A same-unit callee leaves the bounded hosted-handler path. A short handler has
             # no registered runtime type information (#89).
-            refusals = {'short': 'of a type without native handler support'}
+            refusals = {
+                'short': 'of a type without native handler support',
+                'same-unit': 'with a retained try block',
+            }
             for edit, shape in ((catch_all, 'catch-all'), (short, 'short'), (typed, 'typed'),
                                 (same_unit, 'same-unit'), (typed, 'typed')):
                 source.write_bytes(edit)
