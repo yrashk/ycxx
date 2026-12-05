@@ -25,7 +25,6 @@ draft/basic/class.member.lookup-5.reject.cpp errors elsewhere: 'struct' not supp
 draft/basic/intro.memory-1.accept.cpp 'struct' not supported yet
 draft/basic/intro.object-2.accept.cpp preprocessing directives are not supported yet
 draft/basic/intro.object-3.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/basic/namespace.qual-4.reject.cpp errors elsewhere: 'namespace' not supported yet
 draft/class/class.abstract-3.accept.cpp 'class' not supported yet
 draft/class/class.access.base-2.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.access.general-4.accept.cpp 'class' not supported yet
@@ -129,7 +128,6 @@ draft/except/except.throw-2.accept.cpp preprocessing directives are not supporte
 draft/expr/expr.await-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/expr/expr.const.cast-1.accept.cpp 'typedef' not supported yet
 draft/expr/expr.const.const-1.reject.cpp errors elsewhere: 'template' is not supported yet
-draft/expr/expr.const.const-2.reject.cpp errors elsewhere: 'auto' is not supported yet
 draft/expr/expr.const.core-3.accept.cpp 'auto' not supported yet
 draft/expr/expr.const.core-4.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/expr/expr.const.core-6.reject.cpp errors elsewhere: preprocessing directives are not supported yet
@@ -274,6 +272,8 @@ draft/temp/temp.spec.partial.member-2.accept.cpp 'template' not supported yet
 draft/temp/temp.spec.partial.order-1.accept.cpp 'template' not supported yet
 draft/temp/temp.static-2.accept.cpp a non-static data member cannot be an array of unknown bound (#1773)
 draft/temp/temp.variadic-4.accept.cpp 'auto' not supported yet
+own/consteval/scalar-allocation/array.accept.cpp array allocation is not supported in constant evaluation (#321)
+own/consteval/scalar-allocation/class.accept.cpp class allocation is not supported in constant evaluation (#321)
 own/three-way-comparison/defaulted-mixed.run.cpp no matching constructor: a conversion function between classes (#339)
 own/inherited-constructors/access.reject.cpp rejects the using-declaration before checking access to the selected constructor (#308)
 own/inherited-constructors/hiding.run.cpp inherited constructors are unsupported (#308)
