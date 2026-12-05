@@ -139,12 +139,14 @@ ProjectWatchState watch_project(const std::filesystem::path& cwd, std::string_vi
                                 std::span<const RuleExpansion> expansions, std::string_view native_triple = {});
 std::expected<PlanInspection, std::string> inspect_project(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, ProjectPlan& resolved, std::optional<ManifestParseEvidence>& syntax);
+    std::string_view native_triple, ProjectPlan& resolved, std::optional<ManifestParseEvidence>& syntax,
+    std::optional<diagnostics::Message>& expansion_error);
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
     std::optional<Fp128>* definition = nullptr, ProjectWatchState* watch = nullptr,
     std::string_view native_triple = {}, std::optional<UnknownManifestField>* diagnostic = nullptr,
-    std::optional<ManifestParseEvidence>* syntax = nullptr);
+    std::optional<ManifestParseEvidence>* syntax = nullptr,
+    std::optional<diagnostics::Message>* expansion_error = nullptr);
 std::expected<RulePackageRef, std::string> capability_package(std::string_view package);
 std::expected<RulePackagePlan, std::string> plan_rule_package(
     const std::filesystem::path& cwd, const RulePackageRef& package, std::string_view sdk_header,
@@ -156,13 +158,15 @@ std::expected<RulePackagePlan, std::string> plan_rule_package(
 std::expected<RuleInputPlan, std::string> plan_rule_inputs(
     const std::filesystem::path& cwd, const RuleDemand& demand, std::span<const RuleExpansion> expansions,
     std::string_view native_triple, std::vector<std::string>* paths = nullptr,
-    std::optional<UnknownManifestField>* diagnostic = nullptr);
+    std::optional<UnknownManifestField>* diagnostic = nullptr,
+    std::optional<diagnostics::Message>* expansion_error = nullptr);
 // Capture the witness and its artifact producers, or demand the first missing rule expansion.
 // Include paths observed before an incomplete plan.
 std::expected<std::variant<RuleWitnessPlan, RuleDemand>, std::string> plan_rule_witness(
     const std::filesystem::path& cwd, const RuleExpansion& expansion, std::span<const RuleExpansion> expansions,
     std::string_view native_triple, std::vector<std::string>* paths = nullptr,
-    std::optional<UnknownManifestField>* diagnostic = nullptr);
+    std::optional<UnknownManifestField>* diagnostic = nullptr,
+    std::optional<diagnostics::Message>* expansion_error = nullptr);
 
 }  // namespace ycxx::build
 
@@ -204,9 +208,22 @@ std::string path_text(const fs::path& path) {
   return path.generic_string<char>();
 }
 
+struct ExpansionFailure {
+  SourceRange invocation;
+  // The caller owns the expansion until the planning exception has been handled.
+  std::string_view package;
+  std::string_view generated;
+  std::string cause;
+  std::string help;
+  std::optional<ManifestNote> evidence;
+  std::optional<ManifestNote> related;
+  std::optional<ManifestNote> authored;
+};
+
 struct PlanningError {
   std::string message;
   std::optional<UnknownManifestField> field{};
+  std::optional<ExpansionFailure> expansion{};
 };
 
 struct WatchObservations {
@@ -232,6 +249,18 @@ std::string tool_digest(Fp128 fp) { return std::format("{:016x}{:016x}", fp.lo, 
 
 [[noreturn]] void fail(SourceLocation at, std::string why) {
   throw PlanningError{std::format("build.ycxx:{}:{}: {}", at.line, at.column, why)};
+}
+
+[[noreturn]] void reject_expansion(const TargetDecl& original, const RuleExpansion& expansion,
+                                   std::string cause, std::string help,
+                                   std::optional<ManifestNote> evidence = std::nullopt,
+                                   std::optional<ManifestNote> related = std::nullopt,
+                                   std::optional<ManifestNote> authored = std::nullopt) {
+  const auto at = original.location;
+  auto message = std::format("build.ycxx:{}:{}: {}", at.line, at.column, cause);
+  throw PlanningError{std::move(message), {}, ExpansionFailure{original.header, expansion.demand.package.target,
+      expansion.definition, std::move(cause), std::move(help), std::move(evidence), std::move(related),
+      std::move(authored)}};
 }
 
 template <class T>
@@ -670,14 +699,30 @@ void set_location(Value& value, SourceLocation at) {
 
 std::vector<LoweredTarget> primitives(const TargetDecl& original, const RuleExpansion& expansion) {
   auto parsed = parse_manifest(expansion.definition);
-  if (!parsed)
-    fail(original.location, std::format("invalid expansion for '{}': {}", original.name, parsed.error().message));
-  if (!parsed->plugins.empty()) fail(original.location, "rule expansions cannot import plugins");
+  if (!parsed) {
+    auto& error = parsed.error();
+    reject_expansion(original, expansion, std::format("invalid expansion for '{}': {}", original.name, error.message),
+                     error.help.empty() ? "correct the definition emitted by the rule" : std::move(error.help),
+                     ManifestNote{error.range, "the generated definition fails to parse here"}, std::move(error.note));
+  }
+  if (!parsed->plugins.empty())
+    reject_expansion(original, expansion, "rule expansions cannot import plugins",
+                     "declare the plugin import in the workspace manifest",
+                     ManifestNote{parsed->plugins.front().header, "this import appears in the generated definition"});
   const auto entry = std::ranges::find(parsed->targets, original.name, &TargetDecl::name);
-  if (entry == parsed->targets.end())
-    fail(original.location, std::format("rule must emit a declaration named '{}'", original.name));
+  if (entry == parsed->targets.end()) {
+    std::optional<ManifestNote> evidence;
+    if (!parsed->targets.empty()) {
+      const auto& first = parsed->targets.front();
+      evidence = ManifestNote{first.header, "first declaration in the generated definition"};
+    }
+    reject_expansion(original, expansion, std::format("rule must emit a declaration named '{}'", original.name),
+                     "have the rule use the requested target name for its public declaration", std::move(evidence));
+  }
   if (parsed->targets.size() > 1 && emitted_kind(entry->kind) != Primitive::generator)
-    fail(original.location, "only an action.generate expansion can have private declarations");
+    reject_expansion(original, expansion, "only an action.generate expansion can have private declarations",
+                     "emit private declarations only from a public action.generate declaration",
+                     ManifestNote{entry->header, "the generated public declaration is here"});
   std::ranges::iter_swap(parsed->targets.begin(), entry);
 
   std::vector<LoweredTarget> lowered;
@@ -685,14 +730,18 @@ std::vector<LoweredTarget> primitives(const TargetDecl& original, const RuleExpa
   for (auto& decl : parsed->targets) {
     const auto kind = emitted_kind(decl.kind);
     if (kind == Primitive::unknown)
-      fail(original.location, std::format("rule emitted unsupported primitive '{}'", decl.kind));
+      reject_expansion(original, expansion, std::format("rule emitted unsupported primitive '{}'", decl.kind),
+                       "emit action.generate, action.observe, native.executable, native.host_executable, or native.library",
+                       ManifestNote{decl.header, "the unsupported generated declaration is here"});
     decl.location = original.location;
     const bool is_public = lowered.empty();
     if (is_public) {
       decl.kind = original.kind;
     } else {
       if (kind != Primitive::generator || !basename(decl.name))
-        fail(original.location, "private rule declarations must be action.generate with local names");
+        reject_expansion(original, expansion, "private rule declarations must be action.generate with local names",
+                         "emit a private action.generate declaration whose name is a single path component",
+                         ManifestNote{decl.header, "the invalid private declaration is here"});
       decl.name = original.name + '/' + decl.name;
     }
     for (auto& [key, value] : decl.fields) {
@@ -1073,9 +1122,14 @@ class Planner {
     }
     auto group = primitives(decl, *expansion);
     for (const auto& target : group) {
-      if (target.declaration.name != decl.name && declarations_.contains(target.declaration.name))
-        fail(decl.location, std::format("private action '{}' conflicts with a workspace declaration",
-                                       target.declaration.name));
+      if (target.declaration.name == decl.name) continue;
+      if (const auto collision = declarations_.find(target.declaration.name); collision != declarations_.end())
+        reject_expansion(decl, *expansion, std::format("private action '{}' conflicts with a workspace declaration",
+                                                     target.declaration.name),
+                         "give the emitted private action a different local name",
+                         ManifestNote{target.declaration.header, "the conflicting generated declaration is here"},
+                         std::nullopt,
+                         ManifestNote{collision->second->header, "the workspace already declares this name here"});
     }
     for (auto& target : group) {
       auto name = target.declaration.name;
@@ -1721,6 +1775,95 @@ class Planner {
   ProjectPlan plan_;
 };
 
+struct ManifestDiagnosticSource {
+  std::string_view definition;
+  std::string_view filename = "build.ycxx";
+  diagnostics::LineTable lines{definition};
+
+  diagnostics::DiagnosticSource range(SourceRange written) const {
+    const auto first = lines.line_column(static_cast<std::uint32_t>(written.first));
+    auto end_byte = written.end;
+    if (written.first < end_byte && end_byte < definition.size()) {
+      if (definition[end_byte - 1] == '\r' && definition[end_byte] == '\n') {
+        // The visible line has no position between the two bytes of a CRLF newline.
+        ++end_byte;
+      } else {
+        // A parser that works in bytes can reject a character after its first byte.
+        auto lead = end_byte;
+        while (lead > written.first && (static_cast<unsigned char>(definition[lead]) & 0xc0) == 0x80) --lead;
+        if (lead != end_byte)
+          if (const auto character = lex::unicode::decode_utf8(definition.substr(lead)))
+            end_byte = std::max(end_byte, lead + character->length);
+      }
+    }
+    const auto end = lines.line_column(static_cast<std::uint32_t>(end_byte));
+    const auto line_begin = lines.start_of(first.line);
+    const auto line_end = definition.find_first_of("\r\n", line_begin);
+    const auto utf16 = [&](diagnostics::LineColumn at) {
+      auto prefix = definition.substr(lines.start_of(at.line), at.column - 1);
+      std::uint32_t units = 0;
+      while (!prefix.empty()) {
+        const auto character = lex::unicode::decode_utf8(prefix);
+        units += character && character->c > 0xffff ? 2 : 1;
+        prefix.remove_prefix(character ? character->length : 1);
+      }
+      return units;
+    };
+    return {std::string(filename), first, end, std::string(definition.substr(line_begin, line_end - line_begin)),
+            utf16(first), utf16(end)};
+  }
+};
+
+std::string manifest_diagnostic_text(std::string_view text) {
+  std::string result;
+  while (!text.empty()) {
+    const auto character = lex::unicode::decode_utf8(text);
+    if (!character) {
+      std::format_to(std::back_inserter(result), "\\x{:02x}", static_cast<unsigned char>(text.front()));
+      text.remove_prefix(1);
+      continue;
+    }
+    const auto c = character->c;
+    if (c < 32 || (c >= 127 && c < 160) || c == 0x061c || (c >= 0x200e && c <= 0x200f) ||
+        (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
+      std::format_to(std::back_inserter(result), "\\u{{{:x}}}", static_cast<std::uint32_t>(c));
+    else
+      result += text.substr(0, character->length);
+    text.remove_prefix(character->length);
+  }
+  return result;
+}
+
+void capture_expansion(std::optional<diagnostics::Message>* diagnostic, const PlanningError& error,
+                       std::string_view snapshot) {
+  if (!diagnostic || !error.expansion) return;
+  const auto& rejected = *error.expansion;
+  diagnostics::Message message{
+      .offset = std::nullopt,
+      .text = manifest_diagnostic_text(std::format("output from rule package '{}': {}", rejected.package,
+                                                  rejected.cause)),
+      .where = std::format("build.ycxx:{}:{}", rejected.invocation.location.line,
+                           rejected.invocation.location.column),
+      .code = "build.rule_expansion", .help = rejected.help};
+  if (std::in_range<std::uint32_t>(rejected.generated.size())) {
+    const ManifestDiagnosticSource generated{rejected.generated, "<generated rule output>"};
+    if (rejected.evidence)
+      message.notes.push_back({rejected.evidence->message, generated.range(rejected.evidence->range)});
+    if (rejected.related)
+      message.notes.push_back({rejected.related->message, generated.range(rejected.related->range)});
+  }
+  if (std::in_range<std::uint32_t>(snapshot.size())) {
+    const ManifestDiagnosticSource authored{snapshot};
+    message.offset = static_cast<std::uint32_t>(rejected.invocation.first);
+    message.source = authored.range(rejected.invocation);
+    message.where = std::format("{}:{}:{}", message.source->file, message.source->first.line,
+                                message.source->first.column);
+    if (rejected.authored)
+      message.notes.push_back({rejected.authored->message, authored.range(rejected.authored->range)});
+  }
+  *diagnostic = std::move(message);
+}
+
 Manifest read_workspace_manifest(const fs::path& root, WatchObservations* watch, PlanInspection* inspection = nullptr,
                                  std::optional<Fp128>* definition = nullptr, std::string* snapshot = nullptr,
                                  std::optional<ManifestParseEvidence>* syntax = nullptr) {
@@ -1757,7 +1900,8 @@ std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::s
                                                    std::span<const RuleExpansion> expansions,
                                                    std::optional<Fp128>* definition, std::string_view native_triple,
                                                    std::optional<UnknownManifestField>* diagnostic = nullptr,
-                                                   std::optional<ManifestParseEvidence>* syntax = nullptr) {
+                                                   std::optional<ManifestParseEvidence>* syntax = nullptr,
+                                                   std::optional<diagnostics::Message>* expansion_error = nullptr) {
   if (definition) definition->reset();
   std::error_code ec;
   const auto root = fs::absolute(cwd, ec).lexically_normal();
@@ -1765,70 +1909,13 @@ std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::s
   std::string snapshot;
   try {
     const auto manifest =
-        read_workspace_manifest(root, watch, inspection, definition, diagnostic ? &snapshot : nullptr, syntax);
+        read_workspace_manifest(root, watch, inspection, definition, (diagnostic || expansion_error) ? &snapshot : nullptr, syntax);
     return Planner(root, manifest, watch, inspection, expansions, native_triple).run(target);
   } catch (PlanningError& error) {
+    capture_expansion(expansion_error, error, snapshot);
     capture_field(diagnostic, error, std::move(snapshot));
     return std::unexpected(std::move(error.message));
   }
-}
-
-struct ManifestDiagnosticSource {
-  std::string_view definition;
-  diagnostics::LineTable lines{definition};
-
-  diagnostics::DiagnosticSource range(SourceRange written) const {
-    const auto first = lines.line_column(static_cast<std::uint32_t>(written.first));
-    auto end_byte = written.end;
-    if (written.first < end_byte && end_byte < definition.size()) {
-      if (definition[end_byte - 1] == '\r' && definition[end_byte] == '\n') {
-        // The visible line has no position between the two bytes of a CRLF newline.
-        ++end_byte;
-      } else {
-        // A parser that works in bytes can reject a character after its first byte.
-        auto lead = end_byte;
-        while (lead > written.first && (static_cast<unsigned char>(definition[lead]) & 0xc0) == 0x80) --lead;
-        if (lead != end_byte)
-          if (const auto character = lex::unicode::decode_utf8(definition.substr(lead)))
-            end_byte = std::max(end_byte, lead + character->length);
-      }
-    }
-    const auto end = lines.line_column(static_cast<std::uint32_t>(end_byte));
-    const auto line_begin = lines.start_of(first.line);
-    const auto line_end = definition.find_first_of("\r\n", line_begin);
-    const auto utf16 = [&](diagnostics::LineColumn at) {
-      auto prefix = definition.substr(lines.start_of(at.line), at.column - 1);
-      std::uint32_t units = 0;
-      while (!prefix.empty()) {
-        const auto character = lex::unicode::decode_utf8(prefix);
-        units += character && character->c > 0xffff ? 2 : 1;
-        prefix.remove_prefix(character ? character->length : 1);
-      }
-      return units;
-    };
-    return {"build.ycxx", first, end, std::string(definition.substr(line_begin, line_end - line_begin)),
-            utf16(first), utf16(end)};
-  }
-};
-
-std::string manifest_diagnostic_text(std::string_view text) {
-  std::string result;
-  while (!text.empty()) {
-    const auto character = lex::unicode::decode_utf8(text);
-    if (!character) {
-      std::format_to(std::back_inserter(result), "\\x{:02x}", static_cast<unsigned char>(text.front()));
-      text.remove_prefix(1);
-      continue;
-    }
-    const auto c = character->c;
-    if (c < 32 || (c >= 127 && c < 160) || c == 0x061c || (c >= 0x200e && c <= 0x200f) ||
-        (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
-      std::format_to(std::back_inserter(result), "\\u{{{:x}}}", static_cast<std::uint32_t>(c));
-    else
-      result += text.substr(0, character->length);
-    text.remove_prefix(character->length);
-  }
-  return result;
 }
 
 }  // namespace
@@ -1877,14 +1964,15 @@ ProjectWatchState watch_project(const fs::path& cwd, std::string_view target,
 
 std::expected<PlanInspection, std::string> inspect_project(
     const fs::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, ProjectPlan& resolved, std::optional<ManifestParseEvidence>& syntax) {
+    std::string_view native_triple, ProjectPlan& resolved, std::optional<ManifestParseEvidence>& syntax,
+    std::optional<diagnostics::Message>& expansion_error) {
   PlanInspection inspection{.target = std::string(target), .definition = {}, .facts = {},
                             .dependency_graph = DependencyGraphInspection{
                                 .value_edges = std::vector<PlanValueDependencyEdge>{}}};
   auto& graph = *inspection.dependency_graph;
   try {
     auto plan = read_project(cwd, target, nullptr, &inspection, expansions, nullptr, native_triple, nullptr,
-                             &syntax);
+                             &syntax, &expansion_error);
     if (!plan) return std::unexpected(std::move(plan.error()));
     resolved = std::move(*plan);
   } catch (const RuleDemand&) {
@@ -1907,13 +1995,14 @@ std::expected<PlanInspection, std::string> inspect_project(
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const fs::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
     std::optional<Fp128>* definition, ProjectWatchState* watch, std::string_view native_triple,
-    std::optional<UnknownManifestField>* diagnostic, std::optional<ManifestParseEvidence>* syntax) {
+    std::optional<UnknownManifestField>* diagnostic, std::optional<ManifestParseEvidence>* syntax,
+    std::optional<diagnostics::Message>* expansion_error) {
   using PlanResult = std::variant<ProjectPlan, RuleDemand>;
   WatchObservations observed;
   auto result = [&]() -> std::expected<PlanResult, std::string> {
     try {
       auto plan = read_project(cwd, target, watch ? &observed : nullptr, nullptr, expansions, definition,
-                               native_triple, diagnostic, syntax);
+                               native_triple, diagnostic, syntax, expansion_error);
       if (!plan) return std::unexpected(std::move(plan.error()));
       return PlanResult(std::move(*plan));
     } catch (RuleDemand& demand) {
@@ -1995,7 +2084,7 @@ std::expected<RulePackagePlan, std::string> plan_rule_package(
 std::expected<RuleInputPlan, std::string> plan_rule_inputs(
     const fs::path& cwd, const RuleDemand& demand, std::span<const RuleExpansion> expansions,
     std::string_view native_triple, std::vector<std::string>* paths,
-    std::optional<UnknownManifestField>* diagnostic) {
+    std::optional<UnknownManifestField>* diagnostic, std::optional<diagnostics::Message>* expansion_error) {
   if (paths) paths->clear();
   std::error_code ec;
   const auto root = fs::absolute(cwd, ec).lexically_normal();
@@ -2005,9 +2094,10 @@ std::expected<RuleInputPlan, std::string> plan_rule_inputs(
   std::string snapshot;
   try {
     auto* watch = paths ? &observed : nullptr;
-    const auto manifest = read_workspace_manifest(root, watch, nullptr, nullptr, diagnostic ? &snapshot : nullptr);
+    const auto manifest = read_workspace_manifest(root, watch, nullptr, nullptr, (diagnostic || expansion_error) ? &snapshot : nullptr);
     result = Planner(root, manifest, watch, nullptr, expansions, native_triple).planning_inputs(demand);
   } catch (PlanningError& error) {
+    capture_expansion(expansion_error, error, snapshot);
     if (diagnostic && error.field)
       capture_field(diagnostic, error, std::move(snapshot), "build.ycxx",
                     std::format("while planning inputs for rule '{}'", demand.target));
@@ -2023,7 +2113,7 @@ std::expected<RuleInputPlan, std::string> plan_rule_inputs(
 std::expected<std::variant<RuleWitnessPlan, RuleDemand>, std::string> plan_rule_witness(
     const fs::path& cwd, const RuleExpansion& expansion, std::span<const RuleExpansion> expansions,
     std::string_view native_triple, std::vector<std::string>* paths,
-    std::optional<UnknownManifestField>* diagnostic) {
+    std::optional<UnknownManifestField>* diagnostic, std::optional<diagnostics::Message>* expansion_error) {
   if (paths) paths->clear();
   std::error_code ec;
   const auto root = fs::absolute(cwd, ec).lexically_normal();
@@ -2034,9 +2124,10 @@ std::expected<std::variant<RuleWitnessPlan, RuleDemand>, std::string> plan_rule_
   std::string snapshot;
   try {
     auto* watch = paths ? &observed : nullptr;
-    const auto manifest = read_workspace_manifest(root, watch, nullptr, nullptr, diagnostic ? &snapshot : nullptr);
+    const auto manifest = read_workspace_manifest(root, watch, nullptr, nullptr, (diagnostic || expansion_error) ? &snapshot : nullptr);
     result = PlanResult(Planner(root, manifest, watch, nullptr, expansions, native_triple).witness(expansion));
   } catch (PlanningError& error) {
+    capture_expansion(expansion_error, error, snapshot);
     if (diagnostic && error.field)
       capture_field(diagnostic, error, std::move(snapshot), "build.ycxx",
                     std::format("while planning the witness for rule '{}'", expansion.demand.target));

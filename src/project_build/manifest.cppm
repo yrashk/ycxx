@@ -83,6 +83,7 @@ struct Value {
 
 struct TargetDecl {
   SourceLocation location;
+  SourceRange header;
   std::string kind;
   std::string name;
   Record fields;
@@ -90,6 +91,7 @@ struct TargetDecl {
 
 struct PluginUse {
   SourceLocation location;
+  SourceRange header;
   std::string package;
   std::string alias;
 };
@@ -150,6 +152,7 @@ class Parser {
     skip_space();
     while (pos_ != text_.size()) {
       const auto at = location();
+      const auto start = pos_;
       std::string kind = identifier();
       if (kind == "use") {
         const auto plugin_keyword = next_point();
@@ -169,7 +172,7 @@ class Parser {
         if (!inserted) fail(range, std::format("duplicate plugin alias '{}'", alias),
                             ManifestNote{previous->second, "first declaration of this alias"},
                             "use a distinct alias for each plugin import");
-        result.plugins.push_back({at, std::move(package), std::move(alias)});
+        result.plugins.push_back({at, {at, start, pos_}, std::move(package), std::move(alias)});
         skip_space();
         continue;
       }
@@ -182,8 +185,9 @@ class Parser {
       if (!inserted) fail(range, std::format("duplicate target '{}'", name),
                           ManifestNote{previous->second, "first declaration of this target"},
                           "use a distinct name for each target");
+      const SourceRange header{at, start, pos_};
       expect('{');
-      result.targets.push_back({at, std::move(kind), std::move(name), record(0)});
+      result.targets.push_back({at, header, std::move(kind), std::move(name), record(0)});
       skip_space();
     }
     return result;
