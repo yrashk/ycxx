@@ -1099,10 +1099,10 @@ class Mangler {
       const auto allocation = in_.values.get<ast::VWrittenNew>(v);
       const bool array = allocation.bound != ast::ConstId::none;
       std::string out = std::string(allocation.global ? "gs" : "") + (array ? "na" : "nw");
-      if (allocation.placement != ast::ConstId::none) {
-        auto placement = expression(allocation.placement);
-        if (!placement) return placement;
-        out += *placement;
+      for (const auto placement : in_.seqs.elements(allocation.placement)) {
+        auto argument = expression(placement);
+        if (!argument) return argument;
+        out += *argument;
       }
       out += '_';
       auto allocated = allocation.allocated;

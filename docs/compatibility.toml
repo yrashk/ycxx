@@ -2953,3 +2953,62 @@ clang = "Diagnose both bindings."
 gcc_observed = "GCC 16.2 accepts both pinned examples."
 clang_observed = "Clang 23 rejects both. Its defaulted-constructor diagnostic points to the initializer's declaration."
 evidence = ["tests/draft/class/class.base.init-5.reject.cpp", "tests/draft/class/class.base.init-8.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "unique-object-representations-members"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[meta.unary.prop] (has_unique_object_representations), [basic.types.general], [dcl.attr.nouniqueaddr], #328"
+prior = "`__has_unique_object_representations` answered only narrow character and floating types, and rejected every other type as unsupported."
+spec = "A reference member counts as pointer-sized value bits, an empty `[[no_unique_address]]` member as none, and a union's unnamed bit-field, which is not a member, is ignored. So `struct { int& r; }`, `struct { [[no_unique_address]] Empty e; int i; }` and `union { int a; unsigned : 8; }` have unique object representations. A class with a reference member is still trivially copyable; the draft does not say what a reference's representation is, and spec mode follows Clang."
+gcc = "A class with a reference member, or with an empty `[[no_unique_address]]` member first or last, and a union with an unnamed bit-field do not have unique object representations."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 answers false for the three classes on x86-64 Linux."
+clang_observed = "Clang 23.1.5 answers true for the three classes on x86-64 Linux."
+limits = "ycxx does not accept unnamed bit-fields yet (#307), so the union case is implemented but untested; tests/daemon/compatibility.py covers the reference and empty-member cases in each mode."
+probe = 'struct Empty {}; struct R { int& r; }; struct N { [[no_unique_address]] Empty e; int i; }; static_assert(__has_unique_object_representations(R) && __has_unique_object_representations(N));'
+evidence = ["tests/daemon/compatibility.py", "tests/own/builtins/unique-object-representations-scalars-classes.accept.cpp"]
+
+[[divergence]]
+id = "clear-padding-array"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "`__builtin_clear_padding` (docs/EXTENSIONS.md), #328"
+prior = "`__builtin_clear_padding` was not declared."
+spec = "`__builtin_clear_padding(p)` with `p` of type `T(*)[N]` clears the padding of each element, as it does for a member array."
+gcc = "Same as spec."
+clang = "Same as spec, a shared policy: `std::atomic` never names an array type, and clearing is what the builtin is for."
+gcc_observed = "GCC 16.2 clears the 3 tail bytes of each `struct { int a; char c; }` element through `IC(*)[2]`."
+clang_observed = "Clang 23.1.5 leaves all 16 bytes unchanged through `IC(*)[2]`, and clears them when the array is a member."
+probe = 'struct IC { int a; char c; }; void f(IC (*p)[2]) { __builtin_clear_padding(p); }'
+evidence = ["tests/own/builtins/clear-padding.run.cpp"]
+
+[[divergence]]
+id = "gnu-empty-throw-specification"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[except.spec], [diff.cpp17.except], #2117"
+prior = "throw () was reported as not supported."
+spec = "An extension in every mode (docs/EXTENSIONS.md): throw () is noexcept, as C++17 had it. The draft has no dynamic exception specification, so a conforming implementation diagnoses it; system headers rely on the extension."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -std=c++26 -Wall accepts void g() throw (); and static_assert(noexcept(S::f(1))) for a member declared throw (), without a diagnostic. It rejects throw (int): ISO C++17 does not allow dynamic exception specifications."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.5 with -std=c++26 -Wall accepts the same program without a diagnostic and rejects throw (int) under -Wdynamic-exception-spec as an error."
+limits = "Only the empty form. Diagnostics name it noexcept."
+probe = 'void g() throw (); static_assert(noexcept(g()));'
+evidence = ["tests/own/gnu-spellings/empty-throw-specification.run.cpp", "tests/own/gnu-spellings/dynamic-exception-specification.reject.cpp"]
+
+[[divergence]]
+id = "gnu-typeof"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.type.decltype], #2117"
+prior = "__typeof was an undeclared identifier."
+spec = "An extension in every mode (docs/EXTENSIONS.md): __typeof(e) is decltype(e) without a reference, its cv-qualifiers kept; __typeof(type-id) is the type."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -std=c++26 gives int for __typeof(i), __typeof((i)), __typeof(r) with int& r and __typeof(static_cast<int&&>(i)), const int for __typeof(c) with const int c, and int* for __typeof(int*). Plain typeof is rejected in -std=c++26 and accepted in -std=gnu++26."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.5 gives the same types; plain typeof is likewise GNU-mode only."
+limits = "A dependent __typeof in a function signature mangles as a __remove_reference_t transform of the decltype, not as GCC does."
+probe = 'int i; int& r = i; static_assert(__is_same(__typeof(r), int));'
+evidence = ["tests/own/gnu-spellings/typeof.run.cpp"]

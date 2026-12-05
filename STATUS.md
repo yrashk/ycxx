@@ -3141,7 +3141,12 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   does. In a template, a qualified alias-template-id such as `s::value_t<I>` names a type without
   `typename` even when the alias denotes a dependent member type; only a qualified name whose
   scope is a dependent class needs `typename` in a block ([stmt.ambig], [temp.res.general]/5,
-  #711). A class member written `N::S(x);` is still rejected (#1722).
+  #711). So does a member declaration `N::S(x);` (but a friend's, which can name another
+  class's constructor), and a parameter `N::S (&a)[3]` or `N::S(x)`: the decl-specifier reader
+  takes the qualified type when the `(` opens a grouped declarator (`Parser::decl_specifiers`,
+  `parameter_specifiers_`, #1722), and the item splitter names the member the grouped
+  declarator's id rather than a constructor of `N::S` (`items::Names::declarator`). A brace
+  initializer after the group is #2122.
 - `T (*p)(args);` with T a typedef-name declares p ([stmt.ambig]), in sema and in the splitter.
 - **`#include <stdio.h>`** (the SDK's) compiles, and `printf`, `puts`, `fputs` and `stdout` run
   (`tests/own/headers/stdio.run.cpp`). `<cstdio>` still waits for static members of class
@@ -4055,12 +4060,20 @@ session's.*
   [#1303](https://github.com/yrashk/ycxx/issues/1303). `__has_builtin` answers 0 while support is
   partial ([depr.meta.types], [dcl.enum], #1318).
 - `__has_unique_object_representations(T)` peels array extents, including an unknown outer
-  bound. It returns true for narrow character types, and false for modeled standard floats,
-  references, functions and cv `void`. Incomplete class and enum operands have a dedicated
+  bound. It returns true for integer types, enumerations, pointers and pointers to members, and
+  false for floating types, `std::nullptr_t`, references, functions and cv `void`. A trivially
+  copyable class is unique when its non-empty bases, members and bit-field widths are and their
+  value bits fill its size; a union when each member is and fills it (#328). Reference and empty
+  `[[no_unique_address]]` members follow Clang in spec and clang modes and GCC in gcc mode
+  (docs/compatibility.toml). Incomplete class and enum operands have a dedicated
   diagnostic. Complete types with unproved representations have an unsupported-operand
   diagnostic. Supported class-template bases and variable-template initializers replay
   dependent operands and check completeness at demand. `__has_builtin` answers 0 while
-  support is partial ([meta.unary.prop], [basic.fundamental], #1062, #218).
+  trivial copyability is partial ([meta.unary.prop], [basic.fundamental], #1062, #218).
+- `__builtin_clear_padding(p)` zeroes the non-value bits of a complete, non-const, trivially
+  copyable `*p` (padding, unused bit-field bits, empty classes, bits no union member uses, x87
+  `long double`'s tail), as GCC 16.2 and Clang 23 do, so `std::atomic` and `std::atomic_ref` of a
+  padded type compare value bits only. It is not a constant expression (#328).
 - `__is_constructible(T, Args...)`, `__is_nothrow_constructible(T, Args...)` and
   `__is_trivially_constructible(T, Args...)` check concrete operand types at the original source
   point. Their domain includes complete types, cv `void`, and arrays of unknown bound. They fold
@@ -4264,7 +4277,9 @@ global, and a rejected rvalue.
 template substitution. The evaluated subset covers initialized unsigned scalars, binary32 and binary64
 scalars (#1824), and gap-free flat records described by the target's size, byte order and
 member offsets. A record member may be an array of unsigned scalars, read and written element by
-element (#1875). The corresponding nonvolatile `int` and `unsigned int` scalar forms preserve the
+element (#1875). Signed standard integers, as scalars and members, carry their unsigned
+counterparts' bits; a `bool` source is its byte, and an object pointer source its address, which is
+never a constant expression ([bit.cast]/3, #328). The corresponding nonvolatile `int` and `unsigned int` scalar forms preserve the
 four-byte representation in constant evaluation and native code, including libycxx's
 `std::bit_cast<unsigned>(17)` (#1531); the source is evaluated once even if the result is
 discarded. Result storage is
@@ -4984,6 +4999,10 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
 - The lexer reads the GNU alternate spellings `__inline`, `__inline__`, `__const`, `__const__`,
   `__volatile`, `__volatile__`, `__signed`, `__signed__`, `__asm` and `__asm__` as the keywords
   they name (`lex::keyword`). See `docs/EXTENSIONS.md`.
+- `__typeof` and `__typeof__` are one keyword, a decl-specifier: a type-id is that type, an
+  expression `decltype(e)` through the `__remove_reference_t` transform. `throw ( )`, C++17's
+  empty dynamic exception specification, becomes one `noexcept` token when the parser's tokens are
+  materialized (`pp/tu.cppm`); glibc's `<math.h>` writes both (#2117).
 - `'x' is not supported yet` names an identifier rather than printing `''`
   (`Parser::unsupported`, `Diag::not_supported_name`).
 
@@ -7105,7 +7124,7 @@ for calls and for selection against a static function-pointer target.
   overload lookup when written and support explicit calls and typed addresses. A default-aligned
   `new` or `new[]` diagnoses ambiguity when defaults visible at the expression make a written
   overload and the usual size-only allocation function equally viable. Tagged placement
-  expressions remain in [#293](https://github.com/yrashk/ycxx/issues/293).
+  expressions such as `new (std::nothrow) int` call them (see the new-placement entry below).
 - The six usual global array allocation and deallocation declarations support explicit
   calls and typed address selection, including the aligned signatures. Written
   redeclarations share the implicit entities. The Itanium mangler emits `na` and `da`, and
@@ -7122,6 +7141,21 @@ for calls and for selection against a static function-pointer target.
   storage. Native lowering requires a supported nonthrowing initializer. Constant evaluation of
   storage reuse, placement arrays and classes, and more general lifetime and cleanup rules remain in
   [#293](https://github.com/yrashk/ycxx/issues/293).
+- A new-placement can hold any number of arguments, for a single object and for a scalar array
+  ([expr.new]): `new (std::nothrow) T`, `new (std::nothrow) T[n]` and user-declared global
+  placement functions such as `operator new(size_t, int, const Arena&)`. The size comes first,
+  then the placement arguments in order, all before the new-initializer. Such global functions
+  can be declared in any shape that [basic.stc.dynamic.allocation]/1 and
+  [basic.stc.dynamic.deallocation]/2 allow. A non-replaceable one can be inline, but a constexpr
+  one is not supported yet. A new-initializer can call functions with a non-throwing exception
+  specification. An allocation function
+  with a non-throwing exception specification may return null: the object or array is then not
+  initialized and the expression yields null ([expr.new]/20). The written-new mangling lists each
+  placement argument. `tests/own/placement-new/` links against providers built by the oracle
+  (`_ZnwmRKSt9nothrow_t`, `_ZnamRKSt9nothrow_t`). Sema records the matching placement deallocation
+  function ([expr.new]/28), but an initializer that throws does not call it yet
+  ([#1135](https://github.com/yrashk/ycxx/issues/1135)). Class-specific placement functions and
+  class-type placement arguments for arrays are diagnosed as not supported yet (#293).
 - Native lowering supports initializers proven nonthrowing from the analyzed expression tree.
   Initializers that need an exception cleanup edge and constant evaluation of allocation remain
   in #293. Namespace-scope allocation uses the existing dynamic initialization path. The issue
