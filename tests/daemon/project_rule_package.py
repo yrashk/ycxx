@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from project_build import check_program, env_for, run_client, traced_build, tu_outcomes
-from project_build_watch import Watch
+from project_build_watch import Watch, replace_source
 from runtime_dir import runtime_root
 from trace_tui import Tui, plain_lines
 
@@ -381,6 +381,8 @@ def check_rejected_expansions(ycxx, scope, env, executable):
     cached, events = traced_build(ycxx, scope, env, 'cached duplicate-output', succeeds=False)
     assert not event_keys(events, 'RuleWorker'), events
     assert cached['diagnostics'] == summary['diagnostics'], (cached, summary)
+    shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+    assert shown.returncode == 1 and not shown.stdout and shown.stderr == cached['diagnostics'][0], shown
     terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 200),
                    command=['build', 'app', '--trace-engine=interactive'])
 
@@ -401,6 +403,20 @@ def check_rejected_expansions(ycxx, scope, env, executable):
     settings.write_text('11\n', encoding='utf-8')
     traced_build(ycxx, scope, env, 'repair the emitted definition')
     assert executable.read_bytes() == previous, 'repairing the definition changed the equivalent output'
+
+    watch = Watch(ycxx, scope, env)
+    try:
+        watch.build('watch the valid expansion')
+        replace_source(scope, 'settings.txt', 'duplicate-output\n')
+        failed, events, paths = watch.build('reject the newly malformed expansion', succeeds=False)
+        assert failed['diagnostics'] == cached['diagnostics'] and str(settings) in paths, (failed, paths)
+        assert event_keys(events, 'ProjectPlan', outcome='failed') == ['app'], events
+        assert executable.read_bytes() == previous, 'watch replaced the executable after rejected output'
+        replace_source(scope, 'settings.txt', '11\n')
+        watch.build('watch the repaired expansion')
+        assert executable.read_bytes() == previous, 'watch did not restore the equivalent build'
+    finally:
+        watch.close()
 
 
 def check_package(ycxx, scope, env, compiler):
