@@ -1,6 +1,5 @@
 // #285. Range-for and insert results with structured bindings over map and unordered_map
 // ([dcl.struct.bind]/4, [stmt.ranged]).
-// XFAIL: ycxx <map> and <unordered_map> need anonymous union members (#203), member using-declarations of base types (#1425) and the destructibility traits (#218)
 #include <map>
 #include <unordered_map>
 

@@ -292,7 +292,6 @@ static_assert(invoke<void(const int, int[5])>(write) == 7);
 ["temp.deduct.type-2"]
 fingerprint = "ffa8bd9d293d04d1"
 reason = "Check the three prose patterns independently, including explicit controls and deduction from the separate A<T> parameter."
-xfail = "Member class template declarations are unsupported (#340)."
 
 [["temp.deduct.type-2".parts]]
 source = '''

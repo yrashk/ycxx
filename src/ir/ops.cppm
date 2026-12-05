@@ -112,10 +112,7 @@ export enum class Flag : std::uint8_t {
   // that receives bits of the source's padding. The interpreter applies the -fcompat rule.
   bit_cast_padding,
   in_place,  // throw_ throws the object exc.alloc made, not a staged copy
-  // An invoke, throw_ or rethrow whose unwind edge reaches a handler of an enclosing try block
-  // ([except.handle]), so its call site's action is that handler's catch clause (Itanium C++ ABI
-  // §2.5); L2's unwind_br carries it to the call site.
-  caught,
+  catch_all,  // eh.match of catch (...)
 };
 export using Flags = std::uint32_t;  // one bit per `Flag`
 export constexpr Flags bit(Flag f) { return Flags(1u << std::to_underlying(f)); }
@@ -282,6 +279,10 @@ export enum class Op : std::uint16_t {
   call [[=state({S, Vs}, {S, Vs}).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic})]],
   call_ind [[=state({S, V, Vs}, {S, Vs}).imms({u32, u32, u32}).accepts({not_constexpr, variadic})]],
   builtin [[=state({S, Vs}, {S, Vs}).imms({u32})]],  // a `BuiltinFn` handled by constant evaluation
+  // `__builtin_frame_address(n)` and `__builtin_return_address(n)`: the frame record `n` frames
+  // above this function's, or the return address it saves. The u32 is `n`.
+  frame_address [[=state({S}, {V}).imms({u32}).with({nonconstant})]],
+  return_address [[=state({S}, {V}).imms({u32}).with({nonconstant})]],
   asm_ [[=state({S, Vs}, {S, Vs}).imms({constant}).with({nonconstant})]],
 
   // Constant evaluation ([expr.const]): `true` in constant mode, `false` in runtime mode.
@@ -294,7 +295,11 @@ export enum class Op : std::uint16_t {
   useq__end [[=state({S}, {S})]],
 
   // Exceptions. An unwind destination's parameters are (!state, !exn).
-  eh__match [[=pure({X}, {V}).imms({type})]],  // does a handler of this type match ([except.handle])
+  // Whether a handler of this class type matches the exception a try block's dispatch holds
+  // ([except.handle]/3), as the personality chose the handler for this frame (#2454). With
+  // `catch_all`, catch (...): it matches every exception, a forced unwind's too, and the type is
+  // ignored. The result is a bool.
+  eh__match [[=state({S, X}, {S, V}).imms({type}).accepts({catch_all})]],
   eh__ptr [[=pure({X}, {V})]],                  // the exception object
   catch__begin [[=state({S, X}, {S, V})]],      // enter a handler; the caught object or reference
   catch__end [[=state({S, X}, {S})]],
@@ -323,13 +328,13 @@ export enum class Op : std::uint16_t {
   unreachable [[=control({}, {}, 0).accepts({not_constexpr, explicit_trap, assumed_unreachable})]],
   consteval_br [[=control({}, {}, 2).accepts({observes_context})]],  // consteval, runtime ([stmt.if])
   // `call` and `call_ind` with an unwind edge: normal, unwind; the immediates and flags as theirs.
-  invoke [[=control({S, Vs}, {S, Vs}, 2).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic, caught})]],
-  invoke_ind [[=control({S, V, Vs}, {S, Vs}, 2).imms({u32, u32, u32}).accepts({not_constexpr, variadic, caught})]],
+  invoke [[=control({S, Vs}, {S, Vs}, 2).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic})]],
+  invoke_ind [[=control({S, V, Vs}, {S, Vs}, 2).imms({u32, u32, u32}).accepts({not_constexpr, variadic})]],
   // The exception object; optional unwind. With `in_place`, the operand is the address exc.alloc
   // returned, whose object is constructed, and the runtime owns it from here on.
-  throw_ [[=control({S, V}, {}, 0, true).imms({type}).accepts({in_place, caught})]],
+  throw_ [[=control({S, V}, {}, 0, true).imms({type}).accepts({in_place})]],
   // `throw;` ([expr.throw]/4): the handled exception again; optional unwind, as throw_'s.
-  rethrow [[=control({S}, {}, 0, true).accepts({caught})]],
+  rethrow [[=control({S}, {}, 0, true)]],
   resume [[=control({S, X}, {}, 0, true)]],               // keep unwinding
   coro__suspend [[=control({S, C}, {}, 2).imms({u32})]],  // resume, destroy; u32 is `final`
   coro__end [[=control({S}, {}, 0)]],

@@ -2270,14 +2270,21 @@ group = 'temp'
 clauses = ['temp.inst', 'temp.explicit']
 std = 'C++98'
 detect = '\btemplate\s+(?:class|struct)\s+[\w:]+\s*<|\bextern\s+template\b'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/explicit-instantiation/functions.run.cpp',
+  'own/explicit-instantiation/across-units.run.cpp',
+  'own/explicit-instantiation/functions.reject.cpp',
+  'own/explicit-instantiation/storage-class.reject.cpp',
+]
+note = 'Explicit instantiation declarations and definitions of function template specializations and of member functions of class template specializations (#2394). Classes, variables and member templates (#315) remain.'
 probe = '''
 template<class T> struct A { T f() { return T(); } };
 template struct A<int>;
 extern template struct A<long>;
 int main() { A<int> a; return a.f(); }
 '''
-issues = [315]
+issues = [315, 2394]
 
 [[feature]]
 id = 'temp-res'
