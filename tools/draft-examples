@@ -617,8 +617,8 @@ def case_source(ex, part, *, translation_unit=False):
         variant = Example(ex.clause, ex.chapter, ex.index, ex.pnum, ex.src, ex.line)
         variant.blocks = [ex.blocks[i - 1] for i in block_ids]
         if translation_unit:
-            if len(variant.blocks) != 1 or variant.blocks[0][0] != 'codeblocktu':
-                raise ValueError(f'{ex.id}: each translation unit must select one codeblocktu')
+            if len(variant.blocks) != 1 or variant.blocks[0][0] not in ('codeblock', 'codeblocktu'):
+                raise ValueError(f'{ex.id}: each translation unit must select one C++ code block')
             _, title, raw = variant.blocks[0]
             variant.blocks = [('codeblock', title, raw)]
         variant.build()
@@ -644,11 +644,16 @@ def case_source(ex, part, *, translation_unit=False):
     return source.rstrip() + '\n'
 
 
+def pp_expect(output):
+    return [f'// PP-EXPECT: {line}'.rstrip() for line in output.splitlines() or ['']]
+
+
 def case_artifacts(ex, case):
     kind = case.get('kind', 'syntax')
     parts = case.get('parts')
     directives = []
-    files = case.get('files', {}).copy()
+    fixtures = case.get('files', {})
+    files = fixtures.copy()
     flags = list(case.get('flags', []))
     translation_units = case.get('translation_units')
     if translation_units is not None:
@@ -657,26 +662,45 @@ def case_artifacts(ex, case):
         selected = [i for unit in translation_units for i in unit.get('blocks', [])]
         if not selected or sorted(selected) != list(range(1, len(ex.blocks) + 1)):
             raise ValueError(f'{ex.id}: an ordered translation-unit test must cover each block exactly once')
+        ordered_fixtures = set()
         for n, unit in enumerate(translation_units, 1):
-            header = unit.get('header')
-            module = unit.get('module')
-            if header is not None and (not isinstance(header, str) or module is not None):
-                raise ValueError(f'{ex.id}: a header needs a filename and cannot name a module')
-            name = f'{ex.id}.unit-{n}.cpp' if header is None else header
-            if name in files:
-                raise ValueError(f'{ex.id}: duplicate file {name}')
-            files[name] = case_source(ex, unit, translation_unit=True)
-            if header is None:
-                directives.append(f'// DRAFT-UNIT: {name}' + (f' {module}' if module else ''))
-        if not directives:
-            raise ValueError(f'{ex.id}: an ordered test needs a translation unit to compile')
+            role = unit.get('module')
+            if 'fixture' in unit:
+                name = unit['fixture']
+                if (set(unit) - {'fixture', 'module'} or not isinstance(name, str)
+                        or name not in fixtures or not name.endswith('.cpp')
+                        or name in ordered_fixtures):
+                    raise ValueError(f'{ex.id}: invalid or duplicate ordered C++ fixture {name!r}')
+                ordered_fixtures.add(name)
+            else:
+                if 'blocks' not in unit:
+                    raise ValueError(f'{ex.id}: an ordered translation unit needs a draft block or a fixture')
+                header_roles = [key for key in ('header', 'header_unit') if key in unit]
+                if header_roles:
+                    if len(header_roles) != 1 or role:
+                        raise ValueError(f'{ex.id}: a block can provide only one kind of module input')
+                    key = header_roles[0]
+                    header = unit[key]
+                    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*\.h', header):
+                        raise ValueError(f'{ex.id}: invalid draft header name {header!r}')
+                    name = f'{ex.id}.{header}'
+                    role = '@header' if key == 'header_unit' else '@include'
+                else:
+                    name = f'{ex.id}.unit-{n}.cpp'
+                if name in files:
+                    raise ValueError(f'{ex.id}: conflicting helper {name}')
+                files[name] = case_source(ex, unit, translation_unit=True)
+            directives.append(f'// DRAFT-UNIT: {name}' + (f' {role}' if role else ''))
         source = ''
     elif parts:
-        if kind != 'syntax':
-            raise ValueError(f'{ex.id}: independent parts require syntax checks')
+        if kind not in ('syntax', 'pp'):
+            raise ValueError(f'{ex.id}: independent parts require syntax or preprocessing checks')
         for n, part in enumerate(parts, 1):
             name = f'{ex.id}.part-{n}.cpp'
-            files[name] = case_source(ex, part)
+            source = case_source(ex, part, translation_unit=part.get('translation_unit', False))
+            if kind == 'pp':
+                source += '\n'.join(pp_expect(part['output'])) + '\n'
+            files[name] = source
             directives.append(f'// DRAFT-PART: {name}')
         source = ''
     else:
@@ -684,7 +708,10 @@ def case_artifacts(ex, case):
     if kind == 'syntax':
         kind = 'reject' if any('//! error' in s for s in (source, *files.values())) else 'accept'
     elif kind == 'pp':
-        directives.extend(f'// PP-EXPECT: {line}'.rstrip() for line in case['output'].splitlines() or [''])
+        if not parts:
+            directives.extend(pp_expect(case['output']))
+        if case.get('modules'):
+            directives.append('// PP-MODULES:')
     elif kind == 'run':
         if 'stdout' in case:
             files[f'{ex.id}.run.cpp.stdout'] = case['stdout']

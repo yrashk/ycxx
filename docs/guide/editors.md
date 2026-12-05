@@ -31,6 +31,8 @@ Linux or AArch64 Linux. YCXX:
 - ends shared borrows after their last reachable use
 - verifies declared effect bounds and usage grades across direct calls in checked sources and
   explicit objects
+- shows the earlier use of a consumed resource and explains effect budgets as a limit per call,
+  with the contract and contributing calls when their locations are available
 
 Applications can compose typed C++ declarations and reflection annotations.
 
