@@ -6,10 +6,12 @@ under test, so a driver that passes everything, or fails everything, is caught. 
 the parts that need no compiler: markers, the incremental format, sharding, state and selection.
 """
 import json, os, re, runpy, shutil, subprocess, sys, tempfile, unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from . import discover, incremental, kinds, state, toolchain
+from . import discover, incremental, kinds, main as driver, state, toolchain
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -714,6 +716,40 @@ endif()
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('L2 `load`: the x86_64 back end handles it and aarch64 does not', result.stderr)
 
+    def test_report_records_rebuilt_compiler_version(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            tests = root / 'tests'
+            (tests / 'draft').mkdir(parents=True)
+            (tests / 'draft' / 'identity.accept.cpp').write_text('int value;\n')
+            (tests / 'features').mkdir()
+            (tests / 'features' / 'ycxx.txt').write_text('syntax\n')
+
+            compiler = root / 'build' / 'bin' / 'ycxx'
+            compiler.parent.mkdir(parents=True)
+            compiler.write_text('#!/bin/sh\n[ "$1" = --version ] || exit 1\n'
+                                'echo "ycxx 0.0.1 (git 111111111, 2026-12-05)"\n')
+            compiler.chmod(0o700)
+            current = 'ycxx 0.0.1 (git 222222222, 2026-12-05)'
+            replacement = root / 'replacement'
+            replacement.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then\n  echo "{current}"\nfi\n')
+            replacement.chmod(0o700)
+            build = root / 'tools' / 'build'
+            build.parent.mkdir()
+            build.write_text('#!/bin/sh\nmv replacement build/bin/ycxx\n')
+            build.chmod(0o700)
+
+            env = {'PATH': os.defpath, 'YCXX_TOOLCHAINS': str(root / 'toolchains')}
+            report_path = root / 'build' / 'test-logs' / 'report.json'
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.multiple(driver, REPO=root, TESTS=tests):
+                for stages in (('build', 'core'), ('core',)):
+                    with self.subTest(stages=stages), redirect_stdout(StringIO()) as output:
+                        status = driver.main(['--no-state', '--no-unsupported', '-j', '1', *stages, 'draft/identity'])
+                        self.assertEqual(status, 0, output.getvalue())
+                        report = json.loads(report_path.read_text())
+                        self.assertEqual(report['counts'], {'PASS': 1})
+                        self.assertEqual(report['meta']['ycxx'], f'{compiler}: {current}')
+
     def test_path_filter_skips_build_and_skip_xfail(self):
         with tempfile.TemporaryDirectory() as d:
             p = subprocess.run([sys.executable, str(REPO / 'tools' / 'test'), '--list', '--cxx', 'clang',
@@ -731,6 +767,38 @@ endif()
             full_ids = [l.split('\t')[0] for l in full.stdout.splitlines() if l and not l.startswith('#')]
             skip_ids = [l.split('\t')[0] for l in skipped.stdout.splitlines() if l and not l.startswith('#')]
             self.assertLess(len(skip_ids), len(full_ids))
+
+
+class DiagnosticInventory(unittest.TestCase):
+    def test_tracks_error_routes_with_source_coordinates(self):
+        scan = runpy.run_path(str(REPO / 'tools/diagnostics/inventory'))
+        sources = dict.fromkeys(scan['CATALOGS'], '')
+        sources['src/pp/pp.cppm'] = (
+            '  static std::string errors(const Value& v) { return v.error_details; }\n'
+            '  std::format_to(std::back_inserter(result.region.error_details), "here: ");\n'
+            '  result.region.error_details += text;\n'
+            '  // static std::string errors(const Value& v);\n'
+            '  auto example = R"(static std::string errors(const Value& v);)";\n'
+        )
+        sources['src/parse/parse.cppm'] = '    std::println(err, "error: {}", text);\n'
+        sources['src/client/client.cppm'] = '    shared.notes.push_back(text);\n'
+        sources['src/client/compile.cppm'] = '  std::format_to(std::back_inserter(d.err), "error: {}", text);\n'
+        sources['src/project_build/project.cppm'] = (
+            '  return {.exit_status = 1, .err = reason};\n'
+            '  event.errors = publication.error();\n'
+            '  if (event.errors == other.errors) return;\n'
+        )
+        found = [row[:4] for row in scan['inventory'](sources)]
+        self.assertEqual(found, [
+            ('src/client/client.cppm', 1, 5, 'queued-client-note'),
+            ('src/client/compile.cppm', 1, 3, 'direct-error-buffer'),
+            ('src/parse/parse.cppm', 1, 5, 'diagnostic-stream'),
+            ('src/pp/pp.cppm', 1, 3, 'trace-error-callback'),
+            ('src/pp/pp.cppm', 2, 3, 'direct-error-buffer'),
+            ('src/pp/pp.cppm', 3, 3, 'direct-error-buffer'),
+            ('src/project_build/project.cppm', 1, 29, 'direct-error-buffer'),
+            ('src/project_build/project.cppm', 2, 3, 'trace-event-error'),
+        ])
 
 
 class DiagnosticAudit(unittest.TestCase):

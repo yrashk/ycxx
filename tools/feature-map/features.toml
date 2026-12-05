@@ -956,6 +956,7 @@ status = 'partial'
 note = 'Closures can be called in declaration-scope static_assert conditions, non-template namespace function defaults and non-template member defaults written inside ordinary classes (#2201, #2210, #2236). Constant evaluation supports explicit copy captures of supported trivial records and captureless reads of enclosing constants in non-odr-uses (#1694, #1447). Other default contexts remain partial (#338).'
 issues = [338]
 coverage_tests = [
+  'own/lambda/sort-comparator.run.cpp',
   'own/lambda/p2-capture-ref.run.cpp',
   'own/lambda/constexpr-record-copy-capture.accept.cpp',
                   'own/lambda-capture-consteval/returned-closure.run.cpp',
@@ -1020,6 +1021,7 @@ coverage_tests = [
   'own/lambda/p3-constexpr-capture.run.cpp',
   'own/lambda/p3-constexpr-function-template.run.cpp',
   'own/lambda/p3-constexpr-not-constant.reject.cpp',
+  'own/lambda/constexpr-capture-chain.accept.cpp',
 ]
 note = 'not captures by reference in constant evaluation, nor consteval lambdas'
 issues = [262, 350]
@@ -2307,8 +2309,12 @@ coverage_tests = [
   'own/explicit-instantiation/across-units.run.cpp',
   'own/explicit-instantiation/functions.reject.cpp',
   'own/explicit-instantiation/storage-class.reject.cpp',
+  'own/explicit-instantiation/function-definition.run.cpp',
+  'own/explicit-instantiation/class-definition.run.cpp',
+  'own/explicit-instantiation/extern-declaration.run.cpp',
+  'own/explicit-instantiation/static-member-definition.accept.cpp',
 ]
-note = 'Explicit instantiation declarations and definitions of function template specializations and of member functions of class template specializations (#2394). Classes, variables and member templates (#315) remain.'
+note = 'Explicit instantiation declarations and definitions of function template specializations and of member functions of class template specializations (#2394). Classes, variables and member templates (#315) remain. Cases check symbol emission for explicit definitions, separate translation units with extern template, and a static member whose initializer requires a complete type.'
 probe = '''
 template<class T> struct A { T f() { return T(); } };
 template struct A<int>;
@@ -2474,7 +2480,14 @@ group = 'temp'
 clauses = ['temp.param', 'temp.arg.template']
 std = 'C++26'
 ftm = '__cpp_template_parameters'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'draft/temp/temp.constr.concept-1.accept.cpp',
+  'draft/temp/temp.param-11.reject.cpp',
+  'own/templates/variable-ttp-argument.accept.cpp',
+  'own/templates/variable-ttp-default.accept.cpp',
+]
+note = 'Concept template parameters support the selected higher-order concept and constraint checks. Explicit and default variable template arguments remain open.'
 issues = [271]
 
 # --- Concepts --------------------------------------------------------------------------------------------------
@@ -2593,6 +2606,8 @@ std = 'C++20'
 ftm = '__cpp_impl_coroutine'
 detect = '\bco_(?:await|yield|return)\b'
 status = 'missing'
+coverage_tests = ['own/coroutines/co-return.run.cpp', 'own/coroutines/co-await.run.cpp', 'own/coroutines/co-yield.run.cpp']
+note = 'Completion, awaiting, and yielding have runtime cases. The compiler cannot yet parse coroutine bodies, select a promise, or generate a resumable frame. Its standard-library coroutine header also needs the frame built-ins tracked in #318.'
 probe = '''
 #include <coroutine>
 struct T { struct promise_type { int v = 0; T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
@@ -2847,6 +2862,11 @@ struct Msg { constexpr unsigned long size() const { return 2; } constexpr const 
 static_assert(true, Msg{});
 int main() { return 0; }
 '''
+note = 'cases cover a dependent message, the unevaluated success path, the displayed character range, and rejection when the size is not constant'
+coverage_tests = ['own/static-assert-messages/dependent-message.accept.cpp',
+                  'own/static-assert-messages/unevaluated-message.accept.cpp',
+                  'own/static-assert-messages/character-range.reject.cpp',
+                  'own/static-assert-messages/nonconstant-size.reject.cpp']
 issues = [323]
 
 # --- Reflection and expansion statements -----------------------------------------------------------------------
