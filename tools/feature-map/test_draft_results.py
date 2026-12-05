@@ -69,6 +69,38 @@ class DraftResults(unittest.TestCase):
         self.assertEqual(len(meta['example_results']), 6)
         self.assertTrue(all(e['outcome'] is None for e in meta['example_results']))
 
+    def test_verified_feature_cases_supply_draft_outcomes(self):
+        cases = {self.tests[0]: 'PASS', self.tests[2]: 'XFAIL', 'own/sample.run.cpp': 'PASS'}
+        counts, meta = draft_results.site_results(self.repo, None, self.host, cases, self.revision)
+        self.assertEqual(counts, {'basic': (1, 2)})
+        self.assertEqual(meta['revision'], self.revision)
+        self.assertEqual(meta['outcomes'], {'PASS': 1, 'XFAIL': 1})
+        self.assertEqual(meta['unmeasured'], 3)
+        self.assertEqual(meta['skipped'], 1)
+        self.assertEqual([e['outcome'] for e in meta['example_results']],
+                         ['PASS', None, 'XFAIL', None, None, None])
+
+    def test_matching_archive_precedes_feature_cases(self):
+        cases = {self.tests[0]: 'PASS'}
+        archive = self.repo / 'snapshot.json'
+        report = self.report('complete.json', zip(self.tests, ['XFAIL'] * 4 + ['UNSUPPORTED']))
+        snapshot = self.collect(report)
+        archive.write_text(json.dumps(snapshot))
+        counts, meta = draft_results.site_results(self.repo, archive, self.host, cases, self.revision)
+        self.assertEqual(counts, {'basic': (0, 5)})
+        self.assertEqual(meta['outcomes'], {'XFAIL': 4, 'UNSUPPORTED': 1})
+        self.assertEqual(meta['unmeasured'], 0)
+
+        older = '2' * 40
+        archive.write_text(json.dumps(snapshot | {'revision': older}))
+        counts, meta = draft_results.site_results(self.repo, archive, self.host, cases, self.revision)
+        self.assertEqual(counts, {'basic': (1, 1)})
+        self.assertEqual(meta['revision'], self.revision)
+        self.assertEqual(meta['unmeasured'], 4)
+        counts, meta = draft_results.site_results(self.repo, archive, self.host, None, self.revision)
+        self.assertEqual(counts, {'basic': (0, 5)})
+        self.assertEqual(meta['revision'], older)
+
     def test_discoverable_test_requires_manifest_row(self):
         self.auxiliary.rename(self.auxiliary.with_name('unlisted.run.cpp'))
         with self.assertRaisesRegex(ValueError, 'generated draft tests do not match'):

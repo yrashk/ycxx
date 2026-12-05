@@ -90,8 +90,8 @@ basic.type.qualifier-2	basic.type.qualifier	6	source/basic.tex:6273	accept	Check
 intro.execution-1	intro.execution	2	source/basic.tex:6427	accept	
 intro.execution-2	intro.execution	5	source/basic.tex:6509	accept	
 intro.execution-3	intro.execution	10	source/basic.tex:6652	accept	
-intro.execution-4	intro.execution	13	source/basic.tex:6705	skip	no code: the example is prose
-intro.progress-1	intro.progress	4	source/basic.tex:7169	skip	no code: the example is prose
+intro.execution-4	intro.execution	13	source/basic.tex:6705	run	Record the tagged placement allocation, construction, and implicit conversion in order. An aligned byte-array member supplies storage for the object.
+intro.progress-1	intro.progress	4	source/basic.tex:7169	skip	The draft attributes abstract execution steps to blocking I/O while waiting, without a portable check count or time bound.
 basic.start.main-1	basic.start.main	3	source/basic.tex:7383	run	Use main as a class name, enumeration name, member function name, and namespace function name in a runnable program.
 basic.start.dynamic-1	basic.start.dynamic	5	source/basic.tex:7580	skip	includes a file the example does not provide
 basic.start.term-1	basic.start.term	4	source/basic.tex:7706	accept	
@@ -120,11 +120,11 @@ expr.prim.id.dtor-1	expr.prim.id.dtor	3	source/expressions.tex:2122	reject
 expr.prim.lambda.general-1	expr.prim.lambda.general	1	source/expressions.tex:2180	accept	
 expr.prim.lambda.general-2	expr.prim.lambda.general	3	source/expressions.tex:2210	accept	
 expr.prim.lambda.general-3	expr.prim.lambda.general	5	source/expressions.tex:2245	reject	
-expr.prim.lambda.general-4	expr.prim.lambda.general	6	source/expressions.tex:2259	accept	
+expr.prim.lambda.general-4	expr.prim.lambda.general	6	source/expressions.tex:2259	accept	Place the three original declarations in block scope to check how the lambdas become generic.
 expr.prim.lambda.closure-1	expr.prim.lambda.closure	5	source/expressions.tex:2329	run	Run the two standalone calls in main and check both printer calls and the recursive factorial result.
 expr.prim.lambda.closure-2	expr.prim.lambda.closure	6	source/expressions.tex:2369	reject	
 expr.prim.lambda.closure-3	expr.prim.lambda.closure	7	source/expressions.tex:2415	reject	
-expr.prim.lambda.closure-4	expr.prim.lambda.closure	8	source/expressions.tex:2429	reject	Place the runtime assertion in a function and preserve the constant-expression rejection. GCC also diagnoses the lvalue read in the lambda body.
+expr.prim.lambda.closure-4	expr.prim.lambda.closure	8	source/expressions.tex:2429	reject	Make the stateless providers constexpr, check the runtime condition without a header, and keep the non-constexpr captured value. GCC diagnoses the invalid read in the lambda body as well.
 expr.prim.lambda.closure-5	expr.prim.lambda.closure	9	source/expressions.tex:2462	accept	Define the three illustrative concepts and exercise combinations of accepted and constrained arguments.
 expr.prim.lambda.closure-6	expr.prim.lambda.closure	10	source/expressions.tex:2490	reject	
 expr.prim.lambda.closure-7	expr.prim.lambda.closure	13	source/expressions.tex:2589	reject	
@@ -417,11 +417,11 @@ dcl.align-4	dcl.align	8	source/declarations.tex:9888	reject
 dcl.attr.assume-1	dcl.attr.assume	3	source/declarations.tex:9932	accept	
 dcl.attr.fallthrough-1	dcl.attr.fallthrough	3	source/declarations.tex:10039	reject	
 dcl.attr.likelihood-1	dcl.attr.likelihood	3	source/declarations.tex:10157	accept	
-dcl.attr.unused-1	dcl.attr.unused	5	source/declarations.tex:10224	skip	fragment: both oracles report errors an incomplete example produces (line 4: use of undeclared identifier 'assert')
+dcl.attr.unused-1	dcl.attr.unused	5	source/declarations.tex:10224	accept	Check suppression with assertions enabled and disabled. Each translation includes an unmarked control that must warn.
 dcl.attr.nodiscard-1	dcl.attr.nodiscard	5	source/declarations.tex:10308	accept	
 dcl.attr.noreturn-1	dcl.attr.noreturn	4	source/declarations.tex:10366	accept	
 dcl.attr.nouniqueaddr-1	dcl.attr.nouniqueaddr	2	source/declarations.tex:10406	accept	Declare the omitted Bucket type used only through a pointer.
-dcl.attr.annotation-1	dcl.attr.annotation	1	source/declarations.tex:10455	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected unqualified-id)
+dcl.attr.annotation-1	dcl.attr.annotation	1	source/declarations.tex:10455	accept	Include the reflection declarations so the draft's assertions check parameter and variable annotation identity.
 dcl.attr.annotation-2	dcl.attr.annotation	3	source/declarations.tex:10480	accept	
 dcl.attr.annotation-3	dcl.attr.annotation	3	source/declarations.tex:10491	accept	
 dcl.attr.annotation-4	dcl.attr.annotation	4	source/declarations.tex:10501	reject	

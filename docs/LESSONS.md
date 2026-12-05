@@ -132,6 +132,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Use the empty and nonempty specializations. For a move init-capture, make the move constructor
   observable so a simple copy capture fails the same test. Learned on #350.
 
+- **Verify each generic lambda form independently.** The pinned formation example groups
+  an abbreviated parameter, a written template head and an explicit object parameter.
+  Keep all three declarations together in the draft test. Use separate invocations
+  for the supported forms and the explicit-object form to identify which behavior fails.
+  - Learned on #2362.
+
 - **Render the website treemap from the same layout as the README.** A second layout flattened
   the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's
   feature data and let the browser add tooltips and filter dimming. This keeps links and labels
@@ -140,6 +146,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
+
+- **Verify both sides of a conditional throw in a constant expression.** An escaping throw must
+  fail, and the same function must succeed when the throw is untaken. Test local and caller
+  handlers separately because the latter also requires unwinding an interpreter call.
+  - Learned on #2281.
 
 - **Keep a namespace-scope default argument's closure with its declaration item.** The default
   is bound where it is declared and used at each call that omits the argument. Give its closure
@@ -471,6 +482,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`grep -rn "XFAIL.*base" tests/own`, `grep -n "Not yet" STATUS.md`), and reuse the issue.
   - Learned on #2453.
 
+- **Wait for CI jobs by their exact names.** The merge train waited for a PR's Linux CI with a
+  loop that matched job names by prefix. `linux-x86_64 oracles` finished first, the loop reported
+  the PR green while `linux-x86_64` and `linux-arm64` were still running, and only a second look
+  at the check runs kept the PR out of a train it had not earned.
+  - Do: select check runs with `.name == "linux-x86_64"` (one test per required job), and stop
+    waiting only when every selected job has a conclusion. Print each job's conclusion with the
+    result, so a wrong selection shows.
+  - Learned on #209 (#2601), while reducing `<mdspan>` for #340.
+
 ## Working with Fable subagents
 
 - **Agree the contract between parts before splitting a design.** #1's engine part and C++ part
@@ -587,6 +607,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #1.
 
 ## Toolchain
+
+- **Check the violation before the runtime terminates.** With enforce contracts, a replacement
+  handler can check the assertion kind and source location and exit with a test result. This
+  distinguishes a call to the handler from an early trap. GCC diagnoses a manifestly
+  constant-evaluated violation at the predicate, so give its diagnostic a separate line
+  expectation from a diagnostic at the constant initializer. Learned on #2308.
 
 - **`gdb` on the `Dev` build finds which entity a check reads.** On #2156, a constrained
   special member's `requires fast` failed with "not usable in constant expressions" while
@@ -2085,6 +2111,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   check the buffer’s size and offset as well as the enclosing type’s alignment. Verify that
   removing the stronger request fails the test. Learned on #2229.
 
+- **Distinguish expansion statements from an ordinary range loop.** A single-type sum can
+  succeed after ordinary loop lowering. Use a heterogeneous list with `if constexpr`, a
+  constexpr iterating binding used as a template argument, or distinct static locals in
+  the expanded bodies. Record each form's oracle result independently. Learned on #2314.
+
 - **Remove cached oracle verdicts when adding a reviewed draft case.** macOS regeneration reruns
   the automatic fragments and leaves reviewed cases to the driver. #2218 caught old rows that
   ordinary regeneration had left behind. Both modes now keep the same set of eligible examples.
@@ -2114,10 +2145,26 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     marker so added headers and test metadata do not move the expectation.
   - Learned on #1804.
 
+- **Constant evaluation of a closure involves its provider and its captured state.**
+  The draft's nested-lambda example initially failed in the assertion header and in calls
+  through stateless non-constexpr provider objects, before the intended mutable-state read.
+  - Do: use constexpr stateless providers when isolating the captured-state check. Verify
+    that making the captured closure constexpr removes its diagnosis, and retain a native
+    case to exercise calls through runtime state.
+  - Learned on #2333.
+
 - **Track earlier constructor bodies read by a delegation-cycle check.** An out-of-class
   definition can close a cycle that crosses incremental groups. Follow the resolved constructor
   identities and read the earlier bodies through the program's existing queries. Edit an earlier
   delegation edge to check that the later diagnostic is updated. Learned on #1751.
+
+- **Ignorable attributes require a negative control.** An initialized local and a parameter
+  still produce the expected result when a compiler discards `[[indeterminate]]`. GCC diagnoses
+  use on a variable with static storage as an attribute warning, while Clang 23 recognizes
+  neither the placement constraint nor the attribute.
+  - Do: pair valid uses with isolated argument, storage and redeclaration diagnostics. Promote
+    GCC's diagnostic in the storage fixture only after verifying it recognizes the attribute.
+  - Learned on #2317.
 
 - **A container of a new element type first needs `new` and `delete` of that type.** On #329,
   `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase
@@ -2160,6 +2207,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: in a constant test, destroy a subobject of an object with a trivial destructor (a member
     or an array element), and run the oracles before writing the ycxx side.
   - Learned on #765.
+
+- **Measure inherited construction through both subobjects.** Check that the call argument
+  is evaluated before base construction and that the derived member is initialized afterward.
+  A public constructor using-declaration does not grant access to a protected base constructor.
+  - Learned on #2292.
 
 - **A run test checks only the order the draft guarantees.** #368's
   `own/dynamic-init/inline-variables.run.cpp` expected inline variables to initialize in declaration
@@ -2261,6 +2313,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: reduce each wall to a header-free example and check it with Clang and GCC before filing.
     Clang and GCC disagreed on the mangling there (#777), which made it a decision, not a fix.
   - Learned on #776.
+
+- **A measured feature map already records the applicable draft cases.** On #2330 the
+  site could show a measured inventory while the draft page waited for its own archive.
+  - Do: reuse the validated same-revision cases for draft outcomes and report generated
+    tests outside their measured plan. Use the complete archive when its revision matches.
+  - Learned on #2330.
 
 - **Build your own baseline: another worktree's `build/bin/ycxx` may predate its checkout.**
   #1721 took the `<iostream>` baseline from a sibling worktree whose HEAD was the same `main`
@@ -2625,6 +2683,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run hand checks with `YCXX_NO_DAEMON=1`, and stop your worktree's daemons
     (`pkill -f '<worktree>/build/bin/ycxx daemon'`) after rebuilding.
   - Learned on #88 step 8.
+- **Measure aligned allocation at both entry points.** An explicit call to the global
+  overload can return an aligned block and release it through the matching delete. A
+  `new` expression also needs the over-aligned class layout and automatic overload
+  selection. Test each path with the actual pointer alignment and keep their verdicts
+  visible in the feature tile. Learned on #2312.
+
 - **Eager implicit declarations can change traces for unrelated source.** Installing allocation
   functions in the shared world interned a `noexcept(true)` value before sema saw any source.
   The ordinary trace's constant IDs shifted even though its source and queries stayed the same.
