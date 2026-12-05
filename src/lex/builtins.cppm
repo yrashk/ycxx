@@ -162,13 +162,16 @@ constexpr const TypeTraitInfo* type_trait(std::string_view name) {
 // A `library` builtin `__builtin_f` is the C library's function `f`, and calls it; its signature is
 // sema's (`sema::library_functions`). `__builtin_operator_new(args)` and
 // `__builtin_operator_delete(args)` call the replaceable global `operator new` or `operator delete`
-// that overload resolution selects for `args` ([new.delete]).
+// that overload resolution selects for `args` ([new.delete]). `__builtin_return_address(n)` and
+// `__builtin_frame_address(n)` read the frame records of the calling function and the `n` frames
+// above it; `n` is an integral constant expression.
 enum class BuiltinFunction : std::uint8_t {
   fabs, inf, huge_val, nan, addressof, strlen, library, trap, unreachable, constant_p, add_overflow, mul_overflow,
   source_line, source_location, ctzg, nansl, ctz, atomic, clzll, operator_new, operator_delete, ctzll, clz,
   fp_isnan, fp_issignaling, fp_signbit, clzg, popcountg, parityg, ffsg, clrsbg,
   fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
   fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered, clear_padding,
+  return_address, frame_address,
 };
 
 enum class AtomicBuiltin : std::uint8_t {
@@ -402,6 +405,8 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_trunc", BuiltinFunction::library},
     BuiltinFunctionInfo{"__builtin_truncl", BuiltinFunction::library},
     BuiltinFunctionInfo{"__builtin_trap", BuiltinFunction::trap},
+    BuiltinFunctionInfo{"__builtin_return_address", BuiltinFunction::return_address},
+    BuiltinFunctionInfo{"__builtin_frame_address", BuiltinFunction::frame_address},
     BuiltinFunctionInfo{"__builtin_unreachable", BuiltinFunction::unreachable},
     BuiltinFunctionInfo{"__builtin_operator_new", BuiltinFunction::operator_new},
     BuiltinFunctionInfo{"__builtin_operator_delete", BuiltinFunction::operator_delete},

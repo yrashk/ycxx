@@ -2648,6 +2648,15 @@ class Gen {
           }
           return std::nullopt;
         }
+        case ast::BuiltinOp::return_address:
+        case ast::BuiltinOp::frame_address: {
+          // Sema gave the level as an `unsigned int` literal.
+          const std::uint64_t level[] = {in_.values.get<ast::VInt>(get<ast::Literal>(child(a, args[0])).value).bits.lo};
+          const ir::Ty r[] = {vty(t)};
+          const ValueId ops[] = {state_};
+          const auto op = b.op == ast::BuiltinOp::return_address ? ir::Op::return_address : ir::Op::frame_address;
+          return b_.result(emit(op, r, ops, level));
+        }
         case ast::BuiltinOp::trap:
         case ast::BuiltinOp::unreachable: std::unreachable();
       }

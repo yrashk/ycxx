@@ -213,6 +213,9 @@ enum class BuiltinOp : u8 {
   // alignment; the rest are `size_t` literals, in threes, each a byte offset, a byte count and
   // the mask of the bits to clear in each byte.
   clear_padding,
+  // `__builtin_return_address(n)` and `__builtin_frame_address(n)`: the one operand is the level
+  // `n`, an `unsigned int` literal.
+  return_address, frame_address,
 };
 struct BuiltinCall {
   ExprInfo info;
