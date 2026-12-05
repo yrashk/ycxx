@@ -1635,6 +1635,7 @@ private:
     // An array bound supplies its parameter's declared type only as a fallback. Keep both
     // deductions together until ordinary deductions are combined ([temp.deduct.type]/2).
     std::map<u16, ArrayBound> array_bounds;
+    bool checking_partial_declaration = false;
 
     explicit Deductions(std::size_t size) : arguments(size) {}
     explicit Deductions(std::vector<std::optional<TemplateArg>> values) : arguments(std::move(values)) {}
@@ -1690,7 +1691,7 @@ private:
       // cv-qualifiers are its elements' ([basic.type.qualifier]/3): `const T` from `const char[2]`
       // is `char[2]`.
       if (!within(cp, element_cv(ac)) && !allow.more_cv) return false;
-      return bind(out.arguments, pr.index, {TemplateArgKind::type, types().canonical(remove_element_cv(ac, cp)), ConstId::none});
+      return bind_deduced_type(out, pr, type_arg(remove_element_cv(ac, cp)));
     }
     if (pr.kind == TypeKind::builtin_spec) return true;  // a built-in's result: non-deduced
     if (!(cp == ca || (allow.more_cv && within(ca, cp)))) return false;
@@ -1802,6 +1803,21 @@ private:
     case TypeKind::other: return false;
     }
     return false;
+  }
+
+  bool bind_deduced_type(Deductions& out, const TypeRec& parameter, const TemplateArg& argument) {
+    if (out.checking_partial_declaration && parameter.index < out.arguments.size()) {
+      auto& binding = out.arguments[parameter.index];
+      if (binding && *binding != argument) {
+        // The declaration check substitutes an arbitrary type for each parameter solely to
+        // test whether it can be deduced. A typed value can restrict that parameter to a
+        // concrete type, as with `C<A<N>, T>` when `A` declares a `long` parameter.
+        const auto synthetic = type_arg(types().template_param(unique_depth, parameter.index, parameter.pack));
+        if (argument == synthetic) return true;
+        if (*binding == synthetic) binding.reset();
+      }
+    }
+    return bind(out.arguments, parameter.index, argument);
   }
 
   // Fixed and placeholder parameter types still use the existing value deduction. A dependent
@@ -2748,6 +2764,7 @@ public:
     Deducing deducing(this, params, true);
     auto unique = substitute_args(args, unique_bindings(params));
     Deductions out(params.size());
+    out.checking_partial_declaration = true;
     return unique && deduce_args(args, *unique, params[0].depth, out) && merge_array_bounds(out, params) &&
            std::ranges::all_of(out.arguments, [](const auto& a) { return a.has_value(); });
   }
