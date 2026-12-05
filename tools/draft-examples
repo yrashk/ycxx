@@ -663,11 +663,12 @@ def case_artifacts(ex, case):
         if not selected or sorted(selected) != list(range(1, len(ex.blocks) + 1)):
             raise ValueError(f'{ex.id}: an ordered translation-unit test must cover each block exactly once')
         ordered_fixtures = set()
+        unit_names, assigned = [], set()
         for n, unit in enumerate(translation_units, 1):
             role = unit.get('module')
             if 'fixture' in unit:
                 name = unit['fixture']
-                if (set(unit) - {'fixture', 'module'} or not isinstance(name, str)
+                if (set(unit) - {'fixture', 'module', 'diagnostics_from'} or not isinstance(name, str)
                         or name not in fixtures or not name.endswith('.cpp')
                         or name in ordered_fixtures):
                     raise ValueError(f'{ex.id}: invalid or duplicate ordered C++ fixture {name!r}')
@@ -691,6 +692,19 @@ def case_artifacts(ex, case):
                     raise ValueError(f'{ex.id}: conflicting helper {name}')
                 files[name] = case_source(ex, unit, translation_unit=True)
             directives.append(f'// DRAFT-UNIT: {name}' + (f' {role}' if role else ''))
+            sources = unit.get('diagnostics_from', [])
+            if not isinstance(sources, list) or any(type(i) is not int or not 1 <= i < n for i in sources):
+                raise ValueError(f'{ex.id}: diagnostics_from must list earlier translation unit indices')
+            if sources and (not name.endswith('.cpp') or any(not unit_names[i - 1].endswith('.cpp') for i in sources)):
+                raise ValueError(f'{ex.id}: diagnostics_from needs C++ source translation units')
+            for i in sources:
+                if i in assigned:
+                    raise ValueError(f'{ex.id}: diagnostics from translation unit {i} are already assigned')
+                assigned.add(i)
+                directives.append(f'// DRAFT-DIAGNOSTICS: {name} {unit_names[i - 1]}')
+            unit_names.append(name)
+        if assigned and (kind != 'syntax' or not any('//! error' in files[name] for name in unit_names)):
+            raise ValueError(f'{ex.id}: diagnostics_from needs an ordered reject test')
         source = ''
     elif parts:
         if kind not in ('syntax', 'pp'):
