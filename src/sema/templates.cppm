@@ -314,7 +314,19 @@ public:
       }
       if (trailing_return) ret = return_type();
       if (!ret) return std::nullopt;
-      return types().function(*ret, ps, r.variadic, r.linkage, r.fn_cv, r.fn_ref, r.fn_noexcept);
+      bool nonthrowing = r.fn_noexcept;
+      ConstId parameter = r.fn_noexcept_parameter;
+      if (parameter != ConstId::none) {
+        auto value = substitute_value(parameter, b);
+        if (!value) return std::nullopt;
+        if (ins().values.is<ast::VInt>(*value)) {
+          nonthrowing = ast::int_bits(ins(), *value).lo != 0;
+          parameter = ConstId::none;
+        } else {
+          parameter = *value;
+        }
+      }
+      return types().function(*ret, ps, r.variadic, r.linkage, r.fn_cv, r.fn_ref, nonthrowing, parameter);
     }
     case TypeKind::dep_spec: {
       // `TT<args>`: the specialization of TT's argument for the substituted arguments, or the
@@ -991,7 +1003,8 @@ public:
     case TypeKind::function: {
       std::vector<QualType> ps;
       for (QualType p : r.params) ps.push_back(resolve_dep_names(p, f));
-      return types().function(resolve_dep_names(r.inner, f), ps, r.variadic, r.linkage, r.fn_cv, r.fn_ref, r.fn_noexcept);
+      return types().function(resolve_dep_names(r.inner, f), ps, r.variadic, r.linkage, r.fn_cv, r.fn_ref, r.fn_noexcept,
+                              r.fn_noexcept_parameter);
     }
     default: return t;
     }
@@ -1432,6 +1445,7 @@ public:
       params_in(r.inner, out, nested);
       return;
     case TypeKind::function:
+      if (r.fn_noexcept_parameter != ConstId::none) params_in(r.fn_noexcept_parameter, out, nested);
       params_in(r.inner, out, nested);
       for (QualType p : r.params) params_in(p, out, nested);
       return;
@@ -1582,6 +1596,9 @@ public:
     case TypeKind::reference: return mentions(r.inner, depth);
     case TypeKind::member_pointer: return mentions(r.member_owner, depth) || mentions(r.inner, depth);
     case TypeKind::function:
+      if (r.fn_noexcept_parameter != ConstId::none &&
+          ins().values.get<ast::VDepParam>(r.fn_noexcept_parameter).depth == depth)
+        return true;
       return mentions(r.inner, depth) || std::ranges::any_of(r.params, [&](QualType p) { return mentions(p, depth); });
     default: return false;
     }
@@ -1755,9 +1772,20 @@ public:
       return pr.bound == ar.bound && pr.bound_value == ar.bound_value &&
              deduce(pr.inner, ar.inner, depth, out, {.more_cv = allow.more_cv});
     case TypeKind::function: {
-      if (pr.variadic != ar.variadic || pr.fn_cv != ar.fn_cv || pr.fn_ref != ar.fn_ref ||
-          (pr.fn_noexcept != ar.fn_noexcept && !(allow.function_conversion && ar.fn_noexcept)))
+      if (pr.variadic != ar.variadic || pr.fn_cv != ar.fn_cv || pr.fn_ref != ar.fn_ref) return false;
+      if (pr.fn_noexcept_parameter != ConstId::none) {
+        const auto parameter = ins().values.get<ast::VDepParam>(pr.fn_noexcept_parameter);
+        if (parameter.depth == depth) {
+          ConstId value = ar.fn_noexcept_parameter;
+          if (value == ConstId::none) value = ast::bool_value(ins(), ar.fn_noexcept);
+          if (!bind(out, parameter.index, value_arg(types().builtin(Builtin::bool_), value))) return false;
+        } else if (pr.fn_noexcept_parameter != ar.fn_noexcept_parameter) {
+          return false;
+        }
+      } else if (ar.fn_noexcept_parameter != ConstId::none ||
+                 (pr.fn_noexcept != ar.fn_noexcept && !(allow.function_conversion && ar.fn_noexcept))) {
         return false;
+      }
       if (!deduce(pr.inner, ar.inner, depth, out)) return false;
       std::vector<TemplateArg> ps, as;
       for (QualType q : pr.params) ps.push_back(type_arg(q));

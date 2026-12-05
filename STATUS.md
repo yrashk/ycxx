@@ -1159,8 +1159,9 @@ one import `ycxx.ast`; unit tests in `tests/unit/ast` (run by ctest, see docs/TE
 
 - **Type kinds** (`types.cppm`): `TBuiltin` (every fundamental type of [basic.fundamental] and
   [basic.extended.fp], `meta_info`, the markers), `TPointer`, `TLRef`, `TRRef`, `TArray`,
-  `TFunction` (adjusted parameters, `noexcept` as a bool constant, variadic, cv, ref-qualifier,
-  language linkage) and the sugar kind `STypedef`, whose spelled type is marked `[[=canonical]]`.
+  `TFunction` (adjusted parameters, `noexcept` as a bool constant or a dependent bool parameter,
+  variadic, cv, ref-qualifier, language linkage) and the sugar kind `STypedef`, whose spelled type
+  is marked `[[=canonical]]`.
 - **The `types` interner** (`interner.cppm`): a kind table numbered densely across kinds, and
   `canon[]` filled at interning (§5.2). `Interners::intern_type`, `qualified` (cv dropped on
   references and functions, pushed into array elements, the canonical form interned at once) and
