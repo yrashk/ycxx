@@ -4273,15 +4273,19 @@ public:
     return args;
   }
   // [temp.variadic]/5: a type pattern whose packs appear only in an expression its type does not
-  // keep (`decltype(get<I>(u))...`, `decltype(I)...`, #1819). In a function body, which each
-  // specialization reads again, the pattern is a dependent placeholder that names the first such
-  // pack; the expansion is recorded, and `expanded_type_argument` reads it per element.
+  // keep (`decltype(get<I>(u))...`, `decltype(I)...`, #1819; `decltype(s)...` of a function
+  // parameter pack `s`, #2576). In a function body, which each specialization reads again, the
+  // pattern is a dependent placeholder that names the first such pack, for a function parameter
+  // pack a template parameter pack its type expands; the expansion is recorded, and
+  // `expanded_type_argument` reads it per element.
   std::optional<ast::TemplateArg> unrepresented_pattern(const ast::TemplateArg& a) {
     if (!(body || replayed_member_alias_type) || a.kind != ast::TemplateArgKind::type) return std::nullopt;
-    for (const sema::PackRef& r : s_->pattern_packs())
-      if (r.fn == NameId{})
+    for (const sema::PackRef& r : s_->pattern_packs()) {
+      const auto pack = r.fn == NameId{} ? std::optional(r) : s_->function_pack_template_pack(r.fn);
+      if (pack)
         return s_->templates().type_arg(
-            s_->types().decltype_of_value(s_->ins().intern_value(ast::VDepParam{r.depth, r.index})));
+            s_->types().decltype_of_value(s_->ins().intern_value(ast::VDepParam{pack->depth, pack->index})));
+    }
     return std::nullopt;
   }
   // At an instantiation: whether the recorded expansion here is a type argument's.
