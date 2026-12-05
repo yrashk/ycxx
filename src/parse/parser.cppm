@@ -9443,7 +9443,7 @@ public:
         s_->diag(d.name_at, Diag::deleted_constructor, d.type);
       } else if (s_->has_member_inits(d.type)) {
         init = s_->default_init(d.type, d.name_at, pos());
-        if (replay_defaults || s_->as<ast::DefaultInit>(init))
+        if (spec.is_constexpr || replay_defaults || s_->as<ast::DefaultInit>(init))
           constant_local(local, d.type, spec.is_constexpr, init, replay_defaults);
       } else if (spec.is_constexpr && s_->const_default_constructible(d.type)) {
         // Constant-initialized by its default-initialization ([dcl.constexpr], [expr.const.init]).
