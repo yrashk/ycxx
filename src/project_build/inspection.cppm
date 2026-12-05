@@ -15,6 +15,7 @@ import ycxx.build.manifest;
 import ycxx.build.module_graph_diff;
 import ycxx.build.plan;
 import ycxx.build.project;
+import ycxx.diagnostics;
 import ycxx.lex;
 import ycxx.lsp;
 
@@ -25,10 +26,11 @@ enum class InspectionFormat { text, json, source, html };
 std::expected<std::string, std::string> show_project(
     const std::filesystem::path& cwd, std::string_view target, InspectionFormat format,
     const RuleToolchain& toolchain, const std::optional<std::filesystem::path>& against = std::nullopt,
-    const ast::Target* selected_target = nullptr);
+    const ast::Target* selected_target = nullptr, std::optional<diagnostics::Message>* diagnostic = nullptr);
 
 std::expected<std::string, std::string> show_targets(
-    const std::filesystem::path& cwd, InspectionFormat format);
+    const std::filesystem::path& cwd, InspectionFormat format,
+    std::optional<diagnostics::Message>* diagnostic = nullptr);
 
 }  // namespace ycxx::build
 
@@ -229,7 +231,8 @@ std::string diff_text(const PlanComparison& diff) {
 
 }  // namespace
 
-std::expected<std::string, std::string> show_targets(const std::filesystem::path& cwd, InspectionFormat format) {
+std::expected<std::string, std::string> show_targets(const std::filesystem::path& cwd, InspectionFormat format,
+                                                   std::optional<diagnostics::Message>* diagnostic) {
   if (format == InspectionFormat::source)
     return std::unexpected("--targets requires text, JSON, or HTML output");
   const auto text = read_catalog_manifest(cwd / "build.ycxx");
@@ -240,6 +243,7 @@ std::expected<std::string, std::string> show_targets(const std::filesystem::path
   auto manifest = parse_manifest(*text);
   if (!manifest) {
     const auto& error = manifest.error();
+    if (diagnostic) *diagnostic = manifest_syntax_diagnostic(error, *text);
     return std::unexpected(std::format("build.ycxx:{}:{}: {}", error.location.line, error.location.column, error.message));
   }
 
@@ -264,12 +268,12 @@ std::expected<std::string, std::string> show_targets(const std::filesystem::path
 std::expected<std::string, std::string> show_project(
     const std::filesystem::path& cwd, std::string_view target, InspectionFormat format,
     const RuleToolchain& toolchain, const std::optional<std::filesystem::path>& against,
-    const ast::Target* selected_target) {
+    const ast::Target* selected_target, std::optional<diagnostics::Message>* diagnostic) {
   if (format == InspectionFormat::source) {
     if (against) return std::unexpected("--against requires text, JSON, or HTML output");
     return read_text(cwd / "build.ycxx", "build definition");
   }
-  auto inspected = inspect_built_project(cwd, target, toolchain, selected_target);
+  auto inspected = inspect_built_project(cwd, target, toolchain, selected_target, diagnostic);
   if (!inspected) return std::unexpected(inspected.error());
 
   if (against) {

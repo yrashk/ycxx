@@ -16,9 +16,17 @@ struct SourceRange {
   std::size_t end;
 };
 
+struct ManifestNote {
+  SourceRange range;
+  std::string message;
+};
+
 struct ManifestError {
   SourceLocation location;
   std::string message;
+  std::optional<SourceRange> range{};
+  std::optional<ManifestNote> note{};
+  std::string help{};
 };
 
 struct Glob {
@@ -131,8 +139,8 @@ class Parser {
 
   Manifest document() {
     Manifest result;
-    std::set<std::string> names;
-    std::set<std::string> aliases;
+    std::map<std::string, SourceRange> names;
+    std::map<std::string, SourceRange> aliases;
     skip_space();
     while (pos_ != text_.size()) {
       const auto at = location();
@@ -144,17 +152,27 @@ class Parser {
         expect(')');
         if (identifier() != "as") fail(location(), "expected 'as' in plugin import");
         const auto alias_at = next_location();
+        const auto first = pos_;
         auto alias = identifier();
-        if (alias.contains('.')) fail(alias_at, "plugin alias must be a single name");
-        if (!aliases.insert(alias).second) fail(alias_at, std::format("duplicate plugin alias '{}'", alias));
+        const SourceRange range{alias_at, first, pos_};
+        if (alias.contains('.')) fail(range, "plugin alias must be a single name");
+        const auto [previous, inserted] = aliases.try_emplace(alias, range);
+        if (!inserted) fail(range, std::format("duplicate plugin alias '{}'", alias),
+                            ManifestNote{previous->second, "first declaration of this alias"},
+                            "use a distinct alias for each plugin import");
         result.plugins.push_back({at, std::move(package), std::move(alias)});
         skip_space();
         continue;
       }
       const auto name_at = next_location();
+      const auto first = pos_;
       std::string name = string();
-      if (name.empty()) fail(name_at, "target name is empty");
-      if (!names.insert(name).second) fail(name_at, std::format("duplicate target '{}'", name));
+      const SourceRange range{name_at, first, pos_};
+      if (name.empty()) fail(range, "target name is empty");
+      const auto [previous, inserted] = names.try_emplace(name, range);
+      if (!inserted) fail(range, std::format("duplicate target '{}'", name),
+                          ManifestNote{previous->second, "first declaration of this target"},
+                          "use a distinct name for each target");
       expect('{');
       result.targets.push_back({at, std::move(kind), std::move(name), record(0)});
       skip_space();
@@ -208,12 +226,20 @@ class Parser {
     return true;
   }
 
-  void expect(char c) {
-    if (!consume(c)) fail(location(), std::format("expected '{}'", c));
+  void expect(char c, std::optional<ManifestNote> note = std::nullopt) {
+    if (!consume(c)) {
+      const auto end = std::min(pos_ + 1, text_.size());
+      fail(SourceRange{location(), pos_, end}, std::format("expected '{}'", c), std::move(note));
+    }
   }
 
   [[noreturn]] static void fail(SourceLocation at, std::string why) {
     throw ManifestError{at, std::move(why)};
+  }
+
+  [[noreturn]] static void fail(SourceRange range, std::string why,
+                                std::optional<ManifestNote> note = std::nullopt, std::string help = {}) {
+    throw ManifestError{range.location, std::move(why), range, std::move(note), std::move(help)};
   }
 
   std::string identifier() {
@@ -233,6 +259,7 @@ class Parser {
     std::string result;
     while (pos_ < text_.size()) {
       const auto at = location();
+      const auto first = pos_;
       const char c = advance();
       if (c == '"') return result;
       if (static_cast<unsigned char>(c) < 0x20) fail(at, "control character in string");
@@ -240,14 +267,15 @@ class Parser {
         result += c;
         continue;
       }
-      if (pos_ == text_.size()) fail(at, "unterminated escape");
+      if (pos_ == text_.size()) fail(SourceRange{at, first, pos_}, "unterminated escape");
       switch (advance()) {
         case '"': result += '"'; break;
         case '\\': result += '\\'; break;
         case 'n': result += '\n'; break;
         case 'r': result += '\r'; break;
         case 't': result += '\t'; break;
-        default: fail(at, "invalid string escape");
+        default: fail(SourceRange{at, first, pos_}, "invalid string escape", std::nullopt,
+                      R"(use \" for a quotation mark, \\ for a backslash, or \n, \r, and \t for whitespace)");
       }
     }
     fail(location(), "unterminated string");
@@ -255,28 +283,31 @@ class Parser {
 
   Record record(int depth) {
     Record result;
-    std::set<std::string> fields;
+    std::map<std::string, SourceRange> fields;
     while (!consume('}')) {
       const auto at = location();
       const auto first = pos_;
       std::string key = peek() == '"' ? string() : identifier();
-      const auto end = pos_;
-      if (!fields.insert(key).second) fail(at, std::format("duplicate field '{}'", key));
+      const SourceRange range{at, first, pos_};
+      const auto [previous, inserted] = fields.try_emplace(key, range);
+      if (!inserted) fail(range, std::format("duplicate field '{}'", key),
+                          ManifestNote{previous->second, "first assignment of this field"},
+                          "keep one assignment for this field and combine the values if needed");
       expect('=');
       auto entry = value(depth + 1);
-      entry.field_name = SourceRange{at, first, end};
+      entry.field_name = range;
       result.emplace_back(std::move(key), std::move(entry));
       consume(',');
     }
     return result;
   }
 
-  List list(int depth) {
+  List list(int depth, SourceRange opening) {
     List result;
     while (!consume(']')) {
       result.push_back(value(depth + 1));
       if (!consume(',')) {
-        expect(']');
+        expect(']', ManifestNote{opening, "list opened here"});
         break;
       }
     }
@@ -313,7 +344,7 @@ class Parser {
     const auto at = next_location();
     if (depth > 64) fail(at, "value nested too deeply");
     if (peek() == '"') return {at, string()};
-    if (consume('[')) return {at, list(depth)};
+    if (consume('[')) return {at, list(depth, SourceRange{at, pos_ - 1, pos_})};
     if (consume('{')) return {at, record(depth)};
     const auto name = identifier();
     if (name == "glob") {

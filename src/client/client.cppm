@@ -897,17 +897,24 @@ int show(std::span<const std::string_view> args) {
     std::println(std::cerr, "ycxx: cannot determine the working directory");
     return 1;
   }
+  std::optional<pipeline::Message> diagnostic;
   const auto shown = [&] {
-    if (targets) return ycxx::build::show_targets(cwd, format);
+    if (targets) return ycxx::build::show_targets(cwd, format, &diagnostic);
     std::optional<std::string> tool_path;
     if (const char* path = std::getenv("PATH")) tool_path = path;
     const ycxx::build::RuleToolchain toolchain{
         .executable = daemon::executable_path(), .executable_build = daemon::build_hash(), .path = std::move(tool_path),
     };
-    return ycxx::build::show_project(cwd, target, format, toolchain, against, native_target);
+    return ycxx::build::show_project(cwd, target, format, toolchain, against, native_target, &diagnostic);
   }();
   if (!shown) {
-    std::println(std::cerr, "ycxx: {}", shown.error());
+    if (diagnostic) {
+      std::string rendered;
+      pipeline::render_diagnostic(rendered, *diagnostic, "ycxx show", true, false, compile::diagnostic_terminal());
+      std::cerr << rendered;
+    } else {
+      std::println(std::cerr, "ycxx: {}", shown.error());
+    }
     return 1;
   }
   std::print("{}", *shown);

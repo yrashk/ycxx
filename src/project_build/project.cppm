@@ -36,7 +36,7 @@ struct ProjectReport {
 
 std::expected<PlanInspection, std::string> inspect_built_project(
     const std::filesystem::path& cwd, std::string_view target, const RuleToolchain& toolchain,
-    const ast::Target* selected_target = nullptr);
+    const ast::Target* selected_target = nullptr, std::optional<pipeline::Message>* diagnostic = nullptr);
 
 class Coordinator {
  public:
@@ -1323,7 +1323,7 @@ std::expected<void, std::string> prepare_project(
     const BuildHostTools& build_host_tools, FindActionReceipt receipt,
     const AdmitRuleValue& admit_value, const UseRuleCompiler& use_compiler,
     const ResolveRuleArguments& resolve_arguments, PreparedProject& prepared, bool watch, bool& superseded,
-    std::optional<UnknownManifestField>& planning_diagnostic) {
+    std::optional<pipeline::Message>& planning_diagnostic) {
   const auto native_triple = prepared.native_triple;
   std::vector<RuleDemand> deferred;
   std::optional<RuleDemand> next;
@@ -1831,7 +1831,8 @@ ProjectWatchState watch_rules(const fs::path& cwd, std::string_view target, cons
 }  // namespace
 
 std::expected<PlanInspection, std::string> inspect_built_project(
-    const fs::path& cwd, std::string_view target, const RuleToolchain& toolchain, const ast::Target* selected_target) {
+    const fs::path& cwd, std::string_view target, const RuleToolchain& toolchain, const ast::Target* selected_target,
+    std::optional<pipeline::Message>* diagnostic) {
   const auto native_triple = explicit_triple(selected_target);
   auto snapshot = read_rule_snapshot(cwd, target, native_triple);
   std::vector<RuleExpansion> current;
@@ -1846,7 +1847,7 @@ std::expected<PlanInspection, std::string> inspect_built_project(
     }
   }
   ProjectPlan plan;
-  auto inspection = inspect_project(cwd, target, current, native_triple, plan);
+  auto inspection = inspect_project(cwd, target, current, native_triple, plan, diagnostic);
   const auto* native_target = selected_target ? selected_target : pp::native_target;
   if (inspection && native_target) {
     inspection->facts.push_back({"native-target", std::string(target), "triple", std::string(native_target->triple),
@@ -2340,7 +2341,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       if (measured) planned.rules.probes.push_back(std::move(measured->snapshot));
       else if (!cancelled() && !superseded) report.diagnostics.push_back(std::move(measured.error()));
     };
-    std::optional<UnknownManifestField> planning_diagnostic;
+    std::optional<pipeline::Message> planning_diagnostic;
     auto prepared = prepare_project(cwd, target, toolchain, run_rule, run_package, run_witness, build_host_tools,
                                     receipt, admit_value,
                                     use_compiler, resolve_arguments, planned, watch, superseded, planning_diagnostic);
@@ -2356,27 +2357,18 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     }
     if (!prepared) {
       if (!planning_diagnostic) return fail(prepared.error());
-      auto& field = *planning_diagnostic;
-      const pipeline::LineTable lines(field.snapshot);
-      const auto offset = static_cast<std::uint32_t>(field.range.first);
-      const auto first = lines.line_column(offset);
-      const auto end = lines.line_column(static_cast<std::uint32_t>(field.range.end));
-      const auto line_begin = lines.start_of(first.line);
-      const auto line_end = field.snapshot.find_first_of("\r\n", line_begin);
-      pipeline::Message message{
-          .offset = offset, .text = std::move(field.message),
-          .where = std::format("build.ycxx:{}:{}", first.line, first.column),
-          .source = pipeline::DiagnosticSource{"build.ycxx", first, end,
-                                               field.snapshot.substr(line_begin, line_end - line_begin)},
-          .code = "build.unknown_field", .help = std::move(field.help)};
+      auto& message = *planning_diagnostic;
       if (tracer) {
         engine::TraceEvent event;
         event.id = session_.db().reserve_trace_id();
         event.kind = "ProjectPlan";
         event.key = target;
         event.start = event.end = std::chrono::steady_clock::now();
-        event.outcome = engine::Outcome::executed;
-        event.span = {"build.ycxx", first.line, first.column, first.line, first.column};
+        event.outcome = engine::Outcome::failed;
+        if (message.source) {
+          const auto& source = *message.source;
+          event.span = {source.file, source.first.line, source.first.column, source.end.line, source.end.column};
+        }
         message.append_trace_error(event.errors, tracer);
         tracer->event(std::move(event));
       }

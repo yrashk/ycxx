@@ -12,6 +12,7 @@ import ycxx.build.publication;
 import ycxx.build.rule_compilers;
 import ycxx.build.rule_protocol;
 import ycxx.ast.target;
+import ycxx.diagnostics;
 import ycxx.hash;
 import ycxx.pp;
 import ycxx.proposals;
@@ -74,13 +75,6 @@ struct ProjectPlan {
   std::vector<HostExecutablePlan> host_executables = {};
 };
 
-struct UnknownManifestField {
-  SourceRange range;
-  std::string message;
-  std::string help;
-  std::string snapshot{};
-};
-
 struct RuleInputPlan {
   ProjectPlan producers;
   std::vector<ArtifactInputPlan> inputs;
@@ -133,11 +127,13 @@ ProjectWatchState watch_project(const std::filesystem::path& cwd, std::string_vi
                                 std::span<const RuleExpansion> expansions, std::string_view native_triple = {});
 std::expected<PlanInspection, std::string> inspect_project(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, ProjectPlan& resolved);
+    std::string_view native_triple, ProjectPlan& resolved,
+    std::optional<diagnostics::Message>* diagnostic = nullptr);
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
     std::optional<Fp128>* definition = nullptr, ProjectWatchState* watch = nullptr,
-    std::string_view native_triple = {}, std::optional<UnknownManifestField>* diagnostic = nullptr);
+    std::string_view native_triple = {}, std::optional<diagnostics::Message>* diagnostic = nullptr);
+diagnostics::Message manifest_syntax_diagnostic(ManifestError error, std::string_view snapshot);
 std::expected<RulePackageRef, std::string> capability_package(std::string_view package);
 std::expected<RulePackagePlan, std::string> plan_rule_package(
     const std::filesystem::path& cwd, const RulePackageRef& package, std::string_view sdk_header,
@@ -193,6 +189,12 @@ constexpr EmbeddedInput capabilities_inputs[] = {
 std::string path_text(const fs::path& path) {
   return path.generic_string<char>();
 }
+
+struct UnknownManifestField {
+  SourceRange range;
+  std::string message;
+  std::string help;
+};
 
 struct PlanningError {
   std::string message;
@@ -1707,8 +1709,29 @@ class Planner {
   ProjectPlan plan_;
 };
 
+struct ManifestDiagnosticSource {
+  std::string_view snapshot;
+  diagnostics::LineTable lines{snapshot};
+
+  diagnostics::DiagnosticSource range(SourceRange written) const {
+    const auto first = lines.line_column(static_cast<std::uint32_t>(written.first));
+    const auto end = lines.line_column(static_cast<std::uint32_t>(written.end));
+    const auto line_begin = lines.start_of(first.line);
+    const auto line_end = snapshot.find_first_of("\r\n", line_begin);
+    return {"build.ycxx", first, end, std::string(snapshot.substr(line_begin, line_end - line_begin))};
+  }
+
+  diagnostics::Message message(SourceRange written, std::string text, std::string code, std::string help) const {
+    auto source = range(written);
+    auto where = std::format("{}:{}:{}", source.file, source.first.line, source.first.column);
+    return {.offset = static_cast<std::uint32_t>(written.first), .text = std::move(text), .where = std::move(where),
+            .source = std::move(source), .code = std::move(code), .help = std::move(help)};
+  }
+};
+
 Manifest read_workspace_manifest(const fs::path& root, WatchObservations* watch, PlanInspection* inspection = nullptr,
-                                 std::optional<Fp128>* definition = nullptr, std::string* snapshot = nullptr) {
+                                 std::optional<Fp128>* definition = nullptr, std::string* snapshot = nullptr,
+                                 std::optional<diagnostics::Message>* diagnostic = nullptr) {
   const auto path = root / "build.ycxx";
   if (watch) watch->paths.insert(path_text(path));
   (void)regular_file(path, {});
@@ -1719,7 +1742,10 @@ Manifest read_workspace_manifest(const fs::path& root, WatchObservations* watch,
     if (definition) *definition = stamp;
   }
   auto manifest = parse_manifest(text);
-  if (!manifest) fail(manifest.error().location, std::move(manifest.error().message));
+  if (!manifest) {
+    if (diagnostic) *diagnostic = manifest_syntax_diagnostic(manifest.error(), text);
+    fail(manifest.error().location, std::move(manifest.error().message));
+  }
   if (snapshot) *snapshot = text;
   if (inspection) inspection->definition = std::move(text);
   return std::move(*manifest);
@@ -1729,25 +1755,37 @@ std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::s
                                                    WatchObservations* watch, PlanInspection* inspection,
                                                    std::span<const RuleExpansion> expansions,
                                                    std::optional<Fp128>* definition, std::string_view native_triple,
-                                                   std::optional<UnknownManifestField>* diagnostic = nullptr) {
+                                                   std::optional<diagnostics::Message>* diagnostic = nullptr) {
   if (definition) definition->reset();
   std::error_code ec;
   const auto root = fs::absolute(cwd, ec).lexically_normal();
   if (ec) return std::unexpected(std::format("cannot resolve workspace directory: {}", ec.message()));
   std::string snapshot;
   try {
-    const auto manifest = read_workspace_manifest(root, watch, inspection, definition, diagnostic ? &snapshot : nullptr);
+    const auto manifest = read_workspace_manifest(root, watch, inspection, definition,
+                                                  diagnostic ? &snapshot : nullptr, diagnostic);
     return Planner(root, manifest, watch, inspection, expansions, native_triple).run(target);
   } catch (PlanningError& error) {
     if (diagnostic && error.field) {
-      error.field->snapshot = std::move(snapshot);
-      *diagnostic = std::move(error.field);
+      auto& field = *error.field;
+      *diagnostic = ManifestDiagnosticSource{snapshot}.message(
+          field.range, std::move(field.message), "build.unknown_field", std::move(field.help));
     }
     return std::unexpected(std::move(error.message));
   }
 }
 
 }  // namespace
+
+diagnostics::Message manifest_syntax_diagnostic(ManifestError error, std::string_view snapshot) {
+  const ManifestDiagnosticSource source{snapshot};
+  const auto point = source.lines.offset_of(static_cast<std::uint32_t>(error.location.line),
+                                            static_cast<std::uint32_t>(error.location.column));
+  auto message = source.message(error.range.value_or(SourceRange{error.location, point, point}),
+                                std::move(error.message), "build.manifest_syntax", std::move(error.help));
+  if (error.note) message.notes.push_back({std::move(error.note->message), source.range(error.note->range)});
+  return message;
+}
 
 std::string generated_path(const fs::path& cwd, std::string_view generator, std::string_view filename,
                            std::string_view native_triple) {
@@ -1767,13 +1805,13 @@ ProjectWatchState watch_project(const fs::path& cwd, std::string_view target,
 
 std::expected<PlanInspection, std::string> inspect_project(
     const fs::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, ProjectPlan& resolved) {
+    std::string_view native_triple, ProjectPlan& resolved, std::optional<diagnostics::Message>* diagnostic) {
   PlanInspection inspection{.target = std::string(target), .definition = {}, .facts = {},
                             .dependency_graph = DependencyGraphInspection{
                                 .value_edges = std::vector<PlanValueDependencyEdge>{}}};
   auto& graph = *inspection.dependency_graph;
   try {
-    auto plan = read_project(cwd, target, nullptr, &inspection, expansions, nullptr, native_triple);
+    auto plan = read_project(cwd, target, nullptr, &inspection, expansions, nullptr, native_triple, diagnostic);
     if (!plan) return std::unexpected(std::move(plan.error()));
     resolved = std::move(*plan);
   } catch (const RuleDemand&) {
@@ -1796,7 +1834,7 @@ std::expected<PlanInspection, std::string> inspect_project(
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const fs::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
     std::optional<Fp128>* definition, ProjectWatchState* watch, std::string_view native_triple,
-    std::optional<UnknownManifestField>* diagnostic) {
+    std::optional<diagnostics::Message>* diagnostic) {
   using PlanResult = std::variant<ProjectPlan, RuleDemand>;
   WatchObservations observed;
   auto result = [&]() -> std::expected<PlanResult, std::string> {

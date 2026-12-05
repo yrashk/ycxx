@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from runtime_dir import runtime_root
+from trace_tui import Tui, plain_lines
 
 
 GENERATOR = r'''
@@ -236,9 +237,9 @@ def check_manifest_field_diagnostic(ycxx):
             summary, events = traced_build(ycxx, scope, env, 'unknown manifest field', succeeds=False)
             assert expected in summary['diagnostics'], summary
             [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
-            assert event['errors'] == expected, event
+            assert event['outcome'] == 'failed' and event['errors'] == expected, event
             assert event['span'] == {'file': 'build.ycxx', 'line': 2, 'column': 5,
-                                     'end_line': 2, 'end_column': 5}, event
+                                     'end_line': 2, 'end_column': 12}, event
 
             manifest.write_text(text.replace('}\n', '    sources = ["main.cpp"]\n}\n'))
             result = run_client(ycxx, scope, env, 'build', 'app')
@@ -246,6 +247,57 @@ def check_manifest_field_diagnostic(ycxx):
             manifest.write_text(text.replace('soruces', 'sources'))
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 0 and not result.stderr, result.stderr
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
+def check_manifest_syntax_diagnostic(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-manifest-syntax-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        env = env_for(runtime)
+        manifest = scope / 'build.ycxx'
+        manifest.write_text('cpp.executable "app" {\n    sources = ["main.cpp"]\n'
+                            '    sources = ["aux.cpp"]\n}\n')
+        (scope / 'main.cpp').write_text('int main() { return 0; }\n')
+        expected = ("build.ycxx:3:5: error: duplicate field 'sources'\n"
+                    '  3 |     sources = ["aux.cpp"]\n'
+                    '    |     ^~~~~~~\n'
+                    'build.ycxx:2:5: note: first assignment of this field\n'
+                    '  2 |     sources = ["main.cpp"]\n'
+                    '    |     ^~~~~~~\n'
+                    'help: keep one assignment for this field and combine the values if needed\n')
+        try:
+            for args in [('build', 'app'), ('show', 'app', '--format=json'), ('show', '--targets', '--format=json')]:
+                result = run_client(ycxx, scope, env, *args)
+                assert result.returncode == 1 and not result.stdout and result.stderr == expected, (args, result.stderr)
+            summary, events = traced_build(ycxx, scope, env, 'duplicate manifest field', succeeds=False)
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert summary['diagnostics'] == [expected] and event['errors'] == expected, (summary, event)
+            assert event['outcome'] == 'failed' and event['span'] == {
+                'file': 'build.ycxx', 'line': 3, 'column': 5, 'end_line': 3, 'end_column': 12}, event
+
+            terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 200),
+                           command=['build', 'app', '--trace-engine=interactive'])
+
+            def displays_notes(out):
+                frame = Tui.frame_of(out)
+                return (any('\x1b[1;31m' in line and 'duplicate field' in line for line in frame)
+                        and any('\x1b[1;36m' in line and 'first assignment' in line for line in frame)
+                        and any('\x1b[1;32m' in line and 'keep one assignment' in line for line in frame))
+
+            try:
+                assert terminal.read_until(lambda out: b'ycxx trace' in out, timeout=15)
+                terminal.send(b'x')
+                assert terminal.read_until(displays_notes, timeout=15), plain_lines(terminal.last_frame())
+            finally:
+                terminal.send(b'q')
+                status, cooked = terminal.wait()
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            manifest.write_text('cpp.executable "app" {\n    sources = ["main.cpp"]\n}\n')
+            traced_build(ycxx, scope, env, 'manifest syntax repaired')
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
@@ -276,6 +328,7 @@ def main():
 
     check_nested_scope(ycxx)
     check_manifest_field_diagnostic(ycxx)
+    check_manifest_syntax_diagnostic(ycxx)
 
 
 if __name__ == '__main__':
