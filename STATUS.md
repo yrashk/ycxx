@@ -2813,6 +2813,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   fixed-base ranges or infers the underlying type. The class specialization, first
   enumerator and completed underlying type determine its identity ([temp.inst], [dcl.enum]).
   [#894](https://github.com/yrashk/ycxx/issues/894)
+- An unnamed unscoped enumeration can be followed by init-declarators at namespace scope and in a
+  class (`enum { a, b } kind = a;`). The variables and members have the enumeration's type. A
+  block-scope unnamed enumeration is still rejected (#1442, #2448).
+  [#2595](https://github.com/yrashk/ycxx/issues/2595)
 - Named unscoped member enum definitions in class templates defer value-dependent initializers
   and their implicit successors. Specialization replay evaluates each list, including earlier
   enumerator references, fixed-base range checks, and underlying-type inference. Size and
