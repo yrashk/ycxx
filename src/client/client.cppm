@@ -111,6 +111,25 @@ TraceMode trace_mode_from_environment() {
   return TraceMode::stream;
 }
 
+// A client publication follows all received engine events, including events from a daemon.
+struct TraceTail {
+  std::uint64_t id = 0;
+  std::uint64_t time_ns = 0;
+
+  void observe(std::span<const trace::Event> events) {
+    for (const auto& event : events) {
+      id = std::max(id, event.id);
+      time_ns = std::max(time_ns, event.end_ns);
+    }
+  }
+
+  trace::Event publication(compile::PublicationFailure failure) const {
+    return {.id = id + 1, .kind = "OutputPublication", .key = "compiler outputs",
+            .outcome = engine::Outcome::failed, .start_ns = time_ns, .end_ns = time_ns + failure.duration_ns,
+            .value = {}, .errors = std::move(failure.errors), .span = {}};
+  }
+};
+
 // Where a request's trace goes: printed batch by batch, or gathered for the browser.
 class TraceOut {
  public:
@@ -118,6 +137,7 @@ class TraceOut {
       : mode_(mode), stream_(std::cerr, {mode != TraceMode::json && trace::colors_for(2), true, mode == TraceMode::json}) {}
 
   void events(std::span<const trace::Event> batch) {
+    tail_.observe(batch);
     if (mode_ == TraceMode::interactive) tree_.add(batch);
     else stream_.batch(batch);
   }
@@ -133,12 +153,19 @@ class TraceOut {
   }
   void total(std::uint64_t ns) { total_ = ns; }
   void memory(trace::BuildMemory m) { memory_ = m; }
+  void publication(compile::PublicationFailure failure) {
+    tail_.time_ns = std::max(tail_.time_ns, total_.value_or(0));
+    const auto event = tail_.publication(std::move(failure));
+    events(std::span(&event, 1));
+    total_ = event.end_ns;
+  }
   // A new run of the request (a retry, or the in-process fallback): its trace starts afresh, as
   // event numbers restart in another engine.
   void restart(std::string_view why) {
     if (mode_ == TraceMode::json) std::println(std::cerr, R"({{"restart":{}}})", trace::json_string(why));
     else std::println(std::cerr, "ycxx: {}: tracing it again", why);
     tree_ = {};
+    tail_ = {};
     stream_.reset();
     total_.reset();
     memory_.reset();
@@ -161,6 +188,7 @@ class TraceOut {
   TraceMode mode_;
   trace::Stream stream_;
   trace::Tree tree_;
+  TraceTail tail_;
   std::optional<std::uint64_t> total_;
   std::optional<trace::BuildMemory> memory_;
 };
@@ -238,10 +266,9 @@ std::expected<compile::Done, std::string> through_daemon(const compile::Request&
       }, on_retry, instance, cut);
 }
 
-// `compile::finish` for `--trace-engine=json`, where every stderr line is JSON: outputs written,
-// stdout as it is, the diagnostics and exit status as one line.
-int finish_json(compile::Done& d) {
-  compile::write_outputs(d);
+// `compile::finish` for `--trace-engine=json`: stdout as it is, the diagnostics and exit status
+// as one JSON line after publication has finished.
+int finish_json(const compile::Done& d) {
   std::cout << d.out << std::flush;
   std::println(std::cerr, R"({{"exit_status":{},"diagnostics":{}}})", d.exit_status, trace::json_string(d.err));
   return d.exit_status;
@@ -303,6 +330,7 @@ struct WatchAnswer {
   std::uint64_t started_at = 0;
   std::optional<daemon::WatchedProject> project;
   std::string text;  // diagnostics and output for the browser's detail pane
+  std::optional<compile::PublicationFailure> publication = std::nullopt;
 };
 using WatchBuild = std::function<std::expected<WatchAnswer, std::string>(const WatchRun&)>;
 
@@ -400,10 +428,32 @@ int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& buil
       // Event numbers restart in another engine (a retry, a new daemon): each run gets a space.
       std::uint64_t run = n << 2;
       std::uint64_t instance = 0;
+      TraceTail tail;
+      std::optional<daemon::TraceBatch> end;
       auto d = build({[&](daemon::TraceBatch&& b) {
+        if (b.end) {
+          end = std::move(b);
+          return;
+        }
+        tail.observe(b.events);
         post({Item::trace, n, run, offset, std::move(b), label, {}});
-      }, [&] { ++run; }, instance, cut, nullptr, true});
+      }, [&] {
+        if (end) post({Item::trace, n, run, offset, std::move(*end), label, {}});
+        ++run;
+        tail = {};
+        end.reset();
+      }, instance, cut, nullptr, true});
       if (cut.is_stopped()) break;
+      if (end) {
+        if (d && d->publication) {
+          tail.time_ns = std::max(tail.time_ns, end->ended_ns);
+          auto event = tail.publication(std::move(*d->publication));
+          end->ended_ns = event.end_ns;
+          daemon::TraceBatch batch{.label = {}, .started_ns = end->started_ns, .events = {std::move(event)}, .memory = {}};
+          post({Item::trace, n, run, offset, std::move(batch), label, {}});
+        }
+        post({Item::trace, n, run, offset, std::move(*end), label, {}});
+      }
       post({Item::done, n, run, offset, {}, label,
             d ? std::move(d->text) : "the daemon could not build it: " + d.error()});
       changed = await_change(root, d ? d->started_at : 0, instance, cut, false, [&](std::vector<std::string> paths) {
@@ -487,8 +537,8 @@ int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& buil
 
 // `--trace-engine=interactive` on a terminal (#939): the browser opens at once and the build runs
 // on a thread of its own, through the daemon (its live batches) or in-process (a `trace::Live`),
-// so the tree fills in while it runs. The outputs are written and the diagnostics printed once the
-// browser is closed; closing it before the build ends waits for the build.
+// so the tree fills in while it runs. The client publishes outputs after compilation so any
+// publication failure appears in the trace. Closing early still waits for the build.
 int browse_compile(compile::Request r, Use use, bool verbose) {
   r.trace = compile::Trace::live;
   struct Shared {
@@ -503,6 +553,8 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
     const memory::Window* window = nullptr;  // in-process: the build's peak so far
     bool ended = false;
     std::expected<compile::Done, std::string> done = std::unexpected(std::string("not built"));
+    std::optional<compile::PublicationFailure> publication;
+    std::uint64_t engine_end_ns = 0;
     int status = -1;  // when the build could not happen: what `cxx` returns
     std::vector<std::string> notes;  // for stderr, once the browser is closed
   } shared;
@@ -524,6 +576,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
         std::lock_guard g(shared.m);
         if (b.end) {
           shared.memory = b.memory;
+          shared.engine_end_ns = b.ended_ns - std::min(b.ended_ns, b.started_ns);
           return;
         }
         trace::rebase(b.events, b.started_ns);
@@ -533,12 +586,14 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
         shared.at = std::chrono::steady_clock::now();
       }, [&] { restart("the daemon was lost; asking a new one"); }, nullptr, nullptr, &said);
       if (d || use == Use::require) {
+        auto publication = d ? compile::write_outputs(*d, r) : std::nullopt;
         std::lock_guard g(shared.m);
         if (!d) {
           shared.notes.push_back(std::format("ycxx: error: the daemon is required (YCXX_DAEMON=require) but failed: {}", d.error()));
           shared.status = 2;
         }
         shared.done = std::move(d);
+        shared.publication = std::move(publication);
         shared.ended = true;
         return;
       }
@@ -558,16 +613,21 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       shared.window = &window;
     }
     compile::Done d = compile::run(r, disk, session, {}, stopped, {}, &live);
+    const auto engine_end_ns = live.now_ns();
+    auto publication = compile::write_outputs(d, r);
     std::lock_guard g(shared.m);
     shared.events.append_range(live.take());
     shared.memory = trace::BuildMemory{memory::process().current, window.peak()};
     shared.live = nullptr;
     shared.window = nullptr;
     shared.done = std::move(d);
+    shared.publication = std::move(publication);
+    shared.engine_end_ns = engine_end_ns;
     shared.ended = true;
   });
 
   trace::Tree tree;
+  TraceTail tail;
   std::uint64_t generation = 0;
   trace::Feed feed;
   feed.source = std::format("building {}", compile::first_input(r.argv).value_or("…"));
@@ -575,6 +635,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
   feed.newest_first = false;  // one request: its cells in the order they started, as after a build
   feed.tick = [&] {
     std::vector<trace::Event> events;
+    std::optional<compile::PublicationFailure> publication;
     std::optional<trace::BuildMemory> mem;
     std::uint64_t now = 0;
     bool ended = false;
@@ -583,6 +644,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       if (shared.generation != generation) {
         generation = shared.generation;
         tree.reset();  // the browser sees it, and lets go of what it held
+        tail = {};
       }
       events.swap(shared.events);
       if (shared.live) {
@@ -595,6 +657,15 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       }
       mem = shared.memory;
       ended = shared.ended;
+      if (ended) {
+        publication = std::exchange(shared.publication, std::nullopt);
+        now = shared.engine_end_ns;
+      }
+    }
+    tail.observe(events);
+    if (publication) {
+      tail.time_ns = std::max(tail.time_ns, now);
+      events.push_back(tail.publication(std::move(*publication)));
     }
     tree.apply(events);
     if (mem) tree.set_memory(*mem);
@@ -689,11 +760,13 @@ int cxx(std::span<const std::string_view> args) {
           auto d = through_daemon(r, verbose, run.trace, run.retry, &run.instance, &run.cut);
           if (!d) return std::unexpected(std::move(d.error()));
           WatchAnswer answer{d->report.started_at, std::nullopt, {}};
+          auto publication = compile::write_outputs(*d, r);
           if (run.browsing) {
-            compile::write_outputs(*d);
+            answer.publication = std::move(publication);
             answer.text = d->out + d->err;
             if (answer.text.empty()) answer.text = d->exit_status == 0 ? "built, no diagnostics" : "failed";
           } else {
+            if (run.output && publication) run.output->publication(std::move(*publication));
             if (trace_mode == TraceMode::json) finish_json(*d);
             else compile::finish(*d);
             if (run.output) run.output->finish();
@@ -711,6 +784,8 @@ int cxx(std::span<const std::string_view> args) {
     r.trace = trace_mode == TraceMode::stream ? compile::Trace::events : compile::Trace::values;
   }
   const auto finish = [&](compile::Done& d) {
+    auto publication = compile::write_outputs(d, r);
+    if (traced && publication) traced->publication(std::move(*publication));
     const int status = trace_mode == TraceMode::json ? finish_json(d) : compile::finish(d);
     if (traced) traced->finish();
     return status;
