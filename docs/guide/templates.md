@@ -255,8 +255,10 @@ there. It is used as `O<T>::M<args>` anywhere, and as `M<args>` in the class, it
 bodies, its default member initializers and the class's other member classes. Its members see
 both argument lists and the class's injected-class-name, and its friends work as in any class
 template, hidden friends and friend function templates included. Its specializations are
-mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). Not yet: one defined outside the
-class, and its partial and explicit specializations.
+mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). A class that is not a template can
+also declare one and define it outside, in a namespace that encloses the class
+(`struct L { template<class E> class mapping; }; template<class E> class L::mapping { … };`).
+Not yet: one of a class template defined outside it, and partial and explicit specializations.
 [#340](https://github.com/yrashk/ycxx/issues/340)
 
 ### Static data members defined outside the class

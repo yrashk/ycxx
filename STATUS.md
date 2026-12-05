@@ -2639,8 +2639,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   and, unqualified, its sibling member templates (`own_member_alias_template`). Its friends are
   those of a member class of a class template (`member_class_template_friend`), friend function
   templates included.
-- Not yet: member class templates defined outside the class, and their partial and explicit
-  specializations (#340); a class head qualified
+- A member class template of a class that is not a template, declared in the class and defined
+  outside it (`template<class E> class L::mapping { … }`, as `<mdspan>`'s layouts do, #340).
+  `member_class_qualifier` takes the single template-head as the member template's own and finds
+  the template among the class's member type templates; `member_class_template_definition`
+  defines the same entity, which must have an equivalent head and keeps the access of its
+  declaration in the class.
+- Not yet: member class templates of class templates defined outside the class
+  (`template<class T> template<class U> struct O<T>::M`), and partial and explicit
+  specializations of member class templates (#340); a class head qualified
   by a namespace (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
   (hiding in the class's own scope), #124 (`static inline` members are strong).
 

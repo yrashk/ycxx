@@ -2215,10 +2215,13 @@ auto ItemAnalysis::class_definition() -> void {
     record_alignment();
     return;
   }
-  // A member class template defined in its class ([temp.mem]/1). A template-head before a qualified
-  // class-head instead belongs to the enclosing class template: `template<class T> class
-  // O<T>::I { … }` defines a member class outside it, below.
-  if (nested && template_) {
+  // A member class template defined in its class ([temp.mem]/1), or outside a class that is not
+  // templated: `template<class E> class L::mapping { … }`. A template-head before a class-head
+  // qualified by a class template's current instantiation instead belongs to that class template:
+  // `template<class T> class O<T>::I { … }` defines a member class outside it, below.
+  const bool outside_template = qualified_owner != EntityId::none && template_ &&
+                                s_.world().entities.rec(qualified_owner).templ == EntityId::none;
+  if ((nested || outside_template) && template_) {
     if (alignment || td) {
       s_.diag(at, Diag::not_supported, Tk::kw_template);
       return bad();
@@ -2228,7 +2231,8 @@ auto ItemAnalysis::class_definition() -> void {
       if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
       return true;
     };
-    return member_class_template_definition(key, name, name_at, owner, is_final, bases, read_member_bases);
+    return member_class_template_definition(key, name, name_at, nested ? owner : qualified_owner, is_final, bases,
+                                            read_member_bases);
   }
   if (member_class) {
     record_alignment();
@@ -2337,14 +2341,25 @@ auto ItemAnalysis::member_class_qualifier(NameId& name, u32& name_at) -> EntityI
   const EntityId owner = s_.types().class_of(*scope->type);
   const sema::EntityRec& o = s_.world().entities.rec(owner);
   const bool templated_owner = template_owner(owner);
+  // With one template-head and a class that is not templated, the head is the member class
+  // template's own: `template<class E> class L::mapping { … }` defines a member class template
+  // declared in `L` ([temp.mem]/1, [class.pre]/3).
+  const bool member_template = template_ && !templated_owner && !inst_ && !two_heads_ &&
+                               s_.template_scopes.size() == 1 && !s_.types().is_dependent(*scope->type);
   if (o.kind != sema::EntityKind::class_ || (o.templ != EntityId::none && !templated_owner) ||
-      (template_ && !templated_owner) || !p_->is_namespace(p_->outermost_class_scope(owner))) {
+      (template_ && !templated_owner && !member_template) || !p_->is_namespace(p_->outermost_class_scope(owner))) {
     s_.diag(at, Diag::not_supported, Tk::coloncolon);  // out-of-class definitions for #1187
     return EntityId::none;
   }
   const sema::ClassRec* record = q_.is_complete(owner) ? p_->classes().find(owner) : nullptr;
+  const auto declared_template = [&] {
+    return std::ranges::any_of(record->alias_templates, [&](const sema::NestedType& t) {
+      return t.name == name && s_.world().entities.rec(t.entity).kind == sema::EntityKind::class_template;
+    });
+  };
   const EntityId member = nested_class_entity(name, owner);
-  if (!record || !std::ranges::contains(record->types, member, &sema::NestedType::entity)) {
+  if (!record || (member_template ? !declared_template()
+                                  : !std::ranges::contains(record->types, member, &sema::NestedType::entity))) {
     s_.diag(name_at, Diag::no_member, name, *scope->type);
     return EntityId::none;
   }
@@ -2357,7 +2372,7 @@ auto ItemAnalysis::member_class_qualifier(NameId& name, u32& name_at) -> EntityI
     return EntityId::none;
   }
   // The members of the definition are in the scope of its template-head ([temp.mem.class]).
-  if (template_) p_->member_class_heads_.insert_or_assign(k_, s_.template_scopes.back());
+  if (template_ && !member_template) p_->member_class_heads_.insert_or_assign(k_, s_.template_scopes.back());
   return owner;
 }
 
@@ -2435,16 +2450,25 @@ auto ItemAnalysis::member_class_template_definition(Tk key, NameId name, u32 nam
     return bad();
   }
   ast::DeclSema sem = class_template_decl(name, true, owner);
+  // Defined outside its class, it has the head and access of its declaration there.
+  const bool outside = it_->qualifier_begin < it_->qualifier_end;
+  if (outside) {
+    const sema::ClassRec* record = p_->classes().find(owner);
+    if (!record || !std::ranges::contains(record->alias_templates, sem.entity, &sema::NestedType::entity)) {
+      s_.diag(name_at, Diag::no_member, name, s_.types().class_type(owner));
+      return bad();
+    }
+  }
   // [basic.scope.scope]/4, [temp.pre]/7: no other member of its class has its name; an earlier
   // declaration of the same template may ([temp.mem]/1, `template<class U> struct M;`).
-  if (const auto prior = q_.earlier_member(name);
-      prior && !(prior->kind == ast::DeclKind::class_ && (prior->flags & sema::decl_flag::template_) &&
-                 prior->entity == sem.entity)) {
+  else if (const auto prior = q_.earlier_member(name);
+           prior && !(prior->kind == ast::DeclKind::class_ && (prior->flags & sema::decl_flag::template_) &&
+                      prior->entity == sem.entity)) {
     s_.diag(name_at, Diag::conflicting_declaration, name);
     return bad();
   }
   sem.is_final = is_final;
-  if (!set_member_class_access(sem, name, name_at)) return bad();
+  if (!outside && !set_member_class_access(sem, name, name_at)) return bad();
   s_.own.push_back({name, sem});
   // In a specialization of the enclosing class template, the member template's pattern is the
   // definition's: its bases and current instantiation are the ones recorded there (#340).

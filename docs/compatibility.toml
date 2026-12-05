@@ -940,6 +940,19 @@ probe = 'struct S { friend int f(this S); };'
 evidence = ["tests/own/explicit-object/reject-friend.reject.cpp"]
 
 [[divergence]]
+id = "member-class-template-head"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.mem]/1, [temp.over.link], #340"
+prior = "Reject every member class template definition outside its class as unsupported syntax."
+spec = "Reject a definition outside the class whose template-head is not equivalent to the member class template's declaration in the class: it names no declared member."
+gcc = "Same as spec, under the shared policy: the definition violates a diagnosable rule."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts `struct A { template<class T> struct M; }; template<int N> struct A::M {};` without a diagnostic, and rejects a later `A::M<1>` against the declared head."
+probe = 'struct A { template <class T> struct M; }; template <int N> struct A::M {};'
+evidence = ["tests/own/templates/member-class-template-outside.reject.cpp"]
+
+[[divergence]]
 id = "alignof-expression-extension"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
