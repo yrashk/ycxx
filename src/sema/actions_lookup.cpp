@@ -3742,7 +3742,7 @@ auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
                                   BinOp::shl,     BinOp::shr,         BinOp::lt,      BinOp::gt,      BinOp::le,
                                   BinOp::ge,      BinOp::eq,          BinOp::ne,      BinOp::spaceship, BinOp::bit_and,
                                   BinOp::bit_xor, BinOp::bit_or,      BinOp::logical_and, BinOp::logical_or,
-                                  BinOp::arrow_star};
+                                  BinOp::arrow_star, BinOp::comma};
   static_assert(std::size(binary_ops) == std::size_t(D::op_assign) - std::size_t(D::op_mul));
   return binary(binary_ops[std::size_t(op.op) - std::size_t(D::op_mul)], xs[0], xs[1], at);
 }

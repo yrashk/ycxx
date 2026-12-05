@@ -480,9 +480,20 @@ with tempfile.TemporaryDirectory() as directory:
             assert equivalent_mixed.count("PolicyDeclarationsFor") == 1, equivalent_mixed
             assert body_queries.isdisjoint(equivalent_mixed), equivalent_mixed
 
-            write(mixed_rules.name, reflected.replace("using Leaf = fx::set<fx::at_most<Audit, 1>>;",
-                                                       "using Leaf = fx::set<fx::at_most<Audit, 2>>;"))
-            mixed_rejection("exceeds its usage grade of 1")
+            over_budget = reflected.replace("using Leaf = fx::set<fx::at_most<Audit, 1>>;",
+                                            "using Leaf = fx::set<fx::at_most<Audit, 2>>;")
+
+            def budget_contract_line():
+                budget = mixed_rejection("contract allows at most 1 use of effect")
+                note = next((line for line in budget.splitlines() if line.startswith(f"{mixed_rules}:") and
+                             line.endswith("note: the limit comes from this effect contract")), None)
+                assert note is not None, budget
+                return int(note.removeprefix(f"{mixed_rules}:").split(":", 1)[0])
+
+            write(mixed_rules.name, over_budget)
+            before_move = budget_contract_line()
+            write(mixed_rules.name, "\n" + over_budget)
+            assert budget_contract_line() == before_move + 1
             write(mixed_rules.name, reflected.replace("own::affine<Handle>", "own::linear<Handle>"))
             mixed_rejection("linear resource 'pending' may leave its scope")
             write(mixed_rules.name, reflected)
