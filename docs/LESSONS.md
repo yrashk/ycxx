@@ -2301,3 +2301,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Check a new `VDepOp` with a value assertion that a dropped operand would change, and with the
     oracles' symbols.
   - Learned on #2392.
+
+- **A header regression can be an old bug that a new path reaches.** On #2443, `<inplace_vector>`
+  started failing `-c` with an unwind-cleanup error, and the suspects were recent exception and
+  special-member PRs. The header-free reduction failed the same way on every binary still on disk,
+  including one from before the range. The cause was older: specializations that only a
+  satisfaction check instantiated were emitted without the definitions they call. The header had
+  passed only because other code required those definitions too.
+  - Do: before bisecting a header regression, run its reduction on the oldest binary at hand. When
+    the reduction already fails there, fix the root cause, and write the test so that nothing else
+    in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
+  - Learned on #2443.

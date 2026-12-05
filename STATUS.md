@@ -4517,7 +4517,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   bound, its function parameters declared and argument-dependent lookup at the point of the
   check; an error there makes it unsatisfied, a non-`bool` or non-constant result and "not
   supported" are hard errors (`survives_substitution`), so a missing feature never picks another
-  overload. Results are memoized per atom (`Program::atom_satisfied`). Where the constraint is
+  overload. Results are memoized per atom (`Program::atom_satisfied`). The specializations a
+  satisfaction check instantiates are checked but not emitted, unless a native use requires them
+  too (`AtomAnalysis::run`, #2443; `tests/own/constraints/satisfaction-instances-not-emitted.run.cpp`).
+  Where the constraint is
   written, a type trait with dependent operands is left for satisfaction
   (`Sema::trait_at_satisfaction`), which judges the classes it needs complete at the point of the
   check (`AtItem::satisfying_atom`). A `bool` type-trait built-in can be a requires-clause's
