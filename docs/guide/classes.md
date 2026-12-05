@@ -293,6 +293,12 @@ them in reverse order. A selected arm may call a potentially throwing function i
 without unwind cleanups, where an exception would terminate
 ([#1879](https://github.com/yrashk/ycxx/issues/1879)).
 
+A temporary with a destructor can be created in an operand of `&&`, `||` or `?:` that runs only
+on some paths, as in `!tail && !ends(s).empty()`. It is destroyed at the end of the
+full-expression, or during unwinding, only if it was created. The source of a trivial copy
+assignment can be a selection, as in `out[g] = c ? Cap{…} : Cap{…}`.
+[#740](https://github.com/yrashk/ycxx/issues/740)
+
 A native by-value return can construct the result directly from a nonthrowing built-in
 conditional, including a checked copy from a same-class lvalue, `const` or not
 (`c ? cref : T()` is a `const T`).
@@ -469,8 +475,10 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
   with another of the same type ([#2542](https://github.com/yrashk/ycxx/issues/2542)).
 - Their implicit copy and move assignments assign each direct base, virtual ones included, then
   each member, as GCC and Clang do: a virtual base shared by two direct bases is assigned twice.
-- A class with a virtual base that is also its direct nonvirtual base is not constructed
-  natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
+- A class can have a direct nonvirtual base that is also one of its virtual bases, as in
+  `struct D : A, B {}` with `struct B : virtual A {}`. Each `A` is constructed, copied and
+  destroyed as GCC and Clang do. When that base is polymorphic or has virtual bases of its own,
+  the class is not constructed natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
 - Not supported yet with virtual bases: a nearly empty virtual base as a primary base
   ([#2492](https://github.com/yrashk/ycxx/issues/2492)), covariant return types
   ([#2491](https://github.com/yrashk/ycxx/issues/2491)) and implicit virtual assignment

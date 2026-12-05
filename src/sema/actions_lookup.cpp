@@ -24,6 +24,28 @@ bool Sema::is_function_pack_pattern(NameId name) {
   return types().kind(l.type) == TypeKind::pack_expansion;
 }
 
+auto Sema::function_pack_template_pack(NameId name) -> std::optional<PackRef> {
+  auto src = capture_source(name);
+  if (!src) return std::nullopt;
+  auto [ctx, key] = *src;
+  QualType type;
+  if (key & capture_bit) {
+    const u32 field = key & ~capture_bit;
+    if (ctx == 0 || field >= lambdas_[ctx - 1].fields.size()) return std::nullopt;
+    type = lambdas_[ctx - 1].fields[field].type;
+  } else {
+    type = (ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key]).type;
+  }
+  if (types().kind(type) != TypeKind::pack_expansion) return std::nullopt;
+  std::vector<std::pair<u16, u16>> refs;
+  templates().params_in(types().rec(type).inner, refs, false);
+  for (auto [d, i] : refs)
+    for (const auto& scope : template_scopes)
+      for (const ast::TemplateParamSema& p : scope)
+        if (p.depth == d && p.index == i && p.pack) return PackRef{d, i, {}};
+  return std::nullopt;
+}
+
 auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<u32> type_at, bool search_locals, std::optional<EntityId>* qualifier_namespace) -> std::optional<QualType> {
   // Innermost block first: a block-scope typedef-name, block using-declaration, or a local that hides the type.
   for (std::size_t d = search_locals ? scopes_.size() : 0; d-- > 0;) {
@@ -709,6 +731,14 @@ auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const Template
     const auto diagnosed = diagnosed_constant_calls;
     const auto use = replaying_type_default ? AliasSubstitution::type_default : AliasSubstitution::ordinary;
     auto t = substitute_alias(tmpl, *full, bindings, at, use, replay_partial_alias);
+    // An argument naming a pack outside every expansion that the alias's type drops (`repeat<T, I>`
+    // of `using repeat = T`): the alias-id is still a pattern that names the pack
+    // ([temp.alias]/2, [temp.variadic]/5). It keeps its identity, a deferred alias, so the
+    // expansion enclosing it expands over the pack (#2575). It keeps the arguments as written:
+    // each element is converted to its parameter's type when it is substituted, as a written
+    // argument is, so `-1` for an `unsigned` parameter fails there.
+    if (t && drops_unexpanded_pack(*full, *t))
+      t = types().deferred_alias(tmpl.entity, args, *t, use == AliasSubstitution::type_default);
     // A producer body or the nesting limit may have been diagnosed in another cell
     // ([temp.inst]/16). Keep that diagnostic as the cause of the failed alias.
     if (!t && !has_error_since(before) && diagnosed == diagnosed_constant_calls && !q_->instantiation_gave_up())
@@ -3764,7 +3794,7 @@ auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
                                   BinOp::shl,     BinOp::shr,         BinOp::lt,      BinOp::gt,      BinOp::le,
                                   BinOp::ge,      BinOp::eq,          BinOp::ne,      BinOp::spaceship, BinOp::bit_and,
                                   BinOp::bit_xor, BinOp::bit_or,      BinOp::logical_and, BinOp::logical_or,
-                                  BinOp::arrow_star};
+                                  BinOp::arrow_star, BinOp::comma};
   static_assert(std::size(binary_ops) == std::size_t(D::op_assign) - std::size_t(D::op_mul));
   return binary(binary_ops[std::size_t(op.op) - std::size_t(D::op_mul)], xs[0], xs[1], at);
 }

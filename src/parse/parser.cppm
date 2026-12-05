@@ -2628,6 +2628,14 @@ public:
       if (lex::is_literal(first_operand) || first_operand == Tk::kw_true || first_operand == Tk::kw_false ||
           first_operand == Tk::kw_nullptr || first_operand == Tk::plus || first_operand == Tk::minus)
         return false;
+      // Nor can `T(static_cast<U>(e))` or `T(sizeof x)`: no declarator begins with these keywords
+      // or with `!` ([dcl.decl.general], [dcl.ambig.res], #2598).
+      if (first_operand == Tk::kw_static_cast || first_operand == Tk::kw_const_cast ||
+          first_operand == Tk::kw_reinterpret_cast || first_operand == Tk::kw_dynamic_cast ||
+          first_operand == Tk::kw_sizeof || first_operand == Tk::kw_alignof || first_operand == Tk::kw_typeid ||
+          first_operand == Tk::kw_new || first_operand == Tk::kw_noexcept || first_operand == Tk::kw_this ||
+          first_operand == Tk::exclaim)
+        return false;
 
       // An additive operator after a name cannot complete a grouped declarator.
       // Skip only parentheses opened before the name, staying inside `T(...)`.
@@ -3965,8 +3973,11 @@ public:
     const QualType type = s_->types().canonical(sema::Types::unqualified(e.type()));
     return ast::TemplateArg{ast::TemplateArgKind::value, type, literal->value};
   }
-  void record_dependent_operator(Ex result, ast::DepOp op, std::initializer_list<Ex> operands) {
-    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result)) return;
+  // `formed_operand`: an operand has a recorded form, as `(void)Ip` does in `((void)Ip, N)...`,
+  // although the comma's own value does not depend on it (#209).
+  void record_dependent_operator(Ex result, ast::DepOp op, std::initializer_list<Ex> operands,
+                                 bool formed_operand = false) {
+    if (!recording_dependent_value() || !result.ok() || (!formed_operand && !s_->dependent(result))) return;
     std::vector<ast::TemplateArg> args;
     for (Ex operand : operands) {
       auto a = dependent_operand(operand);
@@ -4007,8 +4018,11 @@ public:
   }
   // An explicit type conversion `T(args…)`, `T{args…}` ([expr.type.conv], #2392) or
   // `static_cast<T>(e)`, as an operator `VDepOp` whose first operand is the type.
-  void record_dependent_construction(Ex result, QualType t, std::span<const Ex> args, ast::DepOp op) {
-    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result)) return;
+  // A cast to `void` has no value to depend on, but an enclosing comma expression still needs its
+  // form (`((void)Ip, N)...`, #209): `void_operand` records it whenever its operand has one.
+  void record_dependent_construction(Ex result, QualType t, std::span<const Ex> args, ast::DepOp op,
+                                     bool void_operand = false) {
+    if (!recording_dependent_value() || !result.ok() || (!void_operand && !s_->dependent(result))) return;
     std::vector<ast::TemplateArg> operands{ast::TemplateArg{ast::TemplateArgKind::type, s_->types().canonical(t), ConstId::none}};
     for (Ex arg : args) {
       auto a = dependent_operand(arg);
@@ -4057,7 +4071,7 @@ public:
     case B::logical_and: return ast::DepOp::op_and;
     case B::logical_or: return ast::DepOp::op_or;
     case B::arrow_star: return ast::DepOp::op_arrow_star;
-    case B::comma:
+    case B::comma: return ast::DepOp::op_comma;
     case B::dot_star: return std::nullopt;
     }
     std::unreachable();
@@ -4257,8 +4271,11 @@ public:
         }
       } while (accept(Tk::comma));
     }
-    if (ok)
-      if (auto xs = s_->expand_bound(args, expand_empty)) args = *xs;
+    if (ok) {
+      bool failed = false;
+      if (auto xs = s_->expand_bound(args, expand_empty, &failed, begin)) args = *xs;
+      else if (failed) ok = false;
+    }
     --angle_;
     // [temp.names]/4: `>>` closes this list and the enclosing one.
     if (is(Tk::greatergreater) && !half_) half_ = true;
@@ -4269,15 +4286,19 @@ public:
     return args;
   }
   // [temp.variadic]/5: a type pattern whose packs appear only in an expression its type does not
-  // keep (`decltype(get<I>(u))...`, `decltype(I)...`, #1819). In a function body, which each
-  // specialization reads again, the pattern is a dependent placeholder that names the first such
-  // pack; the expansion is recorded, and `expanded_type_argument` reads it per element.
+  // keep (`decltype(get<I>(u))...`, `decltype(I)...`, #1819; `decltype(s)...` of a function
+  // parameter pack `s`, #2576). In a function body, which each specialization reads again, the
+  // pattern is a dependent placeholder that names the first such pack, for a function parameter
+  // pack a template parameter pack its type expands; the expansion is recorded, and
+  // `expanded_type_argument` reads it per element.
   std::optional<ast::TemplateArg> unrepresented_pattern(const ast::TemplateArg& a) {
     if (!(body || replayed_member_alias_type) || a.kind != ast::TemplateArgKind::type) return std::nullopt;
-    for (const sema::PackRef& r : s_->pattern_packs())
-      if (r.fn == NameId{})
+    for (const sema::PackRef& r : s_->pattern_packs()) {
+      const auto pack = r.fn == NameId{} ? std::optional(r) : s_->function_pack_template_pack(r.fn);
+      if (pack)
         return s_->templates().type_arg(
-            s_->types().decltype_of_value(s_->ins().intern_value(ast::VDepParam{r.depth, r.index})));
+            s_->types().decltype_of_value(s_->ins().intern_value(ast::VDepParam{pack->depth, pack->index})));
+    }
     return std::nullopt;
   }
   // At an instantiation: whether the recorded expansion here is a type argument's.
@@ -5514,6 +5535,8 @@ public:
       Ex r = assignment_expression();
       Ex result = s_->binary(sema::Sema::BinOp::comma, e, r, at);
       if (writing_constraint_atom_) record_written_operator(result, Tk::comma, {written_atom(e), written_atom(r)});
+      record_dependent_operator(result, ast::DepOp::op_comma, {e, r},
+                                recorded_dependent_value(e).has_value() || recorded_dependent_value(r).has_value());
       e = result;
     }
     return e;
@@ -5749,6 +5772,8 @@ public:
           Ex e = cast_expression();
           Ex r = s_->static_cast_to(e, *t, begin);
           if (writing_constraint_atom_) record_written_operator(r, Tk::l_paren, {written_type(*t), written_atom(e)});
+          // `(T)e` is `T(e)` ([expr.type.conv]/2), and the ABI spells both `cv` (§5.1.6).
+          record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_construct, s_->types().is_void(*t));
           return {r.id, begin, pos(), r.info};
         }
         s_->truncate_diags(n);
