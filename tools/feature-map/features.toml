@@ -720,8 +720,14 @@ clauses = ['basic.stc.dynamic.allocation', 'expr.new']
 std = 'C++17'
 ftm = '__cpp_aligned_new'
 detect = '\balign_val_t\b'
-status = 'missing'
-note = 'The usual aligned scalar signatures support explicit calls. This probe requires alignment-aware new expressions and storage.'
+status = 'partial'
+coverage_tests = [
+  'own/aligned-allocation/explicit-scalar.run.cpp',
+  'own/aligned-allocation/explicit-array.run.cpp',
+  'own/aligned-allocation/over-aligned-scalar.run.cpp',
+  'own/aligned-allocation/over-aligned-array.run.cpp',
+]
+note = 'Explicit aligned scalar and array allocation and deletion work through the global overloads. Over-aligned class storage and alignment-aware new expressions remain open.'
 probe = '''
 struct alignas(64) A { char c; };
 int main() { A* a = new A; bool ok = (reinterpret_cast<unsigned long>(a) % 64) == 0; delete a; return ok ? 0 : 1; }
@@ -753,6 +759,10 @@ std = 'C++20'
 ftm = '__cpp_impl_destroying_delete'
 detect = '\bdestroying_delete\b'
 status = 'missing'
+note = 'cases exercise class destroying delete selection, destructor ordering, sized deallocation, and explicitly global delete'
+coverage_tests = ['own/destroying-delete/selection.run.cpp',
+                  'own/destroying-delete/sized.run.cpp',
+                  'own/destroying-delete/qualified-global.run.cpp']
 issues = [293]
 
 # --- Expressions -----------------------------------------------------------------------------------
@@ -946,14 +956,20 @@ status = 'partial'
 note = 'Closures can be called in declaration-scope static_assert conditions, non-template namespace function defaults and non-template member defaults written inside ordinary classes (#2201, #2210, #2236). Constant evaluation supports explicit copy captures of supported trivial records and captureless reads of enclosing constants in non-odr-uses (#1694, #1447). Other default contexts remain partial (#338).'
 issues = [338]
 coverage_tests = [
+  'own/lambda/sort-comparator.run.cpp',
   'own/lambda/p2-capture-ref.run.cpp',
   'own/lambda/constexpr-record-copy-capture.accept.cpp',
+                  'own/lambda-capture-consteval/returned-closure.run.cpp',
+                  'draft/expr/expr.prim.lambda.closure-4.reject.cpp',
   'own/lambda-declarations/static-assert.accept.cpp',
   'own/lambda-declarations/static-assert.reject.cpp',
   'own/default-args/namespace-lambda.run.cpp',
   'own/default-args/namespace-lambda-capture.reject.cpp',
+  'draft/expr/expr.prim.lambda.capture-5.run.cpp',
   'own/default-args/member-lambda.run.cpp',
   'own/default-args/member-lambda-capture.reject.cpp',
+  'own/lambda/generic-parameter-forms.run.cpp',
+  'own/explicit-object/lambda-call.run.cpp',
 ]
 probe = '''
 int main() { int k = 2; int s = 0; [&] { ++s; }(); return ([k](int x) { return x + k; }(1) == 3 && s == 1) ? 0 : 1; }
@@ -1005,6 +1021,7 @@ coverage_tests = [
   'own/lambda/p3-constexpr-capture.run.cpp',
   'own/lambda/p3-constexpr-function-template.run.cpp',
   'own/lambda/p3-constexpr-not-constant.reject.cpp',
+  'own/lambda/constexpr-capture-chain.accept.cpp',
 ]
 note = 'not captures by reference in constant evaluation, nor consteval lambdas'
 issues = [262, 350]
@@ -1746,7 +1763,11 @@ clauses = ['dcl.attr.indet', 'basic.indet']
 std = 'C++26'
 detect = '\[\[\s*indeterminate\s*\]\]'
 status = 'partial'
-note = 'the attribute is accepted; uninitialized automatic variables are not given an erroneous value'
+note = 'accepts the attribute on initialized automatic variables and parameters; placement, argument and first-declaration constraints are unchecked, and erroneous initialization is unimplemented'
+coverage_tests = ['own/indeterminate-attribute/automatic-and-parameter.run.cpp',
+                  'own/indeterminate-attribute/argument-clause.reject.cpp',
+                  'own/indeterminate-attribute/late-parameter.reject.cpp',
+                  'own/indeterminate-attribute/static-storage.reject.cpp']
 issues = [305]
 
 # --- Classes ---------------------------------------------------------------------------------------------
@@ -1878,6 +1899,12 @@ std = 'C++11'
 ftm = '__cpp_inheriting_constructors'
 detect = '''\busing\s+(?:typename\s+)?(?:[\w:]+::)?(\w+)(?:<[^;]*>)?::\1\s*;'''
 status = 'missing'
+coverage_tests = [
+  'own/inherited-constructors/initialization-order.run.cpp',
+  'own/inherited-constructors/hiding.run.cpp',
+  'own/inherited-constructors/access.reject.cpp',
+]
+note = 'The compiler rejects constructor using-declarations before selecting a base constructor or initializing the derived object.'
 probe = '''
 struct B { int v; B(int x) : v(x) {} }; struct D : B { using B::B; };
 int main() { D d(3); return d.v - 3; }
@@ -2024,6 +2051,11 @@ std = 'C++26'
 ftm = '__cpp_variadic_friend'
 detect = '\bfriend\s+[\w:<>]+\s*\.\.\.'
 status = 'missing'
+note = 'targeted cases cover expanded class access, independently sized friend packs, ignored non-class entries and rejection of an unlisted specialization'
+coverage_tests = ['own/variadic-friends/class-pack.run.cpp',
+                  'own/variadic-friends/independent-packs.run.cpp',
+                  'own/variadic-friends/mixed-and-empty.run.cpp',
+                  'own/variadic-friends/unlisted-specialization.reject.cpp']
 issues = [259]
 
 [[feature]]
@@ -2113,6 +2145,7 @@ coverage_tests = [
   'own/explicit-object/templates.run.cpp',
   'own/explicit-object/abbreviated.run.cpp',
   'own/explicit-object/mixed.run.cpp',
+  'own/explicit-object/lambda-call.run.cpp',
 ]
 note = 'Explicit object member functions and member function templates, by value and by reference, called with an object, through operators and through `&C::f`, with the Itanium `H` names. Lambdas, abbreviated templates and overload sets that mix them with implicit object or static members remain.'
 probe = '''
@@ -2447,7 +2480,14 @@ group = 'temp'
 clauses = ['temp.param', 'temp.arg.template']
 std = 'C++26'
 ftm = '__cpp_template_parameters'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'draft/temp/temp.constr.concept-1.accept.cpp',
+  'draft/temp/temp.param-11.reject.cpp',
+  'own/templates/variable-ttp-argument.accept.cpp',
+  'own/templates/variable-ttp-default.accept.cpp',
+]
+note = 'Concept template parameters support the selected higher-order concept and constraint checks. Explicit and default variable template arguments remain open.'
 issues = [271]
 
 # --- Concepts --------------------------------------------------------------------------------------------------
@@ -2512,7 +2552,13 @@ name = 'Fold-expanded constraints'
 group = 'concepts'
 clauses = ['temp.constr.fold']
 std = 'C++26'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/concepts/fold-constraint-satisfaction.run.cpp',
+  'own/concepts/fold-constraint-subsumption.run.cpp',
+  'own/concepts/fold-constraint-different-operators.reject.cpp',
+]
+note = 'The selected cases cover boolean pack satisfaction and ordinary concept-fold subsumption. GCC compatibility differences are recorded in the compatibility ledger.'
 issues = [234]
 
 # --- Exceptions ---------------------------------------------------------------------------------------------
@@ -2560,6 +2606,8 @@ std = 'C++20'
 ftm = '__cpp_impl_coroutine'
 detect = '\bco_(?:await|yield|return)\b'
 status = 'missing'
+coverage_tests = ['own/coroutines/co-return.run.cpp', 'own/coroutines/co-await.run.cpp', 'own/coroutines/co-yield.run.cpp']
+note = 'Completion, awaiting, and yielding have runtime cases. The compiler cannot yet parse coroutine bodies, select a promise, or generate a resumable frame. Its standard-library coroutine header also needs the frame built-ins tracked in #318.'
 probe = '''
 #include <coroutine>
 struct T { struct promise_type { int v = 0; T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
@@ -2787,7 +2835,13 @@ clauses = ['expr.const.core', 'except.throw']
 std = 'C++26'
 ftm = '__cpp_constexpr_exceptions'
 status = 'missing'
+coverage_tests = [
+  'own/throw-expression/constexpr-caught-local.accept.cpp',
+  'own/throw-expression/constexpr-caught-by-caller.accept.cpp',
+  'own/throw-expression/uncaught-required.reject.cpp',
+]
 issues = [89]
+note = 'An escaping exception is rejected in a required constant expression. Handling an exception within the evaluation still requires lowering retained try blocks and implementing exception transfer and handling in the interpreter.'
 probe = '''
 constexpr int f() { try { throw 1; } catch (int e) { return e; } }
 static_assert(f() == 1);
@@ -2808,6 +2862,11 @@ struct Msg { constexpr unsigned long size() const { return 2; } constexpr const 
 static_assert(true, Msg{});
 int main() { return 0; }
 '''
+note = 'cases cover a dependent message, the unevaluated success path, the displayed character range, and rejection when the size is not constant'
+coverage_tests = ['own/static-assert-messages/dependent-message.accept.cpp',
+                  'own/static-assert-messages/unevaluated-message.accept.cpp',
+                  'own/static-assert-messages/character-range.reject.cpp',
+                  'own/static-assert-messages/nonconstant-size.reject.cpp']
 issues = [323]
 
 # --- Reflection and expansion statements -----------------------------------------------------------------------
@@ -2852,6 +2911,11 @@ clauses = ['meta.reflection.define.aggregate']
 std = 'C++26'
 detect = '\bdefine_aggregate\b'
 status = 'missing'
+note = 'selected cases cover ordered public members, alignment and bit-fields, and rejection of complete targets and duplicate names'
+coverage_tests = ['own/define-aggregate/named-members.run.cpp',
+                  'own/define-aggregate/member-options.run.cpp',
+                  'own/define-aggregate/complete-class.reject.cpp',
+                  'own/define-aggregate/duplicate-names.reject.cpp']
 issues = [324, 80]
 
 [[feature]]
@@ -2878,6 +2942,13 @@ probe = '''
 int main() { int s = 0; template for (auto x : {1, 2, 3}) s += x; return s - 6; }
 '''
 issues = [325, 80]
+coverage_tests = [
+  'own/expansion-statements/enumerating.run.cpp',
+  'own/expansion-statements/iterating.run.cpp',
+  'own/expansion-statements/destructuring.run.cpp',
+  'own/expansion-statements/isolated-bodies.run.cpp',
+]
+note = 'Separate cases exercise enumerating, iterating and destructuring expansion statements, plus distinct static locals in the expanded bodies.'
 
 # --- Contracts -------------------------------------------------------------------------------------------------
 
@@ -2891,6 +2962,13 @@ ftm = '__cpp_contracts'
 detect = '\bcontract_assert\b|\)\s*(?:const\s*)?(?:noexcept\s*)?(?:pre|post)\s*\('
 status = 'missing'
 issues = [326]
+coverage_tests = [
+  'own/contracts/pre-postconditions.run.cpp',
+  'own/contracts/assertion-contextual-bool.run.cpp',
+  'own/contracts/constexpr-violation.reject.cpp',
+  'own/contracts/assertion-handler.run.cpp',
+]
+note = 'Cases cover function conditions, contextual predicates, rejection of a constant-evaluated violation, and metadata delivered to a replacement handler.'
 probe = '''
 int f(const int x) pre(x > 0) post(r : r > x) { contract_assert(x != 5); return x + 1; }
 int main() { return f(1) - 2; }
