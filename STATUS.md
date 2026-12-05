@@ -3,6 +3,25 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Coroutine handle built-ins (#318, slice 1, 2026-12-05)
+
+- `__builtin_coro_done`, `__builtin_coro_resume`, `__builtin_coro_destroy` and
+  `__builtin_coro_promise` (docs/EXTENSIONS.md) read the frame header that GCC 16 and Clang 23
+  share, as black-box probes show: the resume and destroy functions (`void(void*)`, called with
+  the frame) in the first two pointers, the promise at twice the pointer size rounded up to its
+  alignment (`ast::coroutine_frame_header`, `ast::coroutine_promise_offset`). So libycxx's
+  `<coroutine>` compiles, and its `coroutine_handle` drives frames other compilers made.
+- Sema checks the arguments and records the header offset as a literal operand of a
+  `BuiltinCall`; irgen reads the words through `ptr_reinterpret`, `load` and `call_ind` (or
+  `invoke_ind`), so nothing below irgen changed, and none of them is a constant expression.
+- `__builtin_coro_promise` needs a constant alignment that is a power of two: GCC and Clang
+  accept other values and compute different offsets from them (docs/compatibility.toml).
+- `own/coroutines/handle-peer.run.cpp` drives Clang-compiled coroutines (done, destroy at a
+  yield and at the end, `from_promise`); `promise-offsets.run.cpp` checks the offsets for
+  alignments 1 to 128; `noop.run.cpp` covers `noop_coroutine()`; the reject tests the
+  arguments. `handle-peer-wide.run.cpp`, a promise aligned to 32, waits for #303.
+- ycxx does not compile coroutines themselves yet: the rest of #318.
+
 ## Linux: `__cpp_exceptions` (#2050, 2026-12-04)
 
 - On x86-64 and AArch64 Linux, a unit with exceptions predefines `__cpp_exceptions` as `199711L`,
@@ -2813,6 +2832,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   fixed-base ranges or infers the underlying type. The class specialization, first
   enumerator and completed underlying type determine its identity ([temp.inst], [dcl.enum]).
   [#894](https://github.com/yrashk/ycxx/issues/894)
+- An unnamed unscoped enumeration can be followed by init-declarators at namespace scope and in a
+  class (`enum { a, b } kind = a;`). The variables and members have the enumeration's type. A
+  block-scope unnamed enumeration is still rejected (#1442, #2448).
+  [#2595](https://github.com/yrashk/ycxx/issues/2595)
 - Named unscoped member enum definitions in class templates defer value-dependent initializers
   and their implicit successors. Specialization replay evaluates each list, including earlier
   enumerator references, fixed-base range checks, and underlying-type inference. Size and
@@ -7084,6 +7107,9 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   completed by argument-dependent lookup at the point of instantiation. Member function templates
   replay in `replay_function_default` with the class's arguments at the enclosing levels. In a
   template's definition, a call that selects a dependent default is value-dependent (`call`).
+  So is one whose explicit template arguments are dependent, as in `p.string<C>()` on an ordinary
+  class's object. `replay_function_default` leaves it to the calling template's instantiation
+  (#2596).
   A specialization does not replay a default its definition failed to analyse. Nested
   replays count toward the instantiation limit ([temp.inst]/16). Nested classes' complete-class
   contexts (defaults, exception specifications, default member initializers) see all enclosing
