@@ -3928,10 +3928,15 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   on another parameter (`U...[sizeof(T) - 1]`, `U...[pos_v<rm_t<T>> - 1]`, as `<functional>`'s
   `bind` has) is `template_value`'s placeholder, and the alias is read again in each
   specialization (#2100; `tests/own/templates/pack-index/dependent-index-member-alias.run.cpp`).
-- Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#297), dependent index
-  arithmetic such as `T...[sizeof...(T) - 1]` in a type in a signature (#209; in a body, and for
-  a non-type pack's element, it works), and the `DT <expression> E` encoding of `decltype(t...[I])`
-  in a signature, which is mangled as the type it names (#1802).
+- An index that is another value-dependent expression (`Ts...[J::value]`, `Ts...[idx<J>]`,
+  `T...[sizeof...(T) - 1]`) is kept as a `VDep*` value, as a template argument's is, so it works in
+  a return type, a default template argument and a noexcept-specifier (libycxx's `variant`). Its
+  symbol writes the expression (`srT_5value`, `3idxIT_E`, `misZT_Li1E`), as GCC and Clang do
+  (#297; `tests/own/templates/pack-index/dependent-index-signature.run.cpp`,
+  `tests/own/abi/pack-index-signatures.run.cpp`).
+- Not yet: `T...[I]` as a nested-name-specifier (`T...[0]::type`) (#2618), and the
+  `DT <expression> E` encoding of `decltype(t...[I])` in a signature, which is mangled as the type
+  it names (#1802).
 
 ## Functional conversions with pack expansions (#915)
 
