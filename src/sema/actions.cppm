@@ -1080,8 +1080,9 @@ public:
   // alias template specialization stands for: its type with the arguments substituted
   // ([temp.alias]/2).
   std::optional<QualType> class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at,
-                                           bool directly_named = true, bool* alias_constraint_failed = nullptr,
-                                           bool replay_partial_alias = false, bool record_spelling = true);
+                                           std::optional<u32> written_end = std::nullopt, bool directly_named = true,
+                                           bool* alias_constraint_failed = nullptr, bool replay_partial_alias = false,
+                                           bool record_spelling = true);
 
   std::optional<QualType> substitute_alias(const ast::DeclSema& tmpl, std::span<const TemplateArg> args,
                                            const Bindings& bindings, u32 at, AliasSubstitution use,
@@ -6789,7 +6790,8 @@ public:
   ConstId unsatisfiable_constraint() {
     return ins().intern_value(ast::VConstraint{1, ins().intern_seq(std::span<const ConstId>{})});
   }
-  bool constraints_satisfied(const ast::DeclSema& d, std::span<const TemplateArg> args = {}) {
+  bool constraints_satisfied(const ast::DeclSema& d, std::span<const TemplateArg> args = {},
+                             ConstId* checked_constraint = nullptr) {
     // A non-template function: its trailing requires-clause. A pattern with a template head (a
     // generic lambda's call operator, unflagged) substitutes `args` below.
     if (!(d.flags & decl_flag::template_) && args.empty() && ins().seqs.size(d.template_params) == 0)
@@ -6797,6 +6799,7 @@ public:
     if (d.constraints == ConstId::none) return true;
     std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(d.template_params);
     auto nf = templates().substitute_for_satisfaction(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, args));
+    if (checked_constraint) *checked_constraint = nf.value_or(ConstId::none);
     return nf && q_->satisfied(*nf).value_or(true);
   }
 
