@@ -86,11 +86,16 @@ enum class reloc_kind : std::uint8_t {
   x86_64_rex_gotpcrelx,  // signed RIP-relative displacement to a relaxable GOT load
   prel32,         // signed 32-bit word: S + A - P (ELF R_AARCH64_PREL32)
   prel64,         // 64-bit word: S + A - P (ELF R_AARCH64_PREL64)
+  wasm_memory_addr_i32,  // 4-byte LE linear-memory address + addend (R_WASM_MEMORY_ADDR_I32)
+  wasm_memory_addr_i64,  // 8-byte LE linear-memory address + addend (R_WASM_MEMORY_ADDR_I64)
+  wasm_table_index_i32,  // 4-byte LE indirect function table index (R_WASM_TABLE_INDEX_I32)
+  wasm_table_index_i64,  // 8-byte LE indirect function table index (R_WASM_TABLE_INDEX_I64)
 };
 
 // The bytes a relocation of `kind` patches.
 constexpr std::uint32_t reloc_width(reloc_kind kind) noexcept {
-  return kind == reloc_kind::abs64 || kind == reloc_kind::prel64 ? 8 : 4;
+  return kind == reloc_kind::abs64 || kind == reloc_kind::prel64 ||
+         kind == reloc_kind::wasm_memory_addr_i64 || kind == reloc_kind::wasm_table_index_i64 ? 8 : 4;
 }
 
 struct reloc {

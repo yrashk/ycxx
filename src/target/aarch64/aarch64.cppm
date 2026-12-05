@@ -33,6 +33,7 @@ export struct DataReloc {
   std::uint64_t offset = 0;
   ir::EntityId target{};
   std::int64_t addend = 0;
+  bool function_target = false;  // true for function pointers / init_func slots (Wasm TABLE_INDEX)
 };
 
 // A namespace-scope variable or a string literal with its constant initializer, as constant
