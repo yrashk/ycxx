@@ -281,6 +281,8 @@ draft/temp/temp.spec.partial.member-2.accept.cpp 'template' not supported yet
 draft/temp/temp.spec.partial.order-1.accept.cpp 'template' not supported yet
 draft/temp/temp.static-2.accept.cpp a non-static data member cannot be an array of unknown bound (#1773)
 draft/temp/temp.variadic-4.accept.cpp 'auto' not supported yet
+own/consteval/scalar-allocation/array.accept.cpp array allocation is not supported in constant evaluation (#321)
+own/consteval/scalar-allocation/class.accept.cpp class allocation is not supported in constant evaluation (#321)
 own/three-way-comparison/defaulted-mixed.run.cpp no matching constructor: a conversion function between classes (#339)
 own/inherited-constructors/access.reject.cpp rejects the using-declaration before checking access to the selected constructor (#308)
 own/inherited-constructors/hiding.run.cpp inherited constructors are unsupported (#308)

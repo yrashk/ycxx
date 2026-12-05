@@ -3494,6 +3494,17 @@ class Gen {
     auto n = get<ast::NewObject>(a);
     At init = child(a, n.init);
     ast::QualType p = n.info.type;
+    ast::QualType t = facts_.pointee(p);
+    if constexpr (F::evaluating_constants) {
+      // [expr.const.core]: a non-placement scalar new-expression omits the call
+      // to the selected replaceable allocator during constant evaluation.
+      if (!n.placement && cls(t) != TypeClass::record) {
+        Place object = begin_object(t, ir::Init::indeterminate, ir::Storage::dynamic);
+        initialize(object, init, false);
+        begin_lifetime(object);
+        return object.ptr;
+      }
+    }
     // The initialization may throw, and [expr.new]/28 then calls the deallocation function: an
     // `Obligation` while the object is initialized, in a frame with landing pads (#1932, #1135).
     // Elsewhere the frame has no unwind information, so such an exception terminates the
@@ -3524,7 +3535,6 @@ class Gen {
     // Evaluation stops at an ordinary allocator or at storage reuse. A namespace-scope
     // initializer can then fall back to runtime without evaluating the new-initializer.
     if (fn_.thunk) return object;
-    ast::QualType t = facts_.pointee(p);
     // [expr.new]/20: an allocation function with a non-throwing exception specification reports
     // failure by returning null; the object is then not initialized and the result is null.
     std::optional<ir::BlockId> join;
@@ -3661,9 +3671,21 @@ class Gen {
   }
 
   void delete_object(At a) {
-    if (fn_.thunk) unsupported(a, "in constant evaluation");
     auto d = get<ast::DeleteObject>(a);
     At operand = child(a, d.address);
+    if constexpr (F::evaluating_constants) {
+      if (cls(facts_.pointee(info(operand).type)) != TypeClass::record) {
+        ValueId object = rvalue(operand);
+        if_nonnull(object, [&] {
+          ValueId operands[] = {object};
+          stateful(ir::Op::obj__end, {}, operands);
+          std::uint64_t storage[] = {std::to_underlying(ir::Storage::dynamic)};
+          stateful(ir::Op::dealloc, {}, operands, storage);
+        });
+        return;
+      }
+    }
+    if (fn_.thunk) unsupported(a, "in constant evaluation");
     ValueId object = rvalue(operand);
     if_nonnull(object, [&] {
       // [expr.delete]/6: the destructor ends the object, then its storage is released.
