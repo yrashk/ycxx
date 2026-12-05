@@ -91,7 +91,7 @@ use, in the headers libycxx's C library headers reach (`<cstdio>`, `<cstdlib>`, 
 | `__PRETTY_FUNCTION__` | libycxx's `include/ycxx/core/compare_alg.hpp` (`__type_spelling<T>()`, used by `std::type_order`) | An unqualified use in a namespace-scope function body denotes a static `const char[N]` lvalue. A function template's body uses the selected specialization's arguments and an implementation-defined spelling. | #1361 |
 | `__builtin_alloca` | `alloca.h`'s `alloca` | Not yet: diagnosed as above where a program calls `alloca` | — |
 | `__builtin_constant_p(e)` | libycxx's `core/type_traits.hpp` and the SDK's `libkern/_OSByteOrder.h` | Gives an `int` prvalue of 1 for a proved scalar or string constant, and 0 when the operand cannot be proved to fold safely. A known false expression is still constant. Operand formation and exception checks use the original expression. Neither native execution nor constant evaluation of the result executes the operand. Dependent operands are checked when the template body is instantiated. This slice does not probe the active constexpr frame or call user functions to prove a fold. `__has_builtin` answers 0 while support is partial. | #1065 |
-| `__builtin_add_overflow(a, b, p)`, `__builtin_mul_overflow(a, b, p)` | libycxx's `<ratio>` and `<charconv>` | Constant evaluation accepts matching signed target-`intmax_t` operands and a writable pointer to that type. Constant evaluation and native code also accept standard unsigned integer operands and a writable standard unsigned integer destination, with types up to 64 bits and widths allowed to differ. The call evaluates each argument once, stores the converted result once and returns whether it differs from the exact sum or product. `__has_builtin` answers 0 while support is partial. | #1077, #1636 |
+| `__builtin_add_overflow(a, b, p)`, `__builtin_sub_overflow(a, b, p)`, `__builtin_mul_overflow(a, b, p)` | libycxx's `<ratio>`, `<charconv>`, `<chrono>`, `<numeric>` (`saturating_add` and its siblings) and `<stdckdint.h>` | Constant evaluation and native code accept operands of any integral or unscoped enumeration type and a pointer to a writable integer other than `bool`, each up to 64 bits, with types allowed to differ. The exact sum, difference or product is computed in a 128-bit type, unsigned when both operands are. The call evaluates each argument once, stores the result converted to the destination's type once and returns whether that changed its value. Not yet: 128-bit operands and results, and the scoped enumeration operands GCC accepts (`docs/compatibility.toml`). `__has_builtin` answers 0 while support is partial. | #1077, #1636, #2597 |
 | `__builtin_offsetof` | `sys/_types.h`'s `__offsetof`, libycxx's `offsetof` | `size_t` constant from the target record layout for a direct non-static data member of an ordinary standard-layout class or union. Diagnoses an invalid member or bit-field. | #248 |
 | `__builtin_expect` | the SDK's `assert.h`'s `assert` | Not yet: diagnosed as above where a program uses `assert`, which did not compile before #229 either (its other path calls `abort` undeclared; this one also needs `__func__`, [dcl.fct.def.general], which ycxx does not have yet) | — |
 
@@ -111,9 +111,13 @@ under `__llvm__` (their portable path has a local union, which ycxx does not hav
 ### GNU atomics
 
 The [GNU atomic builtins](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html)
-work on naturally aligned integer (other than `bool`) and enumeration objects of the widths the
-target accesses natively: 1, 2, 4 and 8 bytes on Linux x86-64 (#1293), arm64 Darwin (#328) and
-arm64 Linux (#2004, checked and constant-evaluated; its code generation is #1991's).
+work on naturally aligned integer (other than `bool`), enumeration and pointer objects of the
+widths the target accesses natively: 1, 2, 4 and 8 bytes on Linux x86-64 (#1293), arm64 Darwin
+(#328) and arm64 Linux (#2004, checked and constant-evaluated; its code generation is #1991's).
+A pointer object, to an object or a function, is accessed as the integer of its width (#2630).
+Its add and subtract forms take a `ptrdiff_t` offset counted in bytes, not elements, as in GCC
+and Clang. Its AND, OR and XOR forms are refused, as Clang refuses them; GCC accepts them
+(docs/compatibility.toml).
 `__atomic_load_n`, `__atomic_store_n`, `__atomic_exchange_n`, and
 `__atomic_compare_exchange_n` are available, along with the `fetch_OP` and
 `OP_fetch` forms of add, subtract, AND, OR, and XOR, `__atomic_thread_fence` and

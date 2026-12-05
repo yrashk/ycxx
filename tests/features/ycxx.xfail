@@ -75,7 +75,6 @@ draft/dcl/dcl.attr.fallthrough-1.reject.cpp errors elsewhere: '(' not supported 
 draft/dcl/dcl.attr.grammar-1.reject.cpp errors elsewhere: '[' not supported yet
 draft/dcl/dcl.attr.grammar-2.reject.cpp errors elsewhere: '[' not supported yet
 draft/dcl/dcl.attr.nodiscard-1.accept.cpp 'struct' not supported yet
-draft/dcl/dcl.constexpr-1.reject.cpp errors elsewhere: '&' not supported yet
 draft/dcl/dcl.contract.func-2.reject.cpp errors elsewhere: expected ';'
 draft/dcl/dcl.contract.func-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/dcl/dcl.contract.res-1.accept.cpp unexpected identifier 'post'
@@ -84,7 +83,6 @@ draft/dcl/dcl.contract.res-3.reject.cpp errors elsewhere: 'auto' not supported y
 draft/dcl/dcl.enum-1.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.fct-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.fct-5.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/dcl/dcl.fct.def.coroutine-2.accept.cpp preprocessing directives are not supported yet
 draft/dcl/dcl.fct.def.delete-2.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.fct.def.general-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.fct.default-2.reject.cpp errors elsewhere: '=' not supported yet
@@ -123,14 +121,12 @@ draft/dcl/dcl.typedef-5.reject.cpp errors elsewhere: 'typedef' not supported yet
 draft/dcl/enum.udecl-1.accept.cpp 'enum' not supported yet
 draft/dcl/enum.udecl-3.reject.cpp errors elsewhere: 'enum' not supported yet
 draft/dcl/namespace.udecl-1.accept.cpp 'enum' not supported yet
-draft/dcl/namespace.udecl-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/namespace.udecl-8.reject.cpp errors elsewhere: 'namespace' not supported yet
 draft/dcl/namespace.udecl-9.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/except/except.pre-3.accept.cpp 'class' not supported yet
 draft/except/except.spec-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/except/except.throw-2.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.await-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/expr/expr.call-4.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.const.cast-1.accept.cpp 'typedef' not supported yet
 draft/expr/expr.const.const-1.reject.cpp errors elsewhere: 'template' is not supported yet
 draft/expr/expr.const.const-2.reject.cpp errors elsewhere: 'auto' is not supported yet
@@ -166,7 +162,6 @@ draft/expr/expr.prim.lambda.closure-2.reject.cpp errors elsewhere: 'struct' not 
 draft/expr/expr.prim.lambda.closure-6.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.closure-7.reject.cpp errors elsewhere: overloading 'g' not supported yet
 draft/expr/expr.prim.lambda.general-2.accept.cpp 'auto' not supported yet
-draft/expr/expr.prim.lambda.general-3.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.general-4.accept.cpp explicit object parameters on lambdas are not supported yet (#1791)
 draft/expr/expr.prim.req.general-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/expr/expr.prim.splice-1.reject.cpp errors elsewhere: 'struct' not supported yet
@@ -197,7 +192,6 @@ draft/over/over.inc.general-1.accept.cpp 'struct' not supported yet
 draft/over/over.match.best.general-2.accept.cpp 'template' not supported yet
 draft/over/over.match.best.general-3.accept.cpp 'template' not supported yet
 draft/over/over.match.best.general-4.accept.cpp 'struct' not supported yet
-draft/over/over.match.best.general-5.accept.cpp 'struct' not supported yet
 draft/over/over.match.class.deduct-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/over/over.match.class.deduct-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/over/over.match.class.deduct-3.reject.cpp errors elsewhere: preprocessing directives are not supported yet
@@ -237,12 +231,10 @@ draft/temp/temp.deduct.type-5.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-8.accept.cpp 'template' not supported yet
 draft/temp/temp.deduct.type-9.accept.cpp 'template' not supported yet
 draft/temp/temp.dep.expr-1.accept.cpp 'struct' not supported yet
-draft/temp/temp.dep.general-1.accept.cpp 'template' not supported yet
 draft/temp/temp.dep.namespace-1.accept.cpp preprocessing directives are not supported yet
 draft/temp/temp.dep.splice-1.accept.cpp 'template' not supported yet
 draft/temp/temp.dep.splice-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.dep.type-2.accept.cpp 'template' not supported yet
-draft/temp/temp.dep.type-5.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/temp/temp.dep.type-6.accept.cpp 'template' not supported yet
 draft/temp/temp.expl.spec-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.expl.spec-4.reject.cpp errors elsewhere: 'class' not supported yet
@@ -287,9 +279,7 @@ own/inherited-constructors/access.reject.cpp rejects the using-declaration befor
 own/inherited-constructors/hiding.run.cpp inherited constructors are unsupported (#308)
 own/inherited-constructors/initialization-order.run.cpp inherited constructors are unsupported (#308)
 own/three-way-comparison/implicit-equality.run.cpp invalid operands: the '==' a defaulted '<=>' declares implicitly (#1196)
-own/coroutines/co-await.run.cpp coroutine syntax, promise lookup, and resumable frames are unsupported (#318)
-own/coroutines/co-return.run.cpp coroutine syntax, promise lookup, and resumable frames are unsupported (#318)
-own/coroutines/co-yield.run.cpp coroutine syntax, promise lookup, and resumable frames are unsupported (#318)
+own/coroutines/co-yield.run.cpp co_yield is #318's slice 5
 own/function-pointers/iota-template-argument.run.cpp function pointers and references as constant template arguments (#406)
 own/local-classes/enclosing-types.run.cpp 'enum' is not supported yet: block-scope enumerations (#1442)
 own/local-classes/nested-class.run.cpp expected a type specifier: a member class defined in the block (#1443)
@@ -297,8 +287,15 @@ own/throw-expression/constexpr-caught-by-caller.accept.cpp constant evaluation c
 own/throw-expression/constexpr-caught-local.accept.cpp constant evaluation cannot yet lower try blocks and handle exceptions (#89)
 own/local-classes/virtual-functions.run.cpp 'virtual' is not supported yet: local dynamic classes (#1155)
 own/name-independent/structured-binding-underscore.accept.cpp repeated underscore bindings in a structured binding remain unsupported (#302)
+own/reflection/define-static-array.run.cpp static array materialization is not supported (#324)
+own/reflection/define-static-string.run.cpp static string materialization is not supported (#324)
+own/reflection/member-queries.accept.cpp reflection values and member queries are not supported (#324)
 own/templates/variable-ttp-argument.accept.cpp explicit variable template template parameters are not supported yet (#2275)
 own/templates/variable-ttp-default.accept.cpp default variable template template parameters are not supported yet (#2275)
+own/thread-local/block-initialization.run.cpp 'thread_local' is not supported yet (#292)
+own/thread-local/extern-redeclaration.run.cpp 'thread_local' is not supported yet (#292)
+own/thread-local/namespace-initialization.run.cpp 'thread_local' is not supported yet (#292)
+own/thread-local/static-member.run.cpp 'thread_local' is not supported yet (#292)
 # AArch64 Linux (linux-arm64: natively, or `tools/test --target aarch64-unknown-linux-gnu`, #1991).
 # x86-64 Linux fails most of these as well (its rows follow).
 own/runtime/ios-base-init.run.cpp@linux-arm64 its asm labels spell Mach-O names (`__ZNSt...`), and ELF's have no leading underscore (#2072, #1991)
