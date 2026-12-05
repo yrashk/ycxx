@@ -66,7 +66,8 @@ friend operators are errors to select.
 
 On macOS:
 
-- A non-template class can default `operator==` and `operator<=>` as a member or a friend.
+- A class or a class template can default `operator==` and `operator<=>` as a member or a friend.
+  Each specialization of a class template has its own: deleted, or noexcept, as its members require.
 - A defaulted `auto operator<=>` returns the common comparison category.
 - `a <=> b` works on arithmetic, enumeration and object pointer operands and with a
   user-declared `operator<=>`.
