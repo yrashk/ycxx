@@ -2738,3 +2738,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: record the distinct path, ledger anchors, concrete regression, and tested commit. Check
     each applicable surface before counting the path as verified.
   - Learned on #2556.
+
+- **The trace detail pane wraps a report independently of the full terminal width.** A budget
+  headline crossed rows even in a 240-column terminal because the tree occupies most of the width.
+  - Do: match wrapped detail text across rows and check the colors on the rows that carry the
+    severity, underline, note, and help. When two reports have equally long spans, check the
+    source lines as well as the underlines.
+  - Learned on #2586.
