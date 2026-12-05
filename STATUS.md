@@ -5889,8 +5889,7 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   unspecified). The vptrs are not assigned. A class whose virtual layout is not supported is
   refused at the operator's first use. `tests/own/virtual-bases/assignment.run.cpp` and
   `tests/own/classes/dynamic-bases/assignment.run.cpp` cover it.
-- **Next:** #2490–#2493, a direct nonvirtual base that is also a virtual base (#2511), and the
-  empty subobjects of virtual bases in a member or base (#2542).
+- **Next:** #2490–#2493 and a direct nonvirtual base that is also a virtual base (#2511).
 
 ## Virtual base classes, step 3: diamonds and deeper hierarchies (#1780, 2026-12-05)
 
@@ -5924,6 +5923,14 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   inheritance graph order. The implicit copy and move constructors copy every virtual base first
   in that order, then the nonvirtual bases. A complete-object constructor or destructor finds an
   indirect virtual base at its offset in the complete object (`ClassLayout::virtual_bases`).
+- **Empty subobjects** (#2542, `record_layout` in `src/ast/target.cppm`). As a base, a class with
+  virtual bases brings only its nonvirtual empty subobjects, since the most derived class places
+  its virtual bases. As a complete object, a member or an array element, it also brings its
+  virtual bases' (`Placed::virtual_empties`), and a [[no_unique_address]] member of it keeps its
+  virtual bases' data clear (`Placed::complete_dsize`), so a later member of the same empty type
+  moves past them (Itanium §2.4). `tests/own/virtual-bases/empty-subobject-layout.run.cpp`
+  compares 26 classes with the peer's: members, bases, nested, empty and non-empty virtual bases,
+  a union member and an array. GCC and Clang agree on each.
 - **Tests:** `tests/own/virtual-bases/diamond.run.cpp` (a diamond, a base repeated through
   another one, implicit members), `diamond-unwind.run.cpp` (throwing initializers and a
   throwing delegating constructor) and `diamond-vtt.run.cpp`, in which a Clang class derives
