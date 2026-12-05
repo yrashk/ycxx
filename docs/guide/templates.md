@@ -51,6 +51,9 @@ On macOS:
   `tuple<decltype(get<I>(u))...>` and `common_type_t<decltype(s)...>` for a function parameter
   pack `s`, in function bodies, generic lambdas and member aliases of class templates.
   [#1819](https://github.com/yrashk/ycxx/issues/1819) [#2576](https://github.com/yrashk/ycxx/issues/2576)
+- In function bodies, a non-type template argument's expansion can have any expression as its
+  pattern, as in `extents<I, Js * 2 ...>` or `ext<sizes[Js]...>`.
+  [#2648](https://github.com/yrashk/ycxx/issues/2648)
 - Namespace variable template initializers can recurse with a dependent integral argument such
   as `extent<T, I - 1>`. [#1091](https://github.com/yrashk/ycxx/issues/1091)
 - Fixed braced initializer lists can use this replay while inferring a scalar array's bound.
@@ -197,6 +200,8 @@ On macOS, programs can use these dependent forms in template arguments:
 - Unqualified dependent `bool` variable template-ids as `bool` template arguments, and logical
   negation of a qualified dependent `bool` variable template-id in a `bool` template argument or
   default. [#209](https://github.com/yrashk/ycxx/issues/209)
+- A class template's members can negate a variable template-id over a `decltype` type, as in
+  `cache<!is_ref_v<decltype(*declval<V&>())>, T>`. [#2646](https://github.com/yrashk/ycxx/issues/2646)
 - A non-type parameter whose type depends on earlier parameters takes a default that does not:
   `T N = 0`, `enable_if_t<C<T>, int> = 0` and `enable_if_t<C<T>, int>* = nullptr`. The default is
   converted to the substituted type, and a type that cannot be formed removes the candidate.

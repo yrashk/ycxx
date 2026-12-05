@@ -100,12 +100,27 @@ def unmeasured(repo):
     return summarize(tests, examples, {}, None)
 
 
+def site_results(repo, path, host, cases, revision):
+    """Prefer the complete archive for this revision, then the verified feature measurement."""
+    if path:
+        archive = load(repo, path, host)
+        if cases is None or archive[1]['revision'] == revision:
+            return archive
+    if cases is None:
+        return unmeasured(repo)
+
+    tests, examples, _ = inventory(repo)
+    outcomes = {name: cases[name] for name in tests if name in cases}
+    return summarize(tests, examples, outcomes, revision)
+
+
 def summarize(tests, examples, outcomes, revision):
-    generated = Counter(tests.values())
+    totals = Counter(tests[name] for name in (outcomes if revision else tests))
     passing = Counter(tests[name] for name, code in outcomes.items() if code in PASSING)
-    clauses = {c: (passing[c] if revision else None, n) for c, n in generated.items()}
+    clauses = {c: (passing[c] if revision else None, n) for c, n in totals.items()}
     return clauses, {'revision': revision, 'outcomes': dict(Counter(outcomes.values())),
                      'pinned_examples': len(examples), 'skipped': len(examples) - len(tests),
+                     'unmeasured': len(tests) - len(outcomes),
                      'example_results': [e | {'outcome': outcomes.get(e['test'])} for e in examples]}
 
 
