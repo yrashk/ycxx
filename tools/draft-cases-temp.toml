@@ -130,6 +130,52 @@ void control(int);
 void check_bool_constraint() { control(0); }
 '''
 
+["temp.constr.order-1"]
+fingerprint = "9589fa332020798a"
+reason = "Check strict subsumption in both overload pairs and self-subsumption of the repeated normalized constraints."
+source = '''
+template<class T> concept A = requires(T t) { t.a(); };
+template<class T> concept B = requires(T t) { t.b(); };
+template<class T> concept Both = A<T> && B<T>;
+template<class T> concept Either = A<T> || B<T>;
+template<class T> concept Guard = requires(T t) { t.guard(); };
+
+struct HasA { void a(); };
+struct HasB { void b(); };
+struct HasBoth { void a(); void b(); };
+struct GuardedA { void a(); void guard(); };
+struct GuardedB { void b(); void guard(); };
+struct GuardedBoth { void a(); void b(); void guard(); };
+
+template<A T> constexpr int conjunction(T) { return 1; }
+template<Both T> constexpr int conjunction(T) { return 2; }
+
+template<Either T> constexpr int disjunction(T) { return 1; }
+template<A T> constexpr int disjunction(T) { return 2; }
+
+// The stricter overload must win while both are viable.
+static_assert(conjunction(HasBoth{}) == 2);
+static_assert(disjunction(HasBoth{}) == 2);
+static_assert(conjunction(HasA{}) == 1);
+static_assert(disjunction(HasB{}) == 1);
+
+// An unrelated guard makes the relation strict. The repeated constraint
+// must still match its own atoms in each branch of the normal form.
+template<Both T> constexpr int repeat_both(T) { return 1; }
+template<class T> requires (Both<T> && Guard<T>)
+constexpr int repeat_both(T) { return 2; }
+
+template<Either T> constexpr int repeat_either(T) { return 1; }
+template<class T> requires (Either<T> && Guard<T>)
+constexpr int repeat_either(T) { return 2; }
+
+static_assert(repeat_both(HasBoth{}) == 1);
+static_assert(repeat_both(GuardedBoth{}) == 2);
+static_assert(repeat_either(HasA{}) == 1);
+static_assert(repeat_either(GuardedA{}) == 2);
+static_assert(repeat_either(GuardedB{}) == 2);
+'''
+
 ["temp.constr.order-2"]
 fingerprint = "2da39d6686d0735e"
 reason = "Put the illustrative calls in a function."
@@ -377,3 +423,30 @@ int main() {
 units = [
   {blocks = [2], append = "extern int second;\ntemplate<class T> void f(T) { ++second; }\n"},
 ]
+
+["temp.over.link-2"]
+fingerprint = "3747bcefc67a5631"
+reason = "Supply A and call both specializations through function pointers with their distinct return types."
+kind = "run"
+prepend = "template<int> struct A { int value; };\n\n"
+replace = [
+  {from = "A<K+L> f(A<K>, A<L>);", to = "A<K+L> f(A<K>, A<L>) { return {11}; }"},
+  {from = "A<I-J> f(A<I>, A<J>);", to = "A<I-J> f(A<I>, A<J>) { return {22}; }"},
+]
+append = '''
+
+int main() {
+  A<7> (*add)(A<5>, A<2>) = &f<5, 2>;
+  A<3> (*subtract)(A<5>, A<2>) = &f<5, 2>;
+  return add({}, {}).value != 11 || subtract({}, {}).value != 22;
+}
+'''
+
+["temp.over.link-4"]
+fingerprint = "cf668383f37bb111"
+reason = "Define both members and instantiate the class so merging the written constraints would produce a duplicate definition."
+replace = [
+  {from = "f() requires C<42>;", to = "f() requires C<42> {}"},
+  {from = "f() requires true;", to = "f() requires true {}"},
+]
+append = "\nA<int> instance;\n"

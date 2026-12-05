@@ -2062,9 +2062,15 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     // Every AArch64 Linux frame has its unwind information (aarch64::FrameUnwind), so a throw
     // with nothing to destroy unwinds through it as well (#2162).
     if (def.unwind_throws && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
-  } else if (!config.unreachable_body && std::ranges::contains(f.body->nodes, ir::Op::invoke, &ir::Node::op)) {
+  } else if (!config.unreachable_body && std::ranges::any_of(f.body->nodes, unwinds_to_pad)) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
+    // arm64 Darwin's local cleanups' landing pads, as on Linux (#1930).
+    if (src.def.unwind_cleanups) {
+      const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
+      config.unwind_cleanups = true;
+      config.cleanup_resume = tu.cleanup_resume;
+    }
   }
   auto l2 = ir::lower(*f.body, k.fn, layout, config);
   if (layout.overflowed()) {
@@ -3883,6 +3889,16 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         unwinds[i] = aarch64::FrameUnwind::through;
     }
   }
+  // An arm64 Darwin frame irgen gave pads for every pending object lets an exception through
+  // where no pad takes it, as a certified cleanup-free one does: it gets an FDE when it makes
+  // calls (#1930). Any other frame has none, so an exception terminates there, a noexcept
+  // function's included ([except.spec]/5).
+  std::vector<bool> darwin_through(fns.size(), false);
+  if (arch == obj::target::aarch64_macos && exceptions) {
+    const auto irs = co_await cx.par_map<FunctionIr>(fns);
+    for (std::size_t i = 0; i < fns.size(); ++i)
+      darwin_through[i] = irs[i].get().unwinds && !irs[i].get().terminates;
+  }
   const auto weak_definition = [&](const FunctionDef& def) {
     if (def.coalesced || def.explicit_weak) return true;
     if (!unreachable_immediate.contains(def.entity) || def.decl.contracts != ast::NodeId::none ||
@@ -3911,7 +3927,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     for (std::size_t i = 0; i < fns.size(); ++i) {
       const auto& def = *definitions[i];
       code.push_back({.entity = fns[i].fn, .code = *ms[i].get().code,
-                      .cleanup_free_unwind = def.unwind == UnwindEligibility::cleanup_free,
+                      .cleanup_free_unwind = def.unwind == UnwindEligibility::cleanup_free ||
+                                             (darwin_through[i] && !ms[i].get().code->calls.empty()),
                       .weak = weak_definition(def), .unwind = unwinds[i],
                       .catch_int = def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value()});
     }

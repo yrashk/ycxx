@@ -1142,6 +1142,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Debug with `YCXX_NO_DAEMON=1`.
   - Learned on #2533.
 
+- **Sweep a platform's compile on Linux before its only CI run.** Turning on landing pads for
+  arm64 Darwin (#1930) changed code generation for every Darwin function with a destructible
+  local. The macOS job waited over an hour for a runner, and a failure would cost another wait.
+  Compiling all 1443 own run tests with `--target=arm64-apple-darwin -c` on Linux took minutes.
+  It showed no new refusal: each failure was a missing header or a front-end gap.
+  - Do: before pushing a target-specific change that only CI can run, compile the whole own
+    suite for that target with `-c` and group the first error lines. Also run its object-level
+    unit tests (`ctest -R darwin`), which check Mach-O bytes on any host.
+  - Learned on #1930.
+
 - **`tools/test --cxx gcc` tests the test, not ycxx.** `--cxx` names the compiler under test. On
   #1135 and #2542, oracle runs with `--cxx gcc` and `--cxx clang` passed, and read as ycxx
   passing. ycxx had not compiled the new tests at all: one used a block-scope `alignas` and
@@ -2103,6 +2113,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     destroy until #1931 lands.
   - Learned on #2162.
 
+- **Test explicit instantiation across a translation-unit boundary.** A call in the same unit
+  can instantiate the function implicitly and hide a missing explicit definition. Build a peer
+  with just the declarations and link it against the unit that supplies the definition. For
+  `extern template`, use a consumer that sees an incomplete type and a provider that completes
+  it, so a consumer that instantiates the body fails. Learned on #2305.
+
 - **Distinguish a draft example's library prerequisite from the language it exercises.** The
   sorting lambda in [expr.prim.lambda.general]/1 waits for `<cmath>` (#349). An arithmetic
   magnitude comparator exercises the same lambda and `std::sort` call. Mixed-sign input whose
@@ -2170,6 +2186,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   hide a newly passing case from the dashboard, and an unexpected failure can leave the published
   pass count unchanged. Join every draft test to a result from the same CI revision and target,
   and count `PASS` and `XPASS` from the report. Display the measured revision beside the score.
+
+- **A test checkout and its compiler binary can have different revisions.** Switching to a merge
+  commit leaves the candidate executable on disk. The test driver records the checkout revision
+  and the compiler's version separately. A warm build can replace the binary at the same path.
+  A report from a run that builds and tests must capture the compiler version after the build.
+  - Do: rebuild the compiler at the measured revision and compare its reported revision against
+    each shard's checkout revision. A clean test checkout can still use a stale or dirty binary.
+  - Learned on #2486 and #2524.
 
 - **An example can name the diagnostic line in another comment.** In [basic.scope.class]/1,
   `error at #1` appears on the line that instantiates a template, and `#1` labels the declaration
@@ -2951,6 +2975,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the example's expected failure and use the reduction to verify the compiler fix.
   - Learned on #2246 and #2247.
 
+- **An independent guard makes constraint self-subsumption observable.** Equal constraints
+  give neither overload a strict ordering advantage. Compare `C` with `C && Guard`: the
+  latter can win only by matching `C`'s own atoms when the guard contributes a fresh atom.
+  Ordinary overloads can check this without relying on constrained template template parameters.
+  - Do: call with both constraints satisfied and with the guard unsatisfied. Replace a reused
+    atom with an independently declared equivalent predicate and check that the call becomes
+    ambiguous.
+  - Learned on #2484.
+
 - **Probe a standard-library program on a local merge of every queued PR it needs.** On #1786,
   the branch was stacked on #2136, and `v.push_back({1, 2.0})` stopped in `<vector>` at errors
   that #2123 had already fixed (`'~'`, `'default'`, `'friend'`). Those errors said nothing about
@@ -3015,3 +3048,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: dispatch a new L2 op in `select.cppm` through a `case` label (or a pattern in
     `aarch64.patterns`), and run `tools/check-policy` before pushing.
   - Learned on #2097.
+
+- **Two accepted declarations can still collapse into one entity.** A syntax-only
+  [temp.over.link] fragment would admit a compiler that loses a dependent return
+  expression or merges two equivalent-in-value constraints.
+  - Do: select the dependent return types through typed pointers and run both
+    bodies. Give the constrained members separate definitions and verify that
+    repeating the same written constraint diagnoses a redeclaration.
+  - Learned on #2251.
