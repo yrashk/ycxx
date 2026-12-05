@@ -1148,6 +1148,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     form nested in a template-id did (#2509).
   - Learned on #2509 and #2513.
 
+- **A member that a specialization synthesizes has no pattern expression to mark its calls
+  dependent.** `Pair<Throwing>`'s defaulted `==` came out deleted when `Throwing` and its
+  `operator==` were declared after the template. The trial `Sema` that completes it had the
+  point of instantiation, but argument-dependent lookup used it only for calls that the pattern's
+  analysis recorded as dependent, and a synthesized comparison has none, so lookup ran at the
+  template's own position. A gdb breakpoint on `Sema::diag` (with `YCXX_NO_DAEMON=1`) named the
+  `invalid_operands` diagnostic in a few minutes.
+  - Do: when a specialization synthesizes a member (a defaulted comparison, an implicit special
+    member), treat every call in it as dependent (`AtItem::instantiation_calls_all`), and test an
+    operand type declared after the template, with a hidden friend and with a namespace function.
+  - Learned on #295.
+
 - **An expression can fail because the declarations it calls were never admitted.** On #293,
   `new (a, 'm') int` reported "no matching function for call to 'operator new'" after the
   parser, sema and lowering for several placement arguments were done. Item analysis admitted a
@@ -1746,6 +1758,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: call the function with the out-parameter in a statement of its own, then pass the result
     and the out-parameter.
   - Learned on #285.
+
+- **Re-run an issue's "this form works" control before scoping the fix.** #2474 said
+  list-initialization dropped only a constructor *template* whose parameter needs a user-defined
+  conversion, and that an ordinary `Box(int, A)` worked. On `main` the ordinary form failed too:
+  list-initialization allowed no user-defined conversion for any constructor argument, a
+  restriction [over.best.ics]/4 imposes only on copy-initialization and a sole nested list. The
+  one-line fix also made the draft's [dcl.init.list] example 9 pass.
+  - Do: compile the issue's control case along with the failing one before reading the code, and
+    search for the narrowest flag that names the form (`constructor_argument_conversions_`).
+  - Learned on #2474.
 
 - **A predicate named after a standard term implements the whole definition, or callers patch
   around it.** `Sema::is_aggregate` ignored access, so the evaluator, parenthesized aggregate

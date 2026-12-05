@@ -59,6 +59,7 @@ struct Message {
 void render_diagnostic(std::string& out, const Message& m, std::string_view fallback,
                        bool error, bool plain, bool colors);
 Message unreadable_source_diagnostic(std::string_view path);
+void describe_lexical_diagnostic(Message& m, lex::LexDiag kind);
 
 // A function body of the unit, for an editor's position requests (#170): its item, the
 // declaration part's length (the body tree's item-relative offset) and its tree.
@@ -3629,14 +3630,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     Message m{d.at.offset, spec.severity == lex::Severity::error, pp::render_diagnostic(region, *kind, args),
               locations.at(at), 0, spec.warning};
     m.source = locations.range(at, at, false);
-    if (*kind == lex::LexDiag::multichar) {
-      m.code = "lex.multichar";
-      m.clause = "lex.ccon";
-      m.help = "use a string literal for text, or spell out the integer value if that is what you intend";
-    } else if (*kind == lex::LexDiag::too_few_arguments || *kind == lex::LexDiag::too_many_arguments) {
-      m.code = "pp.macro_arity";
-      m.clause = "cpp.replace.general";
-    }
+    describe_lexical_diagnostic(m, *kind);
     for (const auto& note : d.notes) {
       const auto note_kind = lex::lex_diag_of(note.id);
       if (!note_kind || !note.range) continue;

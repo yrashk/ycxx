@@ -1360,7 +1360,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
                           (s_.ins().names.spelling(d.name) == "operator==" || s_.ins().names.spelling(d.name) == "operator<=>") &&
                           p_->defaulted_body(k_);
   if (comparison) {
-    if (no_object || is_virtual || member_template_ || !s_.template_scopes.empty() || inst_) {
+    if (no_object || is_virtual || member_template_) {
       s_.diag(d.name_at, Diag::not_supported, Tk::kw_default);
       return false;
     }
