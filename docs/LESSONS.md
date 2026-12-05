@@ -860,6 +860,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: put per-resumption work where the suspension ends (the task that resumes the frame), not
     in the awaitable's `await_resume`.
   - Learned on #274.
+- **A missing feature can still have a measured runtime baseline.** Select positive, runnable
+  cases on the map and record their expected failures. For coroutines, check completion and
+  suspension with observable state. A header or syntax failure alone cannot verify frame behavior.
+  - Learned on #2278.
 - **macOS's `poll` does not support devices.** It flags `/dev/tty` `POLLNVAL` at once, so a TUI
   that polled the terminal and a socket fell into a blocking read and saw the socket only after
   a key.
