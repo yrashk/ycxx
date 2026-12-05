@@ -749,7 +749,7 @@ std::expected<std::vector<std::uint8_t>, std::string> scan_or_rewrite_passive_da
           if (auto r = skip_memarg(pos); !r) return std::unexpected(std::move(r.error()));
           if (pos >= expr.size()) return std::unexpected("truncated SIMD load/store lane immediate");
           ++pos;
-        } else if (*sub > 276u) {
+        } else if (*sub > 275u) {
           return std::unexpected(std::format("unsupported SIMD sub-opcode {} while remapping passive data", *sub));
         }
         copy_verbatim(inst_start, pos);
@@ -795,7 +795,7 @@ std::expected<std::vector<std::uint8_t>, std::string> scan_or_rewrite_passive_da
           if (auto a = ow::decode_uleb32(expr, pos); !a) return std::unexpected(std::move(a.error()));
           if (auto b = ow::decode_uleb32(expr, pos); !b) return std::unexpected(std::move(b.error()));
           copy_verbatim(inst_start, pos);
-        } else if (*sub == 15u || (*sub >= 26u && *sub <= 31u)) {
+        } else if (*sub == 15u || (*sub >= 26u && *sub <= 30u)) {
           copy_verbatim(inst_start, pos);
         } else if (*sub >= 20u && *sub <= 23u) {
           if (auto ht = ow::decode_sleb33(expr, pos); !ht) return std::unexpected(std::move(ht.error()));
@@ -1841,13 +1841,13 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
           } else {
             const std::uint32_t def = gidx - static_cast<std::uint32_t>(in.ic.globals.size());
             if (def >= in.mod->globals.size())
-              return obj_err(*in.obj, "global.get index out of range in init expression");
+              return std::unexpected("global.get index out of range in init expression");
             const std::uint32_t si = in.def_global_to_sym[def];
             if (si != none_idx && in.sym_to_global[si] != none_idx) {
               if (auto r = mark_global(in.sym_to_global[si]); !r) return std::unexpected(std::move(r.error()));
             } else {
               if (in.comdat_discarded.global[def])
-                return obj_err(*in.obj, "live init_expr global.get references discarded COMDAT global");
+                return std::unexpected("live init_expr global.get references discarded COMDAT global");
               mark_glob(oi, def);
             }
           }
@@ -1870,13 +1870,13 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
           } else {
             const std::uint32_t def = fidx - static_cast<std::uint32_t>(in.ic.funcs.size());
             if (def >= in.mod->functions.size())
-              return obj_err(*in.obj, "ref.func index out of range in init expression");
+              return std::unexpected("ref.func index out of range in init expression");
             const std::uint32_t si = in.def_func_to_sym[def];
             if (si != none_idx && in.sym_to_global[si] != none_idx) {
               if (auto r = mark_func_gid(in.sym_to_global[si]); !r) return std::unexpected(std::move(r.error()));
             } else {
               if (in.comdat_discarded.func[def])
-                return obj_err(*in.obj, "live init_expr ref.func references discarded COMDAT function");
+                return std::unexpected("live init_expr ref.func references discarded COMDAT function");
               mark_func(oi, def);
             }
           }
@@ -1934,17 +1934,17 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
       case work_kind::func: {
         if (auto r = visit_relocs(w.oi, inputs[w.oi].code_relocs[w.idx]); !r)
           return std::unexpected(std::move(r.error()));
-        if (inputs[w.oi].has_passive_data) {
+        if (inputs[w.oi].has_passive_data || inputs[w.oi].mod->data_count.has_value()) {
           const input_object& in = inputs[w.oi];
           auto scan = scan_or_rewrite_passive_data_refs(
               in.mod->code[w.idx].expr, false,
               [&](std::uint32_t data_idx) -> std::expected<std::uint32_t, std::string> {
                 if (data_idx >= in.mod->data.size())
-                  return obj_err(*in.obj, "memory.init/data.drop data segment index out of range");
+                  return std::unexpected("memory.init/data.drop data segment index out of range");
                 if (in.comdat_discarded.data[data_idx])
-                  return obj_err(*in.obj, "live passive data instruction references discarded COMDAT segment");
+                  return std::unexpected("live passive data instruction references discarded COMDAT segment");
                 if (in.mod->data[data_idx].mode != ow::data_mode::passive)
-                  return obj_err(*in.obj, "memory.init/data.drop targeting non-passive data segment is not supported");
+                  return std::unexpected("memory.init/data.drop targeting non-passive data segment is not supported");
                 mark_seg(w.oi, data_idx);
                 return data_idx;
               });
@@ -2100,7 +2100,8 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     }
   }
 
-  const std::uint64_t max_addr_limit = is_64 ? std::numeric_limits<std::uint64_t>::max() : (std::uint64_t{1} << 32);
+  const std::uint64_t max_addr_limit =
+      is_64 ? std::numeric_limits<std::uint64_t>::max() : std::numeric_limits<std::uint32_t>::max();
   auto check_addr = [&](std::uint64_t addr) -> std::expected<void, std::string> {
     if (addr > max_addr_limit)
       return std::unexpected("WebAssembly linear memory layout exceeds 32-bit address space");
@@ -2207,8 +2208,9 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
   }
 
   const std::uint64_t min_bytes = std::max(heap_base, opts.initial_memory);
-  // Cap wasm64 at (2^48 - 1) pages so heap_end = initial_pages * 65536 never wraps uint64_t.
-  const std::uint64_t max_pages_limit = is_64 ? ((std::uint64_t{1} << 48) - 1) : std::uint64_t{65536};
+  // Cap wasm32 at 65535 pages and wasm64 at (2^48 - 1) pages so heap_end = initial_pages * 65536
+  // never wraps the target address type (uint32_t / uint64_t) to 0.
+  const std::uint64_t max_pages_limit = is_64 ? ((std::uint64_t{1} << 48) - 1) : std::uint64_t{65535};
   const std::uint64_t initial_pages =
       (min_bytes == 0) ? 1ULL : (((min_bytes - 1) / wasm_page_size) + 1ULL);
   if (initial_pages > max_pages_limit)
@@ -2824,6 +2826,8 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
                   : out.globals[out_gidx - out_imported_globals].type.is_mutable;
           if (target_is_mut)
             return obj_err(*in.obj, "global.get in constant init expression cannot reference mutable global");
+          if (!current_glob_out_idx && out_gidx >= out_imported_globals)
+            return obj_err(*in.obj, "table init_expr global.get can only reference an imported global");
           if (current_glob_out_idx && out_gidx >= *current_glob_out_idx)
             return obj_err(*in.obj, "global.get references non-preceding global in init expression");
           return out_gidx;
@@ -3360,25 +3364,27 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     }
   }
 
-  // Rewrite passive data segment indices (memory.init / data.drop / array.new_data / array.init_data)
-  // in live functions of objects containing passive data segments, then recompute out_code_layout.
+  // Scan/rewrite passive data segment indices (memory.init / data.drop / array.new_data / array.init_data)
+  // in live functions of objects with passive data or a DataCount section, then recompute out_code_layout.
   bool any_passive_rewritten = false;
   for (std::uint32_t oi = 0; oi < inputs.size(); ++oi) {
     const input_object& in = inputs[oi];
-    if (!in.has_passive_data) continue;
+    if (!in.has_passive_data && !in.mod->data_count.has_value()) continue;
     for (std::uint32_t d = 0; d < in.mod->code.size(); ++d) {
       if (!in.func_live[d]) continue;
       auto& expr = out.code[in.func_out_def_idx[d]].expr;
       auto rewritten = scan_or_rewrite_passive_data_refs(
-          expr, true,
+          expr, in.has_passive_data,
           [&](std::uint32_t data_idx) -> std::expected<std::uint32_t, std::string> {
             if (data_idx >= in.seg_out_data_idx.size() || in.seg_out_data_idx[data_idx] == none_idx)
-              return obj_err(*in.obj, "memory.init/data.drop references dead or non-passive data segment");
+              return std::unexpected("memory.init/data.drop references dead or non-passive data segment");
             return in.seg_out_data_idx[data_idx];
           });
       if (!rewritten) return obj_err(*in.obj, rewritten.error());
-      expr = std::move(*rewritten);
-      any_passive_rewritten = true;
+      if (in.has_passive_data) {
+        expr = std::move(*rewritten);
+        any_passive_rewritten = true;
+      }
     }
   }
   if (any_passive_rewritten) {

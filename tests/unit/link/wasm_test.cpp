@@ -1864,6 +1864,177 @@ void test_hardening_regressions() {
       check(rb->data.empty(), "grouped .bss/.tbss segments remain zero-omitted from Data section");
     }
   }
+
+  // 11. [Iter3 BUG-I2-1] Table init_expr global.get can only reference an imported global (Section 4 precedes Section 6).
+  {
+    ow::module ma;
+    ma.types.push_back({{}, {ow::val_type::i32()}});
+    ma.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {}, ow::limits::make_32(0), {}, {}});
+    ma.functions = {0};
+    ma.code.push_back({{}, i32_const_expr(42)});
+    ma.globals.push_back({{ow::val_type::funcref(), false}, {0xD2, 0x00, 0x0B}});  // ref.func 0
+    ma.linking.emplace();
+    ma.linking->symbols = {
+        {ow::symbol_kind::function, binding_global, "f_target", 0, 0, 0, 0, 0},
+        {ow::symbol_kind::global, binding_global, "g_ref", 0, 0, 0, 0, 0},
+    };
+
+    ow::module mb;
+    mb.types.push_back({{}, {}});
+    mb.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {}, ow::limits::make_32(0), {}, {}});
+    mb.imports.push_back({"env", "g_ref", ow::external_kind::global, 0, {}, {}, {ow::val_type::funcref(), false}, {}});
+    mb.functions = {0};
+    mb.code.push_back({{}, {0x0B}});
+    mb.tables.push_back({ow::val_type::funcref(), ow::limits::make_32(2), bytes{0x23, 0x00, 0x0B}});
+    mb.linking.emplace();
+    mb.linking->symbols = {
+        {ow::symbol_kind::global, binding_global | undefined, "", 0, 0, 0, 0, 0},
+        {ow::symbol_kind::table, binding_global | no_strip, "my_tab", 0, 0, 0, 0, 0},
+        {ow::symbol_kind::function, binding_global, "_start", 0, 0, 0, 0, 0},
+    };
+
+    auto oa = make_obj("tab_init_a.o", false, std::move(ma));
+    auto ob = make_obj("tab_init_b.o", false, std::move(mb));
+
+    auto r_def = lw::link(std::array{oa, ob});
+    check(!r_def.has_value() &&
+              r_def.error().find("table init_expr global.get can only reference an imported global") != std::string::npos,
+          "table init_expr global.get targeting cross-object defined global rejected cleanly");
+
+    lw::options host_opts;
+    host_opts.allow_undefined = true;
+    auto r_imp = link_and_decode(std::array{ob}, host_opts);
+    check(r_imp.has_value(), "table init_expr global.get targeting host-imported immutable global succeeds");
+    if (r_imp) {
+      check(count_imported_kind(*r_imp, ow::external_kind::global) == 1,
+            "host-imported global emitted in Import section");
+      check(r_imp->tables.size() == 1 && r_imp->tables[0].init_expr == bytes{0x23, 0x00, 0x0B},
+            "table init_expr keeps global.get 0 referencing imported global");
+    }
+  }
+
+  // 12. [Iter3 BUG-I2-2 & POLISH-I2-1] Active-only object with DataCount + memory.init/data.drop rejected with single prefix.
+  {
+    auto make_active_dc_obj = [&](std::string name, bytes body) {
+      ow::module m;
+      m.types.push_back({{}, {}});
+      m.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {}, ow::limits::make_32(0), {}, {}});
+      m.functions = {0};
+      m.code.push_back({{}, std::move(body)});
+      m.data_count = 2;
+      m.data.push_back({ow::data_mode::active_mem0, 0, i32_const_expr(0), {1, 2, 3, 4}});
+      m.data.push_back({ow::data_mode::active_mem0, 0, i32_const_expr(4), {5, 6, 7, 8}});
+      m.linking.emplace();
+      m.linking->segments = {
+          {".rodata.r", 2, ow::segment_flags::retain},
+          {".data.d", 2, ow::segment_flags::retain},
+      };
+      m.linking->symbols = {{ow::symbol_kind::function, binding_global, "_start", 0, 0, 0, 0, 0}};
+      return make_obj(std::move(name), false, std::move(m));
+    };
+
+    auto o_mi = make_active_dc_obj("active_dc.o", {0x41, 0x00, 0x41, 0x00, 0x41, 0x00, 0xFC, 0x08, 0x01, 0x00, 0x0B});
+    auto r_mi = lw::link(std::array{o_mi});
+    check(!r_mi.has_value(), "active-only object with DataCount + memory.init 1 0 rejected cleanly");
+    if (!r_mi) {
+      check(r_mi.error().starts_with("active_dc.o: ") &&
+                r_mi.error().find("active_dc.o: active_dc.o:") == std::string::npos,
+            "passive-data diagnostic has single filename prefix (no double obj_err)");
+    }
+
+    auto o_dd = make_active_dc_obj("active_dd.o", {0xFC, 0x09, 0x01, 0x0B});
+    auto r_dd = lw::link(std::array{o_dd});
+    check(!r_dd.has_value(), "active-only object with DataCount + data.drop 1 rejected cleanly");
+    if (!r_dd) {
+      check(r_dd.error().starts_with("active_dd.o: ") &&
+                r_dd.error().find("active_dd.o: active_dd.o:") == std::string::npos,
+            "data.drop diagnostic has single filename prefix");
+    }
+  }
+
+  // 13. [Iter3 BUG-I2-3] wasm32 0xFFFFFFFF / 0x100000000 / 65536-page wrap prevention.
+  {
+    auto o32 = make_simple_fn_obj("wrap32.o", "f", 1, binding_global, false);
+    {
+      lw::options opts;
+      opts.no_entry = true;
+      opts.stack_size = 0xFFFFFFFFULL;
+      check(!lw::link(std::array{o32}, opts).has_value(), "wasm32 rejects --stack-size=0xFFFFFFFF");
+    }
+    {
+      lw::options opts;
+      opts.no_entry = true;
+      opts.stack_size = 0x100000000ULL;
+      check(!lw::link(std::array{o32}, opts).has_value(), "wasm32 rejects --stack-size=0x100000000");
+    }
+    {
+      lw::options opts;
+      opts.no_entry = true;
+      opts.stack_first = false;
+      opts.stack_size = 0;
+      opts.global_base = 0xFFFFFFFFULL;
+      opts.exports = {"__heap_base"};
+      check(!lw::link(std::array{o32}, opts).has_value(),
+            "wasm32 rejects --no-stack-first --stack-size=0 --global-base=0xFFFFFFFF");
+    }
+    {
+      lw::options opts;
+      opts.no_entry = true;
+      opts.stack_size = 0xFFFF0010ULL;  // requires 65536 pages -> heap_end would wrap i32 to 0
+      check(!lw::link(std::array{o32}, opts).has_value(), "wasm32 rejects 65536-page stack layout");
+    }
+    {
+      lw::options opts;
+      opts.no_entry = true;
+      opts.initial_memory = 0x100000000ULL;
+      check(!lw::link(std::array{o32}, opts).has_value(), "wasm32 rejects initial_memory=65536 pages");
+    }
+    {
+      lw::options opts;
+      opts.no_entry = true;
+      opts.max_memory = 0x100000000ULL;
+      check(!lw::link(std::array{o32}, opts).has_value(), "wasm32 rejects max_memory=65536 pages");
+    }
+    {
+      lw::options opts;
+      opts.no_entry = true;
+      opts.stack_first = false;
+      opts.stack_size = 0;
+      opts.global_base = 0x10000ULL;
+      opts.initial_memory = 0xFFFF0000ULL;
+      opts.max_memory = 0xFFFF0000ULL;
+      opts.exports = {"__heap_end"};
+      auto r_ok = link_and_decode(std::array{o32}, opts);
+      check(r_ok.has_value(), "wasm32 accepts 65535-page boundary without wraparound");
+      if (r_ok) {
+        check(r_ok->memories.size() == 1 && r_ok->memories[0].min == 65535 && r_ok->memories[0].max == 65535,
+              "wasm32 65535-page boundary encodes min=max=65535");
+        check(exported_global_value(*r_ok, "__heap_end") == static_cast<std::int32_t>(0xFFFF0000U),
+              "wasm32 __heap_end at 65535 pages equals 0xFFFF0000 (non-zero)");
+      }
+    }
+  }
+
+  // 14. [Iter3 Rev2-P2-1] Unassigned SIMD 0xFD 276 and GC 0xFB 31 rejected cleanly by passive-data scanner.
+  {
+    auto make_op_obj = [&](std::string name, bytes body) {
+      ow::module m;
+      m.types.push_back({{}, {}});
+      m.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {}, ow::limits::make_32(0), {}, {}});
+      m.functions = {0};
+      m.code.push_back({{}, std::move(body)});
+      m.data_count = 0;
+      m.linking.emplace();
+      m.linking->symbols = {{ow::symbol_kind::function, binding_global, "_start", 0, 0, 0, 0, 0}};
+      return make_obj(std::move(name), false, std::move(m));
+    };
+
+    auto o_fd = make_op_obj("bad_fd276.o", {0xFD, 0x94, 0x02, 0x0B});  // 0xFD 276 (ULEB128: 0x94 0x02)
+    check(!lw::link(std::array{o_fd}).has_value(), "unassigned SIMD 0xFD 276 rejected cleanly");
+
+    auto o_fb = make_op_obj("bad_fb31.o", {0xFB, 0x1F, 0x0B});  // 0xFB 31
+    check(!lw::link(std::array{o_fb}).has_value(), "unassigned GC 0xFB 31 rejected cleanly");
+  }
 }
 
 // ============================================================================
