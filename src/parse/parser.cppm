@@ -66,7 +66,7 @@ struct DeclSpec {
   Tk class_key = Tk::eof;
   NameId class_name{};
   u32 class_at = 0;
-  bool defined_class = false;  // a class-specifier: a local class ([class.local])
+  bool defined_local_type = false;  // a local class or enumeration specifier
   bool ok = true;
 };
 
@@ -787,14 +787,14 @@ public:
   // What an elaborated-type-specifier naming no declared class does: at namespace scope it
   // declares the class ([basic.scope.pdecl]); set by the owner where that applies.
   std::function<std::optional<QualType>(NameId, Tk, u32)> declare_class;
-  // A local class's class-specifier at region token `index` ([class.local]), which the splitter cut
-  // as an item of its own: whether there is one; then its type, none after an error, and the
-  // index past its `}`. Set by the owner of a block.
-  struct LocalClass {
+  // A local type's specifier at region token `index`, which the splitter cut as an item of its
+  // own: whether there is one, its type (none after an error), and the index past its `}`.
+  // Set by the owner of a block.
+  struct LocalType {
     std::optional<QualType> type;
     u32 end = 0;
   };
-  std::function<std::optional<LocalClass>(u32)> define_class;
+  std::function<std::optional<LocalType>(u32)> define_class, define_enum;
 
   // decl-specifier-seq ([dcl.spec.general]) with the simple-type-specifiers of [dcl.type.simple],
   // class names and elaborated-type-specifiers ([dcl.type.elab]), and the cv-qualifiers.
@@ -994,6 +994,20 @@ public:
       case Tk::kw_constinit: once(d.is_constinit, k); break;
       case Tk::kw_typedef: once(d.is_typedef, k); break;
       case Tk::kw_enum:
+        if (define_enum) {
+          const u32 at = pos();
+          if (auto local = define_enum(index())) {
+            seek(local->end);
+            d.defined_local_type = true;
+            if (!local->type || any_type()) {
+              if (local->type) s_->diag(at, Diag::conflicting_specifiers, k);
+              d.ok = false;
+              goto done;
+            }
+            cls = *local->type;
+            continue;
+          }
+        }
         if (qualified_ahead(1)) {
           const u32 at = pos();
           const auto diags = s_->diag_count();
@@ -1075,7 +1089,7 @@ public:
               goto done;
             }
             cls = *local->type;
-            d.defined_class = true;
+            d.defined_local_type = true;
             continue;
           }
         }
@@ -7793,7 +7807,7 @@ public:
         bump();
         bump();
         bump();
-        if (auto ns = namespace_spec()) s_->namespace_alias(alias, *ns);
+        if (auto ns = namespace_spec()) s_->namespace_alias(alias, *ns, begin + 1);
         expect(Tk::semi);
         return s_->node(ast::ExprStmt{}, begin, pos());
       }
@@ -9224,8 +9238,19 @@ public:
       skip_to_semi();
       return {NodeId::none, begin, pos()};
     }
-    // A local class's definition may declare nothing else ([dcl.pre]/5).
-    if (spec.defined_class && spec.ok && accept(Tk::semi)) return s_->node(ast::ExprStmt{}, begin, pos());
+    // A local type definition may omit its declarators if it introduces a name ([dcl.pre]/5).
+    if (spec.defined_local_type && is(Tk::semi)) {
+      if (spec.ok && s_->types().is_enum(spec.type)) {
+        const auto* enumeration = s_->enum_rec(s_->types().enum_of(spec.type));
+        if (enumeration && enumeration->enumerators.empty()) {
+          s_->diag(pos(), Diag::expected_declarator);
+          spec.ok = false;
+        }
+      }
+      bump();
+      if (!spec.ok) return {NodeId::none, begin, pos()};
+      return s_->node(ast::ExprStmt{}, begin, pos());
+    }
     if (spec.is_typedef) {
       // Block-scope typedef-names ([dcl.typedef]).
       do {

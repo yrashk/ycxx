@@ -852,8 +852,10 @@ public:
     // [basic.scope.block]/2: nor a parameter's, a for-init-statement's or a condition's name in
     // the outermost block of the guarded substatement.
     bool guarded = scopes_.size() >= 2 && !guarded_.empty() && guarded_.back() == scopes_.size() - 2 &&
-                   std::ranges::any_of(scopes_[guarded_.back()], [&](const auto& p) { return p.first == name; });
+                   (std::ranges::any_of(scopes_[guarded_.back()], [&](const auto& p) { return p.first == name; }) ||
+                    block_enumerator(name, guarded_.back(), /*declared_here=*/true));
     if (guarded || std::ranges::any_of(scopes_.back(), [&](const auto& p) { return p.first == name; }) ||
+        block_enumerator(name, depth, /*declared_here=*/true) ||
         std::ranges::any_of(block_aliases_, [&](const BlockAlias& a) { return a.depth == depth && a.name == name; }) ||
         std::ranges::any_of(block_types_, [&](const BlockType& t) {
           return t.depth == depth && t.name == name && types().canonical(t.type) != types().canonical(type);
@@ -1215,7 +1217,16 @@ public:
   }
   // `using enum E;` in a block ([enum.udecl]): E's enumerators are found in this scope.
   void using_enum(QualType t, u32 at_, std::optional<NameId> name = std::nullopt) {
-    if (const auto enumeration = using_enum_target(t, at_, name)) using_enums_.push_back({scopes_.size() - 1, *enumeration});
+    if (const auto enumeration = using_enum_target(t, at_, name)) {
+      const std::size_t depth = scopes_.size() - 1;
+      if (const EnumRec* record = enum_rec(*enumeration))
+        for (const EnumeratorRec& enumerator : record->enumerators)
+          if (block_enumerator(enumerator.name, depth, /*declared_here=*/true, *enumeration)) {
+            diag(at_, Diag::conflicting_declaration, enumerator.name);
+            return;
+          }
+      using_enums_.push_back({depth, *enumeration});
+    }
   }
   void replay_block_using(NameId name, std::vector<ast::DeclSema> decls, std::optional<std::size_t> type_index) {
     block_usings_.push_back({scopes_.size() - 1, name, std::move(decls), type_index});
@@ -2631,7 +2642,11 @@ public:
     return r;
   }
   void using_declaration(const Scope& s, NameId n, u32 at_);
-  void namespace_alias(NameId n, EntityId ns) { block_aliases_.push_back({scopes_.size() - 1, n, ns}); }
+  void namespace_alias(NameId n, EntityId ns, u32 at) {
+    const std::size_t depth = scopes_.size() - 1;
+    if (block_enumerator(n, depth, /*declared_here=*/true)) diag(at, Diag::redeclared_local, n);
+    else block_aliases_.push_back({depth, n, ns});
+  }
 
   // A type nested in a class: `C::T` ([class.mem], [basic.lookup.qual]).
   std::optional<QualType> nested_type(NameId cls, NameId name) {
@@ -3188,6 +3203,38 @@ public:
   }
   std::size_t scope_depth() const { return scopes_.size(); }
 
+  bool block_enumerator(NameId name, std::size_t depth, bool declared_here,
+                        EntityId except = EntityId::none) {
+    for (const auto& [scope, enumeration] : using_enums_) {
+      if (scope != depth || enumeration == except) continue;
+      // Local enum types carry their lexical discriminator; other enum bindings are imports.
+      if (declared_here && w_->entities.rec(enumeration).head == Fp128{}) continue;
+      if (const EnumRec* record = enum_rec(enumeration);
+          record && std::ranges::contains(record->enumerators, name, &EnumeratorRec::name))
+        return true;
+    }
+    return false;
+  }
+
+  void check_local_enumerator(NameId name, u32 at) {
+    const std::size_t depth = scopes_.size() - 1;
+    if (std::ranges::contains(scopes_.back(), name, [](const auto& local) { return local.first; }) ||
+        block_enumerator(name, depth, /*declared_here=*/false) ||
+        std::ranges::any_of(block_aliases_, [&](const BlockAlias& a) { return a.depth == depth && a.name == name; }) ||
+        std::ranges::any_of(block_types_, [&](const BlockType& t) { return t.depth == depth && t.name == name && !t.is_tag; }) ||
+        std::ranges::any_of(block_usings_, [&](const BlockUsing& u) {
+          return u.depth == depth && u.name == name && !std::ranges::all_of(u.decls, is_non_template_tag);
+        }) ||
+        (depth > 0 && !guarded_.empty() && guarded_.back() == depth - 1 &&
+         (std::ranges::contains(scopes_[depth - 1], name, [](const auto& local) { return local.first; }) ||
+          block_enumerator(name, depth - 1, /*declared_here=*/true))))
+      diag(at, Diag::conflicting_declaration, name);
+  }
+
+  void introduce_local_enum(EntityId enumeration) {
+    using_enums_.push_back({scopes_.size() - 1, enumeration});
+  }
+
   // Declares a block-scope variable or a parameter in the innermost scope ([basic.scope.block]).
   // A name may not be redeclared in its scope, nor in the outermost block of a function body
   // when it names a parameter ([basic.scope.param]).
@@ -3201,6 +3248,7 @@ public:
     if (name != no_name() && check) {
       const std::size_t depth = scopes_.size() - 1;
       bool clash = std::ranges::any_of(scopes_.back(), [&](auto& p) { return p.first == name; }) ||
+                   block_enumerator(name, depth, /*declared_here=*/true) ||
                    std::ranges::any_of(block_types_, [&](auto& t) { return t.depth == depth && t.name == name; }) ||
                    std::ranges::any_of(block_usings_, [&](const BlockUsing& used) {
                      return used.depth == depth && used.name == name &&
@@ -3209,7 +3257,8 @@ public:
                             });
                    });
       if (scopes_.size() >= 2 && !guarded_.empty() && guarded_.back() == scopes_.size() - 2)
-        clash = clash || std::ranges::any_of(scopes_[guarded_.back()], [&](auto& p) { return p.first == name; });
+        clash = clash || std::ranges::any_of(scopes_[guarded_.back()], [&](auto& p) { return p.first == name; }) ||
+                block_enumerator(name, guarded_.back(), /*declared_here=*/true);
       if (clash) diag(at, Diag::redeclared_local, name);
     }
     u32 index = static_cast<u32>(locals_.size());
@@ -4690,7 +4739,7 @@ public:
   // named without an object there is ill-formed ([expr.prim.this]/3, [expr.prim.id.general]/2).
   bool implicit_object_forbidden = false;
 
-  // [basic.scope.enum]: earlier enumerators hide names in the enclosing class.
+  // [basic.scope.enum]: earlier enumerators hide names in the enclosing class or block.
   const OwnDecl* earlier_nested_enumerator(NameId name) const {
     if (!nested_enum_members_begin) return nullptr;
     const auto enumerators = std::span(own).subspan(*nested_enum_members_begin);
@@ -4752,7 +4801,7 @@ public:
   // the local classes, each followed by the classes of its function ([basic.lookup.unqual]).
   std::optional<Ex> outer_block_value(NameId name, u32 begin, u32 end, bool callee) {
     EntityId last = outermost_class(current_class);
-    for (const OuterBlock* b = outer(); b && is_local_class(last); b = b->outer.get()) {
+    for (const OuterBlock* b = outer(); b && (last == EntityId::none || is_local_class(last)); b = b->outer.get()) {
       if (auto r = outer_block_expr(*b, name, begin, end, callee)) return r;
       last = EntityId::none;
       for (EntityId k = b->cls; k != EntityId::none; k = enclosing_class(k)) {
@@ -8688,7 +8737,7 @@ private:
   std::map<u32, Bound> bound_;                        // by draft bound-member Member
   std::set<u32> deleted_;                             // deleted functions named so far
   std::map<u32, std::vector<NodeId>> defaults_;       // by a function's DeclRef: the default arguments its lookup found
-  std::vector<std::pair<std::size_t, EntityId>> using_enums_;  // (scope depth, enumeration)
+  std::vector<std::pair<std::size_t, EntityId>> using_enums_;  // imported or declared here: (scope depth, enum)
   struct BlockUsing {
     std::size_t depth;
     NameId name;

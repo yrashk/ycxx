@@ -241,9 +241,8 @@ public:
         x.ns_of[k] = ns ? x.inner_of[p] : x.ns_of[p];
         x.namespace_visibility[k] = x.namespace_visibility[p];
       }
-      // A local class's names are in a level of its own, inside its function's namespace: no
-      // lookup from outside its block finds them by name ([class.local]); its members' lookups
-      // reach the namespace past it.
+      // A local type's names are in a level of its own, inside its function's namespace. No lookup
+      // outside its block finds them by name; lookup from the item reaches the namespace past it.
       if (its[k].local_owner != items::none) {
         x.in_class[k] = false;
         // Named by its id, not its position: an edit elsewhere changes no item's level.
@@ -547,7 +546,12 @@ public:
     std::shared_ptr<const sema::OuterBlock> block;
   };
   std::map<u32, LocalClass> local_classes_;
-  std::set<u32> local_owners_analysed_;  // the items whose analysis `local_class` asked for
+  struct LocalEnum {
+    std::shared_ptr<const sema::OuterBlock> block;
+    u32 ordinal;
+  };
+  std::map<u32, LocalEnum> local_enums_;
+  std::set<u32> local_owners_analysed_;  // the items whose analysis a local type asked for
   std::set<EntityId> local_declared_;     // local classes an elaborated-type-specifier declared
   // A local class's entity: its function's `ordinal`-th local class of its name.
   EntityId local_class_entity(sema::Sema& s, EntityId scope, NameId name, u32 ordinal, bool pattern) {
@@ -587,21 +591,23 @@ public:
   u32 local_class_item(u32 k) const {
     if (k >= items_->items.size()) return items::none;  // a point past the items (`end()`)
     for (; k != items::none; k = items_->items[k].parent)
-      if (items_->items[k].local_owner != items::none) return k;
+      if (items_->items[k].local_owner != items::none && items_->items[k].kind == ItemKind::class_def) return k;
     return items::none;
   }
-  // Local class item `k`'s record. Its block, the body or declaration part of the item that owns
-  // it, is analysed first: its analysis defines the class.
-  const LocalClass* local_class(u32 k) {
-    if (auto it = local_classes_.find(k); it != local_classes_.end()) return &it->second;
-    const u32 owner = items_->items[k].local_owner;
-    // Once: an owner whose analysis does not reach the class (an error before it) defines none.
-    if (!local_owners_analysed_.insert(owner).second) return nullptr;
+  // Once: an owner whose analysis does not reach a local type (an error before it) defines none.
+  void analyze_local_owner(u32 owner) {
+    if (!local_owners_analysed_.insert(owner).second) return;
     if (items_->items[owner].kind == ItemKind::declaration) {
       if (std::ranges::find(running_, owner) == running_.end()) item_sema(owner);
     } else if (std::ranges::none_of(running_bodies_, [&](const Running& r) { return r.item == owner; })) {
       analyze_body(owner);
     }
+  }
+  // Local class item `k`'s record. Its block, the body or declaration part of the item that owns
+  // it, is analysed first: its analysis defines the class.
+  const LocalClass* local_class(u32 k) {
+    if (auto it = local_classes_.find(k); it != local_classes_.end()) return &it->second;
+    analyze_local_owner(items_->items[k].local_owner);
     auto it = local_classes_.find(k);
     return it == local_classes_.end() ? nullptr : &it->second;
   }
@@ -622,7 +628,8 @@ public:
     const LocalClass* local = local_class(l);
     return local ? local->block : nullptr;
   }
-  std::optional<Parser::LocalClass> define_local_class(u32 owner, u32 index, sema::Sema& s, u32 at);
+  std::optional<Parser::LocalType> define_local_class(u32 owner, u32 index, sema::Sema& s, u32 at);
+  std::optional<Parser::LocalType> define_local_enum(u32 owner, u32 index, sema::Sema& s, u32 at);
 
   // `visible_decls(::, name, at item)` (§B2): the global-namespace declarations of `name` in the
   // items before `item`, and in `item` itself when `self`.
@@ -4451,6 +4458,11 @@ public:
       s_.template_args = block->template_args;
       s_.outer_block = std::move(block);
     }
+    if (const auto local = p_->local_enums_.find(item); local != p_->local_enums_.end()) {
+      s_.outer_block = local->second.block;
+      s_.current_function = local->second.block->function;
+      q_.at_point = p_->complete_class_point(it_->local_owner);
+    }
     if (inst_) s_.template_args = inst_->args;
     // A local class in a lambda of the declaration's initializer ([class.local]).
     ps_.define_class = [this](u32 index) { return p_->define_local_class(k_, index, s_, index - it_->begin); };
@@ -5966,8 +5978,12 @@ private:
 
 const Result<ast::ItemSema>& Program::item_sema(u32 item) {
   // A local class's items after its block's analysis, which defines the class first.
-  if (!item_cells_[item])
+  if (!item_cells_[item]) {
     if (const u32 l = local_class_item(item); l != items::none) local_class(l);
+    const items::Item& it = items_->items[item];
+    if (it.kind == ItemKind::enum_def && it.local_owner != items::none && !local_enums_.contains(item))
+      analyze_local_owner(it.local_owner);
+  }
   if (!item_cells_[item]) {
     // A cycle is an internal error (§A2).
     contract_assert(std::ranges::find(running_, item) == running_.end());
@@ -5984,12 +6000,12 @@ const Result<ast::ItemSema>& Program::item_sema(u32 item) {
 // analysed by `s` ([class.local], docs/design/local-classes.md): its entity is local to the function
 // (or lambda) whose block it is in, numbered among that function's local classes of its name; its
 // name is declared in the block; then the class is defined, as its item.
-std::optional<Parser::LocalClass> Program::define_local_class(u32 owner, u32 index, sema::Sema& s, u32 at) {
+std::optional<Parser::LocalType> Program::define_local_class(u32 owner, u32 index, sema::Sema& s, u32 at) {
   u32 c = items::none;
   for (u32 m : items_->items[owner].members)
     if (items_->items[m].local_owner == owner && items_->items[m].begin == index) c = m;
   if (c == items::none) return std::nullopt;
-  Parser::LocalClass out{std::nullopt, items_->items[c].end};
+  Parser::LocalType out{std::nullopt, items_->items[c].end};
   auto block = std::make_shared<sema::OuterBlock>(s.outer_block_here());
   const EntityId scope = block->function;
   if (scope == EntityId::none) {
@@ -8636,6 +8652,9 @@ public:
     // A class-specifier in the body: a local class ([class.local]).
     ps_.define_class = [this](u32 index) {
       return p_->define_local_class(k_, index, s_, index - (it_->begin + begin()));
+    };
+    ps_.define_enum = [this](u32 index) {
+      return p_->define_local_enum(k_, index, s_, index - (it_->begin + begin()));
     };
     ps_.declare_class = [this](NameId n, Tk key, u32 at) { return p_->declare_local_class(s_, n, key, at); };
     if (!inst_ && generic_) static_cast<AtItem&>(*q_).generic_at_end = true;
