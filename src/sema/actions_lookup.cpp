@@ -2729,7 +2729,8 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     return node(ast::ExplicitDestroy{info, EntityId::none, at(object, begin)}, begin, end, info);
   }
   if (!require_complete(type, op_at)) return fail;
-  EntityId owner = types().class_of(type);
+  const EntityId receiver = types().class_of(type);
+  EntityId owner = receiver;
   if (qualified && !same_unqualified(*nominated, type)) {
     int paths = 0;
     if (!types().is_class(*nominated) || !base_path(owner, types().class_of(*nominated), paths)) {
@@ -2769,7 +2770,24 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     diag(name_at, Diag::object_unusable_destructor, type);
     return fail;
   }
-  if (!check_destructor_access(type, name_at) || !require_supported_virtual_layout(type, name_at)) return fail;
+  // [class.protected]: check the class of the receiver before base adjustment.
+  // A member or friend of a derived class can destroy its base through an
+  // object of that derived class or one of its subclasses.
+  const auto receiver_grants_access = [&](this auto&& visit, EntityId candidate) -> bool {
+    if (candidate == owner) return false;
+    int paths = 0;
+    if (!base_path(candidate, owner, paths)) return false;
+    if (accessible(candidate, ast::Access::private_)) return true;
+    const ClassRec* candidate_record = class_rec(candidate);
+    return candidate_record && std::ranges::any_of(candidate_record->bases, [&](const BaseRec& edge) {
+      return visit(edge.cls);
+    });
+  };
+  const bool protected_receiver = owner != receiver &&
+      record->access_of(record->destructor_declaration()) == ast::Access::protected_ &&
+      receiver_grants_access(receiver);
+  if (!check_destructor_access(type, name_at, Diag::object_unusable_destructor, protected_receiver) ||
+      !require_supported_virtual_layout(type, name_at)) return fail;
   if (!arrow) {
     if (!object.glvalue()) object = materialize(object, type, false);
     if (!object.ok()) return fail;

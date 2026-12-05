@@ -19,3 +19,28 @@ void class_mismatch(Base* object, Hidden* hidden, Ambiguous* ambiguous) {
   hidden->Base::~Base(); //! error
   ambiguous->Base::~Base(); //! error
 }
+
+struct Protected {
+protected:
+  ~Protected() {}
+};
+struct More;
+struct Sibling;
+struct Derived : Protected {
+  void accepted(Derived*, More*);
+  void rejected(Protected*, Sibling*);
+  friend void friend_call(More*);
+};
+struct More : Derived {};
+struct Sibling : Protected {};
+
+void Derived::accepted(Derived* derived, More* more) {
+  derived->Protected::~Protected();
+  more->Protected::~Protected();
+}
+void friend_call(More* more) { more->Protected::~Protected(); }
+
+void Derived::rejected(Protected* base, Sibling* sibling) {
+  base->Protected::~Protected(); //! error
+  sibling->Protected::~Protected(); //! error
+}
