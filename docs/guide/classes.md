@@ -66,7 +66,8 @@ friend operators are errors to select.
 
 On macOS:
 
-- A non-template class can default `operator==` and `operator<=>` as a member or a friend.
+- A class or a class template can default `operator==` and `operator<=>` as a member or a friend.
+  Each specialization of a class template has its own: deleted, or noexcept, as its members require.
 - A defaulted `auto operator<=>` returns the common comparison category.
 - `a <=> b` works on arithmetic, enumeration and object pointer operands and with a
   user-declared `operator<=>`.
@@ -266,6 +267,11 @@ aggregate can use call-free default member initializers that read the initialize
 with no written default member initializer are value-initialized.
 [#301](https://github.com/yrashk/ycxx/issues/301)
 
+A class with a private or protected data member, or a private or protected base, is not an
+aggregate, as [dcl.init.aggr]/1 says, and `__is_aggregate` reports so. Without a user-declared
+constructor, `N n{}` value-initializes it, `N m{n}` copies it, and `N n{1}` is an error.
+[#2531](https://github.com/yrashk/ycxx/issues/2531)
+
 Constant aggregates with base classes, such as `inline constexpr` function objects deriving from
 their callable (libycxx's ranges algorithm objects), have their bases and members in static
 storage. [#1874](https://github.com/yrashk/ycxx/issues/1874)
@@ -313,7 +319,8 @@ Calling conversion functions:
 - Conversion functions inherited from a base class, virtual bases included, are candidates too,
   so a stream tests as bool through `basic_ios`'s `explicit operator bool` (`if (os << x)`,
   `!os`; input streams still need [#1892](https://github.com/yrashk/ycxx/issues/1892)).
-- Direct-initialization (`V v(s);`, `V(s)`) converts a constructor's argument through a
+- Direct-initialization (`V v(s);`, `V(s)`) and list-initialization (`V v{s, 1};`,
+  `V v = {s, 1};`) convert a constructor's argument through a converting constructor or a
   conversion function, so `std::string_view v(str)` and `std::string`'s `==` work. A class
   template specialization target, such as `view<char>`, converts by value, by reference or as a
   non-deduced operand, through its converting constructors or the source's conversion function.
@@ -322,7 +329,7 @@ References bound directly to a conversion function's result and explicit convers
 templates are not supported yet.
 [#339](https://github.com/yrashk/ycxx/issues/339) [#1468](https://github.com/yrashk/ycxx/issues/1468)
 [#1761](https://github.com/yrashk/ycxx/issues/1761) [#340](https://github.com/yrashk/ycxx/issues/340) [#1723](https://github.com/yrashk/ycxx/issues/1723)
-[#1724](https://github.com/yrashk/ycxx/issues/1724) [#1891](https://github.com/yrashk/ycxx/issues/1891)
+[#1724](https://github.com/yrashk/ycxx/issues/1724) [#1891](https://github.com/yrashk/ycxx/issues/1891) [#2474](https://github.com/yrashk/ycxx/issues/2474)
 
 A member access can name a non-template conversion function by its conversion-function-id,
 `x.operator T()` or `p->operator T()`, including in a requires-expression with a dependent object
@@ -457,15 +464,22 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
   calls reach the final overrider through the shared subobject, calls during construction and
   destruction use the base being built or torn down, and GCC and Clang classes can derive from
   them. A function with two final overriders is an error.
+- A class with virtual bases has GCC's and Clang's layout as a member or a base, with or without
+  [[no_unique_address]]: an empty subobject of one of its virtual bases never shares an address
+  with another of the same type ([#2542](https://github.com/yrashk/ycxx/issues/2542)).
 - Their implicit copy and move assignments assign each direct base, virtual ones included, then
   each member, as GCC and Clang do: a virtual base shared by two direct bases is assigned twice.
-- A class with a virtual base that is also its direct nonvirtual base is not constructed
-  natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
+- A class can have a direct nonvirtual base that is also one of its virtual bases, as in
+  `struct D : A, B {}` with `struct B : virtual A {}`. Each `A` is constructed, copied and
+  destroyed as GCC and Clang do. When that base is polymorphic or has virtual bases of its own,
+  the class is not constructed natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
 - Not supported yet with virtual bases: a nearly empty virtual base as a primary base
   ([#2492](https://github.com/yrashk/ycxx/issues/2492)), covariant return types
   ([#2491](https://github.com/yrashk/ycxx/issues/2491)) and implicit virtual assignment
-  operators ([#2493](https://github.com/yrashk/ycxx/issues/2493)). In `-fcompat=gcc` mode the
-  construction tables still have Clang's shape ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
+  operators ([#2493](https://github.com/yrashk/ycxx/issues/2493)).
+- The construction tables a VTT points into have GCC's shape under `-fcompat=gcc` and Clang's
+  otherwise, so each mode's objects match the oracle's
+  ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
 
 [#310](https://github.com/yrashk/ycxx/issues/310) · [#1780](https://github.com/yrashk/ycxx/issues/1780)
 

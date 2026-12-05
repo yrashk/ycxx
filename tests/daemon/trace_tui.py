@@ -22,6 +22,8 @@ The model behind the frames is unit-tested (`unit.trace`); this checks the termi
 import base64, fcntl, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
+from diagnostics import POLICIES_INCLUDE, POLICY_BUDGET
+
 failures = []
 
 
@@ -294,6 +296,25 @@ def main(ycxx):
     status, cooked = t.wait()
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the promoted warning returns the compile error and restores the terminal')
+
+    (scope / 'budget.cpp').write_text(POLICY_BUDGET)
+    t = Tui(ycxx, scope, env, 'budget.cpp', size=(45, 205),
+            options=('-fcheck-policies', '-I', str(POLICIES_INCLUDE)))
+    check(t.read_until(lambda o: b'the build has ended' in o), 'the policy failure ends the build')
+    t.send(b'x')
+
+    def budget_is_visible(out):
+        frame = Tui.frame_of(out)
+        return (any('\x1b[1;31m' in line and 'allows at most 1 use' in line for line in frame)
+                and any('\x1b[1;36m' in line and 'limit comes from this effect contract' in line for line in frame)
+                and any('\x1b[1;32m' in line and 'reduce the effect uses' in line for line in frame))
+
+    check(t.read_until(budget_is_visible, timeout=15),
+          f'policy budget shows the error, contract and help in color: {plain_lines(t.last_frame())}')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the policy failure returns the compile error and restores the terminal')
 
     for sig in (signal.SIGTERM, signal.SIGABRT):
         t = Tui(ycxx, scope, env)

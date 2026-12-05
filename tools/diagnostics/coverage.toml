@@ -1,0 +1,80 @@
+baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
+reviewed = ["src/lex/literal.cppm:547:13 catalog-use"]
+
+[[route]]
+name = "lex.multichar"
+anchors = ["src/lex/literal.cppm:547:13 catalog-use"]
+
+[[route.verification]]
+commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert b': error: multicharacter' in compile_file('syntax.cpp', '-Werror')'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
+regression = "tests/daemon/trace.py"
+assertion = '''check(expected in detail and warning_source in detail and '^~~~' in detail and '[lex.ccon]' in detail,'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''error-origin navigation shows the promoted warning in color'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "parser.missing_class_semicolon"
+anchors = ["src/parse/parser.cppm:185:47 catalog-use"]
+
+[[route.verification]]
+commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert b"insert ';' at syntax.cpp:2:29" in syntax and b"[dcl.pre]" in syntax'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert edit == {'range': {'start': at, 'end': at}, 'newText': ';'}, edit'''
+surfaces = ["lsp"]
+
+[[route]]
+name = "pp.macro_arity.extra_argument"
+anchors = ["src/pp/unit.cppm:727:64 catalog-use"]
+
+[[route.verification]]
+commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert f'invocation.hpp:1:16: error: {MESSAGE}' in report and '^~~' in report'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert error['range'] == {'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert any(e.get('kind') == 'TuFront' and 'macro defined here' in e.get('errors', '') for e in events)'''
+surfaces = ["json"]
+
+[[route]]
+name = "pp.macro_arity.empty_extra_argument"
+anchors = ["src/pp/unit.cppm:727:64 catalog-use"]
+
+[[route]]
+name = "pp.macro_arity.variadic_missing_argument"
+anchors = ["src/pp/unit.cppm:721:31 catalog-use"]
+
+[[route.verification]]
+commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''b"macro 'VAR' expects at least 2 arguments, but received 1" in failed[2]'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "pp.macro_arity.fixed_missing_argument"
+anchors = ["src/pp/unit.cppm:721:31 catalog-use"]

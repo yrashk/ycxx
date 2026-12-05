@@ -70,6 +70,24 @@ struct DiagnosticSource {
   bool operator==(const DiagnosticSource&) const = default;
 };
 
+// A source snapshot used by both the translation-unit and preprocessor-only diagnostic paths.
+class DiagnosticFile {
+ public:
+  DiagnosticFile(std::string name, std::string text, bool original)
+      : name_(std::move(name)), text_(std::move(text)), lines_(text_), original_(original) {}
+
+  const std::string& name() const { return name_; }
+  LineColumn at(std::uint32_t offset) const { return lines_.line_column(offset); }
+  std::optional<DiagnosticSource> range(std::uint32_t first, std::uint32_t last, bool written);
+
+ private:
+  std::string name_;
+  std::string text_;
+  LineTable lines_;
+  bool original_;
+  std::optional<std::map<std::uint32_t, std::uint32_t>> token_ends_;
+};
+
 // Renders positions against the same source inputs as preprocessing. The table for a file is
 // built on its first diagnostic, then used for every diagnostic in that file.
 class SourceLocations {
@@ -92,16 +110,8 @@ class SourceLocations {
   pp::FileId file_;
   const pp::Region& region_;
   const items::Items& items_;
-  struct File {
-    std::string name;
-    std::string text;
-    LineTable lines;
-    bool original;
-    std::optional<std::map<std::uint32_t, std::uint32_t>> token_ends;
-  };
-
-  File* source_file(std::uint16_t id);
-  std::map<std::uint16_t, File> files_;
+  DiagnosticFile* source_file(std::uint16_t id);
+  std::map<std::uint16_t, DiagnosticFile> files_;
 };
 
 }  // namespace ycxx::pipeline
@@ -154,7 +164,7 @@ engine::SourceSpan item_span(const engine::Db& db, ast::Interners& in, pp::FileI
   return {};
 }
 
-SourceLocations::File* SourceLocations::source_file(std::uint16_t id) {
+DiagnosticFile* SourceLocations::source_file(std::uint16_t id) {
   if (id >= region_.files.size()) return nullptr;
   if (auto it = files_.find(id); it != files_.end()) return &it->second;
   const bool main = id == 0;
@@ -174,38 +184,43 @@ SourceLocations::File* SourceLocations::source_file(std::uint16_t id) {
   const bool original = source_.config.proposals.empty();
   if (!original && name != "<built-in>")
     text = pp::lowered_text(source_.config.proposals, pp::Files::normalize(name), std::move(text));
-  LineTable lines(text);
-  return &files_.emplace(id, File{name, std::move(text), std::move(lines), original && !name.starts_with('<'), {}}).first->second;
+  return &files_.try_emplace(id, name, std::move(text), original && !name.starts_with('<')).first->second;
 }
 
 std::string SourceLocations::at(pp::TokLoc loc) {
-  const File* input = source_file(loc.file);
+  const DiagnosticFile* input = source_file(loc.file);
   if (!input) return {};
-  const LineColumn lc = input->lines.line_column(loc.offset);
-  return std::format("{}:{}:{}", loc.file == 0 ? input->name : region_.file_names[loc.file], lc.line, lc.column);
+  const LineColumn lc = input->at(loc.offset);
+  return std::format("{}:{}:{}", loc.file == 0 ? input->name() : region_.file_names[loc.file], lc.line, lc.column);
 }
 
 std::optional<DiagnosticSource> SourceLocations::range(pp::TokLoc first, pp::TokLoc last, bool written) {
-  File* file = source_file(first.file);
-  if (!file || !file->original || first.offset > file->text.size()) return std::nullopt;
-  if (!file->token_ends) {
-    auto& ends = file->token_ends.emplace();
+  DiagnosticFile* file = source_file(first.file);
+  if (!file) return std::nullopt;
+  const auto end = first.file == last.file && first.offset <= last.offset ? last.offset : first.offset;
+  return file->range(first.offset, end, written);
+}
+
+std::optional<DiagnosticSource> DiagnosticFile::range(std::uint32_t first, std::uint32_t last, bool written) {
+  if (!original_ || first > text_.size()) return std::nullopt;
+  if (!token_ends_) {
+    auto& ends = token_ends_.emplace();
     lex::Tables tables;
     std::vector<lex::LexDiagnostic> ignored;
-    const lex::Source source(file->text, ignored);
+    const lex::Source source(text_, ignored);
     lex::Lexer lexer(source, tables, ignored);
     for (auto token = lexer.next(); token.tok.kind != lex::Tk::eof; token = lexer.next())
       ends.emplace(source.physical(token.begin), source.physical(token.end - 1) + 1);
   }
-  const auto begin = file->token_ends->find(first.offset);
-  const auto end = first.file == last.file && first.offset <= last.offset ? file->token_ends->find(last.offset) : begin;
-  const LineColumn a = file->lines.line_column(first.offset);
-  const LineColumn b = end == file->token_ends->end() ? a : file->lines.line_column(end->second);
-  const auto line_start = file->lines.start_of(a.line);
-  const auto line_end = file->text.find_first_of("\r\n", line_start);
+  const auto begin = token_ends_->find(first);
+  const auto end = token_ends_->find(last);
+  const LineColumn a = at(first);
+  const LineColumn b = end == token_ends_->end() ? a : at(end->second);
+  const auto line_start = lines_.start_of(a.line);
+  const auto line_end = text_.find_first_of("\r\n", line_start);
   const auto utf16 = [&](LineColumn at) {
-    std::string_view prefix(file->text);
-    prefix = prefix.substr(file->lines.start_of(at.line), at.column - 1);
+    std::string_view prefix(text_);
+    prefix = prefix.substr(lines_.start_of(at.line), at.column - 1);
     std::uint32_t units = 0;
     while (!prefix.empty()) {
       const auto ch = lex::unicode::decode_utf8(prefix);
@@ -214,8 +229,8 @@ std::optional<DiagnosticSource> SourceLocations::range(pp::TokLoc first, pp::Tok
     }
     return units;
   };
-  return DiagnosticSource{file->name, a, b, file->text.substr(line_start, line_end - line_start), utf16(a), utf16(b),
-                          written && begin != file->token_ends->end() && end != file->token_ends->end()};
+  return DiagnosticSource{name_, a, b, text_.substr(line_start, line_end - line_start), utf16(a), utf16(b),
+                          written && begin != token_ends_->end() && end != token_ends_->end()};
 }
 
 std::optional<DiagnosticSource> SourceLocations::tokens(std::size_t first, std::size_t last) {

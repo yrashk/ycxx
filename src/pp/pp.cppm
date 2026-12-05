@@ -90,8 +90,20 @@ std::string render_diagnostic(const Region& region, lex::LexDiag kind, std::span
 // Sessions live as long as the process: the regions `Pp` returns hold their spellings' numbers.
 Session& session_for(const Config& cfg);
 
-// `-E`: the text Clang's `-E` would print, and the diagnostics.
-std::pair<std::string, std::vector<Message>> preprocess_to_text(Session& s, std::string_view text, std::string_view path);
+struct TextDiagnostic {
+  struct Site {
+    FileId file;
+    u32 offset;
+  };
+  Message message;
+  lex::LexDiag kind;
+  Site primary;
+  std::optional<Site> macro_definition;
+};
+
+// `-E`: output and diagnostics with both presumed locations and sites in the session's snapshot.
+std::pair<std::string, std::vector<TextDiagnostic>> preprocess_to_text(Session& s, std::string_view text,
+                                                                      std::string_view path);
 
 // Takes a preprocessing or language-mode option at `args[i]`. Advances `i` for a separate
 // argument. Returns an error for a missing argument.
@@ -336,22 +348,6 @@ class EngineHost final : public Host {
   const Source& source_;
 };
 
-// Points a session's files at a host for a scope, starting and ending with a new generation, so
-// no content read through one host is served through the other.
-class HostScope {
- public:
-  HostScope(Files& f, Host& h) : f_(&f), old_(f.swap_host(h)) { f_->new_generation(); }
-  ~HostScope() {
-    f_->swap_host(*old_);
-    f_->new_generation();
-  }
-  HostScope(const HostScope&) = delete;
-
- private:
-  Files* f_;
-  Host* old_;
-};
-
 // The names of the driver's files, for traces (#245).
 struct FileNames {
   std::mutex m;
@@ -560,15 +556,24 @@ Message message(const Spellings& s, std::string_view file_text, std::string_view
                  std::move(text), spec.warning};
 }
 
-std::pair<std::string, std::vector<Message>> preprocess_to_text(Session& s, std::string_view text, std::string_view path) {
+std::pair<std::string, std::vector<TextDiagnostic>> preprocess_to_text(Session& s, std::string_view text,
+                                                                      std::string_view path) {
   FileId main = s.files.id(path);
   s.files.set_content(main, std::string(text));
   Flat flat = flatten(s, Unit(s).run(main, path));
   std::string out = print(s, flat);
-  std::vector<Message> msgs;
+  std::vector<TextDiagnostic> msgs;
   // Phases 1–4 only: -E stops before phases 5–6 ([lex.phases]).
-  for (const auto& [at, d] : flat.diags)
-    msgs.push_back(message(s, flat.files[d.file], s.spellings.name(flat.file_names[d.file]), d));
+  for (const auto& [at, d] : flat.diags) {
+    const FileId file = flat.files[d.file];
+    TextDiagnostic report{message(s, file, s.spellings.name(flat.file_names[d.file]), d), d.kind,
+                          {file, d.offset}, std::nullopt};
+    if (d.macro_arity) {
+      const TokLoc definition = d.macro_arity->definition;
+      report.macro_definition = TextDiagnostic::Site{flat.files[definition.file], definition.offset};
+    }
+    msgs.push_back(std::move(report));
+  }
   return {std::move(out), std::move(msgs)};
 }
 
