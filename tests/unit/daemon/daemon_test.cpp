@@ -6,6 +6,9 @@ import std;
 import ycxx.unit;
 import ycxx.compile;
 import ycxx.daemon;
+import ycxx.engine;
+import ycxx.pipeline;
+import ycxx.pp;
 
 using namespace ycxx;
 using namespace ycxx::daemon;
@@ -309,6 +312,46 @@ void watcher() {
   fs::remove_all(t);
 }
 
+void preprocessing_snapshots() {
+  struct Host : pp::Host {
+    explicit Host(std::string source) : header(std::move(source)) {}
+    std::string header;
+    std::function<void()> before_main;
+
+    std::optional<std::string> read(const std::string& path) override {
+      if (path.ends_with("/main.cpp")) {
+        if (before_main) before_main();
+        return "#include \"config.hpp\"\nint value = ONE(1, 345);\n";
+      }
+      if (path == "config.hpp" || path.ends_with("/config.hpp")) return header;
+      return std::nullopt;
+    }
+  };
+  // The process-level preprocessor session retains its configured host.
+  static Host first("#define ONE(x) x\n");
+  static Host second("\n\n#define ONE(x, y) x+y\n");
+  const std::vector<std::string> args{"-ffreestanding", "-E", "-DYCXX_TEST_SNAPSHOT=1", "main.cpp"};
+  engine::Pool pool(1);
+  pipeline::Session session(pool);
+  const auto preprocess = [&](Host& host, std::string cwd) {
+    bool stopped = false;
+    return compile::run({args, std::move(cwd)}, host, session, {}, stopped);
+  };
+  compile::Done other;
+  // Interleave a whole request after the first configured preprocessing and before it read
+  // any includes, without relying on thread timing.
+  first.before_main = [&] { other = preprocess(second, "/second-snapshot"); };
+  const auto result = preprocess(first, "/first-snapshot");
+  first.before_main = {};
+  check(other.exit_status == 0 && other.err.empty() && other.out.contains("int value") &&
+            other.out.contains("345") && !other.out.contains("ONE("),
+        "the second request expands its own two-argument macro");
+  check(result.exit_status == 1 && result.err.contains("expects 1 argument, but received 2") &&
+            result.err.contains("config.hpp:1:9: note: macro defined here") &&
+            result.err.contains("#define ONE(x) x"),
+        "the first request reports against its own macro definition");
+}
+
 }  // namespace
 
 // What an LSP session checks a document with (§6.4): the unit of a served request, alone, with
@@ -330,6 +373,7 @@ void check_requests() {
 
 int main() {
   check_requests();
+  preprocessing_snapshots();
   framing();
   roots();
   admission();
