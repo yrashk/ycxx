@@ -355,6 +355,11 @@ private:
     while (is_name(n, "__attribute__") && kind(n + 1) == Tk::l_paren) n = match(n + 1);
     return n;
   }
+  bool anonymous_union_ends(u32 after) const {
+    after = past_gnu_attributes(after);
+    if (kind(after) == Tk::kw_static) after = past_gnu_attributes(after + 1);
+    return kind(after) == Tk::semi;
+  }
 
   // Whether the tokens between a class-key and `{` are a class-head ([class.pre]): attributes,
   // one (qualified, possibly template) name, `final`; not `struct S s{1}`.
@@ -558,7 +563,8 @@ void Splitter::local_classes(u32 k, u32 from, u32 to) {
     const u32 open = local_class_open(j, to);
     if (open == none) continue;
     const u32 name = class_name_token(j, open);
-    const bool without_declarator = name == 0 && kind(match(open)) == Tk::semi;
+    const bool without_declarator = name == 0 && (kind(j) == Tk::kw_union
+        ? anonymous_union_ends(match(open)) : kind(match(open)) == Tk::semi);
     if (without_declarator && kind(j) != Tk::kw_union) {
       j = match(open) - 1;
       continue;
@@ -849,7 +855,7 @@ void Splitter::general(u32 k, u32& unnamed_types) {
           else inner += "(anonymous)";
           j = nested(k, j, inner);
           at(k).anonymous_union_variable = kind(class_key) == Tk::kw_union && name == 0 && !typedef_ &&
-              at(k).unnamed_type_ordinal == none && kind(past_gnu_attributes(j)) == Tk::semi;
+              at(k).unnamed_type_ordinal == none && anonymous_union_ends(j);
         }
         // A `;` missing after the body ([class.pre], [dcl.enum]): what follows can only begin a
         // new declaration, so the item ends at the brace and its analysis reports the `;`.
@@ -1073,7 +1079,7 @@ private:
       }
     }
     // Declarators after the body: `struct S { … } s, *p;`.
-    if (kind(after_attributes) != Tk::semi && after_attributes < it.end) {
+    if (!it.anonymous_union_variable && kind(after_attributes) != Tk::semi && after_attributes < it.end) {
       declarators(k, after_attributes, it.end, Flags{.type = typedef_, .definition = !typedef_});
     }
   }

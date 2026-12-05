@@ -2174,7 +2174,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     s_.diag(d.name_at, Diag::void_variable, d.name);
     return false;
   }
-  if (!fn && p_->world().ins.names.spelling(d.name) == "main") {
+  if (!fn && !spec.anonymous_union_variable && p_->world().ins.names.spelling(d.name) == "main") {
     s_.diag(d.name_at, Diag::main_not_function);  // [basic.start.main]/3
     return false;
   }

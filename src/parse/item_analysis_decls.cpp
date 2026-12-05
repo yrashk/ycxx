@@ -2297,15 +2297,26 @@ auto ItemAnalysis::namespace_anonymous_union() -> void {
   // [class.union.anon]/2: a namespace with external linkage requires written static. GCC
   // requires it in an unnamed namespace too (docs/compatibility.toml).
   const u32 at = ps_.pos();
-  const bool static_ = ps_.accept(Tk::kw_static);
+  bool static_ = ps_.accept(Tk::kw_static);
   if (!ps_.expect(Tk::kw_union)) return bad();
-  if (!static_ && (!Program::unnamed(p_->ns_of(k_)) || s_.compatibility() == ast::Compatibility::gcc)) {
-    s_.diag(at, Diag::anonymous_union_namespace_static);
-    return bad();
-  }
   ps_.skip_attributes();
   if (!ps_.is(Tk::l_brace)) {
     ps_.unsupported(ps_.pos());
+    return bad();
+  }
+  ps_.seek(it_->brace_end);
+  ps_.skip_attributes();
+  if (ps_.is(Tk::kw_static)) {
+    if (static_) {
+      s_.diag(ps_.pos(), Diag::duplicate_specifier, Tk::kw_static);
+      return bad();
+    }
+    ps_.bump();
+    ps_.skip_attributes();
+    static_ = true;
+  }
+  if (!static_ && (!Program::unnamed(p_->ns_of(k_)) || s_.compatibility() == ast::Compatibility::gcc)) {
+    s_.diag(at, Diag::anonymous_union_namespace_static);
     return bad();
   }
   const DeclId type_id{p_->id(k_), ast::make_decl_ord(ast::DeclClass::syntactic, 0)};
@@ -2342,13 +2353,12 @@ auto ItemAnalysis::namespace_anonymous_union() -> void {
       return bad();
     }
   }
-  ps_.seek(it_->brace_end);
-  ps_.skip_attributes();
   DeclSpec spec;
   spec.begin = at;
   spec.type = type.type;
   spec.has_type = true;
   spec.is_static = true;
+  spec.anonymous_union_variable = true;
   parse::Declarator declarator;
   declarator.begin = at;
   declarator.named = true;

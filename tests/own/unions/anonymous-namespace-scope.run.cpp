@@ -1,6 +1,7 @@
 // [class.union.anon]/1-2 and [expr.prim.id.general]/3
 namespace counters {
   static union { int count; long total; };
+  union { int main; int other; } static;
 }
 
 namespace counters {
@@ -15,5 +16,8 @@ int main() {
 
   long* total = &counters::total;
   counters::total = 31;
-  return *total != 31;
+  if (*total != 31) return 3;
+
+  counters::main = 47;
+  return counters::main != 47 || counters::total != 31;
 }
