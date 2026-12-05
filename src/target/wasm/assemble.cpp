@@ -30,6 +30,10 @@ std::uint32_t binding_flags(obj::binding bind, bool weak) noexcept {
   return flags;
 }
 
+obj::binding export_binding(obj::binding bind) noexcept {
+  return (bind == obj::binding::local) ? obj::binding::hidden : bind;
+}
+
 std::string make_segment_name(DataKind kind, std::string_view sym_name) {
   std::string prefix;
   switch (kind) {
@@ -76,6 +80,15 @@ struct WrapperSpec {
   std::uint32_t call_imm_offset = 0;
 };
 
+struct DataExportAlias {
+  std::uint32_t seg_index = 0;
+  std::size_t data_index = 0;
+  std::string name;
+  obj::binding bind = obj::binding::global;
+  bool weak = false;
+  bool no_strip = false;
+};
+
 }  // namespace
 
 std::expected<obj::object, CodegenError> assemble(std::string name,
@@ -103,7 +116,8 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     return it == sym_by_entity.end() ? nullptr : it->second;
   };
 
-  // 2. Validate definitions, check for duplicate entity definitions, and index defined funcs & data.
+  // 2. Validate definitions, check for duplicate entity definitions, index defined funcs & data,
+  //    and pre-register function wrappers (export_name / aliases) and data export_name aliases.
   std::unordered_map<std::uint32_t, std::size_t> def_func_by_entity;
   std::unordered_map<std::uint32_t, std::size_t> def_data_by_entity;
   std::unordered_map<std::string, std::size_t> def_func_by_name;
@@ -127,13 +141,18 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     if (!sym) {
       return std::unexpected(CodegenError{fn.entity, "missing Symbol entry for defined function"});
     }
+    if (sym->signature && *sym->signature != fn.code.signature) {
+      return std::unexpected(
+          CodegenError{fn.entity, std::format("Symbol::signature disagrees with defined function '{}'", sym->name)});
+    }
     if (sym->bind != obj::binding::local && sym->name.empty()) {
       return std::unexpected(CodegenError{fn.entity, "non-local defined function must have a non-empty name"});
     }
     if (!def_func_by_entity.emplace(entity_key(fn.entity), fi).second) {
       return std::unexpected(CodegenError{fn.entity, "duplicate function definition"});
     }
-    if (sym->bind != obj::binding::local) {
+    const bool promoted_export = !sym->export_name.empty() && sym->export_name == sym->name;
+    if (sym->bind != obj::binding::local || promoted_export) {
       auto [it, inserted] = def_func_by_name.emplace(sym->name, fi);
       if (!inserted) {
         return std::unexpected(
@@ -149,8 +168,10 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
   for (std::size_t di = 0; di < data.size(); ++di) {
     const auto& d = data[di];
     if (d.kind == DataKind::init_func) {
-      if (d.relocs.empty() || d.relocs[0].target == ir::EntityId::none) {
-        return std::unexpected(CodegenError{d.entity, "init_func entry must carry a function target relocation"});
+      if (d.relocs.size() != 1 || d.relocs[0].target == ir::EntityId::none || !d.relocs[0].function_target ||
+          d.relocs[0].addend != 0) {
+        return std::unexpected(CodegenError{
+            d.entity, "init_func entry must carry exactly one function_target relocation with zero addend"});
       }
       init_func_defs.push_back(di);
       continue;
@@ -164,6 +185,20 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     if (d.align != 0 && !std::has_single_bit(d.align)) {
       return std::unexpected(CodegenError{d.entity, "data alignment must be zero or a power of two"});
     }
+    if (d.kind == DataKind::bss) {
+      if (!d.relocs.empty()) {
+        return std::unexpected(CodegenError{d.entity, "DataKind::bss cannot carry relocations"});
+      }
+      if (!d.bytes.empty()) {
+        return std::unexpected(CodegenError{d.entity, "DataKind::bss must not specify non-empty bytes"});
+      }
+    }
+    if (d.size > std::numeric_limits<std::uint32_t>::max()) {
+      return std::unexpected(CodegenError{d.entity, "data segment size exceeds uint32_t limit"});
+    }
+    if (d.bytes.size() > std::numeric_limits<std::uint32_t>::max()) {
+      return std::unexpected(CodegenError{d.entity, "data segment bytes size exceeds uint32_t limit"});
+    }
     const Symbol* sym = lookup_sym(d.entity);
     if (!sym) {
       return std::unexpected(CodegenError{d.entity, "missing Symbol entry for defined data"});
@@ -174,7 +209,8 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     if (!def_data_by_entity.emplace(entity_key(d.entity), di).second) {
       return std::unexpected(CodegenError{d.entity, "duplicate data definition"});
     }
-    if (sym->bind != obj::binding::local) {
+    const bool promoted_export = !sym->export_name.empty() && sym->export_name == sym->name;
+    if (sym->bind != obj::binding::local || promoted_export) {
       if (def_func_by_name.contains(sym->name)) {
         return std::unexpected(
             CodegenError{d.entity, std::format("symbol '{}' defined as both function and data", sym->name)});
@@ -186,6 +222,72 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     }
     seg_idx_by_entity[entity_key(d.entity)] = static_cast<std::uint32_t>(data_seg_defs.size());
     data_seg_defs.push_back(di);
+  }
+
+  // Pre-register function wrappers (export_name != name and aliases) before scanning references.
+  std::vector<WrapperSpec> wrappers;
+  std::unordered_map<std::string, std::size_t> wrapper_by_name;
+  std::unordered_map<std::string, std::size_t> local_wrapper_by_name;
+
+  for (std::size_t fi = 0; fi < functions.size(); ++fi) {
+    const auto& fn = functions[fi];
+    const Symbol& sym = *lookup_sym(fn.entity);
+    const std::string fn_comdat =
+        !fn.comdat_group.empty() ? fn.comdat_group
+                                 : ((fn.weak && sym.bind != obj::binding::local) ? sym.name : std::string{});
+
+    auto register_wrapper = [&](std::string wname, bool exported, bool no_strip) -> std::expected<void, CodegenError> {
+      const obj::binding wbind = exported ? export_binding(sym.bind) : sym.bind;
+      const std::size_t wi = wrappers.size();
+      if (wbind == obj::binding::local) {
+        if (!local_wrapper_by_name.emplace(wname, wi).second) {
+          return std::unexpected(
+              CodegenError{fn.entity, std::format("duplicate local alias symbol '{}'", wname)});
+        }
+      } else {
+        if (def_func_by_name.contains(wname) || def_data_by_name.contains(wname) ||
+            !wrapper_by_name.emplace(wname, wi).second) {
+          return std::unexpected(
+              CodegenError{fn.entity, std::format("wrapper/alias symbol '{}' collides with existing definition", wname)});
+        }
+      }
+      WrapperSpec ws;
+      ws.orig_fn_index = fi;
+      ws.name = std::move(wname);
+      ws.bind = wbind;
+      ws.weak = fn.weak;
+      ws.exported = exported;
+      ws.no_strip = no_strip || sym.no_strip;
+      ws.comdat_group = fn_comdat;
+      wrappers.push_back(std::move(ws));
+      return {};
+    };
+
+    if (!sym.export_name.empty() && sym.export_name != sym.name) {
+      if (auto ok = register_wrapper(sym.export_name, true, true); !ok) return std::unexpected(ok.error());
+    }
+    for (const auto& alias : fn.aliases) {
+      if (alias.empty() || alias == sym.name || alias == sym.export_name) continue;
+      if (auto ok = register_wrapper(alias, false, false); !ok) return std::unexpected(ok.error());
+    }
+  }
+
+  // Pre-register data export_name != name aliases before scanning references.
+  std::vector<DataExportAlias> data_export_aliases;
+  std::unordered_map<std::string, std::size_t> data_export_by_name;
+  for (std::uint32_t si = 0; si < data_seg_defs.size(); ++si) {
+    const std::size_t di = data_seg_defs[si];
+    const auto& d = data[di];
+    const Symbol& sym = *lookup_sym(d.entity);
+    if (!sym.export_name.empty() && sym.export_name != sym.name) {
+      if (def_func_by_name.contains(sym.export_name) || def_data_by_name.contains(sym.export_name) ||
+          wrapper_by_name.contains(sym.export_name) ||
+          !data_export_by_name.emplace(sym.export_name, data_export_aliases.size()).second) {
+        return std::unexpected(CodegenError{
+            d.entity, std::format("data export_name '{}' collides with existing definition", sym.export_name)});
+      }
+      data_export_aliases.push_back({si, di, sym.export_name, export_binding(sym.bind), d.weak, true});
+    }
   }
 
   // 3. Collect observed direct callee signatures, synthetic import needs, and referenced entities.
@@ -226,31 +328,48 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
   std::unordered_map<std::string, std::uint32_t> undef_func_by_name;
   std::unordered_map<std::uint32_t, std::uint32_t> entity_to_undef_func;
   std::unordered_map<std::uint32_t, std::size_t> entity_to_def_func;
+  std::unordered_map<std::uint32_t, std::size_t> entity_to_wrapper;
 
   std::vector<UndefData> undef_data;
   std::unordered_map<std::string, std::uint32_t> undef_data_by_name;
   std::unordered_map<std::uint32_t, std::uint32_t> entity_to_undef_data;
   std::unordered_map<std::uint32_t, std::size_t> entity_to_def_data;
+  std::unordered_map<std::uint32_t, std::size_t> entity_to_data_export;
 
   // Map every defined entity to itself first.
   for (const auto& [k, fi] : def_func_by_entity) entity_to_def_func[k] = fi;
   for (const auto& [k, di] : def_data_by_entity) entity_to_def_data[k] = di;
+
+  auto validate_def_func_sig = [&](ir::EntityId target, std::size_t orig_fi, const Symbol* sym,
+                                   bool require_void_sig) -> std::expected<void, CodegenError> {
+    const auto k = entity_key(target);
+    const auto& def_sig = functions[orig_fi].code.signature;
+    if (require_void_sig && (!def_sig.params.empty() || !def_sig.results.empty())) {
+      return std::unexpected(CodegenError{target, "init_func target must have Wasm signature () -> ()"});
+    }
+    if (sym && sym->signature && *sym->signature != def_sig) {
+      return std::unexpected(
+          CodegenError{target, std::format("Symbol::signature disagrees with defined function '{}'", sym->name)});
+    }
+    if (const auto obs = observed_callee_sig.find(k); obs != observed_callee_sig.end() && obs->second != def_sig) {
+      return std::unexpected(
+          CodegenError{target, "call site signature disagrees with defined function in translation unit"});
+    }
+    return {};
+  };
 
   auto register_func_ref = [&](ir::EntityId target, bool require_void_sig) -> std::expected<void, CodegenError> {
     if (target == ir::EntityId::none) {
       return std::unexpected(CodegenError{target, "function relocation targets EntityId::none"});
     }
     const auto k = entity_key(target);
-    if (entity_to_def_func.contains(k)) {
-      if (require_void_sig) {
-        const auto& sig = functions[entity_to_def_func[k]].code.signature;
-        if (!sig.params.empty() || !sig.results.empty()) {
-          return std::unexpected(CodegenError{target, "init_func target must have Wasm signature () -> ()"});
-        }
-      }
-      return {};
+    if (const auto it = entity_to_def_func.find(k); it != entity_to_def_func.end()) {
+      return validate_def_func_sig(target, it->second, lookup_sym(target), require_void_sig);
     }
-    if (entity_to_def_data.contains(k)) {
+    if (const auto it = entity_to_wrapper.find(k); it != entity_to_wrapper.end()) {
+      return validate_def_func_sig(target, wrappers[it->second].orig_fn_index, lookup_sym(target), require_void_sig);
+    }
+    if (entity_to_def_data.contains(k) || entity_to_data_export.contains(k)) {
       return std::unexpected(CodegenError{target, "function relocation targets a defined data entity"});
     }
 
@@ -259,24 +378,28 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
       return std::unexpected(CodegenError{target, "missing Symbol entry for referenced function"});
     }
     if (sym->bind == obj::binding::local) {
+      if (!sym->name.empty()) {
+        if (const auto it = local_wrapper_by_name.find(sym->name); it != local_wrapper_by_name.end()) {
+          entity_to_wrapper[k] = it->second;
+          return validate_def_func_sig(target, wrappers[it->second].orig_fn_index, sym, require_void_sig);
+        }
+      }
       return std::unexpected(CodegenError{target, "undefined local function symbol is not allowed"});
     }
     if (sym->name.empty()) {
       return std::unexpected(CodegenError{target, "undefined function symbol must have a non-empty name"});
     }
 
-    // Resolve undefined non-local entity to a same-named non-local definition in this TU if present.
+    // Resolve undefined non-local entity to a same-named non-local definition or wrapper in this TU if present.
     if (const auto it = def_func_by_name.find(sym->name); it != def_func_by_name.end()) {
       entity_to_def_func[k] = it->second;
-      if (require_void_sig) {
-        const auto& sig = functions[it->second].code.signature;
-        if (!sig.params.empty() || !sig.results.empty()) {
-          return std::unexpected(CodegenError{target, "init_func target must have Wasm signature () -> ()"});
-        }
-      }
-      return {};
+      return validate_def_func_sig(target, it->second, sym, require_void_sig);
     }
-    if (def_data_by_name.contains(sym->name)) {
+    if (const auto it = wrapper_by_name.find(sym->name); it != wrapper_by_name.end()) {
+      entity_to_wrapper[k] = it->second;
+      return validate_def_func_sig(target, wrappers[it->second].orig_fn_index, sym, require_void_sig);
+    }
+    if (def_data_by_name.contains(sym->name) || data_export_by_name.contains(sym->name)) {
       return std::unexpected(
           CodegenError{target, std::format("function reference '{}' matches a data definition", sym->name)});
     }
@@ -318,11 +441,23 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
       undef_funcs.push_back(std::move(uf));
     } else {
       auto& uf = undef_funcs[it->second];
-      uf.weak = uf.weak || sym->weak_reference;
+      uf.weak = uf.weak && sym->weak_reference;
       uf.hidden = uf.hidden || (sym->bind == obj::binding::hidden);
       uf.no_strip = uf.no_strip || sym->no_strip;
-      if (uf.import_module.empty() && !sym->import_module.empty()) uf.import_module = sym->import_module;
-      if (uf.import_name.empty() && !sym->import_name.empty()) uf.import_name = sym->import_name;
+      if (!sym->import_module.empty()) {
+        if (!uf.import_module.empty() && uf.import_module != sym->import_module) {
+          return std::unexpected(
+              CodegenError{target, std::format("conflicting import_module for undefined function '{}'", sym->name)});
+        }
+        uf.import_module = sym->import_module;
+      }
+      if (!sym->import_name.empty()) {
+        if (!uf.import_name.empty() && uf.import_name != sym->import_name) {
+          return std::unexpected(
+              CodegenError{target, std::format("conflicting import_name for undefined function '{}'", sym->name)});
+        }
+        uf.import_name = sym->import_name;
+      }
       if (desired_sig) {
         if (uf.sig_known && uf.sig != *desired_sig) {
           return std::unexpected(
@@ -341,8 +476,8 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
       return std::unexpected(CodegenError{target, "data relocation targets EntityId::none"});
     }
     const auto k = entity_key(target);
-    if (entity_to_def_data.contains(k)) return {};
-    if (entity_to_def_func.contains(k)) {
+    if (entity_to_def_data.contains(k) || entity_to_data_export.contains(k)) return {};
+    if (entity_to_def_func.contains(k) || entity_to_wrapper.contains(k)) {
       return std::unexpected(CodegenError{target, "data relocation targets a defined function entity"});
     }
 
@@ -361,7 +496,12 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
       entity_to_def_data[k] = it->second;
       return {};
     }
-    if (def_func_by_name.contains(sym->name) || undef_func_by_name.contains(sym->name)) {
+    if (const auto it = data_export_by_name.find(sym->name); it != data_export_by_name.end()) {
+      entity_to_data_export[k] = it->second;
+      return {};
+    }
+    if (def_func_by_name.contains(sym->name) || wrapper_by_name.contains(sym->name) ||
+        undef_func_by_name.contains(sym->name)) {
       return std::unexpected(
           CodegenError{target, std::format("symbol '{}' referenced as both function and data", sym->name)});
     }
@@ -371,7 +511,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
       undef_data.push_back({sym->name, sym->weak_reference, sym->bind == obj::binding::hidden, sym->no_strip});
     } else {
       auto& ud = undef_data[it->second];
-      ud.weak = ud.weak || sym->weak_reference;
+      ud.weak = ud.weak && sym->weak_reference;
       ud.hidden = ud.hidden || (sym->bind == obj::binding::hidden);
       ud.no_strip = ud.no_strip || sym->no_strip;
     }
@@ -390,6 +530,9 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
         case RelocKind::table_index_sleb64:
           if ((r.kind == RelocKind::table_index_sleb64) != is_64) {
             return std::unexpected(CodegenError{fn.entity, "table_index relocation width mismatches target arch"});
+          }
+          if (r.addend != 0) {
+            return std::unexpected(CodegenError{fn.entity, "table_index relocation does not support non-zero addend"});
           }
           needs_indirect_table = true;
           if (auto ok = register_func_ref(r.target, false); !ok) return std::unexpected(ok.error());
@@ -418,6 +561,10 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     const auto& d = data[di];
     for (const auto& r : d.relocs) {
       if (r.function_target) {
+        if (r.addend != 0) {
+          return std::unexpected(
+              CodegenError{d.entity, "function_target data relocation does not support non-zero addend"});
+        }
         needs_indirect_table = true;
         if (auto ok = register_func_ref(r.target, false); !ok) return std::unexpected(ok.error());
       } else {
@@ -492,13 +639,11 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
   }
 
   // Defined functions first (so body indices 0..functions.size()-1 stay 1:1), then forwarding
-  // wrappers (for export_name != name and aliases).
+  // wrappers (for export_name != name and aliases, pre-registered in Step 2).
   std::vector<std::uint32_t> def_func_wasm_idx(functions.size(), 0);
   std::vector<std::uint32_t> def_func_body_idx(functions.size(), 0);
   std::vector<std::uint32_t> def_func_type_idx(functions.size(), 0);
   std::vector<std::vector<std::uint32_t>> fn_call_type_map(functions.size());
-  std::vector<WrapperSpec> wrappers;
-  std::unordered_set<std::string> wrapper_names;
 
   for (std::size_t fi = 0; fi < functions.size(); ++fi) {
     const auto& fn = functions[fi];
@@ -513,56 +658,27 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     for (const auto& ct : fn.code.call_types) fn_call_type_map[fi].push_back(intern_type(ct));
   }
 
-  for (std::size_t fi = 0; fi < functions.size(); ++fi) {
-    const auto& fn = functions[fi];
-    const Symbol& sym = *lookup_sym(fn.entity);
-    const std::string fn_comdat =
-        !fn.comdat_group.empty() ? fn.comdat_group
-                                 : ((fn.weak && sym.bind != obj::binding::local) ? sym.name : std::string{});
+  for (auto& ws : wrappers) {
+    const auto& fn = functions[ws.orig_fn_index];
+    ws.body_index = static_cast<std::uint32_t>(m.code.size());
+    ws.wasm_func_index = num_imported_funcs + static_cast<std::uint32_t>(m.functions.size());
 
-    auto push_wrapper = [&](std::string wname, bool exported, bool no_strip) -> std::expected<void, CodegenError> {
-      if (def_func_by_name.contains(wname) || def_data_by_name.contains(wname) ||
-          !wrapper_names.insert(wname).second) {
-        return std::unexpected(
-            CodegenError{fn.entity, std::format("wrapper/alias symbol '{}' collides with existing definition", wname)});
-      }
-      WrapperSpec ws;
-      ws.orig_fn_index = fi;
-      ws.name = std::move(wname);
-      ws.bind = exported ? obj::binding::global : sym.bind;
-      ws.weak = fn.weak;
-      ws.exported = exported;
-      ws.no_strip = no_strip || sym.no_strip;
-      ws.comdat_group = fn_comdat;
-      ws.body_index = static_cast<std::uint32_t>(m.code.size());
-      ws.wasm_func_index = num_imported_funcs + static_cast<std::uint32_t>(m.functions.size());
-
-      obj::wasm::code_body body;
-      for (std::uint32_t p = 0; p < fn.code.signature.params.size(); ++p) {
-        body.expr.push_back(0x20);  // local.get
-        obj::wasm::append_uleb32(body.expr, p);
-      }
-      body.expr.push_back(0x10);  // call
-      ws.call_imm_offset = static_cast<std::uint32_t>(body.expr.size());
-      obj::wasm::append_uleb32_padded5(body.expr, def_func_wasm_idx[fi]);
-      body.expr.push_back(0x0B);  // end
-
-      m.functions.push_back(def_func_type_idx[fi]);
-      m.code.push_back(std::move(body));
-      wrappers.push_back(std::move(ws));
-      return {};
-    };
-
-    if (!sym.export_name.empty() && sym.export_name != sym.name) {
-      if (auto ok = push_wrapper(sym.export_name, true, true); !ok) return std::unexpected(ok.error());
+    obj::wasm::code_body body;
+    for (std::uint32_t p = 0; p < fn.code.signature.params.size(); ++p) {
+      body.expr.push_back(0x20);  // local.get
+      obj::wasm::append_uleb32(body.expr, p);
     }
-    for (const auto& alias : fn.aliases) {
-      if (alias.empty() || alias == sym.name || alias == sym.export_name) continue;
-      if (auto ok = push_wrapper(alias, false, false); !ok) return std::unexpected(ok.error());
-    }
+    body.expr.push_back(0x10);  // call
+    ws.call_imm_offset = static_cast<std::uint32_t>(body.expr.size());
+    obj::wasm::append_uleb32_padded5(body.expr, def_func_wasm_idx[ws.orig_fn_index]);
+    body.expr.push_back(0x0B);  // end
+
+    m.functions.push_back(def_func_type_idx[ws.orig_fn_index]);
+    m.code.push_back(std::move(body));
   }
 
   // Data segments (active, zero-filled for DataKind::bss — never 2-field COMMON).
+  const std::uint64_t max_virtual_data = is_64 ? 0x7FFF'FFFF'FFFF'FFFFULL : 0x7FFF'FFFFULL;
   std::uint64_t virtual_data_offset = 0;
   for (const std::size_t di : data_seg_defs) {
     const auto& d = data[di];
@@ -573,10 +689,11 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
       return std::unexpected(CodegenError{d.entity, "data segment alignment exceeds target address width"});
     }
 
-    virtual_data_offset = align_up(virtual_data_offset, std::uint64_t{1} << align_log2);
-    if (!is_64 && virtual_data_offset > 0x7FFF'FFFFULL) {
-      return std::unexpected(CodegenError{d.entity, "virtual data offset exceeds wasm32 range"});
+    const std::uint64_t aligned_off = align_up(virtual_data_offset, std::uint64_t{1} << align_log2);
+    if (aligned_off < virtual_data_offset || aligned_off > max_virtual_data) {
+      return std::unexpected(CodegenError{d.entity, "virtual data offset exceeds target range"});
     }
+    virtual_data_offset = aligned_off;
 
     obj::wasm::data_segment seg;
     seg.mode = obj::wasm::data_mode::active_mem0;
@@ -596,6 +713,9 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
       seg.bytes = d.bytes;
       if (d.size > seg.bytes.size()) seg.bytes.resize(static_cast<std::size_t>(d.size), std::uint8_t{0});
     }
+    if (seg.bytes.size() > std::numeric_limits<std::uint32_t>::max()) {
+      return std::unexpected(CodegenError{d.entity, "data segment size exceeds uint32_t limit"});
+    }
 
     // Validate data relocation offsets & bounds, and zero-fill fixed-width slots.
     const std::uint32_t slot_width = is_64 ? 8u : 4u;
@@ -614,9 +734,15 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     obj::wasm::segment_info sinfo;
     sinfo.name = make_segment_name(d.kind, sym.name);
     sinfo.alignment_log2 = align_log2;
-    sinfo.flags = (d.kind == DataKind::cstring) ? obj::wasm::segment_flags::strings : 0u;
+    const bool is_valid_cstring =
+        (d.kind == DataKind::cstring) && !seg.bytes.empty() && seg.bytes.back() == 0 && d.relocs.empty();
+    sinfo.flags = is_valid_cstring ? obj::wasm::segment_flags::strings : 0u;
 
-    virtual_data_offset += seg.bytes.size();
+    const std::uint64_t seg_sz = seg.bytes.size();
+    if (seg_sz > max_virtual_data - virtual_data_offset) {
+      return std::unexpected(CodegenError{d.entity, "virtual data offset exceeds target range"});
+    }
+    virtual_data_offset += seg_sz;
     m.data.push_back(std::move(seg));
     m.linking->segments.push_back(std::move(sinfo));
   }
@@ -624,8 +750,10 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
   // 5. Build WASM_SYMBOL_TABLE.
   auto& symtab = m.linking->symbols;
   std::vector<std::uint32_t> def_func_sym_idx(functions.size(), 0);
+  std::vector<std::uint32_t> wrapper_sym_idx(wrappers.size(), 0);
   std::vector<std::uint32_t> undef_func_sym_idx(undef_funcs.size(), 0);
   std::vector<std::uint32_t> def_data_sym_idx(data_seg_defs.size(), 0);
+  std::vector<std::uint32_t> data_export_sym_idx(data_export_aliases.size(), 0);
   std::vector<std::uint32_t> undef_data_sym_idx(undef_data.size(), 0);
   std::optional<std::uint32_t> sp_sym_idx;
   std::optional<std::uint32_t> table_sym_idx;
@@ -634,10 +762,11 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
   for (std::size_t fi = 0; fi < functions.size(); ++fi) {
     const auto& fn = functions[fi];
     const Symbol& sym = *lookup_sym(fn.entity);
+    const bool is_self_export = !sym.export_name.empty() && sym.export_name == sym.name;
     obj::wasm::symbol_info ws;
     ws.kind = obj::wasm::symbol_kind::function;
-    ws.flags = binding_flags(sym.bind, fn.weak);
-    if (!sym.export_name.empty() && sym.export_name == sym.name) ws.flags |= obj::wasm::symbol_flags::exported;
+    ws.flags = binding_flags(is_self_export ? export_binding(sym.bind) : sym.bind, fn.weak);
+    if (is_self_export) ws.flags |= obj::wasm::symbol_flags::exported | obj::wasm::symbol_flags::no_strip;
     if (sym.no_strip) ws.flags |= obj::wasm::symbol_flags::no_strip;
     ws.name = sym.name;
     ws.index = def_func_wasm_idx[fi];
@@ -646,7 +775,8 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
   }
 
   // 5b. Export & alias forwarding wrappers.
-  for (const auto& w : wrappers) {
+  for (std::size_t wi = 0; wi < wrappers.size(); ++wi) {
+    const auto& w = wrappers[wi];
     obj::wasm::symbol_info ws;
     ws.kind = obj::wasm::symbol_kind::function;
     ws.flags = binding_flags(w.bind, w.weak);
@@ -654,6 +784,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     if (w.no_strip) ws.flags |= obj::wasm::symbol_flags::no_strip;
     ws.name = w.name;
     ws.index = w.wasm_func_index;
+    wrapper_sym_idx[wi] = static_cast<std::uint32_t>(symtab.size());
     symtab.push_back(std::move(ws));
   }
 
@@ -693,14 +824,15 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     symtab.push_back(std::move(ws));
   }
 
-  // 5e. Defined data symbols.
+  // 5e. Defined data symbols & data export_name aliases.
   for (std::uint32_t si = 0; si < data_seg_defs.size(); ++si) {
     const auto& d = data[data_seg_defs[si]];
     const Symbol& sym = *lookup_sym(d.entity);
+    const bool is_self_export = !sym.export_name.empty() && sym.export_name == sym.name;
     obj::wasm::symbol_info ws;
     ws.kind = obj::wasm::symbol_kind::data;
-    ws.flags = binding_flags(sym.bind, d.weak);
-    if (!sym.export_name.empty() && sym.export_name == sym.name) ws.flags |= obj::wasm::symbol_flags::exported;
+    ws.flags = binding_flags(is_self_export ? export_binding(sym.bind) : sym.bind, d.weak);
+    if (is_self_export) ws.flags |= obj::wasm::symbol_flags::exported | obj::wasm::symbol_flags::no_strip;
     if (sym.no_strip) ws.flags |= obj::wasm::symbol_flags::no_strip;
     ws.name = sym.name;
     ws.segment = si;
@@ -708,18 +840,19 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     ws.size = static_cast<std::uint32_t>(m.data[si].bytes.size());
     def_data_sym_idx[si] = static_cast<std::uint32_t>(symtab.size());
     symtab.push_back(std::move(ws));
-
-    if (!sym.export_name.empty() && sym.export_name != sym.name) {
-      obj::wasm::symbol_info alias_ws;
-      alias_ws.kind = obj::wasm::symbol_kind::data;
-      alias_ws.flags = (d.weak ? obj::wasm::symbol_flags::binding_weak : obj::wasm::symbol_flags::binding_global) |
-                       obj::wasm::symbol_flags::exported | obj::wasm::symbol_flags::no_strip;
-      alias_ws.name = sym.export_name;
-      alias_ws.segment = si;
-      alias_ws.offset = 0;
-      alias_ws.size = static_cast<std::uint32_t>(m.data[si].bytes.size());
-      symtab.push_back(std::move(alias_ws));
-    }
+  }
+  for (std::size_t ai = 0; ai < data_export_aliases.size(); ++ai) {
+    const auto& da = data_export_aliases[ai];
+    obj::wasm::symbol_info alias_ws;
+    alias_ws.kind = obj::wasm::symbol_kind::data;
+    alias_ws.flags = binding_flags(da.bind, da.weak) | obj::wasm::symbol_flags::exported |
+                     obj::wasm::symbol_flags::no_strip;
+    alias_ws.name = da.name;
+    alias_ws.segment = da.seg_index;
+    alias_ws.offset = 0;
+    alias_ws.size = static_cast<std::uint32_t>(m.data[da.seg_index].bytes.size());
+    data_export_sym_idx[ai] = static_cast<std::uint32_t>(symtab.size());
+    symtab.push_back(std::move(alias_ws));
   }
 
   // 5f. Undefined data symbols.
@@ -741,6 +874,9 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     if (const auto it = entity_to_def_func.find(k); it != entity_to_def_func.end()) {
       return {def_func_sym_idx[it->second], def_func_wasm_idx[it->second]};
     }
+    if (const auto it = entity_to_wrapper.find(k); it != entity_to_wrapper.end()) {
+      return {wrapper_sym_idx[it->second], wrappers[it->second].wasm_func_index};
+    }
     const auto ui = entity_to_undef_func.at(k);
     return {undef_func_sym_idx[ui], ui};
   };
@@ -749,6 +885,9 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     const auto k = entity_key(target);
     if (const auto it = entity_to_def_data.find(k); it != entity_to_def_data.end()) {
       return def_data_sym_idx[seg_idx_by_entity.at(entity_key(data[it->second].entity))];
+    }
+    if (const auto it = entity_to_data_export.find(k); it != entity_to_data_export.end()) {
+      return data_export_sym_idx[it->second];
     }
     return undef_data_sym_idx[entity_to_undef_data.at(k)];
   };
@@ -801,6 +940,9 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     const auto& fn = functions[fi];
     const auto bi = def_func_body_idx[fi];
     auto& expr = m.code[bi].expr;
+    auto reloc_in_bounds = [&](std::uint32_t off, std::uint32_t width) noexcept -> bool {
+      return !expr.empty() && std::uint64_t{off} + width <= expr.size() - 1u;
+    };
 
     for (const auto& r : fn.code.relocs) {
       obj::wasm::reloc_type rtype = obj::wasm::reloc_type::function_index_leb;
@@ -812,7 +954,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
           const auto [sym_idx, wasm_idx] = resolve_func_sym_and_wasm_idx(r.target);
           rtype = obj::wasm::reloc_type::function_index_leb;
           ridx = sym_idx;
-          if (r.offset + 5u > expr.size() - 1u) {
+          if (!reloc_in_bounds(r.offset, 5u)) {
             return std::unexpected(CodegenError{fn.entity, "function_index_leb relocation out of bounds"});
           }
           patch_uleb32_padded5(expr, r.offset, wasm_idx);
@@ -825,7 +967,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
                                                             : obj::wasm::reloc_type::table_index_sleb;
           ridx = sym_idx;
           const std::uint32_t w = obj::wasm::reloc_patch_width(rtype);
-          if (r.offset + w > expr.size() - 1u) {
+          if (!reloc_in_bounds(r.offset, w)) {
             return std::unexpected(CodegenError{fn.entity, "table_index_sleb relocation out of bounds"});
           }
           break;
@@ -838,7 +980,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
           ridx = sym_idx;
           raddend = r.addend;
           const std::uint32_t w = obj::wasm::reloc_patch_width(rtype);
-          if (r.offset + w > expr.size() - 1u) {
+          if (!reloc_in_bounds(r.offset, w)) {
             return std::unexpected(CodegenError{fn.entity, "memory_addr_sleb relocation out of bounds"});
           }
           if (!is_64 && (raddend < std::numeric_limits<std::int32_t>::min() ||
@@ -851,7 +993,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
           const std::uint32_t mod_tidx = fn_call_type_map[fi][r.type_index];
           rtype = obj::wasm::reloc_type::type_index_leb;
           ridx = mod_tidx;  // Tool Conventions: type_index_leb indexes m.types directly!
-          if (r.offset + 5u > expr.size() - 1u) {
+          if (!reloc_in_bounds(r.offset, 5u)) {
             return std::unexpected(CodegenError{fn.entity, "type_index_leb relocation out of bounds"});
           }
           patch_uleb32_padded5(expr, r.offset, mod_tidx);
@@ -860,7 +1002,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
         case RelocKind::table_number_leb: {
           rtype = obj::wasm::reloc_type::table_number_leb;
           ridx = *table_sym_idx;
-          if (r.offset + 5u > expr.size() - 1u) {
+          if (!reloc_in_bounds(r.offset, 5u)) {
             return std::unexpected(CodegenError{fn.entity, "table_number_leb relocation out of bounds"});
           }
           patch_uleb32_padded5(expr, r.offset, *indirect_table_idx);
@@ -869,7 +1011,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
         case RelocKind::global_index_leb: {
           rtype = obj::wasm::reloc_type::global_index_leb;
           ridx = *sp_sym_idx;
-          if (r.offset + 5u > expr.size() - 1u) {
+          if (!reloc_in_bounds(r.offset, 5u)) {
             return std::unexpected(CodegenError{fn.entity, "global_index_leb relocation out of bounds"});
           }
           patch_uleb32_padded5(expr, r.offset, *sp_global_idx);

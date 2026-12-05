@@ -58,6 +58,13 @@ inline constexpr auto wasm_call_ctors = eid(24);
 inline constexpr auto run_ctors_check = eid(25);
 inline constexpr auto custom_orig = eid(26);
 inline constexpr auto cfg_merge_loop_header = eid(27);
+inline constexpr auto call_own_aliases = eid(28);
+inline constexpr auto ref_custom_export = eid(29);
+inline constexpr auto ref_aliased_fn = eid(30);
+inline constexpr auto loc_ctor_c1 = eid(31);
+inline constexpr auto ref_loc_ctor_c2 = eid(32);
+inline constexpr auto loc_export_same = eid(33);
+inline constexpr auto loc_export_diff = eid(34);
 
 inline constexpr auto g_data_arr = eid(100);
 inline constexpr auto g_rodata_str = eid(101);
@@ -66,6 +73,13 @@ inline constexpr auto g_ptr_to_arr1 = eid(103);
 inline constexpr auto g_fn_ptr_b = eid(104);
 inline constexpr auto g_ctor_trace = eid(105);
 inline constexpr auto g_atomic_buf = eid(106);
+inline constexpr auto g_exp_data_orig = eid(107);
+inline constexpr auto ref_exp_data_pub = eid(108);
+inline constexpr auto g_fn_ptr_alias = eid(109);
+inline constexpr auto g_fn_ptr_loc_c2 = eid(110);
+inline constexpr auto g_ptr_to_exp_data = eid(111);
+inline constexpr auto g_loc_data_same = eid(112);
+inline constexpr auto g_loc_data_diff = eid(113);
 }  // namespace ent
 
 // ---- 1. arith_i32(a, b) -> i32 ----
@@ -229,13 +243,20 @@ l2::Function make_test_fp(std::uint8_t pb) {
   const auto sat_ok = b.value(l2::Op::icmp, l2::Type::i1, {sat_max, c_imax},
                               {static_cast<std::uint64_t>(ir::Pred::eq)});
 
-  // Exact NaN payload preservation through f32.const + bitcast f32->i32 + fcmp ne.
+  // Exact NaN payload preservation through f32.const + bitcast f32->i32 + fcmp ne,
+  // plus NaN -> 0 saturating fptosi & fptoui.
   constexpr std::uint32_t nan_payload = 0x7FC12345u;
   const auto f32_nan = b.value(l2::Op::const_, l2::Type::f32, {}, {nan_payload});
   const auto nan_bits = b.value(l2::Op::bitcast, l2::Type::i32, {f32_nan});
   const auto exp_bits = b.value(l2::Op::const_, l2::Type::i32, {}, {nan_payload});
   const auto bits_ok = b.value(l2::Op::icmp, l2::Type::i1, {nan_bits, exp_bits},
                                {static_cast<std::uint64_t>(ir::Pred::eq)});
+  const auto nan_si = b.value(l2::Op::fptosi, l2::Type::i32, {f32_nan});
+  const auto nan_ui = b.value(l2::Op::fptoui, l2::Type::i32, {f32_nan});
+  const auto z32 = b.value(l2::Op::const_, l2::Type::i32, {}, {0});
+  const auto nan_sat_ok = b.value(l2::Op::icmp, l2::Type::i1,
+                                  {b.value(l2::Op::or_, l2::Type::i32, {nan_si, nan_ui}), z32},
+                                  {static_cast<std::uint64_t>(ir::Pred::eq)});
   const auto nan_ne = b.value(l2::Op::fcmp, l2::Type::i1, {f32_nan, f32_nan},
                               {static_cast<std::uint64_t>(ir::Pred::ne)});
   const auto nan_eq = b.value(l2::Op::fcmp, l2::Type::i1, {f32_nan, f32_nan},
@@ -243,25 +264,52 @@ l2::Function make_test_fp(std::uint8_t pb) {
   const auto neg_lt = b.value(l2::Op::fcmp, l2::Type::i1, {f32_neg, f32_3},
                               {static_cast<std::uint64_t>(ir::Pred::lt)});
 
-  // sitofp / uitofp round-trip + fptoui.
+  // sitofp (negative signed i32 -> f32 and i64 -> f64), uitofp, fptoui, and bitcast (i32->f32, i64<->f64).
   const auto c100 = b.value(l2::Op::const_, l2::Type::i64, {}, {100});
   const auto f64_100 = b.value(l2::Op::uitofp, l2::Type::f64, {c100});
   const auto u64_100 = b.value(l2::Op::fptoui, l2::Type::i64, {f64_100});
-  const auto i32_100 = b.value(l2::Op::trunc, l2::Type::i32, {u64_100});
+  const auto i32_100 = b.value(l2::Op::trunc, l2::Type::i32, {u64_100});  // 100
 
-  const auto z_sat = b.value(l2::Op::zext, l2::Type::i32, {sat_ok});      // 1
-  const auto z_bits = b.value(l2::Op::zext, l2::Type::i32, {bits_ok});    // 1
-  const auto z_ne = b.value(l2::Op::zext, l2::Type::i32, {nan_ne});       // 1
-  const auto z_eq = b.value(l2::Op::zext, l2::Type::i32, {nan_eq});       // 0
-  const auto z_lt = b.value(l2::Op::zext, l2::Type::i32, {neg_lt});       // 1
+  const auto m25_32 = b.value(l2::Op::const_, l2::Type::i32, {}, {static_cast<std::uint64_t>(-25)});
+  const auto f32_m25 = b.value(l2::Op::sitofp, l2::Type::f32, {m25_32});
+  const auto si_m25 = b.value(l2::Op::fptosi, l2::Type::i32, {f32_m25});  // -25
+  const auto m10_64 = b.value(l2::Op::const_, l2::Type::i64, {}, {static_cast<std::uint64_t>(-10LL)});
+  const auto f64_m10 = b.value(l2::Op::sitofp, l2::Type::f64, {m10_64});
+  const auto si_m10 = b.value(l2::Op::fptosi, l2::Type::i32, {f64_m10});  // -10
 
-  // Expected: 4 + 100 + 1 + 1 + 1 + 0 + 1 = 108
+  // bitcast i32 -> f32 (5.0f = 0x40A00000) and i64 -> f64 -> i64 (7.0 = 0x401C000000000000).
+  const auto c_f32_5 = b.value(l2::Op::const_, l2::Type::i32, {}, {std::bit_cast<std::uint32_t>(5.0f)});
+  const auto bc_f32_5 = b.value(l2::Op::bitcast, l2::Type::f32, {c_f32_5});
+  const auto i32_5 = b.value(l2::Op::fptosi, l2::Type::i32, {bc_f32_5});  // 5
+  constexpr std::uint64_t d7_bits = 0x401C000000000000ULL;
+  const auto c_d7 = b.value(l2::Op::const_, l2::Type::i64, {}, {d7_bits});
+  const auto bc_f64_7 = b.value(l2::Op::bitcast, l2::Type::f64, {c_d7});
+  const auto bc_i64_7 = b.value(l2::Op::bitcast, l2::Type::i64, {bc_f64_7});
+  const auto bc64_ok = b.value(l2::Op::icmp, l2::Type::i1, {bc_i64_7, c_d7},
+                               {static_cast<std::uint64_t>(ir::Pred::eq)});
+  const auto i32_7 = b.value(l2::Op::fptosi, l2::Type::i32, {bc_f64_7});  // 7
+
+  const auto z_sat = b.value(l2::Op::zext, l2::Type::i32, {sat_ok});          // 1
+  const auto z_bits = b.value(l2::Op::zext, l2::Type::i32, {bits_ok});        // 1
+  const auto z_nan_sat = b.value(l2::Op::zext, l2::Type::i32, {nan_sat_ok});  // 1
+  const auto z_ne = b.value(l2::Op::zext, l2::Type::i32, {nan_ne});           // 1
+  const auto z_eq = b.value(l2::Op::zext, l2::Type::i32, {nan_eq});           // 0
+  const auto z_lt = b.value(l2::Op::zext, l2::Type::i32, {neg_lt});           // 1
+  const auto z_bc64 = b.value(l2::Op::zext, l2::Type::i32, {bc64_ok});        // 1
+
+  // Expected: 4 + 100 + (-25) + (-10) + 5 + 7 + 1 + 1 + 1 + 1 + 0 + 1 + 1 = 87
   auto acc = b.value(l2::Op::add, l2::Type::i32, {i_si, i32_100});
+  acc = b.value(l2::Op::add, l2::Type::i32, {acc, si_m25});
+  acc = b.value(l2::Op::add, l2::Type::i32, {acc, si_m10});
+  acc = b.value(l2::Op::add, l2::Type::i32, {acc, i32_5});
+  acc = b.value(l2::Op::add, l2::Type::i32, {acc, i32_7});
   acc = b.value(l2::Op::add, l2::Type::i32, {acc, z_sat});
   acc = b.value(l2::Op::add, l2::Type::i32, {acc, z_bits});
+  acc = b.value(l2::Op::add, l2::Type::i32, {acc, z_nan_sat});
   acc = b.value(l2::Op::add, l2::Type::i32, {acc, z_ne});
   acc = b.value(l2::Op::add, l2::Type::i32, {acc, z_eq});
   acc = b.value(l2::Op::add, l2::Type::i32, {acc, z_lt});
+  acc = b.value(l2::Op::add, l2::Type::i32, {acc, z_bc64});
   const ir::ValueId rops[] = {st, acc};
   b.emit(l2::Op::ret, {}, rops);
   return b.finish({l2::Type::i32});
@@ -911,6 +959,112 @@ l2::Function make_cfg_merge_loop_header(std::uint8_t pb) {
   return b.finish({l2::Type::i32});
 }
 
+// ---- 28. call_own_aliases(x) -> i32 ----
+// Exercises intra-TU direct calls AND address-of (Op::symbol + DataReloc) targeting:
+//   - global function's export_name ("custom_export_fn") & alias ("aliased_fn")
+//   - local function's alias ("loc_ctor_c2", modeling anonymous-namespace C1/C2)
+//   - data export_name ("g_exp_data_pub") via both Op::symbol and DataReloc
+l2::Function make_call_own_aliases(std::uint8_t pb) {
+  l2::Builder b;
+  b.set_pointer_bytes(pb);
+  const l2::Type p0[] = {l2::Type::state, l2::Type::i32};
+  const auto bb0 = b.begin_block(p0);
+  auto st = b.param(bb0, 0);
+  const auto x = b.param(bb0, 1);
+
+  const l2::Type cres[] = {l2::Type::state, l2::Type::i32};
+  const std::uint64_t ind_imms[] = {0, 0, 0};
+
+  // 1. Direct call to global export_name ("custom_export_fn"): 3*x + 5
+  {
+    const ir::ValueId cops[] = {st, x};
+    const std::uint64_t cimms[] = {static_cast<std::uint64_t>(ent::ref_custom_export), 0, 0, 0};
+    const auto cn = b.emit(l2::Op::call, cres, cops, cimms);
+    st = ir::ValueId(b.peek().node(cn).res0);
+    const auto r1 = ir::ValueId(b.peek().node(cn).res0 + 1);
+
+    // 2. Direct call to global alias ("aliased_fn"): 3*x + 5
+    const ir::ValueId cops2[] = {st, x};
+    const std::uint64_t cimms2[] = {static_cast<std::uint64_t>(ent::ref_aliased_fn), 0, 0, 0};
+    const auto cn2 = b.emit(l2::Op::call, cres, cops2, cimms2);
+    st = ir::ValueId(b.peek().node(cn2).res0);
+    const auto r2 = ir::ValueId(b.peek().node(cn2).res0 + 1);
+
+    // 3. Indirect call via Op::symbol(&aliased_fn): 3*x + 5
+    const auto fp_sym = b.value(l2::Op::symbol, l2::Type::ptr, {}, {static_cast<std::uint64_t>(ent::ref_aliased_fn)});
+    const ir::ValueId cops3[] = {st, fp_sym, x};
+    const auto cn3 = b.emit(l2::Op::call_ind, cres, cops3, ind_imms);
+    st = ir::ValueId(b.peek().node(cn3).res0);
+    const auto r3 = ir::ValueId(b.peek().node(cn3).res0 + 1);
+
+    // 4. Indirect call via DataReloc slot pointing to "aliased_fn": 3*x + 5
+    const auto slot_alias = b.value(l2::Op::symbol, l2::Type::ptr, {}, {static_cast<std::uint64_t>(ent::g_fn_ptr_alias)});
+    const auto fp_data = b.value(l2::Op::load, l2::Type::ptr, {st, slot_alias}, {0});
+    const ir::ValueId cops4[] = {st, fp_data, x};
+    const auto cn4 = b.emit(l2::Op::call_ind, cres, cops4, ind_imms);
+    st = ir::ValueId(b.peek().node(cn4).res0);
+    const auto r4 = ir::ValueId(b.peek().node(cn4).res0 + 1);
+
+    // 5. Direct call to local alias ("loc_ctor_c2"): x + 500
+    const ir::ValueId cops5[] = {st, x};
+    const std::uint64_t cimms5[] = {static_cast<std::uint64_t>(ent::ref_loc_ctor_c2), 0, 0, 0};
+    const auto cn5 = b.emit(l2::Op::call, cres, cops5, cimms5);
+    st = ir::ValueId(b.peek().node(cn5).res0);
+    const auto r5 = ir::ValueId(b.peek().node(cn5).res0 + 1);
+
+    // 6. Indirect call via Op::symbol(&loc_ctor_c2) AND DataReloc slot pointing to "loc_ctor_c2": 2 * (x + 500)
+    const auto fp_loc_sym =
+        b.value(l2::Op::symbol, l2::Type::ptr, {}, {static_cast<std::uint64_t>(ent::ref_loc_ctor_c2)});
+    const ir::ValueId cops6[] = {st, fp_loc_sym, x};
+    const auto cn6 = b.emit(l2::Op::call_ind, cres, cops6, ind_imms);
+    st = ir::ValueId(b.peek().node(cn6).res0);
+    const auto r6 = ir::ValueId(b.peek().node(cn6).res0 + 1);
+
+    const auto slot_loc =
+        b.value(l2::Op::symbol, l2::Type::ptr, {}, {static_cast<std::uint64_t>(ent::g_fn_ptr_loc_c2)});
+    const auto fp_loc_data = b.value(l2::Op::load, l2::Type::ptr, {st, slot_loc}, {0});
+    const ir::ValueId cops7[] = {st, fp_loc_data, x};
+    const auto cn7 = b.emit(l2::Op::call_ind, cres, cops7, ind_imms);
+    st = ir::ValueId(b.peek().node(cn7).res0);
+    const auto r7 = ir::ValueId(b.peek().node(cn7).res0 + 1);
+
+    // 7. Data export_name ("g_exp_data_pub") via Op::symbol AND via DataReloc pointer: 33 + 33
+    const auto p_exp_d =
+        b.value(l2::Op::symbol, l2::Type::ptr, {}, {static_cast<std::uint64_t>(ent::ref_exp_data_pub)});
+    const auto v_d1 = b.value(l2::Op::load, l2::Type::i32, {st, p_exp_d}, {0});
+    const auto p_ptr_d =
+        b.value(l2::Op::symbol, l2::Type::ptr, {}, {static_cast<std::uint64_t>(ent::g_ptr_to_exp_data)});
+    const auto ptr_d = b.value(l2::Op::load, l2::Type::ptr, {st, p_ptr_d}, {0});
+    const auto v_d2 = b.value(l2::Op::load, l2::Type::i32, {st, ptr_d}, {0});
+
+    // For x = 2: 4*(3*2+5) + 3*(2+500) + 33 + 33 = 44 + 1506 + 66 = 1616
+    auto acc = b.value(l2::Op::add, l2::Type::i32, {r1, r2});
+    acc = b.value(l2::Op::add, l2::Type::i32, {acc, r3});
+    acc = b.value(l2::Op::add, l2::Type::i32, {acc, r4});
+    acc = b.value(l2::Op::add, l2::Type::i32, {acc, r5});
+    acc = b.value(l2::Op::add, l2::Type::i32, {acc, r6});
+    acc = b.value(l2::Op::add, l2::Type::i32, {acc, r7});
+    acc = b.value(l2::Op::add, l2::Type::i32, {acc, v_d1});
+    acc = b.value(l2::Op::add, l2::Type::i32, {acc, v_d2});
+    const ir::ValueId rops[] = {st, acc};
+    b.emit(l2::Op::ret, {}, rops);
+  }
+  auto fn = b.finish({l2::Type::i32});
+  fn.function_symbols = {ent::ref_aliased_fn, ent::ref_loc_ctor_c2};
+  return fn;
+}
+
+l2::Function make_const_i32_fn(std::uint8_t pb, std::int32_t val) {
+  l2::Builder b;
+  b.set_pointer_bytes(pb);
+  const l2::Type p0[] = {l2::Type::state};
+  const auto bb0 = b.begin_block(p0);
+  const auto c = b.value(l2::Op::const_, l2::Type::i32, {}, {static_cast<std::uint64_t>(val)});
+  const ir::ValueId rops[] = {b.param(bb0, 0), c};
+  b.emit(l2::Op::ret, {}, rops);
+  return b.finish({l2::Type::i32});
+}
+
 wasm::Unit build_core_unit(obj::target arch) {
   const std::uint8_t pb = (arch == obj::target::wasm64) ? 8u : 4u;
   wasm::Unit u;
@@ -958,6 +1112,14 @@ wasm::Unit build_core_unit(obj::target arch) {
   add_fn(ent::ctor_p101, "ctor_p101", make_ctor_digit(pb, 1), obj::binding::local);
   add_fn(ent::ctor_p200, "ctor_p200", make_ctor_digit(pb, 2), obj::binding::local);
   add_fn(ent::run_ctors_check, "run_ctors_check", make_run_ctors_check(pb), obj::binding::global, "run_ctors_check");
+  // Local function with local alias (models anonymous-namespace C1/C2 ctor alias).
+  add_fn(ent::loc_ctor_c1, "loc_ctor_c1", make_ind_fn(pb, 500), obj::binding::local, "", {"loc_ctor_c2"});
+  add_fn(ent::call_own_aliases, "call_own_aliases", make_call_own_aliases(pb), obj::binding::global,
+         "call_own_aliases");
+  // Local functions with export_name == name AND export_name != name (must both export on wasm-ld & link::wasm!).
+  add_fn(ent::loc_export_same, "loc_export_same", make_const_i32_fn(pb, 77), obj::binding::local, "loc_export_same");
+  add_fn(ent::loc_export_diff, "loc_export_diff", make_const_i32_fn(pb, 88), obj::binding::local,
+         "loc_export_diff_pub");
 
   // External symbol __wasm_call_ctors (synthesized by both link::wasm and wasm-ld).
   {
@@ -967,6 +1129,11 @@ wasm::Unit build_core_unit(obj::target arch) {
     s.bind = obj::binding::global;
     u.symbols.push_back(std::move(s));
   }
+  // Distinct EntityIds referencing intra-TU wrappers (export_name, global alias, local alias) and data export_name.
+  u.symbols.push_back({ent::ref_custom_export, "custom_export_fn", obj::binding::global});
+  u.symbols.push_back({ent::ref_aliased_fn, "aliased_fn", obj::binding::global});
+  u.symbols.push_back({ent::ref_loc_ctor_c2, "loc_ctor_c2", obj::binding::local});
+  u.symbols.push_back({ent::ref_exp_data_pub, "g_exp_data_pub", obj::binding::global});
 
   // Static data definitions:
   // g_data_arr: int32_t[2] = {10, 42}
@@ -1040,6 +1207,83 @@ wasm::Unit build_core_unit(obj::target arch) {
     d.size = 32;
     u.data.push_back(std::move(d));
     u.symbols.push_back({ent::g_atomic_buf, "g_atomic_buf", obj::binding::local});
+  }
+  // g_exp_data_orig with custom export_name "g_exp_data_pub" (= 33)
+  {
+    wasm::DataDef d;
+    d.entity = ent::g_exp_data_orig;
+    d.kind = wasm::DataKind::data;
+    d.align = 4;
+    d.bytes = {33, 0, 0, 0};
+    u.data.push_back(std::move(d));
+    wasm::Symbol s;
+    s.entity = ent::g_exp_data_orig;
+    s.name = "g_exp_data_orig";
+    s.bind = obj::binding::global;
+    s.export_name = "g_exp_data_pub";
+    u.symbols.push_back(std::move(s));
+  }
+  // g_fn_ptr_alias: static DataReloc targeting global alias "aliased_fn" via distinct EntityId
+  {
+    wasm::DataDef d;
+    d.entity = ent::g_fn_ptr_alias;
+    d.kind = wasm::DataKind::data_const;
+    d.align = pb;
+    d.bytes.assign(pb, 0);
+    d.relocs.push_back({0, ent::ref_aliased_fn, 0, true});
+    u.data.push_back(std::move(d));
+    u.symbols.push_back({ent::g_fn_ptr_alias, "g_fn_ptr_alias", obj::binding::local});
+  }
+  // g_fn_ptr_loc_c2: static DataReloc targeting local alias "loc_ctor_c2" via distinct EntityId
+  {
+    wasm::DataDef d;
+    d.entity = ent::g_fn_ptr_loc_c2;
+    d.kind = wasm::DataKind::data_const;
+    d.align = pb;
+    d.bytes.assign(pb, 0);
+    d.relocs.push_back({0, ent::ref_loc_ctor_c2, 0, true});
+    u.data.push_back(std::move(d));
+    u.symbols.push_back({ent::g_fn_ptr_loc_c2, "g_fn_ptr_loc_c2", obj::binding::local});
+  }
+  // g_ptr_to_exp_data: static DataReloc targeting data export_name "g_exp_data_pub" via distinct EntityId
+  {
+    wasm::DataDef d;
+    d.entity = ent::g_ptr_to_exp_data;
+    d.kind = wasm::DataKind::data_const;
+    d.align = pb;
+    d.bytes.assign(pb, 0);
+    d.relocs.push_back({0, ent::ref_exp_data_pub, 0, false});
+    u.data.push_back(std::move(d));
+    u.symbols.push_back({ent::g_ptr_to_exp_data, "g_ptr_to_exp_data", obj::binding::local});
+  }
+  // Local data symbols with export_name == name AND export_name != name
+  {
+    wasm::DataDef d;
+    d.entity = ent::g_loc_data_same;
+    d.kind = wasm::DataKind::data;
+    d.align = 4;
+    d.bytes = {11, 0, 0, 0};
+    u.data.push_back(std::move(d));
+    wasm::Symbol s;
+    s.entity = ent::g_loc_data_same;
+    s.name = "g_loc_data_same";
+    s.bind = obj::binding::local;
+    s.export_name = "g_loc_data_same";
+    u.symbols.push_back(std::move(s));
+  }
+  {
+    wasm::DataDef d;
+    d.entity = ent::g_loc_data_diff;
+    d.kind = wasm::DataKind::data;
+    d.align = 4;
+    d.bytes = {22, 0, 0, 0};
+    u.data.push_back(std::move(d));
+    wasm::Symbol s;
+    s.entity = ent::g_loc_data_diff;
+    s.name = "g_loc_data_diff";
+    s.bind = obj::binding::local;
+    s.export_name = "g_loc_data_diff_pub";
+    u.symbols.push_back(std::move(s));
   }
 
   // WASM_INIT_FUNCS in deliberately unsorted order (65535, 101, 200) -> must run 101, 200, 65535 -> 123!
@@ -1224,18 +1468,51 @@ void test_in_process_suite(obj::target arch) {
     check(o->sections.empty(), "obj::object::sections left empty for Wasm");
     check(o->comdat_groups.empty(), "obj::object::comdat_groups left empty for Wasm");
 
-    // Verify target_features (+memory64 on wasm64 ONLY, NEVER on wasm32).
+    // Verify ALL 7 baseline target_features (+memory64 on wasm64 ONLY, NEVER on wasm32).
     check(o->wasm->target_features.has_value(), "target_features section emitted");
-    bool has_mem64 = false;
-    bool has_sign_ext = false;
-    bool has_sat = false;
+    std::set<std::string> feat_names;
     for (const auto& tf : *o->wasm->target_features) {
-      if (tf.name == "memory64") has_mem64 = true;
-      if (tf.name == "sign-ext") has_sign_ext = true;
-      if (tf.name == "nontrapping-fptoint") has_sat = true;
+      check(tf.prefix == obj::wasm::feature_prefix::used, "target_feature uses '+' (used) prefix");
+      feat_names.insert(tf.name);
     }
-    check(has_mem64 == is_64, "memory64 feature present iff wasm64");
-    check(has_sign_ext && has_sat, "standard sign-ext and nontrapping-fptoint features present");
+    const std::set<std::string> expected_feats = is_64
+        ? std::set<std::string>{"bulk-memory", "bulk-memory-opt", "memory64", "multivalue", "mutable-globals",
+                                "nontrapping-fptoint", "reference-types", "sign-ext"}
+        : std::set<std::string>{"bulk-memory", "bulk-memory-opt", "multivalue", "mutable-globals",
+                                "nontrapping-fptoint", "reference-types", "sign-ext"};
+    check(feat_names == expected_feats, "exact baseline (+memory64 iff wasm64) target_features emitted");
+
+    // Verify intra-TU alias/export references emit ZERO duplicate/undefined symbols and local exports are consistent.
+    {
+      int def_aliased = 0, undef_aliased = 0;
+      int def_custom_exp = 0, undef_custom_exp = 0;
+      int def_loc_c2 = 0, undef_loc_c2 = 0;
+      int def_exp_data = 0, undef_exp_data = 0;
+      bool saw_loc_same_ok = false, saw_loc_diff_ok = false, saw_arith_no_strip = false;
+      for (const auto& sym : o->wasm->linking->symbols) {
+        const auto nm = obj::wasm::symbol_display_name(*o->wasm, sym);
+        if (nm == "aliased_fn") sym.is_undefined() ? ++undef_aliased : ++def_aliased;
+        if (nm == "custom_export_fn") sym.is_undefined() ? ++undef_custom_exp : ++def_custom_exp;
+        if (nm == "loc_ctor_c2") sym.is_undefined() ? ++undef_loc_c2 : ++def_loc_c2;
+        if (nm == "g_exp_data_pub") sym.is_undefined() ? ++undef_exp_data : ++def_exp_data;
+        if (nm == "loc_export_same") {
+          saw_loc_same_ok = !sym.is_local() && sym.is_exported() && sym.is_no_strip();
+        }
+        if (nm == "loc_export_diff_pub") {
+          saw_loc_diff_ok = !sym.is_local() && sym.is_exported() && sym.is_no_strip();
+        }
+        if (nm == "arith_i32") {
+          saw_arith_no_strip = sym.is_exported() && sym.is_no_strip();
+        }
+      }
+      check(def_aliased == 1 && undef_aliased == 0, "aliased_fn defined once with zero spurious undef");
+      check(def_custom_exp == 1 && undef_custom_exp == 0, "custom_export_fn defined once with zero spurious undef");
+      check(def_loc_c2 == 1 && undef_loc_c2 == 0, "local alias loc_ctor_c2 defined once with zero spurious undef");
+      check(def_exp_data == 1 && undef_exp_data == 0, "g_exp_data_pub defined once with zero spurious undef");
+      check(saw_loc_same_ok, "local export_name == name promoted with exported|no_strip");
+      check(saw_loc_diff_ok, "local export_name != name promoted with exported|no_strip");
+      check(saw_arith_no_strip, "global export_name == name sets exported|no_strip");
+    }
 
     // Verify .bss segments are active zero-filled segments and NEVER WASM_SYM_BINDING_COMMON.
     check(o->wasm->linking.has_value(), "linking v2 section present");
@@ -1365,6 +1642,101 @@ void test_in_process_suite(obj::target arch) {
     auto rt = obj::wasm::read_object(*raw, o->name);
     check(rt.has_value() && *rt == *o, "custom import object round-trips cleanly");
   }
+
+  // 6. Undefined weak_reference merge lattice (strong dominates weak; weak+weak stays weak)
+  //    and non-null-terminated DataKind::cstring omits WASM_SEG_FLAG_STRINGS.
+  {
+    constexpr auto e_fn = eid(420);
+    constexpr auto e_fn_s = eid(421);
+    constexpr auto e_fn_w = eid(422);
+    constexpr auto e_fn_w1 = eid(423);
+    constexpr auto e_fn_w2 = eid(424);
+    constexpr auto e_d_s = eid(425);
+    constexpr auto e_d_w = eid(426);
+    constexpr auto e_d_w1 = eid(427);
+    constexpr auto e_d_w2 = eid(428);
+    constexpr auto e_bad_cstr = eid(429);
+
+    auto run_merge = [&](bool strong_first) {
+      l2::Builder b;
+      b.set_pointer_bytes(pb);
+      const l2::Type p0[] = {l2::Type::state};
+      const auto bb0 = b.begin_block(p0);
+      auto st = b.param(bb0, 0);
+      const l2::Type cres[] = {l2::Type::state};
+      auto emit_call = [&](ir::EntityId target) {
+        const std::uint64_t cimms[] = {static_cast<std::uint64_t>(target), 0, 0, 0};
+        const auto cn = b.emit(l2::Op::call, cres, one(st), cimms);
+        st = ir::ValueId(b.peek().node(cn).res0);
+      };
+      if (strong_first) {
+        emit_call(e_fn_s);
+        emit_call(e_fn_w);
+      } else {
+        emit_call(e_fn_w);
+        emit_call(e_fn_s);
+      }
+      emit_call(e_fn_w1);
+      emit_call(e_fn_w2);
+      const auto p1 = b.value(l2::Op::symbol, l2::Type::ptr, {},
+                              {static_cast<std::uint64_t>(strong_first ? e_d_s : e_d_w)});
+      const auto p2 = b.value(l2::Op::symbol, l2::Type::ptr, {},
+                              {static_cast<std::uint64_t>(strong_first ? e_d_w : e_d_s)});
+      const auto p3 = b.value(l2::Op::symbol, l2::Type::ptr, {}, {static_cast<std::uint64_t>(e_d_w1)});
+      const auto p4 = b.value(l2::Op::symbol, l2::Type::ptr, {}, {static_cast<std::uint64_t>(e_d_w2)});
+      const auto v1 = b.value(l2::Op::load, l2::Type::i32, {st, p1}, {0});
+      const auto v2 = b.value(l2::Op::load, l2::Type::i32, {st, p2}, {0});
+      const auto v3 = b.value(l2::Op::load, l2::Type::i32, {st, p3}, {0});
+      const auto v4 = b.value(l2::Op::load, l2::Type::i32, {st, p4}, {0});
+      auto s12 = b.value(l2::Op::add, l2::Type::i32, {v1, v2});
+      auto s34 = b.value(l2::Op::add, l2::Type::i32, {v3, v4});
+      auto sum = b.value(l2::Op::add, l2::Type::i32, {s12, s34});
+      const ir::ValueId rops[] = {st, sum};
+      b.emit(l2::Op::ret, {}, rops);
+
+      wasm::Unit u;
+      u.name = "weak_merge.o";
+      u.functions.push_back({e_fn, b.finish({l2::Type::i32})});
+      {
+        wasm::DataDef d;
+        d.entity = e_bad_cstr;
+        d.kind = wasm::DataKind::cstring;
+        d.align = 1;
+        d.bytes = {'n', 'o', 'n', 'u', 'l'};  // intentionally not null-terminated
+        u.data.push_back(std::move(d));
+      }
+      u.symbols.push_back({e_fn, "merge_driver", obj::binding::global});
+      u.symbols.push_back({e_fn_s, "mix_fn", obj::binding::global, false});
+      u.symbols.push_back({e_fn_w, "mix_fn", obj::binding::global, true});
+      u.symbols.push_back({e_fn_w1, "all_weak_fn", obj::binding::global, true});
+      u.symbols.push_back({e_fn_w2, "all_weak_fn", obj::binding::global, true});
+      u.symbols.push_back({e_d_s, "mix_data", obj::binding::global, false});
+      u.symbols.push_back({e_d_w, "mix_data", obj::binding::global, true});
+      u.symbols.push_back({e_d_w1, "all_weak_data", obj::binding::global, true});
+      u.symbols.push_back({e_d_w2, "all_weak_data", obj::binding::global, true});
+      u.symbols.push_back({e_bad_cstr, "non_nul_cstr", obj::binding::local});
+
+      auto o = wasm::codegen(u, arch);
+      check(o.has_value(), o ? "ok" : o.error().message);
+      bool mix_fn_strong = false, weak_fn_weak = false, mix_data_strong = false, weak_data_weak = false;
+      for (const auto& sym : o->wasm->linking->symbols) {
+        const auto nm = obj::wasm::symbol_display_name(*o->wasm, sym);
+        if (nm == "mix_fn") mix_fn_strong = sym.is_undefined() && !sym.is_weak();
+        if (nm == "all_weak_fn") weak_fn_weak = sym.is_undefined() && sym.is_weak();
+        if (nm == "mix_data") mix_data_strong = sym.is_undefined() && !sym.is_weak();
+        if (nm == "all_weak_data") weak_data_weak = sym.is_undefined() && sym.is_weak();
+      }
+      check(mix_fn_strong, "strong+weak undef func merges to strong");
+      check(weak_fn_weak, "weak+weak undef func stays weak");
+      check(mix_data_strong, "strong+weak undef data merges to strong");
+      check(weak_data_weak, "weak+weak undef data stays weak");
+      check(o->wasm->linking->segments.size() == 1 &&
+                (o->wasm->linking->segments[0].flags & obj::wasm::segment_flags::strings) == 0u,
+            "non-null-terminated cstring omits WASM_SEG_FLAG_STRINGS");
+    };
+    run_merge(true);
+    run_merge(false);
+  }
 }
 
 void test_negative_errors() {
@@ -1452,7 +1824,7 @@ void test_negative_errors() {
     dup.functions.push_back(dup.functions[0]);
     check(!wasm::codegen(dup, obj::target::wasm32).has_value(), "assemble rejects duplicate function definition");
   }
-  // 7. Reject init_func targeting non-void function.
+  // 7. Reject init_func targeting non-void function or malformed relocs.
   {
     auto u = build_noalloc_unit(obj::target::wasm32);
     wasm::DataDef bad_init;
@@ -1460,6 +1832,324 @@ void test_negative_errors() {
     bad_init.relocs.push_back({0, u.functions[0].entity, 0, true});
     u.data.push_back(std::move(bad_init));
     check(!wasm::codegen(u, obj::target::wasm32).has_value(), "assemble rejects non-void init_func target");
+  }
+  {
+    auto u = build_noalloc_unit(obj::target::wasm32);
+    wasm::DataDef bad_init;
+    bad_init.kind = wasm::DataKind::init_func;
+    bad_init.relocs.push_back({0, u.functions[0].entity, 4, true});
+    u.data.push_back(std::move(bad_init));
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(), "assemble rejects init_func with non-zero addend");
+  }
+  {
+    auto u = build_noalloc_unit(obj::target::wasm32);
+    wasm::DataDef bad_init;
+    bad_init.kind = wasm::DataKind::init_func;
+    bad_init.relocs.push_back({0, u.functions[0].entity, 0, false});
+    u.data.push_back(std::move(bad_init));
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(), "assemble rejects init_func with function_target=false");
+  }
+  // 8. Reject CodeReloc uint32_t offset wraparound (no OOB heap write / crash!).
+  for (const obj::target arch : {obj::target::wasm32, obj::target::wasm64}) {
+    const bool is_64 = (arch == obj::target::wasm64);
+    wasm::MachineCode mc;
+    mc.pointer_bytes = is_64 ? 8u : 4u;
+    mc.expr = {0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x0B};
+    mc.relocs.push_back({0xFFFF'FFFCu, wasm::RelocKind::function_index_leb, eid(1), 0, 0});
+    wasm::CompiledFunction cf{eid(1), std::move(mc)};
+    wasm::Symbol s{eid(1), "f", obj::binding::global};
+    check(!wasm::assemble("oob.o", {&cf, 1}, {}, {&s, 1}, arch).has_value(),
+          "assemble rejects uint32_t wraparound CodeReloc::offset");
+  }
+  // 9. Reject wasm64 alloca alignment == 1ULL << 63 (no -INT64_MIN UB!) and oversized frame_size.
+  {
+    l2::Builder b;
+    b.set_pointer_bytes(8);
+    const l2::Type p0[] = {l2::Type::state};
+    const auto bb0 = b.begin_block(p0);
+    (void)b.value(l2::Op::alloca, l2::Type::ptr, {}, {1, 1ULL << 63, 0});
+    b.emit(l2::Op::ret, {}, one(b.param(bb0, 0)));
+    check(!wasm::compile_function(b.finish({})).has_value(), "compile_function rejects wasm64 alloca align 2^63");
+  }
+  {
+    l2::Builder b;
+    b.set_pointer_bytes(8);
+    const l2::Type p0[] = {l2::Type::state};
+    const auto bb0 = b.begin_block(p0);
+    (void)b.value(l2::Op::alloca, l2::Type::ptr, {}, {0x8000'0000'0000'0000ULL, 16, 0});
+    b.emit(l2::Op::ret, {}, one(b.param(bb0, 0)));
+    check(!wasm::compile_function(b.finish({})).has_value(), "compile_function rejects wasm64 frame_size > INT64_MAX");
+  }
+  // 10. Reject DataKind::bss with non-empty relocs or non-empty bytes, and DataDef::size > UINT32_MAX.
+  {
+    wasm::Unit u;
+    u.name = "bad_bss.o";
+    wasm::DataDef d;
+    d.entity = eid(501);
+    d.kind = wasm::DataKind::bss;
+    d.align = 4;
+    d.size = 4;
+    d.relocs.push_back({0, eid(502), 0, false});
+    u.data.push_back(std::move(d));
+    u.symbols.push_back({eid(501), "bss_reloc", obj::binding::global});
+    u.symbols.push_back({eid(502), "ext_d", obj::binding::global});
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(), "assemble rejects DataKind::bss with relocs");
+  }
+  {
+    wasm::Unit u;
+    u.name = "bad_bss_bytes.o";
+    wasm::DataDef d;
+    d.entity = eid(503);
+    d.kind = wasm::DataKind::bss;
+    d.align = 4;
+    d.size = 4;
+    d.bytes = {1, 2, 3, 4};
+    u.data.push_back(std::move(d));
+    u.symbols.push_back({eid(503), "bss_bytes", obj::binding::global});
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(), "assemble rejects DataKind::bss with bytes");
+  }
+  {
+    wasm::Unit u;
+    u.name = "huge_data.o";
+    wasm::DataDef d;
+    d.entity = eid(504);
+    d.kind = wasm::DataKind::bss;
+    d.align = 4;
+    d.size = (std::uint64_t{1} << 32) + 4u;
+    u.data.push_back(std::move(d));
+    u.symbols.push_back({eid(504), "huge_bss", obj::binding::global});
+    check(!wasm::codegen(u, obj::target::wasm64).has_value(), "assemble rejects DataDef::size > UINT32_MAX");
+  }
+  // 11. Reject DataDef export_name collisions and local export_name collisions.
+  {
+    wasm::Unit u;
+    u.name = "data_exp_collide.o";
+    wasm::DataDef d1;
+    d1.entity = eid(510);
+    d1.kind = wasm::DataKind::data;
+    d1.align = 4;
+    d1.bytes = {1, 0, 0, 0};
+    wasm::DataDef d2 = d1;
+    d2.entity = eid(511);
+    u.data.push_back(d1);
+    u.data.push_back(d2);
+    wasm::Symbol s1{eid(510), "d_one", obj::binding::global};
+    s1.export_name = "d_two";
+    wasm::Symbol s2{eid(511), "d_two", obj::binding::global};
+    u.symbols.push_back(std::move(s1));
+    u.symbols.push_back(std::move(s2));
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(), "assemble rejects DataDef export_name collision");
+  }
+  {
+    wasm::Unit u;
+    u.name = "loc_exp_collide.o";
+    u.functions.push_back({eid(512), make_const_i32_fn(4, 1)});
+    u.functions.push_back({eid(513), make_const_i32_fn(4, 2)});
+    wasm::Symbol s1{eid(512), "same_pub", obj::binding::local};
+    s1.export_name = "same_pub";
+    wasm::Symbol s2{eid(513), "same_pub", obj::binding::local};
+    s2.export_name = "same_pub";
+    u.symbols.push_back(std::move(s1));
+    u.symbols.push_back(std::move(s2));
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(), "assemble rejects colliding local export_name == name");
+  }
+  // 12. Reject conflicting import_module and conflicting import_name on undefined function.
+  for (const bool test_mod : {true, false}) {
+    constexpr auto e_c = eid(520), e_u1 = eid(521), e_u2 = eid(522);
+    l2::Builder b;
+    b.set_pointer_bytes(4);
+    const l2::Type p0[] = {l2::Type::state};
+    const auto bb0 = b.begin_block(p0);
+    const l2::Type cres[] = {l2::Type::state};
+    const std::uint64_t c1[] = {static_cast<std::uint64_t>(e_u1), 0, 0, 0};
+    const auto n1 = b.emit(l2::Op::call, cres, one(b.param(bb0, 0)), c1);
+    const auto st1 = ir::ValueId(b.peek().node(n1).res0);
+    const std::uint64_t c2[] = {static_cast<std::uint64_t>(e_u2), 0, 0, 0};
+    const auto n2 = b.emit(l2::Op::call, cres, one(st1), c2);
+    b.emit(l2::Op::ret, {}, one(ir::ValueId(b.peek().node(n2).res0)));
+    wasm::Unit u;
+    u.name = "imp_conflict.o";
+    u.functions.push_back({e_c, b.finish({})});
+    u.symbols.push_back({e_c, "caller", obj::binding::global});
+    wasm::Symbol s1{e_u1, "ext_f", obj::binding::global};
+    wasm::Symbol s2{e_u2, "ext_f", obj::binding::global};
+    if (test_mod) {
+      s1.import_module = "modA";
+      s2.import_module = "modB";
+    } else {
+      s1.import_name = "impA";
+      s2.import_name = "impB";
+    }
+    u.symbols.push_back(std::move(s1));
+    u.symbols.push_back(std::move(s2));
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(),
+          test_mod ? "assemble rejects conflicting import_module" : "assemble rejects conflicting import_name");
+  }
+  // 13. Reject non-zero addend on table_index_sleb, table_index_sleb64, and DataReloc(function_target=true).
+  for (const obj::target arch : {obj::target::wasm32, obj::target::wasm64}) {
+    const bool is_64 = (arch == obj::target::wasm64);
+    wasm::MachineCode mc;
+    mc.pointer_bytes = is_64 ? 8u : 4u;
+    mc.expr.assign(is_64 ? 12u : 7u, 0x01);
+    mc.expr.back() = 0x0B;
+    mc.relocs.push_back({0u, is_64 ? wasm::RelocKind::table_index_sleb64 : wasm::RelocKind::table_index_sleb,
+                         eid(530), 4, 0});
+    wasm::CompiledFunction cf{eid(530), std::move(mc)};
+    wasm::Symbol s{eid(530), "fn_t", obj::binding::global};
+    check(!wasm::assemble("tbl_addend.o", {&cf, 1}, {}, {&s, 1}, arch).has_value(),
+          "assemble rejects non-zero addend on table_index_sleb/sleb64");
+  }
+  {
+    wasm::Unit u = build_noalloc_unit(obj::target::wasm32);
+    wasm::DataDef d;
+    d.entity = eid(531);
+    d.kind = wasm::DataKind::data_const;
+    d.align = 4;
+    d.bytes = {0, 0, 0, 0};
+    d.relocs.push_back({0, u.functions[0].entity, 4, true});
+    u.data.push_back(std::move(d));
+    u.symbols.push_back({eid(531), "bad_fn_slot", obj::binding::local});
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(),
+          "assemble rejects non-zero addend on DataReloc(function_target=true)");
+  }
+  // 14. Reject mismatched direct-call signature against same-TU defined function (same EntityId & cross-entity).
+  for (const bool same_entity : {true, false}) {
+    constexpr auto e_def = eid(540), e_caller = eid(541), e_ref = eid(542);
+    l2::Builder b;
+    b.set_pointer_bytes(4);
+    const l2::Type p0[] = {l2::Type::state};
+    const auto bb0 = b.begin_block(p0);
+    const l2::Type cres[] = {l2::Type::state, l2::Type::i64};
+    const std::uint64_t cimms[] = {static_cast<std::uint64_t>(same_entity ? e_def : e_ref), 0, 0, 0};
+    const auto cn = b.emit(l2::Op::call, cres, one(b.param(bb0, 0)), cimms);
+    const ir::ValueId rops[] = {ir::ValueId(b.peek().node(cn).res0), ir::ValueId(b.peek().node(cn).res0 + 1)};
+    b.emit(l2::Op::ret, {}, rops);
+    wasm::Unit u;
+    u.name = "sig_mismatch.o";
+    u.functions.push_back({e_def, make_const_i32_fn(4, 1)});
+    u.functions.push_back({e_caller, b.finish({l2::Type::i64})});
+    u.symbols.push_back({e_def, "def_fn", obj::binding::global});
+    u.symbols.push_back({e_caller, "bad_caller", obj::binding::global});
+    if (!same_entity) u.symbols.push_back({e_ref, "def_fn", obj::binding::global});
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(),
+          same_entity ? "assemble rejects mismatched direct call signature (same EntityId)"
+                      : "assemble rejects mismatched direct call signature (cross-entity)");
+  }
+  // 15. Reject unsorted f.function_symbols in compile_function.
+  {
+    l2::Builder b;
+    b.set_pointer_bytes(4);
+    const l2::Type p0[] = {l2::Type::state};
+    const auto bb0 = b.begin_block(p0);
+    b.emit(l2::Op::ret, {}, one(b.param(bb0, 0)));
+    auto fn = b.finish({});
+    fn.function_symbols = {eid(20), eid(10)};
+    check(!wasm::compile_function(fn).has_value(), "compile_function rejects unsorted function_symbols");
+  }
+  // 16. Reject cross-kind collisions: func ref -> data export_name, and data ref -> func alias wrapper.
+  {
+    constexpr auto e_d = eid(550), e_c = eid(551), e_ref = eid(552);
+    l2::Builder b;
+    b.set_pointer_bytes(4);
+    const l2::Type p0[] = {l2::Type::state};
+    const auto bb0 = b.begin_block(p0);
+    const l2::Type cres[] = {l2::Type::state};
+    const std::uint64_t cimms[] = {static_cast<std::uint64_t>(e_ref), 0, 0, 0};
+    const auto cn = b.emit(l2::Op::call, cres, one(b.param(bb0, 0)), cimms);
+    b.emit(l2::Op::ret, {}, one(ir::ValueId(b.peek().node(cn).res0)));
+    wasm::Unit u;
+    u.name = "xkind_fn_to_data_exp.o";
+    u.functions.push_back({e_c, b.finish({})});
+    wasm::DataDef d;
+    d.entity = e_d;
+    d.kind = wasm::DataKind::data;
+    d.align = 4;
+    d.bytes = {1, 0, 0, 0};
+    u.data.push_back(std::move(d));
+    wasm::Symbol sd{e_d, "d_orig", obj::binding::global};
+    sd.export_name = "d_pub";
+    u.symbols.push_back(std::move(sd));
+    u.symbols.push_back({e_c, "caller", obj::binding::global});
+    u.symbols.push_back({e_ref, "d_pub", obj::binding::global});
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(),
+          "assemble rejects function reference matching data export_name");
+  }
+  {
+    constexpr auto e_f = eid(553), e_c = eid(554), e_ref = eid(555);
+    l2::Builder b;
+    b.set_pointer_bytes(4);
+    const l2::Type p0[] = {l2::Type::state};
+    const auto bb0 = b.begin_block(p0);
+    const auto p = b.value(l2::Op::symbol, l2::Type::ptr, {}, {static_cast<std::uint64_t>(e_ref)});
+    const auto v = b.value(l2::Op::load, l2::Type::i32, {b.param(bb0, 0), p}, {0});
+    const ir::ValueId rops[] = {b.param(bb0, 0), v};
+    b.emit(l2::Op::ret, {}, rops);
+    wasm::Unit u;
+    u.name = "xkind_data_to_fn_alias.o";
+    u.functions.push_back({e_f, make_const_i32_fn(4, 1), false, {}, {"fn_alias_sym"}});
+    u.functions.push_back({e_c, b.finish({l2::Type::i32})});
+    u.symbols.push_back({e_f, "fn_orig", obj::binding::global});
+    u.symbols.push_back({e_c, "reader", obj::binding::global});
+    u.symbols.push_back({e_ref, "fn_alias_sym", obj::binding::global});
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(),
+          "assemble rejects data reference matching function alias wrapper");
+  }
+  // 17. Reject mismatched direct-call signature against global and local function alias wrappers.
+  for (const bool is_local : {false, true}) {
+    constexpr auto e_def = eid(560), e_caller = eid(561), e_ref = eid(562);
+    l2::Builder b;
+    b.set_pointer_bytes(4);
+    const l2::Type p0[] = {l2::Type::state};
+    const auto bb0 = b.begin_block(p0);
+    const l2::Type cres[] = {l2::Type::state, l2::Type::i64};
+    const std::uint64_t cimms[] = {static_cast<std::uint64_t>(e_ref), 0, 0, 0};
+    const auto cn = b.emit(l2::Op::call, cres, one(b.param(bb0, 0)), cimms);
+    const ir::ValueId rops[] = {ir::ValueId(b.peek().node(cn).res0), ir::ValueId(b.peek().node(cn).res0 + 1)};
+    b.emit(l2::Op::ret, {}, rops);
+    wasm::Unit u;
+    u.name = "alias_sig_mismatch.o";
+    u.functions.push_back({e_def, make_const_i32_fn(4, 1), false, {}, {"my_alias_sym"}});
+    u.functions.push_back({e_caller, b.finish({l2::Type::i64})});
+    const auto bind = is_local ? obj::binding::local : obj::binding::global;
+    u.symbols.push_back({e_def, "def_fn", bind});
+    u.symbols.push_back({e_caller, "bad_caller", obj::binding::global});
+    u.symbols.push_back({e_ref, "my_alias_sym", bind});
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(),
+          is_local ? "assemble rejects mismatched call signature to local alias wrapper"
+                   : "assemble rejects mismatched call signature to global alias wrapper");
+  }
+  // 18. Reject virtual_data_offset overflow on wasm32.
+  {
+    wasm::Unit u;
+    u.name = "vdo_overflow.o";
+    wasm::DataDef d1;
+    d1.entity = eid(570);
+    d1.kind = wasm::DataKind::data;
+    d1.align = 1;
+    d1.bytes = {1};
+    wasm::DataDef d2;
+    d2.entity = eid(571);
+    d2.kind = wasm::DataKind::data;
+    d2.align = 0x8000'0000u;
+    d2.bytes = {2};
+    u.data.push_back(std::move(d1));
+    u.data.push_back(std::move(d2));
+    u.symbols.push_back({eid(570), "d_a", obj::binding::local});
+    u.symbols.push_back({eid(571), "d_b", obj::binding::local});
+    check(!wasm::codegen(u, obj::target::wasm32).has_value(),
+          "assemble rejects virtual_data_offset exceeding wasm32 range");
+  }
+  // 19. Reject 10-byte wasm64 CodeReloc offset wraparound.
+  {
+    wasm::MachineCode mc;
+    mc.pointer_bytes = 8;
+    mc.expr.assign(16, 0x01);
+    mc.expr.back() = 0x0B;
+    mc.relocs.push_back({0xFFFF'FFF8u, wasm::RelocKind::table_index_sleb64, eid(580), 0, 0});
+    wasm::CompiledFunction cf{eid(580), std::move(mc)};
+    wasm::Symbol s{eid(580), "f64", obj::binding::global};
+    check(!wasm::assemble("oob64.o", {&cf, 1}, {}, {&s, 1}, obj::target::wasm64).has_value(),
+          "assemble rejects 10-byte wasm64 uint32_t wraparound CodeReloc::offset");
   }
 }
 

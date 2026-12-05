@@ -1432,6 +1432,8 @@ struct Emitter {
     }
 
     // 2. Collect static shadow stack frame layout across all reachable Op::alloca nodes.
+    const std::uint64_t max_alloca_align = is_64 ? 0x4000'0000'0000'0000ULL : 0x4000'0000ULL;
+    const std::uint64_t max_frame_size = is_64 ? 0x7FFF'FFFF'FFFF'FFFFULL : 0x7FFF'FFFFULL;
     alloca_offset.assign(f.nodes.size(), 0);
     std::uint64_t cursor = 0;
     for (const std::uint32_t bi : cfg.rpo) {
@@ -1441,12 +1443,13 @@ struct Emitter {
         const auto imms = f.imms_of(nid);
         const auto sz = std::max<std::uint64_t>(imms[0], 1);
         const auto al = std::max<std::uint64_t>(imms[1], 1);
-        if (!is_64 && al > 0x4000'0000ULL) {
-          return std::unexpected("alloca alignment exceeds wasm32 address range");
+        if (al > max_alloca_align) {
+          return std::unexpected(
+              is_64 ? "alloca alignment exceeds wasm64 address range" : "alloca alignment exceeds wasm32 address range");
         }
         max_align = std::max(max_align, al);
         const auto off = align_up(cursor, al);
-        if (off < cursor || off + sz < off) {
+        if (off < cursor || off + sz < off || off + sz > max_frame_size) {
           return std::unexpected("shadow stack frame size overflow");
         }
         alloca_offset[ir::raw(nid)] = off;
@@ -1455,7 +1458,7 @@ struct Emitter {
     }
     if (has_alloca) {
       frame_size = align_up(cursor, max_align);
-      if (frame_size < cursor || (!is_64 && frame_size > 0x7FFF'FFFFULL)) {
+      if (frame_size < cursor || frame_size > max_frame_size) {
         return std::unexpected("shadow stack frame size exceeds target limit");
       }
       mc.uses_stack_pointer = true;
@@ -1533,7 +1536,7 @@ struct Emitter {
         emit_local_tee(saved_sp_local);
         emit_ptr_const(static_cast<std::int64_t>(frame_size));
         emit_u8(is_64 ? op::i64_sub : op::i32_sub);
-        emit_ptr_const(-static_cast<std::int64_t>(max_align));
+        emit_ptr_const(static_cast<std::int64_t>(0ULL - max_align));
         emit_u8(is_64 ? op::i64_and : op::i32_and);
         emit_local_tee(fp_local);
         emit_sp_global_set();
@@ -1592,6 +1595,9 @@ std::expected<MachineCode, std::string> compile_function(const l2::Function& bod
   if (auto v = l2::verify(body); !v) return std::unexpected(std::move(v.error()));
   if (body.pointer_bytes != 4 && body.pointer_bytes != 8) {
     return std::unexpected(std::format("unsupported Wasm pointer_bytes {}", body.pointer_bytes));
+  }
+  if (!std::ranges::is_sorted(body.function_symbols)) {
+    return std::unexpected("function_symbols must be sorted in ascending EntityId order");
   }
   const auto cfg = detail::analyze_cfg(body);
   Emitter emitter(body, cfg);

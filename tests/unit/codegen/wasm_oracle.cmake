@@ -69,6 +69,9 @@ function(expect_trap arch wasm_file fn)
   if(rc EQUAL 0)
     cleanup_and_fail("wasmtime ${arch} ${wasm_file} --invoke ${fn} expected trap, but succeeded with '${out}'")
   endif()
+  if(NOT err MATCHES "unreachable|wasm trap")
+    cleanup_and_fail("wasmtime ${arch} ${wasm_file} --invoke ${fn} expected unreachable/wasm trap stderr, got:\n${err}")
+  endif()
 endfunction()
 
 # Emit all .o and link::wasm .wasm test artifacts.
@@ -129,8 +132,8 @@ foreach(arch IN ITEMS w32 w64)
     # 0x123456789ABCDEF0 * 0xFEDCBA9876543210 -> hi64 = 0x121FA00AD77D7422 (1305938385386173474)
     expect_invoke("${arch}" "${core_wasm}" test_umulh "1305938385386173474" 1311768467463790320 -81985529216486896)
 
-    # Floating point, NaN bit preservation, saturating fptosi/fptoui
-    expect_invoke("${arch}" "${core_wasm}" test_fp "108")
+    # Floating point, sitofp, bitcast (f32<->i32, f64<->i64), NaN bit preservation, saturating fptosi/fptoui (+inf & NaN)
+    expect_invoke("${arch}" "${core_wasm}" test_fp "87")
 
     # Structured CFG: diamond, nested loop + early exit, cyclic swap, same-target cond_br, irreducible!
     expect_invoke("${arch}" "${core_wasm}" cfg_diamond "15" 5)
@@ -175,6 +178,14 @@ foreach(arch IN ITEMS w32 w64)
     # Custom export_name & alias forwarding wrapper: 10 * 3 + 5 = 35
     expect_invoke("${arch}" "${core_wasm}" custom_export_fn "35" 10)
     expect_invoke("${arch}" "${core_wasm}" aliased_fn "35" 10)
+
+    # Intra-TU calls & address-of (Op::symbol + DataReloc) to global alias/export_name,
+    # local alias (C1/C2), and data export_name: x=2 -> 4*(11) + 3*(502) + 33 + 33 = 1616
+    expect_invoke("${arch}" "${core_wasm}" call_own_aliases "1616" 2)
+
+    # Local binding with export_name == name AND export_name != name (must BOTH export on wasm-ld & link::wasm!)
+    expect_invoke("${arch}" "${core_wasm}" loc_export_same "77")
+    expect_invoke("${arch}" "${core_wasm}" loc_export_diff_pub "88")
 
     # Multi-object COMDAT dedup: (10 + 30) + (20 + 30) = 90
     expect_invoke("${arch}" "${comdat_wasm}" comdat_main "90")
