@@ -321,9 +321,7 @@ Programs can use:
 - the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …);
 - the `__builtin_coro_*` built-ins of `<coroutine>`: a `std::coroutine_handle` resumes, destroys
   and reads the promise of a coroutine that GCC or Clang compiled, and `std::noop_coroutine()`
-  works. ycxx checks a coroutine's definition (its promise type, awaiters and `co_return`
-  statements) but does not compile coroutines themselves yet
-  ([#318](https://github.com/yrashk/ycxx/issues/318)).
+  works.
 
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
 for references, scalars, enumerations, and bounded arrays of destructible types. They give false
@@ -467,6 +465,21 @@ Programs can use:
 - lambdas in `decltype` and other unevaluated operands of alias-declarations, alias templates,
   member aliases of class templates and function declarators, except a function template's
   ([#1269](https://github.com/yrashk/ycxx/issues/1269)).
+
+## Coroutines
+
+Programs can write coroutines ([#318](https://github.com/yrashk/ycxx/issues/318)) as
+non-template functions and member functions, with:
+
+- `co_await` and `co_return`;
+- `await_suspend` returning `void`, `bool` or a `coroutine_handle`, the last a guaranteed tail
+  call, so symmetric transfer runs in constant stack;
+- the global `operator new` and `operator delete` for the frame;
+- frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
+
+Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates; a
+promise's own `operator new` ([#293](https://github.com/yrashk/ycxx/issues/293)); exceptions
+inside a coroutine, which terminate for now.
 
 ## Casts and conversions
 

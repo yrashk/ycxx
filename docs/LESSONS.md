@@ -1205,6 +1205,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     overflows the stack.
   - Learned on #318.
 
+- **An L1 block's nodes are in dataflow order, not text order.** `ir::Builder::finish` sorts
+  each block's nodes topologically, so a `const` written after `coro.save` in an L1 test came
+  before it. #318's test of the save-window rule ("a value defined after `coro.save` is not used
+  after the suspension") then lowered without the expected error, and a lowering bug was hunted
+  that did not exist.
+  - Do: state a rule about where a node sits in terms of the state it takes. Test it with a node
+    that consumes the state, such as a call, not with a pure value.
+  - Learned on #318.
+
 ## Data the front end needs
 
 - **When a gate of many conditions refuses, find out which one before relaxing any.** The

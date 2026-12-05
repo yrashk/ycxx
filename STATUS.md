@@ -3,6 +3,24 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Coroutines compile (#318, slice 4, 2026-12-05)
+
+- irgen emits one unsplit L1 function per coroutine: `coro.size`, `coro.begin`, `coro.start`,
+  `coro.save`, `coro.suspend`, `coro.transfer`, `coro.frame` and `coro.end` mark the frame and
+  its suspend points. `ir::lower_coroutine` (`src/ir/lower.cppm`) splits it into the ramp and
+  the resume and destroy functions, lays out the frame (the header, the promise at the offset
+  the ABI fixes, the suspend index, then the objects and values that live across a suspension)
+  and checks the save windows' rules (docs/design/coroutines.md); it refuses a body that breaks
+  them rather than repairing it.
+- The pipeline lowers the pieces under `FnKey.piece` 1 and 2, with their own entities and local
+  symbols `<function>.resume` and `<function>.destroy`. Symmetric transfer is slice 3's
+  `tail_call_ind`, so a chain of a million transfers runs in constant stack.
+- Frames interoperate with GCC's and Clang's: `own/coroutines/interop.run.cpp` resumes ycxx
+  frames from Clang code and back through a chain of 200,000 mixed links.
+- Not yet: exceptions in a coroutine terminate, and its locals get no unwind cleanup (slice 6,
+  after #2608); `co_yield`, `await_transform`, `operator co_await`, lambdas and templates (slice
+  5); a promise's own `operator new` (#293, `promise-allocation.run.cpp` XFAIL).
+
 ## Coroutine definitions: the front end (#318, slice 2, 2026-12-05)
 
 - A function becomes a coroutine at its first `co_await` or `co_return` (`Sema::begin_coroutine`,
@@ -12,8 +30,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   deallocation, `get_return_object` and its conversion, initial and final awaits,
   `unhandled_exception()`) are analysed trees. `CoAwait` and `CoReturn` hold the awaiter's and
   the promise's calls. docs/design/coroutines.md describes the trees.
-- irgen refuses a `CoroutineBody` as unsupported, so ycxx checks coroutines but does not compile
-  them yet. Lowering is slice 4 of #318.
+- Slice 4 above lowers the `CoroutineBody`.
 - Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates
   (slice 5); they are reported as unsupported.
 - Three oracle differences are recorded in docs/compatibility.toml: the paren-aggregate promise
@@ -38,7 +55,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   yield and at the end, `from_promise`); `promise-offsets.run.cpp` checks the offsets for
   alignments 1 to 128; `noop.run.cpp` covers `noop_coroutine()`; the reject tests the
   arguments. `handle-peer-wide.run.cpp`, a promise aligned to 32, waits for #303.
-- ycxx does not compile coroutines themselves yet (slice 2 above checks them).
+- Slice 4 above compiles coroutines themselves.
 
 ## Linux: `__cpp_exceptions` (#2050, 2026-12-04)
 
