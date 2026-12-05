@@ -223,9 +223,9 @@ export enum class Op : std::uint16_t {
   // continues at the first successor as `br` takes it, and an exception from that call enters
   // the second, a landing pad with the implicit parameters (state, unwind header ptr, i64
   // selector) and no other predecessor. Nodes after the call in the block cannot throw, and an
-  // exceptional path never sees their values. `caught`: the pad leads to a catch (...) handler,
-  // so the call site's action is that catch clause rather than a cleanup.
-  unwind_br [[=control({}, 2).accepts({caught})]],
+  // exceptional path never sees their values. The u32 is the call site's action: 0 for a cleanup,
+  // or k for the function's `handler_chains[k - 1]` (#2454).
+  unwind_br [[=control({}, 2).imms({u32})]],
 
   // x86 INT3 can resume at the following instruction.
   int3 [[=state({S}, {S})]],
@@ -303,6 +303,12 @@ export struct Function {
   // 1 + the index among the entry's value parameters of the address of an indirect result, as
   // the call op's third u32; 0 if none.
   std::uint32_t indirect_result = 0;
+  // The handler chains of the function's unwinding calls, as the LSDA's action table lists them
+  // (Itanium C++ ABI §2.5.3, #2454): each chain's filters, the nearest try block's handlers
+  // first. A positive filter i names `type_table[i - 1]`, whose `EntityId::none` is catch (...);
+  // 0 is a cleanup. The chains are distinct, and none is the lone cleanup `{0}`.
+  std::vector<std::vector<std::int32_t>> handler_chains;
+  std::vector<EntityId> type_table;  // the `type_info` objects the filters name
   ir::OriginMap origins;  // node → the L1 nodes it came from
 
   bool operator==(const Function&) const = default;
@@ -628,6 +634,7 @@ std::expected<void, std::string> verify(const Function& f) {
           if (invoke) return at("an unwinding call cannot share a function with a hosted invoke");
           const auto call = unwinding_call(f, b);
           if (!call) return at("an unwinding block needs a call");
+          if (f.imms_of(n)[0] > f.handler_chains.size()) return at("an unwinding call names no handler chain");
           unwinding.push_back({*call, f.succs_of(n)[1].target});
           break;
         }

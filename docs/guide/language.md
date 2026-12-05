@@ -226,8 +226,9 @@ The facts in this section apply on macOS unless they name another platform.
   `new` with each form of initialization and destroyed by `delete`, except through a virtual
   destructor.
 
-A throwing constructor does not release the storage yet; the exception terminates the program
-([#1135](https://github.com/yrashk/ycxx/issues/1135)).
+On Linux, when the initializer throws, scalar or class, the storage is released before the
+exception propagates ([#1135](https://github.com/yrashk/ycxx/issues/1135)). On arm64 Darwin the
+exception still terminates the program ([#1930](https://github.com/yrashk/ycxx/issues/1930)).
 
 ### Arrays
 
@@ -263,8 +264,8 @@ placement argument and a visible written reserved allocation function.
 - `new (std::nothrow) T` and `new (std::nothrow) T[n]` call the nothrow allocation functions and
   yield null, without initializing anything, when they fail.
 - A new-placement can pass several arguments to a user-declared global placement allocation
-  function, for a single object or a scalar array. Its matching placement deallocation function
-  is not yet called when the initializer throws
+  function, for a single object or a scalar array. When the initializer throws, its matching
+  placement deallocation function receives the storage and the same arguments
   ([#1135](https://github.com/yrashk/ycxx/issues/1135)).
 
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
@@ -314,7 +315,11 @@ Programs can use:
 - `[[…]]` attributes;
 - the GNU attributes and `asm` labels the macOS SDK's headers use;
 - the GNU pointer qualifiers glibc uses;
-- the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …).
+- the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …);
+- the `__builtin_coro_*` built-ins of `<coroutine>`: a `std::coroutine_handle` resumes, destroys
+  and reads the promise of a coroutine that GCC or Clang compiled, and `std::noop_coroutine()`
+  works. ycxx does not compile coroutines themselves yet
+  ([#318](https://github.com/yrashk/ycxx/issues/318)).
 
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
 for references, scalars, enumerations, and bounded arrays of destructible types. They give false
@@ -502,6 +507,16 @@ On macOS, constant evaluation runs on ycxx's own interpreter. It supports:
 Errors explain why something is not constant. Native objects can omit eligible private static
 constexpr helpers used only by the constant-evaluated arms.
 [#1174](https://github.com/yrashk/ycxx/issues/1174)
+
+A constant expression can call a non-virtual constexpr member function on a class object it
+cannot read, as long as the call reads nothing, as P2280 allows. Such objects are namespace-scope
+objects and references that are not usable in constant expressions, such as
+`extern const T tok;`, and reference parameters.
+[#2140](https://github.com/yrashk/ycxx/issues/2140)
+
+A constant expression can create and use a local of a class with private or protected data
+members and default member initializers, such as `std::formatter`.
+[#2530](https://github.com/yrashk/ycxx/issues/2530)
 
 On macOS, these also hold:
 
@@ -731,15 +746,15 @@ and Clang do. libycxx's `std::atomic` uses both to decide which types need their
 ## Structured bindings
 
 Local bindings can copy or alias scalar-element arrays, including multidimensional arrays. They
-can also copy or alias ordinary non-template classes without bases and bind to their public,
-addressable data members, including array and reference members.
+can also copy or alias classes and class template specializations and bind to their public,
+addressable data members, including array and reference members. The members may come from one
+base class, as in `struct D : B {}`. Bit-fields do not bind yet.
 
 - Tuple-like types bind through `std::tuple_size`, `std::tuple_element` and `get`: a member `get`
   template first, otherwise `get<i>(e)` found by argument-dependent lookup. This covers
-  `std::pair` and `std::array`. `std::tuple` ([#329](https://github.com/yrashk/ycxx/issues/329),
-  [#340](https://github.com/yrashk/ycxx/issues/340)),
-  `std::map` and `std::unordered_map` ([#203](https://github.com/yrashk/ycxx/issues/203)) do not
-  compile yet.
+  `std::pair`, `std::array`, and the elements of `std::map` and `std::unordered_map`.
+  `std::tuple` ([#329](https://github.com/yrashk/ycxx/issues/329),
+  [#340](https://github.com/yrashk/ycxx/issues/340)) does not compile yet.
 - A range-based `for` can declare bindings: `for (auto& [key, value] : pairs)`.
 - In a template or generic lambda, an initializer of dependent type binds at instantiation.
 
