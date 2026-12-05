@@ -665,6 +665,26 @@ Aligned* pointer;
 #endif
 ''')
     (world.scope / 'wide-array.cpp').write_text(WIDE_ARRAY)
+    # GCC 16 says no for a reference member and an empty [[no_unique_address]] member; Clang 23
+    # counts the address and nothing (unique-object-representations-members). A union's unnamed
+    # bit-field, the third case, waits for unnamed bit-fields (#307).
+    (world.scope / 'unique-members.cpp').write_text('''\
+struct Empty {};
+struct Reference { int& r; };
+struct LeadingEmpty { [[no_unique_address]] Empty e; int a; };
+struct TrailingEmpty { int a; [[no_unique_address]] Empty e; };
+struct EmptyBase : Empty { int a; };
+#ifdef GCC_MODE
+static_assert(!__has_unique_object_representations(Reference));
+static_assert(!__has_unique_object_representations(LeadingEmpty));
+static_assert(!__has_unique_object_representations(TrailingEmpty));
+#else
+static_assert(__has_unique_object_representations(Reference));
+static_assert(__has_unique_object_representations(LeadingEmpty));
+static_assert(__has_unique_object_representations(TrailingEmpty));
+#endif
+static_assert(__has_unique_object_representations(EmptyBase));
+''')
     (world.scope / 'abstract-results.cpp').write_text(ABSTRACT_RESULTS)
     static_templates = Path(__file__).with_name('abstract_static_templates')
     for name in ABSTRACT_STATIC_TEMPLATE_CASES:
@@ -737,6 +757,23 @@ static_assert(!__is_same(Identity<Variadic>, Identity<ForwardPack>));
 static_assert(!__is_same(Identity<Defaulted>, Identity<SameDefault>));
 static_assert(!__is_same(Identity<Original>, Identity<Owner::Member>));
 static_assert(!__is_same(Identity<Original>, Selected<Owner>));
+#endif
+''')
+    (world.scope / 'throw-copies.cpp').write_text('''\
+struct Deleted { Deleted(int); Deleted(const Deleted&) = delete; };
+class Private { Private(const Private&); public: Private(int); };
+struct MoveOnly { MoveOnly(int); MoveOnly(MoveOnly&&); };
+struct Picky { Picky(int); Picky(const Picky&); Picky(Picky&) = delete; Picky(Picky&&); };
+#if defined(DELETED)
+void raise() { throw Deleted(1); }
+#elif defined(PRIVATE)
+void raise() { throw Private(1); }
+#elif defined(MOVED)
+void raise() { MoveOnly only(1); throw only; }
+#elif defined(PARENTHESIZED)
+void raise() { Picky picky(1); throw (picky); }
+#else
+void raise() { Picky picky(1); throw picky; }
 #endif
 ''')
     (world.scope / 'memchr.cpp').write_text('static_assert(__builtin_memchr("abc", \'a\', 10) != nullptr);\n')
@@ -1458,6 +1495,12 @@ int use() { return transform(7); }
         if mode != 'gcc':
             invoke(*flags, '-fsyntax-only', 'dependent-template-qualifier.cpp', status=1)
         invoke(*flags, '-fsyntax-only', 'alias-identity.cpp')
+        # [except.throw]/5 and [expr.prim.id.unqual]/4 (docs/compatibility.toml, throw-copy-unrelated-context
+        # and throw-parenthesized-move).
+        invoke(*flags, '-fsyntax-only', 'throw-copies.cpp')
+        for case in ('DELETED', 'PRIVATE', 'MOVED'):
+            invoke(*flags, f'-D{case}', '-fsyntax-only', 'throw-copies.cpp', status=mode == 'spec')
+        invoke(*flags, '-DPARENTHESIZED', '-fsyntax-only', 'throw-copies.cpp', status=mode == 'gcc')
         invoke(*flags, '-fsyntax-only', 'memchr.cpp', status=mode == 'gcc')
         invoke(*flags, '-fsyntax-only', 'memcmp.cpp', status=mode != 'clang')
         for target in (LINUX, DARWIN):
@@ -1615,6 +1658,7 @@ int use() { return transform(7); }
         if mode != 'spec':
             invoke(*flags, '-DMISSING', '-fsyntax-only', 'function-template-pack.cpp', status=1)
         invoke(*flags, '-fsyntax-only', 'ref-qualified.cpp', status=mode != 'gcc')
+        invoke(*flags, '-fsyntax-only', 'unique-members.cpp')
         if mode == 'gcc':
             invoke(*flags, '-DLVALUE_CALL', '-fsyntax-only', 'ref-qualified.cpp', status=1)
             invoke(*flags, '-DSTATIC_MEMBER', '-fsyntax-only', 'ref-qualified.cpp', status=1)
@@ -3664,6 +3708,23 @@ int main() {{ return call(7) != 7; }}
                     subprocess.run([scope / 'concept-dependent-head'], cwd=scope, check=True, capture_output=True, timeout=20)
 
 
+def concept_dependent_subsumption(world):
+    fixture = Path(__file__).resolve().parents[1] / 'own/concepts/concept-dependent-subsumption.reject.cpp'
+    source = world.scope / fixture.name
+    shutil.copyfile(fixture, source)
+    for target in (LINUX, DARWIN):
+        for mode in MODES:
+            flags = [target, '-fcompat=' + mode, '-fsyntax-only']
+            if mode == 'clang':
+                flags.append('-DCLANG_COMPAT')
+            for extra in ([], ['-DADDRESS'], ['-DCONVERSION']):
+                args = [*flags, *extra, source.name]
+                cold, warm = (world.cxx(args, world.scope, env) for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == int(mode != 'clang'), (target, mode, extra, cold, warm)
+                if mode == 'spec':
+                    assert warm[2].count(b'error:') == 1 and b'ambiguous' in warm[2], warm[2]
+
+
 def constrained_lambda_members(world, gxx):
     scope = world.scope
     (scope / 'constrained-lambda.cpp').write_text('''\
@@ -4056,6 +4117,40 @@ def over_width_bit_field_diagnostics(world):
                     assert message in resident[2] and severity in resident[2], (mode, target, args, resident)
                 else:
                     assert resident[2] == b'', (mode, target, args, resident)
+
+
+def unnamed_bit_fields(world):
+    # #307: an unnamed bit-field's layout on each target and mode, CWG2229's cv rule, which GCC does not
+    # apply, and GCC's excess-width warning, which Clang gives only for a named bit-field.
+    scope = world.scope
+    (scope / 'unnamed-bit-field-layout.cpp').write_text('''\
+#if defined(__aarch64__) && (defined(__linux__) || defined(GCC_DARWIN))
+#define ALIGNMENT 4
+#else
+#define ALIGNMENT 1
+#endif
+struct Record { char a; int : 3; char b; int : 0; char c; };
+static_assert(sizeof(Record) == (ALIGNMENT == 4 ? 8 : 5) && alignof(Record) == ALIGNMENT);
+static_assert(__builtin_offsetof(Record, b) == 2 && __builtin_offsetof(Record, c) == 4);
+''')
+    (scope / 'unnamed-bit-field-cv.cpp').write_text('struct Record { const int : 3; unsigned : 40; };\n')
+    for target in (LINUX, DARWIN, '--target=aarch64-unknown-linux-gnu'):
+        for mode in MODES:
+            for unit in ('unnamed-bit-field-layout.cpp', 'unnamed-bit-field-cv.cpp'):
+                # GCC 16 lays out arm64 Darwin as aarch64-linux-gnu; Clang does not.
+                macros = ['-DGCC_DARWIN'] if mode == 'gcc' and target == DARWIN else []
+                command = [target, '-fcompat=' + mode, *macros, '-fsyntax-only', unit]
+                cold = world.cxx(command, scope, world.cold, timeout=40)
+                resident = world.cxx(command, scope, world.daemon, timeout=40)
+                assert cold == resident, (mode, target, unit, cold, resident)
+                if unit == 'unnamed-bit-field-layout.cpp':
+                    assert resident[0] == 0 and resident[2] == b'', (mode, target, unit, resident)
+                elif mode == 'gcc':
+                    assert resident[0] == 0 and b"'Record::<anonymous>' exceeds its type" in resident[2], (
+                        mode, target, unit, resident)
+                else:
+                    assert resident[0] == 1 and b'cannot be cv-qualified' in resident[2], (mode, target, unit, resident)
+                    assert b'warning' not in resident[2], (mode, target, unit, resident)
 
 
 def immediate_template_escalation(world):
@@ -5218,6 +5313,7 @@ def general_core_tests(world, _gxx):
     mangling(world)
     floating_underflow_warnings(world)
     over_width_bit_field_diagnostics(world)
+    unnamed_bit_fields(world)
     compile_database(world)
     world.same_daemon('compatibility general core modes', pid)
 
@@ -5270,6 +5366,7 @@ def general_mode_tests(world, gxx):
     lambda_conversion_symbols(world, gxx)
     floating_underflow_warnings(world)
     over_width_bit_field_diagnostics(world)
+    unnamed_bit_fields(world)
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
@@ -5517,6 +5614,7 @@ def constraint_pack_tests(world, gxx):
     constrained_parameter_packs(world, gxx)
     concept_template_parameters(world)
     concept_dependent_template_heads(world)
+    concept_dependent_subsumption(world)
     constraint_expression_symbols(world, gxx)
     constrained_lambda_members(world, gxx)
     written_trait_constraint_symbols(world, gxx)
@@ -5543,6 +5641,7 @@ def constraint_mode_tests(world, gxx):
     constrained_parameter_packs(world, gxx)
     concept_template_parameters(world)
     concept_dependent_template_heads(world)
+    concept_dependent_subsumption(world)
     constraint_expression_symbols(world, gxx)
     constrained_lambda_members(world, gxx)
     written_trait_constraint_symbols(world, gxx)

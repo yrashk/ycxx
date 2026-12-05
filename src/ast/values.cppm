@@ -312,6 +312,9 @@ enum class DepOp : u8 {
   op_shl_assign, op_shr_assign, op_and_assign, op_xor_assign, op_or_assign,
   // A call `Q::f(args…)` whose callee is a `VDepMember` (#1855): the callee, then the arguments.
   op_call,
+  // An explicit type conversion `T(args…)` or `T{args…}` ([expr.type.conv], #2392), or
+  // `static_cast<T>(e)` ([expr.static.cast]): the type, then the arguments.
+  op_construct, op_construct_list, op_static_cast,
 };
 
 constexpr bool returns_size_type(DepOp op) {
@@ -322,6 +325,10 @@ constexpr bool returns_size_type(DepOp op) {
 // formed again from the substituted operands ([temp.deduct.general]/7).
 constexpr bool is_operator(DepOp op) { return op >= DepOp::op_plus; }
 constexpr bool is_unary_operator(DepOp op) { return op >= DepOp::op_plus && op <= DepOp::op_post_dec; }
+// An explicit conversion `VDepOp` whose first operand is its target type.
+constexpr bool is_type_conversion(DepOp op) {
+  return op == DepOp::op_construct || op == DepOp::op_construct_list || op == DepOp::op_static_cast;
+}
 // A dependent predicate: a `VDepOp` whose value is a `bool`.
 constexpr bool is_predicate(DepOp op) { return !returns_size_type(op) && !is_operator(op); }
 
@@ -333,8 +340,8 @@ constexpr std::string_view operator_mangling(DepOp op) {
       "ml", "dv", "rm", "pl", "mi", "ls", "rs",
       "lt", "gt", "le", "ge", "eq", "ne", "ss",
       "an", "eo", "or", "aa", "oo", "pm",
-      "aS", "mL", "dV", "rM", "pL", "mI", "lS", "rS", "aN", "eO", "oR", "cl"};
-  static_assert(std::size(codes) == std::size_t(DepOp::op_call) - std::size_t(DepOp::op_plus) + 1);
+      "aS", "mL", "dV", "rM", "pL", "mI", "lS", "rS", "aN", "eO", "oR", "cl", "cv", "tl", "sc"};
+  static_assert(std::size(codes) == std::size_t(DepOp::op_static_cast) - std::size_t(DepOp::op_plus) + 1);
   return is_operator(op) ? codes[std::size_t(op) - std::size_t(DepOp::op_plus)] : std::string_view{};
 }
 

@@ -1233,6 +1233,14 @@ public:
     return true;
   }
 
+  // [temp.constr.order]/3-4: a concept-dependent constraint is ineligible for subsumption.
+  // An unconstrained template is still at most as constrained as any other template.
+  bool template_at_least_as_constrained(Templates& t, ConstId p, ConstId q) {
+    if (q != ConstId::none && compatibility() == ast::Compatibility::spec && t.concept_dependent_constraint(p))
+      return false;
+    return t.subsumes(p, q);
+  }
+
   Questions& questions() { return *q_; }
   u32 loc_base() const { return loc_base_; }
   struct DefaultSourceObservations {
@@ -1283,6 +1291,7 @@ public:
     explicit ConstraintAtomScope(Sema& sema) : context(sema.in_constraint_atom_), saved(std::exchange(context, true)) {}
     ~ConstraintAtomScope() { context = saved; }
   };
+  bool in_constraint_atom() const { return in_constraint_atom_; }
   // The concept unqualified lookup finds for `name`.
   std::optional<ast::DeclSema> concept_named(NameId name) { return named_template(name, ast::DeclKind::concept_); }
   // An ordinary unqualified type-constraint on a placeholder ([basic.lookup.unqual], [temp.param]).
@@ -1496,6 +1505,18 @@ public:
   // Array operands query the innermost element, even when an extent is unknown
   // ([meta.unary.prop]). Completeness is checked before looking for representation facts.
   Ex unique_object_representations_expr(QualType operand, u32 begin, u32 end);
+  // Whether a complete type's objects with equal values have equal object representations
+  // ([meta.unary.prop]); none when a class's facts are unknown. The answers are GCC 16's and
+  // Clang 23's, which differ for reference members and empty `[[no_unique_address]]` members
+  // (`unique-object-representations-members` in docs/compatibility.toml).
+  std::optional<bool> unique_representation(QualType type);
+  Ex builtin_clear_padding(std::span<const Ex> args, u32 begin, u32 end);
+  bool value_bits(QualType type, u64 offset, std::vector<u8>& value);
+  // An unnamed bit-field, `: 0` included, which is not a member ([class.bit]); an anonymous
+  // struct or union member also has no name, but has class type.
+  bool unnamed_bit_field(const FieldRec& field) {
+    return ins().names.spelling(field.name).empty() && !types().is_class(field.type);
+  }
 
   // In this domain every destructible type has trivial, nonthrowing destruction ([meta.unary.prop]).
   Ex destructibility_expr(ast::DepOp op, NameId name, QualType operand, u32 begin, u32 end);
@@ -2543,7 +2564,9 @@ public:
       }
       const EntityId cls = types().class_of(*s.type);
       if (!is_complete(*s.type)) {
-        if (cls == current_class && in_class_assertion()) {
+        // The class being defined: its earlier members, also `sizeof(A::v)` in an unevaluated
+        // operand of a member declaration ([expr.prim.id.general]/4, #1299).
+        if (cls == current_class && (in_class_assertion() || (unevaluated && q_->earlier_member(n)))) {
           if (auto r = incomplete_class_member(n, begin, end, name_at, /*unqualified=*/false, immediate_call, address_at))
             return *r;
           diag(name_at, Diag::no_member, n, *s.type);
@@ -2743,10 +2766,10 @@ public:
     auto found = c ? find_member(types().class_of(t), name) : std::nullopt;
     return found && !found->ambiguous && found->member && found->member->is_template;
   }
-  // Explicit template arguments for the function templates `e` names, a member or an overload set
-  // ([temp.arg.explicit]).
+  // Explicit template arguments for the function templates `e` names, a member, an overload set,
+  // or a name only argument-dependent lookup can find ([temp.arg.explicit], [basic.lookup.argdep]).
   void explicit_template_args(const Ex& e, std::vector<TemplateArg> args) {
-    if (e.ok() && (is_bound_member(e) || types().is(e.type(), Builtin::overload_set)))
+    if (e.ok() && (is_bound_member(e) || types().is(e.type(), Builtin::overload_set) || as<ast::DepName>(e)))
       explicit_args_[std::to_underlying(e.id)] = std::move(args);
   }
   bool class_has_member_template(EntityId c, NameId name) {
@@ -3398,7 +3421,8 @@ public:
   // The packs the operand being read names, for the expansion that may follow it: one list for
   // each operand being read, innermost last.
   void begin_pattern() { pattern_packs_.emplace_back(); }
-  bool pattern_names_pack() const { return !pattern_packs_.back().empty(); }
+  // Outside any operand being read (an array bound in an alias's type-id), none (#1191).
+  bool pattern_names_pack() const { return !pattern_packs_.empty() && !pattern_packs_.back().empty(); }
   const std::vector<PackRef>& pattern_packs() const { return pattern_packs_.back(); }
   // A lambda's own template parameter packs are expanded within it ([temp.variadic]/5): none is
   // a pack of the operand the lambda-expression is part of (#1856).
@@ -4306,22 +4330,33 @@ public:
            types().kind(declared_return_) == TypeKind::placeholder && no_return_deduction == 0;
   }
 
+  // [expr.prim.id.unqual]/4: the local that `e`, a possibly parenthesized name, names when it is
+  // implicitly movable: an automatic non-volatile object or rvalue reference to one.
+  std::optional<u32> implicitly_movable_local(Ex e) {
+    if (!e.ok() || e.cat() != ValueCategory::lvalue || dependent(e)) return std::nullopt;
+    Ex name = e;
+    while (auto paren = as<ast::Paren>(name)) name.id = paren->operand.id;
+    const auto ref = as<ast::LocalRef>(name);
+    if (!ref) return std::nullopt;
+    const auto& local = locals_[ref->local];
+    const bool eligible_type = types().is_reference(local.type)
+                                   ? types().rec(local.type).rvalue_ref && types().is_object(e.type())
+                                   : types().is_object(local.type);
+    if (local.entity != EntityId::none || (local.flags & ast::local_flag::structured_binding) || !eligible_type ||
+        !cv_within(object_cv(e.type()), Cv::const_))
+      return std::nullopt;
+    return ref->local;
+  }
+  // The implicitly movable name `e` as an xvalue. Parentheses preserve the category of the named
+  // operand.
+  Ex implicitly_moved(Ex e) {
+    return convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
+  }
+
   // [stmt.return], [expr.prim.id.unqual]: copy-initialize an explicit class result from an
-  // eligible local name as an xvalue. Parentheses preserve the category of the named operand.
+  // eligible local name as an xvalue.
   Ex init_explicit_return(Ex e, QualType type) {
-    if (e.ok() && types().is_class(type) && e.cat() == ValueCategory::lvalue && !dependent(e)) {
-      Ex name = e;
-      while (auto paren = as<ast::Paren>(name)) name.id = paren->operand.id;
-      if (auto ref = as<ast::LocalRef>(name)) {
-        const auto& local = locals_[ref->local];
-        const bool eligible_type = types().is_reference(local.type)
-                                       ? types().rec(local.type).rvalue_ref && types().is_object(e.type())
-                                       : types().is_object(local.type);
-        if (local.entity == EntityId::none && !(local.flags & ast::local_flag::structured_binding) &&
-            eligible_type && cv_within(object_cv(e.type()), Cv::const_))
-          e = convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
-      }
-    }
+    if (types().is_class(type) && implicitly_movable_local(e)) e = implicitly_moved(e);
     return convert(e, type, e.begin);
   }
 
@@ -4599,6 +4634,9 @@ public:
   std::optional<MemberIntroduction> member_introduction;
   std::optional<EntityId> defining_unnamed_enum_scope;
   std::optional<std::size_t> nested_enum_members_begin;
+  // In a static or explicit object member function's declarator, which has no `this`: a member
+  // named without an object there is ill-formed ([expr.prim.this]/3, [expr.prim.id.general]/2).
+  bool implicit_object_forbidden = false;
 
   // [basic.scope.enum]: earlier enumerators hide names in the enclosing class.
   const OwnDecl* earlier_nested_enumerator(NameId name) const {
@@ -4986,8 +5024,9 @@ public:
     return r;
   }
 
+  // `object`: the receiver, when the functions are named through one (`earlier_member_access`).
   Ex bind_prefix_member_functions(EntityId owner, NameId name, const std::vector<ast::DeclSema>& declarations,
-                                  u32 begin, u32 end) {
+                                  u32 begin, u32 end, std::optional<Ex> object = std::nullopt, bool arrow = false) {
     std::vector<MemberDeclRec> records;
     std::vector<ast::DeclSema> statics;
     for (const auto& d : declarations | std::views::reverse) {
@@ -5003,7 +5042,7 @@ public:
     std::vector<const MemberDeclRec*> candidates;
     candidates.reserve(records.size());
     for (const MemberDeclRec& record : records) candidates.push_back(&record);
-    Ex set = bind_members(owner, std::move(candidates), std::nullopt, false, begin, end, begin);
+    Ex set = bind_members(owner, std::move(candidates), object, arrow, begin, end, begin);
     const u32 key = std::to_underlying(set.id);
     // The map's binding owns these records at a stable address. Swapping preserves the candidate pointers.
     bound_.at(key).prefix_candidates.swap(records);
@@ -5446,6 +5485,7 @@ public:
   // [over.ics.list]: rank a braced argument before initializing the selected parameter.
   // A disengaged result is a list conversion this slice does not classify.
   std::optional<Ics> list_ics(const Braced& list, QualType parameter);
+  std::optional<Ics> empty_list_ics(QualType object);
 
   static Ics implicit_object_rank(const TypeRec& function, Cv object_cv, bool object_rvalue) {
     if (!cv_within(object_cv, function.fn_cv)) return {};
@@ -5637,7 +5677,9 @@ public:
         }
       }
       if (!ok) continue;
-      if (unknown) {
+      // A sole non-template candidate is selected however its list conversions rank
+      // ([over.match.best]); initializing its parameters checks them ([dcl.init.list]).
+      if (unknown && !(cands.size() == 1 && !template_list)) {
         if (!unsupported || unknown->begin < unsupported->begin) unsupported = unknown;
       } else {
         viable.push_back({i, std::move(seq)});
@@ -5700,8 +5742,9 @@ public:
         // the more constrained ([temp.constr.order]).
         if (a12 && equivalent_for_constraints(*f1.pattern, *f2.pattern)) {
           ConstId c1 = f1.pattern->constraints, c2 = f2.pattern->constraints;
-          const bool more = t.subsumes(c1, c2) && !t.subsumes(c2, c1);
-          if (more || f1.guide == GuideKind::none || (t.subsumes(c2, c1) && !t.subsumes(c1, c2))) return more;
+          const bool forward = template_at_least_as_constrained(t, c1, c2);
+          const bool backward = template_at_least_as_constrained(t, c2, c1);
+          if (forward != backward || f1.guide == GuideKind::none) return forward && !backward;
         }
         if (f1.guide == GuideKind::none) return false;
       } else if (f1.pattern || f1.guide == GuideKind::none) {
@@ -5841,9 +5884,12 @@ public:
   }
 
   // The parser proved that this functional cast is the whole operand of a deducing lambda return.
+  // A polymorphic class whose layout the native ABI supports is an ordinary result (#2360); only
+  // one without such a layout is checked without code (#569).
   Ex lambda_result_cast(QualType t, std::vector<Ex> args, u32 begin, u32 end) {
     const ClassRec* c = types().is_class(t) ? class_rec(types().class_of(t)) : nullptr;
-    if (!c || !c->polymorphic) return functional_cast(t, std::move(args), begin, end);
+    if (!c || !c->polymorphic || !q_->may_have_virtual_layouts() || !c->virtual_layout_unsupported)
+      return functional_cast(t, std::move(args), begin, end);
     Ex result = construct(t, std::move(args), begin, end, Construction::direct, ConstructorDestination::lambda_result);
     if (result.ok() && !dependent(result)) lambdas_.back().pending_result = result.id;
     return result;
@@ -5974,7 +6020,7 @@ public:
     for (std::size_t i = 0; i < args.size(); ++i) {
       const QualType param = signature.params[i];
       Ex arg = args[i];
-      if (f.params[i] == CType::float_ && types().is_class(arg.type()))
+      if (floating_ctype(f.params[i]) && types().is_class(arg.type()))
         arg = exact_conversion_call(arg, param, arg.begin, /*allow_explicit=*/false).value_or(arg);
       arg = convert(arg, param, arg.begin);
       if (!arg.ok()) return {NodeId::none, begin, end};
@@ -7198,9 +7244,10 @@ public:
     return layout_of(type, false);
   }
 
-  // Verify that each ordinary unsigned field contributes exactly its storage bits. The
-  // lowering can then derive the layout from the field widths in declaration order.
-  bool bit_cast_representation(QualType type, u64 size);
+  // Verify that each ordinary integer field contributes exactly its storage bits. The
+  // lowering can then derive the layout from the field widths in declaration order. A source
+  // may also be a `bool` or an object pointer.
+  bool bit_cast_representation(QualType type, u64 size, bool source = false);
   bool bit_cast_int_pair(QualType to, QualType from, u64 size);
 
   Ex bit_cast(QualType destination, Ex source, u32 begin, u32 end, u32 type_at);
@@ -7320,20 +7367,33 @@ public:
   // deduced reference to the initializer. The draft gives the copy its declared cv.
   std::optional<std::pair<QualType, Ex>> array_binding(QualType declared, Ex source, u64 names, u32 at_);
 
-  // [dcl.struct.bind]/7: a complete std::tuple_size<E> with any member named value takes
-  // precedence, even if its value could not be used to obtain the size.
-  bool reject_tuple_binding(QualType type, u32 at_) {
+  // The class template `std::name`, if it has been declared.
+  std::optional<ast::DeclSema> std_class_template(std::string_view name) {
     auto std_scope = scope_member(global_scope(), ins().names.intern("std"));
-    if (!std_scope || !std_scope->ns) return false;
-    auto tmpl = namespace_type_template(*std_scope->ns, ins().names.intern("tuple_size"));
-    if (!tmpl) return false;
-    const TemplateArg arg = templates().type_arg(type);
-    auto size = class_template_id(*tmpl, std::span(&arg, 1), at_);
-    if (!size) return true;  // a diagnosed template-id error
-    if (!types().is_class(*size) || !find_member(types().class_of(*size), ins().names.intern("value"))) return false;
-    diag(at_, Diag::binding_tuple_unsupported, type);
-    return true;
+    if (!std_scope || !std_scope->ns) return std::nullopt;
+    return namespace_type_template(*std_scope->ns, ins().names.intern(name));
   }
+
+  // [dcl.struct.bind]/4: E is tuple-like when std::tuple_size<E> is a complete class with any
+  // member named `value`, which takes precedence even if it cannot give the size. Then
+  // `std::tuple_size<E>::value` is an integral constant expression: the number of names.
+  // Nullopt when E is not tuple-like; `failed` after a diagnosis.
+  struct TupleSize {
+    bool failed = false;
+    u64 size = 0;
+  };
+  std::optional<TupleSize> tuple_size_of(QualType type, u32 at_);
+
+  // [dcl.struct.bind]/4: the i-th binding of a tuple-like E. `init` is `e.get<i>()` when member
+  // lookup of `get` in E finds a function template whose first template parameter is a constant
+  // parameter, and `get<i>(e)` with argument-dependent lookup alone otherwise; `e` is an lvalue
+  // when the hidden variable is an lvalue reference and an xvalue otherwise. `element` is Ti,
+  // `std::tuple_element<i, E>::type`.
+  struct TupleElement {
+    Ex init;
+    QualType element;
+  };
+  std::optional<TupleElement> tuple_binding_element(u32 hidden, QualType object, u64 i, u32 begin, u32 end);
 
   // [class.dtor]: the destructor of the hidden object or materialized temporary is potentially
   // invoked. A reference to an existing object does not itself invoke a destructor.
@@ -7345,9 +7405,15 @@ public:
   // reached through a conditional branch or array subscript needs additional lowering (#157).
   bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> reference_member_at = {});
 
-  // [dcl.struct.bind]/1, /8: initialize one hidden object or reference and project its data
-  // members in declaration order. This slice uses only addressable public fields of a root class.
-  std::optional<std::pair<QualType, const ClassRec*>> class_binding(QualType declared, const Ex& source, u64 names, u32 at_);
+  // [dcl.struct.bind]/1, /4, /8: initialize one hidden object or reference, then bind a
+  // tuple-like E's elements (`tuple`), or project its data members in declaration order
+  // (`record`). The data-member slice uses only addressable public fields of a root class.
+  struct ClassBinding {
+    QualType type;
+    const ClassRec* record = nullptr;
+    bool tuple = false;
+  };
+  std::optional<ClassBinding> class_binding(QualType declared, const Ex& source, u64 names, u32 at_);
 
   // [dcl.type.decltype]/1: an unparenthesized id-expression or member access names its entity's
   // declared type; any other expression has its type, as `T&&` for an xvalue and `T&` for an
@@ -7674,6 +7740,13 @@ public:
   static constexpr std::string_view binary_spellings[] = {"*", "/", "%", "+", "-", "<<", ">>", "<", ">", "<=", ">=",
                                                           "==", "!=", "&", "^", "|", "&&", "||", ",", "<=>"};
 
+  // [over.match.oper]/3.3, /11: when no operator function is selected, an operand of class type
+  // can reach a built-in arithmetic, comparison, bitwise or shift operator through a conversion
+  // function ([over.built]/13, /17). The operands as the selected built-in candidate takes them;
+  // none when no built-in candidate is viable. An operand that is not `ok()` means an error was
+  // reported (an ambiguous choice). Pointer, enumeration and member pointer candidates are #2415's.
+  std::optional<std::pair<Ex, Ex>> builtin_class_operands(BinOp op, Ex l, Ex r, u32 op_at);
+
   // The built-in member pointer operators ([expr.mptr.oper]). Access checking takes place when
   // the address expression names the field ([expr.unary.op]).
   Ex member_pointer_access(Ex object, Ex pointer, bool arrow, u32 op_at);
@@ -7778,10 +7851,24 @@ public:
   // [expr.assign]/9: `x = {…}` assigns `T{…}`, list-initialized, to an object of type T.
   Ex assign_list(Ex l, const Braced& b, u32 op_at);
 
+  // Whether `value` throws a trivial one-field class staged in a temporary and copied into the
+  // runtime's storage, the native form x86-64 Linux has had before class objects built in place.
   bool supports_class_throw(EntityId cls, Ex value);
+  // [except.throw]/3–5, [expr.throw]: the copy-initialization of a class exception object, of the
+  // operand's type without top-level cv, from `value`, implicitly moved ([expr.prim.id.unqual]/4).
+  // The class is concrete and its destructor potentially invoked. In spec mode, its
+  // copy-initialization from a `const T` lvalue in an unrelated context is well-formed too, even
+  // when elided; GCC and Clang do not check that (docs/compatibility.toml).
+  Ex class_exception_object(Ex value);
 
   // [expr.throw], [except.throw]: retain the operand, with array and function decay.
   Ex throw_expression(std::optional<Ex> operand, u32 begin, u32 end);
+
+  // [expr.prim.id.unqual]/4: the compound-statement of each try-block around this point, in the
+  // function or lambda body that has it, with the number of locals declared before it. `throw`
+  // moves a local only if it is declared inside the innermost one's block scope, or there is none.
+  void enter_try_body() { try_bodies_.push_back({current_function, lambdas_.size(), u32(locals_.size())}); }
+  void leave_try_body() { try_bodies_.pop_back(); }
 
   // Retain a typed integral operand without reading a named object. The conditional's
   // substitution and the concrete evaluator each read only the chosen alternative.
@@ -7889,7 +7976,13 @@ public:
       all.reserve(1 + args.size());
       all.push_back(callee);
       all.append_range(args);
-      return dependent_node(all, begin, end);
+      // With a type-dependent argument or callee the call is type-dependent ([temp.dep.expr]/3):
+      // an operator applied to it adds argument-dependent lookup at instantiation
+      // ([temp.dep.candidate]), as `get<I>(t) == get<I>(u)` in std::tuple's `==`.
+      const bool type_dependent =
+          std::ranges::any_of(all, [&](const Ex& a) { return has_proven_dependent_type(a) || types().is_dependent(a.type()); });
+      return dependent_node(all, begin, end, std::nullopt, ValueCategory::prvalue,
+                            type_dependent ? expr_flag::type_dependent : u8{0});
     }
     // Keep the direct initialization path for a sole known function
     // ([dcl.init.list]/1).
@@ -7918,16 +8011,6 @@ public:
         for (const Ex& a : args) lists.push_back(braced_list(a));
       std::vector<ArgShape> shapes;
       for (const Ex& a : args) shapes.push_back(argument_shape(a));
-      // [temp.deduct.call]/1: a braced list deducing an array parameter's bound and element is
-      // not supported yet.
-      auto deduces_array_from_list = [&](const ast::DeclSema& d) {
-        const TypeRec f = types().rec(d.type);
-        for (std::size_t k = 0; k < lists.size() && k < f.params.size(); ++k) {
-          const QualType p = types().canonical(types().referee(f.params[k]));
-          if (lists[k] && types().is_array(p) && types().is_dependent(p)) return true;
-        }
-        return false;
-      };
       // [over.match.oper]: for a binary operator with no class operand, a nonmember
       // candidate needs an enum or enum-reference parameter matching its operand.
       auto eligible_operator_type = [&](QualType type) {
@@ -7961,7 +8044,7 @@ public:
           decls.push_back(&d);
           continue;
         }
-        if (!lists.empty() && deduces_array_from_list(d)) {
+        if (!lists.empty() && deduces_array_from_list(d, lists)) {
           // Keep a possible candidate so it cannot disappear before viability is checked (#231).
           cands.push_back({d.entity, d.type, true, deleted, &d, found_defaults(d)});
           decls.push_back(&d);
@@ -8246,6 +8329,16 @@ public:
     return it == braced_args_.end() ? nullptr : it->second.get();
   }
   bool is_braced(const Ex& e) const { return braced_list(e) != nullptr; }
+  // [temp.deduct.call]/1: whether a braced list argument of a call of function template `d`
+  // deduces an array parameter's bound and element, which is not supported yet (#231).
+  bool deduces_array_from_list(const ast::DeclSema& d, std::span<const Braced* const> lists) {
+    const TypeRec f = types().rec(d.type);
+    for (std::size_t k = 0; k < lists.size() && k < f.params.size(); ++k) {
+      const QualType p = types().canonical(types().referee(f.params[k]));
+      if (lists[k] && types().is_array(p) && types().is_dependent(p)) return true;
+    }
+    return false;
+  }
 
   std::optional<QualType> initializer_list_element(QualType t) {
     if (!types().is_class(t)) return std::nullopt;
@@ -8418,6 +8511,10 @@ private:
   // Search an incomplete class's earlier members, then its defining bases ([class.member.lookup]).
   std::optional<Ex> incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at, bool unqualified,
                                              bool callee, std::optional<u32> address_at = {});
+  // In an unevaluated operand of a member function declarator's trailing return type, `object.name`
+  // (`object->name` with `arrow`) for an earlier member of the current class, which is not complete
+  // yet ([expr.prim.this]/3, [expr.ref]): none if the class declares no such member before it.
+  std::optional<Ex> earlier_member_access(Ex object, bool arrow, NameId name, u32 begin, u32 end);
 
   World* w_;
   ast::Builder* b_;
@@ -8431,6 +8528,12 @@ private:
   EntityId class_prefix_owner_ = EntityId::none;
   std::optional<NameId> static_initializer_name_;
   std::vector<ast::LocalRec> locals_;
+  struct TryBody {
+    EntityId function;
+    std::size_t lambda_depth;
+    u32 first_local;
+  };
+  std::vector<TryBody> try_bodies_;
   std::vector<std::pair<EntityId, NameId>> statics_;  // the static locals so far: (function, name)
   // Packs ([temp.variadic]): the expansions being instantiated, innermost last, each with the
   // element its pattern is read for; the packs each operand being read names; and the function

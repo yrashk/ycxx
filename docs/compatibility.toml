@@ -142,6 +142,43 @@ probe = 'struct Base { unsigned int field : 40; };'
 evidence = ["tests/daemon/compatibility.py", "GCC 16.2 Linux and upstream Clang 23.1.6 Linux and Darwin diagnostics with default, suppressed, promoted, and pedantic warning settings"]
 
 [[divergence]]
+id = "unnamed-bit-field-cv"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.bit]/2, CWG2229"
+prior = "Unnamed bit-fields were not parsed (#307)."
+spec = "Reject a cv-qualified unnamed bit-field. Accept a mutable one, as both compilers do."
+gcc = "Accept it and drop its qualifiers. Warn when its width exceeds its type, naming it 'C::<anonymous>'."
+clang = "Same as spec. No excess-width warning for an unnamed bit-field."
+probe = 'struct Record { const int : 3; unsigned : 40; };'
+evidence = ["tests/daemon/compatibility.py", "tests/own/classes/unnamed-bit-fields/cv.reject.cpp"]
+
+[[divergence]]
+id = "unnamed-bit-field-alignment"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.bit]/2, Itanium C++ ABI §2.4, AAPCS64"
+prior = "Unnamed bit-fields were not parsed (#307)."
+spec = "On x86-64 Linux and arm64 Darwin an unnamed bit-field raises the record's alignment only when it is wider than its type. On aarch64-linux-gnu its declared type always does: struct { char a; int : 3; char b; } is 4 bytes with alignment 4 there and 3 bytes with alignment 1 elsewhere."
+gcc = "Same as spec, except that GCC 16.2 (Homebrew, aarch64-apple-darwin) lays out arm64 Darwin as aarch64-linux-gnu."
+clang = "Same as spec. Clang 23.1 keeps the Darwin rule."
+probe = 'struct Record { char a; int : 3; char b; }; static_assert(alignof(Record) == 1);'
+evidence = ["tests/daemon/compatibility.py", "tests/own/classes/unnamed-bit-fields/layout.run.cpp", "tests/own/classes/unnamed-bit-fields/aarch64-linux-layout.accept.cpp", "Homebrew GCC 16.2.0 on macos-arm64 in https://github.com/yrashk/ycxx/actions/runs/47113411922/job/144277890554"]
+
+[[divergence]]
+id = "unnamed-bit-field-sysv-class"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
+reference = "[class.bit]/2, System V AMD64 psABI §3.2.3"
+prior = "Unnamed bit-fields were not parsed (#307)."
+spec = "A record with an unnamed bit-field has no native System V classification, like one with a named bit-field (#1910)."
+gcc = "Same as spec. GCC 16.2 counts the unnamed bit-field's bytes as INTEGER: struct { float f; int : 32; } passes in a general register."
+clang = "Same as spec. Clang 23.1 classifies only the named members: the same record passes in an SSE register."
+limits = "Layout: see unnamed-bit-field-alignment. AAPCS64 homogeneous aggregates count only the named members, so a nonzero unnamed bit-field leaves the record non-homogeneous by its size."
+probe = 'struct Record { float f; int : 32; }; float first(Record r) { return r.f; }'
+evidence = ["tests/own/classes/unnamed-bit-fields/layout.run.cpp", "tests/own/classes/unnamed-bit-fields/aarch64-linux-layout.accept.cpp", "GCC 16.2 and Clang 23.1.5 x86-64 Linux assembly probes"]
+
+[[divergence]]
 id = "class-tail-padding-overlapping-member"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -550,6 +587,50 @@ probe = 'echo | g++ -std=c++26 -dM -E -x c++ - | grep _GNU_SOURCE'
 evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
 
 [[divergence]]
+id = "gnu-named-variadic-macro"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.replace.general]/12 and /14, [cpp.subst], docs/EXTENSIONS.md, #2390"
+prior = "Rejected `rest...` in a parameter list, so arm64 Linux's <linux/stddef.h> (`__struct_group`) did not preprocess."
+spec = "Accept `rest...` as the last parameter of a function-like macro. `rest` stands for the variable arguments where `__VA_ARGS__` would, and `__VA_ARGS__` in that macro is an error."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 13.3 accepts the form in every -std mode and warns only with -pedantic. `__VA_ARGS__` in such a macro is a warning and stays as written; `__VA_OPT__` is processed there, with a warning."
+clang_observed = "Clang 23.1.6 matches GCC: -pedantic warns about named variadic macros, `__VA_ARGS__` there is a -Wpedantic warning and stays as written, and `__VA_OPT__` is processed with a warning."
+probe = "printf '#define F(a, rest...) f(a, rest)\\nF(1, 2, 3) F(1)\\n' | clang++ -std=c++2c -E -P -x c++ -"
+evidence = ["tests/own/pp/variadic-gnu-named.pp.cpp", "tests/own/pp/variadic-gnu-named-bad.reject.cpp"]
+
+[[divergence]]
+id = "gnu-comma-elision"
+status = "shared"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "[cpp.concat]/2 and /3, [cpp.subst]/1, docs/EXTENSIONS.md, #2390"
+prior = "`, ## __VA_ARGS__` pasted the comma with a placemarker, so `V(1)` for `#define V(a, ...) v(a, ## __VA_ARGS__)` gave `v(1,)`."
+spec = "In `, ## __VA_ARGS__` (or `, ## rest`), the `##` pastes nothing. The comma is dropped when the variable arguments are omitted, or empty in a macro whose only parameter is variadic; otherwise it stays and the arguments follow unreplaced. The draft would keep the comma; the oracles drop it in every language mode and system headers rely on it."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 13.3 drops the comma when the variable arguments are omitted and keeps it when they are written empty, in every -std mode. For a macro whose only parameter is variadic, `H()` drops it in gnu++ modes and keeps it in ISO c++ modes; ycxx drops it in every mode."
+clang_observed = "Clang 23.1.6 drops the comma when the variable arguments are omitted, or empty in a macro with only a variadic parameter, and keeps it when they are written empty. The argument after `##` is not macro-replaced before substitution."
+probe = "printf '#define V(a, ...) v(a, ## __VA_ARGS__)\\nV(1) V(1,) V(1, 2)\\n' | clang++ -std=c++2c -E -P -x c++ -"
+limits = "GCC mode follows GCC's gnu++ modes. GCC's ISO modes keep the comma for `H()` with `#define H(rest...) h(0, ## rest)`; ycxx drops it. The -pedantic warnings are not given."
+evidence = ["tests/own/pp/variadic-gnu-comma.pp.cpp"]
+
+[[divergence]]
+id = "cpp-exceptions-macro"
+status = "shared"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "[cpp.predefined], DECISIONS §1.5, docs/EXTENSIONS.md, #2050"
+prior = "`__cpp_exceptions` was never defined, so libycxx's headers took their no-exceptions paths on every target."
+spec = "Defined as `199711L` on x86-64 and AArch64 Linux in a unit with exceptions; undefined with -fno-exceptions and on arm64 Darwin. The pinned draft's feature-test table does not list the macro."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 13.3 defines `__cpp_exceptions` as `199711L` (and `__EXCEPTIONS` as 1) unless -fno-exceptions."
+clang_observed = "Clang 23.1.6 defines `__cpp_exceptions` as `199711L` (and `__EXCEPTIONS` as 1) unless -fno-exceptions, for x86_64-linux-gnu, aarch64-linux-gnu and arm64-apple-darwin alike."
+probe = "echo __cpp_exceptions | clang++ --target=arm64-apple-darwin -std=c++2c -E -P -x c++ -"
+limits = "arm64 Darwin leaves the macro undefined until its frames have landing pads (#1930), where both oracles define it. ycxx does not define `__EXCEPTIONS`."
+evidence = ["tests/own/pp/predefined-exceptions-linux.pp.cpp", "tests/own/pp/predefined-exceptions-aarch64-linux.pp.cpp", "tests/own/pp/predefined-exceptions-disabled.pp.cpp", "tests/own/pp/predefined-exceptions-darwin.accept.cpp", "tests/daemon/no_exceptions.py"]
+
+[[divergence]]
 id = "preprocessor-text-format"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -631,14 +712,14 @@ evidence = ["tests/daemon/warning_options.py", "tests/daemon/compatibility.py"]
 id = "constexpr-builtin-acosf"
 status = "partial"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
-reference = "[expr.const], GNU built-in library functions, #1615"
+reference = "[expr.const], GNU built-in library functions, #1615, #1625"
 prior = "The builtin spelling was undeclared."
 spec = "Call the implicit C library function at run time. An evaluated implicit call fails constant evaluation, and the dependent libycxx folding probe is false."
 gcc = "Same as spec in this slice."
 gcc_observed = "GCC 16.2 on x86-64 Linux accepts __builtin_acosf(0.5f) as a constant initializer and accepts the corresponding dependent folding probe."
 clang = "Same as spec."
 clang_observed = "Clang 23.1.6 on x86-64 Linux and arm64 Darwin rejects the constant initializer and reports false for the corresponding dependent folding probe."
-limits = "The GNU spelling is separate from the public constexpr std::acos overload, for which libycxx can select its software fallback. GCC-compatible folding remains pending."
+limits = "The GNU spelling is separate from the public constexpr std::acos overload, for which libycxx can select its software fallback. GCC-compatible folding remains pending. The other <math.h> builtins for float, double and long double (__builtin_acosl, __builtin_sqrt, __builtin_frexpl and the rest, #1625) behave the same way in every mode, and so does their Darwin exception specification. So does __builtin_nan with a payload that is not a string literal, which calls nan: GCC 16.2 folds __builtin_nan(s) for a constexpr const char* s naming a literal, and Clang 23.1.5 rejects it as a constant initializer."
 probe = 'constexpr float v = __builtin_acosf(0.5f);'
 evidence = ["https://github.com/yrashk/ycxx/issues/1615", "https://gcc.gnu.org/onlinedocs/gcc/Library-Builtins.html"]
 
@@ -777,7 +858,7 @@ prior = "Omit constraints from symbols, matching the Darwin Clang oracle recorde
 spec = "Use the current Itanium proposal for supported template-head and trailing Q constraints and the Tk prefix for a constrained parameter."
 gcc = "Use the current primary encoding. Qualified concept expressions use unqualified names and converted arguments. A bare boolean template-parameter constraint is omitted as in GCC 16.2."
 clang = "Use the Q and Tk encodings tested against upstream Clang 23.1.6, with qualified concept names and written arguments."
-limits = "The Itanium proposal is open. The interoperable cases are the concept names, literals, parameters, logical combinations, and written expression forms specified in this table. The vendor encoding keeps other retained clauses distinct. Builtin emission diagnostics and nested-name rules have their own entries."
+limits = "The Itanium proposal is open. The interoperable cases are the concept names, literals, parameters, logical combinations, and written expression forms specified in this table. The vendor encoding keeps other retained clauses distinct, including an atom whose value-dependent template argument has no dependent value form (`bc<T() == T::value>::value`, #209). Builtin emission diagnostics and nested-name rules have their own entries."
 evidence = ["docs/design/ast.md", "tests/own/templates/c6-overloads.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
@@ -992,6 +1073,18 @@ gcc = "Reject the concept template parameter syntax before checking the inner he
 clang = "Accept the tested concept-dependent type constraints and requires-clauses. Accept an unconstrained template argument. Reject the tested constrained arguments, including one constrained by the concept supplied for C."
 probe = 'template<template<class> concept C, template<C> class TT> struct Box;'
 evidence = ["tests/draft/temp/temp.param-11.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 syntax, template argument matching and ELF and Mach-O primary symbols", "Cold and resident ycxx object and diagnostic comparisons on both targets and a native Linux Clang caller"]
+
+[[divergence]]
+id = "concept-dependent-function-template-subsumption"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.constr.order]/3-5, [temp.func.order], P2841R7"
+prior = "Order two constrained function templates whose normal forms share a concept-dependent constraint."
+spec = "Exclude concept-dependent constraints from subsumption against another constrained function template. A viable constrained candidate can still outrank an unconstrained template."
+gcc = "GCC 16.2 rejects concept template parameters before overload ordering."
+clang = "Clang 23.1.6 selects the refined constraint in the tested overload set that shares a concept-dependent constraint."
+probe = "In the P2841R7 example, choose between a constraint A<X> and a refinement B<X> that normalizes to true and A<X>."
+evidence = ["tests/own/concepts/concept-dependent-subsumption.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 strict C++26 syntax probes"]
 
 [[divergence]]
 id = "constrained-builtin-predicate-symbol"
@@ -1674,7 +1767,7 @@ gcc = "An implicitly declared special member selects no constructor or assignmen
 clang = "Same as spec."
 gcc_observed = "GCC 16.2 passes such a class in registers. Its __is_trivially_copyable answers true until the class's move constructor is used in the translation unit, and false after. ycxx answers true regardless of earlier uses, so the answer does not depend on the order of the program."
 clang_observed = "Same as spec in every context (Clang 23.1.5): passed in memory, and not trivially copyable."
-limits = "Moving such a class is diagnosed as unsupported in every mode until ycxx defines implicit move constructors that call a subobject's constructor (#244). A mutable member whose copy selects a template is passed by address in spec and clang modes and is refused by value under -fcompat=gcc (#2077). __is_constructible and the other traits that build the move report it as unsupported (#244)."
+limits = "A mutable member whose copy selects a template is passed by address in spec and clang modes and is refused by value under -fcompat=gcc (#2077)."
 example = '''
 struct C { int v; C(const C&) = default; template <class T> C(T&&); };
 struct W { C c; };
@@ -2548,6 +2641,28 @@ int use(int x) { Box<int> b{5}; return free_less(x, 2) + b.g(1); }
 evidence = ["tests/own/trailing-return-decltype/symbols.run.cpp", "tests/own/trailing-return-decltype/member-symbols.run.cpp"]
 
 [[divergence]]
+id = "trailing-return-this-oracle-forms"
+status = "partial"
+mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
+reference = "[expr.prim.this]/3, [expr.prim.id.general]/2, Itanium C++ ABI §5.1.6, #2181, #2190"
+spec = "In a member function's trailing return type, a member named without an object is `(*this).name`. A member template's symbol writes it as `dt de fpT <name>`, and a call of it as `cl dt de fpT 1m <args> E`. `this` is rejected in the declaration of a static or explicit object member function, as is a non-static data member named there without an object."
+gcc = "Same as spec. GCC's forms below are pending (#2190)."
+clang = "Same as spec. Clang's forms below are pending (#2190)."
+gcc_observed = "GCC 16.2 on Linux x86-64: for `template <class A> auto c(A a) -> decltype(m(a))` in `struct B`, it writes a non-overloaded `m` resolved: `_ZN1B1cIiEEDTcldtdefpTL_ZNS_1mEiEfp_EET_`. An overloaded `m` is `cldtdefpT1mfp_E`. It also resolves a non-overloaded `this->m(a)`: `clptfpTL_ZNS_1mEiEfp_E`. It accepts `static auto s() -> decltype(base)`, and `this` or `base` in an explicit object member function's trailing return type."
+clang_observed = "Clang 23.1.6 on Linux x86-64: a non-overloaded `m` is `cldtdefpT1mfp_E`, and an overloaded one drops the object: `_ZN1B1cIiEEDTcl1mfp_EET_`. It rejects `static auto s() -> decltype(base)` and accepts `this` or `base` in an explicit object member function's trailing return type."
+limits = "Data members (`dtdefpT4base`) and `this->base` (`ptfpT4base`) have the same symbol in both oracles and are checked against a Clang-compiled peer. `this->m(a)` with an overloaded `m` is `clptfpT1mfp_E` in both."
+probe = '''
+struct B {
+  int base = 1;
+  int m(int i) { return i * 2; }
+  template <class A> auto c(A a) -> decltype(m(a)) { return m(a); }
+  template <class A> auto g(A a) -> decltype(base + a) { return base + a; }
+};
+int use() { B b; return b.c(1) + b.g(1); }
+'''
+evidence = ["tests/own/trailing-return-decltype/this-members.run.cpp", "tests/own/trailing-return-decltype/this-members.reject.cpp", "tests/own/trailing-return-decltype/this-symbols.run.cpp"]
+
+[[divergence]]
 id = "subscript-expression-list"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -2558,7 +2673,7 @@ gcc = "Read the operands of a built-in subscript with a top-level comma as a com
 clang = "Same as spec."
 gcc_observed = "GCC 16.2.0 on arm64 Darwin accepts `int a[4]; int f() { return a[1, 2]; }` with `-Wcomma-subscript` (\"top-level comma expression in array subscript changed meaning in C++23\"), which `-pedantic-errors` makes an error. The same applies to an expanded pack `a[i...]` of two elements."
 clang_observed = "Upstream Clang 23.1.5 on arm64 Darwin: \"built-in subscript operator for type 'int[4]' expects exactly one argument\"."
-limits = "A class operand without `operator[]` that converts to a pointer has no built-in candidate yet (#219). Braced arguments of a class's `operator[]` are #1786."
+limits = "A class operand without `operator[]` that converts to a pointer has no built-in candidate yet (#219)."
 probe = 'int a[4]; int f() { return a[1, 2]; }'
 evidence = ["tests/daemon/compatibility.py", "tests/own/operators/subscript-builtin-arguments.reject.cpp", "tests/own/operators/subscript-expression-list.run.cpp"]
 
@@ -2759,6 +2874,40 @@ static_assert(p.a == 0 && p.slot.value == 2);
 evidence = ["tests/own/classes/class-default-member-init/constexpr-value-init.accept.cpp"]
 
 [[divergence]]
+id = "throw-copy-unrelated-context"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[except.throw]/5, #2050"
+prior = "A class exception object other than a trivial one-field class was not supported."
+spec = "Copy-initializing the class from a `const T` lvalue must be well-formed and select a public constructor, even when the throw elides or moves the copy. A deleted, non-public or non-const copy constructor makes the throw ill-formed."
+gcc = "Only the initialization the throw performs is checked: a prvalue operand is elided and an implicitly movable local is moved."
+clang = "Same as gcc."
+gcc_observed = "GCC 16.2 accepts `throw T(1);` for a T whose copy constructor is deleted, private or takes `T&`, and `throw t;` for a move-only local t."
+clang_observed = "Clang 23.1.6 accepts the same throws."
+example = '''
+struct MoveOnly { MoveOnly(int); MoveOnly(MoveOnly&&); };
+void raise() { throw MoveOnly(1); }  // error in spec mode; accepted under -fcompat=gcc|clang
+'''
+evidence = ["tests/own/throw-expression/copy-elided.reject.cpp", "tests/own/throw-expression/copy-required.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "throw-parenthesized-move"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.prim.id.unqual]/4, #2050"
+prior = "A class exception object other than a trivial one-field class was not supported."
+spec = "A possibly parenthesized name of an implicitly movable local is moved by `throw`, as by `return`."
+gcc = "A parenthesized name is copied by `throw`; `return` still moves it."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 rejects `throw (p);` and `throw ((p));` for a local or parameter p whose class deletes `T(T&)` and has a move constructor, and accepts `return (p);`."
+clang_observed = "Clang 23.1.6 accepts all of them."
+example = '''
+struct Picky { Picky(int); Picky(const Picky&); Picky(Picky&) = delete; Picky(Picky&&); };
+void raise() { Picky p(1); throw (p); }  // moved; an error under -fcompat=gcc
+'''
+evidence = ["tests/own/throw-expression/implicit-move-parenthesized.accept.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "indirect-delegating-constructor-cycles"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -2782,3 +2931,62 @@ clang = "Diagnose both bindings."
 gcc_observed = "GCC 16.2 accepts both pinned examples."
 clang_observed = "Clang 23 rejects both. Its defaulted-constructor diagnostic points to the initializer's declaration."
 evidence = ["tests/draft/class/class.base.init-5.reject.cpp", "tests/draft/class/class.base.init-8.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "unique-object-representations-members"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[meta.unary.prop] (has_unique_object_representations), [basic.types.general], [dcl.attr.nouniqueaddr], #328"
+prior = "`__has_unique_object_representations` answered only narrow character and floating types, and rejected every other type as unsupported."
+spec = "A reference member counts as pointer-sized value bits, an empty `[[no_unique_address]]` member as none, and a union's unnamed bit-field, which is not a member, is ignored. So `struct { int& r; }`, `struct { [[no_unique_address]] Empty e; int i; }` and `union { int a; unsigned : 8; }` have unique object representations. A class with a reference member is still trivially copyable; the draft does not say what a reference's representation is, and spec mode follows Clang."
+gcc = "A class with a reference member, or with an empty `[[no_unique_address]]` member first or last, and a union with an unnamed bit-field do not have unique object representations."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 answers false for the three classes on x86-64 Linux."
+clang_observed = "Clang 23.1.5 answers true for the three classes on x86-64 Linux."
+limits = "ycxx does not accept unnamed bit-fields yet (#307), so the union case is implemented but untested; tests/daemon/compatibility.py covers the reference and empty-member cases in each mode."
+probe = 'struct Empty {}; struct R { int& r; }; struct N { [[no_unique_address]] Empty e; int i; }; static_assert(__has_unique_object_representations(R) && __has_unique_object_representations(N));'
+evidence = ["tests/daemon/compatibility.py", "tests/own/builtins/unique-object-representations-scalars-classes.accept.cpp"]
+
+[[divergence]]
+id = "clear-padding-array"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "`__builtin_clear_padding` (docs/EXTENSIONS.md), #328"
+prior = "`__builtin_clear_padding` was not declared."
+spec = "`__builtin_clear_padding(p)` with `p` of type `T(*)[N]` clears the padding of each element, as it does for a member array."
+gcc = "Same as spec."
+clang = "Same as spec, a shared policy: `std::atomic` never names an array type, and clearing is what the builtin is for."
+gcc_observed = "GCC 16.2 clears the 3 tail bytes of each `struct { int a; char c; }` element through `IC(*)[2]`."
+clang_observed = "Clang 23.1.5 leaves all 16 bytes unchanged through `IC(*)[2]`, and clears them when the array is a member."
+probe = 'struct IC { int a; char c; }; void f(IC (*p)[2]) { __builtin_clear_padding(p); }'
+evidence = ["tests/own/builtins/clear-padding.run.cpp"]
+
+[[divergence]]
+id = "gnu-empty-throw-specification"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[except.spec], [diff.cpp17.except], #2117"
+prior = "throw () was reported as not supported."
+spec = "An extension in every mode (docs/EXTENSIONS.md): throw () is noexcept, as C++17 had it. The draft has no dynamic exception specification, so a conforming implementation diagnoses it; system headers rely on the extension."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -std=c++26 -Wall accepts void g() throw (); and static_assert(noexcept(S::f(1))) for a member declared throw (), without a diagnostic. It rejects throw (int): ISO C++17 does not allow dynamic exception specifications."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.5 with -std=c++26 -Wall accepts the same program without a diagnostic and rejects throw (int) under -Wdynamic-exception-spec as an error."
+limits = "Only the empty form. Diagnostics name it noexcept."
+probe = 'void g() throw (); static_assert(noexcept(g()));'
+evidence = ["tests/own/gnu-spellings/empty-throw-specification.run.cpp", "tests/own/gnu-spellings/dynamic-exception-specification.reject.cpp"]
+
+[[divergence]]
+id = "gnu-typeof"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.type.decltype], #2117"
+prior = "__typeof was an undeclared identifier."
+spec = "An extension in every mode (docs/EXTENSIONS.md): __typeof(e) is decltype(e) without a reference, its cv-qualifiers kept; __typeof(type-id) is the type."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -std=c++26 gives int for __typeof(i), __typeof((i)), __typeof(r) with int& r and __typeof(static_cast<int&&>(i)), const int for __typeof(c) with const int c, and int* for __typeof(int*). Plain typeof is rejected in -std=c++26 and accepted in -std=gnu++26."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.5 gives the same types; plain typeof is likewise GNU-mode only."
+limits = "A dependent __typeof in a function signature mangles as a __remove_reference_t transform of the decltype, not as GCC does."
+probe = 'int i; int& r = i; static_assert(__is_same(__typeof(r), int));'
+evidence = ["tests/own/gnu-spellings/typeof.run.cpp"]

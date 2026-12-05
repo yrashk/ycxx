@@ -68,6 +68,10 @@ members declared later in the class.
 - Unary operators, prefix increment and compound assignments can find hidden friends by
   argument-dependent lookup.
 - Nonmember operators can be called explicitly by name, including with namespace qualification.
+- A class object with a conversion function to an arithmetic type works with the built-in
+  arithmetic, comparison, bitwise and shift operators, as in `w == 0` or `c + 1`
+  ([#2392](https://github.com/yrashk/ycxx/issues/2392)). Unary, pointer and enumeration forms
+  are [#2415](https://github.com/yrashk/ycxx/issues/2415).
 
 [#219](https://github.com/yrashk/ycxx/issues/219)
 
@@ -108,6 +112,10 @@ evaluation with a `constexpr operator->`.
   type, so `const int& r = {}` reads 0.
 - A braced argument to a known function can initialize a class temporary for a reference
   parameter, including `const std::initializer_list<int>&` with libycxx.
+- Member function calls take braced arguments as free functions do: `b.f({1, 2})`,
+  `b[{1, 2}]`, `b({1, 2})` and `v.push_back({1, 2.0})`. A member with no overloads also takes a
+  designated list, as in `a.add({.kind = 2})`.
+  [#1786](https://github.com/yrashk/ycxx/issues/1786)
 - A braced list initializes a class through its initializer-list constructor first, so
   `std::vector<double> v{1.5, 2.5}` holds two elements, and `std::vector<int> v{3, 4}` holds
   3 and 4, not three 4s. A by-value `std::initializer_list<E>` of any element type takes a braced
@@ -197,8 +205,8 @@ are not done.
 
 ### Implicit copy assignment
 
-On macOS, programs can use implicit lvalue copy assignment for ordinary classes without bases,
-including class members with their own assignment operators.
+On macOS, programs can use implicit copy and move assignment, which assign each base and member
+with its own operator, an array element by element, also in class templates and local classes.
 [#360](https://github.com/yrashk/ycxx/issues/360)
 
 ## new and delete
@@ -267,7 +275,8 @@ On macOS, programs can use:
   return types;
 - `using` declarations and directives;
 - named function-pointer declarations with qualified return types;
-- qualified names in grouped declarators;
+- qualified names in grouped declarators, also in parameters (`const N::B (&table)[K]`) and
+  class members (`N::S(x);`) ([#1722](https://github.com/yrashk/ycxx/issues/1722));
 - unnamed function-pointer parameters.
 
 A block-scope `using N::E;` makes `E` available as a qualifier in `E::member`.
@@ -289,6 +298,10 @@ glibc writes it on `typedef struct`, `extern` functions, members and C-linkage b
 also use the GNU alternate keyword spellings `__inline`, `__inline__`, `__const`,
 `__volatile__`, `__signed__`, `__asm__` and their siblings.
 [#791](https://github.com/yrashk/ycxx/issues/791) · [#1904](https://github.com/yrashk/ycxx/issues/1904)
+
+They can use GNU `__typeof(e)` and `__typeof__(e)`, the type of `e` without a reference, and the
+empty dynamic exception specification `throw ()`, which means `noexcept`, as glibc's `<math.h>`
+does. [#2117](https://github.com/yrashk/ycxx/issues/2117)
 
 ### Attributes, qualifiers and type-trait built-ins
 
@@ -360,8 +373,9 @@ On macOS, programs can use placeholder types:
 - deduced and trailing return types, in templates too;
 - `Concept auto` in ordinary block variables with an `= expression` initializer, with a prior
   unqualified type concept;
-- abbreviated function templates (`int f(auto x)`, `Concept auto`, `auto... xs`) at namespace
-  scope and as member functions, also of class templates, with Clang's and GCC's names.
+- abbreviated function templates (`int f(auto x)`, `Concept auto`, `Concept<int> auto`,
+  `auto... xs`) at namespace scope, as member functions and as constructors, also of class
+  templates and defined outside the class, with Clang's and GCC's names.
 
 [#286](https://github.com/yrashk/ycxx/issues/286)
 
@@ -369,8 +383,9 @@ On macOS, a function template's trailing `decltype` can name a dependent call, m
 operator. It is found by argument-dependent lookup where it is instantiated, with Clang's and
 GCC's names. Member function templates, also of class templates, can too, so the algorithms
 that compare through `std::less<>`, such as `std::max` and `std::max_element`, work. A
-`static_cast<T&&>` operand still gets GCC's name in every mode, and `this` cannot appear in a
-member's trailing return type yet.
+`static_cast<T&&>` operand still gets GCC's name in every mode. A member function's trailing
+return type can use `this` and the class's earlier members (`-> decltype(base + a)`,
+`-> decltype(m(a))`).
 [#1884](https://github.com/yrashk/ycxx/issues/1884), [#1893](https://github.com/yrashk/ycxx/issues/1893),
 [#2181](https://github.com/yrashk/ycxx/issues/2181), [#2182](https://github.com/yrashk/ycxx/issues/2182)
 
@@ -630,15 +645,22 @@ standard unsigned operands and a writable unsigned destination with widths up to
 or `long double` (binary64, x87 or binary128) in constant expressions, and in native code on the
 targets ycxx generates code for.
 
+`__builtin_isinf`, `__builtin_isfinite`, `__builtin_isnormal` and `__builtin_fpclassify` classify
+the same types, and `__builtin_isgreater`, `__builtin_isgreaterequal`, `__builtin_isless`,
+`__builtin_islessequal`, `__builtin_islessgreater` and `__builtin_isunordered` compare them without
+promotion beyond their common type, as libycxx's `<cmath>` uses them.
+[#1625](https://github.com/yrashk/ycxx/issues/1625)
+
 `__builtin_bit_cast` converts between the binary32 and binary64 types and the unsigned integers
 of their width, and an x87 or binary128 `long double` to and from a 16-byte class of unsigned
 members. [#1997](https://github.com/yrashk/ycxx/issues/1997)
 [#1911](https://github.com/yrashk/ycxx/issues/1911)
 [#1824](https://github.com/yrashk/ycxx/issues/1824)
 
-`__builtin_bit_cast` also converts to and from classes whose members are unsigned integers or
-arrays of them, such as `<charconv>`'s byte view of a floating value.
-[#1875](https://github.com/yrashk/ycxx/issues/1875)
+`__builtin_bit_cast` also converts to and from classes whose members are integers or arrays of
+them, such as `<charconv>`'s byte view of a floating value, and from a `bool` or an object pointer
+(the pointer only at run time). [#1875](https://github.com/yrashk/ycxx/issues/1875)
+[#328](https://github.com/yrashk/ycxx/issues/328)
 
 `__builtin_bit_cast` preserves the representation of `int` and `unsigned int` scalars, including
 through libycxx's `std::bit_cast`. [#1531](https://github.com/yrashk/ycxx/issues/1531)
@@ -667,8 +689,10 @@ expressions.
 [#248](https://github.com/yrashk/ycxx/issues/248) [#1093](https://github.com/yrashk/ycxx/issues/1093)
 [#1092](https://github.com/yrashk/ycxx/issues/1092) [#1170](https://github.com/yrashk/ycxx/issues/1170)
 
-`__builtin_acosf` calls the C library's float inverse cosine at run time.
-[#1615](https://github.com/yrashk/ycxx/issues/1615)
+The `<math.h>` built-ins that libycxx's `<cmath>`, `<complex>` and `<valarray>` use, such as
+`__builtin_acosf`, `__builtin_acosl`, `__builtin_sqrt`, `__builtin_frexpl` and `__builtin_lroundl`,
+call the C library's `float`, `double` and `long double` functions at run time.
+[#1615](https://github.com/yrashk/ycxx/issues/1615) [#1625](https://github.com/yrashk/ycxx/issues/1625)
 
 ### Allocation
 
@@ -694,11 +718,26 @@ predefined on every target.
 [#328](https://github.com/yrashk/ycxx/issues/328) [#1293](https://github.com/yrashk/ycxx/issues/1293)
 [#2004](https://github.com/yrashk/ycxx/issues/2004)
 
+`__has_unique_object_representations` answers for scalars and complete trivially copyable
+classes, and `__builtin_clear_padding` zeroes a trivially copyable object's padding bits, as GCC
+and Clang do. libycxx's `std::atomic` uses both to decide which types need their padding cleared.
+[#328](https://github.com/yrashk/ycxx/issues/328)
+
 ## Structured bindings
 
 Local bindings can copy or alias scalar-element arrays, including multidimensional arrays. They
 can also copy or alias ordinary non-template classes without bases and bind to their public,
 addressable data members, including array and reference members.
+
+- Tuple-like types bind through `std::tuple_size`, `std::tuple_element` and `get`: a member `get`
+  template first, otherwise `get<i>(e)` found by argument-dependent lookup. This covers
+  `std::pair` and `std::array`. `std::tuple` ([#329](https://github.com/yrashk/ycxx/issues/329),
+  [#340](https://github.com/yrashk/ycxx/issues/340)),
+  `std::map` and `std::unordered_map` ([#203](https://github.com/yrashk/ycxx/issues/203)) do not
+  compile yet.
+- A range-based `for` can declare bindings: `for (auto& [key, value] : pairs)`.
+- In a template or generic lambda, an initializer of dependent type binds at instantiation.
+
 [#285](https://github.com/yrashk/ycxx/issues/285)
 
 ## Preprocessing
@@ -707,6 +746,8 @@ ycxx implements all of translation phase 4:
 
 - includes;
 - object-like and function-like macros;
+- GNU named variadic parameters (`rest...`) and the `, ## __VA_ARGS__` comma elision, which
+  Linux headers use;
 - conditionals;
 - `_Pragma`;
 - the predefined macros.

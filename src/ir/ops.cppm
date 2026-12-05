@@ -79,12 +79,10 @@ export constexpr bool atomic_store_order(MemOrder order) {
   return order == MemOrder::relaxed || order == MemOrder::release || order == MemOrder::seq_cst;
 }
 
-// A compare-exchange failure is a load. It cannot be stronger than the read side of success.
-export constexpr bool atomic_failure_order(MemOrder success, MemOrder failure) {
-  if (success == MemOrder::release) success = MemOrder::relaxed;
-  if (success == MemOrder::acq_rel) success = MemOrder::acquire;
-  return atomic_load_order(failure) && failure <= success;
-}
+// A compare-exchange failure is a load, so neither release nor acq_rel ([atomics.types.operations]).
+// Since P0418R2 it may be stronger than the success order, as GCC and Clang accept: the code
+// orders the operation by both (`acquires(success) || acquires(failure)` on AArch64).
+export constexpr bool atomic_failure_order(MemOrder, MemOrder failure) { return atomic_load_order(failure); }
 
 // One step of a typed access path ([basic.lval], [class.mem]): the i-th non-static data member,
 // direct base, virtual base, or array element with a constant index. Union members are fields.
@@ -113,6 +111,11 @@ export enum class Flag : std::uint8_t {
   // load reads a source leaf that only the result's padding receives; a store writes a result leaf
   // that receives bits of the source's padding. The interpreter applies the -fcompat rule.
   bit_cast_padding,
+  in_place,  // throw_ throws the object exc.alloc made, not a staged copy
+  // An invoke, throw_ or rethrow whose unwind edge reaches a handler of an enclosing try block
+  // ([except.handle]), so its call site's action is that handler's catch clause (Itanium C++ ABI
+  // §2.5); L2's unwind_br carries it to the call site.
+  caught,
 };
 export using Flags = std::uint32_t;  // one bit per `Flag`
 export constexpr Flags bit(Flag f) { return Flags(1u << std::to_underlying(f)); }
@@ -320,10 +323,13 @@ export enum class Op : std::uint16_t {
   unreachable [[=control({}, {}, 0).accepts({not_constexpr, explicit_trap, assumed_unreachable})]],
   consteval_br [[=control({}, {}, 2).accepts({observes_context})]],  // consteval, runtime ([stmt.if])
   // `call` and `call_ind` with an unwind edge: normal, unwind; the immediates and flags as theirs.
-  invoke [[=control({S, Vs}, {S, Vs}, 2).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic})]],
-  invoke_ind [[=control({S, V, Vs}, {S, Vs}, 2).imms({u32, u32, u32}).accepts({not_constexpr, variadic})]],
-  throw_ [[=control({S, V}, {}, 0, true).imms({type})]],  // the exception object; optional unwind
-  rethrow [[=control({S}, {}, 0, true)]],
+  invoke [[=control({S, Vs}, {S, Vs}, 2).imms({entity, u32, u32, u32}).accepts({not_constexpr, variadic, caught})]],
+  invoke_ind [[=control({S, V, Vs}, {S, Vs}, 2).imms({u32, u32, u32}).accepts({not_constexpr, variadic, caught})]],
+  // The exception object; optional unwind. With `in_place`, the operand is the address exc.alloc
+  // returned, whose object is constructed, and the runtime owns it from here on.
+  throw_ [[=control({S, V}, {}, 0, true).imms({type}).accepts({in_place, caught})]],
+  // `throw;` ([expr.throw]/4): the handled exception again; optional unwind, as throw_'s.
+  rethrow [[=control({S}, {}, 0, true).accepts({caught})]],
   resume [[=control({S, X}, {}, 0, true)]],               // keep unwinding
   coro__suspend [[=control({S, C}, {}, 2).imms({u32})]],  // resume, destroy; u32 is `final`
   coro__end [[=control({S}, {}, 0)]],
@@ -340,6 +346,11 @@ export enum class Op : std::uint16_t {
 
   // Reuse the returned storage for a placement new-expression before initialization ([basic.life]).
   obj__reuse [[=state({S, V}, {S}).imms({type})]],
+
+  // [except.throw]/3: the storage of an exception object of the type, allocated by the runtime
+  // before its initialization, and its release when that initialization exits by an exception.
+  exc__alloc [[=state({S}, {S, V}).imms({type}).with({nonconstant})]],
+  exc__free [[=state({S, V}, {S}).with({nonconstant})]],
 
   // Allocate and default-initialize an automatic root with an external Itanium vtable.
   alloc_peer_root [[=state({S}, {S, V}).imms({type, entity}).with({nonconstant})]],

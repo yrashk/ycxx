@@ -1298,18 +1298,91 @@ auto Sema::unique_object_representations_expr(QualType operand, u32 begin, u32 e
     } else if (const EnumRec* record = classes().find_enum(e); record && !record->fixed && !record->defined) {
       return fail(Diag::unique_object_representations_incomplete, element);
     }
-  } else if (auto b = ts.builtin_of(element)) {
-    using enum Builtin;
-    // Each bit pattern of a narrow character type represents a distinct value ([basic.fundamental]).
-    if (*b == char_ || *b == signed_char || *b == unsigned_char || *b == char8_t_)
-      return bool_literal(true, begin, end);
-    if (ast::is_standard_floating(*b)) {
-      const ast::FloatFormat format = w_->target[*b].format;
-      // Each format ycxx holds values of encodes positive and negative zero differently.
-      if (ast::native_values(format)) return bool_literal(false, begin, end);
-    }
   }
+  if (auto unique = unique_representation(element)) return bool_literal(*unique, begin, end);
   return fail(Diag::unique_object_representations_unsupported, operand);
+}
+
+auto Sema::unique_representation(QualType type) -> std::optional<bool> {
+  const Types& ts = types();
+  type = Types::unqualified(ts.canonical(ts.innermost_array_element(ts.canonical(type))));
+  if (ts.is_reference(type) || ts.is_function(type)) return false;
+  // Integers, `bool` and characters have no padding bits in ycxx's targets, and an enumeration's
+  // values are its underlying type's. Pointers and pointers to members are addresses and
+  // offsets. A floating type has two zeros, `nullptr_t` no value bits ([basic.fundamental]).
+  if (ts.is_pointer(type) || ts.is_member_pointer(type) || ts.is_enum(type)) return true;
+  if (auto b = ts.builtin_of(type)) return ast::is_integral(*b);
+  if (!ts.is_class(type)) return std::nullopt;
+  const EntityId cls = ts.class_of(type);
+  const ClassRec* record = class_rec(cls);
+  if (!record || !record->defined || !record->member_declarations_valid) return std::nullopt;
+  // [meta.unary.prop]: only a trivially copyable class has unique object representations.
+  const auto copyable = record->trivially_copyable(compatibility());
+  if (!copyable || !*copyable) return copyable;
+  const auto size = layout_of(type, false);
+  if (!size) return std::nullopt;
+  const bool gcc = compatibility() == ast::Compatibility::gcc;
+  // A union's value is its active member's: each member has to fill the union with value bits.
+  if (record->union_) {
+    if (record->fields.empty()) return false;
+    for (const FieldRec& field : record->fields) {
+      if (unnamed_bit_field(field)) {  // not a member; GCC says no for one
+        if (gcc) return false;
+        continue;
+      }
+      if (field.bit_width || ts.is_reference(field.type)) return false;
+      const auto unique = unique_representation(field.type);
+      if (!unique || !*unique) return unique;
+      if (layout_of(field.type, false) != size) return false;
+    }
+    return true;
+  }
+  // Otherwise the value bits of the subobjects have to add up to the whole object: no padding.
+  u64 bits = 0;
+  for (const BaseRec& base : record->bases) {
+    if (base.virtual_) return false;
+    const auto empty = class_is_empty(base.cls);
+    if (!empty) return std::nullopt;
+    if (*empty) continue;  // an empty base subobject occupies no storage ([intro.object])
+    const QualType base_type = types().class_type(base.cls);
+    const auto unique = unique_representation(base_type);
+    if (!unique || !*unique) return unique;
+    const auto base_size = layout_of(base_type, false);
+    if (!base_size) return std::nullopt;
+    bits += *base_size * 8;
+  }
+  for (const FieldRec& field : record->fields) {
+    if (unnamed_bit_field(field)) continue;  // not a member, so its bits are padding ([class.bit])
+    if (field.bit_width || field.wide_bit_width) {
+      // The bits past a wide bit-field's type are padding ([class.bit]/1).
+      const auto field_size = layout_of(field.type, false);
+      if (!field_size) return std::nullopt;
+      const u64 width = field.wide_bit_width ? field.wide_bit_width : field.bit_width;
+      bits += std::min<u64>(width, *field_size * 8);
+      continue;
+    }
+    // A reference member holds an address. GCC says no for one.
+    if (ts.is_reference(field.type)) {
+      if (gcc) return false;
+      bits += w_->target.pointer_size * 8;
+      continue;
+    }
+    // An empty potentially-overlapping member occupies no storage; GCC says no for one.
+    if (field.no_unique_address && ts.is_class(field.type)) {
+      const auto empty = class_is_empty(ts.class_of(field.type));
+      if (!empty) return std::nullopt;
+      if (*empty) {
+        if (gcc) return false;
+        continue;
+      }
+    }
+    const auto unique = unique_representation(field.type);
+    if (!unique || !*unique) return unique;
+    const auto field_size = layout_of(field.type, false);
+    if (!field_size) return std::nullopt;
+    bits += *field_size * 8;
+  }
+  return bits == *size * 8;
 }
 
 namespace {
@@ -1461,6 +1534,9 @@ auto Sema::class_is_empty(EntityId cls) -> std::optional<bool> {
       continue;
     }
     if (record->polymorphic) return false;
+    // Itanium §1.1: an unnamed bit-field of nonzero width makes a class nonempty.
+    if (std::ranges::any_of(record->unnamed_bit_fields, [](const UnnamedBitFieldRec& f) { return f.bit_width != 0; }))
+      return false;
     for (const FieldRec& field : record->fields) {
       if (!field.no_unique_address || !types().is_class(field.type)) return false;
       // [intro.object]: a nonzero subobject proves this overlapping member has
@@ -1820,7 +1896,10 @@ auto Sema::trivially_assigns(Ex e) -> std::optional<bool> {
     const ClassRec* owner = classes().find(w_->entities.rec(function).scope);
     if (!owner) return std::nullopt;
     const auto member = std::ranges::find(owner->members, function, &MemberDeclRec::entity);
-    if (member == owner->members.end()) return std::nullopt;
+    // A specialization of a member template, as `const T& operator=(const auto&) const` selects
+    // for a const object, is user-provided and so never trivial ([class.copy.assign]/9).
+    if (member == owner->members.end())
+      return w_->entities.rec(function).templ != EntityId::none ? std::optional(false) : std::nullopt;
     switch (member->copy_assignment) {
       case CopyAssignment::trivial: trivial = true; break;
       case CopyAssignment::none:
@@ -2180,6 +2259,20 @@ auto Sema::layout_compatible(QualType first, QualType second) -> std::optional<b
   // Copies: deciding a member's type can read other class records.
   const std::vector<FieldRec> fx = *mx, fy = *my;
   if (fx.size() != fy.size()) return false;
+  // GCC and Clang also pair unnamed bit-fields ([class.bit]): the same places, types and widths.
+  const auto unnamed = [&](this auto&& self, EntityId c, std::vector<UnnamedBitFieldRec>& out) -> void {
+    const ClassRec* r = classes().find(c);
+    if (!r) return;
+    for (const BaseRec& b : r->bases) self(b.cls, out);
+    for (UnnamedBitFieldRec f : r->unnamed_bit_fields) {
+      f.type = Types::unqualified(ts.canonical(f.type));
+      out.push_back(f);
+    }
+  };
+  std::vector<UnnamedBitFieldRec> ux, uy;
+  unnamed(x, ux);
+  unnamed(y, uy);
+  if (ux != uy) return false;
   if (rx->unapplied_layout || ry->unapplied_layout || q_->class_layout_uncertain(x) || q_->class_layout_uncertain(y))
     return std::nullopt;
   if (rx->union_) {
@@ -2665,9 +2758,13 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
     class_parameter = parameter || (decl && w_->entities.rec(decl->entity).kind == EntityKind::template_parameter_object);
   }
   // A member of the current instantiation or of an unknown specialization is looked up when the
-  // template is instantiated ([temp.dep.expr]/5).
+  // template is instantiated ([temp.dep.expr]/5). It is type-dependent when the object's type is,
+  // so that an operator applied to it adds argument-dependent lookup at instantiation
+  // ([temp.dep.candidate]): `t.value == u.value`.
   if (dependent(object) && !parameter)
-    return dependent_node({object}, begin, end, std::nullopt, ValueCategory::lvalue);
+    return dependent_node({object}, begin, end, std::nullopt, ValueCategory::lvalue,
+                          has_proven_dependent_type(object) || types().is_dependent(object.type()) ? expr_flag::type_dependent
+                                                                                                   : u8{0});
   if (arrow) {
     object = rvalue(object);
     if (!types().is_pointer(object.type()) || !types().is_class(types().pointee(object.type()))) {
@@ -2682,6 +2779,11 @@ auto Sema::member(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 na
     object = materialize(object, ct, false);  // [expr.ref]: a class prvalue is materialized
     if (!object.ok()) return fail;
   }
+  // The class being defined, in a member function declarator's trailing return type: only its
+  // earlier members are visible, and it need not be complete ([expr.prim.this]/3).
+  if (unevaluated && this_type && !qualifier && types().is_class(ct) && types().class_of(ct) == current_class &&
+      !q_->is_complete(current_class))
+    if (auto r = earlier_member_access(object, arrow, name, begin, end)) return *r;
   if (!require_complete(ct, op_at)) return fail;
   EntityId c = types().class_of(ct);
   if (qualifier) {
@@ -3579,10 +3681,30 @@ auto Sema::formed_dependent_operand(const TemplateArg& a, u32 at) -> Ex {
     if (!named.ok() || named.begin == at) return named;
     return unary(ast::UnaryOp::address_of, named, at, at + 1, at);
   }
+  // `T(args…)`, `T{args…}` or `static_cast<T>(e)` with its type substituted ([expr.type.conv],
+  // [expr.static.cast]).
+  const bool construct = ast::is_type_conversion(op.op);
+  if (construct && (operands.empty() || operands.front().kind != TemplateArgKind::type))
+    return {NodeId::none, at, at};
   std::vector<Ex> xs;
-  for (const TemplateArg& operand : operands) {
+  for (const TemplateArg& operand : std::span(operands).subspan(construct ? 1 : 0)) {
     xs.push_back(formed_dependent_operand(operand, at));
     if (!xs.back().ok()) return {NodeId::none, at, at};
+  }
+  if (construct) {
+    const QualType t = operands.front().type;
+    if (op.op == D::op_construct) return functional_cast(t, std::move(xs), at, at);
+    if (op.op == D::op_static_cast)
+      return xs.size() == 1 ? static_cast_to(xs[0], t, at, /*named_static_cast=*/true) : Ex{NodeId::none, at, at};
+    Braced list{at, at, {}};
+    for (Ex x : xs) {
+      Braced::Clause clause;
+      clause.expr = x;
+      clause.begin = at;
+      list.clauses.push_back(std::move(clause));
+    }
+    if (!unevaluated && !check_destructor_access(t, at)) return {NodeId::none, at, at};
+    return list_init(t, list);
   }
   if (op.op == D::op_call) {  // `Q::f(args…)`, called again with the substituted callee (#1855)
     if (xs.empty()) return {NodeId::none, at, at};
@@ -4142,6 +4264,11 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
     inits.push_back(at(mi, fr.begin));
   }
   ExprInfo info{types().class_type(fr.closure), ValueCategory::prvalue, 0};
+  // A template's definition leaves an operator's undeduced or dependent signature to its
+  // instantiations, and with it the conversion to a pointer to function: the lambda is
+  // type-dependent there, so a conversion of it waits for the instantiation (#2383).
+  if (!generic && in_pattern() && types().is_dependent(call_type))
+    info.flags |= expr_flag::dependent | expr_flag::type_dependent;
   return node(ast::Lambda{info, fr.closure, b_->list(inits)}, fr.begin, end, info);
 }
 

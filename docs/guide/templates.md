@@ -54,6 +54,10 @@ On macOS:
   as `extent<T, I - 1>`. [#1091](https://github.com/yrashk/ycxx/issues/1091)
 - Fixed braced initializer lists can use this replay while inferring a scalar array's bound.
   [#1168](https://github.com/yrashk/ycxx/issues/1168)
+- Initializers of variable templates, static member templates and class templates' static data
+  members can pass any value-dependent expression as a template argument, such as the member
+  call in `bc<!value<T>.stop_possible()>::value`.
+  [#2133](https://github.com/yrashk/ycxx/issues/2133)
 
 ## Deduction
 
@@ -152,6 +156,15 @@ On macOS, programs can use these dependent forms in template arguments:
   [#1748](https://github.com/yrashk/ycxx/issues/1748)
 - Calls through a dependent qualified name, as in `bool_constant<(G::min() < G::max())>`.
   [#1855](https://github.com/yrashk/ycxx/issues/1855)
+- Explicit type conversions to a dependent type, as in `bool_constant<T() == T::value>`,
+  `ic<T{1, 2} + 0>` and `ic<static_cast<int>(T())>`. [#2392](https://github.com/yrashk/ycxx/issues/2392)
+- Any value-dependent template argument inside a concept's definition, a requires-clause or a
+  nested requirement, such as `bool_constant<T() == T::value>` or
+  `bool_constant<(!v<T>.stop_possible())>`. It is evaluated when satisfaction is checked.
+  [#209](https://github.com/yrashk/ycxx/issues/209)
+- A pack index that depends on another template parameter in a member alias of a class template
+  or of a partial specialization, as in `U...[pos_v<T> - 1]`.
+  [#2100](https://github.com/yrashk/ycxx/issues/2100)
 - Unqualified static members of the current instantiation, as in
   `constant_wrapper<(value = R::value)>` and a data member of type
   `__subrange_size<size_type, _StoreSize>`. [#1775](https://github.com/yrashk/ycxx/issues/1775)
@@ -203,7 +216,8 @@ They can also declare static data member templates
 - as `C::v<args>`
 - as `object.v<args>`
 
-They cannot be partially or explicitly specialized yet.
+They can be partially specialized in the class (`template<class T> static constexpr int v<T*> = 2;`),
+also in a class template. They cannot be explicitly specialized yet.
 [#340](https://github.com/yrashk/ycxx/issues/340) [#1594](https://github.com/yrashk/ycxx/issues/1594)
 
 ### Static data members defined outside the class
@@ -237,6 +251,11 @@ expression as its bound:
 Examples are `C buf[len]` and `int a[sizeof...(A) == 0 ? 1 : sizeof...(A)]`. Each specialization
 evaluates and checks the bound when it is completed.
 [#1191](https://github.com/yrashk/ycxx/issues/1191)
+
+Alias templates and function template parameters can use such bounds too:
+`template <class A> using bytes = char[sizeof(A)];` and
+`template <int M> int f(int (&a)[M + 1]);`. A function parameter's bound is not deduced, so `M`
+comes from an explicit argument or another parameter.
 
 ### Ref-qualifiers and deleted assignment
 
@@ -300,6 +319,11 @@ A binary operator chooses among the left operand's member operators and the non-
 together, so a better non-member wins over a viable member, as in `std::cout << "hello "`.
 [#1851](https://github.com/yrashk/ycxx/issues/1851)
 
+In a template, an operator on a member access or a call whose operand types are dependent, such as
+`a.value == b.value` or `x.base() != y.base()`, also finds operators declared after the template,
+including hidden friends, by argument-dependent lookup when it is instantiated. `std::pair`
+comparisons and reverse iteration over a `std::map` rely on this.
+
 ## Type-trait built-ins
 
 On macOS, programs can use the type-trait built-ins below. The
@@ -342,8 +366,8 @@ operands, including dependent operands in supported class-template bases and var
 initializers. [Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
 
 - `__is_trivially_assignable` also answers for class destinations, so `std::vector<std::string>`
-  can be copied, assigned, inserted into and erased from. It is unsupported where the assignment
-  itself is: implicit assignment with nontrivial bases or in a class-template specialization
+  can be copied, assigned, inserted into and erased from. That includes implicit assignment with
+  nontrivial bases or members and in a class-template specialization
   ([#360](https://github.com/yrashk/ycxx/issues/360)).
 
 ### Convertibility
@@ -422,6 +446,9 @@ On macOS:
 - When a function template's constraints are checked, an unsatisfied operand of `&&` (a satisfied
   one of `||`) ends the check before the later operands' arguments are instantiated, as in
   `TupleLike<T> && Fits<Seq<tuple_size_v<T>>>`. [#2156](https://github.com/yrashk/ycxx/issues/2156)
+- In spec mode, a constraint that calls a concept template parameter cannot make its overload
+  more constrained than another constrained function template. Viable constrained overloads can
+  still outrank an unconstrained fallback. [#2247](https://github.com/yrashk/ycxx/issues/2247)
 - A class template's non-template member with such a requires-clause, `int f() requires
   FromPair<U>`, no longer instantiates the later operands' arguments when its class is
   instantiated and an earlier `&&` operand is not satisfied. [#2170](https://github.com/yrashk/ycxx/issues/2170)
