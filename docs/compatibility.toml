@@ -2685,6 +2685,21 @@ int use() { return int(as_bytes(sp<int, 3>{}).extent); }
 evidence = ["tests/daemon/compatibility.py", "tests/own/abi/conditional-signature-args.run.cpp", "tests/own/templates/conditional-signature-operands.run.cpp"]
 
 [[divergence]]
+id = "clang-nullptr-template-argument"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.arg.nontype]/1, Itanium C++ ABI §5.1.5.7 and §5.1.6, #2481"
+prior = "A null pointer or `std::nullptr_t` template argument had no symbol (\"a template argument that is not a type or an integer\"), so `template <class T, enable_if_t<C<T>, int>* = nullptr>` could not be emitted."
+spec = "A null object pointer argument is `L <pointer type> 0 E`, as a null function pointer is. A `std::nullptr_t` argument is the `nullptr` literal, `LDnE`."
+gcc = "Same as spec."
+clang = "A `std::nullptr_t` argument is `LDn0E`. Null pointer arguments follow spec."
+gcc_observed = "GCC 16.2.0 on x86_64 Linux: `template <class T, decltype(nullptr) P = nullptr> int g(T)` called as `g(1)` is `_Z1gIiLDnEEiT_`; `template <int* P = nullptr> int g()` is `_Z1gILPi0EEiv`."
+clang_observed = "Upstream Clang 23.1.5 on x86_64 Linux: `_Z1gIiLDn0EEiT_` and `_Z1gILPi0EEiv`."
+limits = "Pointer-to-member template parameters, and so their null values, are not supported yet (#411)."
+probe = 'template <class T, decltype(nullptr) P = nullptr> int g(T) { return 0; } int use() { return g(1); }'
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "subscript-expression-list"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

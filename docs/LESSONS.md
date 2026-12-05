@@ -31,6 +31,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the last failure.
   - Learned on #1990.
 
+- **A common idiom with no test can be broken from the start.** `template <class T,
+  enable_if_t<C<T>, int> = 0>` failed in every ycxx binary, and so did `template <class T, T N =
+  0>`, yet no test under `tests/` used either form. Header matrices showed the failure only as
+  `<any>`'s first error, behind a `const_cast` gap, so the defect looked like a corner case.
+  - Do: when a header error names a widely used idiom, write the idiom's three-line form first
+    and grep `tests/` for it. A missing test is the finding.
+  - Learned on #2481.
+
 - **Reduce a header error from the construct outward, not from its context inward.** #2396 was
   filed as a dependent `const_cast` whose trigger was "not yet isolated". The candidates were the
   dependent call around it and the current instantiation. A `const_cast<S&>(s)` in a plain
