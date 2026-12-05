@@ -2670,17 +2670,21 @@ auto Sema::qualified_destructor_type(QualType object, bool global,
   if (types().is_dependent(type)) return type;
   // [basic.lookup.qual]: look up the name after '~' in the scope preceding
   // the nominated type. A lone qualifier allows member and unqualified lookup.
-  const auto matches = [&](std::optional<QualType> named) { return named && same_unqualified(*named, type); };
+  const auto selected = [&](std::optional<QualType> named) -> std::optional<QualType> {
+    if (named && types().is_dependent(*named)) return named;
+    return named && same_unqualified(*named, type) ? std::optional{type} : std::nullopt;
+  };
   const auto before = diag_count();
   if (before_type) {
-    if (auto named = member_scope(*before_type, name, name_at, /*terminal=*/true); named && matches(named->type))
-      return type;
+    if (auto named = member_scope(*before_type, name, name_at, /*terminal=*/true))
+      if (auto result = selected(named->type)) return result;
   } else {
-    if (matches(class_name(name, /*elaborated=*/true, /*aliases=*/true))) return type;
+    if (auto result = selected(class_name(name, /*elaborated=*/true, /*aliases=*/true))) return result;
     if (object_scope)
-      if (auto named = member_scope(*object_scope, name, name_at); named && matches(named->type)) return type;
+      if (auto named = member_scope(*object_scope, name, name_at, /*terminal=*/true))
+        if (auto result = selected(named->type)) return result;
     // In a specialization, a type template parameter may be the destructor name.
-    if (matches(class_name(name, /*elaborated=*/false, /*aliases=*/true))) return type;
+    if (auto result = selected(class_name(name, /*elaborated=*/false, /*aliases=*/true))) return result;
   }
   if (!has_error_since(before)) diag(name_at, Diag::destructor_type_mismatch, name, type);
   return std::nullopt;

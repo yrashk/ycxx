@@ -28,6 +28,8 @@ int* once(int& value) {
 }
 
 template<class T> void destroy(T& value) { value.T::~T(); }
+template<class T> void destroy_scalar(int* value) { value->Left::~T(); }
+template<class T> void destroy_nested_scalar(int* value) { value->T::Scalar::~Scalar(); }
 
 int main() {
   int first = 1;
@@ -36,6 +38,10 @@ int main() {
   second.Left::~Right();
   int third = 3;
   destroy(third);
+  int fourth = 4;
+  destroy_scalar<int>(&fourth);
+  int fifth = 5;
+  destroy_nested_scalar<Scope>(&fifth);
 
   Storage storage{};
   auto* item = new (storage.bytes) Objects::Item{4};
