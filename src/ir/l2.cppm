@@ -236,6 +236,11 @@ export enum class Op : std::uint16_t {
   bitcast [[=pure({V}, {V})]],
   // Orders reads and writes through selection. Emits no instruction.
   compiler_memory_barrier [[=state({S}, {S})]],
+  // The frame record the u32's count of frames above this function's (System V AMD64's RBP chain,
+  // AAPCS64 §6.4.6's x29 chain), or the return address saved in it, as a ptr. Each function keeps
+  // its frame record, so the chain is complete through ycxx's frames.
+  frame_address [[=state({S}, {V}).imms({u32})]],
+  return_address [[=state({S}, {V}).imms({u32})]],
 };
 
 export constexpr std::size_t op_count = std::meta::enumerators_of(^^Op).size();
@@ -585,7 +590,7 @@ std::expected<void, std::string> verify(const Function& f) {
         case Op::int2ptr:
           if (r != Type::ptr || t(0) != Type::i64) return at("converts an i64 to ptr");
           break;
-        case Op::symbol: case Op::alloca:
+        case Op::symbol: case Op::alloca: case Op::frame_address: case Op::return_address:
           if (r != Type::ptr) return at("yields a ptr");
           break;
         case Op::load: case Op::store:

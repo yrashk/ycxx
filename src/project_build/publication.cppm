@@ -37,6 +37,8 @@ class PreparedPublication {
       const std::filesystem::path& workspace, std::string_view target,
       std::span<const RuntimeAssetOutput> assets, std::span<const std::uint8_t> image,
       std::string_view native_triple = {});
+  // Whether this candidate will replace the executable. The caller records this after commit succeeds.
+  bool replaces_executable() const;
   // A successful result indicates whether a new asset generation was installed.
   std::expected<bool, std::string> commit() &&;
 
@@ -535,6 +537,8 @@ std::expected<PreparedPublication, std::string> PreparedPublication::stage(
   if (!executable) return std::unexpected(std::move(executable.error()));
   return PreparedPublication(std::make_unique<State>(std::move(*generation), std::move(*executable)));
 }
+
+bool PreparedPublication::replaces_executable() const { return state_->executable.has_value(); }
 
 std::expected<bool, std::string> PreparedPublication::commit() && {
   auto state = std::move(state_);

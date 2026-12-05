@@ -59,9 +59,16 @@ class Image:
         return self.sections[b'__TEXT', b'__text']
 
 
-def records(data, terminator):
+ORDINARY_CIE = b'\x01zR\x00\x01\x78\x1e\x01\x10\x0c\x1f\x00\x08\x1d\x08\x1e'
+# A frame with landing pads (#1930): the personality through a GOT cell, then 8-byte LSDA pointers.
+PERSONALITY_CIE = b'\x01zPLR\x00\x01\x78\x1e\x07\x9b'
+
+
+def records(data, terminator, lsdas=None):
+    """The FDEs: (pc field, displacement, extent, CFI). `lsdas`, if given, collects the LSDA
+    pointer fields of the frames with landing pads."""
     cursor = 0
-    cies = set()
+    cies = {}
     fdes = []
     while cursor < len(data):
         length, = struct.unpack_from('<I', data, cursor)
@@ -72,15 +79,22 @@ def records(data, terminator):
         end = cursor + 4 + length
         assert cursor + 8 <= end <= len(data) and end % 8 == 0
         if cie == 0:
-            cies.add(cursor)
-            assert data[cursor + 8:end] == b'\x01zR\x00\x01\x78\x1e\x01\x10\x0c\x1f\x00\x08\x1d\x08\x1e'
+            if data[cursor + 8:end] == ORDINARY_CIE:
+                cies[cursor] = 0
+            else:
+                assert data[cursor + 8:cursor + 8 + len(PERSONALITY_CIE)] == PERSONALITY_CIE, data[cursor:end]
+                assert data[cursor + 23:cursor + 25] == b'\x10\x10'
+                assert data[cursor + 25:end].rstrip(b'\0') == ORDINARY_CIE[-7:]
+                cies[cursor] = 8
         else:
-            assert cursor + 4 - cie in cies
+            augmentation_size = cies[cursor + 4 - cie]
             displacement, extent, augmentation = struct.unpack_from('<qQB', data, cursor + 8)
-            assert extent > 0 and augmentation == 0
-            fdes.append((cursor + 8, displacement, extent, data[cursor + 25:end]))
+            assert extent > 0 and augmentation == augmentation_size
+            if augmentation and lsdas is not None:
+                lsdas.append(cursor + 25)
+            fdes.append((cursor + 8, displacement, extent, data[cursor + 25 + augmentation:end]))
         cursor = end
-    assert not terminator and cies == {0}
+    assert not terminator and 0 in cies
     return fdes
 
 
@@ -124,24 +138,41 @@ def object_frames(image, expected):
     text = image.text()
     bytes_ = image.contents(text)
     frame = image.frames()
-    functions = {address: name for name, _, section, address in image.symbols if section == text.index}
+    functions = {address: name for name, _, section, address in image.symbols
+                 if section == text.index and not name.startswith('ltmp')}
     assert expected <= set(functions.values()), (expected, functions)
     if not expected:
         assert frame is None
         return {}
     assert frame is not None and frame.alignment == 3 and frame.flags & 0xff == 0x0b
-    fdes = records(image.contents(frame), terminator=False)
-    assert frame.reloc_count == 2 * len(fdes)
-    relocations = {}
-    for i in range(len(fdes)):
-        r1, minus, r2, plus = struct.unpack_from('<IIII', image.data, frame.reloc_offset + 16 * i)
+    lsdas = []
+    fdes = records(image.contents(frame), terminator=False, lsdas=lsdas)
+    entries = [struct.unpack_from('<II', image.data, frame.reloc_offset + 8 * i) for i in range(frame.reloc_count)]
+    # A personality CIE's GOT cell (#1930) is one PC-relative relocation; every pointer field of
+    # an FDE is a SUBTRACTOR and UNSIGNED pair.
+    personalities = [address for address, word in entries if word >> 24 == 0x7d]
+    assert len(entries) == len(personalities) + 2 * (len(fdes) + len(lsdas))
+    pairs = {}
+    i = 0
+    while i < len(entries):
+        if entries[i][1] >> 24 == 0x7d:
+            i += 1
+            continue
+        (r1, minus), (r2, plus) = entries[i:i + 2]
         # Both relocations address the same eight-byte field and use symbol-table indices.
-        assert r1 == r2 and minus >> 24 == 0x1e and plus >> 24 == 0x0e and r1 not in relocations
+        assert r1 == r2 and minus >> 24 == 0x1e and plus >> 24 == 0x0e and r1 not in pairs
         _, type_, section, address = image.symbols[minus & 0xffffff]
         assert type_ & 1 == 0 and section == frame.index and address == frame.address
-        name, _, section, address = image.symbols[plus & 0xffffff]
-        assert section == text.index and name == functions[address]
-        relocations[r1] = address
+        pairs[r1] = image.symbols[plus & 0xffffff]
+        i += 2
+    tables = image.sections.get((b'__TEXT', b'__gcc_except_tab'))
+    for field in lsdas:
+        assert tables is not None and pairs.pop(field)[2] == tables.index
+    relocations = {}
+    for field, (name, _, section, address) in pairs.items():
+        # A weak definition's FDE names its bytes with a local label (`ltmp_code_`).
+        assert section == text.index and (name == functions[address] or name.startswith('ltmp_code_'))
+        relocations[field] = address
     covered = {}
     boundaries = sorted([*functions, text.address + text.size])
     for field, displacement, extent, cfi in fdes:
@@ -193,7 +224,10 @@ def main():
         indirect_names = {name for name, _, section, _ in indirect_object.symbols
                           if section == indirect_object.text().index}
         assert {'_reference_callback', '_variadic_callback', '_guarded_callback'} <= indirect_names
-        object_frames(indirect_object, {'_pointer_variable', '_typed_callback', '_pointer_default'})
+        # Frames irgen gave landing pads for every pending object let an exception through as the
+        # certified ones do (#1930); so do those with nothing to destroy, `~Guard` among them.
+        object_frames(indirect_object, {'_pointer_variable', '_typed_callback', '_pointer_default', '_reference_callback',
+                                        '_variadic_callback', '_guarded_callback', '__ZN5GuardD1Ev'})
 
         compile('-c', fixtures / 'excluded.cpp', '-o', 'excluded.o')
         excluded = Image(scope / 'excluded.o', kind=1)
@@ -201,11 +235,12 @@ def main():
         assert {'_excluded_noexcept', '_excluded_cleanup'} <= names
         assert any('excluded_inline' in name for name in names)
         assert any('excluded_specialization' in name for name in names)
-        object_frames(excluded, {'_use_inline'})
+        # A noexcept function terminates an exception, so it has no FDE; nor do leaves (#1930).
+        object_frames(excluded, {'_use_inline', '_use_specialization', '_excluded_cleanup', '__ZN4DropD1Ev'})
 
         redeclarations = fixtures.with_name('linux_cleanup_free_unwind') / 'omission/written-redeclarations.cpp'
         compile('-c', redeclarations, '-o', 'redeclarations.o')
-        object_frames(Image(scope / 'redeclarations.o', kind=1), {'_eligible'})
+        object_frames(Image(scope / 'redeclarations.o', kind=1), {'_prior', '_later', '_eligible'})
 
         compile('-c', fixtures / 'native_throw.cpp', '-o', 'throw.o', status=1, error='`throw` is not in the')
         assert not (scope / 'throw.o').exists()
@@ -216,17 +251,20 @@ def main():
             assert {'_' + name for name in omitted} <= names
             object_frames(image, {'_' + name for name in functions})
 
+        # A call in an aggregate's default member initializer, or in a result's initializer, with a
+        # destructible local pending gets a landing pad (#1104, #1930).
         compile('-c', scalar_aggregate_fixtures / 'unsupported_result_cleanup.cpp', '-o', 'unsupported_result_cleanup.o')
-        check_scalar_aggregate('unsupported_result_cleanup.o', (), ('_Z14cleanup_resulti',))
+        check_scalar_aggregate('unsupported_result_cleanup.o', ('_Z14cleanup_resulti', '_ZN5GuardD1Ev'), ())
+        assert (b'__TEXT', b'__gcc_except_tab') in Image(scope / 'unsupported_result_cleanup.o', kind=1).sections
 
         # PARITY: by design: the records are checked everywhere and only macOS runs the Mach-O peers.
         check_scalar_aggregate_unwind(compile, run, check_scalar_aggregate, host[0] if host else None)
-        compile('-c', scalar_aggregate_fixtures / 'unsupported_cleanup.cpp', '-o', 'unsupported_cleanup.o',
-                status=1, error='unsupported local unwind cleanup')
-        assert not (scope / 'unsupported_cleanup.o').exists()
+        compile('-c', scalar_aggregate_fixtures / 'unsupported_cleanup.cpp', '-o', 'unsupported_cleanup.o')
+        check_scalar_aggregate('unsupported_cleanup.o', ('_Z15guarded_defaultv', '_ZN5GuardD1Ev'), ())
+        assert (b'__TEXT', b'__gcc_except_tab') in Image(scope / 'unsupported_cleanup.o', kind=1).sections
 
         compile('-c', fixtures / 'native_peer.cpp', '-o', 'native.o')
-        frames.update(object_frames(Image(scope / 'native.o', kind=1), {'_peer'}))
+        frames.update(object_frames(Image(scope / 'native.o', kind=1), {'_peer', '_main'}))
         compile('bridge.o', 'native.o', '-o', 'native')
         check_native(scope / 'native', frames)
         # PARITY: by design: only an arm64 macOS host can execute these linked Mach-O images.
