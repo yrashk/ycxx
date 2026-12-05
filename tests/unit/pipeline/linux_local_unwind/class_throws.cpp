@@ -38,3 +38,5 @@ extern "C" void throw_failing(int code) { throw Counted(checked(code)); }
 extern "C" void throw_tagged(int code) { throw Tagged(code); }
 
 extern "C" void throw_remote(int code) { throw Remote(code); }
+
+extern "C" void throw_shared(int code) { throw Shared(code); }
