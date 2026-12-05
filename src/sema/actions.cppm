@@ -319,6 +319,9 @@ public:
   // Whether class `c` is an explicit specialization, which has no template-head of its own
   // ([temp.expl.spec]).
   virtual bool explicit_specialization(EntityId) { return false; }
+  // Whether class `c` is the current instantiation of a class template's primary definition
+  // ([temp.dep.type]/1).
+  virtual bool primary_current_instantiation(EntityId) { return false; }
   // Namespaces ([basic.namespace]), the global one being `EntityId::none`: the namespace (or
   // alias) unqualified lookup finds for `name`, and qualified lookup of `name` in namespace `ns`
   // ([namespace.qual]).
@@ -1370,13 +1373,15 @@ public:
 
   // A concept-id as an expression ([temp.names]/8): whether it is satisfied, a `bool` prvalue;
   // value-dependent while its arguments are.
+  // `non_structural`: keep the value even when substitution cannot rebuild an argument (a
+  // `decltype` type), as a variable template-id's is, for a declaration read again (#2653).
   Ex concept_id_expr(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 begin, u32 end,
-                     bool preserve_value = false) {
+                     bool preserve_value = false, bool non_structural = false) {
     QualType b = builtin(Builtin::bool_);
     if (std::ranges::any_of(args, [&](const TemplateArg& a) { return dependent(a); })) {
-      if (!preserve_value || !std::ranges::all_of(args, [&](const TemplateArg& a) {
+      if (!preserve_value || (!non_structural && !std::ranges::all_of(args, [&](const TemplateArg& a) {
             return templates().structural_operand(a);
-          })) return dependent_node({}, begin, end, b);
+          }))) return dependent_node({}, begin, end, b);
       if (!template_arguments(c, args, begin)) return {NodeId::none, begin, end};
       auto value = ins().intern_value(ast::VDepConcept{c.entity, ins().intern_seq(args)});
       return literal(b, value, ValueCategory::prvalue, begin, end);
@@ -2391,6 +2396,13 @@ public:
   // a friend's declaration may name the class's private types ([class.access]/6–7). `declared`
   // is the function or variable declared, none when it is not known.
   bool defer_type_access = false;
+  // The parser is reading a declarator-id's nested-name-specifier ([dcl.meaning]).
+  bool declarator_qualifier = false;
+  struct DeclaratorQualifierScope {
+    Sema& s;
+    bool saved = std::exchange(s.declarator_qualifier, true);
+    ~DeclaratorQualifierScope() { s.declarator_qualifier = saved; }
+  };
   void settle_type_access(EntityId declared) {
     defer_type_access = false;
     EntityId saved = current_function;
@@ -3388,7 +3400,10 @@ public:
     if (!s.type) return std::nullopt;
     const QualType q = *s.type;
     const bool dep = types().is_dependent(q);
-    if (types().is_class(q) && (!dep || types().class_of(q) == current_class))
+    // A qualified declarator-id names the members of the current instantiation it is qualified
+    // by: `template<int P> template<class E> int L<P>::mapping<E>::f()` ([temp.mem]/1).
+    if (types().is_class(q) && (!dep || types().class_of(q) == current_class ||
+                                (declarator_qualifier && q_->primary_current_instantiation(types().class_of(q)))))
       if (auto d = member_alias_template(types().class_of(q), name)) return d;
     // A dependent class whose pattern declares M, the current instantiation named outside its
     // class (`Y<T>::M<args>` in a member's definition, [temp.names]/3), needs no keyword.
@@ -3777,6 +3792,14 @@ public:
   // Whether unqualified lookup of `name` finds a function template here, so that a `<` after it
   // begins a template argument list ([temp.names]/3).
   bool is_template_name(NameId name);
+  // Whether unqualified lookup of `name` finds nothing or only functions here, so that a `<`
+  // after it begins a template argument list too, for argument-dependent lookup to find the
+  // function template ([temp.names]/3, P0846R0, [basic.lookup.argdep]).
+  bool adl_template_name(NameId name);
+  // The callee `name_expr` gave such a template-id, with its explicit template arguments: a
+  // `DepName`, or the functions found as an overload set, so that the call adds the function
+  // templates argument-dependent lookup finds and drops the non-templates ([temp.arg.explicit]).
+  Ex adl_template_id(Ex callee, NameId name, std::vector<TemplateArg> args);
 
   // A template-id naming a function template ([temp.names]): the overload set of `name`, with its
   // explicitly specified template arguments ([temp.arg.explicit]).
@@ -3885,6 +3908,14 @@ public:
     u32 key;
     u32 field;
   };
+  // The coroutine being defined, from its first keyword: its promise type and the promise's
+  // hidden local ([dcl.fct.def.coroutine]/3, /5).
+  struct CoroutineState {
+    QualType promise_type{};
+    u32 promise = 0;
+    u32 first = 0;
+    bool failed = false;
+  };
   struct LambdaFrame {
     EntityId closure = EntityId::none;
     EntityId call = EntityId::none;
@@ -3920,6 +3951,9 @@ public:
     QualType declared_return{};
     bool return_deduced = false;
     bool return_seen = false;
+    std::optional<CoroutineState> coroutine;
+    std::optional<u32> first_return;
+    u32 handler_depth = 0;
     NodeId pending_result = NodeId::none;  // the checked functional cast at the current return
     bool polymorphic_result = false;
     u32 no_return_deduction = 0;
@@ -4206,6 +4240,9 @@ public:
     declared_return_ = fr.declared_return;
     return_deduced_ = fr.return_deduced;
     return_seen_ = fr.return_seen;
+    coroutine_ = std::move(fr.coroutine);
+    first_return_ = fr.first_return;
+    handler_depth = fr.handler_depth;
     no_return_deduction = fr.no_return_deduction;
     loop_depth = fr.loop_depth;
     template_scopes = std::move(fr.outer_scopes);
@@ -4355,6 +4392,41 @@ public:
     return c && c->kind == EntityKind::class_ && !c->local_class && !c->unnamed_type_ordinal &&
            w.ins.names.spelling(c->name).empty();
   }
+
+  // ------------------------------------------------------------ coroutines ([dcl.fct.def.coroutine])
+
+  // What a function body is, for its first `co_await` or `co_return` to make it a coroutine:
+  // set by the body's analysis after it declares the parameters (docs/design/coroutines.md).
+  struct CoroutineFunction {
+    u32 flags = 0;  // the function's `decl_flag`s
+    bool main = false;
+    bool variadic = false;
+    std::vector<u32> params;  // the parameters' locals
+    std::vector<QualType> param_types;  // as the function type has them
+  };
+  std::optional<CoroutineFunction> coroutine_function;
+  std::optional<CoroutineState> coroutine_;
+  std::optional<u32> first_return_;  // the body's first `return` statement
+  u32 handler_depth = 0;             // the handlers enclosing the point being analysed ([expr.await]/2)
+  u32 last_await_at = ~0u;           // the last await-expression analysed
+  bool is_coroutine() const { return coroutine_.has_value(); }
+  // The first `co_await` or `co_return` of a function body ([dcl.fct.def.coroutine]/1): checks
+  // that the function can be a coroutine and finds its promise type. False once it has failed.
+  bool begin_coroutine(u32 at, lex::Tk keyword);
+  // `co_await operand` ([expr.await]).
+  Ex co_await_expr(Ex operand, u32 begin, u32 end);
+  // `co_return operand;` ([stmt.return.coroutine]); a braced-init-list operand is a braced argument.
+  Ex co_return_stmt(std::optional<Ex> operand, u32 begin, u32 end);
+  // A `return` statement: ill-formed in a coroutine ([stmt.return]/1).
+  void note_return(u32 at);
+  // The replacement body ([dcl.fct.def.coroutine]/5) of the coroutine whose function-body is
+  // `body`: a `CoroutineBody`, or `body` itself when the function is not a coroutine.
+  Ex finish_coroutine(Ex body, u32 end);
+  // The await-expression for the awaiter `o` ([expr.await]/3).
+  // `parts_out` receives the operand and the three calls.
+  Ex build_await(Ex o, ast::AwaitKind kind, u32 begin, u32 end, std::array<Ex, 4>* parts_out = nullptr);
+  // `promise.name(args)`.
+  Ex promise_call(std::string_view name, std::vector<Ex> args, u32 begin, u32 end);
 
   // ------------------------------------------------------------ the function being defined
 
@@ -8025,6 +8097,9 @@ public:
   // The bound member set `callee` names a member of the current instantiation declared with a
   // dependent type, in its template's definition ([temp.dep.expr]/3).
   bool dependent_member_set(const Ex& callee);
+  // The current instantiation whose static member functions `callee` names unqualified, in its
+  // template's definition: their call is value-dependent ([temp.dep.constexpr]/2).
+  std::optional<QualType> current_instantiation_static_callee(const Ex& callee);
   Ex resolved_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, std::optional<u32> lookup_at,
                    bool enum_operator) {
     u32 begin = callee.begin;

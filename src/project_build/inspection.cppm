@@ -21,7 +21,7 @@ import ycxx.pipeline;
 
 export namespace ycxx::build {
 
-enum class InspectionFormat { text, json, source, html };
+enum class InspectionFormat { text, json, source, html, tree };
 
 std::expected<std::string, pipeline::Message> show_project(
     const std::filesystem::path& cwd, std::string_view target, InspectionFormat format,
@@ -122,6 +122,48 @@ std::vector<OccurrenceChange<Edge>> compare_dependency_occurrences(
       changes.push_back({ordered_sites(old_edges), ordered_sites(new_edges)});
   }
   return changes;
+}
+
+std::string as_tree(const PlanInspection& inspection) {
+  struct Edge {
+    std::string_view producer;
+    std::string label;
+  };
+  std::map<std::string_view, std::vector<Edge>> dependencies;
+  const auto& graph = *inspection.dependency_graph;
+  const auto quoted = [](std::string_view text) {
+    return lsp::dump(lsp::to_json(std::string(text)));
+  };
+  for (const auto& edge : graph.edges) {
+    auto label = edge.usage;
+    if (edge.output) label += std::format(" {}", quoted(*edge.output));
+    dependencies[edge.consumer].push_back({edge.producer, std::move(label)});
+  }
+  if (graph.value_edges)
+    for (const auto& edge : *graph.value_edges)
+      dependencies[edge.consumer].push_back({edge.producer, std::format("{} {}", edge.usage, quoted(edge.export_name))});
+
+  std::string out = quoted(inspection.target) + "\n";
+  std::set<std::string_view> seen{inspection.target};
+  const auto render = [&](this const auto& visit, std::string_view name, const std::string& indent) -> void {
+    const auto children = dependencies.find(name);
+    if (children == dependencies.end()) return;
+    for (const auto& [i, edge] : std::views::enumerate(children->second)) {
+      const bool last = static_cast<std::size_t>(i + 1) == children->second.size();
+      const bool first = seen.insert(edge.producer).second;
+      std::format_to(std::back_inserter(out), "{}{}{} ({}){}\n", indent, last ? "└─ " : "├─ ",
+                     quoted(edge.producer), edge.label, first ? "" : " · shown above");
+      if (first) visit(edge.producer, indent + (last ? "   " : "│  "));
+    }
+  };
+  render(inspection.target, {});
+  if (!graph.complete) {
+    out += "Partial tree · some rules need build results.\n";
+    for (const auto& fact : inspection.facts)
+      if (fact.kind == unresolved_fact_kind)
+        std::format_to(std::back_inserter(out), "  Waiting for {} ({})\n", quoted(fact.target), quoted(fact.name));
+  }
+  return out;
 }
 
 std::expected<std::string, std::string> read_text(const std::filesystem::path& path, std::string_view kind) {
@@ -295,7 +337,7 @@ std::string diff_text(const PlanComparison& diff) {
 }  // namespace
 
 std::expected<std::string, pipeline::Message> show_targets(const std::filesystem::path& cwd, InspectionFormat format) {
-  if (format == InspectionFormat::source)
+  if (format == InspectionFormat::source || format == InspectionFormat::tree)
     return std::unexpected(inspection_error("--targets requires text, JSON, or HTML output"));
   const auto text = read_catalog_manifest(cwd / "build.ycxx");
   if (!text) return std::unexpected(inspection_error(text.error(), "build.inspection.manifest"));
@@ -332,8 +374,11 @@ std::expected<std::string, pipeline::Message> show_project(
     if (!text) return std::unexpected(inspection_error(std::move(text.error()), "build.inspection.manifest"));
     return std::move(*text);
   }
+  if (against && format == InspectionFormat::tree)
+    return std::unexpected(inspection_error("--tree cannot be combined with --against"));
   std::optional<ManifestParseEvidence> syntax;
-  auto inspected = inspect_built_project(cwd, target, toolchain, syntax, selected_target);
+  auto inspected = inspect_built_project(cwd, target, toolchain, syntax, selected_target,
+                                         format == InspectionFormat::tree);
   if (!inspected) {
     if (syntax) {
       if (const auto location = invalid_utf8_location(syntax->definition))
@@ -342,6 +387,7 @@ std::expected<std::string, pipeline::Message> show_project(
     }
     return std::unexpected(inspection_error(std::move(inspected.error())));
   }
+  if (format == InspectionFormat::tree) return as_tree(*inspected);
 
   if (against) {
     auto before = read_snapshot(cwd / *against);
