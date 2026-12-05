@@ -42,9 +42,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   and declares `std::terminate` for catching functions. sema accepts reference-to-class handlers
   only; a by-value class handler is still refused.
 - Not yet: by-value class, pointer, scalar and `std::nullptr_t` handlers and function try blocks
-  (#89); Darwin (#1930). Follow-ups: a destructor or `__cxa_end_catch` that throws during
-  unwinding must terminate (#2457); `type_info` names of internal-linkage classes (#2458); the
-  selector slot under a future L1 inliner (#2459).
+  (#89). arm64 Darwin lowers the same handlers (#1930). Follow-ups: a destructor or
+  `__cxa_end_catch` that throws during unwinding must terminate (#2457); `type_info` names of
+  internal-linkage classes (#2458); the selector slot under a future L1 inliner (#2459).
 - `own/block-try-catch/class-handlers.run.cpp` covers ordering, bases, duplicate filters, nesting,
   loops, rethrow and a destructor that catches internally; `class-handler-noexcept.run.cpp` the
   terminate path; `own/headers/vector-at-catch.run.cpp` libycxx's `std::out_of_range` by its own
@@ -68,9 +68,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   catch (...) chain is filter 1 with a null type entry. A noexcept function with try blocks lists
   only its pad calls, so an exception from any other terminates ([except.spec]/5).
 - Not yet: typed class handlers came with #2454; a try block in a function where something the stacks do not
-  record could throw is refused; Darwin (#1930). A forced unwind (`pthread_exit`) through a
-  catch (...) runs it in a link with GCC's driver, and aborts in ycxx's own link, as through any
-  cleanup there (yrashk/libycxx#174).
+  record could throw is refused. arm64 Darwin lowers them as Linux does (#1930). A forced
+  unwind (`pthread_exit`) through a catch (...) runs it in a link with GCC's driver, and aborts
+  in ycxx's own link, as through any cleanup there (yrashk/libycxx#174).
 - `own/block-try-catch/catch-all.run.cpp` covers libycxx's `__guarded_io` and ostream sentry
   shapes; `noexcept-escape.run.cpp` the terminating noexcept frame.
 
@@ -360,9 +360,13 @@ What is true of the code today. Work in progress and its owners are tracked in
   as for GCC's code ([except.spec]). A frame irgen could not give pads for every pending object (a
   rethrow with objects to destroy, #2162) gets no FDE when it makes calls, as on x86-64 Linux: an exception terminates in `__cxa_throw`
   and a forced unwind ends the thread there. An empty LSDA would terminate the forced unwind too.
-  Mach-O objects describe cleanups' landing pads, after BL or BLR, with an LSDA call-site row
-  each and rows without a pad between them, so an exception from another call leaves the frame.
-  They refuse a handler's landing pad (#1930).
+  Mach-O objects describe landing pads, after BL or BLR, with an LSDA call-site row each and
+  rows without a pad between them, so an exception from another call leaves the frame. A
+  handler's row has the Linux action records; its type entries are `pcrel|sdata4` through the
+  GOT (`indirect`, ARM64_RELOC_POINTER_TO_GOT), as the CIE's personality is. A noexcept frame
+  with pads has no gap rows, so the personality terminates elsewhere (#1930). ycxx's own Mach-O
+  link still accepts cleanup LSDAs only, so an object with handlers links with the system linker
+  for now (#72).
 - The ELF writer and reader check the handler profile for AArch64 as for x86-64 (return-address
   column and PREL32 aside). The hosted linker already merged `.eh_frame` and wrote `.eh_frame_hdr`
   and `PT_GNU_EH_FRAME` for AArch64. The static (`-nostdlib`) linker keeps Linux LSDAs (x86-64's
@@ -1564,11 +1568,11 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   refused (#2162); a rethrow with pending objects lowers since #2184. #1932 gave pads to constructor and destructor
   bodies, partly built aggregates and class arrays, a class `new` and a guarded static's
   initializer, and #2162 to throw-expressions. How frames without pads are
-  described is below (#1931). arm64 Darwin has the local cleanups' pads too (#1930), without
-  throw-expressions and handlers yet: a frame irgen gave pads for every pending object gets an
-  FDE when it makes calls, as a certified cleanup-free one does, and any other frame, a noexcept
-  function's included, has none, so an exception terminates there. `unit.darwin_local_unwind`
-  runs the Linux scenarios without throw-expressions on macOS against the same peers.
+  described is below (#1931). arm64 Darwin has the same pads, throw-expressions, class
+  exception objects and handlers (#1930): a frame irgen gave pads for every pending object gets
+  an FDE when it makes calls, a throw included, as a certified cleanup-free one does; a noexcept
+  frame gets one only with pads, and any other frame has none, so an exception terminates there.
+  `unit.darwin_local_unwind` runs the Linux scenarios on macOS against the same peers.
   `unit.linux_local_unwind` checks nested scopes, temporaries, indirect and member calls,
   inline functions, loops, range-for, structured bindings and class initializer selections
   (`T x = c ? f() : g();`) against the peer compiler's own build. A call still refused is

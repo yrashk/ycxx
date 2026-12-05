@@ -3,7 +3,7 @@
 // abort from std::terminate ([except.terminate]) is observed.
 // EXIT: 42
 // REQUIRES: linux
-// PARITY: #1930
+// PARITY: #72
 
 // The C library's, declared here so the test reaches no system header (SIGABRT is 6 on both
 // Linux targets).

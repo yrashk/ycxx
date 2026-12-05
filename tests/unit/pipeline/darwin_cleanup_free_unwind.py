@@ -242,8 +242,11 @@ def main():
         compile('-c', redeclarations, '-o', 'redeclarations.o')
         object_frames(Image(scope / 'redeclarations.o', kind=1), {'_prior', '_later', '_eligible'})
 
-        compile('-c', fixtures / 'native_throw.cpp', '-o', 'throw.o', status=1, error='`throw` is not in the')
-        assert not (scope / 'throw.o').exists()
+        # A throw with nothing to destroy unwinds through its frame, as on Linux (#2162, #1930).
+        compile('-c', fixtures / 'native_throw.cpp', '-o', 'throw.o')
+        thrown = Image(scope / 'throw.o', kind=1)
+        object_frames(thrown, {'_excluded_native_throw'})
+        assert '___cxa_throw' in {name for name, _, _, _ in thrown.symbols}
 
         def check_scalar_aggregate(obj, functions, omitted):
             image = Image(scope / obj, kind=1)
