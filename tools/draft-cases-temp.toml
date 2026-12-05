@@ -31,6 +31,10 @@ fingerprint = "3d997c4f27d4475c"
 reason = "Instantiation makes the static data member's declaration ill-formed."
 errors = [2]
 
+["temp.res.general-7"]
+fingerprint = "588acae71819bd8b"
+skip = 'ill-formed, no diagnostic required: the example illustrates optional diagnostics before template instantiation under [temp.res.general]/6.'
+
 ["temp.mem.func-1"]
 fingerprint = "3a567cb7d564c168"
 reason = "Declare the ordinary error-reporting function used by the example."
