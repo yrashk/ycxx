@@ -94,6 +94,7 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
     }
     std::format_to(std::back_inserter(out), "{}note{}: {}\n", related, reset(), note.text);
     if (!note.source) continue;
+    if (m.source && *note.source == *m.source) continue;
     if (i + 1 < m.notes.size()) {
       const auto& next = m.notes[i + 1].source;
       if (next && *note.source == *next) continue;
