@@ -2573,3 +2573,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the reduction already fails there, fix the root cause, and write the test so that nothing else
     in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
   - Learned on #2443.
+
+- **A source census can miss strings that become compiler input.** The P2688R6 lowerer emits
+  directives and assertions as string literals. It can also report issues directly through
+  `ycxx rewrite`, and the installed support header has its own assertions.
+  - Do: include the generator and shipped headers in the census, and compare generated reports
+    with direct lowering reports on the same malformed input.
+  - Learned on #2547.
