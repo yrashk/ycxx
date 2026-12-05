@@ -3315,8 +3315,9 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 
 - Scalar logical and conditional expressions carry each selected reference-argument temporary
   to the end of its full-expression ([class.temporary], [expr.log.and], [expr.log.or], [expr.cond]).
-  Both the interpreter and native code use the L1 join with nullable temporary addresses. Conditional
-  nontrivial destruction and reference lifetime extension remain under [#157](https://github.com/yrashk/ycxx/issues/157).
+  Both the interpreter and native code use the L1 join with nullable temporary addresses, also for
+  temporaries with a destructor (#740). Reference lifetime extension in a conditional operand
+  remains under [#157](https://github.com/yrashk/ycxx/issues/157).
 
 ## Class prvalue selection (#740)
 
@@ -3342,9 +3343,18 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   cleanup-free frame has nothing to destroy (`selection_unwinds` in `irgen/gen.cppm`, #1879).
   Template specializations are never certified, as libycxx's num_put
   (`const string g = c ? np.grouping() : string();`) needs.
+- A temporary with a destructor can be created in an operand that `&&`, `||` or `?:` evaluates
+  conditionally, as in `!tail && !ends(s).empty()`. The join passes on its address, null on the
+  paths that did not create it. The end of the full-expression, or a landing pad, destroys it
+  only where it exists, last created first ([class.temporary]/4, [except.ctor]/2).
+- A temporary materialized from a selection is initialized by the selected arm. This covers the
+  source of a trivial copy assignment, as in `out[g] = c ? Cap{…} : Cap{…}` ([expr.ass],
+  [expr.cond]/7). Tests: `tests/own/class-selection/conditional-temporary-*.run.cpp` and
+  `assign-selection.run.cpp`.
 - In certified frames this slice supports nonthrowing initializers and cleanup. More general
   cleanup during unwinding remains in #219. Potentially overlapping subobjects remain under #301 and #304,
-  other class initializer contexts under #740, and other conditional temporaries under #157.
+  other class initializer contexts under #740, and lifetime extension in a conditional operand
+  under #157. Class prvalue arms that differ only in cv-qualification are #2627.
 
 ## Braced arguments in free function overload resolution (#231, 2026-11-20)
 
