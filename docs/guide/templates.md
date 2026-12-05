@@ -103,6 +103,10 @@ empty one, so `std::println("text")` works.
 [#2509](https://github.com/yrashk/ycxx/issues/2509) [#2513](https://github.com/yrashk/ycxx/issues/2513)
 [#2518](https://github.com/yrashk/ycxx/issues/2518)
 
+For a parameter declared as `template<class T, T N>`, a typed constant argument can deduce both
+`T` and `N`. An array bound supplies `std::size_t` for `T` when deduction from the other
+arguments leaves it unspecified. [#1407](https://github.com/yrashk/ycxx/issues/1407)
+
 ## Template arguments
 
 ### `auto` non-type parameters
