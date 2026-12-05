@@ -293,6 +293,8 @@ own/local-classes/nested-class.run.cpp expected a type specifier: a member class
 own/throw-expression/constexpr-caught-by-caller.accept.cpp constant evaluation cannot yet lower try blocks and handle exceptions (#89)
 own/throw-expression/constexpr-caught-local.accept.cpp constant evaluation cannot yet lower try blocks and handle exceptions (#89)
 own/local-classes/virtual-functions.run.cpp 'virtual' is not supported yet: local dynamic classes (#1155)
+own/templates/variable-ttp-argument.accept.cpp explicit variable template template parameters are not supported yet (#2275)
+own/templates/variable-ttp-default.accept.cpp default variable template template parameters are not supported yet (#2275)
 # AArch64 Linux (linux-arm64: natively, or `tools/test --target aarch64-unknown-linux-gnu`, #1991).
 # x86-64 Linux fails most of these as well (its rows follow).
 own/runtime/ios-base-init.run.cpp@linux-arm64 its asm labels spell Mach-O names (`__ZNSt...`), and ELF's have no leading underscore (#2072, #1991)

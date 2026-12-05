@@ -2474,7 +2474,14 @@ group = 'temp'
 clauses = ['temp.param', 'temp.arg.template']
 std = 'C++26'
 ftm = '__cpp_template_parameters'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'draft/temp/temp.constr.concept-1.accept.cpp',
+  'draft/temp/temp.param-11.reject.cpp',
+  'own/templates/variable-ttp-argument.accept.cpp',
+  'own/templates/variable-ttp-default.accept.cpp',
+]
+note = 'Concept template parameters support the selected higher-order concept and constraint checks. Explicit and default variable template arguments remain open.'
 issues = [271]
 
 # --- Concepts --------------------------------------------------------------------------------------------------
