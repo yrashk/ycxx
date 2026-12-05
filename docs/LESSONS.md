@@ -471,6 +471,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`grep -rn "XFAIL.*base" tests/own`, `grep -n "Not yet" STATUS.md`), and reuse the issue.
   - Learned on #2453.
 
+- **Wait for CI jobs by their exact names.** The merge train waited for a PR's Linux CI with a
+  loop that matched job names by prefix. `linux-x86_64 oracles` finished first, the loop reported
+  the PR green while `linux-x86_64` and `linux-arm64` were still running, and only a second look
+  at the check runs kept the PR out of a train it had not earned.
+  - Do: select check runs with `.name == "linux-x86_64"` (one test per required job), and stop
+    waiting only when every selected job has a conclusion. Print each job's conclusion with the
+    result, so a wrong selection shows.
+  - Learned on #209 (#2601), while reducing `<mdspan>` for #340.
+
 ## Working with Fable subagents
 
 - **Agree the contract between parts before splitting a design.** #1's engine part and C++ part
