@@ -3,6 +3,41 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Coroutines compile (#318, slice 4, 2026-12-05)
+
+- irgen emits one unsplit L1 function per coroutine: `coro.size`, `coro.begin`, `coro.start`,
+  `coro.save`, `coro.suspend`, `coro.transfer`, `coro.frame` and `coro.end` mark the frame and
+  its suspend points. `ir::lower_coroutine` (`src/ir/lower.cppm`) splits it into the ramp and
+  the resume and destroy functions, lays out the frame (the header, the promise at the offset
+  the ABI fixes, the suspend index, then the objects and values that live across a suspension)
+  and checks the save windows' rules (docs/design/coroutines.md); it refuses a body that breaks
+  them rather than repairing it.
+- The pipeline lowers the pieces under `FnKey.piece` 1 and 2, with their own entities and local
+  symbols `<function>.resume` and `<function>.destroy`. Symmetric transfer is slice 3's
+  `tail_call_ind`, so a chain of a million transfers runs in constant stack.
+- Frames interoperate with GCC's and Clang's: `own/coroutines/interop.run.cpp` resumes ycxx
+  frames from Clang code and back through a chain of 200,000 mixed links.
+- Not yet: exceptions in a coroutine terminate, and its locals get no unwind cleanup (slice 6,
+  after #2608); `co_yield`, `await_transform`, `operator co_await`, lambdas and templates (slice
+  5); a promise's own `operator new` (#293, `promise-allocation.run.cpp` XFAIL).
+
+## Coroutine definitions: the front end (#318, slice 2, 2026-12-05)
+
+- A function becomes a coroutine at its first `co_await` or `co_return` (`Sema::begin_coroutine`,
+  `src/sema/coroutines.cpp`). Sema finds the promise type through `std::coroutine_traits`, checks
+  the rules of [dcl.fct.def.coroutine], [expr.await] and [stmt.return.coroutine], and replaces
+  the body with a `CoroutineBody` whose parts (parameter copies, promise, allocation and
+  deallocation, `get_return_object` and its conversion, initial and final awaits,
+  `unhandled_exception()`) are analysed trees. `CoAwait` and `CoReturn` hold the awaiter's and
+  the promise's calls. docs/design/coroutines.md describes the trees.
+- Slice 4 above lowers the `CoroutineBody`.
+- Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates
+  (slice 5); they are reported as unsupported.
+- Three oracle differences are recorded in docs/compatibility.toml: the paren-aggregate promise
+  (GCC and Clang modes only), `co_await` in a static initializer, and a `final_suspend()` that is
+  not `noexcept`.
+- `own/coroutines/` has an accept test of the trees' shapes and reject tests of each rule.
+
 ## Coroutine handle built-ins (#318, slice 1, 2026-12-05)
 
 - `__builtin_coro_done`, `__builtin_coro_resume`, `__builtin_coro_destroy` and
@@ -20,7 +55,7 @@ What is true of the code today. Work in progress and its owners are tracked in
   yield and at the end, `from_promise`); `promise-offsets.run.cpp` checks the offsets for
   alignments 1 to 128; `noop.run.cpp` covers `noop_coroutine()`; the reject tests the
   arguments. `handle-peer-wide.run.cpp`, a promise aligned to 32, waits for #303.
-- ycxx does not compile coroutines themselves yet: the rest of #318.
+- Slice 4 above compiles coroutines themselves.
 
 ## Linux: `__cpp_exceptions` (#2050, 2026-12-04)
 
@@ -1436,7 +1471,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   [#196](https://github.com/yrashk/ycxx/issues/196)
 - Naturally aligned GNU atomics on integers and enumerations use stateful L1 and L2 nodes
   for loads, stores, exchange, compare-exchange, additive and bitwise updates, and
-  thread fences, on 1-, 2-, 4- and 8-byte objects on both targets. The x86-64 back end uses
+  thread fences, on 1-, 2-, 4- and 8-byte objects on both targets. A pointer object is
+  accessed as a `ptrdiff_t`, converted at the call, with byte-counted add and subtract forms
+  and no bitwise forms (#2630, libycxx's `tzdb_list`). The x86-64 back end uses
   plain loads and stores, XCHG, LOCK XADD, and LOCK CMPXCHG (a retry loop for AND, OR and XOR);
   the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order. A
   compare-exchange failure order may be stronger than its success order: on AArch64 `CASA`
@@ -2674,9 +2711,19 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   defines the same entity, which must have an equivalent head and keeps the access and default
   template arguments of its declaration in the class; a second definition or a repeated default
   argument is an error.
-- Not yet: member class templates of class templates defined outside the class
-  (`template<class T> template<class U> struct O<T>::M`), and partial and explicit
-  specializations of member class templates (#340); a class head qualified
+- A member class template of a class template, declared in the class and defined outside it
+  after both template-heads (`template<int P> template<class E> class L<P>::mapping { … }`, as
+  `<mdspan>`'s padded layouts do, #340). `class_definition` reads the second head and records the
+  first as the item's outer head (`set_outer_heads`), which `enclosing_heads` gives its members;
+  `member_class_qualifier` takes `L<P>` as the primary's current instantiation. A specialization of
+  the class declares its member template from the declaration in the class, so
+  `Program::out_of_class_member_template` finds the definition through the primary's member
+  template, and `instantiate_class` replays it with both levels bound. Its members are defined
+  outside both classes after both heads, a member template after three; a declarator-id's
+  qualifier names the current instantiation's member template (`Sema::declarator_qualifier`).
+  Its hidden friends and friend function templates are those of a member class template.
+- Not yet: partial and explicit specializations of member class templates, and a member class
+  template of a member class template defined outside both (three heads) (#340); a class head qualified
   by a namespace (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
   (hiding in the class's own scope), #124 (`static inline` members are strong).
 
@@ -3786,6 +3833,12 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   a class template specialization now has an external name for the mangler (`object_names` in
   `pipeline/back.cppm`, #1775). Test: `tests/own/dependent-operators/current-instantiation-members.run.cpp`
   (with a Clang peer).
+- An unqualified call of a static member function of the current instantiation (`rank()` in
+  `<mdspan>`'s `span<T, rank()>`) is the call through `C::rank`, the `VDepMember` callee of an
+  `op_call` (`Parser::record_current_instantiation_callee`, #2647). A constexpr or consteval static
+  member function of a specialization is instantiable as soon as its declaration is replayed, so
+  later member declarations of the same class can call it in their template arguments
+  (`replay_class`). Tests: `tests/own/templates/current-instantiation-call-signature.{run,reject}.cpp`.
 - A comma expression `(a, b)` is the `VDepOp` `op_comma` ([expr.comma]), and a C-style cast
   `(T)e` is `op_construct` with one argument, which is what `T(e)` means ([expr.type.conv]/2).
   A cast to `void`, and a comma, keep their form when an operand has one, although their value
@@ -4037,9 +4090,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   variable template-id whose arguments substitution cannot rebuild (`!is_ref_v<Inner>` with
   `Inner` a `decltype` type) is kept as the bare template-id is, in a class template's member
   declarations, which its specializations read again (#2646). Test:
-  `tests/own/templates/negated-decltype-variable.run.cpp`. A concept-id over such a type in a
-  member's template argument, and a static member's out-of-class definition whose type names one,
-  are not supported yet (#2653, #2654).
+  `tests/own/templates/negated-decltype-variable.run.cpp`. A concept-id over such a type
+  (`reference<Inner>`, negated or not) is kept there too, as a `VDepConcept` whose arguments need
+  not be structural (`Parser::non_structural_concept_value`, #2653). Test:
+  `tests/own/templates/concept-id-decltype-member.run.cpp`. A static member's out-of-class
+  definition whose type names one is not supported yet (#2654).
 - **Explicit specializations** ([temp.expl.spec]): `template<>` declarations and definitions of
   a class (`template<> struct X<int> {…};`, or only declared, then incomplete), function
   (`template<> R f<args>(…)`, or arguments deduced from the declared type, [temp.deduct.decl],
@@ -4655,17 +4710,21 @@ proof domain. `__has_builtin` answers 0 while support is partial.
 
 ## Checked integer builtins (#1077, #1636)
 
-The direct GNU `__builtin_add_overflow` and `__builtin_mul_overflow` calls accept matching
-signed target-`intmax_t` operands with a writable destination of the same type during
-constant evaluation. Constant evaluation and native code also accept differing standard
-unsigned integer operand and destination types up to 64 bits. The call evaluates each argument
-once, stores the converted result once and returns whether it differs from the exact arithmetic
-result. The destination uses the usual object and lifetime rules. `__has_builtin` answers 0 for
-the partial domain. [#1636](https://github.com/yrashk/ycxx/issues/1636)
+The direct GNU `__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`
+calls accept operands of any integral or unscoped enumeration type and a writable integer
+destination other than `bool`, each up to 64 bits, in constant evaluation and native code. Sema
+widens both operands to `__int128`, or `unsigned __int128` when both are unsigned, which holds
+the exact result. The call evaluates each argument once, stores the result converted to the
+destination's type once and returns whether that changed its value. The destination uses the
+usual object and lifetime rules. 128-bit operands and results are not supported yet, and a
+scoped enumeration operand is rejected (GCC accepts it; `docs/compatibility.toml`).
+`__has_builtin` answers 0 for the partial domain.
+[#1636](https://github.com/yrashk/ycxx/issues/1636) [#2597](https://github.com/yrashk/ycxx/issues/2597)
 
 Native emission can omit an unreferenced immediate function template specialization. A named
-namespace-scope specialization with checked arithmetic that is retained by the reference
-walk keeps its symbol and entry ABI checks with an unreachable native body. Ordinary external
+namespace-scope specialization that is retained by the reference walk keeps its symbol and
+entry ABI checks with an unreachable native body: it never runs natively ([expr.const.imm]), and
+its body can call immediate functions that have no native definition (#2597). Ordinary external
 definitions of that same specialization coalesce across translation units. Constant evaluation
 uses the original body.
 [#1077](https://github.com/yrashk/ycxx/issues/1077)
@@ -5425,6 +5484,10 @@ Fable decided the representation (ast.md §6.7); the Opus session wrote the code
   with Clang's sizes and member offsets).
 
 ## Resident project builds (#1251, #1255)
+
+- Project builds report elapsed time and build, reuse or output restoration. A live terminal
+  shows progress on slow builds. `show --tree` uses the resolved dependency graph, and
+  `build --dry-run` previews work from current inputs and valid resident results. (#2658)
 
 - Unknown fields in the workspace manifest use the shared diagnostic range and help in the
   build CLI and trace. A unique nearby unused field can be suggested. (#2468)
@@ -7412,7 +7475,13 @@ for calls and for selection against a static function-pointer target.
   repeated declaration (/8) and a member or another using-declarator's declaration of the same
   name (/10) are diagnosed. `offsetof` does not reach them, as it does not reach other base
   members.
-- Not yet: inheriting constructors and pack expansions `using Fs::operator()...;` (#308); member
+- A using-declarator followed by `...` (`using Bs::f...;`, `using fun<I, Ts>::f..., B::g...;`) is a
+  pack expansion ([namespace.udecl]/1, [temp.variadic]/5). The class template's pattern records
+  it, and each specialization reads the declarator once per element with that element's frame, so
+  each is checked and introduced as a single using-declarator is; an empty pack declares nothing.
+  `...` after a declarator that names no pack, and a pack named without `...`, are diagnosed
+  (#2587; `tests/own/using-member/pack-expansion.*`).
+- Not yet: inheriting constructors (#308); member
   templates named by a using-declarator, an enumerator of a non-base enumeration
   (`using button::up;`), and elaborated type specifiers naming a member type a using-declarator
   introduced (`struct D::X`) (#1425). Conversions do not consider a class with bases

@@ -2011,7 +2011,10 @@ public:
       u32 next = 0;
       l.qualifier_at = pos();
       bool alias_failed = false;
-      auto sc = committed_nested_name(0, next, &alias_failed);
+      auto sc = [&] {
+        const sema::Sema::DeclaratorQualifierScope reading{*s_};
+        return committed_nested_name(0, next, &alias_failed);
+      }();
       if (!sc) {
         if (!alias_failed)
           s_->diag(pos(), Diag::not_a_namespace, is(Tk::identifier) ? name_of(tok()) : s_->no_name());
@@ -4002,6 +4005,13 @@ public:
     if (!s_->types().is_dependent(cls) || !templates_structural(cls)) return;
     dependent_values_.insert_or_assign(result.id, s_->ins().intern_value(ast::VDepMember{cls, n}));
   }
+  // An unqualified static member function of the current instantiation, called: `rank()` in a
+  // member's signature is `C::rank()` ([temp.dep.constexpr]/2, #2647).
+  void record_current_instantiation_callee(Ex callee, NameId n) {
+    if (!recording_dependent_value() || !callee.ok()) return;
+    if (const auto cls = s_->current_instantiation_static_callee(callee); cls && templates_structural(*cls))
+      dependent_values_.insert_or_assign(callee.id, s_->ins().intern_value(ast::VDepMember{*cls, n}));
+  }
   // A call through a dependent qualified name (`Q::f(args…)`, #1855), as an operator `VDepOp`
   // whose first operand is the callee.
   void record_dependent_call(Ex result, Ex callee, std::span<const Ex> args) {
@@ -5605,6 +5615,14 @@ public:
       if (spans) spans->decomposable = false;
       return throw_expression();
     }
+    if (is(Tk::kw_co_yield)) {  // [expr.yield]: #318's later slice (docs/design/coroutines.md)
+      const u32 begin = pos();
+      unsupported(begin);
+      bump();
+      if (is(Tk::l_brace)) braced_init_list();
+      else assignment_expression();
+      return {NodeId::none, begin, pos()};
+    }
     Ex l = binary_expression(1, spans);
     if (is(Tk::question)) {
       if (spans) spans->decomposable = false;
@@ -5660,6 +5678,14 @@ public:
   // A concept-id read as an evaluated template argument keeps a `VDepConcept` value while its
   // arguments are dependent ([temp.arg.nontype], [temp.dep.constexpr]/2).
   bool preserve_concept_value() const { return in_template_value_argument_ && !s_->unevaluated; }
+  // A class template member's declaration, read again for each specialization, where nothing else
+  // gives the argument a value: a concept-id over a `decltype` type keeps its value (#2653).
+  bool non_structural_concept_value() const {
+    return preserve_concept_value() && !body && !s_->template_scopes.empty() &&
+           s_->current_class != EntityId::none && !class_template_base &&
+           !in_type_requirement_ && !namespace_alias_type && !replayed_member_alias_type &&
+           !replayed_member_array_bound_ && !replayed_initializer_ && !s_->in_constraint_atom();
+  }
 
   // A conditional in a non-type template parameter's default whose condition is value-dependent
   // keeps a `VDepConditional` value, chosen when the default is used ([temp.param]/16, [expr.cond]).
@@ -6134,7 +6160,11 @@ public:
       if (writing_constraint_atom_) record_written_operator(result, Tk::kw_noexcept, {written_atom(operand)});
       return result;
     }
-    case Tk::kw_co_await:
+    case Tk::kw_co_await: {  // [expr.await]: co_await cast-expression
+      bump();
+      Ex operand = cast_expression();
+      return s_->co_await_expr(operand, begin, pos());
+    }
     case Tk::caretcaret: {
       unsupported(begin);
       bump();
@@ -6756,7 +6786,9 @@ public:
             if (s_->has_error_since(diags)) return {NodeId::none, begin, pos()};
             // A value-dependent concept-id ([temp.dep.constexpr]/2) keeps its value as the
             // argument, substituted when the template-id's own arguments are.
-            if (auto c = s_->concept_named(n)) return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value());
+            if (auto c = s_->concept_named(n))
+              return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value(),
+                                         non_structural_concept_value());
             if (is(Tk::l_paren) && kind(1) == Tk::r_paren) {
               Ex callee = s_->name_expr(n, begin, pos(), true);
               if (!callee.ok()) return callee;
@@ -6791,6 +6823,7 @@ public:
       Ex result = s_->name_expr(n, begin, pos(), callee, immediate_default_call);
       if (record_implicit_member(result, n)) return result;
       if (callee) record_written_callee(result, n, begin, /*template_id=*/false);
+      if (callee) record_current_instantiation_callee(result, n);
       else record_current_instantiation_member(result, n);
       return result;
     }
@@ -7291,7 +7324,8 @@ public:
             const bool global = r_->tokens[begin_ + begin].kind == Tk::coloncolon;
             return written_concept_expression(*c, *args, begin, true, global);
           }
-          return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value());
+          return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value(),
+                                     non_structural_concept_value());
         }
       }
       // `N::v<args>`: a variable template of the namespace ([temp.names]/3).
@@ -7473,7 +7507,9 @@ public:
         }
       }
       if (!expect(Tk::r_paren)) kind = ast::HandlerKind::invalid;
+      ++s_->handler_depth;  // [expr.await]/2: no await-expression in a handler
       Ex handler_body = compound_in_scope();
+      --s_->handler_depth;
       s_->pop_scope();
       if (kind == ast::HandlerKind::invalid) type = placeholder;
       Ex handler = s_->node(ast::Handler{kind, type, local, sema::Sema::at(handler_body, at)}, at, pos());
@@ -7910,7 +7946,7 @@ public:
       return {NodeId::none, begin, pos()};
     case Tk::kw_try: return try_statement();
     case Tk::kw_asm: return asm_declaration();
-    case Tk::kw_co_return:
+    case Tk::kw_co_return: return co_return_statement();
     case Tk::kw_contract_assert:
     case Tk::kw_template:
       unsupported(begin);
@@ -8933,8 +8969,20 @@ public:
 
   // [stmt.return]: the operand copy-initializes the result; a void function may return a void
   // expression.
+  // [stmt.return.coroutine]: `co_return expr-or-braced-init-list(opt);`.
+  Ex co_return_statement() {
+    u32 begin = pos();
+    bump();
+    std::optional<Ex> operand;
+    if (is(Tk::l_brace)) operand = s_->braced_argument(braced_init_list());
+    else if (!is(Tk::semi)) operand = expression();
+    if (!expect(Tk::semi)) skip_to_semi();
+    return s_->co_return_stmt(std::move(operand), begin, pos());
+  }
+
   Ex return_statement() {
     u32 begin = pos();
+    s_->note_return(begin);
     bump();
     QualType rt = s_->return_type();
     Ex value;
@@ -9000,6 +9048,11 @@ public:
   Ex variable_node(const DeclSpec& spec, u32 local, Ex init, ast::EntityId dtor, u32 dbegin) {
     record_local_constant_initializer(local, dbegin, init, spec.is_constexpr);
     if (!spec.is_static) return s_->node(ast::LocalVar{local, sema::Sema::at(init, dbegin), dtor}, dbegin, pos());
+    // [expr.await]/2: not in the initializer of a static or thread-local block variable.
+    if (s_->last_await_at != ~0u && s_->last_await_at >= dbegin && s_->last_await_at < pos()) {
+      s_->diag(s_->last_await_at, Diag::coroutine_static_init);
+      return {NodeId::none, dbegin, pos()};
+    }
     if (s_->types().is_reference(s_->local(local).type)) {
       s_->diag(dbegin, Diag::not_supported, Tk::kw_static);  // a static reference (#367)
       return {NodeId::none, dbegin, pos()};
