@@ -59,6 +59,7 @@ export struct TypeLayout {
   std::uint8_t sysv_eightbytes = 0;
   std::uint8_t sysv_sse_eightbytes = 0;
   bool sysv_stack_record = false;  // by-value MEMORY argument and hidden-pointer result
+  bool sysv_x87_record = false;    // X87 then X87UP: by-value MEMORY argument and a result in ST0
   bool sysv_empty_record = false;  // a call-trivial empty record classified as NO_CLASS
   bool copy_abi_unknown = false;  // records whose defaulted copy has unresolved triviality
   bool calls_abi_uncertain = false;  // records whose non-triviality for calls is not established
@@ -110,6 +111,9 @@ export struct CatchAllRuntime {
   EntityId begin;
   EntityId end;
   EntityId resume;
+  // `void __cxa_rethrow()` (Itanium C++ ABI §2.5.4), for `throw;` in a function with landing
+  // pads (`LowerConfig::unwind_cleanups`); none for a hosted handler.
+  EntityId rethrow = EntityId::none;
 };
 
 // Target and function facts `lower` reads.
@@ -898,9 +902,11 @@ class Lowering {
     landings_.push_back({landing, edges[1].target, n, edges[0].target});
     const l2::Builder::SuccArgs paths[] = {{BlockId(block_map_[raw(edges[0].target)]), {map_[raw(l1_result(n))]}},
                                            {landing, {}}};
-    b_.emit(Op2::unwind_br, {}, {}, {}, 0, paths, origin());
+    b_.emit(Op2::unwind_br, {}, {}, {}, caught(n), paths, origin());
     return {};
   }
+  // Whether an invoke's, throw's or rethrow's pad leads to a handler (`ir::Flag::caught`).
+  Flags caught(NodeId n) const { return f_.node(n).flags & bit(Flag::caught); }
 
   // A throw's `__cxa_throw` call unwinds to its landing pad like an invoke's call, when the
   // L1 throw has an unwind successor ([except.ctor]/2).
@@ -920,7 +926,7 @@ class Lowering {
     landing_blocks_ += 2;
     landings_.push_back({landing, f_.succs_of(n)[0].target, n, BlockId(none)});
     const l2::Builder::SuccArgs paths[] = {{BlockId(raw(landing) + 1), {state}}, {landing, {}}};
-    b_.emit(Op2::unwind_br, {}, {}, {}, 0, paths, origin());
+    b_.emit(Op2::unwind_br, {}, {}, {}, caught(n), paths, origin());
   }
 
   void emit_landing_pads() {
@@ -1485,7 +1491,10 @@ class Lowering {
       }
       case Op::catch__begin:
       case Op::catch__end: {
-        if (!catch_edges_ || nd.block != raw(catch_edges_->handler))
+        // A try block's handler in a function with landing pads (#2184) enters and ends its catch
+        // wherever irgen put them; a hosted handler only in its handler block.
+        const bool handler_ops = config_.unwind_cleanups && config_.catch_all && config_.catch_all->rethrow != EntityId::none;
+        if (!handler_ops && (!catch_edges_ || nd.block != raw(catch_edges_->handler)))
           return fail("unsupported hosted catch operation");
         const bool begin = nd.op == Op::catch__begin;
         const T results[] = {T::state, T::ptr};
@@ -1607,6 +1616,22 @@ class Lowering {
         else b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
         return {};
       }
+      case Op::rethrow: {
+        // [expr.throw]/4: `__cxa_rethrow` (Itanium C++ ABI §2.5.4), unwinding to its pad as a
+        // throw's call does.
+        if (!config_.catch_all || config_.catch_all->rethrow == EntityId::none ||
+            nd.nsucc > (config_.unwind_cleanups ? 1u : 0u))
+          return fail("`throw;` is not supported yet");
+        if (nd.nsucc && f_.succs_of(n)[0].nargs) return fail("unsupported rethrow successor");
+        const T state_result[] = {T::state};
+        const ValueId args[] = {in(n, 0)};
+        const std::uint64_t call[] = {raw(config_.catch_all->rethrow), 0, 0, 0};
+        const auto o = origin();
+        const NodeId thrown = b_.emit(Op2::call, state_result, args, call, 0, {}, o);
+        if (nd.nsucc) unwind_throw(n, b_.peek().result(thrown));
+        else b_.emit(Op2::unreachable, {}, {}, {}, 0, {}, o);
+        return {};
+      }
       case Op::compiler_memory_barrier:
         out(n, 0, emit1(Op2::compiler_memory_barrier, T::state, {in(n, 0)}));
         return {};
@@ -1710,11 +1735,13 @@ class Lowering {
     if (l.kind != TypeKind::record || !l.trivial_calls) return {};
     auto words = std::uint32_t((l.size + 7) / 8);
     if (config_.sysv_amd64) {
-      if (l.sysv_stack_record) {
+      if (l.sysv_stack_record || (l.sysv_x87_record && args)) {
         if (!args) return {};
         args->add(first, T::i64, 0, words, l.align > 8 ? 2 : 1);
         return {words, T::i64, l.size};
       }
+      // A record of one x87 long double returns it in ST0 (psABI §3.2.3, X87 and X87UP).
+      if (l.sysv_x87_record) return {1, T::f80, l.size};
       const std::uint8_t chunks = l.sysv_eightbytes, sse = l.sysv_sse_eightbytes;
       if (!chunks) return {};
       auto registers = std::uint32_t(std::popcount(chunks));

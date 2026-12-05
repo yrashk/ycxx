@@ -1,6 +1,7 @@
 // [cmath.syn], [c.math]: <math.h>'s HUGE_VAL, HUGE_VALF, INFINITY and NAN: positive infinities
 // of double and float, and a quiet NaN, which compares unequal to itself.
-// XFAIL: ycxx <math.h> is libycxx's wrapper of <cmath>, which does not compile yet (#349)
+// XFAIL: ycxx@darwin-arm64 the SDK's <math.h> under libycxx's <cmath> does not compile yet (#349)
+// PARITY: #349 x86-64 Linux compiles glibc's <math.h> since #1625, #1722 and #2117
 // STDOUT: inf inf inf
 // STDOUT: 1 1 1 4
 // STDOUT: 0 1 -inf

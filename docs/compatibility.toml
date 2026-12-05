@@ -587,6 +587,50 @@ probe = 'echo | g++ -std=c++26 -dM -E -x c++ - | grep _GNU_SOURCE'
 evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
 
 [[divergence]]
+id = "gnu-named-variadic-macro"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.replace.general]/12 and /14, [cpp.subst], docs/EXTENSIONS.md, #2390"
+prior = "Rejected `rest...` in a parameter list, so arm64 Linux's <linux/stddef.h> (`__struct_group`) did not preprocess."
+spec = "Accept `rest...` as the last parameter of a function-like macro. `rest` stands for the variable arguments where `__VA_ARGS__` would, and `__VA_ARGS__` in that macro is an error."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 13.3 accepts the form in every -std mode and warns only with -pedantic. `__VA_ARGS__` in such a macro is a warning and stays as written; `__VA_OPT__` is processed there, with a warning."
+clang_observed = "Clang 23.1.6 matches GCC: -pedantic warns about named variadic macros, `__VA_ARGS__` there is a -Wpedantic warning and stays as written, and `__VA_OPT__` is processed with a warning."
+probe = "printf '#define F(a, rest...) f(a, rest)\\nF(1, 2, 3) F(1)\\n' | clang++ -std=c++2c -E -P -x c++ -"
+evidence = ["tests/own/pp/variadic-gnu-named.pp.cpp", "tests/own/pp/variadic-gnu-named-bad.reject.cpp"]
+
+[[divergence]]
+id = "gnu-comma-elision"
+status = "shared"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "[cpp.concat]/2 and /3, [cpp.subst]/1, docs/EXTENSIONS.md, #2390"
+prior = "`, ## __VA_ARGS__` pasted the comma with a placemarker, so `V(1)` for `#define V(a, ...) v(a, ## __VA_ARGS__)` gave `v(1,)`."
+spec = "In `, ## __VA_ARGS__` (or `, ## rest`), the `##` pastes nothing. The comma is dropped when the variable arguments are omitted, or empty in a macro whose only parameter is variadic; otherwise it stays and the arguments follow unreplaced. The draft would keep the comma; the oracles drop it in every language mode and system headers rely on it."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 13.3 drops the comma when the variable arguments are omitted and keeps it when they are written empty, in every -std mode. For a macro whose only parameter is variadic, `H()` drops it in gnu++ modes and keeps it in ISO c++ modes; ycxx drops it in every mode."
+clang_observed = "Clang 23.1.6 drops the comma when the variable arguments are omitted, or empty in a macro with only a variadic parameter, and keeps it when they are written empty. The argument after `##` is not macro-replaced before substitution."
+probe = "printf '#define V(a, ...) v(a, ## __VA_ARGS__)\\nV(1) V(1,) V(1, 2)\\n' | clang++ -std=c++2c -E -P -x c++ -"
+limits = "GCC mode follows GCC's gnu++ modes. GCC's ISO modes keep the comma for `H()` with `#define H(rest...) h(0, ## rest)`; ycxx drops it. The -pedantic warnings are not given."
+evidence = ["tests/own/pp/variadic-gnu-comma.pp.cpp"]
+
+[[divergence]]
+id = "cpp-exceptions-macro"
+status = "shared"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "[cpp.predefined], DECISIONS §1.5, docs/EXTENSIONS.md, #2050"
+prior = "`__cpp_exceptions` was never defined, so libycxx's headers took their no-exceptions paths on every target."
+spec = "Defined as `199711L` on x86-64 and AArch64 Linux in a unit with exceptions; undefined with -fno-exceptions and on arm64 Darwin. The pinned draft's feature-test table does not list the macro."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 13.3 defines `__cpp_exceptions` as `199711L` (and `__EXCEPTIONS` as 1) unless -fno-exceptions."
+clang_observed = "Clang 23.1.6 defines `__cpp_exceptions` as `199711L` (and `__EXCEPTIONS` as 1) unless -fno-exceptions, for x86_64-linux-gnu, aarch64-linux-gnu and arm64-apple-darwin alike."
+probe = "echo __cpp_exceptions | clang++ --target=arm64-apple-darwin -std=c++2c -E -P -x c++ -"
+limits = "arm64 Darwin leaves the macro undefined until its frames have landing pads (#1930), where both oracles define it. ycxx does not define `__EXCEPTIONS`."
+evidence = ["tests/own/pp/predefined-exceptions-linux.pp.cpp", "tests/own/pp/predefined-exceptions-aarch64-linux.pp.cpp", "tests/own/pp/predefined-exceptions-disabled.pp.cpp", "tests/own/pp/predefined-exceptions-darwin.accept.cpp", "tests/daemon/no_exceptions.py"]
+
+[[divergence]]
 id = "preprocessor-text-format"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -668,14 +712,14 @@ evidence = ["tests/daemon/warning_options.py", "tests/daemon/compatibility.py"]
 id = "constexpr-builtin-acosf"
 status = "partial"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
-reference = "[expr.const], GNU built-in library functions, #1615"
+reference = "[expr.const], GNU built-in library functions, #1615, #1625"
 prior = "The builtin spelling was undeclared."
 spec = "Call the implicit C library function at run time. An evaluated implicit call fails constant evaluation, and the dependent libycxx folding probe is false."
 gcc = "Same as spec in this slice."
 gcc_observed = "GCC 16.2 on x86-64 Linux accepts __builtin_acosf(0.5f) as a constant initializer and accepts the corresponding dependent folding probe."
 clang = "Same as spec."
 clang_observed = "Clang 23.1.6 on x86-64 Linux and arm64 Darwin rejects the constant initializer and reports false for the corresponding dependent folding probe."
-limits = "The GNU spelling is separate from the public constexpr std::acos overload, for which libycxx can select its software fallback. GCC-compatible folding remains pending."
+limits = "The GNU spelling is separate from the public constexpr std::acos overload, for which libycxx can select its software fallback. GCC-compatible folding remains pending. The other <math.h> builtins for float, double and long double (__builtin_acosl, __builtin_sqrt, __builtin_frexpl and the rest, #1625) behave the same way in every mode, and so does their Darwin exception specification. So does __builtin_nan with a payload that is not a string literal, which calls nan: GCC 16.2 folds __builtin_nan(s) for a constexpr const char* s naming a literal, and Clang 23.1.5 rejects it as a constant initializer."
 probe = 'constexpr float v = __builtin_acosf(0.5f);'
 evidence = ["https://github.com/yrashk/ycxx/issues/1615", "https://gcc.gnu.org/onlinedocs/gcc/Library-Builtins.html"]
 
@@ -814,7 +858,7 @@ prior = "Omit constraints from symbols, matching the Darwin Clang oracle recorde
 spec = "Use the current Itanium proposal for supported template-head and trailing Q constraints and the Tk prefix for a constrained parameter."
 gcc = "Use the current primary encoding. Qualified concept expressions use unqualified names and converted arguments. A bare boolean template-parameter constraint is omitted as in GCC 16.2."
 clang = "Use the Q and Tk encodings tested against upstream Clang 23.1.6, with qualified concept names and written arguments."
-limits = "The Itanium proposal is open. The interoperable cases are the concept names, literals, parameters, logical combinations, and written expression forms specified in this table. The vendor encoding keeps other retained clauses distinct. Builtin emission diagnostics and nested-name rules have their own entries."
+limits = "The Itanium proposal is open. The interoperable cases are the concept names, literals, parameters, logical combinations, and written expression forms specified in this table. The vendor encoding keeps other retained clauses distinct, including an atom whose value-dependent template argument has no dependent value form (`bc<T() == T::value>::value`, #209). Builtin emission diagnostics and nested-name rules have their own entries."
 evidence = ["docs/design/ast.md", "tests/own/templates/c6-overloads.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
@@ -2629,7 +2673,7 @@ gcc = "Read the operands of a built-in subscript with a top-level comma as a com
 clang = "Same as spec."
 gcc_observed = "GCC 16.2.0 on arm64 Darwin accepts `int a[4]; int f() { return a[1, 2]; }` with `-Wcomma-subscript` (\"top-level comma expression in array subscript changed meaning in C++23\"), which `-pedantic-errors` makes an error. The same applies to an expanded pack `a[i...]` of two elements."
 clang_observed = "Upstream Clang 23.1.5 on arm64 Darwin: \"built-in subscript operator for type 'int[4]' expects exactly one argument\"."
-limits = "A class operand without `operator[]` that converts to a pointer has no built-in candidate yet (#219). Braced arguments of a class's `operator[]` are #1786."
+limits = "A class operand without `operator[]` that converts to a pointer has no built-in candidate yet (#219)."
 probe = 'int a[4]; int f() { return a[1, 2]; }'
 evidence = ["tests/daemon/compatibility.py", "tests/own/operators/subscript-builtin-arguments.reject.cpp", "tests/own/operators/subscript-expression-list.run.cpp"]
 
@@ -2887,3 +2931,62 @@ clang = "Diagnose both bindings."
 gcc_observed = "GCC 16.2 accepts both pinned examples."
 clang_observed = "Clang 23 rejects both. Its defaulted-constructor diagnostic points to the initializer's declaration."
 evidence = ["tests/draft/class/class.base.init-5.reject.cpp", "tests/draft/class/class.base.init-8.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "unique-object-representations-members"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[meta.unary.prop] (has_unique_object_representations), [basic.types.general], [dcl.attr.nouniqueaddr], #328"
+prior = "`__has_unique_object_representations` answered only narrow character and floating types, and rejected every other type as unsupported."
+spec = "A reference member counts as pointer-sized value bits, an empty `[[no_unique_address]]` member as none, and a union's unnamed bit-field, which is not a member, is ignored. So `struct { int& r; }`, `struct { [[no_unique_address]] Empty e; int i; }` and `union { int a; unsigned : 8; }` have unique object representations. A class with a reference member is still trivially copyable; the draft does not say what a reference's representation is, and spec mode follows Clang."
+gcc = "A class with a reference member, or with an empty `[[no_unique_address]]` member first or last, and a union with an unnamed bit-field do not have unique object representations."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 answers false for the three classes on x86-64 Linux."
+clang_observed = "Clang 23.1.5 answers true for the three classes on x86-64 Linux."
+limits = "ycxx does not accept unnamed bit-fields yet (#307), so the union case is implemented but untested; tests/daemon/compatibility.py covers the reference and empty-member cases in each mode."
+probe = 'struct Empty {}; struct R { int& r; }; struct N { [[no_unique_address]] Empty e; int i; }; static_assert(__has_unique_object_representations(R) && __has_unique_object_representations(N));'
+evidence = ["tests/daemon/compatibility.py", "tests/own/builtins/unique-object-representations-scalars-classes.accept.cpp"]
+
+[[divergence]]
+id = "clear-padding-array"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "`__builtin_clear_padding` (docs/EXTENSIONS.md), #328"
+prior = "`__builtin_clear_padding` was not declared."
+spec = "`__builtin_clear_padding(p)` with `p` of type `T(*)[N]` clears the padding of each element, as it does for a member array."
+gcc = "Same as spec."
+clang = "Same as spec, a shared policy: `std::atomic` never names an array type, and clearing is what the builtin is for."
+gcc_observed = "GCC 16.2 clears the 3 tail bytes of each `struct { int a; char c; }` element through `IC(*)[2]`."
+clang_observed = "Clang 23.1.5 leaves all 16 bytes unchanged through `IC(*)[2]`, and clears them when the array is a member."
+probe = 'struct IC { int a; char c; }; void f(IC (*p)[2]) { __builtin_clear_padding(p); }'
+evidence = ["tests/own/builtins/clear-padding.run.cpp"]
+
+[[divergence]]
+id = "gnu-empty-throw-specification"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[except.spec], [diff.cpp17.except], #2117"
+prior = "throw () was reported as not supported."
+spec = "An extension in every mode (docs/EXTENSIONS.md): throw () is noexcept, as C++17 had it. The draft has no dynamic exception specification, so a conforming implementation diagnoses it; system headers rely on the extension."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -std=c++26 -Wall accepts void g() throw (); and static_assert(noexcept(S::f(1))) for a member declared throw (), without a diagnostic. It rejects throw (int): ISO C++17 does not allow dynamic exception specifications."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.5 with -std=c++26 -Wall accepts the same program without a diagnostic and rejects throw (int) under -Wdynamic-exception-spec as an error."
+limits = "Only the empty form. Diagnostics name it noexcept."
+probe = 'void g() throw (); static_assert(noexcept(g()));'
+evidence = ["tests/own/gnu-spellings/empty-throw-specification.run.cpp", "tests/own/gnu-spellings/dynamic-exception-specification.reject.cpp"]
+
+[[divergence]]
+id = "gnu-typeof"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.type.decltype], #2117"
+prior = "__typeof was an undeclared identifier."
+spec = "An extension in every mode (docs/EXTENSIONS.md): __typeof(e) is decltype(e) without a reference, its cv-qualifiers kept; __typeof(type-id) is the type."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -std=c++26 gives int for __typeof(i), __typeof((i)), __typeof(r) with int& r and __typeof(static_cast<int&&>(i)), const int for __typeof(c) with const int c, and int* for __typeof(int*). Plain typeof is rejected in -std=c++26 and accepted in -std=gnu++26."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.5 gives the same types; plain typeof is likewise GNU-mode only."
+limits = "A dependent __typeof in a function signature mangles as a __remove_reference_t transform of the decltype, not as GCC does."
+probe = 'int i; int& r = i; static_assert(__is_same(__typeof(r), int));'
+evidence = ["tests/own/gnu-spellings/typeof.run.cpp"]

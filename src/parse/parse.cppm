@@ -806,7 +806,8 @@ public:
   }
   // A friend in a non-template class of a namespace, or in a named class nested in such classes
   // ([class.friend]/6-7): its target scope is the innermost enclosing namespace. An unnamed
-  // nested class is analysed as part of its enclosing member declaration, so it is not one.
+  // nested class is analysed as part of its enclosing member declaration, so it is not one. An
+  // explicit specialization of a class template is such a class, also as an enclosing one (#2109).
   bool namespace_class_friend(u32 item) const {
     u32 parent = items_->items[item].parent;
     if (parent == items::none || items_->items[parent].kind != ItemKind::class_def) return false;
@@ -815,8 +816,7 @@ public:
       if (in_global_scope(p)) return true;
       if (!named_nested_class(p)) return false;
       const u32 outer = items_->items[p].parent;
-      if (outer == items::none || items_->items[outer].kind != ItemKind::class_def || items_->items[outer].specialization)
-        return false;
+      if (outer == items::none || items_->items[outer].kind != ItemKind::class_def) return false;
     }
   }
   // A friend in a class template, or a partial specialization, of a namespace ([temp.friend]).
@@ -824,6 +824,19 @@ public:
     u32 parent = items_->items[item].parent;
     return parent != items::none && items_->items[parent].kind == ItemKind::class_def &&
            in_global_scope(parent) && items_->items[parent].template_depth == 1;
+  }
+  // A friend in a named member class, at any depth, of such a class template: each
+  // specialization's member class declares its own ([class.friend]/6-7, [temp.inst]/3, #2109).
+  // Not in a member class template, nor in an explicit specialization of a member class.
+  bool member_class_template_friend(u32 item) const {
+    u32 p = items_->items[item].parent;
+    if (p == items::none || items_->items[p].kind != ItemKind::class_def) return false;
+    for (;; p = items_->items[p].parent) {
+      if (!named_nested_class(p) || items_->items[p].template_depth != 0 || items_->items[p].specialization) return false;
+      const u32 outer = items_->items[p].parent;
+      if (outer == items::none || items_->items[outer].kind != ItemKind::class_def) return false;
+      if (in_global_scope(outer)) return items_->items[outer].template_depth == 1;
+    }
   }
   // The declarations of `name` that are members of namespace `path` ([namespace.memdef]) before
   // the point: of its own definitions, and, unless `inhabit`, of its inline and unnamed members.
@@ -1812,6 +1825,10 @@ public:
   std::optional<u64> class_size(EntityId cls);
   // Its direct bases' offsets, in declaration order (`ast::record_layout`).
   std::optional<std::vector<u64>> base_offsets(EntityId cls);
+  // Its virtual bases' offsets, in `VirtualBaseLayout::virtual_bases` order (Itanium C++ ABI §2.4).
+  std::optional<std::vector<u64>> virtual_base_offsets(EntityId cls);
+  // Its layout as sema computes it for `sizeof`.
+  std::optional<ast::RecordLayout> laid_out(EntityId cls);
   // The implicitly defined default constructor's body ([class.default.ctor]/4).
   ast::BodySema implicit_default_constructor_body(const Synthesized& s);
   // `instantiate_class(spec)` ([temp.inst]/2, §B6.2): the class record of a class template
@@ -4373,6 +4390,11 @@ public:
         EntityId c = s_.types().class_of(*sc.type);
         s_.current_class = c;
         q_.from = p_->namespace_path(s_.world().entities.rec(c).scope);
+        // `template <class C> int W<C>::f(auto)`: the head is W's; the invented parameters make
+        // the member template's own, a second one ([dcl.fct]/22, [temp.mem]/1).
+        if (ps_.abbreviated && template_ && !two_heads_ && ps_.abbreviated->invented == 0 &&
+            s_.world().entities.rec(c).templ != EntityId::none)
+          ps_.abbreviated->open = second_head_invented_ = true;
       }
     };
     // In a member-declaration, such as in a parameter's template argument, it is the nearest
@@ -4928,6 +4950,7 @@ private:
   ConstId associated_constraints() {
     sema::Templates t = s_.templates();
     ConstId c = ConstId::none;
+    associated_ = true;
     for (ConstId tc : s_.head_constraints) {
       c = t.constraint_op(0, c, tc);
       constraints_fp_ = ast::mix(constraints_fp_, s_.world().ins.values.fp(tc));
@@ -4938,6 +4961,16 @@ private:
       constraints_fp_ = ast::mix(constraints_fp_, s_.world().ins.values.fp(tc));
     }
     return t.constraint_op(0, c, trailing_requires_);
+  }
+  // The fingerprint `associated_constraints` leaves in `constraints_fp_`, also before it runs:
+  // a member template's identity, with its head's and its invented parameters' type-constraints,
+  // which a redeclaration or an out-of-class definition is compared by ([temp.over.link]/6).
+  sema::Fp128 associated_constraints_fp() {
+    sema::Fp128 fp = constraints_fp_;
+    if (associated_) return fp;
+    for (ConstId tc : s_.head_constraints) fp = ast::mix(fp, s_.world().ins.values.fp(tc));
+    for (ConstId tc : abbreviated_constraints_) fp = ast::mix(fp, s_.world().ins.values.fp(tc));
+    return fp;
   }
   // `template<…> concept C = constraint-expression;` ([temp.concept]): C's normal form is its
   // constraint-expression's. A concept has no associated constraints of its own, and its name
@@ -5291,7 +5324,7 @@ private:
     if (!member_template && explicit_)
       return !r.ineligible && (r.constraints == ConstId::none || p_->satisfied(r.constraints, k_).value_or(true));
     if (!member_template) return e.constraints == member_constraints_fp();
-    return e.head == head_fp(s_.template_scopes.back()) && e.constraints == constraints_fp_;
+    return e.head == head_fp(s_.template_scopes.back()) && e.constraints == associated_constraints_fp();
   }
   // A constructor or destructor defined outside its class: `N::C::C(…)`, `C::~C()`.
   void out_of_class_special(QualType cls, u32 next, u16 flags);
@@ -5626,7 +5659,9 @@ private:
   // [class.static.data]), a variable template of class `c` ([temp.pre]/2). Its initializer is a
   // pattern ([temp.res]); each specialization's is instantiated from it when used
   // (`Program::variable_instance`, [temp.inst]/7).
-  bool static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags);
+  // A partial specialization of one is analysed the same way, as its entity `partial`.
+  bool static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags,
+                              std::optional<EntityId> partial = std::nullopt);
 
   // Whether the class already has a member named `n`: in this item, or an earlier member item
   // ([class.mem.general]: a member is declared once).
@@ -5780,6 +5815,10 @@ private:
   // function template ([dcl.fct]/22): their invented parameters extend the template's own head, or
   // make one inside the enclosing heads. Returns whether any were invented.
   template <class Read> bool abbreviated_declarator(bool own_head, Read read, parse::Declarator& d) {
+    return abbreviated_parameters(own_head, [&] { d = read(); });
+  }
+  // The same for a constructor's parameter-declaration-clause, read by `read` ([class.ctor]).
+  template <class Read> bool abbreviated_parameters(bool own_head, Read read) {
     Parser::AbbreviatedHead head;
     head.open = !own_head;
     struct Reset {
@@ -5787,13 +5826,21 @@ private:
       ~Reset() { ps.abbreviated = nullptr; }
     } reset{ps_};
     ps_.abbreviated = &head;
-    d = read();
+    read();
     ps_.abbreviated = nullptr;
     abbreviated_constraints_ = std::move(head.constraints);
     return head.invented > 0;
   }
   // The declaration has two template-heads: a member template of a class template's definition.
   bool two_heads_ = false;
+  // An abbreviated member template of a class template, defined outside it after only the
+  // class's head: its invented parameters made the second head ([dcl.fct]/22, [temp.mem]/1).
+  bool second_head_invented_ = false;  // set by `qualified_hook` for a class template's member
+  void abbreviated_second_head() {
+    p_->set_outer_heads(k_, {s_.template_scopes.front()});
+    member_template_ = true;
+    two_heads_ = true;
+  }
   bool single_linkage_spec_ = false;  // `extern "C" declaration` without braces
   std::optional<QualType> auto_replaced_;  // what the declarators' placeholder deduced
   bool template_ = false;             // the declaration is a template-declaration ([temp.pre])
@@ -5802,6 +5849,7 @@ private:
   ConstId trailing_requires_ = ConstId::none;  // the declarator's
   ast::WrittenConstraint head_constraint_{}, trailing_constraint_{};
   sema::Fp128 constraints_fp_{};               // their tokens' fingerprint, for identity
+  bool associated_ = false;                    // `associated_constraints` has completed it
   ConstId partial_constraints_ = ConstId::none;  // a partial specialization's, from `partial_arguments`
   sema::Fp128 partial_constraints_fp_{};
 };
@@ -6006,7 +6054,9 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
       const auto& names = items_->items[m].names;
       if (i < names.size() && names[i].member_elaborated_candidate) continue;
       ast::DeclSema d = w_->ins.seqs.at(ms.decls, i);
-      if (d.entity == EntityId::none || scoped_enumerator(d)) continue;
+      // A partial specialization of a member template is no member of its own: lookup does not
+      // find it ([temp.spec.partial.general]/7), and its template's specializations use it.
+      if (d.entity == EntityId::none || scoped_enumerator(d) || (d.flags & sema::decl_flag::partial)) continue;
       // A friend declaration names a function or class that is not a member ([class.friend]/1).
       if (d.flags & sema::decl_flag::friend_) {
         if (std::ranges::find(out.friends, d.entity) == out.friends.end()) out.friends.push_back(d.entity);
@@ -6692,8 +6742,9 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
     if (member == members.end()) continue;
     const auto& source = items_->items[index(member->decl.item)];
     const u32 specifiers = source.names.empty() ? source.end - source.begin : source.names.front().offset;
-    if (std::ranges::contains(std::span(r_->tokens).subspan(source.begin, specifiers), lex::Tk::kw_decltype,
-                              &lex::Tok::kind))
+    const auto written = std::span(r_->tokens).subspan(source.begin, specifiers);
+    if (std::ranges::contains(written, lex::Tk::kw_decltype, &lex::Tok::kind) ||
+        std::ranges::contains(written, lex::Tk::kw___typeof, &lex::Tok::kind))
       return std::nullopt;
   }
   sema::DynamicClass out;
@@ -6833,6 +6884,18 @@ std::optional<u64> Program::class_size(EntityId cls) {
 }
 
 std::optional<std::vector<u64>> Program::base_offsets(EntityId cls) {
+  auto layout = laid_out(cls);
+  if (!layout) return std::nullopt;
+  return std::move(layout->base_offsets);
+}
+
+std::optional<std::vector<u64>> Program::virtual_base_offsets(EntityId cls) {
+  auto layout = laid_out(cls);
+  if (!layout) return std::nullopt;
+  return std::move(layout->virtual_base_offsets);
+}
+
+std::optional<ast::RecordLayout> Program::laid_out(EntityId cls) {
   const u32 key = std::to_underlying(cls);
   const auto written = class_items_.find(key);
   const auto pattern = class_patterns_.find(key);
@@ -6844,9 +6907,7 @@ std::optional<std::vector<u64>> Program::base_offsets(EntityId cls) {
   ast::Builder b(w_->ins, &arena_);
   std::vector<engine::Diagnostic> diags;
   sema::Sema s(*w_, b, q, diags, id(item), 0);
-  const auto layout = s.class_layout(cls);
-  if (!layout) return std::nullopt;
-  return layout->base_offsets;
+  return s.class_layout(cls);
 }
 
 ast::DeclSema Program::implicit_constructor_declaration(EntityId cls, bool copy, bool nonthrowing, bool const_source) {
@@ -8505,8 +8566,10 @@ public:
     return own || !p_->enclosing_heads(k_).empty();
   }
 
-  // A destructor's body ([class.dtor]): `body`, then its non-variant members destroyed, the last first,
-  // then its direct bases, the last first (a `DestroyMember` of field `~0u`).
+  // A destructor's body ([class.dtor]/13): `body`, then its non-variant members destroyed, the last
+  // first, then its direct nonvirtual bases, the last first, then its virtual bases in the reverse
+  // of their inheritance graph order (a `DestroyMember` of field `~0u`). A base-object destructor
+  // skips the virtual ones (#1780).
   static Ex destructor_body(sema::Sema& s, EntityId cls, Ex body) {
     const sema::ClassRec& rec = s.classes().rec(cls);
     if (rec.union_) return body;
@@ -8516,11 +8579,15 @@ public:
       EntityId d = s.classes().destructor_of(f.type);
       if (d != EntityId::none) members.push_back({s.node(ast::DestroyMember{i, f.type, d}, body.end, body.end).id, 0});
     }
-    for (std::size_t i = rec.bases.size(); i-- > 0;) {
-      QualType bt = s.types().class_type(rec.bases[i].cls);
+    const auto destroy_base = [&](EntityId base) {
+      QualType bt = s.types().class_type(base);
       EntityId d = s.classes().destructor_of(bt);
       if (d != EntityId::none) members.push_back({s.node(ast::DestroyMember{~0u, bt, d}, body.end, body.end).id, 0});
-    }
+    };
+    for (std::size_t i = rec.bases.size(); i-- > 0;)
+      if (!rec.bases[i].virtual_ || !rec.vbase_layout) destroy_base(rec.bases[i].cls);
+    if (rec.vbase_layout)
+      for (std::size_t k = rec.vbase_layout->virtual_bases.size(); k-- > 0;) destroy_base(rec.vbase_layout->virtual_bases[k]);
     return s.node(ast::Destructor{sema::Sema::at(body, body.begin), s.builder().list(members)}, body.begin, body.end);
   }
 
@@ -10660,7 +10727,7 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
   // arguments bind the enclosing levels, and its member item is analysed as the class's.
   const EntityId owner = w_->entities.rec(rec.templ).scope;
   std::optional<ClassInstantiation> of_class;
-  if (auto outer = class_args_.find(std::to_underlying(owner)); outer != class_args_.end() && !partial) {
+  if (auto outer = class_args_.find(std::to_underlying(owner)); outer != class_args_.end()) {
     sema::Bindings all = outer->second;
     all.levels.resize(depth + 1);
     all.levels[depth] = args.levels[depth];

@@ -106,7 +106,7 @@ def main():
             'enum': LOWER_THROW,
             'pointer': LOWER_THROW,
             'retained-handler': 'with a retained try block',
-            'rethrow': 'lower: `rethrow` is not in the α subset',
+            'rethrow': 'lower: `throw;` is not supported yet',
             'unsigned': LOWER_THROW,
         }
         for target in (LINUX, DARWIN):
@@ -120,6 +120,15 @@ def main():
                     metadata = run(readelf, '--wide', '--sections', '--relocs', scope / 'scope.o').stdout
                     assert '.gcc_except_table' in metadata and '__cxa_throw' in metadata, metadata
                     continue
+                if name == 'rethrow' and target == LINUX:
+                    # Linux lowers `throw;` to `__cxa_rethrow` (#2184). PARITY: #1930 for arm64 Darwin.
+                    compile_object(source, 'scope.o', target=target)
+                    metadata = run(readelf, '--wide', '--relocs', scope / 'scope.o').stdout
+                    assert '__cxa_rethrow' in metadata, metadata
+                    continue
+                if name == 'retained-handler' and target == LINUX:
+                    # Linux lowers a try block with one catch (...) (#2184); typed handlers are #89.
+                    reason = 'of a type other than catch (...)'
                 compile_object(source, 'scope.o', target=target, rejection=reason)
             compile_object(fixtures / 'scope/normal-only.cpp', 'normal.o', target=target)
         compile('-fsyntax-only', fixtures / 'native/authored.cpp', target=DARWIN)
