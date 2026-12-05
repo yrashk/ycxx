@@ -71,7 +71,7 @@ struct [[=engine::input{engine::Durability::low}]] BuildIn {
 };
 struct UnitBuilt {
   bool readable = false;
-  std::vector<Message> messages;  // the front end's
+  std::vector<Message> messages;  // input errors and front-end diagnostics
   bool front_failed = false;
   std::optional<obj::object> object;  // with `object` or `link`, when the back end succeeded
   std::vector<Message> errors;  // the back end's
@@ -85,12 +85,12 @@ struct Build {
   using Key = RequestId;
   using Value = Built;
   static engine::query_task<Value> run(engine::Ctx& cx, RequestId r);
-  static std::string errors(const Value& v) {  // for traces (#245)
+  static std::string errors(const Value& v, const engine::Tracer& tracer) { return errors(v, &tracer); }
+  static std::string errors(const Value& v, const engine::Tracer* tracer = nullptr) {
     std::string out;
     for (const UnitBuilt& u : v.units) {
-      if (!u.readable) out += "cannot read a source file\n";
-      for (const Message& m : u.messages) m.append_trace_error(out);
-      for (const Message& m : u.errors) m.append_trace_error(out);
+      for (const Message& m : u.messages) m.append_trace_error(out, tracer);
+      for (const Message& m : u.errors) m.append_trace_error(out, tracer);
     }
     if (v.linked) {
       for (const std::string& e : v.linked->errors) out += e + "\n";
@@ -458,7 +458,10 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
     UnitBuilt& u = out.units.emplace_back();
     u.readable = pp::source_content(cx, src, src.path).has_value();
     if (u.readable) readable.push_back(tu);
-    else all = false;
+    else {
+      u.messages.push_back(unreadable_source_diagnostic(src.path));
+      all = false;
+    }
   }
   {
     const auto fronts = co_await cx.par_map<TuFront>(readable);

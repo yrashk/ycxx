@@ -38,6 +38,8 @@ matching namespace declaration. This covers friend definitions in:
 
 - namespace-scope classes and class templates;
 - classes nested in non-template classes;
+- member classes of class templates, of their partial specializations and explicit specializations,
+  at any depth, such as an iterator's `operator==` ([#2109](https://github.com/yrashk/ycxx/issues/2109));
 - friend function templates defined there.
 
 Those a class template defines can have a trailing requires-clause, which overload resolution
@@ -64,7 +66,8 @@ friend operators are errors to select.
 
 On macOS:
 
-- A non-template class can default `operator==` and `operator<=>` as a member or a friend.
+- A class or a class template can default `operator==` and `operator<=>` as a member or a friend.
+  Each specialization of a class template has its own: deleted, or noexcept, as its members require.
 - A defaulted `auto operator<=>` returns the common comparison category.
 - `a <=> b` works on arithmetic, enumeration and object pointer operands and with a
   user-declared `operator<=>`.
@@ -107,6 +110,10 @@ a class in the same way, so a class that needs copies writes them and copies the
 On macOS, programs can use named `int` and `unsigned int` bit-fields of width 1 through 32 in
 ordinary unpacked, non-template classes without bases.
 
+- The same classes can declare unnamed bit-fields, `int : 3;` and `int : 0;`, laid out as GCC
+  and Clang lay them out on each target. They are not members: aggregate initialization and
+  defaulted comparison skip them.
+
 Class-head `alignas` requests up to 16 bytes are supported on:
 
 - ordinary named namespace-scope classes and structs;
@@ -131,8 +138,9 @@ writes it, raises the class's alignment to N and never lowers it.
 
 On macOS, programs can use:
 
-- implicit lvalue copy assignment for ordinary classes without bases, including class members
-  with their own assignment operators. [#360](https://github.com/yrashk/ycxx/issues/360)
+- implicit copy and move assignment, which assign each base and member with its own operator,
+  an array element by element, also in class templates and local classes. A class whose base or
+  member cannot be assigned gets a deleted operator. [#360](https://github.com/yrashk/ycxx/issues/360)
 - copy and move assignment defaulted in the class, for ordinary classes and class templates.
   The written operator keeps its access and assigns supported members in declaration order.
   [#244](https://github.com/yrashk/ycxx/issues/244)
@@ -141,6 +149,12 @@ On macOS, programs can use:
 - implicit move from an rvalue for ordinary namespace-scope classes without bases when their
   implicit copy is deleted. This covers scalar fields and class fields with proven nonthrowing
   initialization and destruction. [#747](https://github.com/yrashk/ycxx/issues/747)
+- implicit move constructors that move each base and member with its own move constructor,
+  or with a selected constructor template, for classes with bases, arrays, class templates and
+  local classes. An lvalue still copies. [#244](https://github.com/yrashk/ycxx/issues/244)
+- implicit copy constructors that take `C&` when a member's copy constructor takes a
+  non-const reference, so a const `C` cannot be copied.
+  [#244](https://github.com/yrashk/ycxx/issues/244)
 
 An explicit class return can select a written move constructor for an eligible named local or
 parameter. [#749](https://github.com/yrashk/ycxx/issues/749)
@@ -253,6 +267,11 @@ aggregate can use call-free default member initializers that read the initialize
 with no written default member initializer are value-initialized.
 [#301](https://github.com/yrashk/ycxx/issues/301)
 
+A class with a private or protected data member, or a private or protected base, is not an
+aggregate, as [dcl.init.aggr]/1 says, and `__is_aggregate` reports so. Without a user-declared
+constructor, `N n{}` value-initializes it, `N m{n}` copies it, and `N n{1}` is an error.
+[#2531](https://github.com/yrashk/ycxx/issues/2531)
+
 Constant aggregates with base classes, such as `inline constexpr` function objects deriving from
 their callable (libycxx's ranges algorithm objects), have their bases and members in static
 storage. [#1874](https://github.com/yrashk/ycxx/issues/1874)
@@ -273,6 +292,12 @@ The supported initializers keep temporaries alive through later initializer clau
 them in reverse order. A selected arm may call a potentially throwing function in a frame
 without unwind cleanups, where an exception would terminate
 ([#1879](https://github.com/yrashk/ycxx/issues/1879)).
+
+A temporary with a destructor can be created in an operand of `&&`, `||` or `?:` that runs only
+on some paths, as in `!tail && !ends(s).empty()`. It is destroyed at the end of the
+full-expression, or during unwinding, only if it was created. The source of a trivial copy
+assignment can be a selection, as in `out[g] = c ? Cap{…} : Cap{…}`.
+[#740](https://github.com/yrashk/ycxx/issues/740)
 
 A native by-value return can construct the result directly from a nonthrowing built-in
 conditional, including a checked copy from a same-class lvalue, `const` or not
@@ -300,7 +325,8 @@ Calling conversion functions:
 - Conversion functions inherited from a base class, virtual bases included, are candidates too,
   so a stream tests as bool through `basic_ios`'s `explicit operator bool` (`if (os << x)`,
   `!os`; input streams still need [#1892](https://github.com/yrashk/ycxx/issues/1892)).
-- Direct-initialization (`V v(s);`, `V(s)`) converts a constructor's argument through a
+- Direct-initialization (`V v(s);`, `V(s)`) and list-initialization (`V v{s, 1};`,
+  `V v = {s, 1};`) convert a constructor's argument through a converting constructor or a
   conversion function, so `std::string_view v(str)` and `std::string`'s `==` work. A class
   template specialization target, such as `view<char>`, converts by value, by reference or as a
   non-deduced operand, through its converting constructors or the source's conversion function.
@@ -309,7 +335,7 @@ References bound directly to a conversion function's result and explicit convers
 templates are not supported yet.
 [#339](https://github.com/yrashk/ycxx/issues/339) [#1468](https://github.com/yrashk/ycxx/issues/1468)
 [#1761](https://github.com/yrashk/ycxx/issues/1761) [#340](https://github.com/yrashk/ycxx/issues/340) [#1723](https://github.com/yrashk/ycxx/issues/1723)
-[#1724](https://github.com/yrashk/ycxx/issues/1724) [#1891](https://github.com/yrashk/ycxx/issues/1891)
+[#1724](https://github.com/yrashk/ycxx/issues/1724) [#1891](https://github.com/yrashk/ycxx/issues/1891) [#2474](https://github.com/yrashk/ycxx/issues/2474)
 
 A member access can name a non-template conversion function by its conversion-function-id,
 `x.operator T()` or `p->operator T()`, including in a requires-expression with a dependent object
@@ -360,6 +386,10 @@ Unevaluated operands can name a preceding non-static data member without an obje
 `sizeof(member)` in an initializer and `decltype(member)` as an underlying type. A call in an
 unevaluated operand can select a preceding static member from an overload set.
 [#760](https://github.com/yrashk/ycxx/issues/760)
+
+The same holds anywhere in the member-specification: `static constexpr int n = sizeof(v);`,
+`sizeof(A::v)`, a member function's leading `decltype(a)&`, an alias or an array bound, also in
+class templates. [#1299](https://github.com/yrashk/ycxx/issues/1299)
 
 ## Lookup in classes
 
@@ -431,7 +461,32 @@ bases:
 - lookup and conversions through the shared subobject.
 
 So code can use objects of such classes that GCC or Clang constructed, such as libycxx's
-`std::cout`. Constructing them natively is not supported yet.
+`std::cout`.
+
+- Classes with virtual bases and nothing polymorphic in them are constructed, copied and
+  destroyed natively, diamonds and deeper hierarchies included. They get their tables, VTT and
+  type information, and GCC and Clang classes can derive from them.
+- Classes with polymorphic virtual bases are constructed and destroyed natively too. Virtual
+  calls reach the final overrider through the shared subobject, calls during construction and
+  destruction use the base being built or torn down, and GCC and Clang classes can derive from
+  them. A function with two final overriders is an error.
+- A class with virtual bases has GCC's and Clang's layout as a member or a base, with or without
+  [[no_unique_address]]: an empty subobject of one of its virtual bases never shares an address
+  with another of the same type ([#2542](https://github.com/yrashk/ycxx/issues/2542)).
+- Their implicit copy and move assignments assign each direct base, virtual ones included, then
+  each member, as GCC and Clang do: a virtual base shared by two direct bases is assigned twice.
+- A class can have a direct nonvirtual base that is also one of its virtual bases, as in
+  `struct D : A, B {}` with `struct B : virtual A {}`. Each `A` is constructed, copied and
+  destroyed as GCC and Clang do. When that base is polymorphic or has virtual bases of its own,
+  the class is not constructed natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
+- Not supported yet with virtual bases: a nearly empty virtual base as a primary base
+  ([#2492](https://github.com/yrashk/ycxx/issues/2492)), covariant return types
+  ([#2491](https://github.com/yrashk/ycxx/issues/2491)) and implicit virtual assignment
+  operators ([#2493](https://github.com/yrashk/ycxx/issues/2493)).
+- The construction tables a VTT points into have GCC's shape under `-fcompat=gcc` and Clang's
+  otherwise, so each mode's objects match the oracle's
+  ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
+
 [#310](https://github.com/yrashk/ycxx/issues/310) · [#1780](https://github.com/yrashk/ycxx/issues/1780)
 
 ## Virtual functions
@@ -446,7 +501,8 @@ and run. On those targets:
 - Calls through a secondary base reach the final overrider through this-adjusting entries.
 - Virtual functions can take and return classes by value, through either kind of table.
 - Descriptors of classes with several bases are `__vmi_class_type_info`.
-- Objects are constructed by implicit or written constructors, copied and destroyed.
+- Objects are constructed by implicit or written constructors, copied, assigned by the implicit
+  copy and move assignments (which leave the vptrs alone), and destroyed.
 - Virtual calls dispatch to the final overrider, and calls during construction and destruction
   use the class being built or torn down.
 - Virtual members can be defined out of class.
@@ -460,7 +516,6 @@ Not supported yet:
 
 - internal-linkage and local classes;
 - specializations for them;
-- virtual bases' tables;
 - `delete` through a virtual destructor;
 - `typeid`.
 
