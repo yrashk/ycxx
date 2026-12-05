@@ -2540,6 +2540,77 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
                   : b.function == fp_issignaling ? ast::BuiltinOp::fp_issignaling : ast::BuiltinOp::fp_signbit;
     return builtin_value_call(op, result, type, operand, begin, end);
   }
+  if (b.function == fp_isinf || b.function == fp_isfinite || b.function == fp_isnormal || b.function == fp_classify) {
+    // Type-generic like `__builtin_isnan`; the operand is the last argument. `__builtin_fpclassify`
+    // first takes the `int` results for NaN, infinite, normal, subnormal and zero.
+    const Ex invalid{NodeId::none, begin, end};
+    const bool classify = b.function == fp_classify;
+    if (!builtin_arity(classify ? 6 : 1, args.size(), begin)) return invalid;
+    if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+    const QualType result = builtin(Builtin::int_);
+    if (any_dependent(args)) return dependent_node(args, begin, end, result);
+    const Ex operand = rvalue(args.back());
+    if (!operand.ok()) return invalid;
+    const QualType type = Types::unqualified(types().canonical(operand.type()));
+    if (!types().is_floating(type)) {
+      diag(operand.begin, Diag::builtin_fp_classify_operand, operand.type());
+      return invalid;
+    }
+    if (!ast::native_values(ast::float_format(ins(), w_->target, type))) {
+      diag(begin, Diag::extended_float_not_supported);
+      return invalid;
+    }
+    std::vector<Child> children;
+    for (std::size_t i = 0; i + 1 < args.size(); ++i) {
+      const Ex value = convert(args[i], result, args[i].begin);
+      if (!value.ok()) return invalid;
+      children.push_back(at(value, begin));
+    }
+    const Ex value = convert(operand, type, operand.begin);
+    if (!value.ok()) return invalid;
+    children.push_back(at(value, begin));
+    const auto op = b.function == fp_isinf      ? ast::BuiltinOp::fp_isinf
+                    : b.function == fp_isfinite ? ast::BuiltinOp::fp_isfinite
+                    : b.function == fp_isnormal ? ast::BuiltinOp::fp_isnormal
+                                                : ast::BuiltinOp::fp_classify;
+    const ExprInfo info{result, ValueCategory::prvalue, 0};
+    return node(ast::BuiltinCall{info, op, b_->list(children)}, begin, end, info);
+  }
+  if (b.function == fp_isgreater || b.function == fp_isgreaterequal || b.function == fp_isless ||
+      b.function == fp_islessequal || b.function == fp_islessgreater || b.function == fp_isunordered) {
+    // The `<math.h>` comparison macros: at least one operand is floating, and both are compared in
+    // their common type after the usual arithmetic conversions ([expr.arith.conv]), as GCC and
+    // Clang have it.
+    const Ex invalid{NodeId::none, begin, end};
+    if (!builtin_arity(2, args.size(), begin)) return invalid;
+    if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+    const QualType result = builtin(Builtin::int_);
+    if (any_dependent(args)) return dependent_node(args, begin, end, result);
+    const Ex l = rvalue(args[0]), r = rvalue(args[1]);
+    if (!l.ok() || !r.ok()) return invalid;
+    const QualType lt = Types::unqualified(types().canonical(l.type()));
+    const QualType rt = Types::unqualified(types().canonical(r.type()));
+    const auto common = types().is_floating(lt) || types().is_floating(rt) ? ast::usual_arithmetic(ins(), w_->target, lt, rt)
+                                                                         : std::nullopt;
+    if (!common) {
+      diag(l.begin, Diag::builtin_fp_compare_operands, l.type(), r.type());
+      return invalid;
+    }
+    if (!ast::native_values(ast::float_format(ins(), w_->target, *common))) {
+      diag(begin, Diag::extended_float_not_supported);
+      return invalid;
+    }
+    const Ex cl = convert(l, *common, l.begin), cr = convert(r, *common, r.begin);
+    if (!cl.ok() || !cr.ok()) return invalid;
+    const auto op = b.function == fp_isgreater        ? ast::BuiltinOp::fp_isgreater
+                    : b.function == fp_isgreaterequal ? ast::BuiltinOp::fp_isgreaterequal
+                    : b.function == fp_isless         ? ast::BuiltinOp::fp_isless
+                    : b.function == fp_islessequal    ? ast::BuiltinOp::fp_islessequal
+                    : b.function == fp_islessgreater  ? ast::BuiltinOp::fp_islessgreater
+                                                      : ast::BuiltinOp::fp_isunordered;
+    const ExprInfo info{result, ValueCategory::prvalue, 0};
+    return node(ast::BuiltinCall{info, op, b_->list({at(cl, begin), at(cr, begin)})}, begin, end, info);
+  }
   if (b.function == ctzg || b.function == clzg || b.function == popcountg || b.function == parityg ||
       b.function == ffsg || b.function == clrsbg) {
     // The GNU type-generic bit operations. Each returns an `int` prvalue and evaluates its operand
@@ -2642,6 +2713,16 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case fp_isnan:
     case fp_issignaling:
     case fp_signbit:
+    case fp_isinf:
+    case fp_isfinite:
+    case fp_isnormal:
+    case fp_classify:
+    case fp_isgreater:
+    case fp_isgreaterequal:
+    case fp_isless:
+    case fp_islessequal:
+    case fp_islessgreater:
+    case fp_isunordered:
     case library:
     case operator_new:
     case operator_delete:
@@ -2659,6 +2740,12 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
       Ex a = args[0];
       while (auto p = as<ast::Paren>(a)) a = {p->operand.id, a.begin + p->operand.at, a.end};
       auto lit = as<ast::Literal>(a);
+      if (!lit) {
+        // Another pointer: a run-time call of the C library's `nan`, `nanf` or `nanl`, as GCC and
+        // Clang make it, as libycxx's `std::nan` does.
+        const std::string_view name = b.type == 'f' ? "nanf" : b.type == 'l' ? "nanl" : "nan";
+        return builtin_library_call(*library_function_named(name), std::move(args), begin, end);
+      }
       std::optional<ast::Bits128> payload;
       if (auto text = lit ? w_->values.narrow_string(lit->value) : std::nullopt) {
         std::string_view s = *text;

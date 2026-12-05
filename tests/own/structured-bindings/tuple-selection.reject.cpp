@@ -1,4 +1,4 @@
-// #285, spec-only. A complete tuple_size class with a private value selects the tuple-like case ([dcl.struct.bind]).
+// #285, spec-only. A complete tuple_size class with a private value selects the tuple-like case, whose value is then unusable ([dcl.struct.bind]/4).
 struct Crate {
   int tag;
   unsigned bins[3];

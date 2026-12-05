@@ -977,6 +977,29 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A construct in a template pattern needs only a well-formed dependent node.** `<unordered_map>`
+  stopped at `auto [__f, __l] = __range_of(k);` in a member of a class template. Function
+  templates are parsed again from their tokens for each instantiation, so binding "at
+  instantiation" needed no deferred state.
+  - Do: when a construct fails in a pattern because its operand is dependent, give the names it
+    declares `Builtin::dependent` and return a node that holds the operand. Do the real work on
+    the instantiation's parse, which sees concrete types (`bind_structured`).
+  - Do: a call that only argument-dependent lookup may find, with explicit template arguments
+    (`get<i>(e)` in [dcl.struct.bind]/4), is a `DepName` callee with `explicit_template_args`.
+    `with_adl` carries the arguments to the overload set it builds.
+  - Learned on #285.
+
+- **Add a builtin family from libycxx's carrier, not one spelling per issue.** `__builtin_acosf`
+  (#1615), `__builtin_acos` (#1634) and `__builtin_acosl` (#1625) were three issues and three
+  slices. Each fixed only the first error of `<cmath>`, the next spelling in the same `if
+  constexpr` carrier. On #1625 one generated table covered 165 `<math.h>` builtins, so the
+  header's builtin errors fell from about 130 to none. #2003 already tracked the
+  classification builtins, but it turned up only after they were written.
+  - Do: grep the header for every `__builtin_` name the string tables lack. Search the open
+    issues for each family before you start, and take them in one slice when they share a
+    lowering.
+  - Learned on #1625.
+
 - **A declaration that shares its template's name must stay out of name lookup.** On #1594 the
   first in-class partial specialization of a member variable template worked. The second was
   registered under the first, because "the earlier member named `v`" was that partial
@@ -1491,6 +1514,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: for each new unwind edge, test a direct `throw`, a direct `throw;` and a call, each with
     nothing else in the function to unwind.
   - Learned on #2442.
+
+- **Not every `__cpp_*` macro is in the draft's feature-test table.** #2050 was asked to give
+  `__cpp_exceptions` "the value the pinned draft gives", but the pinned draft's
+  [tab:cpp.predefined.ft] lists only `__cpp_constexpr_exceptions`. `__cpp_exceptions` (like
+  `__cpp_rtti`) comes from SD-6, and its value came from the oracles instead.
+  - Do: before citing a feature-test macro's value, read the pinned draft source with `curl
+    https://raw.githubusercontent.com/cplusplus/draft/<pin>/source/preprocessor.tex` (the pin
+    is in tests/draft/PINS; `gh api` cannot reach that repository from a session). If it is not
+    there, treat the macro as an extension: an EXTENSIONS row, a compatibility.toml entry and
+    the oracles' value.
+  - Learned on #2050.
 
 - **Relink an aborting exception test with the peer driver before debugging the code.** In
   #2184, `pthread_exit` through a new `catch (...)` aborted in the unwinder, and the frame's LSDA
@@ -2289,3 +2323,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     keep the PR's own tests to code that compiles on its base. Delete the throwaway branch
     afterwards.
   - Learned on #1786 (#2152).
+
+- **A recorder that runs after the call it describes can read moved-from arguments.** #2392
+  recorded `T(args…)` as a dependent value after `functional_cast(t, std::move(args), …)`, so the
+  value held no arguments. `ic<T(4) + 1>` built and ran, and substitution formed `int()`, giving 1
+  instead of 5. Only the symbol comparison against GCC and Clang (`cvT__E` against `cvT_Li4E`)
+  showed it.
+  - Do: record a dependent form before the call that consumes its operands, or copy them first.
+    Check a new `VDepOp` with a value assertion that a dropped operand would change, and with the
+    oracles' symbols.
+  - Learned on #2392.

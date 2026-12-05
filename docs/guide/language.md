@@ -68,6 +68,10 @@ members declared later in the class.
 - Unary operators, prefix increment and compound assignments can find hidden friends by
   argument-dependent lookup.
 - Nonmember operators can be called explicitly by name, including with namespace qualification.
+- A class object with a conversion function to an arithmetic type works with the built-in
+  arithmetic, comparison, bitwise and shift operators, as in `w == 0` or `c + 1`
+  ([#2392](https://github.com/yrashk/ycxx/issues/2392)). Unary, pointer and enumeration forms
+  are [#2415](https://github.com/yrashk/ycxx/issues/2415).
 
 [#219](https://github.com/yrashk/ycxx/issues/219)
 
@@ -628,6 +632,12 @@ standard unsigned operands and a writable unsigned destination with widths up to
 or `long double` (binary64, x87 or binary128) in constant expressions, and in native code on the
 targets ycxx generates code for.
 
+`__builtin_isinf`, `__builtin_isfinite`, `__builtin_isnormal` and `__builtin_fpclassify` classify
+the same types, and `__builtin_isgreater`, `__builtin_isgreaterequal`, `__builtin_isless`,
+`__builtin_islessequal`, `__builtin_islessgreater` and `__builtin_isunordered` compare them without
+promotion beyond their common type, as libycxx's `<cmath>` uses them.
+[#1625](https://github.com/yrashk/ycxx/issues/1625)
+
 `__builtin_bit_cast` converts between the binary32 and binary64 types and the unsigned integers
 of their width, and an x87 or binary128 `long double` to and from a 16-byte class of unsigned
 members. [#1997](https://github.com/yrashk/ycxx/issues/1997)
@@ -665,8 +675,10 @@ expressions.
 [#248](https://github.com/yrashk/ycxx/issues/248) [#1093](https://github.com/yrashk/ycxx/issues/1093)
 [#1092](https://github.com/yrashk/ycxx/issues/1092) [#1170](https://github.com/yrashk/ycxx/issues/1170)
 
-`__builtin_acosf` calls the C library's float inverse cosine at run time.
-[#1615](https://github.com/yrashk/ycxx/issues/1615)
+The `<math.h>` built-ins that libycxx's `<cmath>`, `<complex>` and `<valarray>` use, such as
+`__builtin_acosf`, `__builtin_acosl`, `__builtin_sqrt`, `__builtin_frexpl` and `__builtin_lroundl`,
+call the C library's `float`, `double` and `long double` functions at run time.
+[#1615](https://github.com/yrashk/ycxx/issues/1615) [#1625](https://github.com/yrashk/ycxx/issues/1625)
 
 ### Allocation
 
@@ -697,6 +709,16 @@ predefined on every target.
 Local bindings can copy or alias scalar-element arrays, including multidimensional arrays. They
 can also copy or alias ordinary non-template classes without bases and bind to their public,
 addressable data members, including array and reference members.
+
+- Tuple-like types bind through `std::tuple_size`, `std::tuple_element` and `get`: a member `get`
+  template first, otherwise `get<i>(e)` found by argument-dependent lookup. This covers
+  `std::pair` and `std::array`. `std::tuple` ([#329](https://github.com/yrashk/ycxx/issues/329),
+  [#340](https://github.com/yrashk/ycxx/issues/340)),
+  `std::map` and `std::unordered_map` ([#203](https://github.com/yrashk/ycxx/issues/203)) do not
+  compile yet.
+- A range-based `for` can declare bindings: `for (auto& [key, value] : pairs)`.
+- In a template or generic lambda, an initializer of dependent type binds at instantiation.
+
 [#285](https://github.com/yrashk/ycxx/issues/285)
 
 ## Preprocessing
