@@ -1654,10 +1654,10 @@ evidence = ["tests/daemon/compatibility.py", "tests/daemon/empty_union/union-wri
 [[divergence]]
 id = "trivial-union-special-members"
 status = "partial"
-mode_status = { spec = "pending", gcc = "supported", clang = "supported" }
+mode_status = { spec = "partial", gcc = "supported", clang = "supported" }
 reference = "[class.default.ctor]/2–3, [class.dtor]/7–8, [class.union.anon], P3074, #203, #2135"
 prior = "Reject an anonymous union whose variant member has a nontrivial constructor or destructor."
-spec = "Same as gcc. The pinned draft's trivial union default constructor and destructor (P3074) are #203."
+spec = "A variant with no default member initializer does not delete the default constructor of a named union or of its enclosing class. Anonymous union constructors and the P3074 destructor rules remain in #203."
 gcc = "A variant member with a nontrivial, deleted or missing default constructor deletes the implicit default constructor of its union when no variant member has a default member initializer, and that of a class with a member of that union type. A nontrivial variant destructor deletes an anonymous union's destructor, and with it the destructor of an enclosing class that does not write one. A written constructor or destructor of the enclosing class leaves the anonymous union member alone."
 clang = "Same as gcc."
 spec_observed = "The pinned draft gives such a union a trivial default constructor and a trivial destructor, so default-initializing and destroying the union or its enclosing class is valid and does nothing to the variant member."
@@ -1665,7 +1665,7 @@ gcc_observed = "GCC 16.2 reports the deleted default constructor and destructor 
 clang_observed = "Clang 23 reports the implicitly deleted default constructor or destructor."
 probe = 'struct T { T() {} ~T() {} }; struct S { union { T t; }; }; void f() { S s; }'
 limits = "A default member initializer on a nontrivial variant member of an anonymous union is #203."
-evidence = ["tests/own/unions/anonymous-nontrivial-deleted.reject.cpp", "tests/own/unions/nontrivial-default-deleted.reject.cpp", "tests/own/unions/anonymous-nontrivial.run.cpp"]
+evidence = ["tests/own/unions/named-trivial-default.run.cpp", "tests/own/unions/anonymous-trivial-default.accept.cpp", "tests/own/unions/anonymous-nontrivial-deleted.reject.cpp", "tests/own/unions/nontrivial-default-deleted.reject.cpp", "tests/own/unions/anonymous-nontrivial.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "class-head-alignment"
