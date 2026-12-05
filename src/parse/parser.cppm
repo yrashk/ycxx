@@ -3963,8 +3963,11 @@ public:
     const QualType type = s_->types().canonical(sema::Types::unqualified(e.type()));
     return ast::TemplateArg{ast::TemplateArgKind::value, type, literal->value};
   }
-  void record_dependent_operator(Ex result, ast::DepOp op, std::initializer_list<Ex> operands) {
-    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result)) return;
+  // `formed_operand`: an operand has a recorded form, as `(void)Ip` does in `((void)Ip, N)...`,
+  // although the comma's own value does not depend on it (#209).
+  void record_dependent_operator(Ex result, ast::DepOp op, std::initializer_list<Ex> operands,
+                                 bool formed_operand = false) {
+    if (!recording_dependent_value() || !result.ok() || (!formed_operand && !s_->dependent(result))) return;
     std::vector<ast::TemplateArg> args;
     for (Ex operand : operands) {
       auto a = dependent_operand(operand);
@@ -5515,7 +5518,8 @@ public:
       Ex r = assignment_expression();
       Ex result = s_->binary(sema::Sema::BinOp::comma, e, r, at);
       if (writing_constraint_atom_) record_written_operator(result, Tk::comma, {written_atom(e), written_atom(r)});
-      record_dependent_operator(result, ast::DepOp::op_comma, {e, r});
+      record_dependent_operator(result, ast::DepOp::op_comma, {e, r},
+                                recorded_dependent_value(e).has_value() || recorded_dependent_value(r).has_value());
       e = result;
     }
     return e;
