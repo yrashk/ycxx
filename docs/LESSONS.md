@@ -1606,6 +1606,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     ([temp.dep.expr]/3, [temp.dep.constexpr]/2), not only the one in the report.
   - Learned on #468.
 
+- **Exercise each condition that can discard a generic lambda's branch.** For the draft's
+  `B && sizeof(a) > 4`, use a wide argument with `B` true to observe the captured value. Then
+  check a wide argument with `B` false and a narrow argument with `B` true, so each condition
+  independently discards the branch.
+  - Learned on #2375.
+
 - **A target picked by a bool sends every new target to the other branch.** The policy body
   queries chose their semantic world with `linux_target ? x86_64_linux : aarch64_darwin`. On
   #1991, AArch64 Linux bodies were read in the Darwin world: effect checks aborted on a missing
