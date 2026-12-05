@@ -177,9 +177,11 @@ What is true of the code today. Work in progress and its owners are tracked in
   against the peer compiler's thrower, catcher and deallocation function, and against its own
   build of the scenarios. Freestanding static links of code with a guarded static build with
   `-fno-exceptions`, since its pad needs `_Unwind_Resume`.
-- Still without pads: a destructor that may throw while other objects end (#2162). A placement
-  new's deallocation waits for
-  #1135. libycxx's personality aborts a forced unwind through a cleanup (yrashk/libycxx#174).
+- A new-expression whose initializer throws, scalar or class, releases its storage in the pad:
+  the usual `operator delete(void*, size_t)` with the size, or the matching placement function
+  with the storage and the values the allocation function received (`Gen::new_object`, #1135).
+- Still without pads: a destructor that may throw while other objects end (#2162). libycxx's
+  personality aborts a forced unwind through a cleanup (yrashk/libycxx#174).
 
 ## Linux: namespace-scope destruction and guard functions (#400, #655, 2026-12-03)
 
@@ -2062,8 +2064,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   ([#25](https://github.com/yrashk/ycxx/issues/25)). [#102](https://github.com/yrashk/ycxx/issues/102)
 - A class with private or protected data members and no user-declared constructor, such as
   `std::formatter`, is laid out the same way, its implicit constructor running its default member
-  initializers ([class.default.ctor]/4). `Sema::is_aggregate` still counts it as an aggregate
-  whatever its members' access (#2531). [#2530](https://github.com/yrashk/ycxx/issues/2530)
+  initializers ([class.default.ctor]/4). [#2530](https://github.com/yrashk/ycxx/issues/2530)
+- `Sema::is_aggregate` excludes a class with a private or protected direct data member or base
+  ([dcl.init.aggr]/1). `Sema::list_init` value-initializes such a class without user-declared
+  constructors from `{}` and copies it from one element; other lists are errors.
+  [#2531](https://github.com/yrashk/ycxx/issues/2531)
 - `static_assert(e)` and `static_assert(e, "message")` at namespace and block scope (the
   `StaticAssert` node); `if consteval` and `if !consteval` (`IfConsteval`, lowered to
   `consteval_br`). Class member assertions check the class prefix and available bases.
@@ -5896,8 +5901,7 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   unspecified). The vptrs are not assigned. A class whose virtual layout is not supported is
   refused at the operator's first use. `tests/own/virtual-bases/assignment.run.cpp` and
   `tests/own/classes/dynamic-bases/assignment.run.cpp` cover it.
-- **Next:** #2490–#2493, a direct nonvirtual base that is also a virtual base (#2511), and the
-  empty subobjects of virtual bases in a member or base (#2542).
+- **Next:** #2490–#2493 and a direct nonvirtual base that is also a virtual base (#2511).
 
 ## Virtual base classes, step 3: diamonds and deeper hierarchies (#1780, 2026-12-05)
 
@@ -5931,6 +5935,14 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   inheritance graph order. The implicit copy and move constructors copy every virtual base first
   in that order, then the nonvirtual bases. A complete-object constructor or destructor finds an
   indirect virtual base at its offset in the complete object (`ClassLayout::virtual_bases`).
+- **Empty subobjects** (#2542, `record_layout` in `src/ast/target.cppm`). As a base, a class with
+  virtual bases brings only its nonvirtual empty subobjects, since the most derived class places
+  its virtual bases. As a complete object, a member or an array element, it also brings its
+  virtual bases' (`Placed::virtual_empties`), and a [[no_unique_address]] member of it keeps its
+  virtual bases' data clear (`Placed::complete_dsize`), so a later member of the same empty type
+  moves past them (Itanium §2.4). `tests/own/virtual-bases/empty-subobject-layout.run.cpp`
+  compares 26 classes with the peer's: members, bases, nested, empty and non-empty virtual bases,
+  a union member and an array. GCC and Clang agree on each.
 - **Tests:** `tests/own/virtual-bases/diamond.run.cpp` (a diamond, a base repeated through
   another one, implicit members), `diamond-unwind.run.cpp` (throwing initializers and a
   throwing delegating constructor) and `diamond-vtt.run.cpp`, in which a Clang class derives
@@ -7361,18 +7373,21 @@ for calls and for selection against a static function-pointer target.
   then the placement arguments in order, all before the new-initializer. Such global functions
   can be declared in any shape that [basic.stc.dynamic.allocation]/1 and
   [basic.stc.dynamic.deallocation]/2 allow. A non-replaceable one can be inline, but a constexpr
-  one is not supported yet. A new-initializer can call functions with a non-throwing exception
-  specification. An allocation function
+  one is not supported yet. An allocation function
   with a non-throwing exception specification may return null: the object or array is then not
   initialized and the expression yields null ([expr.new]/20). The written-new mangling lists each
   placement argument. `tests/own/placement-new/` links against providers built by the oracle
   (`_ZnwmRKSt9nothrow_t`, `_ZnamRKSt9nothrow_t`). Sema records the matching placement deallocation
-  function ([expr.new]/28), but an initializer that throws does not call it yet
-  ([#1135](https://github.com/yrashk/ycxx/issues/1135)). Class-specific placement functions and
-  class-type placement arguments for arrays are diagnosed as not supported yet (#293).
-- Native lowering supports initializers proven nonthrowing from the analyzed expression tree.
-  Initializers that need an exception cleanup edge and constant evaluation of allocation remain
-  in #293. Namespace-scope allocation uses the existing dynamic initialization path. The issue
+  function ([expr.new]/28). On Linux, an initializer that throws calls it with the storage and
+  the placement argument values the allocation function received, each evaluated once; storage
+  reuse releases nothing (#1135, `tests/own/placement-new/release.run.cpp`, and `placed` in
+  `unit.linux_local_unwind`). Such a release with a class-type placement argument is not
+  supported yet (#2558). Class-specific placement functions and class-type placement arguments
+  for arrays are diagnosed as not supported yet (#293).
+- A scalar new-initializer may throw: a frame with landing pads releases the storage first, and
+  elsewhere, as on arm64 Darwin until #1930, the frame has no unwind information and the
+  exception terminates the program there (#1135). Constant evaluation of allocation remains in
+  #293. Namespace-scope allocation uses the existing dynamic initialization path. The issue
   also tracks class arrays, enumeration, placement and over-aligned allocation,
   and other allocation-function declarations.
 - Spec-only tests in `tests/own/scalar-allocation/` cover types, initialization, floating-point
@@ -7388,9 +7403,9 @@ for calls and for selection against a static function-pointer target.
   from a visible written reserved `operator new(size_t, void*)`. `delete` evaluates
   its operand once and, when non-null, runs the destructor (none when trivial) and passes the
   address and `sizeof(T)` to `operator delete(void*, size_t)`. Deleting an incomplete class is
-  ill-formed in C++26 and diagnosed. A constructor that throws does not yet release the storage
-  ([expr.new]/28): the frame gets no unwind information, so the exception terminates the program
-  ([#1135](https://github.com/yrashk/ycxx/issues/1135)). Polymorphic deletion through a virtual
+  ill-formed in C++26 and diagnosed. On Linux, a constructor that throws releases the storage
+  first ([expr.new]/28, #1135). On arm64 Darwin the frame gets no unwind information yet, so the
+  exception terminates the program ([#1930](https://github.com/yrashk/ycxx/issues/1930)). Polymorphic deletion through a virtual
   destructor ([#931](https://github.com/yrashk/ycxx/issues/931)), class-specific allocation
   functions, over-aligned classes, class arrays and a braced argument inside parentheses are
   diagnosed as not supported yet (#293).
