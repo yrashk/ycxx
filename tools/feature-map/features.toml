@@ -2789,7 +2789,13 @@ clauses = ['expr.const.core', 'except.throw']
 std = 'C++26'
 ftm = '__cpp_constexpr_exceptions'
 status = 'missing'
+coverage_tests = [
+  'own/throw-expression/constexpr-caught-local.accept.cpp',
+  'own/throw-expression/constexpr-caught-by-caller.accept.cpp',
+  'own/throw-expression/uncaught-required.reject.cpp',
+]
 issues = [89]
+note = 'An escaping exception is rejected in a required constant expression. Handling an exception within the evaluation still requires lowering retained try blocks and implementing exception transfer and handling in the interpreter.'
 probe = '''
 constexpr int f() { try { throw 1; } catch (int e) { return e; } }
 static_assert(f() == 1);
