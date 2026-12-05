@@ -12,7 +12,12 @@ struct Base {
 };
 }
 
-struct Derived : Objects::Base {
+struct Leading {
+  int padding;
+  virtual ~Leading() {}
+};
+
+struct Derived : Leading, Objects::Base {
   ~Derived() override { trace = trace * 10 + 9; }
 };
 
@@ -24,6 +29,7 @@ int main() {
   Storage storage{};
   auto* object = new (storage.bytes) Derived;
   object->value = 2;
+  if (static_cast<void*>(object) == static_cast<void*>(static_cast<Objects::Base*>(object))) return 3;
   object->Objects::Base::~Base();
   if (trace != 2) return 1;
 
