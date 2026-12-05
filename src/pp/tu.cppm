@@ -3,6 +3,7 @@
 export module ycxx.pp:tu;
 
 import std;
+import ycxx.diagnostics;
 import ycxx.hash;
 import ycxx.lex;
 import :spell;
@@ -326,7 +327,7 @@ class AbiPragmas {
 
 }  // namespace detail
 
-std::vector<u32> line_starts(std::string_view text);
+using diagnostics::line_starts;
 
 // Phases 5 and 6 ([lex.phases]) over the flattened tokens: string-literal concatenation, then
 // pp-tokens become tokens (keywords, classified numbers, evaluated character literals).
@@ -499,16 +500,6 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   std::ranges::stable_sort(diags, {}, &std::pair<u64, Diag>::first);
   for (auto& [key, d] : diags) out.diags.push_back(d);
   return out;
-}
-
-// Line starts of a file's physical text: after LF, CR LF and a lone CR.
-std::vector<u32> line_starts(std::string_view text) {
-  std::vector<u32> starts{0};
-  for (std::size_t i = 0; i < text.size(); ++i) {
-    if (text[i] == '\n' || (text[i] == '\r' && (i + 1 == text.size() || text[i + 1] != '\n')))
-      starts.push_back(static_cast<u32>(i + 1));
-  }
-  return starts;
 }
 
 namespace detail {

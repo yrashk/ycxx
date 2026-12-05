@@ -1,6 +1,5 @@
 // [c.math], [cmath.syn]: the float versions of <math.h> functions (sqrtf, floorf, ceilf, powf,
 // fmodf) take and return float, so their results are float values.
-// XFAIL: ycxx@darwin-arm64 the SDK's <math.h> under libycxx's <cmath> does not compile yet (#349)
 // PARITY: #349 x86-64 Linux compiles glibc's <math.h> since #1625, #1722 and #2117
 // STDOUT: 0x1.6a09e6p+0 1.41421354
 // STDOUT: -3 3 256 0.5
