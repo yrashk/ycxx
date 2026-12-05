@@ -567,6 +567,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       shared.window = &window;
     }
     compile::Done d = compile::run(r, disk, session, {}, stopped, {}, &live);
+    d.err.insert(0, compile::render_worker_warnings(t, &r));
     std::lock_guard g(shared.m);
     shared.events.append_range(live.take());
     shared.memory = trace::BuildMemory{memory::process().current, window.peak()};
@@ -751,6 +752,7 @@ int cxx(std::span<const std::string_view> args) {
   const auto start = std::chrono::steady_clock::now();
   if (traced) collector.emplace([&](std::span<const trace::Event> batch) { traced->events(batch); }, r.trace == compile::Trace::values, start);
   compile::Done d = compile::run(r, disk, session, {}, stopped, {}, collector ? &*collector : nullptr);
+  d.err.insert(0, compile::render_worker_warnings(t, &r));
   if (collector) {
     collector->finish();
     traced->total(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()));
