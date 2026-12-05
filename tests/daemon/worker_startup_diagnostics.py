@@ -30,7 +30,7 @@ os.execv(compiler, [compiler, *sys.argv[1:]])
         launcher.chmod(0o700)
         env = dict(os.environ, YCXX_THREADS='8', YCXX_TRACE_ENGINE='0', NO_COLOR='', TERM='xterm-256color')
         env.pop('YCXX_CHAOS_SEED', None)
-        args = ['cxx', '--no-daemon', '-ffreestanding', '-fsyntax-only', 'input.cpp']
+        args = ['cxx', '--no-daemon', '--target=x86_64-pc-linux-gnu', '-ffreestanding', '-fsyntax-only', 'input.cpp']
 
         def invoke(threads, *flags):
             return subprocess.run([launcher, *args, *flags], cwd=scope, env=dict(env, YCXX_THREADS=threads),
