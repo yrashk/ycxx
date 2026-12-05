@@ -4077,9 +4077,13 @@ session's.*
   `tup<decltype(I)...>`), whose type cannot keep them, is recorded like an expression's expansion
   in a function body, a generic lambda's body and a class template's member alias, with a
   `decltype(I)` placeholder that names the pack; each specialization reads the argument once per
-  element (`Parser::unrepresented_pattern`, `expanded_type_argument`, #1819). Elsewhere, such as
-  in a function template's signature, it is still "names no parameter pack". Tests:
-  `tests/own/templates/decltype-pattern-expansions.{run,reject}.cpp`.
+  element (`Parser::unrepresented_pattern`, `expanded_type_argument`, #1819). `decltype(s)...` of
+  a function parameter pack `s`, in a function template's or a generic lambda's body, is recorded
+  the same way, its placeholder naming the template parameter pack that `s`'s type expands
+  (`Sema::function_pack_template_pack`, #2576). Elsewhere, such as in a function template's
+  signature, it is still "names no parameter pack" (#1864). Tests:
+  `tests/own/templates/decltype-pattern-expansions.{run,reject}.cpp`,
+  `tests/own/templates/decltype-function-pack.run.cpp`.
 - A lambda's own template parameter packs are expanded within it, so a lambda with
   `[]<class... U>(U... xs)` can be a call's argument (`Sema::forget_packs`, #1856). Test:
   `tests/own/lambda/template-pack-argument.run.cpp`.
