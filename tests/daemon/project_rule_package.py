@@ -26,7 +26,7 @@ REPLACEMENT_EXECUTABLE = '''cpp.executable "app" {
 '''
 REJECTED_EXPANSIONS = (
     ('duplicate-output', 'action.generate "wire" {\n    outputs = {}\n    outputs = {}\n}',
-     "duplicate field 'outputs'", 'first assignment of this field'),
+     "invalid expansion for 'wire': duplicate field 'outputs'", 'first assignment of this field'),
     ('wrong-target', 'action.generate "another" {}',
      "rule must emit a declaration named 'wire'", 'first declaration in the generated definition'),
     ('no-target', '# This definition contains no declarations.\n',
