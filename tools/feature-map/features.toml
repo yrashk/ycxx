@@ -2275,6 +2275,7 @@ coverage_tests = [
   'own/explicit-instantiation/functions.run.cpp',
   'own/explicit-instantiation/across-units.run.cpp',
   'own/explicit-instantiation/functions.reject.cpp',
+  'own/explicit-instantiation/storage-class.reject.cpp',
 ]
 note = 'Explicit instantiation declarations and definitions of function template specializations and of member functions of class template specializations (#2394). Classes, variables and member templates (#315) remain.'
 probe = '''

@@ -3126,4 +3126,4 @@ gcc_observed = "GCC 16.2 accepts extern template static int get<char>(char); sil
 clang = "Same as spec."
 clang_observed = "Clang 23.1.6 reports that an explicit instantiation cannot have a storage class."
 probe = 'template <class C> int get(C c) { return int(c); } extern template static int get<char>(char);'
-evidence = ["tests/own/explicit-instantiation/functions.reject.cpp"]
+evidence = ["tests/own/explicit-instantiation/storage-class.reject.cpp"]
