@@ -1486,6 +1486,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the neighbouring path, and follow that.
   - Learned on #1786.
 
+- **Look for an open PR on the issue a new one was split from.** #2395 was filed from the header
+  matrix as a new issue. #1594, which it narrows, already had an open PR (#2128) doing the same
+  work. The fix was derived again, down to the same bug: the second partial was registered under
+  the first. Both PRs then raced to `main`, and #2430 had to fold its version into #2128's.
+  - Do: before you reduce an issue, search the open PRs on the same construct
+    (`gh api -X GET search/issues -f q='repo:yrashk/ycxx is:pr is:open <construct>'`) and the
+    issue it was split from.
+  - Do: give a new declaration form the path its kind already has, with a flag, rather than a copy
+    of it. #2128's `static_member_partial` copied `static_member_template` and lost its deduced
+    type (`static constexpr auto v<T*> = 2.5;`). `static_member_template` with the partial's
+    entity keeps it.
+  - Learned on #2395.
+
 ## Evidence and tests
 
 - **When two builds of one commit disagree on a reduction, suspect undefined behavior first.** On
