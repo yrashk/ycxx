@@ -1287,8 +1287,6 @@ temp.res.general-1	fd695ea4e7546beb	clang	0
 temp.res.general-1	fd695ea4e7546beb	gcc	1	4: there are no arguments to 'operator T' that depend on a template parameter, so a declaration of 'operator T' must be available [-Wtemplate-body]
 temp.res.general-3	e7187d369d9b71bf	clang	0	
 temp.res.general-3	e7187d369d9b71bf	gcc	0	
-temp.res.general-6	02dba3c61eb020a0	clang	1	2: missing 'typename' prior to dependent type name 'Foo::x' (aka 'int')
-temp.res.general-6	02dba3c61eb020a0	gcc	1	2: dependent-name 'T::x' is parsed as a non-type, but instantiation yields a type
 temp.spec.general-1	f0651f5d522444cc	clang	0	
 temp.spec.general-1	f0651f5d522444cc	gcc	0	
 temp.spec.general-2	33cc107edaf7890e	clang	0	
