@@ -2678,19 +2678,31 @@ class Gen {
     }
 
     const ast::QualType object = facts_.pointee(info(child(a, args[0])).type);
-    const auto integer = ast::without_cv(ty(object));
+    const ast::QualType element = ast::without_cv(ty(object));
+    // A pointer object is accessed as the integer of its width, and its arithmetic counts bytes
+    // (GNU's `__atomic` builtins on pointers, as by `uintptr_t`).
+    const bool pointer = cls(element) == TypeClass::pointer;
+    const auto integer = pointer ? facts_.ptrdiff_type() : element;
+    const auto as_integer = [&](ValueId v) { return pointer ? pure(ir::Op::ptr_to_int, integer, {v}) : v; };
+    const auto as_element = [&](ValueId v) { return pointer ? pure(ir::Op::int_to_ptr, element, {v}) : v; };
+    const bool offset = pointer && operation.op == ast::AtomicOp::rmw && ir::Rmw(operation.update) != ir::Rmw::xchg;
+    if (operation.op != ast::AtomicOp::load && !offset) {
+      ValueId& desired = values[operation.op == ast::AtomicOp::compare_exchange ? 2 : 1];
+      desired = as_integer(desired);
+    }
     const ir::Flags flags = access_flags(object);
     const ir::Ty word_result[]{vty(integer)};
     const std::uint64_t access[]{word(integer), operation.order};
     switch (operation.op) {
       case ast::AtomicOp::load:
-        return b_.result(stateful(ir::Op::atomic__load, word_result, std::span(values).first(1), access, flags), 1);
+        return as_element(
+            b_.result(stateful(ir::Op::atomic__load, word_result, std::span(values).first(1), access, flags), 1));
       case ast::AtomicOp::store:
         stateful(ir::Op::atomic__store, {}, std::span(values).first(2), access, flags);
         return std::nullopt;
       case ast::AtomicOp::compare_exchange: {
         const Place expected{values[1], facts_.pointee(info(child(a, args[1])).type)};
-        const ValueId compare = load(expected, ir::bit(ir::Flag::call_body));
+        const ValueId compare = as_integer(load(expected, ir::bit(ir::Flag::call_body)));
         const ValueId operands[]{values[0], compare, values[2]};
         const ir::Ty results[]{vty(integer), vty(facts_.bool_type())};
         const std::uint64_t orders[]{word(integer), operation.order, operation.failure_order};
@@ -2699,7 +2711,7 @@ class Gen {
         const auto miss = new_block(), done = new_block();
         cond_br(success, edge(done), edge(miss));
         enter(miss);
-        store(expected, b_.result(cas, 1), ir::bit(ir::Flag::call_body));
+        store(expected, as_element(b_.result(cas, 1)), ir::bit(ir::Flag::call_body));
         br(done);
         enter(done);
         return success;
@@ -2708,7 +2720,7 @@ class Gen {
         const std::uint64_t update[]{word(integer), operation.update, operation.order};
         const auto n = stateful(ir::Op::atomic__rmw, word_result, std::span(values).first(2), update, flags);
         const auto old = b_.result(n, 1);
-        if (!operation.returns_new) return old;
+        if (!operation.returns_new) return as_element(old);
         ir::Op arithmetic;
         switch (ir::Rmw(operation.update)) {
           case ir::Rmw::add: arithmetic = ir::Op::add; break;
@@ -2719,7 +2731,7 @@ class Gen {
           default: std::unreachable();
         }
         // The GNU operations use modular arithmetic even for signed operands.
-        return pure(arithmetic, integer, {old, values[1]});
+        return as_element(pure(arithmetic, integer, {old, values[1]}));
       }
       case ast::AtomicOp::fence: std::unreachable();
     }

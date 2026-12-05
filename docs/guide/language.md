@@ -724,7 +724,9 @@ including one the program replaces, at run time.
 ### Atomics
 
 The GNU `__atomic_*` built-ins libycxx's streams and locales use work on naturally aligned 1-,
-2-, 4- and 8-byte integers and enumerations. They cover:
+2-, 4- and 8-byte integers and enumerations, and on pointers. A pointer's add and subtract forms
+count bytes, as in GCC and Clang, and its AND, OR and XOR forms are refused, as in Clang
+([#2630](https://github.com/yrashk/ycxx/issues/2630)). They cover:
 
 - loads, stores and exchange;
 - compare-exchange;

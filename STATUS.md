@@ -1431,7 +1431,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   [#196](https://github.com/yrashk/ycxx/issues/196)
 - Naturally aligned GNU atomics on integers and enumerations use stateful L1 and L2 nodes
   for loads, stores, exchange, compare-exchange, additive and bitwise updates, and
-  thread fences, on 1-, 2-, 4- and 8-byte objects on both targets. The x86-64 back end uses
+  thread fences, on 1-, 2-, 4- and 8-byte objects on both targets. A pointer object is
+  accessed as a `ptrdiff_t`, converted at the call, with byte-counted add and subtract forms
+  and no bitwise forms (#2630, libycxx's `tzdb_list`). The x86-64 back end uses
   plain loads and stores, XCHG, LOCK XADD, and LOCK CMPXCHG (a retry loop for AND, OR and XOR);
   the AArch64 back end selects FEAT_LSE atomics, LDAR/STLR and DMB by memory order. A
   compare-exchange failure order may be stronger than its success order: on AArch64 `CASA`
