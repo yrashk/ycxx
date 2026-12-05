@@ -2516,6 +2516,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: keep the survey a loop over `tools/test core` plus a direct run, and rerun it last.
   - Do: an expected-failure list must never cover a crash (`Crashed` in tests/driver/kinds.py).
   - Learned on #41.
+
+- **Keep member-query results within the constant evaluation.** Reflection member queries return
+  a vector. Use it as a local in a consteval function, then return the result of the checks.
+  For a test of static materialization, verify that the resulting storage is readable at runtime.
+  - Learned on #2288.
+
 - **A default-constructed handle is a real handle.** `QualType{}` is type number 0, the first type
   interned (often `int`). The interpreter used it as "no pointee" for `std::nullptr_t`, and so
   skipped its `void*` cast check for every `int*`. The unit tests' world happened to intern `int`
