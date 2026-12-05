@@ -45,7 +45,30 @@ int base_copy() {
   return 5;
 }
 
+struct WithCopy {
+  int value;
+  WithCopy(int v) : value(v) {}
+  WithCopy(const WithCopy& other) : value(other.value + 1) {}
+};
+
+struct QualifiedDerived : WithCopy {
+  QualifiedDerived() : WithCopy(41) {}
+};
+
+using ReadOnly = const WithCopy;
+
+int qualified_alias_copy() {
+  try {
+    throw QualifiedDerived{};
+  } catch (ReadOnly local) {
+    // The typedef qualifies the handler parameter copied from the matching base.
+    return local.value == 42 ? 0 : 6;
+  }
+  return 7;
+}
+
 int main() {
   if (int result = exact_copy()) return result;
-  return base_copy();
+  if (int result = base_copy()) return result;
+  return qualified_alias_copy();
 }
