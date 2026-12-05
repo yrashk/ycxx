@@ -4020,7 +4020,13 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - **Dependent logical negation** (#209): a `bool` template argument or default can negate a
   qualified dependent `bool` variable template-id. Substitution retains the negation across
   aliases until the selected specialization has concrete arguments and supplies a usable
-  nonvolatile `bool` constant ([expr.unary.op], [expr.const], [temp.arg.nontype]).
+  nonvolatile `bool` constant ([expr.unary.op], [expr.const], [temp.arg.nontype]). A negated
+  variable template-id whose arguments substitution cannot rebuild (`!is_ref_v<Inner>` with
+  `Inner` a `decltype` type) is kept as the bare template-id is, in a class template's member
+  declarations, which its specializations read again (#2646). Test:
+  `tests/own/templates/negated-decltype-variable.run.cpp`. A concept-id over such a type in a
+  member's template argument, and a static member's out-of-class definition whose type names one,
+  are not supported yet (#2653, #2654).
 - **Explicit specializations** ([temp.expl.spec]): `template<>` declarations and definitions of
   a class (`template<> struct X<int> {…};`, or only declared, then incomplete), function
   (`template<> R f<args>(…)`, or arguments deduced from the declared type, [temp.deduct.decl],
@@ -4108,6 +4114,12 @@ session's.*
   signature, it is still "names no parameter pack" (#1864). Tests:
   `tests/own/templates/decltype-pattern-expansions.{run,reject}.cpp`,
   `tests/own/templates/decltype-function-pack.run.cpp`.
+- A non-type template argument whose pattern is an expression other than the bare pack
+  (`ext<Js * 2 ...>`, `ext<s[Js]...>`), in a function template's, a member function's or a
+  generic lambda's body, is recorded the same way, its placeholder the pack's own parameter. Each
+  specialization reads the expression once per element and converts each value to its parameter's
+  type (`Parser::expanded_value_argument`, #2648). Test:
+  `tests/own/templates/value-pattern-expansion.{run,reject}.cpp`.
 - A lambda's own template parameter packs are expanded within it, so a lambda with
   `[]<class... U>(U... xs)` can be a call's argument (`Sema::forget_packs`, #1856). Test:
   `tests/own/lambda/template-pack-argument.run.cpp`.
@@ -4816,9 +4828,17 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   member templates are #832, and head identity for all partials is #833.
 - Class template heads and class partial specializations accept parenthesized constraint
   operands joined by `&&` or `||` ([temp.pre], #839).
+- Fold-expanded constraints check boolean pack elements, including empty conjunctions
+  and disjunctions. In spec mode, subsumption compares compatible concept folds with
+  the same operator ([temp.constr.fold], #234). The GCC ordering and substitution
+  differences are recorded in the compatibility ledger.
+- A fold-expanded constraint's element is substituted where satisfaction is checked
+  (`Program::substitute_constraint_at`), so a concept-id whose mapping names a member type of the
+  element (`(same<typename decay<Args>::type, Args> && ...)`) is satisfied as outside a fold
+  ([temp.constr.fold], #2657). Test: `tests/own/concepts/fold-constraint-member-type.run.cpp`.
 - Not yet: class and variable template constraints outside those cases, members, broader
-  constrained packs, fold-expanded constraints, constrained placeholders
-  outside ordinary block declarations (#234). Open follow-ups include re-verification of satisfaction at END
+  constrained packs, and constrained placeholders outside ordinary block declarations
+  (#234). Open follow-ups include re-verification of satisfaction at END
   (#235), Itanium constraint mangling (#236), recorded discarded extents for `if constexpr` (#237),
   and value-dependent mapping arguments (#209).
 

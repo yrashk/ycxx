@@ -127,22 +127,29 @@ def draft_page(fm):
     revision = measurement['revision']
     all_ok = sum(tot[c['clause']][0] for c in chapters) if revision else None
     all_n = sum(tot[c['clause']][1] for c in chapters)
+    generated = measurement['pinned_examples'] - measurement['skipped']
     inventory = (f'The pinned draft has {measurement["pinned_examples"]} examples. '
-                 f'The suite contains {all_n} tests and records {measurement["skipped"]} skips.')
+                 f'The suite contains {generated} tests and records {measurement["skipped"]} skips.')
     unsupported = measurement['outcomes'].get('UNSUPPORTED', 0)
     if revision:
-        score = f'ycxx passed {all_ok} of {all_n} tests ({all_ok / max(1, all_n):.0%}).'
+        score = (f'ycxx passed {all_ok} of {all_n} measured tests ({all_ok / all_n:.0%}).'
+                 if all_n else 'This run measured no draft tests.')
         source = 'Measured' if revision == fm['checkout'] else 'Last measured'
         provenance = (f'{source} on {fm["host"]} at '
                       f'<a href="{REPO_URL}/commit/{revision}"><code>{revision[:12]}</code></a>.')
         provenance_md = f'{source} on {fm["host"]} at [{revision[:12]}]({REPO_URL}/commit/{revision}).'
-        legend = 'Each square is a leaf clause. Red means none passed, blue means all passed, and gray marks clauses without a test.'
+        legend = 'Each square is a leaf clause. Red means none passed, blue means all passed, and gray marks clauses without measured tests.'
     else:
         score = 'Measured coverage is unavailable for this build.'
         provenance = ''
         provenance_md = ''
         legend = ''
-    exclusions = f'The run reported {unsupported} tests as unsupported.' if unsupported else ''
+    exclusions = []
+    if unsupported:
+        exclusions.append(f'The run reported {unsupported} tests as unsupported.')
+    if revision and measurement['unmeasured']:
+        exclusions.append(f'{measurement["unmeasured"]} generated tests were outside the measured plan.')
+    exclusions = ' '.join(exclusions)
 
     def score_for(ok, n):
         return f'{ok}/{n}' if ok is not None and n else '—'
