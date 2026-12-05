@@ -3517,14 +3517,17 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
   // exceptional obligations, when a call unwinds (#1929, #1932). irgen decides whether a function
   // needs landing pads, and whether its unwind information can cover every obligation; a
   // noexcept function's exception terminates in its frame instead ([except.spec]), while one
-  // written `noexcept(false)` unwinds as any other.
-  if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple)
+  // written `noexcept(false)` unwinds as any other. arm64 Darwin has the local cleanups' landing
+  // pads too; its throw-expressions and handlers wait for them (#1930).
+  const bool linux_target = world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple;
+  if (linux_target || world.target.triple == ast::aarch64_darwin.triple)
     for (FunctionDef& f : tu.functions) {
       f.unwind_cleanups = f.unwind == UnwindEligibility::none && f.constructor_cleanup == EntityId::none &&
                           f.cleanup_call == ast::NodeId::none && !f.hosted_catch &&
                           f.unwind_through_constructor == EntityId::none;
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
       if (f.unwind_cleanups && !f.guards.empty()) f.guard_abort = runtime.abort();
+      if (!linux_target) continue;
       // Its throw-expressions unwind to its landing pads (#2162).
       if (f.unwind_cleanups)
         f.unwind_throws = certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi,
