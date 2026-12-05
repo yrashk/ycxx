@@ -244,6 +244,24 @@ class WarningOptions {
   bool pedantic_errors_ = false;
 };
 
+class WarningTracer final : public engine::Tracer {
+ public:
+  WarningTracer(engine::Tracer& next, const WarningOptions& warnings) : next_(next), warnings_(warnings) {}
+
+  void event(engine::TraceEvent e) noexcept override { next_.event(std::move(e)); }
+  bool values() const noexcept override { return next_.values(); }
+  bool starts() const noexcept override { return next_.starts(); }
+  void started(engine::TraceEvent e) noexcept override { next_.started(std::move(e)); }
+  bool promotes_warning(std::uint32_t category) const noexcept override {
+    const auto warning = static_cast<lex::Warning>(category);
+    return warnings_.emits(false, warning) && warnings_.is_error(false, warning);
+  }
+
+ private:
+  engine::Tracer& next_;
+  const WarningOptions& warnings_;
+};
+
 // What the c++-compatible command line asks for.
 struct Options {
   enum class Stop { link, object, syntax, preprocess } stop = Stop::link;
@@ -583,17 +601,57 @@ std::filesystem::path object_name(const std::string& source) {
 }
 
 // Preprocesses one source to `d.out` (`-E`), with no engine work; false after reporting errors.
-bool preprocess_unit(Done& d, const pp::Config& config, const Options& options, bool terminal, const std::string& path,
-                     const std::string& text) {
-  pp::Session& ps = pp::session_for(config);
-  std::unique_lock lock(ps.mutex);
-  auto [out, messages] = pp::preprocess_to_text(ps, text, path);
-  lock.unlock();
+bool preprocess_unit(Done& d, pp::Session& ps, pp::Host& host, const Options& options,
+                     bool terminal, const std::string& path, const std::string& text,
+                     std::vector<pipeline::Message>* diagnostics) {
+  const bool rich_diagnostics = diagnostics || !options.plain_diagnostics;
+  std::map<pp::FileId, pipeline::DiagnosticFile> files;
+  auto [out, messages] = [&] {
+    std::lock_guard lock(ps.mutex);
+    pp::HostScope source_snapshot(ps.files, host);
+    auto result = pp::preprocess_to_text(ps, text, path);
+    auto& messages = result.second;
+    std::erase_if(messages, [&](const pp::TextDiagnostic& value) {
+      return !options.warnings.emits(value.message.error, value.message.warning);
+    });
+    // Save excerpts from this request's source generation. Proposal lowering cannot yet
+    // map offsets from the lowered file back to its authored text.
+    if (rich_diagnostics && ps.config.proposals.empty() && !messages.empty()) {
+      const pp::FileId main = ps.files.id(path);
+      const auto capture = [&](pp::FileId file) {
+        if (files.contains(file)) return;
+        const std::string& name = file == main ? path : ps.files.path(file);
+        if (name.starts_with('<')) return;
+        if (const auto* source = ps.files.content(file)) files.try_emplace(file, name, source->text, true);
+      };
+      for (const auto& message : messages) {
+        capture(message.primary.file);
+        if (message.macro_definition) capture(message.macro_definition->file);
+      }
+    }
+    return result;
+  }();
+  const auto range = [&](pp::TextDiagnostic::Site site) -> std::optional<pipeline::DiagnosticSource> {
+    const auto file = files.find(site.file);
+    if (file == files.end()) return std::nullopt;
+    return file->second.range(site.offset, site.offset, false);
+  };
   d.out += out;
   bool errors = false;
-  Renderer render(d.err, path, options, terminal);
-  for (const pp::Message& m : messages)
-    errors |= render.diagnostic({std::nullopt, m.error, m.text, std::format("{}:{}:{}", m.file, m.line, m.column), 0, m.warning});
+  Renderer render(d.err, path, options, terminal, diagnostics);
+  for (auto& [message, kind, primary, definition] : messages) {
+    pipeline::Message placed{primary.offset, message.error, std::move(message.text),
+                             std::format("{}:{}:{}", message.file, message.line, message.column), 0, message.warning};
+    if (rich_diagnostics) {
+      placed.source = range(primary);
+      pipeline::describe_lexical_diagnostic(placed, kind);
+      if (definition) {
+        if (auto source = range(*definition))
+          placed.notes.push_back({lex::render(lex::LexDiag::macro_defined_here, {}), std::move(source)});
+      }
+    }
+    errors |= render.diagnostic(placed);
+  }
   return !errors;
 }
 
@@ -969,11 +1027,12 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     for (const std::string& s : opts->sources) {
       auto text = host.read(absolute_in(r, s));  // never through a host's working directory: requests run at once
       if (!text) {
-        std::format_to(std::back_inserter(d.err), "ycxx: error: cannot read '{}'\n", s);
+        Renderer(d.err, s, *opts, r.color_diagnostics, diagnostics)
+            .diagnostic(pipeline::unreadable_source_diagnostic(s));
         failed = true;
         continue;
       }
-      failed = !preprocess_unit(d, config, *opts, r.color_diagnostics, s, *text) || failed;
+      failed = !preprocess_unit(d, ps, host, *opts, r.color_diagnostics, s, *text, diagnostics) || failed;
     }
     count_regions();
     if (failed) d.exit_status = 1;
@@ -1157,7 +1216,10 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   }
   const pipeline::Until until = bad_input ? pipeline::Until::link : key.until;
   pipeline::RunStats rs;
-  std::optional<pipeline::Built> built = session.run<pipeline::Build>(session.request(std::move(key)), stop, &rs, tracer);
+  std::optional<WarningTracer> warning_tracer;
+  if (tracer) warning_tracer.emplace(*tracer, opts->warnings);
+  std::optional<pipeline::Built> built = session.run<pipeline::Build>(
+      session.request(std::move(key)), stop, &rs, warning_tracer ? &*warning_tracer : nullptr);
   if (!built) {
     stopped = true;
     return d;
@@ -1170,15 +1232,10 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   for (std::size_t i = 0; i < opts->sources.size(); ++i) {
     const pipeline::UnitBuilt& u = built->units[i];
     const std::string& path = opts->sources[i];
-    if (!u.readable) {
-      std::format_to(std::back_inserter(d.err), "ycxx: error: cannot read '{}'\n", path);
-      failed = true;
-      continue;
-    }
     Renderer render(d.err, path, *opts, r.color_diagnostics, diagnostics);
     bool has_errors = u.front_failed;
     for (const pipeline::Message& m : u.messages) has_errors |= render.diagnostic(m);
-    if (has_errors) {
+    if (!u.readable || has_errors) {
       failed = true;
       continue;
     }

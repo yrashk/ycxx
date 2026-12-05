@@ -239,7 +239,7 @@ with tempfile.TemporaryDirectory() as directory:
     denied = write("capability_denied.cpp", capability_source.replace("&checked_read, Twice", "&checked_read, Empty"))
     syntax(denied, error="effect bound of 'read_store' exceeds the caller's declared bound")
     syntax(write("capability_over_budget.cpp", capability_source.replace("&checked_read, Twice", "&checked_read, Once")),
-           error="exceeds its usage grade of 1")
+           error="contract allows at most 1 use of effect")
     syntax(write("capability_after_release.cpp", capability_source.replace(
         "  return value != 42;", "  int again = checked_read(authority);\n  return again != 42;")),
         error="affine resource 'authority' may already have been consumed")
@@ -385,7 +385,7 @@ with tempfile.TemporaryDirectory() as directory:
                  "contract<Empty>{}]] int checked")),
            error="effect bound of 'write' exceeds the caller's declared bound")
     syntax(write("direct_handler_twice.cpp", checked_handler_source.replace("result += inner.perform(n);",
-                 "result += inner.perform(n) + inner.perform(n);")), error="exceeds its usage grade of 1")
+                 "result += inner.perform(n) + inner.perform(n);")), error="contract allows at most 1 use of effect")
     syntax(write("direct_handler_escape.cpp", checked_handler_source.replace("int result = outer.perform(n);",
                  "auto& alias = outer; int result = outer.perform(n);")),
            error="a checked scoped handler cannot escape its local perform calls")

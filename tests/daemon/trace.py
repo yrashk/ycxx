@@ -143,6 +143,40 @@ def main(ycxx):
         # Same token byte offsets after this edit, but two more lines in the compiler's source.
         diagnostic.write_bytes(b'/*\n\n */\r\nint f() {\r\n  return missing;\r\n}\r\n')
         traced_error('./diagnostic.cpp', './diagnostic.cpp:5:10', missing, ('Build', 'TuFront'), '-fsyntax-only')
+
+        warning_source = "int value = 'az';"
+        (scope / 'promoted.cpp').write_text(warning_source + '\n')
+        warning_message = 'multicharacter literal has an implementation-defined value'
+
+        def warning_trace(*flags, env=daemon):
+            result = cxx('--trace-engine=json', '-ffreestanding', '-fsyntax-only', *flags, 'promoted.cpp', env=env)
+            records = [json.loads(line) for line in result.stderr.splitlines() if line.strip()]
+            final = next(o for o in records if 'exit_status' in o)
+            check(result.returncode == final['exit_status'], f'JSON status agrees with exit status: {final}')
+            return final, {o['kind']: o for o in records if o.get('kind') in ('Build', 'TuFront')}
+
+        def check_promotion(final, events, kinds):
+            expected = f'promoted.cpp:1:13: error: {warning_message}'
+            check(final['exit_status'] == 1 and expected in final.get('diagnostics', ''), f'promoted warning fails: {final}')
+            for kind in kinds:
+                detail = events.get(kind, {}).get('errors', '')
+                check(expected in detail and warning_source in detail and '^~~~' in detail and '[lex.ccon]' in detail,
+                      f'{kind} shows the promoted warning and its range: {detail!r}')
+
+        final, events = warning_trace('-Werror', env=dict(base, YCXX_NO_DAEMON='1'))
+        check_promotion(final, events, ('Build', 'TuFront'))
+        final, events = warning_trace()
+        check(final['exit_status'] == 0 and f'warning: {warning_message}' in final.get('diagnostics', ''),
+              f'the same source compiles with a warning: {final}')
+        check(all('errors' not in event for event in events.values()), 'an ordinary warning is not an error origin')
+        final, events = warning_trace('-Werror')
+        check(events.get('Build', {}).get('outcome') == 'reused', 'promotion reuses the same build')
+        check_promotion(final, events, ('Build',))
+        final, events = warning_trace('-Werror', '-Wno-multichar')
+        check(final['exit_status'] == 0 and not final.get('diagnostics'), f'suppression applies before promotion: {final}')
+        check(events.get('Build', {}).get('outcome') == 'reused' and 'errors' not in events.get('Build', {}),
+              'a cached warning is no longer an error origin when suppressed')
+
         header = scope / 'diagnostic.h'
         diagnostic.write_text('#include "diagnostic.h"\n')
         header.write_text('\ninline int f() {\n  return missing;\n}\n')
@@ -164,10 +198,26 @@ def main(ycxx):
         header.write_text('/*\n\n */\n' + definition)
         traced_error('diagnostic.cpp', './diagnostic.h:4:29', abi_error,
                      ('Build', 'Tu', 'Lower'), '--target=x86_64-pc-linux-gnu', '-c')
-        absent = cxx('--trace-engine=json', '-fsyntax-only', 'absent.cpp')
+        missing_inputs = ('absent.cpp', './also-absent.cpp')
+        (scope / 'readable.cpp').write_text('int value = undeclared;\n')
+        args = ('-ffreestanding', '-fsyntax-only', missing_inputs[0], 'readable.cpp', missing_inputs[1])
+        absent = cxx('--trace-engine=json', *args)
         records = [json.loads(l) for l in absent.stderr.splitlines() if l.strip()]
-        check(absent.returncode == 1 and any(o.get('kind') == 'Build' and o.get('errors') == 'cannot read a source file\n' for o in records),
-              'a trace still shows a readable error when the source file is absent')
+        detail = next((o.get('errors', '') for o in records if o.get('kind') == 'Build'), '')
+        expected = [f"ycxx: error: cannot read '{path}'" for path in missing_inputs]
+        check(absent.returncode == 1 and all(line in detail.splitlines() for line in expected),
+              f'the trace identifies each unreadable input: {detail}')
+        check("readable.cpp:1:13: error: use of undeclared identifier 'undeclared'" in detail,
+              f'the trace still reports errors from readable inputs: {detail}')
+
+        cold = cxx(*args, env=dict(base, YCXX_NO_DAEMON='1'))
+        resident = cxx(*args)
+        check(cold.returncode == resident.returncode == 1 and cold.stderr == resident.stderr and
+              all(line in cold.stderr.splitlines() for line in expected),
+              f'cold and resident builds name the same unreadable inputs: {cold.stderr} / {resident.stderr}')
+        pp = cxx('-E', *missing_inputs)
+        check(pp.returncode == 1 and pp.stderr.splitlines() == expected,
+              f'preprocessor-only diagnostics use the same headline: {pp.stderr}')
 
         st = ctl('status')
         fields = dict(l.split(': ', 1) for l in st.stdout.splitlines() if ': ' in l and not l.startswith('retained_by_kind'))

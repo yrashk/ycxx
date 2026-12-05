@@ -6,6 +6,7 @@ import select
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from lsp import Editor
 from process import Env
@@ -23,6 +24,18 @@ static_assert(choose(0) == 2);
 """
 AMBIGUOUS = 'void choose(int, long);\nvoid choose(long, int);\nvoid f() { choose(0, 0); }\n'
 SYNTAX = "auto tag() { return 'az'; }\nstruct Record { int value; }\n"
+POLICIES_INCLUDE = Path(__file__).resolve().parents[2] / 'packages' / 'ycxx-policies' / 'include'
+POLICY_BUDGET = '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+struct Send;
+using One = fx::set<fx::at_most<Send, 1>>;
+[[=fx::trusted_contract<One>{}]] int send(int) noexcept;
+[[=fx::contract<One>{}]] int run(int n) noexcept {
+  send(n);
+  return send(n);
+}
+'''
 
 
 def terminal(env, args, **variables):
@@ -95,6 +108,10 @@ def command_line(env):
     assert status == 1 and text == syntax, text
     status, text = terminal(env, flags, NO_COLOR='1')
     assert status == 1 and text == syntax, text
+
+    flags = ('-ffreestanding', '-fsyntax-only', 'absent.cpp')
+    status, colored = terminal(env, flags)
+    assert status == 1 and colored == b"ycxx: \x1b[1;31merror\x1b[0m: cannot read 'absent.cpp'\n", colored
 
     (env.scope / 'number.hpp').write_text('\n' + HEADER)
     moved = compile_file('call.cpp')
@@ -184,6 +201,118 @@ def editor_snapshot(env):
     assert editor.finish() == 0
 
 
+def policy_budget(env):
+    scope = env.scope.resolve()
+    unit = scope / 'budget.cpp'
+    unit.write_text(POLICY_BUDGET)
+    flags = ['-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
+    status, output = terminal(env, ['-fsyntax-only', *flags, unit.name])
+    assert status == 1 and b'\x1b[1;31merror' in output and b'up to 2 times' in output, output
+    assert b'\x1b[1;36mnote' in output and b'\x1b[1;32mhelp' in output, output
+
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name,
+        'arguments': ['c++', *flags, '-c', unit.name, '-o', 'budget.o'],
+    }]))
+    editor = Editor(env, scope)
+    editor.open(unit, POLICY_BUDGET)
+    report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                         m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                         'structured diagnostics for the effect budget')
+    [diagnostic] = report['params']['diagnostics']
+    assert diagnostic['code'] == 'policy.effect_budget', diagnostic
+    assert 'at most 1 use' in diagnostic['message'] and 'up to 2 times' in diagnostic['message'], diagnostic
+    assert diagnostic['range'] == {'start': {'line': 7, 'character': 9}, 'end': {'line': 7, 'character': 16}}, diagnostic
+    assert [note['location']['range']['start']['line'] for note in diagnostic['relatedInformation']] == [5, 6], diagnostic
+    editor.change(unit, POLICY_BUDGET.replace('  send(n);\n', ''), 2)
+    assert editor.diagnostics(unit, 2, 'effect budget after removing the extra call') == []
+    assert editor.finish() == 0
+
+
+def editor_quick_fix(env):
+    scope = env.scope.resolve()
+    editor = Editor(env, scope, capabilities={
+        'workspace': {'workspaceEdit': {'documentChanges': True}},
+        'textDocument': {'codeAction': {'codeActionLiteralSupport': {'codeActionKind': {'valueSet': ['quickfix']}}}},
+    })
+    assert editor.capabilities.get('codeActionProvider'), editor.capabilities
+    unit = scope / 'repair.cpp'
+
+    def diagnostics(version):
+        message = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                              m['params']['uri'] == unit.as_uri() and m['params']['version'] == version,
+                              'diagnostics for the current edit')
+        return message['params']['diagnostics']
+
+    def actions(diagnostic, kind='quickfix'):
+        request = editor.request('textDocument/codeAction', {
+            'textDocument': {'uri': unit.as_uri()}, 'range': diagnostic['range'],
+            'context': {'diagnostics': [diagnostic], 'only': [kind]},
+        })
+        reply = editor.wait(lambda m: m.get('id') == request, 'quick fixes for the selected diagnostic')
+        return reply['result']
+
+    line = 'struct Record { /* 🌱 */ int value; }'
+    editor.open(unit, line + '\r\n')
+    [original] = diagnostics(1)
+    assert actions(original, kind='source.fixAll') == []
+
+    changed = '\r\n' + line + '\r\n'
+    editor.change(unit, changed, 2)
+    [moved] = diagnostics(2)
+    assert actions(original) == []
+    [action] = actions(moved)
+    assert action['kind'] == 'quickfix' and action['diagnostics'] == [moved], action
+    [document] = action['edit']['documentChanges']
+    assert document['textDocument'] == {'uri': unit.as_uri(), 'version': 2}, document
+    [edit] = document['edits']
+    at = {'line': 1, 'character': len(line.encode('utf-16-le')) // 2}
+    assert edit == {'range': {'start': at, 'end': at}, 'newText': ';'}, edit
+    source = changed.splitlines(keepends=True)
+    position = edit['range']['start']
+    row = position['line']
+    offset = position['character'] * 2
+    encoded = source[row].encode('utf-16-le')
+    source[row] = (encoded[:offset] + edit['newText'].encode('utf-16-le') + encoded[offset:]).decode('utf-16-le')
+    editor.change(unit, ''.join(source), 3)
+    assert diagnostics(3) == []
+    assert actions(moved) == []
+
+    editor.change(unit, '#define RECORD struct Record { int value; }\nRECORD\n', 4)
+    [macro] = diagnostics(4)
+    assert actions(macro) == []
+
+    # The real path's unsaved text wins in the shared overlay. Its edit cannot target the
+    # alias's differently edited buffer, even though both have the same document version.
+    real = scope / 'z-source.cpp'
+    real.write_text('int saved;\n')
+    unit = scope / 'a-alias.cpp'
+    unit.symlink_to(real.name)
+    editor.open(real, line + '\n')
+    editor.open(unit, 'int unrelated_identifier = 3;\n')
+    [conflicting] = diagnostics(1)
+    assert actions(conflicting) == []
+
+    editor.change(unit, line + '\n', 2)
+    [reconciled] = diagnostics(2)
+    [action] = actions(reconciled)
+    [document] = action['edit']['documentChanges']
+    assert document['textDocument'] == {'uri': unit.as_uri(), 'version': 2}, document
+
+    # A remembered command can compile another spelling of a file for which only the real path
+    # is open. The source of that diagnostic is the saved file, though its URI is the buffer's.
+    unit = scope / 'remembered.cpp'
+    unit.write_text('struct Saved {}\n')
+    alias = scope / 'build-name.cpp'
+    alias.symlink_to(unit.name)
+    status, _, error = env.cxx(['-ffreestanding', '-fsyntax-only', alias.name], scope, env.daemon)
+    assert status == 1 and b"expected ';'" in error, error
+    editor.open(unit, 'int unrelated_identifier = 3;\n')
+    [saved] = diagnostics(1)
+    assert actions(saved) == []
+    assert editor.finish() == 0
+
+
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
@@ -196,6 +325,8 @@ def main():
             command_line(env)
             editor_snapshot(env)
             instantiation_paths(env)
+            editor_quick_fix(env)
+            policy_budget(env)
     finally:
         env.close()
 

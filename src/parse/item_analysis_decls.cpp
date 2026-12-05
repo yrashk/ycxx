@@ -53,6 +53,13 @@ auto Program::is_complete(EntityId c, u32 item, bool body, bool own) -> bool {
     const sema::ClassRec* r = instantiate_member_class(c, item);
     return r && r->defined;
   }
+  // A member class template's specialization named in a complete-class context of a class that
+  // contains the template's class ([class.mem.general]/8): its definition comes before the
+  // closing brace, so it is instantiated there, as a nested class is complete there.
+  if (templ != EntityId::none && (own || body))
+    if (const auto o = class_items_.find(std::to_underlying(w_->entities.rec(templ).scope));
+        o != class_items_.end() && o->second >= item && o->second <= last_member(item))
+      item = last_member(item);
   ensure_declared(c, item);  // its definition, if an earlier item has it
   if (templ != EntityId::none) specializations_before(c, item);
   auto it = class_items_.find(std::to_underlying(c));
@@ -407,7 +414,8 @@ auto AtItem::members_before(u32 cls_item, u32 limit, EntityId owner, ast::NameId
                                   ? p_->class_member_sema(m, owner)
                                   : p_->item_sema(m).value;
     for (const ast::DeclSema& d : p_->world().ins.seqs.elements(ms.decls)) {
-      if (d.entity == EntityId::none || (d.flags & sema::decl_flag::friend_) ||
+      // A partial specialization is not found by name lookup ([temp.spec.partial.general]/7).
+      if (d.entity == EntityId::none || (d.flags & (sema::decl_flag::friend_ | sema::decl_flag::partial)) ||
           (d.kind == ast::DeclKind::class_ &&
            (owner == EntityId::none || p_->world().entities.rec(d.entity).scope != owner)) ||
           p_->world().entities.rec(d.entity).name != name || p_->scoped_enumerator(d))
@@ -532,6 +540,8 @@ auto ItemAnalysis::analyse() -> void {
       unnamed_nested_class_member();
     } else if (member && p_->named_nested_class(k_)) {
       class_definition();
+    } else if (member && p_->member_class_template(k_)) {
+          class_definition();  // a member class template ([temp.mem]/1)
     } else if (member) {
       unsupported_token(it_->declaration_begin());  // nested classes
       bad();
@@ -573,6 +583,7 @@ auto ItemAnalysis::declaration() -> void {
     ps_.skip_attributes(&leading_attributes, Parser::attr_std | Parser::attr_gnu, &annotations);
   }
   ps_.set_linkage(lang);
+  if (it_->explicit_instantiation) return explicit_instantiation();
   // `template<>`: an explicit specialization ([temp.expl.spec]) of a template or its member.
   if (ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less && ps_.kind(2) == Tk::greater) {
     if (ps_.kind(3) == Tk::kw_template) {
@@ -887,11 +898,11 @@ auto ItemAnalysis::declaration() -> void {
     }, d);
     if (spec.is_typedef) d = ps_.declarator(spec.type, false, spec.is_typedef);
     // An abbreviated function template ([dcl.fct]/22), a function's declarator. Not yet (#286):
-    // with other declarators, or a member of a class template defined outside it, whose own
-    // head is a second one.
+    // with other declarators.
+    const bool second_head = std::exchange(second_head_invented_, false);
     if (abbreviated && d.ok) {
       const bool function = d.function;
-      if (!function || ps_.is(Tk::comma) || declarators > 0 || two_heads_ || (template_ && d.qualified)) {
+      if (!function || ps_.is(Tk::comma) || declarators > 0) {
         if (function) s_.diag(d.name_at, Diag::not_supported, Tk::kw_auto);
         else s_.diag(d.name_at, Diag::auto_not_allowed);
         s_.settle_type_access(EntityId::none);
@@ -900,6 +911,7 @@ auto ItemAnalysis::declaration() -> void {
         ps_.skip_to_semi();
         return;
       }
+      if (second_head) abbreviated_second_head();
       template_ = true;
     }
     ps_.consteval_parameter_defaults = saved_defaults;
@@ -1461,6 +1473,100 @@ auto ItemAnalysis::alias_template(NameId name, u32 at, QualType type) -> bool {
   return true;
 }
 
+auto ItemAnalysis::explicit_instantiation() -> void {
+  const bool definition = !ps_.accept(Tk::kw_extern);
+  const u32 at = ps_.pos();
+  ps_.bump();  // `template`
+  // A class's (#315), and a constructor's or destructor's, are not supported yet.
+  if (Parser::is_class_key(ps_.kind()) || !ps_.starts_declaration()) {
+    s_.diag(at, Diag::not_supported, Tk::kw_template);
+    return bad();
+  }
+  s_.defer_type_access = true;
+  ps_.template_ids_in_declarators = true;
+  const DeclSpec spec = ps_.decl_specifiers();
+  const parse::Declarator d = spec.ok ? ps_.declarator(spec.type, false, false) : parse::Declarator{};
+  s_.settle_type_access(EntityId::none);
+  if (!spec.ok || !d.ok || !d.named) {
+    bad();
+    ps_.skip_to_semi();
+    return;
+  }
+  // [temp.explicit]/3: no storage class but thread_local, and not inline, constexpr or consteval.
+  for (auto [given, keyword] : {std::pair{spec.is_static, Tk::kw_static}, {spec.is_extern, Tk::kw_extern},
+                                {spec.is_typedef, Tk::kw_typedef}, {spec.is_inline, Tk::kw_inline},
+                                {spec.is_constexpr, Tk::kw_constexpr}, {spec.is_consteval, Tk::kw_consteval},
+                                {spec.is_constinit, Tk::kw_constinit}})
+    if (given) {
+      s_.diag(spec.begin, Diag::explicit_instantiation_specifier, keyword);
+      return bad();
+    }
+  // A variable's, and a function's through a namespace qualifier, are not supported yet (#315).
+  if (!d.function || (d.qualified && !d.scope.type)) {
+    s_.diag(d.name_at, Diag::not_supported, Tk::kw_template);
+    return bad();
+  }
+  if (it_->has_body()) {
+    s_.diag(d.name_at, Diag::explicit_instantiation_body);
+    return bad();
+  }
+  EntityId entity = EntityId::none;
+  if (d.qualified) {
+    // `R X<A>::f(P)`: the member function of the class template specialization, whose
+    // definition is its class template's member's ([temp.explicit]/1). A member template's is
+    // not supported yet (#315).
+    const QualType t = *d.scope.type;
+    if (!s_.types().is_class(t) || d.template_args) {
+      s_.diag(d.qualifier_at, Diag::not_supported, Tk::kw_template);
+      return bad();
+    }
+    if (!s_.require_complete(t, d.qualifier_at)) return bad();
+    const EntityId cls = s_.types().class_of(t);
+    const sema::ClassRec* cr = p_->classes_.find(cls);
+    if (!cr || s_.world().entities.rec(cls).templ == EntityId::none) {
+      s_.diag(d.qualifier_at, Diag::not_a_template, s_.world().entities.rec(cls).name);
+      return bad();
+    }
+    for (const sema::MemberDeclRec& r : cr->members)
+      if (r.name == d.name && r.is_function && !r.is_template && s_.types().canonical(r.type) == s_.types().canonical(d.type))
+        entity = r.entity;
+    if (entity == EntityId::none) {
+      s_.diag(d.name_at, Diag::no_member_declared, d.name, t);
+      return bad();
+    }
+  } else {
+    // `R f<A>(P)` or `R f(P)`: the specialization of the function template it can be, the most
+    // specialized of several ([temp.explicit]/8, [temp.deduct.decl]).
+    sema::Templates t = s_.templates();
+    const std::vector<ast::TemplateArg> given = d.template_args.value_or(std::vector<ast::TemplateArg>{});
+    std::vector<std::pair<ast::DeclSema, std::vector<ast::TemplateArg>>> found;
+    for (DeclId p : q_.visible_decls(d.name))
+      if (auto ds = p_->decl_sema(p); ds && ds->kind == ast::DeclKind::function && (ds->flags & sema::decl_flag::template_) &&
+                                      std::ranges::none_of(found, [&](const auto& f) { return f.first.entity == ds->entity; }))
+        if (auto a = t.deduce_declaration(*ds, d.type, given)) found.push_back({*ds, std::move(*a)});
+    if (found.empty()) {
+      s_.diag(d.name_at, Diag::no_template_matches, d.name);
+      return bad();
+    }
+    const std::size_t n = s_.types().rec(d.type).params.size();
+    auto best = std::ranges::find_if(found, [&](const auto& f) {
+      return std::ranges::all_of(found, [&](const auto& g) { return &f == &g || t.more_specialized(f.first, g.first, n); });
+    });
+    if (best == found.end()) {
+      s_.diag(d.name_at, Diag::ambiguous_specialization, d.name);
+      return bad();
+    }
+    entity = s_.specialization(best->first, best->second, d.type);
+  }
+  if (!ps_.expect(Tk::semi)) return bad();
+  // An explicitly specialized one is not instantiated: the explicit instantiation names the
+  // specialization and has no effect ([temp.expl.spec]/1, [temp.explicit]/7).
+  if (p_->explicitly_specialized(entity, k_)) return;
+  p_->explicitly_instantiated(entity, k_, definition);
+  // A definition instantiates it here, used or not ([temp.explicit]/1).
+  if (definition) s_.demands.push_back({entity, ast::Loc{s_.item(), at}});
+}
+
 auto ItemAnalysis::deduction_guide() -> void {
   if (explicit_ || two_heads_) {
     s_.diag(0, Diag::not_supported, Tk::kw_template);
@@ -1613,7 +1719,7 @@ auto ItemAnalysis::concept_definition() -> void {
   p_->declared(sem, k_);
 }
 
-auto ItemAnalysis::class_template_decl(NameId name, bool definition) -> ast::DeclSema {
+auto ItemAnalysis::class_template_decl(NameId name, bool definition, EntityId owner) -> ast::DeclSema {
   std::vector<ast::TemplateParamSema> head = s_.template_scopes.back();
   // [temp.param]/14: in a class template's head, the parameters after one with a default
   // argument have default arguments.
@@ -1626,7 +1732,8 @@ auto ItemAnalysis::class_template_decl(NameId name, bool definition) -> ast::Dec
     defaulted = defaulted || p.has_default;
   }
   if (!pack_last(head)) s_.diag(0, Diag::pack_not_last);
-  sema::EntityRec t{sema::EntityKind::class_template, name, {}, LangLinkage::cxx, ast::Linkage::external, {}, ns_entity()};
+  sema::EntityRec t{sema::EntityKind::class_template, name, {}, LangLinkage::cxx, ast::Linkage::external, {},
+                    owner != EntityId::none ? owner : ns_entity()};
   t.head = head_fp(head);
   EntityId templ = s_.world().entities.entity(t);
   std::vector<ast::TemplateArg> own = sema::Templates(s_.world(), p_->classes_).own_args(head);
@@ -1947,7 +2054,8 @@ auto ItemAnalysis::class_definition() -> void {
       s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_template);
       return bad();
     }
-    if (!ps_.template_head(0)) return bad();
+    // A member class template's head is one level inside its class's ([temp.mem]/1).
+    if (!ps_.template_head(nested ? u16(p_->enclosing_heads(k_).size()) : 0)) return bad();
     head_requires_clause();
     template_ = true;
   }
@@ -2106,6 +2214,21 @@ auto ItemAnalysis::class_definition() -> void {
     if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
     record_alignment();
     return;
+  }
+  // A member class template defined in its class ([temp.mem]/1). A template-head before a qualified
+  // class-head instead belongs to the enclosing class template: `template<class T> class
+  // O<T>::I { … }` defines a member class outside it, below.
+  if (nested && template_) {
+    if (alignment || td) {
+      s_.diag(at, Diag::not_supported, Tk::kw_template);
+      return bad();
+    }
+    const auto read_member_bases = [&] {
+      if (!read_bases()) return false;
+      if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
+      return true;
+    };
+    return member_class_template_definition(key, name, name_at, owner, is_final, bases, read_member_bases);
   }
   if (member_class) {
     record_alignment();
@@ -2302,6 +2425,41 @@ auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, Ent
     }
   } while (ps_.accept(Tk::comma));
   if (!ps_.expect(Tk::semi)) bad();
+}
+
+auto ItemAnalysis::member_class_template_definition(Tk key, NameId name, u32 name_at, EntityId owner, bool is_final,
+                                                    std::vector<sema::BaseRec>& bases,
+                                                    std::function_ref<bool()> read_bases) -> void {
+  if (name == s_.world().entities.rec(owner).name) {  // [class.mem.general]
+    s_.diag(name_at, Diag::member_named_as_class, name);
+    return bad();
+  }
+  ast::DeclSema sem = class_template_decl(name, true, owner);
+  // [basic.scope.scope]/4, [temp.pre]/7: no other member of its class has its name; an earlier
+  // declaration of the same template may ([temp.mem]/1, `template<class U> struct M;`).
+  if (const auto prior = q_.earlier_member(name);
+      prior && !(prior->kind == ast::DeclKind::class_ && (prior->flags & sema::decl_flag::template_) &&
+                 prior->entity == sem.entity)) {
+    s_.diag(name_at, Diag::conflicting_declaration, name);
+    return bad();
+  }
+  sem.is_final = is_final;
+  if (!set_member_class_access(sem, name, name_at)) return bad();
+  s_.own.push_back({name, sem});
+  // In a specialization of the enclosing class template, the member template's pattern is the
+  // definition's: its bases and current instantiation are the ones recorded there (#340).
+  if (!record_class_key(sem.entity, key, name_at) || (!inst_ && !read_bases()) || !class_declared(sem, key, name_at))
+    return bad();
+  if (!inst_) {
+    if (!bases.empty()) p_->set_bases(s_.types().class_of(sem.type), std::move(bases));
+    p_->current_instantiation(s_.types().class_of(sem.type), k_, sem);
+  }
+  // A template declaration declares one entity: no declarators follow it ([temp.pre]/5).
+  ps_.seek(it_->brace_end);
+  ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
+  q_.own_class_complete = true;
+  if (ps_.at_end()) ps_.expect_class_semicolon();  // the `;` is missing; the definition stands
+  else if (!ps_.expect(Tk::semi)) bad();
 }
 
 static bool contains_function_type(const sema::Types& types, QualType t) {
@@ -2712,10 +2870,6 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
     if (scoped || !definition || (p_->in_class(k_) && cls == EntityId::none) || td ||
         !(ps_.is(Tk::l_brace) || ps_.is(Tk::colon))) {
       s_.diag(ps_.pos(), Diag::expected_unqualified_id);
-      return bad();
-    }
-    if (after_attributes < it_->end && p_->region().tokens[after_attributes].kind != Tk::semi) {
-      unsupported_token(after_attributes);
       return bad();
     }
   }
@@ -3182,6 +3336,12 @@ auto ItemAnalysis::member_declaration() -> void {
     ps_.skip_to_semi();
     return;
   }
+  const bool class_name_only = Parser::is_class_key(ps_.kind()) &&
+                               ps_.kind(ps_.past_attributes(1)) == Tk::identifier &&
+                               ps_.kind(ps_.past_attributes(1) + 1) == Tk::semi;
+  // `template<…> class-key identifier ;` declares a member class template ([temp.mem]/1).
+  if (member_template_ && class_name_only && p_->local_class_item(k_) == items::none)
+    return member_class_template_declaration(ce);
   // `class-key identifier ;` declares a member class ([class.nest], [dcl.type.elab]/3).
   if (!member_template_ && Parser::is_class_key(ps_.kind()) &&
       ps_.kind(ps_.past_attributes(1)) == Tk::identifier && ps_.kind(ps_.past_attributes(1) + 1) == Tk::semi)
@@ -3249,7 +3409,7 @@ auto ItemAnalysis::member_declaration() -> void {
   }
   const bool bare_explicit = ps_.is(Tk::kw_explicit) && ps_.kind(1) != Tk::l_paren;
   if (!bare_explicit && !ps_.conversion_id_ahead() &&
-      !Parser::starts_decl_specifier(ps_.kind()) && !ps_.starts_declaration()) {
+      !Parser::starts_decl_specifier(ps_.kind()) && !ps_.starts_declaration(/*statement=*/false, /*member=*/true)) {
     s_.diag(ps_.pos(), lex::is_keyword(ps_.kind()) || ps_.is(Tk::l_square) || ps_.is(Tk::coloncolon) || ps_.is(Tk::tilde)
                            ? Diag::not_supported
                            : Diag::expected_declaration,
@@ -3358,6 +3518,7 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
   if (alignment) p_->field_alignment_specifiers_.try_emplace(k_, alignment->specifiers);
   const bool shared_overlap = layout_attribute(p_->region(), it_->begin, ps_.index(),
                                                LayoutAttributes::leading_affecting_layout, applied, "no_unique_address");
+  if (!inst_) p_->unnamed_bit_fields_.erase(k_);
   do {
     const bool conversion = ps_.conversion_id_ahead();
     if (spec.explicit_at) {
@@ -3378,21 +3539,37 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       s_.diag(ps_.pos(), Diag::missing_type_specifier);
       return bad();
     }
+    // `T : width` declares an unnamed bit-field ([class.bit]/2), which is not a member.
+    if (!conversion && ps_.is(Tk::colon)) {
+      if (alignment) {
+        s_.diag(alignment->at, Diag::attributes_not_allowed);
+        return bad();
+      }
+      if (fields_only || !unnamed_bit_field(spec, c.entity)) return bad();
+      continue;
+    }
     using enum Parser::NamedExceptionSpec;
     auto exception = class_member;
     if (p_->defaulted_body(k_)) exception = defaulted_assignment;
     else if (member_template_) exception = member_template;
     else if (!inst_ && s_.template_scopes.empty()) exception = deferred_class_member;
     auto array_bounds = Parser::MemberArrayBounds::none;
-    if (!spec.is_static && !member_template_ && !conversion && s_.templated())
+    // A static data member's bound too (`<mdspan>`'s `__statics[sizeof...(E) + 1]`, #209).
+    if (!member_template_ && !conversion && s_.templated())
       array_bounds = p_->named_nested_class(it_->parent) ? Parser::MemberArrayBounds::nested_layout
                                                        : Parser::MemberArrayBounds::sizeof_type;
     parse::Declarator d;
     const bool own_head = member_template_;
     const bool abbreviated = abbreviated_declarator(own_head, [&] {
       const Parser::GccSignatureScope spelling{ps_, member_template_};
-      return ps_.declarator(spec.type, /*abstract=*/false, /*typedef_=*/false, conversion, exception,
-                            /*defer_ref_check=*/true, /*reject_parameter_defaults=*/false, array_bounds);
+      const auto saved_object =
+          std::exchange(ps_.member_object_class, spec.is_static ? std::nullopt : std::optional(ast::without_cv(c.type)));
+      const bool saved_static = std::exchange(ps_.static_member_declarator, spec.is_static);
+      auto result = ps_.declarator(spec.type, /*abstract=*/false, /*typedef_=*/false, conversion, exception,
+                                   /*defer_ref_check=*/true, /*reject_parameter_defaults=*/false, array_bounds);
+      ps_.static_member_declarator = saved_static;
+      ps_.member_object_class = saved_object;
+      return result;
     }, d);
     // An abbreviated member function template ([dcl.fct]/22, [temp.mem]): one declarator, a
     // function's, neither virtual nor a conversion function.
@@ -3680,6 +3857,11 @@ auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, E
   };
   const auto type = s_.types().builtin_of(d.type);
   const auto size = type ? s_.world().target[*type].size : 0;
+  // An unnamed bit-field shall not be cv-qualified ([class.bit]/2, CWG2229).
+  if (!d.named && sema::Types::cv(s_.types().canonical(d.type)) != sema::Cv::none) {
+    s_.diag(ps_.pos(), Diag::unnamed_bit_field_cv);
+    return std::nullopt;
+  }
   if (d.name_at != d.begin || d.template_args || member_template_ || spec.is_static || !q_.defining_bases(owner).empty() ||
       p_->class_rec_is_union(it_->parent) || record.template_depth != 0 || record.specialization ||
       sema::Types::cv(s_.types().canonical(d.type)) != sema::Cv::none ||
@@ -3695,22 +3877,46 @@ auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, E
   std::optional<ConstId> v;
   if (s_.types().is_integral(e.type())) v = sema::Evaluator(s_, q_).evaluate(e).value;
   auto& values = s_.world().values;
-  u64 width = v && values.rec(*v).kind == sema::ValueKind::integer && !values.rec(*v).wide ? values.rec(*v).bits : 0;
-  if (width == 0 || width > 255) {
-    s_.diag(at, Diag::bit_field_width);
+  const bool known = v && values.rec(*v).kind == sema::ValueKind::integer && !values.rec(*v).wide;
+  const u64 width = known ? values.rec(*v).bits : 0;
+  // Only an unnamed bit-field can have width zero ([class.bit]/1).
+  if (!known || (width == 0 && d.named) || width > 255) {
+    s_.diag(at, d.named ? Diag::bit_field_width : Diag::unnamed_bit_field_width);
     return std::nullopt;
   }
   if (ps_.is(Tk::equal) || ps_.is(Tk::l_brace)) {
-    s_.diag(ps_.pos(), Diag::bit_field_initializer);
+    // [class.mem.general]/10: only a data member has a default member initializer.
+    s_.diag(ps_.pos(), d.named ? Diag::bit_field_initializer : Diag::unnamed_bit_field_initializer);
     return std::nullopt;
   }
   if (width > u64(size * 8)) {
+    // GCC names an unnamed one `<anonymous>`; Clang warns only for a named one.
     if (s_.compatibility() == ast::Compatibility::gcc)
-      s_.diag(d.name_at, Diag::bit_field_excess_width, s_.world().entities.rec(owner).name, d.name);
-    else if (s_.compatibility() == ast::Compatibility::clang)
+      s_.diag(d.name_at, Diag::bit_field_excess_width, s_.world().entities.rec(owner).name,
+              d.named ? d.name : s_.ins().names.intern("<anonymous>"));
+    else if (s_.compatibility() == ast::Compatibility::clang && d.named)
       s_.diag(d.name_at, Diag::bit_field_truncated_width, d.name, width, size * 8);
   }
   return u8(width);
+}
+
+// An unnamed bit-field ([class.bit]/2): its declared type and width, for the layout of the class.
+auto ItemAnalysis::unnamed_bit_field(const DeclSpec& spec, EntityId owner) -> bool {
+  parse::Declarator d;
+  d.type = spec.type;
+  d.begin = d.name_at = ps_.pos();
+  // GCC accepts a cv-qualified one, which CWG2229 makes ill-formed: in GCC mode the qualifiers go.
+  if (s_.compatibility() == ast::Compatibility::gcc) d.type = sema::Types::unqualified(s_.types().canonical(d.type));
+  if (spec.is_inline || spec.is_constexpr || spec.is_consteval || spec.virtual_at) {
+    s_.diag(spec.begin, Diag::bit_field_declaration);
+    return false;
+  }
+  const auto width = bit_field(spec, d, owner);
+  if (!width) return false;
+  const auto size = s_.world().target[*s_.types().builtin_of(d.type)].size;
+  const u8 bit_width = u8(std::min(int(*width), size * 8));
+  p_->unnamed_bit_fields_[k_].push_back({u32(decls_.size()), d.type, bit_width, *width != bit_width ? *width : u8(0)});
+  return true;
 }
 
 auto ItemAnalysis::friend_declaration() -> void {
@@ -3753,7 +3959,8 @@ auto ItemAnalysis::friend_declaration() -> void {
   bool friend_template = false;
   std::optional<Parser::ClauseDepthScope> clause_depth;
   if (ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less && !friend_at &&
-      (p_->namespace_class_friend(k_) || p_->namespace_class_template_friend(k_))) {
+      (p_->namespace_class_friend(k_) || p_->namespace_class_template_friend(k_) ||
+       (definition && p_->member_class_template_friend(k_)))) {
     const u32 head_at = ps_.pos();
     const u16 depth = u16(p_->enclosing_heads(k_).size());
     if (!ps_.template_head(depth)) return bad();
@@ -3780,7 +3987,8 @@ auto ItemAnalysis::friend_declaration() -> void {
   if (ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less && !definition && !friend_at) return friend_class_template();
   // A class template's friend classes are analysed again in each specialization, with its
   // arguments; a friend function it declares without defining is not supported yet (#259).
-  if (ps_.is(Tk::kw_template) || (templated && definition && !p_->namespace_class_template_friend(k_))) {
+  if (ps_.is(Tk::kw_template) ||
+      (templated && definition && !p_->namespace_class_template_friend(k_) && !p_->member_class_template_friend(k_))) {
     s_.diag(friend_at.value_or(ps_.pos()), Diag::not_supported, Tk::kw_friend);  // in or of a template (#259)
     return bad();
   }
@@ -3878,12 +4086,10 @@ auto ItemAnalysis::friend_declaration() -> void {
     return bad();
   }
   if (defaulted_comparison) {
-    // A class template's defaulted comparison is not done yet (#295).
-    if (templated) {
-      s_.diag(d.name_at, Diag::not_supported, Tk::kw_default);
-      return bad();
-    }
-    if (!defaulted_comparison_ok(d, types.class_type(p_->class_entity(it_->parent)), false)) return bad();
+    // In a class template, the pattern's parameters are the current instantiation's, and each
+    // specialization checks its own (#295).
+    const EntityId owner = inst_ ? inst_->spec : p_->class_entity(it_->parent);
+    if (!defaulted_comparison_ok(d, types.class_type(owner), false)) return bad();
     // [dcl.fct.def.default]: implicitly constexpr; constexpr-suitable or not, a call is
     // constant only when its subobject comparisons are ([expr.const]).
     if (!spec.is_consteval) spec.is_constexpr = true;
