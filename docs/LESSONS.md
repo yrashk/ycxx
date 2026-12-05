@@ -1641,6 +1641,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
+  bug was silent: a class with virtual bases dropped its virtual bases' empty subobjects as a
+  member, so a later `[[no_unique_address]] E` shared an address and nothing failed. The fix
+  needed two views of one class, as a base and as a complete object. One probe printing sizes
+  and offsets under GCC, Clang and ycxx in each mode found 11 of 19 classes wrong in minutes.
+  The test then became one macro that measures every class, expanded in the test and in its
+  Clang or GCC peer, so each value is checked against whichever oracle runs it.
+  - Do: for a layout change, measure the same classes in the test and its peer and compare them
+    all, instead of writing down offsets for one target.
+  - Do: when a layout fact differs between a class as a base and as a complete object, test it as
+    a member, an array element, a `[[no_unique_address]]` member and a base.
+  - Learned on #2542.
+
 - **A broad gate can hide a wider gap than the issue that names it.** #1780 listed "the implicit
   copy assignment of classes with virtual bases" as its last step. The gate behind it,
   `layout_requires_virtual_support`, also refused the implicit assignment of every polymorphic
