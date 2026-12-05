@@ -237,6 +237,27 @@ auto ItemAnalysis::friend_function_template(const DeclSpec& spec, const parse::D
       s_.diag(d.name_at, Diag::constexpr_redeclared, d.name);
       return bad();
     }
+    if (d.qualified) {
+      // The function template's pattern defers its exception specification ([except.spec]/13).
+      // Compare known potentially-throwing and non-throwing declarations before granting access.
+      std::optional<bool> prior = types.rec(earlier->type).fn_noexcept;
+      if (const auto spec = p_->member_exceptions_.find(earlier->entity); spec != p_->member_exceptions_.end()) {
+        prior = true;
+        if (spec->second.condition_tokens) {
+          const auto pattern = p_->member_exception_patterns_.find(spec->second.item);
+          prior = pattern != p_->member_exception_patterns_.end() && pattern->second
+              ? pattern->second->nonthrowing : std::nullopt;
+        }
+      }
+      bool ok = true;
+      bool dependent = false;
+      const bool current = d.has_noexcept && ps_.noexcept_value(d.noexcept_condition, ok, &dependent);
+      if (!ok) return bad();
+      if (prior != (dependent ? std::nullopt : std::optional(current))) {
+        s_.diag(d.name_at, Diag::friend_template_exception_specification, d.name);
+        return bad();
+      }
+    }
     sem.entity = earlier->entity;
     sem.linkage = earlier->linkage;
     if (spec.is_inline) sem.flags |= sema::decl_flag::inline_;
@@ -247,7 +268,8 @@ auto ItemAnalysis::friend_function_template(const DeclSpec& spec, const parse::D
   decls_.push_back(sem);
   // [basic.lookup.argdep]/4 includes friends of associated classes. Clang excludes
   // a qualified friend template from this lookup.
-  if (!d.qualified || s_.compatibility() != ast::Compatibility::clang) p_->befriended_template_items_.insert(k_);
+  if (!d.qualified || s_.compatibility() != ast::Compatibility::clang)
+    p_->befriended_template_items_.insert_or_assign(k_, d.qualified);
   ps_.expect(Tk::semi);
 }
 

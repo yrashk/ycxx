@@ -26,10 +26,14 @@ int main() { return readers::value(0) + readers::value(0, 1) + other::value(0); 
 namespace Specifiers {
 template<class T> constexpr int read(T);
 template<class T> consteval int evaluate(T);
+template<class T> int safe(T) noexcept;
+template<class T> int safely(T) noexcept(true);
 }
 class Inconsistent {
   template<class T> friend int Specifiers::read(T); //! error
   template<class T> friend int Specifiers::evaluate(T); //! error
+  template<class T> friend int Specifiers::safe(T); //! error
+  template<class T> friend int Specifiers::safely(T) noexcept(false); //! error
 };
 
 namespace Original { template<class T> int read(T); }

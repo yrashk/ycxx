@@ -3236,9 +3236,16 @@ auto Sema::with_adl(Ex callee, NameId name, std::span<const Ex> args, bool depen
     if (prior == set.end()) {
       set.push_back(d);
       changed = true;
-    } else if (d.params != prior->params && default_count(d) > default_count(*prior)) {
-      *prior = d;
-      changed = true;
+    } else {
+      const bool more_function_defaults = d.params != prior->params && default_count(d) > default_count(*prior);
+      ast::DeclSema candidate = more_function_defaults ? d : *prior;
+      const ast::DeclSema& other = more_function_defaults ? *prior : d;
+      if ((candidate.flags & decl_flag::template_) && candidate.template_params != other.template_params)
+        candidate = with_template_defaults(candidate, std::span(&other, 1), w_->entities.rec(d.entity).scope);
+      if (more_function_defaults || candidate.template_params != prior->template_params) {
+        *prior = candidate;
+        changed = true;
+      }
     }
   };
   auto add = [&](bool at_instantiation) {
