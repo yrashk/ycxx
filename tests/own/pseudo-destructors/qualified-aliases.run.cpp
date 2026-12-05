@@ -1,0 +1,47 @@
+// #2121, [basic.lookup.qual.general]/4 and [expr.prim.id.dtor]
+// EXIT: 0
+using Size = decltype(sizeof(0));
+void* operator new(Size, void* address) noexcept { return address; }
+
+int evaluations;
+int destroyed;
+
+struct Scope { using Scalar = int; };
+using Left = int;
+using Right = int;
+
+namespace Objects {
+struct Item {
+  int value;
+  ~Item() { destroyed = destroyed * 10 + value; }
+};
+using Alias = Item;
+}
+
+struct Storage {
+  alignas(Objects::Item) unsigned char bytes[sizeof(Objects::Item)];
+};
+
+int* once(int& value) {
+  ++evaluations;
+  return &value;
+}
+
+template<class T> void destroy(T& value) { value.T::~T(); }
+
+int main() {
+  int first = 1;
+  once(first)->Scope::Scalar::~Scalar();
+  int second = 2;
+  second.Left::~Right();
+  int third = 3;
+  destroy(third);
+
+  Storage storage{};
+  auto* item = new (storage.bytes) Objects::Item{4};
+  item->Objects::Alias::~Alias();
+  item = new (storage.bytes) Objects::Item{5};
+  destroy(*item);
+
+  return evaluations == 1 && destroyed == 45 ? 0 : 1;
+}
