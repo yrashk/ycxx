@@ -1127,6 +1127,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     editing a compound gate. (`is_aggregate` looks at access since #2531.)
   - Learned on #2530.
 
+- **Reduce a header regression from a copy of the header, and require the one error alone.**
+  `<expected>`'s "IR is ill-formed" (#2564) did not reproduce in hand-written look-alikes of
+  `__swap_value_with_error` (union members, `construct_at`, try/catch, the lambda). A line delta
+  over a local copy of `core/expected.hpp` (`-fsyntax-only`, keep a removal only while the
+  ill-formed error is the only error) plus a few manual cuts got to seven lines: `if constexpr
+  (true)` in a member of a class template with a parameter `X& rhs`. That pointed straight at
+  #2140's import of every class reference parameter, which needed no build-by-build bisect.
+  - Do: delta-reduce from the real header in the scratchpad, with an oracle that rejects any other
+    error, before guessing at the shape.
+  - Learned on #2564.
+
 - **Look for an unused form before adding one.** #2511 needed IR paths to tell a class's direct
   nonvirtual `A` from its virtual `A`. The issue suggested indexing bases by position through the
   AST, the layout query and the interpreter. But `ir::Step::vbase` already existed, declared and
@@ -1144,6 +1155,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: probe `sizeof...` of the resulting class for 0, 1 and 3 elements before reading the
     failure as a special case.
   - Learned on #2518.
+
+- **A pack expansion's pattern can depend on its pack while no subexpression's value does.**
+  `<mdspan>`'s `extents<I, ((void)Ip, dynamic_extent)...>` names `Ip` only under a cast to `void`,
+  so neither the cast nor the comma was value-dependent, and the parser recorded no form for
+  either. A five-line probe that varied one operand at a time (`(Ip, 1)` passed, `((void)Ip, 1)`
+  and `(Ip, -1)` failed) separated the three causes before any code was read.
+  - Do: record an operator's dependent form whenever one of its operands has a form, not only
+    when its own value is dependent, and probe each operand shape of a failing argument alone.
+  - Learned on #209.
 
 - **An array's cv-qualifiers live on its elements, so reading them off the array finds none.**
   `rc<const T>` did not match `const char[2]` (#2513): deduction compared the cv of A's own type,

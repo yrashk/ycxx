@@ -3726,7 +3726,15 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   a class template specialization now has an external name for the mangler (`object_names` in
   `pipeline/back.cppm`, #1775). Test: `tests/own/dependent-operators/current-instantiation-members.run.cpp`
   (with a Clang peer).
-- Not yet: other calls, casts, conditionals and subscripts as operands (#209); the explicit-object pseudo-mutators,
+- A comma expression `(a, b)` is the `VDepOp` `op_comma` ([expr.comma]), and a C-style cast
+  `(T)e` is `op_construct` with one argument, which is what `T(e)` means ([expr.type.conv]/2).
+  A cast to `void`, and a comma, keep their form when an operand has one, although their value
+  does not depend on it (`((void)Ip, N)...` depends on the pack `Ip`).
+  `<mdspan>`'s `dextents` writes `extents<I, ((void)Ip, dynamic_extent)...>`. Their symbols are
+  `cm <expression> <expression>` and `cv <type> <expression>`, as Clang and GCC write them (#209).
+  Test: `tests/own/dependent-operators/comma-and-casts.run.cpp` (with a Clang peer).
+- Not yet: a negative literal such as `-1` as an operand, where Clang and GCC write different
+  symbols (#2600); other calls, other casts, conditionals and subscripts as operands (#209); the explicit-object pseudo-mutators,
   which need explicit object parameters ([#312](https://github.com/yrashk/ycxx/issues/312)).
 
 ## Enumeration-typed template parameters (#774)
@@ -8143,8 +8151,11 @@ the body. A non-generic lambda body uses its own evaluation context.
   `__unknown_token<T>.stop_possible()`. Reading it is diagnosed as not usable, and a virtual call
   on it as having a constexpr-unknown dynamic type (`tests/own/consteval/unknown-objects`).
 - The interpreter builds such a global object lazily (`Machine::unknown_global_object` and
-  `unknown_global_reference`). `Evaluator::evaluate` imports class reference parameters as opaque
-  referents.
+  `unknown_global_reference`). `Evaluator::evaluate` imports class parameters and class reference
+  parameters as opaque referents when the expression names them. In a class template's
+  definition, a parameter of the current instantiation has no object to import, so a condition
+  that names none of them, such as libycxx's `if constexpr (__cfg::exceptions)` beside an
+  `expected& __rhs`, no longer fails with "the IR is ill-formed here" (#2564).
 - A namespace-scope reference bound to such a class object, as in `Box<int>& ok = i;`, now has a
   constant initializer, its address (#367, `class-reference-binding.run.cpp`). A call through a
   namespace-scope closure object that is not `constexpr`, as in `auto ID = [](auto a) { return a; };`
