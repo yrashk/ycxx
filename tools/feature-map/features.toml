@@ -2044,6 +2044,11 @@ std = 'C++26'
 ftm = '__cpp_variadic_friend'
 detect = '\bfriend\s+[\w:<>]+\s*\.\.\.'
 status = 'missing'
+note = 'targeted cases cover expanded class access, independently sized friend packs, ignored non-class entries and rejection of an unlisted specialization'
+coverage_tests = ['own/variadic-friends/class-pack.run.cpp',
+                  'own/variadic-friends/independent-packs.run.cpp',
+                  'own/variadic-friends/mixed-and-empty.run.cpp',
+                  'own/variadic-friends/unlisted-specialization.reject.cpp']
 issues = [259]
 
 [[feature]]

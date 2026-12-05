@@ -2182,6 +2182,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     to that compiler only.
   - Learned on #2135 and #2155.
 
+- **Variadic friendship needs an access check after the expansion.** A compiler can parse
+  a friend pack without granting access to its elements, and a wrong rejection can occur
+  while parsing the friend declaration.
+  - Do: observe private state from multiple expanded friends, including packs of different
+    sizes. Check an unlisted specialization's diagnostic at the private access and verify that
+    adding it to the pack makes the program compile.
+  - Learned on #2319.
+
 - **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
   alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
   declared, the call reported "no matching function". A single candidate goes straight to
