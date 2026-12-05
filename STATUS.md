@@ -6750,8 +6750,11 @@ values, end to end; results match Clang's bit for bit.
   HFAs, structs and variadic callees, and `<math.h>`); 11 are XFAIL on other features (#25, #94,
   #117/#349, #196, #267, #291, #298, #307). Breaking HFA passing or the `lt` condition turns
   them red. `unit.aarch64`: the FP encodings against the Arm ARM. Five draft examples pass.
-- Not yet: the extended floating-point types (#351), floating non-type template parameters
-  (#317), `-ffast-math`-style options, and `<cmath>` (#349).
+- `_Float16` is a typedef-name the implementation declares for `Builtin::float16` where the
+  target has binary16, beside `__int128_t`, so the macOS SDK's `math.h` declarations of it
+  parse. Exact-match overloads on it resolve, and symbols spell it `DF16_` (#351).
+- Not yet: the extended floating-point types' values and conversions (#351), floating
+  non-type template parameters (#317), `-ffast-math`-style options, and `<cmath>` (#349).
 
 ## Generic lambdas, θ step 3 (#281, 2026-11-19)
 

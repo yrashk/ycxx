@@ -48,6 +48,7 @@ constexpr std::string_view spelling(Builtin b) {
       "char32_t", "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long",
       "unsigned long long", "__int128", "unsigned __int128", "float", "double", "long double"};
   static_assert(names.size() == std::to_underlying(Builtin::long_double) + 1);
+  if (b == Builtin::float16) return "_Float16";
   auto i = std::to_underlying(b);
   return i < names.size() ? names[i] : "<builtin>";
 }

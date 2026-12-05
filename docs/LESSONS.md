@@ -2434,3 +2434,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the reduction already fails there, fix the root cause, and write the test so that nothing else
     in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
   - Learned on #2443.
+
+- **A Linux XPASS does not clear a marker on macOS.** #2126 removed the XFAILs of
+  `draft/temp/temp.arg.general-1.accept.cpp` and `draft/over/over.ics.list-2.reject.cpp` because
+  they passed on Linux. Both include `<complex>`, which on macOS reaches the SDK's `math.h` and its
+  `_Float16` declarations, so main turned red on darwin-arm64 only. The local gates run on Linux
+  and could not see it.
+  - Do: when an XPASS test includes a system header, either wait for the PR's macos-arm64 job or
+    keep an `@darwin-arm64` marker with the macOS reason until that job passes.
+  - Learned on #351.

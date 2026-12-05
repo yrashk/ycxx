@@ -204,6 +204,7 @@ std::optional<std::string_view> builtin_code(ast::Builtin b) {
     case float_: return "f";
     case double_: return "d";
     case long_double: return "e";
+    case float16: return "DF16_";  // §5.1.5.2 <builtin-type> DF <number> _
     default: return std::nullopt;
   }
 }
