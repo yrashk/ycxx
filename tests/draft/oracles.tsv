@@ -33,8 +33,6 @@ basic.life-4	a5f802d56e07e8ab	clang	0
 basic.life-4	a5f802d56e07e8ab	gcc	0	
 basic.life-5	006cf4aa516c7b26	clang	0	
 basic.life-5	006cf4aa516c7b26	gcc	0	
-basic.link-1	15f77adbaa85ef19	clang	0	
-basic.link-1	15f77adbaa85ef19	gcc	0	
 basic.link-3	dc57f9aaa718d514	clang	1	1: redefinition of parameter 'x' ;; 4: functions that differ only in their return type cannot be overloaded ;; 6: redefinition of 'h' as different kind of symbol
 basic.link-3	dc57f9aaa718d514	gcc	1	1: redefinition of 'int x' ;; 4: ambiguating new declaration of 'int g()' ;; 6: 'namespace h { }' redeclared as different kind of entity
 basic.lookup.argdep-1	42ce062a27b72c27	clang	1	9: use of undeclared identifier 'f'; did you mean 'N::f'?
@@ -337,18 +335,8 @@ cpp.cond-1	1af707b0e89e9a18	clang	0
 cpp.cond-1	1af707b0e89e9a18	gcc	0	
 cpp.cond-2	66c48ff3237e8a50	clang	0	
 cpp.cond-2	66c48ff3237e8a50	gcc	0	
-cpp.module-2	bc6edd904b2de158	clang	1	2: unexpected preprocessing token '.' after module name, only ';' and '[' (start of attribute specifier sequence) are allowed
-cpp.module-2	bc6edd904b2de158	gcc	1	1: 'module' does not name a type
-cpp.module-3	378365ae760a65ff	clang	0	
-cpp.module-3	378365ae760a65ff	gcc	1	1: 'module' does not name a type
-cpp.module-4	0f25d4f65657c5c1	clang	0	
-cpp.module-4	0f25d4f65657c5c1	gcc	1	1: 'module' does not name a type
-cpp.module-5	93ccd2887d7341ff	clang	0	
-cpp.module-5	93ccd2887d7341ff	gcc	1	1: 'module' does not name a type
 cpp.pragma.op-1	41064bec28e97fd8	clang	0	
 cpp.pragma.op-1	41064bec28e97fd8	gcc	0	
-cpp.pre-1	09537c55af1d7958	clang	1	4: header file <string> (aka '~/.local/share/ycxx/toolchains/llvm-23.1.5/bin/../include/c++/v1/string') cannot be imported because it is not known to be a header unit ;; 5: 'squee' file not found
-cpp.pre-1	09537c55af1d7958	gcc	1	2: 'module' does not name a type ;; 3: 'module' does not name a type ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'string' was not declared in this scope ;; 4: 'import' does not name a type ;; 5: 'import' does not name a type ;; 6: 'import' does not name a type ;; 7: found ':' in nested-name-specifier, expected '::' ;; 7: 'import' does not name a type ;; 9: 'module' does not name a type ;; 13: 'import' does not name a type ;; 17: 'import' does not name a type ;; 19: 'import' does not name a type
 cpp.pre-2	5129173b3114c1b6	clang	1	2: module declaration must occur at the start of the translation unit ;; 2: module 'i' not found
 cpp.pre-2	5129173b3114c1b6	gcc	0	
 cpp.replace.general-2	520dab745f5a7f87	clang	0	
@@ -371,8 +359,6 @@ dcl.array-3	1fa4af89da34f44c	clang	1	11: invalid application of 'sizeof' to an i
 dcl.array-3	1fa4af89da34f44c	gcc	1	11: invalid application of 'sizeof' to incomplete type 'int []'
 dcl.array-4	aa6a15ec7c61a042	clang	0	
 dcl.array-4	aa6a15ec7c61a042	gcc	0	
-dcl.attr.annotation-1	81ea0bf26d8a7c3e	clang	1	1: expected ']' ;; 1: expected parameter declarator ;; 1: expected ')' ;; 1: expected function body after function declarator ;; 1: expected unqualified-id ;; 2: expected ']' ;; 2: expected parameter declarator ;; 2: expected ')' ;; 2: expected function body after function declarator ;; 2: expected unqualified-id
-dcl.attr.annotation-1	81ea0bf26d8a7c3e	gcc	1	3: 'parameters_of' was not declared in this scope ;; 4: 'variable_of' was not declared in this scope ;; 7: 'annotations_of' was not declared in this scope
 dcl.attr.annotation-2	16f10fb324d34cff	clang	1	1: expected ']' ;; 1: expected unqualified-id ;; 2: expected ']' ;; 2: expected unqualified-id ;; 3: expected ']' ;; 3: variable has incomplete type 'void' ;; 3: expected ';' after top level declarator
 dcl.attr.annotation-2	16f10fb324d34cff	gcc	0	
 dcl.attr.annotation-3	de3490d7190a7757	clang	1	1: expected ']' ;; 1: extraneous ']' before ';' ;; 2: type name requires a specifier or qualifier ;; 2: block pointer to non-function type is invalid ;; 2: expected expression ;; 2: type name requires a specifier or qualifier ;; 2: block pointer to non-function type is invalid ;; 2: expected expression
@@ -393,12 +379,8 @@ dcl.attr.nodiscard-1	0a0cd8399756f90f	clang	0
 dcl.attr.nodiscard-1	0a0cd8399756f90f	gcc	0	
 dcl.attr.noreturn-1	1aa357bf7e351ec8	clang	0	
 dcl.attr.noreturn-1	1aa357bf7e351ec8	gcc	0	
-dcl.attr.unused-1	eb4c256988e7f1b6	clang	1	4: use of undeclared identifier 'assert'
-dcl.attr.unused-1	eb4c256988e7f1b6	gcc	1	4: 'assert' was not declared in this scope
 dcl.constexpr-1	90dca42f87de966f	clang	1	3: struct cannot be marked constexpr ;; 11: constexpr variable 'small' must be initialized by a constant expression ;; 18: function parameter cannot be constexpr ;; 21: constexpr variable declaration must be a definition
 dcl.constexpr-1	90dca42f87de966f	gcc	1	3: 'constexpr' cannot be used for type declarations ;; 10: 'constexpr void square(int&)' used before its definition ;; 18: a parameter cannot be declared 'constexpr' ;; 21: declaration of 'constexpr' variable 'memsz' is not a definition
-dcl.constexpr-2	a10efbe3f7b8e539	clang	0	
-dcl.constexpr-2	a10efbe3f7b8e539	gcc	0	
 dcl.constexpr-3	c50531ff7c5c6ac5	clang	1	4: non-constexpr declaration of 'bar' follows constexpr declaration
 dcl.constexpr-3	c50531ff7c5c6ac5	gcc	1	4: redefinition of 'int bar(int, int)'
 dcl.constexpr-4	902263b2c7e039ce	clang	1	5: default initialization of an object of const type 'const pixel' without a user-provided default constructor ;; 10: constexpr variable 'ar' must be initialized by a constant expression ;; 11: constexpr variable 'sr' must be initialized by a constant expression
@@ -425,8 +407,6 @@ dcl.enum-4	0b5b7f401b4f5660	clang	1	13: use of undeclared identifier 'high'
 dcl.enum-4	0b5b7f401b4f5660	gcc	1	13: 'high' was not declared in this scope; did you mean 'altitude::high'?
 dcl.fct-1	e345378560eee0e3	clang	0	
 dcl.fct-1	e345378560eee0e3	gcc	0	
-dcl.fct-10	492c7b1b22840491	clang	1	1: expected expression ;; 2: expected expression ;; 3: expected expression
-dcl.fct-10	492c7b1b22840491	gcc	1	1: expected primary-expression before ';' token ;; 2: expected primary-expression before ';' token ;; 3: expected primary-expression before ';' token ;; 15: template-id 'g1<int>' for 'void g1(const int*, const double&)' does not match any template declaration
 dcl.fct-12	616a71ffde7ca9be	clang	0	
 dcl.fct-12	616a71ffde7ca9be	gcc	0	
 dcl.fct-3	606f7e8c0acaea07	clang	1	4: redefinition of 'f'
@@ -517,8 +497,6 @@ dcl.init.general-1	830fc5ecd6f0fb3e	clang	0
 dcl.init.general-1	830fc5ecd6f0fb3e	gcc	0	
 dcl.init.general-3	cbf1823028797f3f	clang	1	12: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing]
 dcl.init.general-3	cbf1823028797f3f	gcc	1	12: narrowing conversion of '1.0e+0' from 'double' to 'int' [-Wnarrowing]
-dcl.init.list-1	e0b0db84805b9ee4	clang	1	7: expected unqualified-id ;; 8: a type specifier is required for all declarations ;; 9: expected unqualified-id ;; 11: a type specifier is required for all declarations
-dcl.init.list-1	e0b0db84805b9ee4	gcc	1	7: expected unqualified-id before 'new' ;; 8: expected constructor, destructor, or type conversion before '(' token ;; 8: expected unqualified-id before ')' token ;; 9: expected unqualified-id before 'return' ;; 11: 'x' does not name a type
 dcl.init.list-10	d1c4dc4f40406598	clang	0	
 dcl.init.list-10	d1c4dc4f40406598	gcc	0	
 dcl.init.list-11	7a97eb3ba29790ee	clang	1	4: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing] ;; 9: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing] ;; 14: type 'double' cannot be narrowed to 'int' in initializer list [-Wc++11-narrowing]
@@ -585,8 +563,6 @@ dcl.pre-3	374dd7cbd2d2c0d9	clang	1	3: structured binding declaration cannot be d
 dcl.pre-3	374dd7cbd2d2c0d9	gcc	1	3: structured binding declaration cannot have constrained 'auto' type 'auto [requires ::C<<placeholder>, >]' [-Wpedantic]
 dcl.pre-4	8b80f5fe0f443285	clang	1	3: variable has incomplete type 'void'
 dcl.pre-4	8b80f5fe0f443285	gcc	1	3: variable or field 'y' declared void
-dcl.pre-5	bb070cb3b4e9d536	clang	1	1: static assertion failed due to requirement 'sizeof(int) == sizeof(void *)': wrong pointer size ;; 7: use of undeclared identifier 'use' ;; 9: static assertion failed: must be int-sized
-dcl.pre-5	bb070cb3b4e9d536	gcc	1	1: static assertion failed: wrong pointer size ;; 7: 'use' was not declared in this scope ;; 9: static assertion failed: must be int-sized
 dcl.pre-6	87917443119fe8ff	clang	1	1: 'meta' file not found
 dcl.pre-6	87917443119fe8ff	gcc	1	6: a template declaration cannot appear at block scope ;; 9: a template declaration cannot appear at block scope
 dcl.ref-1	60adecf8b0220939	clang	1	2: non-const lvalue reference to type 'int' cannot bind to a temporary of type 'int'
@@ -775,8 +751,6 @@ expr.prim.lambda.capture-3	d95b9a68daf3e555	clang	1	7: a lambda parameter cannot
 expr.prim.lambda.capture-3	d95b9a68daf3e555	gcc	1	7: lambda parameter 'a' previously declared as a capture
 expr.prim.lambda.capture-4	6c422b0cfd46af9a	clang	0	
 expr.prim.lambda.capture-4	6c422b0cfd46af9a	gcc	0	
-expr.prim.lambda.capture-5	8b0f5a91921ef86a	clang	0	
-expr.prim.lambda.capture-5	8b0f5a91921ef86a	gcc	0	
 expr.prim.lambda.capture-6	fa80d4baa62ee630	clang	1	16: variable 'j' cannot be implicitly captured in a lambda with no capture-default specified ;; 17: variable 'n' cannot be implicitly captured in a lambda with no capture-default specified ;; 19: variable 'i' cannot be implicitly captured in a lambda with no capture-default specified ;; 39: 'this' cannot be implicitly captured in this context
 expr.prim.lambda.capture-6	fa80d4baa62ee630	gcc	1	16: 'j' is not captured ;; 17: 'n' is not captured ;; 19: 'i' is not captured ;; 39: 'this' was not captured for this lambda function
 expr.prim.lambda.capture-7	078e72aaa533ba9e	clang	1	3: lambda expression in default argument cannot capture any entity ;; 4: lambda expression in default argument cannot capture any entity ;; 5: lambda expression in default argument cannot capture any entity ;; 9: default argument references local variable 'i' of enclosing function
@@ -803,8 +777,6 @@ expr.prim.lambda.general-2	97e2a37d24b50fa1	clang	1	1: expected ';' after top le
 expr.prim.lambda.general-2	97e2a37d24b50fa1	gcc	1	1: expected ',' or ';' at end of input
 expr.prim.lambda.general-3	7b6f78e97490cff9	clang	1	2: cannot deduce lambda return type from initializer list ;; 4: non-local lambda expression cannot have a capture-default
 expr.prim.lambda.general-3	7b6f78e97490cff9	gcc	1	2: returning initializer list ;; 4: non-local lambda expression cannot have a capture-default
-expr.prim.lambda.general-4	5bfa10db6f3cd6b5	clang	0	
-expr.prim.lambda.general-4	5bfa10db6f3cd6b5	gcc	0	
 expr.prim.req.compound-2	26202cac84f9a81e	clang	0	
 expr.prim.req.compound-2	26202cac84f9a81e	gcc	0	
 expr.prim.req.general-1	9e151e783c8c6141	clang	0	
@@ -863,8 +835,6 @@ lex.pptoken-1	a8c099d3e3f666e9	clang	1	2: invalid character ' ' in raw string de
 lex.pptoken-1	a8c099d3e3f666e9	gcc	1	2: invalid character ' ' in raw string delimiter ;; 2: stray 'R' in program ;; 2: missing terminating " character ;; 2: missing terminating " character ;; 2: 'x' was not declared in this scope
 module.global.frag-1	bf6d0927fbe5aca7	clang	0	
 module.global.frag-1	bf6d0927fbe5aca7	gcc	0	
-module.import-2	759466885a91c1a0	clang	1	1: module 'M' not found
-module.import-2	759466885a91c1a0	gcc	1	1: 'module' does not name a type ;; 2: 'import' does not name a type
 module.interface-3	98f0bc3b301acf62	clang	0	
 module.interface-3	98f0bc3b301acf62	gcc	1	1: 'module' does not name a type
 module.interface-4	f7afebc8a1f15c11	clang	1	5: cannot export redeclaration 'S' here since the previous declaration has module linkage
@@ -1007,8 +977,6 @@ stmt.expand-2	7e5ce252c28c2f9b	clang	1	5: constexpr variable '__range1' must be 
 stmt.expand-2	7e5ce252c28c2f9b	gcc	1	5: 'arr' is not a constant expression ;; 10: non-constant condition for static assertion ;; 10: 'consteval int f()' called in a constant expression
 stmt.expand-3	c791105583f2f98d	clang	0	
 stmt.expand-3	c791105583f2f98d	gcc	0	
-stmt.if-2	713c0747b0e1a2d6	clang	0	
-stmt.if-2	713c0747b0e1a2d6	gcc	0	
 stmt.if-3	44c4e598e1a25945	clang	1	4: expected { after else
 stmt.if-3	44c4e598e1a25945	gcc	1	4: 'if consteval' requires compound statement
 stmt.ranged-2	e06e0aa632d67606	clang	0	
