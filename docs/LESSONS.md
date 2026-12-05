@@ -2778,6 +2778,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give a frequently updated bar no transition, and check a bar by its rendered width in
     Playwright, not by the value the code sets.
   - Learned on #1990.
+- **A `*` after a grouped cast operand resolves direct-initializer ambiguity.** In
+  `Holder h(unsigned(n) * 20)`, the `*` cannot extend the grouped parameter declarator
+  `unsigned(n)`. Keep declaration precedence for `unsigned(n)` and for a pointer inside the
+  group, as in `unsigned(*n)`.
+  - Learned on #1881.
 - **A shared probe prelude can fail every probe for one unrelated reason.** #231's probes shared a
   prelude with an unused `ILd(std::initializer_list<double>) {}` constructor. Each probe then
   reported an x86-64 ABI error at the prelude's line, which looked like a by-value class
