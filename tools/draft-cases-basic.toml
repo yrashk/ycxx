@@ -10,6 +10,28 @@ parts = [
 fingerprint = "f426cf13c1753565"
 skip = 'Ill-formed, no diagnostic required: the two definitions of the implicit D constructor violate the ODR across ordinary translation units.'
 
+['basic.link-1']
+fingerprint = '80026f09323c1070'
+reason = 'Call the functions and read the nested extern variable to verify which declarations refer to the same entity.'
+kind = 'run'
+prepend = 'int observed;'
+replace = [
+    { from = 'static void f();', to = 'static void f() { observed = observed * 10 + 1; }' },
+    { from = 'extern "C" void h();', to = 'extern "C" void h() { observed = observed * 10 + 3; }' },
+    { from = 'static int i = 0;', to = 'static int i = 4;' },
+    { from = 'int i;                        // #2: i has no linkage', to = "f();\n  g();\n  h();\n  int i = 9;                    // #2: i has no linkage" },
+    { from = 'extern int i;               // #3: internal linkage', to = "extern int i;               // #3: internal linkage\n    f();\n    observed = observed * 10 + i;" },
+]
+append = '''
+void g() { observed = observed * 10 + 2; }
+
+int main() {
+  q();
+  return observed == 12314 ? 0 : 1;
+}
+'''
+xfail = 'Block-scope extern declarations are unsupported (#2376).'
+
 ['basic.scope.pdecl-1']
 fingerprint = "70590a34a8d44545"
 reason = 'Place the compound statement in a function for syntax checking. The draft describes undefined behavior, so the test does not execute it.'

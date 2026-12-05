@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import incremental, pp_tokens, toolchain
-from .discover import kind_of, markers_in
+from .discover import directives_of, kind_of, markers_in
 from .transcript import Transcript
 
 
@@ -392,8 +392,9 @@ def normalize_pp(text, exact=False):
 
 
 def preprocess_run(c, test, tr, flags, timeout, work):
-    out = work / f'{c.name}.i'
-    return run(tr, f'{c.name} -E', c.preprocess(test.path, flags), timeout, cwd=test.path.parent, stdout_to=out)
+    out = work / f'{c.name}-{test.path.name}.i'
+    return run(tr, f'{c.name} -E {test.path.name}', c.preprocess(test.path, flags), timeout,
+               cwd=test.path.parent, stdout_to=out)
 
 
 def preprocessed(c, test, ctx, tr, flags, timeout, work, exact):
@@ -408,9 +409,24 @@ def diff_lines(a, b, an, bn, limit=60):
 
 def run_preprocess(test, ctx, tr, flags, timeout, work):
     need(ctx.cut, 'preprocess')
-    if 'PP-EXPECT' in test.directives:
-        run_pp_expected(test, ctx, tr, flags, timeout, work)
+    modules = 'PP-MODULES' in test.directives
+    if modules and ctx.cut.name == 'gcc':
+        flags = [*flags, '-fmodules']
+    if 'DRAFT-PART' in test.directives:
+        if 'PP-EXPECT' in test.directives:
+            raise Unresolved('each preprocessing part needs its own PP-EXPECT')
+        for path in draft_parts(test):
+            directives = directives_of(path.read_text(encoding='utf-8'))
+            if 'PP-EXPECT' not in directives:
+                raise Unresolved(f'{path.name}: a preprocessing part needs PP-EXPECT')
+            part = replace(test, path=path, directives=directives)
+            run_pp_expected(part, ctx, tr, flags, timeout, work, modules)
         return
+    if 'PP-EXPECT' in test.directives:
+        run_pp_expected(test, ctx, tr, flags, timeout, work, modules)
+        return
+    if modules:
+        raise Unresolved('PP-MODULES needs PP-EXPECT or preprocessing parts')
     oracle = ctx.compilers.get(test.one('ORACLE', ctx.oracle))
     if oracle is None:
         raise Unresolved(f'unknown ORACLE {test.one("ORACLE")}')
@@ -429,7 +445,7 @@ def run_preprocess(test, ctx, tr, flags, timeout, work):
         raise Failed(f'-E output differs from {oracle.name}')
 
 
-def run_pp_expected(test, ctx, tr, flags, timeout, work):
+def run_pp_expected(test, ctx, tr, flags, timeout, work, modules):
     r = preprocess_run(ctx.cut, test, tr, flags, timeout, work)
     files = with_headers(test.path, flags)
     expected = expected_errors(files, compiler=ctx.cut.name, pp_literals=True)
@@ -437,6 +453,10 @@ def run_pp_expected(test, ctx, tr, flags, timeout, work):
     problems = verify_diagnostics(ctx, tr, expected, warnings, replace(r, stdout=''), test.path.parent)
     want = pp_tokens.spellings('\n'.join(test.directives['PP-EXPECT']))
     got = pp_tokens.spellings(r.stdout, preprocessed=True)
+    if modules and ctx.cut.name == 'clang':
+        # Clang spells its processed directive keywords with internal names in -E output.
+        spelling = {'__preprocessed_module': 'module', '__preprocessed_import': 'import'}
+        got = [spelling.get(token, token) for token in got]
     tr.check(f'-E output: {len(want)} token(s) expected, {len(got)} token(s) reported')
     if got != want:
         tr.note(diff_lines(want, got, 'expected', ctx.cut.name))
@@ -609,12 +629,12 @@ def execute(test, ctx):
     timeout = int(test.one('TIMEOUT', ctx.timeout))
     tr.note(f'# {test.kind} test {test.id} with {ctx.cut.name}')
     try:
-        if 'DRAFT-PART' in test.directives and test.kind not in ('accept', 'reject'):
-            raise Unresolved('DRAFT-PART needs an accept or reject test')
+        if 'DRAFT-PART' in test.directives and test.kind not in ('accept', 'reject', 'preprocess'):
+            raise Unresolved('DRAFT-PART needs an accept, reject or preprocess test')
         if 'DRAFT-DIAGNOSTICS' in test.directives and ('DRAFT-UNIT' not in test.directives or test.kind != 'reject'):
             raise Unresolved('DRAFT-DIAGNOSTICS needs an ordered reject test')
-        if 'PP-EXPECT' in test.directives and test.kind != 'preprocess':
-            raise Unresolved('PP-EXPECT needs a .pp.cpp test')
+        if test.kind != 'preprocess' and any(key in test.directives for key in ('PP-EXPECT', 'PP-MODULES')):
+            raise Unresolved('PP-EXPECT and PP-MODULES need a .pp.cpp test')
         check_requirements(test, ctx.host, ctx.cut.lacks)
         if 'DRAFT-UNIT' in test.directives:
             if test.kind not in ('accept', 'reject', 'run') or any(
