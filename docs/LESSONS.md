@@ -985,6 +985,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: skip a field whose name is empty and whose type is not a class (`unnamed_bit_field` in
     `Sema`) wherever fields stand for members or value bits.
   - Learned on #328.
+
+- **A construct in a template pattern needs only a well-formed dependent node.** `<unordered_map>`
+  stopped at `auto [__f, __l] = __range_of(k);` in a member of a class template. Function
+  templates are parsed again from their tokens for each instantiation, so binding "at
+  instantiation" needed no deferred state.
+  - Do: when a construct fails in a pattern because its operand is dependent, give the names it
+    declares `Builtin::dependent` and return a node that holds the operand. Do the real work on
+    the instantiation's parse, which sees concrete types (`bind_structured`).
+  - Do: a call that only argument-dependent lookup may find, with explicit template arguments
+    (`get<i>(e)` in [dcl.struct.bind]/4), is a `DepName` callee with `explicit_template_args`.
+    `with_adl` carries the arguments to the overload set it builds.
+  - Learned on #285.
+
 - **Add a builtin family from libycxx's carrier, not one spelling per issue.** `__builtin_acosf`
   (#1615), `__builtin_acos` (#1634) and `__builtin_acosl` (#1625) were three issues and three
   slices. Each fixed only the first error of `<cmath>`, the next spelling in the same `if
@@ -1465,6 +1478,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **When two builds of one commit disagree on a reduction, suspect undefined behavior first.** On
+  #2100 a pack index `U...[sizeof(T) - 1]` crashed one build of main, while the same member
+  alias shape was accepted by another build and `U...[pos_v<T> - 1]` in a partial specialization
+  was rejected. `Sema::pattern_names_pack()` read `back()` of an empty pattern stack: the garbage
+  chose between crash, acceptance and `'template' is not supported yet`, and looked like three
+  root causes.
+  - Do: when a verdict changes between builds, or between shapes that should take one path, get
+    a backtrace (`gdb -batch -ex run -ex bt --args build/bin/ycxx ...`) before reducing further,
+    and look for container accesses that assume a scope is open.
 - **`tests/own` peers are compiled without exceptions.** The harness compiles a `PEER:` source
   with `-fno-exceptions`, so a peer cannot `try` or `catch`. On #1780, a peer that caught a
   thrown class by its virtual base came back UNRESOLVED.
@@ -1501,6 +1523,26 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `tests/own/headers` test that pulls in C library headers, wait for the PR's linux-arm64 CI
     job too, or gate the test on the target it was checked on with a `PARITY:` issue.
   - Learned on #2390.
+
+- **Test an unwinding construct with the throw in the same function, not only in a callee.**
+  #2184's tests threw only from called functions, so every try block had an `invoke`.
+  `pipeline::back` enabled pad lowering only for an `invoke` or `resume`. A `throw` directly in a
+  try block (libycxx's `std::make_exception_ptr`) was then refused, and the #2050 header matrix
+  did not show it (#2442).
+  - Do: for each new unwind edge, test a direct `throw`, a direct `throw;` and a call, each with
+    nothing else in the function to unwind.
+  - Learned on #2442.
+
+- **Not every `__cpp_*` macro is in the draft's feature-test table.** #2050 was asked to give
+  `__cpp_exceptions` "the value the pinned draft gives", but the pinned draft's
+  [tab:cpp.predefined.ft] lists only `__cpp_constexpr_exceptions`. `__cpp_exceptions` (like
+  `__cpp_rtti`) comes from SD-6, and its value came from the oracles instead.
+  - Do: before citing a feature-test macro's value, read the pinned draft source with `curl
+    https://raw.githubusercontent.com/cplusplus/draft/<pin>/source/preprocessor.tex` (the pin
+    is in tests/draft/PINS; `gh api` cannot reach that repository from a session). If it is not
+    there, treat the macro as an extension: an EXTENSIONS row, a compatibility.toml entry and
+    the oracles' value.
+  - Learned on #2050.
 
 - **Relink an aborting exception test with the peer driver before debugging the code.** In
   #2184, `pthread_exit` through a new `catch (...)` aborted in the unwinder, and the frame's LSDA
@@ -2309,3 +2351,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Check a new `VDepOp` with a value assertion that a dropped operand would change, and with the
     oracles' symbols.
   - Learned on #2392.
+
+- **A header regression can be an old bug that a new path reaches.** On #2443, `<inplace_vector>`
+  started failing `-c` with an unwind-cleanup error, and the suspects were recent exception and
+  special-member PRs. The header-free reduction failed the same way on every binary still on disk,
+  including one from before the range. The cause was older: specializations that only a
+  satisfaction check instantiated were emitted without the definitions they call. The header had
+  passed only because other code required those definitions too.
+  - Do: before bisecting a header regression, run its reduction on the oldest binary at hand. When
+    the reduction already fails there, fix the root cause, and write the test so that nothing else
+    in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
+  - Learned on #2443.

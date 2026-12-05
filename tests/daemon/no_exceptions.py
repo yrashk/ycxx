@@ -107,12 +107,13 @@ def command_line(world, scope):
         for flags in ((), DISABLED):
             syntax(world, scope, source, flags)
 
+    # Linux defines `__cpp_exceptions` with exceptions and not without (#2050), resident as cold.
     (scope / 'feature.cpp').write_text('''\
-#ifdef __cpp_exceptions
-#error __cpp_exceptions advertised before full exception support
+#if defined(__cpp_exceptions) != defined(EXPECT_EXCEPTIONS)
+#error __cpp_exceptions does not follow -fexceptions
 #endif
 ''')
-    for flags in ((), DISABLED):
+    for flags in (('-DEXPECT_EXCEPTIONS',), DISABLED, ('-DEXPECT_EXCEPTIONS',)):
         syntax(world, scope, 'feature.cpp', flags)
     return pid
 

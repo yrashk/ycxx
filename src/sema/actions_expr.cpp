@@ -1300,7 +1300,82 @@ auto Sema::check_binding_lifetime(Ex e, bool unsupported_path, std::optional<u32
   return true;
 }
 
-auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_) -> std::optional<std::pair<QualType, const ClassRec*>> {
+auto Sema::tuple_size_of(QualType type, u32 at_) -> std::optional<TupleSize> {
+  auto tmpl = std_class_template("tuple_size");
+  if (!tmpl) return std::nullopt;
+  const TemplateArg arg = templates().type_arg(type);
+  auto size = class_template_id(*tmpl, std::span(&arg, 1), at_);
+  if (!size) return TupleSize{.failed = true};  // a diagnosed template-id error
+  if (!types().is_class(*size) || !is_complete(*size)) return std::nullopt;
+  const auto value = find_member(types().class_of(*size), ins().names.intern("value"));
+  if (!value) return std::nullopt;
+  auto unusable = [&] {
+    diag(at_, Diag::binding_tuple_size, type);
+    return TupleSize{.failed = true};
+  };
+  const ClassRec* owner = class_rec(value->owner);
+  if (value->ambiguous || !value->member || !value->member->is_static || value->member->is_function || !owner ||
+      owner->access_of(value->member->entity) != ast::Access::public_ ||
+      !types().is_integral(value->member->type))
+    return unusable();
+  Ex e = static_member(value->owner, value->member->entity, value->member->type, at_, at_);
+  if (!e.ok()) return TupleSize{.failed = true};
+  const QualType size_type = builtin(w_->target.size_type);
+  const auto constant = constant_probe_value(convert(e, size_type, at_), /*runtime_invariant=*/true);
+  if (!constant || !ins().values.is<ast::VInt>(*constant)) return unusable();
+  const auto bits = ast::int_bits(ins(), *constant);
+  if (bits.hi) return unusable();
+  return TupleSize{.size = bits.lo};
+}
+
+auto Sema::tuple_binding_element(u32 hidden, QualType object, u64 i, u32 begin, u32 end) -> std::optional<TupleElement> {
+  const QualType size_type = builtin(w_->target.size_type);
+  const TemplateArg index = templates().value_arg(size_type, w_->values.integer(size_type, i));
+  // Ti: std::tuple_element<i, E>::type.
+  auto missing = [&] {
+    diag(begin, Diag::binding_tuple_element, i, object);
+    return std::nullopt;
+  };
+  auto tmpl = std_class_template("tuple_element");
+  if (!tmpl) return missing();
+  const std::array args{index, templates().type_arg(object)};
+  auto holder = class_template_id(*tmpl, args, begin);
+  if (!holder) return std::nullopt;
+  if (!types().is_class(*holder) || !require_complete(*holder, begin)) return std::nullopt;
+  auto element = member_type(types().class_of(*holder), ins().names.intern("type"));
+  if (!element || types().is_void(*element)) return missing();
+  // e: an lvalue when the hidden variable is an lvalue reference, an xvalue otherwise.
+  const QualType hidden_type = locals_[hidden].type;
+  Ex e = local_ref(hidden, begin, end);
+  if (!types().is_reference(hidden_type) || types().rec(hidden_type).rvalue_ref)
+    e = convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
+  const NameId get = ins().names.intern("get");
+  // Class member access lookup of `get` decides between the member and the free function.
+  bool member_get = false;
+  if (auto found = find_member(types().class_of(object), get); found && found->member && found->member->is_function)
+    for (const MemberDeclRec* m : member_functions(found->owner, get)) {
+      if (!m->is_template) continue;
+      auto td = q_->template_decl(m->entity);
+      if (!td) continue;
+      const auto ps = ins().seqs.elements(td->template_params);
+      if (!ps.empty() && ps.front().kind == TemplateArgKind::value) member_get = true;
+    }
+  Ex init;
+  if (member_get) {
+    Ex callee = member(e, false, get, end, begin, begin);
+    explicit_template_args(callee, {index});
+    init = call(callee, {}, end, end);
+  } else {
+    ExprInfo info{builtin(Builtin::dependent), ValueCategory::lvalue, 0};
+    Ex callee = node(ast::DepName{info, get}, begin, end, info);
+    explicit_template_args(callee, {index});
+    init = call(callee, {e}, end, end, begin);
+  }
+  if (!init.ok()) return std::nullopt;
+  return TupleElement{init, *element};
+}
+
+auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_) -> std::optional<ClassBinding> {
   if (!source.ok()) return std::nullopt;
   if (dependent(source)) {
     diag(at_, Diag::binding_unsupported_type, source.type());
@@ -1309,7 +1384,19 @@ auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_
   auto type = deduce_placeholder(declared, source, source.begin);
   if (!type) return std::nullopt;
   QualType object = types().referee(*type);
-  if (reject_tuple_binding(object, at_)) return std::nullopt;
+  auto checked_hidden = [&] {
+    if (!types().is_reference(*type) || !source.glvalue()) return check_binding_destructor(object, at_);
+    return check_binding_lifetime(source);
+  };
+  if (auto tuple = tuple_size_of(object, at_)) {
+    if (tuple->failed) return std::nullopt;
+    if (names != tuple->size) {
+      diag(at_, Diag::binding_tuple_arity, names, object, tuple->size);
+      return std::nullopt;
+    }
+    if (!checked_hidden()) return std::nullopt;
+    return ClassBinding{.type = *type, .tuple = true};
+  }
   if (!require_complete(object, at_) || !require_supported_virtual_layout(object, at_)) return std::nullopt;
   EntityId entity = types().class_of(object);
   const ClassRec* record = class_rec(entity);
@@ -1336,12 +1423,8 @@ auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_
       return std::nullopt;
     }
   }
-  if (!types().is_reference(*type) || !source.glvalue()) {
-    if (!check_binding_destructor(object, at_)) return std::nullopt;
-  } else if (!check_binding_lifetime(source)) {
-    return std::nullopt;
-  }
-  return std::pair{*type, record};
+  if (!checked_hidden()) return std::nullopt;
+  return ClassBinding{.type = *type, .record = record};
 }
 
 auto Sema::to_base(Ex e, EntityId b, u32 at_, bool binding_lvalue_reference, bool check_access) -> Ex {
