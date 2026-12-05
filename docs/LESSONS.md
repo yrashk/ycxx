@@ -2299,6 +2299,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: `readelf -d` every probe binary whose link flags are part of the experiment.
   - Do: to compare loader state black-box, break at the loader's finalizer in `gdb`
     (`break *$rdx` at the program's entry) and walk `r_debug` from `DT_DEBUG`.
+- **A closure capture and its receiver can fail for different constant-evaluation reasons.**
+  The pinned [expr.const.core]/2 example calls through namespace-scope lambda objects whose
+  values are not constant (#2140). A separate case with constexpr factories still exercises
+  copying and invoking the closures created during evaluation. Learned on #2404.
+
 - **Run the real program that a constant-evaluation issue blocks, not only its reduction.** The
   playground calculator's compile-time run (#1990) stopped at #1870 first. Once that was fixed,
   it stopped again at a trivial copy of a result whose `int values[N]` member was never
