@@ -3115,6 +3115,20 @@ static_assert(v.g() == 2);  // GCC accepts; the draft and Clang reject
 '''
 
 [[divergence]]
+id = "explicit-instantiation-storage-class"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.explicit]/3, #2394"
+prior = "An explicit instantiation of a function was not supported: 'template' is not supported yet."
+spec = "Reject a storage class other than thread_local in an explicit instantiation, as for inline, constexpr and consteval."
+gcc = "Same as spec: accepting the ill-formed declaration buys no header compatibility."
+gcc_observed = "GCC 16.2 accepts extern template static int get<char>(char); silently. It rejects inline and constexpr with errors that -fpermissive downgrades."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.6 reports that an explicit instantiation cannot have a storage class."
+probe = 'template <class C> int get(C c) { return int(c); } extern template static int get<char>(char);'
+evidence = ["tests/own/explicit-instantiation/storage-class.reject.cpp"]
+
+[[divergence]]
 id = "float16-type-name"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

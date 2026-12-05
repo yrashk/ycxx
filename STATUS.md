@@ -3398,7 +3398,12 @@ template's tokens again with the arguments bound.
   deduction from a call ([temp.deduct.call], [temp.deduct.type]: decay, forwarding references,
   the cv and qualification allowances of /4), explicit arguments converted to their parameters'
   types, default template arguments, and partial ordering ([temp.func.order],
-  [temp.deduct.partial]).
+  [temp.deduct.partial]). A parameter whose template parameters all sit in non-deduced contexts,
+  even inside a template-id such as `format_string<Args...>`, takes no part in deduction (#2509),
+  and `const T` deduces `T = char[2]` from `const char[2]`, the cv being the elements' (#2513).
+  An alias template whose pack takes a function template's pack expands over that pack's
+  elements, so `format_string<Args...>` has one argument per element, none for an empty pack
+  (#2518).
 - **Overload resolution:** a template contributes the specialization deduction gives; a
   non-template beats an equally good specialization, and the more specialized template wins
   ([over.match.best]/2.4–2.5).
@@ -3409,6 +3414,13 @@ template's tokens again with the arguments bound.
   dependent calls' argument-dependent lookup, completeness and constant evaluation at the end
   (`AtInstantiation`). A specialization needed by constant evaluation is instantiated where it is
   needed ([temp.inst]/8). Diagnostics point into the template.
+- **Explicit instantiation of functions** ([temp.explicit], #2394): `extern template` and
+  `template` declarations of a function template specialization, its arguments explicit or
+  deduced from the declared type, and of a member function of a class template specialization.
+  A declaration leaves a non-inline specialization with no deduced return type to the unit with
+  the definition ([temp.inst]/1): calls reference it externally. A definition instantiates and
+  emits it. The item splitter marks such items `explicit_instantiation`; `Program` records them
+  per entity. Classes, variables and member templates are #315.
 - **Mangling:** `<template-args>` (types, integers as `L…E`), `<template-param>`s and the return
   type in a specialization's name, and function types (`F…E`); checked against Clang's symbols.
 - Dependent array bounds `T (&)[N]` and `int a[N]`, with `N` deduced from an array argument
@@ -5839,7 +5851,15 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   - `stream-like.run.cpp`: a user class derived from one side of a peer's iostream-shaped diamond;
   - `construction.run.cpp`: #1780's example;
   - `final-overrider.reject.cpp`.
-- **Next:** the implicit copy assignment of classes with virtual bases, and #2489–#2493.
+- **Implicit assignment** (`declare_copy_assignment` and `classify_special_member` in
+  `src/parse/parse.cppm`). A polymorphic class or a class with virtual bases has implicit copy
+  and move assignments. They are never trivial ([class.copy.assign]/9). Each assigns the direct
+  bases, virtual ones included, then the members, so a shared virtual base is assigned once per
+  class that names it, as GCC and Clang assign it ([class.copy.assign]/12 leaves that
+  unspecified). The vptrs are not assigned. A class whose virtual layout is not supported is
+  refused at the operator's first use. `tests/own/virtual-bases/assignment.run.cpp` and
+  `tests/own/classes/dynamic-bases/assignment.run.cpp` cover it.
+- **Next:** #2489–#2493, and a direct nonvirtual base that is also a virtual base (#2511).
 
 ## Virtual base classes, step 3: diamonds and deeper hierarchies (#1780, 2026-12-05)
 

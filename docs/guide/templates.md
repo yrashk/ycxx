@@ -82,6 +82,16 @@ Fixed reference and single-pointer arguments can deduce through a unique most-de
 matches a named class-template parameter.
 [#1144](https://github.com/yrashk/ycxx/issues/1144)
 
+### Non-deduced parameters and arrays
+
+A parameter whose template parameters are all in non-deduced contexts takes no part in
+deduction, even inside a template-id, as in `std::format_string<Args...>`; its argument converts
+instead. `const T` deduces `T = char[2]` from `const char[2]`, so `std::remove_const_t` works on
+arrays. An alias such as `format_string<Args...>` expands over the function's pack, including an
+empty one, so `std::println("text")` works.
+[#2509](https://github.com/yrashk/ycxx/issues/2509) [#2513](https://github.com/yrashk/ycxx/issues/2513)
+[#2518](https://github.com/yrashk/ycxx/issues/2518)
+
 ## Template arguments
 
 ### `auto` non-type parameters
@@ -206,6 +216,15 @@ On macOS, an explicit specialization of a variable template can also use a quali
 An explicitly specialized class can name a flat structural argument directly, as in
 `template<> struct Pick<Key{1}>`. A later use with an equivalent named constant selects the same
 specialization. [#1248](https://github.com/yrashk/ycxx/issues/1248)
+
+## Explicit instantiation
+
+Programs can explicitly instantiate a function template specialization or a member function of a
+class template specialization, as in `extern template int get<char>(char);`,
+`template long twice(long);` or `template int Box<int>::size();`. An `extern template`
+declaration leaves a non-inline function to the unit that defines its instantiation. Classes,
+variables and member templates cannot be explicitly instantiated yet.
+[#2394](https://github.com/yrashk/ycxx/issues/2394) [#315](https://github.com/yrashk/ycxx/issues/315)
 
 ## Members of class templates
 
