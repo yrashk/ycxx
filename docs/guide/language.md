@@ -503,6 +503,12 @@ Errors explain why something is not constant. Native objects can omit eligible p
 constexpr helpers used only by the constant-evaluated arms.
 [#1174](https://github.com/yrashk/ycxx/issues/1174)
 
+A constant expression can call a non-virtual constexpr member function on a class object it
+cannot read, as long as the call reads nothing, as P2280 allows. Such objects are namespace-scope
+objects and references that are not usable in constant expressions, such as
+`extern const T tok;`, and reference parameters.
+[#2140](https://github.com/yrashk/ycxx/issues/2140)
+
 On macOS, these also hold:
 
 - Class member assertions are checked when the containing class needs completion

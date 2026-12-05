@@ -3057,3 +3057,21 @@ clang_observed = "Clang 23.1.6 treats f(Ex) as not viable for the same call and 
 limits = "All three reject the probe; only the reason differs."
 probe = 'struct Ex { template <class T> explicit Ex(T, T) {} }; int f(Ex); int f(long); int g() { return f({1, 2}); }'
 evidence = ["GCC 16.2 and Clang 23.1.6 probes on #231"]
+
+[[divergence]]
+id = "constexpr-unknown-object-virtual-call"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[expr.const] (P2280, constexpr-unknown dynamic type), #2140, #2151"
+prior = "Every use of a class object not usable in constant expressions was unsupported in constant evaluation."
+spec = "Treat a namespace-scope class object or reference that is not usable in constant expressions, and a class reference parameter, as a specific object of constexpr-unknown dynamic type. Non-virtual member calls that read nothing are constant. A virtual call on it is not."
+gcc = "Same as spec while this compatibility behavior is pending."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 evaluates a virtual call on an extern const object of a polymorphic class with the declared type's final overrider. It rejects one through a reference parameter."
+clang_observed = "Clang 23.1.5 rejects the virtual call in both cases."
+evidence = ["tests/own/consteval/unknown-objects/virtual-object.reject.cpp", "tests/own/consteval/unknown-objects/calls.accept.cpp"]
+example = '''
+struct V { virtual constexpr int g() const { return 2; } };
+extern const V v;
+static_assert(v.g() == 2);  // GCC accepts; the draft and Clang reject
+'''

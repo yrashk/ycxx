@@ -7972,3 +7972,23 @@ the body. A non-generic lambda body uses its own evaluation context.
   - The same arguments in a function template's signature, which needs the member call's
     dependent form (#209).
   - libycxx's `unstoppable_token` also calls a member on an object of unknown value (P2280, #2140).
+
+## Objects of unknown value in constant expressions (#2140, 2026-12-03)
+
+- An object or reference whose lifetime began outside a constant evaluation and that is not
+  usable in constant expressions is one object of constexpr-unknown dynamic type ([expr.const],
+  P2280). This covers namespace-scope class objects and references, static data members and
+  variable template specializations of that kind, and class reference parameters. Its address
+  and its non-virtual constexpr member functions can be used, as in libycxx's
+  `__unknown_token<T>.stop_possible()`. Reading it is diagnosed as not usable, and a virtual call
+  on it as having a constexpr-unknown dynamic type (`tests/own/consteval/unknown-objects`).
+- The interpreter builds such a global object lazily (`Machine::unknown_global_object` and
+  `unknown_global_reference`). `Evaluator::evaluate` imports class reference parameters as opaque
+  referents.
+- A namespace-scope reference bound to such a class object, as in `Box<int>& ok = i;`, now has a
+  constant initializer, its address (#367, `class-reference-binding.run.cpp`). A call through a
+  namespace-scope closure object that is not `constexpr`, as in `auto ID = [](auto a) { return a; };`
+  and `static_assert(ID(3) == 3);`, is constant too. Three draft examples no longer fail:
+  [basic.lval] example 1, [expr.prim.lambda.closure] examples 3 and 9.
+- Not yet (#2151): automatic local objects other than parameters, GCC's virtual call on an extern
+  object in gcc mode (`constexpr-unknown-object-virtual-call`), arrays of class type, `typeid`.
