@@ -5851,7 +5851,15 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   - `stream-like.run.cpp`: a user class derived from one side of a peer's iostream-shaped diamond;
   - `construction.run.cpp`: #1780's example;
   - `final-overrider.reject.cpp`.
-- **Next:** the implicit copy assignment of classes with virtual bases, and #2489–#2493.
+- **Implicit assignment** (`declare_copy_assignment` and `classify_special_member` in
+  `src/parse/parse.cppm`). A polymorphic class or a class with virtual bases has implicit copy
+  and move assignments. They are never trivial ([class.copy.assign]/9). Each assigns the direct
+  bases, virtual ones included, then the members, so a shared virtual base is assigned once per
+  class that names it, as GCC and Clang assign it ([class.copy.assign]/12 leaves that
+  unspecified). The vptrs are not assigned. A class whose virtual layout is not supported is
+  refused at the operator's first use. `tests/own/virtual-bases/assignment.run.cpp` and
+  `tests/own/classes/dynamic-bases/assignment.run.cpp` cover it.
+- **Next:** #2489–#2493, and a direct nonvirtual base that is also a virtual base (#2511).
 
 ## Virtual base classes, step 3: diamonds and deeper hierarchies (#1780, 2026-12-05)
 
