@@ -592,7 +592,7 @@ over.match.best.general-1	over.match.best.general	2	source/overloading.tex:1888	
 over.match.best.general-2	over.match.best.general	2	source/overloading.tex:1907	accept	
 over.match.best.general-3	over.match.best.general	2	source/overloading.tex:1947	accept	
 over.match.best.general-4	over.match.best.general	2	source/overloading.tex:1968	accept	
-over.match.best.general-5	over.match.best.general	2	source/overloading.tex:1989	accept	Include the comparison category required by the defaulted three-way comparison.
+over.match.best.general-5	over.match.best.general	2	source/overloading.tex:1989	run	Supply the comparison category and check that the written operator< wins over the rewritten candidate.
 over.match.best.general-6	over.match.best.general	2	source/overloading.tex:2005	accept	
 over.match.best.general-7	over.match.best.general	2	source/overloading.tex:2040	accept	
 over.match.best.general-8	over.match.best.general	3	source/overloading.tex:2108	reject	
