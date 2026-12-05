@@ -4023,6 +4023,13 @@ std::optional<NodeId> AtItem::replay_function_default(sema::Sema& caller, const 
     all.levels[params.front().depth] = replay.template_args.levels[params.front().depth];
     replay.template_args = std::move(all);
   }
+  // In a template's definition, a call with dependent template arguments (`p.string<C>()`)
+  // instantiates the default when the call is instantiated ([temp.inst]/12): it stays dependent
+  // (#2596).
+  if (caller.in_pattern() && std::ranges::any_of(replay.template_args.levels, [&](const auto& level) {
+        return std::ranges::any_of(level, [&](const auto& a) { return a && caller.dependent(*a); });
+      }))
+    return std::nullopt;
   replay.push_scope();
   const auto written_params = seqs.elements(decl->params);
   auto default_param = std::ranges::find_if(written_params, [&](const ast::ParamSema& param) {
