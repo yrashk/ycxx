@@ -473,7 +473,7 @@ class.copy.assign-1	class.copy.assign	1	source/classes.tex:1742	reject
 class.copy.assign-2	class.copy.assign	4	source/classes.tex:1829	accept	Compile the copy-only definition and the explicitly defaulted move-assignment alternative independently.
 class.copy.assign-3	class.copy.assign	12	source/classes.tex:1975	accept	
 class.dtor-1	class.dtor	16	source/classes.tex:2276	accept	
-class.dtor-2	class.dtor	17	source/classes.tex:2317	accept	
+class.dtor-2	class.dtor	17	source/classes.tex:2317	accept	Use the example's placement allocation function. Supply <cstddef> for std::size_t.
 class.dtor-3	class.dtor	18	source/classes.tex:2340	skip	Leaving the block after explicitly destroying the automatic object invokes its destructor again, with undefined behavior and no required diagnostic or runtime result.
 class.conv.general-1	class.conv.general	4	source/classes.tex:2396	reject	
 class.conv.ctor-1	class.conv.ctor	1	source/classes.tex:2420	accept	
