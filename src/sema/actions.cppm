@@ -8097,6 +8097,9 @@ public:
   // The bound member set `callee` names a member of the current instantiation declared with a
   // dependent type, in its template's definition ([temp.dep.expr]/3).
   bool dependent_member_set(const Ex& callee);
+  // The current instantiation whose static member functions `callee` names unqualified, in its
+  // template's definition: their call is value-dependent ([temp.dep.constexpr]/2).
+  std::optional<QualType> current_instantiation_static_callee(const Ex& callee);
   Ex resolved_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, std::optional<u32> lookup_at,
                    bool enum_operator) {
     u32 begin = callee.begin;

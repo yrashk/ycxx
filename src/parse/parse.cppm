@@ -10769,10 +10769,12 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
       class_member_cells_.emplace(cell_key, std::move(cell));
       class_member_order_.push_back(cell_key);
       // A later member can name a static member function whose return type only its own
-      // instantiation tells ([dcl.spec.auto.general]/11); other members wait for the whole class.
+      // instantiation tells ([dcl.spec.auto.general]/11), or call a constexpr one in its
+      // declaration (`arr<int, rank()>`, #2647); other members wait for the whole class.
       for (const ast::DeclSema& d : w_->ins.seqs.elements(class_member_sema(m, spec).decls))
         if (d.entity != EntityId::none && d.kind == ast::DeclKind::function && (d.flags & sema::decl_flag::static_) &&
-            !(d.flags & (sema::decl_flag::friend_ | sema::decl_flag::template_)) && w_->types.has_placeholder(d.type))
+            !(d.flags & (sema::decl_flag::friend_ | sema::decl_flag::template_)) &&
+            (w_->types.has_placeholder(d.type) || (d.flags & (sema::decl_flag::constexpr_ | sema::decl_flag::consteval_))))
           member_patterns_.emplace(std::to_underlying(d.entity), MemberOf{m, spec});
     }
     const auto& member = class_member_cells_.at(cell_key);
