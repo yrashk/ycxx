@@ -1127,6 +1127,26 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     editing a compound gate. (`is_aggregate` looks at access since #2531.)
   - Learned on #2530.
 
+- **Reduce a header regression from a copy of the header, and require the one error alone.**
+  `<expected>`'s "IR is ill-formed" (#2564) did not reproduce in hand-written look-alikes of
+  `__swap_value_with_error` (union members, `construct_at`, try/catch, the lambda). A line delta
+  over a local copy of `core/expected.hpp` (`-fsyntax-only`, keep a removal only while the
+  ill-formed error is the only error) plus a few manual cuts got to seven lines: `if constexpr
+  (true)` in a member of a class template with a parameter `X& rhs`. That pointed straight at
+  #2140's import of every class reference parameter, which needed no build-by-build bisect.
+  - Do: delta-reduce from the real header in the scratchpad, with an oracle that rejects any other
+    error, before guessing at the shape.
+  - Learned on #2564.
+
+- **Look for an unused form before adding one.** #2511 needed IR paths to tell a class's direct
+  nonvirtual `A` from its virtual `A`. The issue suggested indexing bases by position through the
+  AST, the layout query and the interpreter. But `ir::Step::vbase` already existed, declared and
+  never produced. Giving it the meaning "the virtual base of this class" changed one lookup and
+  two irgen sites. Every other producer of `Step::base` kept its meaning.
+  - Do: before designing a new IR or AST form, grep the existing enums for a declared but unused
+    value that fits, and check that nothing consumes it yet.
+  - Learned on #2511.
+
 - **Test a pack feature with zero, one and several elements: one element can hide a nested
   pack.** `format_string<Args...>` (an alias over `type_identity_t<Args>...`) nested the function's
   pack inside the alias's, so the class always had one pack element (#2518). Calls with one
@@ -1135,6 +1155,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: probe `sizeof...` of the resulting class for 0, 1 and 3 elements before reading the
     failure as a special case.
   - Learned on #2518.
+
+- **A pack expansion's pattern can depend on its pack while no subexpression's value does.**
+  `<mdspan>`'s `extents<I, ((void)Ip, dynamic_extent)...>` names `Ip` only under a cast to `void`,
+  so neither the cast nor the comma was value-dependent, and the parser recorded no form for
+  either. A five-line probe that varied one operand at a time (`(Ip, 1)` passed, `((void)Ip, 1)`
+  and `(Ip, -1)` failed) separated the three causes before any code was read.
+  - Do: record an operator's dependent form whenever one of its operands has a form, not only
+    when its own value is dependent, and probe each operand shape of a failing argument alone.
+  - Learned on #209.
 
 - **An array's cv-qualifiers live on its elements, so reading them off the array finds none.**
   `rc<const T>` did not match `const char[2]` (#2513): deduction compared the cv of A's own type,
@@ -1147,6 +1176,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     out by hand and try its parts alone. The bare `typename ti<A>::type` deduced fine; only the
     form nested in a template-id did (#2509).
   - Learned on #2509 and #2513.
+
+- **A member that a specialization synthesizes has no pattern expression to mark its calls
+  dependent.** `Pair<Throwing>`'s defaulted `==` came out deleted when `Throwing` and its
+  `operator==` were declared after the template. The trial `Sema` that completes it had the
+  point of instantiation, but argument-dependent lookup used it only for calls that the pattern's
+  analysis recorded as dependent, and a synthesized comparison has none, so lookup ran at the
+  template's own position. A gdb breakpoint on `Sema::diag` (with `YCXX_NO_DAEMON=1`) named the
+  `invalid_operands` diagnostic in a few minutes.
+  - Do: when a specialization synthesizes a member (a defaulted comparison, an implicit special
+    member), treat every call in it as dependent (`AtItem::instantiation_calls_all`), and test an
+    operand type declared after the template, with a hidden friend and with a namespace function.
+  - Learned on #295.
 
 - **An expression can fail because the declarations it calls were never admitted.** On #293,
   `new (a, 'm') int` reported "no matching function for call to 'operator new'" after the
@@ -1747,6 +1788,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the out-parameter.
   - Learned on #285.
 
+- **Re-run an issue's "this form works" control before scoping the fix.** #2474 said
+  list-initialization dropped only a constructor *template* whose parameter needs a user-defined
+  conversion, and that an ordinary `Box(int, A)` worked. On `main` the ordinary form failed too:
+  list-initialization allowed no user-defined conversion for any constructor argument, a
+  restriction [over.best.ics]/4 imposes only on copy-initialization and a sole nested list. The
+  one-line fix also made the draft's [dcl.init.list] example 9 pass.
+  - Do: compile the issue's control case along with the failing one before reading the code, and
+    search for the narrowest flag that names the form (`constructor_argument_conversions_`).
+  - Learned on #2474.
+
 - **A predicate named after a standard term implements the whole definition, or callers patch
   around it.** `Sema::is_aggregate` ignored access, so the evaluator, parenthesized aggregate
   initialization and `implicit_lifetime` each added their own public-field check, and ycxx
@@ -1756,6 +1807,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a caller adds a condition to a standard-named predicate, fix the predicate instead
     and check what its callers do with the corrected answer.
   - Learned on #2531.
+
+- **An early return for a case that could not happen outlives the reason for it.** On #340,
+  `Sema::enclosing_class` returned none for every class specialization, because when it was
+  written no specialization was a member of a class. Member class templates of class templates
+  made that possible. The guard hid the enclosing class from their members, and the errors named
+  something else: `friend view;` "needs a type specifier", and `int g(O& o) { … }` was read as a
+  variable, so the call `x.g(*this)` reported "called object of type 'int'".
+  - Do: when a new form of entity appears (here, a specialization scoped in a class), grep the
+    predicates on its record (`templ != EntityId::none`) for early returns that assumed it could
+    not exist. When an error names a call or a type specifier, first check that the declaration
+    it rests on parsed as one: a parameter whose type did not resolve turns a function into a
+    variable.
+  - Learned on #340.
 
 ## Evidence and tests
 
@@ -2724,3 +2788,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: record the distinct path, ledger anchors, concrete regression, and tested commit. Check
     each applicable surface before counting the path as verified.
   - Learned on #2556.
+
+- **Check the trace node that owns the diagnostic.** The translation-unit trace had a complete
+  macro error while the preprocessing node only had a headline.
+  - Do: verify the source range and related locations at the earliest failing query in JSON
+    and the terminal trace. Capture source evidence before caching the query value.
+  - Learned on #2568.
