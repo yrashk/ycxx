@@ -2575,6 +2575,8 @@ private:
     bool deleted;
     QualType type;
     DeclId decl;
+    // A class template specialization's own declaration; `decl` names its pattern's item.
+    std::optional<ast::DeclSema> instance = std::nullopt;
   };
   std::map<EntityId, DefaultedComparison> defaulted_comparisons_;
   void complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec);
@@ -2845,6 +2847,10 @@ public:
     return invalid_decl();
   }
   std::optional<ast::DeclSema> written_member(EntityId f) override {
+    // A class template specialization's defaulted comparison: its own declaration, completed.
+    if (const auto found = p_->defaulted_comparisons_.find(f);
+        found != p_->defaulted_comparisons_.end() && found->second.instance)
+      return p_->completed_declaration(*found->second.instance);
     if (const auto decl = p_->member_decl(f)) return p_->decl_sema(*decl);
     // A defaulted comparison declared as a friend: its implicit exception specification.
     if (const auto found = p_->defaulted_comparisons_.find(f); found != p_->defaulted_comparisons_.end())
@@ -3204,7 +3210,12 @@ public:
   // In a re-analysed operand: the offsets of calls that were dependent where it appears,
   // which argument-dependent lookup at the point of use completes ([temp.dep.candidate]).
   std::vector<u32> instantiation_calls;
-  bool dependent_call(sema::u32 offset) override { return std::ranges::contains(instantiation_calls, offset); }
+  // A specialization's implicitly defined member, which has no pattern expression: each of its
+  // calls also looks at the point of instantiation ([temp.dep.candidate]).
+  bool instantiation_calls_all = false;
+  bool dependent_call(sema::u32 offset) override {
+    return instantiation_calls_all || std::ranges::contains(instantiation_calls, offset);
+  }
 
 private:
   std::optional<NodeId> replay_member_default(sema::Sema& caller, const ast::DefaultArg& value, EntityId function,
@@ -6005,7 +6016,7 @@ std::optional<ast::DeclSema> Program::friend_decl(const ast::MemberRec& f) {
     if (const auto cell = class_member_cells_.find(std::pair(b->second.item, std::to_underlying(b->second.spec)));
         cell != class_member_cells_.end())
       for (const ast::DeclSema& d : w_->ins.seqs.elements(cell->second.value.decls))
-        if (d.entity == f.entity && (d.flags & sema::decl_flag::friend_)) return d;
+        if (d.entity == f.entity && (d.flags & sema::decl_flag::friend_)) return completed_declaration(d);
     return std::nullopt;
   }
   return decl_sema(f.decl);
@@ -6019,7 +6030,7 @@ std::optional<ast::DeclSema> Program::class_friend(EntityId f) {
   auto cell = class_member_cells_.find(std::pair(m->second.item, std::to_underlying(m->second.spec)));
   if (cell == class_member_cells_.end()) return std::nullopt;
   for (const ast::DeclSema& d : w_->ins.seqs.elements(cell->second.value.decls))
-    if (d.entity == f && (d.flags & sema::decl_flag::friend_)) return d;
+    if (d.entity == f && (d.flags & sema::decl_flag::friend_)) return completed_declaration(d);
   return std::nullopt;
 }
 
@@ -10084,13 +10095,20 @@ void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec) 
     const std::string_view name = w_->ins.names.spelling(w_->entities.rec(f).name);
     if (!defaulted_body(item) || (name != "operator==" && name != "operator<=>")) return;
     const bool three_way = name == "operator<=>";
-    const ast::ItemSema& is = item_sema(item).value;
+    // A class template specialization's members are its own analysis of the pattern's items.
+    const auto cell = class_member_cells_.find(std::pair(item, std::to_underlying(cls)));
+    const ast::ItemSema& is = cell != class_member_cells_.end() ? cell->second.value : item_sema(item).value;
     if (ast::number_of(decl.ord) >= w_->ins.seqs.size(is.decls)) return;
     const ast::DeclSema d = w_->ins.seqs.at(is.decls, ast::number_of(decl.ord));
     if (d.kind != ast::DeclKind::function || d.entity != f) return;
     ast::Builder b(w_->ins, &arena_);
     std::vector<engine::Diagnostic> diags;
     AtItem q(*this, item, true);
+    // A specialization's subobject comparisons are looked up at its point of instantiation.
+    if (const auto p = class_points_.find(std::to_underlying(cls)); p != class_points_.end()) {
+      q.at_point = p->second;
+      q.instantiation_calls_all = true;
+    }
     q.completing_class = cls;
     q.own_class_complete = true;
     sema::Sema sm(*w_, b, q, diags, id(item), 0);
@@ -10150,10 +10168,11 @@ void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec) 
       }
     }
     sm.pop_scope();
-    defaulted_comparisons_.insert_or_assign(f, DefaultedComparison{deleted, type, decl});
+    defaulted_comparisons_.insert_or_assign(
+        f, DefaultedComparison{deleted, type, decl, cell != class_member_cells_.end() ? std::optional(d) : std::nullopt});
     if (member) {
       member->is_deleted = deleted;
-      if (three_way) member->type = type;  // the deduced return type, for calls
+      member->type = type;  // the deduced return type and implicit noexcept, for calls
     }
   };
   for (sema::MemberDeclRec& m : rec.members)
@@ -10692,7 +10711,11 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
     }
   }
   built.defined = true;
-  return &classes_.publish(spec, std::move(built), [&](sema::ClassRec& fresh) { validate_dynamic_constructors(fresh); });
+  return &classes_.publish(spec, std::move(built), [&](sema::ClassRec& fresh) {
+    // Its defaulted comparisons, as a non-template class's once complete ([class.compare.default]).
+    complete_defaulted_comparisons(spec, fresh);
+    validate_dynamic_constructors(fresh);
+  });
 }
 
 // The item that defines, outside its class, the member of a class template specialization that
