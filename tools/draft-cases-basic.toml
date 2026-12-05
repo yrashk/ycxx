@@ -82,9 +82,8 @@ errors = [40, 43]
 
 ['intro.execution-4']
 fingerprint = "40e93ff31fcff42a"
-reason = 'Record the allocation, construction, and implicit conversion calls in order. The tagged placement allocator makes its effect observable.'
+reason = 'Record the tagged placement allocation, construction, and implicit conversion in order. An aligned byte-array member supplies storage for the object.'
 kind = 'run'
-xfail = 'The tagged placement new-expression is unsupported (#293).'
 source = '''
 int calls = 0;
 
@@ -105,14 +104,18 @@ struct Placement {
   void* storage;
 };
 
+struct Storage {
+  alignas(Observation) unsigned char bytes[sizeof(Observation)];
+};
+
 void* operator new(decltype(sizeof(0)), const Placement& placement) noexcept {
   calls = calls * 10 + 1;
   return placement.storage;
 }
 
 int main() {
-  alignas(Observation) unsigned char bytes[sizeof(Observation)];
-  Placement placement{bytes};
+  Storage storage;
+  Placement placement{storage.bytes};
   Observation* object = new (placement) Observation(42);
   int value = *object;
   return calls == 123 && value == 42 ? 0 : 1;
