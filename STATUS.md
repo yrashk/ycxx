@@ -5783,6 +5783,64 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - Not yet: drift of retained bytes over a long daemon session, a peak per request, and small
   inexactness (#284).
 
+## Virtual base classes, step 4: polymorphic virtual bases (#1780, 2026-12-05)
+
+The rules below come from the design check for this step (Fable, on #1780). Its reference model
+reproduced Clang's and GCC's tables for 1,228 random hierarchies.
+
+- **Which classes.** A class with virtual bases, polymorphic or not. Every polymorphic class in its
+  hierarchy must be a dynamic one: external linkage, a namespace-scope class, no unresolved layout
+  attributes. Still refused: a class with a virtual base that is also its direct nonvirtual base,
+  a nearly empty primary virtual base (#2492), covariant returns (#2491), and implicit virtual
+  assignment operators (#2493).
+- **Sema, class only** (`src/parse/virtual_group.cpp`). `dynamic_class` now builds a
+  `sema::DynamicClass` for a class with virtual bases. A virtual base is never primary.
+  - `vcalls`: the vcall entries (§2.5.3), one per signature. The order is the primary base's whole
+    list, the class's own virtual functions, then each other nonvirtual base's whole list. That is
+    the compilers' order, not the ABI text's preorder (`docs/compatibility.toml`,
+    `vcall-offset-order`).
+  - `group`: the tables after the primary one, in §2.5.2 order. Each table names its subobject as
+    a `sema::Subobject`: the class itself or one of its virtual bases, then a path of nonvirtual
+    base indices. For each slot it records:
+    - the final overrider ([class.virtual]/2), found by containment through shared virtual
+      subobjects;
+    - the overrider's subobject;
+    - for an overrider that does not contain the slot's subobject nonvirtually, the vcall entry
+      of the nearest virtual base's class.
+
+    A virtual base's table also records the final overrider of each of its class's vcall entries.
+  - A function with two final overriders is diagnosed at the class (`ambiguous_final_overrider`).
+- **Front end** (`virtual_base_model`). It evaluates the symbolic group of the class, and of each
+  construction group's base, at the complete class's offsets:
+  - the vbase offsets, vcall offsets, offset-to-top and entries;
+  - `Th<k>_` thunks for nonvirtual adjustments;
+  - `Tv<nv>_n<v>_` thunks, where `v` counts the virtual base class's vbase offsets first (§3.2.3,
+    §5.1.4.2).
+
+  Construction groups keep only the tables of subobjects that have virtual bases or are inside a
+  virtual base. The VTT's part 3 adds polymorphic virtual bases and the non-primary bases inside
+  virtual bases. C2 and D2 install the other tables' vptrs from the class's own `_ZTV`
+  (`static_vptrs`). The VTT and construction groups of a polymorphic class come with its table.
+  Their shape is Clang's in every mode; GCC's is #2489.
+- **Thunks.** A this-adjusting entity has a vcall offset (`EntityRec::vcall_offset`). Its body
+  adds the vcall offset read through the moved `this`'s vptr. Each definition of a function
+  emits the thunks its own class's group names, which are all any table needs. A table also marks
+  as used the virtual functions of its bases' groups.
+- **Calls.** A virtual call converts the object to the declaring class, through the vbase offset
+  for a virtual base, and calls its slot. A base's D0 slot is a virtual thunk where needed, so a
+  GCC or Clang `delete` through the virtual base works; ycxx's own `delete` through a virtual
+  destructor is still unsupported (#293).
+- **Tests** (`tests/own/virtual-bases/`):
+  - `polymorphic.run.cpp`: overriders on two sides of a diamond, calls during construction and
+    destruction;
+  - `vcall.run.cpp`: the vcall order, combined thunks, shared signatures;
+  - `vcall-peer.run.cpp`: a Clang or GCC class derives from one built here and passes it a sub-VTT
+    into its own construction table;
+  - `stream-like.run.cpp`: a user class derived from one side of a peer's iostream-shaped diamond;
+  - `construction.run.cpp`: #1780's example;
+  - `final-overrider.reject.cpp`.
+- **Next:** the implicit copy assignment of classes with virtual bases, and #2489–#2493.
+
 ## Virtual base classes, step 3: diamonds and deeper hierarchies (#1780, 2026-12-05)
 
 - **Which classes.** A class with virtual bases, direct or indirect, when nothing in its
@@ -7925,7 +7983,7 @@ the body. A non-generic lambda body uses its own evaluation context.
 - `unit_of` turns paths into offsets (`Program::base_offsets`). Constructors and destructors
   install every secondary vptr with the primary one (`FunctionInput::secondary_vptrs`). The table
   group follows the primary table with each secondary one (offset-to-top, RTTI, entries).
-- This-adjusting entries (`EntityKind::this_adjusting_entry`, `_ZThn<n>_…`, §5.1.4.5): wherever a
+- This-adjusting entries (`EntityKind::this_adjusting_entry`, `_ZThn<n>_…`, §5.1.4.2): wherever a
   virtual function, D1 or D0 that a secondary table reaches with `this` adjusted is defined, an
   entry with its linkage is defined beside it (`emit_adjusting_entries`; irgen
   `adjusting_entry`), as Clang does. Its arguments pass through, a class result's address and
@@ -7940,7 +7998,7 @@ the body. A non-generic lambda body uses its own evaluation context.
   read them; ycxx's own `dynamic_cast`/`typeid` of these classes is #294's.
 - Virtual calls convert the object to the declaring class's subobject first. Constant evaluation
   still models only one base of a dynamic class.
-- Not yet: virtual bases' tables (#1780), `delete` through a virtual destructor (#293).
+- Not yet: `delete` through a virtual destructor (#293).
 - Tests: `tests/own/classes/dynamic-bases` (6 run tests; `interop.run.cpp` with a Clang peer that
   casts, names and deletes objects made here and whose table uses an entry defined here).
 
