@@ -2626,6 +2626,14 @@ public:
       if (lex::is_literal(first_operand) || first_operand == Tk::kw_true || first_operand == Tk::kw_false ||
           first_operand == Tk::kw_nullptr || first_operand == Tk::plus || first_operand == Tk::minus)
         return false;
+      // Nor can `T(static_cast<U>(e))` or `T(sizeof x)`: no declarator begins with these keywords
+      // or with `!` ([dcl.decl.general], [dcl.ambig.res], #2598).
+      if (first_operand == Tk::kw_static_cast || first_operand == Tk::kw_const_cast ||
+          first_operand == Tk::kw_reinterpret_cast || first_operand == Tk::kw_dynamic_cast ||
+          first_operand == Tk::kw_sizeof || first_operand == Tk::kw_alignof || first_operand == Tk::kw_typeid ||
+          first_operand == Tk::kw_new || first_operand == Tk::kw_noexcept || first_operand == Tk::kw_this ||
+          first_operand == Tk::exclaim)
+        return false;
 
       // An additive operator after a name cannot complete a grouped declarator.
       // Skip only parentheses opened before the name, staying inside `T(...)`.
@@ -4261,8 +4269,11 @@ public:
         }
       } while (accept(Tk::comma));
     }
-    if (ok)
-      if (auto xs = s_->expand_bound(args, expand_empty)) args = *xs;
+    if (ok) {
+      bool failed = false;
+      if (auto xs = s_->expand_bound(args, expand_empty, &failed, begin)) args = *xs;
+      else if (failed) ok = false;
+    }
     --angle_;
     // [temp.names]/4: `>>` closes this list and the enclosing one.
     if (is(Tk::greatergreater) && !half_) half_ = true;

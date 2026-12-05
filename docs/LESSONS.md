@@ -1871,6 +1871,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     scratch build, and run the form and its neighbours before designing anything.
   - Learned on #2595.
 
+- **A disambiguation rule that lists tokens should list the whole grammar class.**
+  `Parser::params_ahead` reads `T(x)` inside `S s(T(x))` as an initializer when `x` begins with
+  a literal, `+` or `-`, which no declarator can start with. It did not know the other expression
+  keywords, so `const month_day __v(month(static_cast<unsigned>(r.m)), …);` in `<chrono>`
+  declared a function (#2598). Each such case was added only when a header met it.
+  - Do: when a rule says "no declarator begins with X", check [dcl.decl.general] and list every
+    token that cannot begin one, with a test for each.
+  - Learned on #2598.
+
 ## Evidence and tests
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
@@ -1885,6 +1894,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a layout fact differs between a class as a base and as a complete object, test it as
     a member, an array element, a `[[no_unique_address]]` member and a base.
   - Learned on #2542.
+
+- **Check which node reaches the lowering before writing a branch for it.** On #740,
+  `out[g] = c ? Cap{…} : Cap{…}` failed in `class_source`. A new branch in `assign_class` for a
+  conditional right operand built cleanly and changed nothing: sema binds the trivial copy
+  assignment's reference parameter first, so the operand reaching IR was a `Materialize` of the
+  conditional, lowered by `materialize`. One rebuild cycle was lost. The fix went into
+  `materialize`, which also covers every other temporary materialized from a selection.
+  - Do: before adding a lowering case, print the node kind at the failing site, or read the sema
+    function that builds the node, and fix the most general place that sees it.
+  - Learned on #740.
 
 - **When a header error does not reproduce by hand, vary the caller before the callee.**
   `<filesystem>`'s "default arguments of templates are not supported yet" sat on
