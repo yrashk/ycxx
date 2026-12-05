@@ -2106,6 +2106,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     destroy until #1931 lands.
   - Learned on #2162.
 
+- **Test explicit instantiation across a translation-unit boundary.** A call in the same unit
+  can instantiate the function implicitly and hide a missing explicit definition. Build a peer
+  with just the declarations and link it against the unit that supplies the definition. For
+  `extern template`, use a consumer that sees an incomplete type and a provider that completes
+  it, so a consumer that instantiates the body fails. Learned on #2305.
+
 - **Distinguish a draft example's library prerequisite from the language it exercises.** The
   sorting lambda in [expr.prim.lambda.general]/1 waits for `<cmath>` (#349). An arithmetic
   magnitude comparator exercises the same lambda and `std::sort` call. Mixed-sign input whose
