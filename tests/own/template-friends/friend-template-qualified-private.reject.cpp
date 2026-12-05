@@ -31,3 +31,11 @@ class Inconsistent {
   template<class T> friend int Specifiers::read(T); //! error
   template<class T> friend int Specifiers::evaluate(T); //! error
 };
+
+namespace Original { template<class T> int read(T); }
+namespace Imported { using Original::read; }
+namespace Nominated { using namespace Original; }
+class ImportedName {
+  template<class T> friend int Imported::read(T); //! error
+  template<class T> friend int Nominated::read(T); //! error
+};

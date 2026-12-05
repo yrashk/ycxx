@@ -210,7 +210,8 @@ auto ItemAnalysis::friend_function_template(const DeclSpec& spec, const parse::D
     for (const auto& candidate : candidates) {
       if (candidate.kind != ast::DeclKind::function || !(candidate.flags & sema::decl_flag::template_)) continue;
       const auto& entity = s_.world().entities.rec(candidate.entity);
-      if (entity.lang != LangLinkage::cxx || entity.head != e.head || entity.constraints != e.constraints ||
+      if (entity.scope != target || entity.lang != LangLinkage::cxx ||
+          entity.head != e.head || entity.constraints != e.constraints ||
           types.canonical(candidate.type) != types.canonical(type)) continue;
       if (earlier && earlier->entity != candidate.entity) {
         s_.diag(d.name_at, Diag::ambiguous_name, d.name);
