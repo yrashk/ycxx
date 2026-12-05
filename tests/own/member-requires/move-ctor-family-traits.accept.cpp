@@ -2,7 +2,6 @@
 // family: a constrained `= default` one and a constrained user-provided one. When neither is
 // satisfied there is still no implicit move constructor (both are user-declared), so an
 // rvalue binds to the copy constructor.
-// XFAIL: ycxx type-trait built-ins do not classify class template specializations yet (#218)
 int moves = 0;
 int copies = 0;
 

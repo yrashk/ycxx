@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
             compile(target, '-nostdlib', bindings / f'{fixture}.run.cpp', '-o', 'bindings')
             run(['./bindings'])
         compile(target, '-fsyntax-only', bindings / 'tuple-selection.reject.cpp', status=1,
-                error="tuple-like structured binding for type 'Crate' is not supported yet")
+                error="'std::tuple_size<Crate>::value' is not a usable integral constant expression")
         compile(target, '-fsyntax-only', bindings / 'conditional-temporary.accept.cpp', status=1,
                 error='structured binding initializer needs unsupported temporary lifetime extension')
         temporary = str(tests / 'draft' / 'basic' / 'class.temporary-3.accept.cpp')

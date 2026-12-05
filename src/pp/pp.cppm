@@ -20,6 +20,7 @@
 export module ycxx.pp;
 
 import std;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.proposals;
 export import ycxx.lex;
@@ -90,8 +91,20 @@ std::string render_diagnostic(const Region& region, lex::LexDiag kind, std::span
 // Sessions live as long as the process: the regions `Pp` returns hold their spellings' numbers.
 Session& session_for(const Config& cfg);
 
-// `-E`: the text Clang's `-E` would print, and the diagnostics.
-std::pair<std::string, std::vector<Message>> preprocess_to_text(Session& s, std::string_view text, std::string_view path);
+struct TextDiagnostic {
+  struct Site {
+    FileId file;
+    u32 offset;
+  };
+  Message message;
+  lex::LexDiag kind;
+  Site primary;
+  std::optional<Site> macro_definition;
+};
+
+// `-E`: output and diagnostics with both presumed locations and sites in the session's snapshot.
+std::pair<std::string, std::vector<TextDiagnostic>> preprocess_to_text(Session& s, std::string_view text,
+                                                                      std::string_view path);
 
 // Takes a preprocessing or language-mode option at `args[i]`. Advances `i` for a separate
 // argument. Returns an error for a missing argument.
@@ -336,22 +349,6 @@ class EngineHost final : public Host {
   const Source& source_;
 };
 
-// Points a session's files at a host for a scope, starting and ending with a new generation, so
-// no content read through one host is served through the other.
-class HostScope {
- public:
-  HostScope(Files& f, Host& h) : f_(&f), old_(f.swap_host(h)) { f_->new_generation(); }
-  ~HostScope() {
-    f_->swap_host(*old_);
-    f_->new_generation();
-  }
-  HostScope(const HostScope&) = delete;
-
- private:
-  Files* f_;
-  Host* old_;
-};
-
 // The names of the driver's files, for traces (#245).
 struct FileNames {
   std::mutex m;
@@ -560,15 +557,24 @@ Message message(const Spellings& s, std::string_view file_text, std::string_view
                  std::move(text), spec.warning};
 }
 
-std::pair<std::string, std::vector<Message>> preprocess_to_text(Session& s, std::string_view text, std::string_view path) {
+std::pair<std::string, std::vector<TextDiagnostic>> preprocess_to_text(Session& s, std::string_view text,
+                                                                      std::string_view path) {
   FileId main = s.files.id(path);
   s.files.set_content(main, std::string(text));
   Flat flat = flatten(s, Unit(s).run(main, path));
   std::string out = print(s, flat);
-  std::vector<Message> msgs;
+  std::vector<TextDiagnostic> msgs;
   // Phases 1–4 only: -E stops before phases 5–6 ([lex.phases]).
-  for (const auto& [at, d] : flat.diags)
-    msgs.push_back(message(s, flat.files[d.file], s.spellings.name(flat.file_names[d.file]), d));
+  for (const auto& [at, d] : flat.diags) {
+    const FileId file = flat.files[d.file];
+    TextDiagnostic report{message(s, file, s.spellings.name(flat.file_names[d.file]), d), d.kind,
+                          {file, d.offset}, std::nullopt};
+    if (d.macro_arity) {
+      const TokLoc definition = d.macro_arity->definition;
+      report.macro_definition = TextDiagnostic::Site{flat.files[definition.file], definition.offset};
+    }
+    msgs.push_back(std::move(report));
+  }
   return {std::move(out), std::move(msgs)};
 }
 
@@ -699,12 +705,21 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
     std::lock_guard g(s.mutex);
     HostScope scope(s.files, host);
     Preprocessed result = preprocess(s, text, src.path);
-    // Trace the errors at the same physical positions as the compiler's diagnostics (#404).
-    struct FileLines {
-      u32 size = 0;
-      std::vector<u32> starts;
+    // Only preprocessing errors mark this query as an error origin. Warnings and their
+    // request-specific promotion remain in the trace of the translation-unit result.
+    std::map<u16, std::optional<diagnostics::DiagnosticFile>> diagnostic_files;
+    const auto diagnostic_file = [&](u16 id) -> diagnostics::DiagnosticFile* {
+      if (id >= result.region.files.size()) return nullptr;
+      auto [entry, fresh] = diagnostic_files.try_emplace(id);
+      if (fresh) {
+        const std::string& path = result.region.files[id];
+        if (const auto* content = s.files.content(s.files.id(path))) {
+          const std::string& name = id == 0 ? src.path : path;
+          entry->second.emplace(name, content->text, src.config.proposals.empty() && !name.starts_with('<'));
+        }
+      }
+      return entry->second ? &*entry->second : nullptr;
     };
-    std::map<u16, FileLines> files;
     for (Diag& d : result.diags) {
       const lex::message info = lex::message_of(d.kind);
       if (d.macro_arity && d.macro_arity->written_call)
@@ -718,21 +733,21 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
         d.args = {key.lo, key.hi};
       }
       if (info.severity != lex::Severity::error || info.text[0] == 0) continue;
-      auto [it, fresh] = files.try_emplace(d.file);
-      if (fresh) {
-        const Files::Content* content = s.files.content(s.files.id(result.region.files[d.file]));
-        if (content) it->second = {static_cast<u32>(content->text.size()), line_starts(content->text)};
-      }
-      const auto& [size, starts] = it->second;
-      if (!starts.empty()) {
-        const u32 offset = std::min(d.offset, size);
-        const auto line = std::ranges::upper_bound(starts, offset);
+      diagnostics::Message message{d.offset, true, render_diagnostic(result.region, d.kind, d.args), {}};
+      if (auto* input = diagnostic_file(d.file)) {
+        const auto position = input->at(d.offset);
         const std::string& name = d.file == 0 ? src.path : result.region.file_names[d.file];
-        std::format_to(std::back_inserter(result.region.error_details), "{}:{}:{}: ", name,
-                       line - starts.begin(), offset - *(line - 1) + 1);
+        message.where = std::format("{}:{}:{}", name, position.line, position.column);
+        message.source = input->range(d.offset, d.offset, false);
       }
-      result.region.error_details += render_diagnostic(result.region, d.kind, d.args);
-      result.region.error_details += '\n';
+      if (d.macro_arity) {
+        const TokLoc definition = d.macro_arity->definition;
+        if (auto* input = diagnostic_file(definition.file))
+          if (auto source = input->range(definition.offset, definition.offset, false))
+            message.notes.push_back({lex::render(lex::LexDiag::macro_defined_here, {}), std::move(source)});
+      }
+      diagnostics::describe_lexical_diagnostic(message, d.kind);
+      message.append_trace_error(result.region.error_details, nullptr);
     }
     return result;
   }();

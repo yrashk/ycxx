@@ -72,7 +72,7 @@ tar -xzf "$tgz" -O package/dist/unkernel.wasm > "$work/kwbase/unkernel.wasm"
 # The Debian build's xwayland-satellite RPM, put where its fetch looks first (vendor/downloads),
 # from the pinned URL or a Fedora mirror. Koji drops its signed copies of a build after a while,
 # and the mirrors keep only a release's newest build, so no single URL lasts; the pinned SHA-256
-# decides, as it does in unkernel's own fetch.
+# decides, as it does in unkernel's own fetch (pithings/unkernel#217).
 (
 	. "$unk/guest/distro/debian/pins.sh"
 	rpm="$unk/vendor/downloads/$XWS_RPM"
