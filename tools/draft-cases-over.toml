@@ -57,6 +57,29 @@ void check(Fields& fields, const Fields& immutable) {
 }
 '''
 
+['over.match.best.general-7']
+fingerprint = '1e74a6e3291e6d14'
+kind = 'run'
+reason = 'Check the deduced types and run the selected constructors with distinct observable results.'
+replace = [
+  { from = '  using value_type = T;', to = "  using value_type = T;\n  int selected;" },
+  { from = 'A(value_type);', to = 'A(value_type) : selected(1) {}' },
+  { from = 'A(const A&);', to = 'A(const A&) : selected(2) {}' },
+  { from = 'A(T, T, int);', to = 'A(T, T, int) : selected(3) {}' },
+  { from = 'A(int, T, U);', to = 'A(int, T, U) : selected(4) {}' },
+]
+append = '''
+
+static_assert(__is_same(decltype(x), A<int>));
+static_assert(__is_same(decltype(a), A<int>));
+static_assert(__is_same(decltype(b), A<int>));
+static_assert(__is_same(decltype(b2), A<A<int>>));
+
+int main() {
+  return x.selected != 3 || a.selected != 1 || b.selected != 2 || b2.selected != 1;
+}
+'''
+
 ['over.oper.general-1']
 fingerprint = '454d3e2bafa4b109'
 kind = 'run'
