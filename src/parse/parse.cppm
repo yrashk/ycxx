@@ -5659,11 +5659,9 @@ private:
   // [class.static.data]), a variable template of class `c` ([temp.pre]/2). Its initializer is a
   // pattern ([temp.res]); each specialization's is instantiated from it when used
   // (`Program::variable_instance`, [temp.inst]/7).
-  bool static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags);
-  // `template<…> static T v<args> = initializer;` in class `c`: a partial specialization of its
-  // static data member template v ([temp.spec.partial.general]/1, [temp.spec.partial.member]).
-  // A specialization of v that it matches is instantiated from it (`Program::variable_instance`).
-  bool static_member_partial(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags);
+  // A partial specialization of one is analysed the same way, as its entity `partial`.
+  bool static_member_template(const DeclSpec& spec, parse::Declarator& d, ast::DeclSema c, ast::DeclSema& sem, u16 flags,
+                              std::optional<EntityId> partial = std::nullopt);
 
   // Whether the class already has a member named `n`: in this item, or an earlier member item
   // ([class.mem.general]: a member is declared once).
@@ -6744,8 +6742,9 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
     if (member == members.end()) continue;
     const auto& source = items_->items[index(member->decl.item)];
     const u32 specifiers = source.names.empty() ? source.end - source.begin : source.names.front().offset;
-    if (std::ranges::contains(std::span(r_->tokens).subspan(source.begin, specifiers), lex::Tk::kw_decltype,
-                              &lex::Tok::kind))
+    const auto written = std::span(r_->tokens).subspan(source.begin, specifiers);
+    if (std::ranges::contains(written, lex::Tk::kw_decltype, &lex::Tok::kind) ||
+        std::ranges::contains(written, lex::Tk::kw___typeof, &lex::Tok::kind))
       return std::nullopt;
   }
   sema::DynamicClass out;
@@ -7054,6 +7053,14 @@ std::optional<sema::VirtualBaseLayout> Program::virtual_base_layout(const sema::
     return true;
   };
   if (!walk(rec)) return std::nullopt;
+  const auto construction = [&](this auto&& self, const sema::ClassRec& r) -> void {
+    for (const sema::BaseRec& edge : r.bases) {
+      if (edge.virtual_ && std::ranges::contains(out.construction_order, edge.cls)) continue;
+      self(*classes_.find(edge.cls));
+      if (edge.virtual_) out.construction_order.push_back(edge.cls);
+    }
+  };
+  construction(rec);
   // [Itanium §2.4 II.1]: without a nonvirtual dynamic base, a nearly empty virtual base would
   // be primary. Such a class, or one whose base uses one so, is not laid out yet.
   for (EntityId v : out.virtual_bases) {
@@ -8588,7 +8595,7 @@ public:
     for (std::size_t i = rec.bases.size(); i-- > 0;)
       if (!rec.bases[i].virtual_ || !rec.vbase_layout) destroy_base(rec.bases[i].cls);
     if (rec.vbase_layout)
-      for (std::size_t k = rec.vbase_layout->virtual_bases.size(); k-- > 0;) destroy_base(rec.vbase_layout->virtual_bases[k]);
+      for (const EntityId base : rec.vbase_layout->construction_order | std::views::reverse) destroy_base(base);
     return s.node(ast::Destructor{sema::Sema::at(body, body.begin), s.builder().list(members)}, body.begin, body.end);
   }
 
@@ -10143,11 +10150,16 @@ Ex Program::copy_constructor_body(sema::Sema& sm, EntityId cls, Ex source, Ex bo
   const sema::ClassRec& rec = classes_.rec(cls);
   std::vector<ast::Child> stmts;
   bool failed = false;
-  for (const sema::BaseRec& base : rec.bases) {
-    const QualType bt = w_->types.class_type(base.cls);
-    const Ex from = sm.to_base(source, base.cls, 0);
+  // [class.base.init]/13: the virtual bases first, direct or not, then the nonvirtual ones.
+  std::vector<EntityId> order;
+  if (rec.vbase_layout) order = rec.vbase_layout->construction_order;
+  for (const sema::BaseRec& base : rec.bases)
+    if (!base.virtual_ || !rec.vbase_layout) order.push_back(base.cls);
+  for (const EntityId base : order) {
+    const QualType bt = w_->types.class_type(base);
+    const Ex from = sm.to_base(source, base, 0);
     // A dynamic base, abstract or not, is copied by its own copy constructor.
-    const auto* record = classes_.find(base.cls);
+    const auto* record = classes_.find(base);
     const Ex init = record && record->dynamic
                         ? sm.construct(bt, {from}, 0, 0, sema::Construction::direct, sema::ConstructorDestination::polymorphic_base)
                         : copy_from(sm, from, bt, move);

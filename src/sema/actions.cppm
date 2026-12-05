@@ -1291,6 +1291,7 @@ public:
     explicit ConstraintAtomScope(Sema& sema) : context(sema.in_constraint_atom_), saved(std::exchange(context, true)) {}
     ~ConstraintAtomScope() { context = saved; }
   };
+  bool in_constraint_atom() const { return in_constraint_atom_; }
   // The concept unqualified lookup finds for `name`.
   std::optional<ast::DeclSema> concept_named(NameId name) { return named_template(name, ast::DeclKind::concept_); }
   // An ordinary unqualified type-constraint on a placeholder ([basic.lookup.unqual], [temp.param]).
@@ -1504,6 +1505,18 @@ public:
   // Array operands query the innermost element, even when an extent is unknown
   // ([meta.unary.prop]). Completeness is checked before looking for representation facts.
   Ex unique_object_representations_expr(QualType operand, u32 begin, u32 end);
+  // Whether a complete type's objects with equal values have equal object representations
+  // ([meta.unary.prop]); none when a class's facts are unknown. The answers are GCC 16's and
+  // Clang 23's, which differ for reference members and empty `[[no_unique_address]]` members
+  // (`unique-object-representations-members` in docs/compatibility.toml).
+  std::optional<bool> unique_representation(QualType type);
+  Ex builtin_clear_padding(std::span<const Ex> args, u32 begin, u32 end);
+  bool value_bits(QualType type, u64 offset, std::vector<u8>& value);
+  // An unnamed bit-field, `: 0` included, which is not a member ([class.bit]); an anonymous
+  // struct or union member also has no name, but has class type.
+  bool unnamed_bit_field(const FieldRec& field) {
+    return ins().names.spelling(field.name).empty() && !types().is_class(field.type);
+  }
 
   // In this domain every destructible type has trivial, nonthrowing destruction ([meta.unary.prop]).
   Ex destructibility_expr(ast::DepOp op, NameId name, QualType operand, u32 begin, u32 end);
@@ -2755,10 +2768,10 @@ public:
     auto found = c ? find_member(types().class_of(t), name) : std::nullopt;
     return found && !found->ambiguous && found->member && is_template(*found->member);
   }
-  // Explicit template arguments for the function templates `e` names, a member or an overload set
-  // ([temp.arg.explicit]).
+  // Explicit template arguments for the function templates `e` names, a member, an overload set,
+  // or a name only argument-dependent lookup can find ([temp.arg.explicit], [basic.lookup.argdep]).
   void explicit_template_args(const Ex& e, std::vector<TemplateArg> args) {
-    if (e.ok() && (is_bound_member(e) || types().is(e.type(), Builtin::overload_set)))
+    if (e.ok() && (is_bound_member(e) || types().is(e.type(), Builtin::overload_set) || as<ast::DepName>(e)))
       explicit_args_[std::to_underlying(e.id)] = std::move(args);
   }
   bool class_has_member_template(EntityId c, NameId name) {
@@ -5475,6 +5488,7 @@ public:
   // A disengaged result is a list conversion this slice does not classify.
   std::optional<Ics> list_ics(const Braced& list, QualType parameter);
   std::optional<Ics> empty_list_ics(QualType object);
+  std::optional<Ics> list_constructor_ics(const Braced& list, QualType object);
 
   static Ics implicit_object_rank(const TypeRec& function, Cv object_cv, bool object_rvalue) {
     if (!cv_within(object_cv, function.fn_cv)) return {};
@@ -6009,7 +6023,7 @@ public:
     for (std::size_t i = 0; i < args.size(); ++i) {
       const QualType param = signature.params[i];
       Ex arg = args[i];
-      if (f.params[i] == CType::float_ && types().is_class(arg.type()))
+      if (floating_ctype(f.params[i]) && types().is_class(arg.type()))
         arg = exact_conversion_call(arg, param, arg.begin, /*allow_explicit=*/false).value_or(arg);
       arg = convert(arg, param, arg.begin);
       if (!arg.ok()) return {NodeId::none, begin, end};
@@ -7119,7 +7133,15 @@ public:
 
   // [expr.new]: initialize the object after the call to the global allocation function.
   Ex new_object(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end,
-                std::optional<Ex> placement);
+                std::span<const Ex> placement);
+
+  // [expr.new]: the call of the allocation function `name` selected by overload resolution for the
+  // size and the new-placement's arguments, or a failure. Only a global function qualifies.
+  Ex placement_allocation_call(std::string_view name, Ex size, std::span<const Ex> placement, u32 begin);
+
+  // [expr.new]/28: the placement deallocation function whose parameters after the first are those
+  // of `allocation`'s, when lookup finds exactly one; none otherwise.
+  EntityId matching_placement_deallocation(EntityId allocation, bool array);
 
   // [expr.delete]: cv-qualifiers are ignored when passing the address to the global deallocator.
   Ex delete_object(Ex e, u32 begin, u32 end);
@@ -7162,7 +7184,7 @@ public:
   bool arithmetic_array_bound(Ex bound, bool clang_wide);
 
   Ex new_array(QualType t, Ex bound, bool literal_arithmetic_bound, const std::optional<std::vector<Ex>>& args,
-               const Braced* braces, u32 begin, u32 end);
+               const Braced* braces, u32 begin, u32 end, std::span<const Ex> placement = {});
 
   Ex delete_array(Ex operand, u32 begin, u32 end) {
     Ex fail{NodeId::none, begin, end};
@@ -7225,9 +7247,10 @@ public:
     return layout_of(type, false);
   }
 
-  // Verify that each ordinary unsigned field contributes exactly its storage bits. The
-  // lowering can then derive the layout from the field widths in declaration order.
-  bool bit_cast_representation(QualType type, u64 size);
+  // Verify that each ordinary integer field contributes exactly its storage bits. The
+  // lowering can then derive the layout from the field widths in declaration order. A source
+  // may also be a `bool` or an object pointer.
+  bool bit_cast_representation(QualType type, u64 size, bool source = false);
   bool bit_cast_int_pair(QualType to, QualType from, u64 size);
 
   Ex bit_cast(QualType destination, Ex source, u32 begin, u32 end, u32 type_at);
@@ -7347,20 +7370,33 @@ public:
   // deduced reference to the initializer. The draft gives the copy its declared cv.
   std::optional<std::pair<QualType, Ex>> array_binding(QualType declared, Ex source, u64 names, u32 at_);
 
-  // [dcl.struct.bind]/7: a complete std::tuple_size<E> with any member named value takes
-  // precedence, even if its value could not be used to obtain the size.
-  bool reject_tuple_binding(QualType type, u32 at_) {
+  // The class template `std::name`, if it has been declared.
+  std::optional<ast::DeclSema> std_class_template(std::string_view name) {
     auto std_scope = scope_member(global_scope(), ins().names.intern("std"));
-    if (!std_scope || !std_scope->ns) return false;
-    auto tmpl = namespace_type_template(*std_scope->ns, ins().names.intern("tuple_size"));
-    if (!tmpl) return false;
-    const TemplateArg arg = templates().type_arg(type);
-    auto size = class_template_id(*tmpl, std::span(&arg, 1), at_);
-    if (!size) return true;  // a diagnosed template-id error
-    if (!types().is_class(*size) || !find_member(types().class_of(*size), ins().names.intern("value"))) return false;
-    diag(at_, Diag::binding_tuple_unsupported, type);
-    return true;
+    if (!std_scope || !std_scope->ns) return std::nullopt;
+    return namespace_type_template(*std_scope->ns, ins().names.intern(name));
   }
+
+  // [dcl.struct.bind]/4: E is tuple-like when std::tuple_size<E> is a complete class with any
+  // member named `value`, which takes precedence even if it cannot give the size. Then
+  // `std::tuple_size<E>::value` is an integral constant expression: the number of names.
+  // Nullopt when E is not tuple-like; `failed` after a diagnosis.
+  struct TupleSize {
+    bool failed = false;
+    u64 size = 0;
+  };
+  std::optional<TupleSize> tuple_size_of(QualType type, u32 at_);
+
+  // [dcl.struct.bind]/4: the i-th binding of a tuple-like E. `init` is `e.get<i>()` when member
+  // lookup of `get` in E finds a function template whose first template parameter is a constant
+  // parameter, and `get<i>(e)` with argument-dependent lookup alone otherwise; `e` is an lvalue
+  // when the hidden variable is an lvalue reference and an xvalue otherwise. `element` is Ti,
+  // `std::tuple_element<i, E>::type`.
+  struct TupleElement {
+    Ex init;
+    QualType element;
+  };
+  std::optional<TupleElement> tuple_binding_element(u32 hidden, QualType object, u64 i, u32 begin, u32 end);
 
   // [class.dtor]: the destructor of the hidden object or materialized temporary is potentially
   // invoked. A reference to an existing object does not itself invoke a destructor.
@@ -7372,9 +7408,15 @@ public:
   // reached through a conditional branch or array subscript needs additional lowering (#157).
   bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> reference_member_at = {});
 
-  // [dcl.struct.bind]/1, /8: initialize one hidden object or reference and project its data
-  // members in declaration order. This slice uses only addressable public fields of a root class.
-  std::optional<std::pair<QualType, const ClassRec*>> class_binding(QualType declared, const Ex& source, u64 names, u32 at_);
+  // [dcl.struct.bind]/1, /4, /8: initialize one hidden object or reference, then bind a
+  // tuple-like E's elements (`tuple`), or project its data members in declaration order
+  // (`record`). The data-member slice uses only addressable public fields of a root class.
+  struct ClassBinding {
+    QualType type;
+    const ClassRec* record = nullptr;
+    bool tuple = false;
+  };
+  std::optional<ClassBinding> class_binding(QualType declared, const Ex& source, u64 names, u32 at_);
 
   // [dcl.type.decltype]/1: an unparenthesized id-expression or member access names its entity's
   // declared type; any other expression has its type, as `T&&` for an xvalue and `T&` for an
@@ -7700,6 +7742,13 @@ public:
 
   static constexpr std::string_view binary_spellings[] = {"*", "/", "%", "+", "-", "<<", ">>", "<", ">", "<=", ">=",
                                                           "==", "!=", "&", "^", "|", "&&", "||", ",", "<=>"};
+
+  // [over.match.oper]/3.3, /11: when no operator function is selected, an operand of class type
+  // can reach a built-in arithmetic, comparison, bitwise or shift operator through a conversion
+  // function ([over.built]/13, /17). The operands as the selected built-in candidate takes them;
+  // none when no built-in candidate is viable. An operand that is not `ok()` means an error was
+  // reported (an ambiguous choice). Pointer, enumeration and member pointer candidates are #2415's.
+  std::optional<std::pair<Ex, Ex>> builtin_class_operands(BinOp op, Ex l, Ex r, u32 op_at);
 
   // The built-in member pointer operators ([expr.mptr.oper]). Access checking takes place when
   // the address expression names the field ([expr.unary.op]).

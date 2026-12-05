@@ -450,10 +450,12 @@ bases:
 So code can use objects of such classes that GCC or Clang constructed, such as libycxx's
 `std::cout`.
 
-- Classes whose virtual bases are all direct, with nothing polymorphic in them, are constructed,
-  copied and destroyed natively. They get their table and type information, and GCC and Clang
-  classes can derive from them.
-- Diamonds, deeper hierarchies and polymorphic virtual bases are not constructed natively yet.
+- Classes with virtual bases and nothing polymorphic in them are constructed, copied and
+  destroyed natively, diamonds and deeper hierarchies included. They get their tables, VTT and
+  type information, and GCC and Clang classes can derive from them.
+- A class with a virtual base that is also its direct nonvirtual base is not constructed
+  natively yet.
+- Polymorphic virtual bases are not constructed natively yet.
 
 [#310](https://github.com/yrashk/ycxx/issues/310) · [#1780](https://github.com/yrashk/ycxx/issues/1780)
 
