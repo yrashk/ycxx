@@ -2674,3 +2674,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: record the distinct path, ledger anchors, concrete regression, and tested commit. Check
     each applicable surface before counting the path as verified.
   - Learned on #2556.
+
+- **Check the trace node that owns the diagnostic.** The translation-unit trace had a complete
+  macro error while the preprocessing node only had a headline.
+  - Do: verify the source range and related locations at the earliest failing query in JSON
+    and the terminal trace. Capture source evidence before caching the query value.
+  - Learned on #2568.
