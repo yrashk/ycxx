@@ -4100,6 +4100,12 @@ session's.*
   signature, it is still "names no parameter pack" (#1864). Tests:
   `tests/own/templates/decltype-pattern-expansions.{run,reject}.cpp`,
   `tests/own/templates/decltype-function-pack.run.cpp`.
+- A non-type template argument whose pattern is an expression other than the bare pack
+  (`ext<Js * 2 ...>`, `ext<s[Js]...>`), in a function template's, a member function's or a
+  generic lambda's body, is recorded the same way, its placeholder the pack's own parameter. Each
+  specialization reads the expression once per element and converts each value to its parameter's
+  type (`Parser::expanded_value_argument`, #2648). Test:
+  `tests/own/templates/value-pattern-expansion.{run,reject}.cpp`.
 - A lambda's own template parameter packs are expanded within it, so a lambda with
   `[]<class... U>(U... xs)` can be a call's argument (`Sema::forget_packs`, #1856). Test:
   `tests/own/lambda/template-pack-argument.run.cpp`.
