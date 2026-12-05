@@ -426,7 +426,7 @@ dcl.attr.annotation-2	dcl.attr.annotation	3	source/declarations.tex:10480	accept
 dcl.attr.annotation-3	dcl.attr.annotation	3	source/declarations.tex:10491	accept	
 dcl.attr.annotation-4	dcl.attr.annotation	4	source/declarations.tex:10501	reject	
 module.unit-1	module.unit	4	source/modules.tex:79	accept	Compile both partitions before the primary interface and its implementation unit.
-module.unit-2	module.unit	8	source/modules.tex:169	skip	5 translation unit(s) (codeblocktu): needs a multi-unit test
+module.unit-2	module.unit	8	source/modules.tex:169	reject	Build B:Y before B. Check that B:X1 rejects the name without an import, while B:X2 with an explicit import and the implementation unit with an implicit import both accept it.
 module.interface-1	module.interface	4	source/modules.tex:244	reject	Check the export in the textual header and all three invalid exports within the interface unit.
 module.interface-2	module.interface	5	source/modules.tex:272	reject	Build the header unit and X before checking which imported declarations can be re-exported from M.
 module.interface-3	module.interface	5	source/modules.tex:305	accept	
@@ -437,11 +437,11 @@ module.import-1	module.import	8	source/modules.tex:539	skip	Pinned Clang rejects
 module.import-2	module.import	9	source/modules.tex:555	reject	Compile a primary interface for M before checking the explicit self-import in its implementation unit.
 module.import-3	module.import	10	source/modules.tex:568	skip	Pinned dependency scans show M1 imports M2, M2 imports M3, and M3 imports M1. Testing the required cycle diagnostic needs a module dependency graph. An ordered compile stops at a missing provider (#319).
 module.global.frag-1	module.global.frag	4	source/modules.tex:733	accept	
-module.global.frag-2	module.global.frag	5	source/modules.tex:753	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+module.global.frag-2	module.global.frag	5	source/modules.tex:753	skip	GCC diagnoses g and h in their template bodies when the importer instantiates them. Clang accepts the importer. The original foo.h block needs a generated header companion (#2379).
 module.private.frag-1	module.private.frag	3	source/modules.tex:853	reject	
-module.context-1	module.context	9	source/modules.tex:943	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
+module.context-1	module.context	9	source/modules.tex:943	skip	The ordered harness cannot prepare defn.h and decl.h as header units (#76, #320). Both pinned oracles accept f(0) after preparing them. Only Clang rejects the unspecified g(0) call.
 module.reach-1	module.reach	3	source/modules.tex:1051	reject	
-module.reach-2	module.reach	5	source/modules.tex:1092	skip	5 translation unit(s) (codeblocktu): needs a multi-unit test
+module.reach-2	module.reach	5	source/modules.tex:1092	reject	Check the incomplete B in M:C and the complete B in M. The final importer checks the exported type and function without depending on the unspecified reachability of M:B. GCC accepts B b3 and f() in the original importer. Clang rejects B b3 there and accepts f() in isolation.
 module.reach-3	module.reach	6	source/modules.tex:1132	reject	Compile A before checking the importer. The exported alias works and its underlying name is hidden.
 class.pre-1	class.pre	3	source/classes.tex:105	accept	
 class.pre-2	class.pre	5	source/classes.tex:134	accept	
