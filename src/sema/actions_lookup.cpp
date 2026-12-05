@@ -2615,7 +2615,9 @@ auto Sema::using_declaration(const Scope& s, NameId n, u32 at_) -> void {
   std::vector<ast::DeclSema> found = s.ns ? q_->namespace_members(*s.ns, n) : std::vector<ast::DeclSema>{};
   // [namespace.udecl], [basic.scope.scope]: a local value can hide a class or enumeration
   // name. Type aliases and type templates conflict with the value.
-  if (!scopes_.empty() && std::ranges::any_of(scopes_.back(), [&](const auto& p) { return p.first == n; }) &&
+  if (!scopes_.empty() &&
+      (std::ranges::any_of(scopes_.back(), [&](const auto& p) { return p.first == n; }) ||
+       block_enumerator(n, scopes_.size() - 1, /*declared_here=*/true)) &&
       (found.empty() || !std::ranges::all_of(found, is_non_template_tag))) {
     diag(at_, Diag::redeclared_local, n);
     return;

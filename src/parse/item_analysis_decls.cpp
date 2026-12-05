@@ -550,6 +550,7 @@ auto ItemAnalysis::analyse() -> void {
     else declaration();
     break;
   case ItemKind::enum_def:
+    if (it_->local_owner != items::none && !p_->local_enums_.contains(k_)) break;
     enum_declaration(member ? (inst_ ? inst_->spec : p_->class_entity(it_->parent)) : EntityId::none);
     break;
   case ItemKind::namespace_def: namespace_definition(); break;
@@ -2947,6 +2948,8 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
   sema::Types& types = s_.types();
   s_.current_class = cls;
   u32 at = ps_.pos();
+  const auto local = p_->local_enums_.find(k_);
+  const bool local_definition = local != p_->local_enums_.end();
   const bool definition = it_->kind == ItemKind::enum_def;
   const EntityId replay = q_.replaying_scoped_enum;
   const u32 after_attributes = definition ? after_definition_attributes() : it_->end;
@@ -3002,12 +3005,15 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
     return bad();
   }
   if (!ps_.expect(definition ? Tk::l_brace : Tk::semi)) return bad();
-  const EntityId scope = cls != EntityId::none ? cls : ns_entity();
+  EntityId scope = cls;
+  if (local_definition) scope = local->second.block->function;
+  else if (scope == EntityId::none) scope = ns_entity();
   EntityId e = EntityId::none;
   auto publish_head = [&] {
     ast::DeclSema sem = class_decl(e, definition);
     sem.kind = ast::DeclKind::enum_;
     sem.type = types.enum_type(e);
+    if (local_definition) sem.linkage = ast::Linkage::none;
     if (replay == EntityId::none) {
       decls_.push_back(sem);
       p_->declared(sem, k_);
@@ -3043,7 +3049,7 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
     }
     if (cls == EntityId::none && clashes_with_using(name, name_at, ast::DeclKind::enum_, t)) return bad();
     publish_head();
-  } else if (ps_.is(Tk::r_brace)) {
+  } else if (ps_.is(Tk::r_brace) && !local_definition) {
     s_.diag(at, Diag::not_supported, Tk::kw_enum);  // an unnamed enumeration with no linkage name
     return bad();
   }
@@ -3069,7 +3075,7 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
   if (unnamed) s_.defining_unnamed_enum_scope = scope;
   else defining.emplace(p_->defining_enum_, e, er);
   const std::size_t first_enumerator = s_.own.size();
-  if (cls != EntityId::none) s_.nested_enum_members_begin = first_enumerator;
+  if (cls != EntityId::none || local_definition) s_.nested_enum_members_begin = first_enumerator;
   auto enumerator_entity = [&](NameId n) {
     return s_.world().entities.entity(
         {.kind = sema::EntityKind::enumerator, .name = n, .linkage = ast::Linkage::none, .scope = e});
@@ -3172,7 +3178,7 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
       const auto previous = q_.earlier_member(en);
       if (s_.world().entities.rec(cls).name == en || (previous && previous->kind != ast::DeclKind::enum_))
         s_.diag(en_at, Diag::conflicting_declaration, en);
-    } else if (!scoped) {
+    } else if (!scoped && !local_definition) {
       const std::string_view spelling = s_.world().ins.names.spelling(en);
       for (DeclId p : p_->declared_in(spelling, p_->ns_of(k_), k_, false, /*inhabit=*/true))
         if (auto ds = p_->decl_sema(p); ds && ds->entity != EntityId::none && ds->kind != ast::DeclKind::class_ &&
@@ -3235,15 +3241,19 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
     else er.promotion = clang ? s_.builtin(Builtin::long_long) : *er.underlying;
   }
   if (unnamed) {
-    if (er.enumerators.empty() || !ps_.expect(Tk::r_brace)) return bad();
+    if ((!local_definition && er.enumerators.empty()) || !ps_.expect(Tk::r_brace)) return bad();
     s_.defining_unnamed_enum_scope.reset();
     if (inst_ && s_.has_error_since(0)) return bad();
-    // [dcl.enum]/12: the first enumerator and underlying type identify the enum in its scope.
+    // [dcl.enum]/12: the first enumerator and underlying type are the enum's linkage name.
     // An enum with dependent values and no fixed base has no underlying type until replay.
     const QualType identity_type = er.underlying ? types.canonical(*er.underlying) : s_.builtin(sema::Builtin::dependent);
-    e = s_.world().entities.entity({.kind = sema::EntityKind::enum_, .name = name,
-                                     .type = identity_type, .scope = scope,
-                                     .enum_linkage_name = er.enumerators.front().name});
+    sema::EntityRec entity{.kind = sema::EntityKind::enum_, .name = name, .type = identity_type, .scope = scope};
+    if (!er.enumerators.empty()) entity.enum_linkage_name = er.enumerators.front().name;
+    if (local_definition) {
+      entity.linkage = ast::Linkage::none;
+      entity.head = ast::mix(ast::seed("ycxx.sema.local-enum"), u64(local->second.ordinal));
+    }
+    e = s_.world().entities.entity(std::move(entity));
     publish_head();
   } else {
     defining.reset();
@@ -3257,7 +3267,7 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
     if (unnamed) xr.entity = enumerator_entity(xr.name);
     if (values[i] && er.underlying) {
       xr.value = s_.world().values.integer(*er.underlying, values[i]->bits);
-      p_->set_constant(xr.entity, xr.value, k_);
+      p_->set_constant(xr.entity, xr.value, local_definition ? it_->local_owner : k_);
     } else {
       p_->value_dependent_member(xr.entity);
     }
@@ -3268,10 +3278,47 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
     if (replay == EntityId::none) decls_.push_back(own.sema);
   }
   p_->classes_.publish_enum(e, std::move(er));
-  if (replay != EntityId::none) return;
+  if (replay != EntityId::none || local_definition) return;
   // The scoped names were visible while parsing the enumerator list only.
   if (scoped) s_.own.resize(first_enumerator);
   enum_declarators(cls, t, at, td);
+}
+
+auto Program::define_local_enum(u32 owner, u32 index, sema::Sema& s, u32 at)
+    -> std::optional<Parser::LocalType> {
+  const auto& all_items = items_->items;
+  const auto& members = all_items[owner].members;
+  const auto found = std::ranges::find_if(members, [&](u32 m) {
+    return all_items[m].kind == ItemKind::enum_def && all_items[m].local_owner == owner && all_items[m].begin == index;
+  });
+  if (found == members.end()) return std::nullopt;
+  const u32 item = *found;
+  const items::Item& it = all_items[item];
+  Parser::LocalType out{std::nullopt, it.end};
+  const EntityId function = s.local_scope();
+  if (function == EntityId::none || !s.template_scopes.empty() || s.in_pattern()) {
+    s.diag(at, Diag::not_supported, Tk::kw_enum);
+    return out;
+  }
+  if (!local_enums_.contains(item)) {
+    const u32 ordinal = u32(std::ranges::count_if(local_enums_, [&](const auto& entry) {
+      return entry.second.block->function == function;
+    }));
+    local_enums_.emplace(item, LocalEnum{std::make_shared<const sema::OuterBlock>(s.outer_block_here()), ordinal});
+  }
+  const auto& head = item_sema(item);
+  if (!valid_member_declarations(head.diags) || w_->ins.seqs.size(head.value.decls) == 0) return out;
+  const auto& declaration = w_->ins.seqs.at(head.value.decls, 0);
+  const auto* enumeration = classes_.find_enum(declaration.entity);
+  if (!enumeration) return out;
+  for (const auto& enumerator : enumeration->enumerators) {
+    const std::string_view spelling = w_->ins.names.spelling(enumerator.name);
+    const auto name = std::ranges::find(it.names, spelling, &items::DeclName::name);
+    s.check_local_enumerator(enumerator.name, name == it.names.end() ? at : at + name->offset);
+  }
+  s.introduce_local_enum(declaration.entity);
+  out.type = declaration.type;
+  return out;
 }
 
 auto ItemAnalysis::enum_declarators(EntityId cls, QualType t, u32 at, bool td) -> void {
