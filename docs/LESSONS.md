@@ -3112,3 +3112,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     bodies. Give the constrained members separate definitions and verify that
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
+
+- **Qualified destruction combines type lookup and direct dispatch.** In [basic.lookup.qual],
+  the type in `C::I::~I()` is looked up in `C`, and the terminal name in `I1::~I2()` takes
+  type-only unqualified lookup.
+  - Do: use a base subobject with a distinct address to observe the receiver adjustment, and
+    compare its qualified destructor call with ordinary virtual destruction.
+  - Learned on #2121.

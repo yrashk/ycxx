@@ -180,7 +180,7 @@ public:
   virtual std::vector<DeclId> visible_decls(NameId name, std::span<const EntityId> directives = {},
                                             bool immediate_call = false) = 0;
   virtual std::vector<ast::DeclSema> qualifier_decls(NameId, std::optional<EntityId>,
-                                                     std::span<const EntityId>) { return {}; }
+                                                     std::span<const EntityId>, bool = false) { return {}; }
   virtual ast::DeclSema decl_sema(DeclId d) = 0;
   // The written in-class declaration of a member from this unit's class record.
   virtual std::optional<ast::DeclSema> written_member(EntityId) { return std::nullopt; }
@@ -756,9 +756,11 @@ public:
   // the name is not declared, or a variable or function hides it ([basic.scope.hiding]). With
   // `elaborated`, non-type declarations are ignored ([basic.lookup.elab]).
   // A typedef-name too, unless `aliases` is false (after a class-key, [dcl.type.elab]/2).
+  // [basic.lookup.qual]: a destructor name uses checked, type-only lookups and can name a type parameter.
   std::optional<QualType> class_name(NameId name, bool elaborated = false, bool aliases = true,
                                     std::optional<u32> type_at = std::nullopt, bool search_locals = true,
-                                    std::optional<EntityId>* qualifier_namespace = nullptr);
+                                    std::optional<EntityId>* qualifier_namespace = nullptr,
+                                    bool destructor_name = false);
   // Operand lookup for an unqualified `using enum E;` ([enum.udecl]/1, CWG 2877): type-only in
   // spec/clang modes, and ordinary lookup (non-types hide types) in gcc mode.
   std::optional<QualType> using_enum_type(NameId name);
@@ -2762,8 +2764,16 @@ public:
     });
   }
 
-  // [class.dtor]: use the class selected by the receiver and its destructor name.
-  Ex explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at);
+  struct DestructorQualifier {
+    NameId name;
+    u32 at;
+  };
+  std::optional<QualType> qualified_destructor_type(QualType object, bool global,
+                                                    std::span<const DestructorQualifier> qualifiers,
+                                                    NameId name, u32 name_at);
+  // [class.dtor]: select the class destructor or the scalar pseudo-destructor.
+  Ex explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at,
+                      bool global, std::span<const DestructorQualifier> qualifiers);
 
   // [over.ref]: the operand of the built-in `->` that `object->` goes through, after calling
   // `operator->` for as long as the object has class type. `object` unchanged otherwise.

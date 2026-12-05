@@ -6308,10 +6308,18 @@ public:
         if (arrow) e = s_->arrow_object(e, at);
         // `E.template f<args>`: the name is a member template's ([temp.names]/3).
         bool keyword = accept(Tk::kw_template);
-        u32 qualifier = 0;
+        const bool global = is(Tk::coloncolon);
+        u32 qualifier = global ? 1 : 0;
         while (kind(qualifier) == Tk::identifier && kind(qualifier + 1) == Tk::coloncolon) qualifier += 2;
         if (kind(qualifier) == Tk::tilde) {
-          if (!qualifier && !keyword) {
+          if (!keyword) {
+            std::vector<sema::Sema::DestructorQualifier> qualifiers;
+            if (global) bump();
+            while (is(Tk::identifier)) {
+              qualifiers.push_back({name_of(tok()), pos()});
+              bump();
+              bump();  // ::
+            }
             bump();
             const u32 name_at = pos();
             if (!is(Tk::identifier)) {
@@ -6321,7 +6329,7 @@ public:
             const NameId name = name_of(tok());
             bump();
             if (!expect(Tk::l_paren) || !expect(Tk::r_paren)) return {NodeId::none, e.begin, pos()};
-            e = s_->explicit_destroy(e, arrow, name, pos(), at, name_at);
+            e = s_->explicit_destroy(e, arrow, name, pos(), at, name_at, global, qualifiers);
             break;
           }
           s_->diag(pos() + qualifier, Diag::not_supported, Tk::tilde);

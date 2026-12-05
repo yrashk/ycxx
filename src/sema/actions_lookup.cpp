@@ -46,7 +46,8 @@ auto Sema::function_pack_template_pack(NameId name) -> std::optional<PackRef> {
   return std::nullopt;
 }
 
-auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<u32> type_at, bool search_locals, std::optional<EntityId>* qualifier_namespace) -> std::optional<QualType> {
+auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<u32> type_at, bool search_locals,
+                      std::optional<EntityId>* qualifier_namespace, bool destructor_name) -> std::optional<QualType> {
   // Innermost block first: a block-scope typedef-name, block using-declaration, or a local that hides the type.
   for (std::size_t d = search_locals ? scopes_.size() : 0; d-- > 0;) {
     if (!elaborated) {
@@ -76,7 +77,7 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
   // For a local class, its enclosing blocks are inside the template's scope and are checked first.
   if (!outer())
     if (const ast::TemplateParamSema* p = template_param(name)) {
-      if (elaborated || p->kind != ast::TemplateArgKind::type) return std::nullopt;
+      if ((elaborated && !destructor_name) || p->kind != ast::TemplateArgKind::type) return std::nullopt;
       if (auto a = bound_arg(*p)) return a->type;
       return p->type;
     }
@@ -179,7 +180,7 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
     if (auto t = outer_block_class_name(name, elaborated, aliases, type_at, hidden)) return t;
     if (hidden) return std::nullopt;
     if (const ast::TemplateParamSema* p = template_param(name)) {
-      if (elaborated || p->kind != ast::TemplateArgKind::type) return std::nullopt;
+      if ((elaborated && !destructor_name) || p->kind != ast::TemplateArgKind::type) return std::nullopt;
       if (auto a = bound_arg(*p)) return a->type;
       return p->type;
     }
@@ -192,10 +193,11 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
   const auto take = [&](const ast::DeclSema& s) { found = s, has_found = true; };
   for (auto p = own.rbegin(); p != own.rend() && !has_found; ++p)
     if (p->name == name) take(p->sema);
-  if (qualifier_namespace && type_at && !has_found) {
+  if ((qualifier_namespace || destructor_name) && type_at && !has_found) {
     const auto before = diag_count();
-    if (auto scope = qualifier_scope(name, *type_at, q_->qualifier_decls(name, std::nullopt, directives()))) {
-      *qualifier_namespace = scope->ns;
+    if (auto scope = qualifier_scope(name, *type_at,
+                                     q_->qualifier_decls(name, std::nullopt, directives(), /*type_only=*/destructor_name))) {
+      if (qualifier_namespace) *qualifier_namespace = scope->ns;
       return scope->type;
     }
     if (!has_error_since(before) && member_introduction && member_introduction->name == name)
@@ -2659,7 +2661,85 @@ auto Sema::using_declaration(const Scope& s, NameId n, u32 at_) -> void {
   block_usings_.push_back({depth, n, std::move(found), type_index});
 }
 
-auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at) -> Ex {
+auto Sema::qualified_destructor_type(QualType object, bool global,
+                                     std::span<const DestructorQualifier> qualifiers,
+                                     NameId name, u32 name_at) -> std::optional<QualType> {
+  const std::optional<Scope> object_scope = types().is_class(object) ? std::optional{Scope{std::nullopt, object}}
+                                                                   : std::nullopt;
+  const auto member_scope = [&](const Scope& context, NameId member, u32 at,
+                                bool terminal = false) -> std::optional<Scope> {
+    if (context.ns) {
+      if (auto type = direct_member_introduction(*context.ns, member)) return Scope{std::nullopt, *type};
+      auto declarations = terminal ? q_->namespace_members(*context.ns, member, /*type_only=*/true)
+                                   : q_->qualifier_decls(member, context.ns, {});
+      if (declarations.empty() && *context.ns == EntityId::none)
+        if (auto type = builtin_type_name(member)) return Scope{std::nullopt, *type};
+      return qualifier_scope(member, at, declarations);
+    }
+    auto injected = qualified_injected_type(context, member, at, /*type_only=*/true);
+    if (injected.found) return injected.type ? std::optional{Scope{std::nullopt, *injected.type}} : std::nullopt;
+    auto scope = scope_member(context, member);
+    if (scope && scope->type && !type_member_access(context, member, at)) return std::nullopt;
+    return scope;
+  };
+
+  std::optional<Scope> scope = global ? std::optional{global_scope()} : std::nullopt;
+  std::optional<Scope> before_type;
+  for (const auto& qualifier : qualifiers) {
+    const auto before = diag_count();
+    before_type = scope;
+    if (scope) {
+      scope = member_scope(*scope, qualifier.name, qualifier.at);
+    } else {
+      if (object_scope) scope = member_scope(*object_scope, qualifier.name, qualifier.at);
+      if (!scope && !has_error_since(before)) {
+        bool ambiguous = false;
+        scope = scope_named(qualifier.name, qualifier.at, &ambiguous);
+        if (ambiguous) diag(qualifier.at, Diag::ambiguous_name, qualifier.name);
+        // An instantiated type parameter can nominate a scalar type here.
+        if (!scope && !has_error_since(before))
+          if (auto type = class_name(qualifier.name, /*elaborated=*/false, /*aliases=*/true, qualifier.at))
+            scope = Scope{std::nullopt, *type};
+      }
+    }
+    if (has_error_since(before)) return std::nullopt;
+    if (!scope) {
+      diag(qualifier.at, Diag::not_a_type, qualifier.name);
+      return std::nullopt;
+    }
+  }
+  if (!scope || !scope->type) {
+    diag(name_at, Diag::expected_type_specifier);
+    return std::nullopt;
+  }
+  const QualType type = *scope->type;
+  if (types().is_dependent(type)) return type;
+  // [basic.lookup.qual]: look up the name after '~' in the scope preceding
+  // the nominated type. A lone qualifier allows member and unqualified lookup.
+  const auto selected = [&](std::optional<QualType> named) -> std::optional<QualType> {
+    if (named && types().is_dependent(*named)) return named;
+    return named && same_unqualified(*named, type) ? std::optional{type} : std::nullopt;
+  };
+  const auto before = diag_count();
+  if (before_type) {
+    if (auto named = member_scope(*before_type, name, name_at, /*terminal=*/true))
+      if (auto result = selected(named->type)) return result;
+  } else {
+    if (object_scope) {
+      if (auto named = member_scope(*object_scope, name, name_at, /*terminal=*/true))
+        if (auto result = selected(named->type); result && !has_error_since(before)) return result;
+      truncate_diags(before);
+    }
+    if (auto result = selected(class_name(name, /*elaborated=*/true, /*aliases=*/true, name_at,
+                                          /*search_locals=*/true, nullptr, /*destructor_name=*/true)))
+      return result;
+  }
+  if (!has_error_since(before)) diag(name_at, Diag::destructor_type_mismatch, name, type);
+  return std::nullopt;
+}
+
+auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at,
+                            bool global, std::span<const DestructorQualifier> qualifiers) -> Ex {
   const u32 begin = object.begin;
   const Ex fail{NodeId::none, begin, end};
   if (!object.ok()) return fail;
@@ -2675,6 +2755,13 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     }
     type = types().pointee(object.type());
   }
+  const bool qualified = global || !qualifiers.empty();
+  std::optional<QualType> nominated;
+  if (qualified) {
+    nominated = qualified_destructor_type(type, global, qualifiers, name, name_at);
+    if (!nominated) return fail;
+    if (types().is_dependent(*nominated)) return dependent_node({object}, begin, end, void_type);
+  }
   if (!types().is_class(type)) {
     // [expr.prim.id.dtor]/2: a pseudo-destructor call. The type-name denotes the scalar type of
     // the object expression; the call ends the object's lifetime ([basic.life]/1) and does
@@ -2683,7 +2770,7 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
       diag(op_at, Diag::member_of_non_class, type);
       return fail;
     }
-    const auto named = class_name(name, false, true, name_at);
+    const auto named = qualified ? nominated : class_name(name, false, true, name_at);
     if (named && types().is_dependent(*named)) return dependent_node({object}, begin, end, void_type);
     if (!named || !same_unqualified(*named, type)) {
       diag(name_at, Diag::destructor_type_mismatch, name, type);
@@ -2699,8 +2786,20 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     return node(ast::ExplicitDestroy{info, EntityId::none, at(object, begin)}, begin, end, info);
   }
   if (!require_complete(type, op_at)) return fail;
-  const EntityId owner = types().class_of(type);
-  if (w_->entities.rec(owner).name != name) {
+  const EntityId receiver = types().class_of(type);
+  EntityId owner = receiver;
+  if (qualified && !same_unqualified(*nominated, type)) {
+    int paths = 0;
+    if (!types().is_class(*nominated) || !base_path(owner, types().class_of(*nominated), paths)) {
+      diag(name_at, Diag::destructor_type_mismatch, name, type);
+      return fail;
+    }
+    if (!arrow && !object.glvalue()) object = materialize(object, type, false);
+    owner = types().class_of(*nominated);
+    object = to_base(object, owner, name_at);
+    if (!object.ok()) return fail;
+    type = arrow ? types().pointee(object.type()) : object.type();
+  } else if (!qualified && w_->entities.rec(owner).name != name) {
     const auto named = class_name(name, false, true, name_at);
     if (named && types().is_dependent(*named)) return dependent_node({object}, begin, end, void_type);
     if (!named || !same_unqualified(*named, type)) {
@@ -2716,10 +2815,11 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
   // [class.dtor]/16: an unqualified call of a virtual destructor calls the final overrider of the
   // object's dynamic type, through the complete-object entry of the class's table (Itanium C++
   // ABI §2.5.2, §3.2.4).
-  const auto virtual_slot = record && record->virtual_destructor && record->dynamic && record->destructor != EntityId::none
+  const bool virtual_call = !qualified && record && record->virtual_destructor;
+  const auto virtual_slot = virtual_call && record->dynamic && record->destructor != EntityId::none
                                 ? record->dynamic->slot_of(record->destructor, VirtualSlotKind::complete_destructor)
                                 : std::nullopt;
-  if (!record || (record->virtual_destructor && !virtual_slot)) {
+  if (!record || (virtual_call && !virtual_slot)) {
     diag(name_at, Diag::not_supported, lex::Tk::tilde);
     return fail;
   }
@@ -2727,7 +2827,26 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     diag(name_at, Diag::object_unusable_destructor, type);
     return fail;
   }
-  if (!check_destructor_access(type, name_at) || !require_supported_virtual_layout(type, name_at)) return fail;
+  // [class.protected]: check the class of the receiver before base adjustment.
+  // A member or friend of a derived class can destroy its base through an
+  // object of that derived class or one of its subclasses.
+  const auto receiver_grants_access = [&](this auto&& visit, EntityId candidate) -> EntityId {
+    if (candidate == owner) return EntityId::none;
+    int paths = 0;
+    if (!base_path(candidate, owner, paths)) return EntityId::none;
+    if (accessible(candidate, ast::Access::private_)) return candidate;
+    if (const ClassRec* candidate_record = class_rec(candidate))
+      for (const BaseRec& edge : candidate_record->bases)
+        if (const EntityId granting = visit(edge.cls); granting != EntityId::none) return granting;
+    return EntityId::none;
+  };
+  const EntityId destructor = record->destructor_declaration();
+  const EntityId granting = owner != receiver && record->access_of(destructor) == ast::Access::protected_
+                                ? receiver_grants_access(receiver) : EntityId::none;
+  const bool accessible_destructor = granting == EntityId::none
+      ? check_destructor_access(type, name_at)
+      : check_access(owner, destructor, w_->entities.rec(destructor).name, name_at, granting);
+  if (!accessible_destructor || !require_supported_virtual_layout(type, name_at)) return fail;
   if (!arrow) {
     if (!object.glvalue()) object = materialize(object, type, false);
     if (!object.ok()) return fail;

@@ -12,7 +12,7 @@ filed against the subclause (`cwg-issues.tsv`): an open one is often the cause, 
 can mean the example or the compiler predates the resolution. Triage notes go in the issue
 that fixes the test or the compiler, not here.
 
-172 tests; both oracles disagree on 77.
+171 tests; both oracles disagree on 76.
 
 | test | draft | Clang 23 | GCC 16 | CWG issues on the subclause |
 |---|---|---|---|---|
@@ -114,7 +114,6 @@ that fixes the test or the compiler, not here.
 | [module.private.frag-1](module/module.private.frag-1.reject.cpp) | reject | agrees | no error at line 2, 4; error at unannotated line 1, 12 — 1: 'module' does not name a type; 12: 'module' does not name a type |  |
 | [module.reach-1](module/module.reach-1.reject.cpp) | reject | no error at line 10; error at unannotated line 1 — 1: 'meta' file not found | agrees |  |
 | [class.pre-1](class/class.pre-1.accept.cpp) | accept | agrees | rejects: error at unannotated line 9 — 9: explicit specialization of 'template&lt;class&gt; struct N::A' outside its namespace must use a nested-name-specifier [-fpermissive] | 1 resolved |
-| [class.dtor-2](class/class.dtor-2.accept.cpp) | accept | rejects: error at unannotated line 3 — 3: 'operator new' is missing exception specification 'noexcept' | rejects: error at unannotated line 3 — 3: redefinition of 'void* operator new(std::size_t, void*)' | open: [1977](https://wg21.link/cwg1977), [2158](https://wg21.link/cwg2158), [2839](https://wg21.link/cwg2839), [3022](https://wg21.link/cwg3022), [3041](https://wg21.link/cwg3041), [3189](https://wg21.link/cwg3189) (+2); 21 resolved |
 | [class.union.anon-3](class/class.union.anon-3.reject.cpp) | reject | agrees | no error at line 8; error at unannotated line 1 — 1: multiple fields in union 'U' initialized | open: [2767](https://wg21.link/cwg2767), [2773](https://wg21.link/cwg2773); 2 resolved |
 | [class.virtual-5](class/class.virtual-5.reject.cpp) | reject | agrees | accepts | open: [2119](https://wg21.link/cwg2119), [2554](https://wg21.link/cwg2554); 7 resolved |
 | [class.virtual-9](class/class.virtual-9.accept.cpp) | accept | rejects: error at unannotated line 1, 4, 9 — 1: expected class name; 4: expected class name | rejects: error at unannotated line 1, 4, 9 — 1: expected class-name before '{' token; 4: expected class-name before '{' token | open: [2119](https://wg21.link/cwg2119), [2554](https://wg21.link/cwg2554); 7 resolved |
