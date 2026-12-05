@@ -532,6 +532,15 @@ struct For {
   Child body;
 };
 
+// [stmt.expand]: a dependent body has one pattern. A concrete body has one
+// compound statement per element, preceded by any hidden range declaration.
+struct ExpansionStmt {
+  Child init;
+  Child range;
+  ChildList body;
+  bool dependent;
+};
+
 // [stmt.break], [stmt.cont].
 struct Break {};
 struct Continue {};
@@ -810,7 +819,7 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer, Asm,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
-                          CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr>;
+                          CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, ExpansionStmt>;
 
 static_assert(Nodes::size < max_node_kinds);
 

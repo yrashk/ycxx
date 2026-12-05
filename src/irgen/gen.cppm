@@ -1438,6 +1438,8 @@ class Gen {
     } else if (is<ast::For>(a)) {
       auto f = get<ast::For>(a);
       loop(a, f.init, f.condition, f.increment, f.body, false);
+    } else if (is<ast::ExpansionStmt>(a)) {
+      expansion_stmt(a);
     } else if (is<ast::StaticInit>(a)) {
       static_init(a);
     } else if (is<ast::Break>(a) || is<ast::Continue>(a)) {
@@ -2302,6 +2304,29 @@ class Gen {
     std::size_t continue_depth; // the scopes `continue` leaves open
     bool in_loop = true;        // false for a switch outside every loop: no `continue`
   };
+
+  // [stmt.break], [stmt.cont]: an expansion's break exits the whole expansion.
+  // Its continue leaves this instance's scope and reaches the next instance.
+  void expansion_stmt(At a) {
+    const auto expansion = get<ast::ExpansionStmt>(a);
+    if (expansion.dependent) unsupported(a, "with a dependent expansion statement");
+    push_scope();
+    stmt(child(a, expansion.init));
+    stmt(child(a, expansion.range));
+    const ir::BlockId exit = new_block();
+    const auto depth = scopes_.size();
+    for (ast::Child instance : ast_.children(expansion.body)) {
+      const ir::BlockId next = new_block();
+      loops_.push_back({next, exit, depth, depth});
+      stmt(child(a, instance));
+      loops_.pop_back();
+      if (live_) br(next);
+      enter(next);
+    }
+    if (live_) br(exit);
+    enter(exit);
+    pop_scope();
+  }
 
   // `while`, `do` and `for` ([stmt.iter]): the condition block, the body, then for `for` the
   // increment block, which `continue` reaches. A variable the condition declares lives for one

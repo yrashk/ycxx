@@ -1458,7 +1458,7 @@ auto Sema::tuple_binding_element(u32 hidden, QualType object, u64 i, u32 begin, 
   return TupleElement{init, *element};
 }
 
-auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_) -> std::optional<ClassBinding> {
+auto Sema::class_binding(QualType declared, const Ex& source, std::optional<u64> names, u32 at_) -> std::optional<ClassBinding> {
   if (!source.ok()) return std::nullopt;
   if (dependent(source)) {
     diag(at_, Diag::binding_unsupported_type, source.type());
@@ -1473,8 +1473,8 @@ auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_
   };
   if (auto tuple = tuple_size_of(object, at_)) {
     if (tuple->failed) return std::nullopt;
-    if (names != tuple->size) {
-      diag(at_, Diag::binding_tuple_arity, names, object, tuple->size);
+    if (names && *names != tuple->size) {
+      diag(at_, Diag::binding_tuple_arity, *names, object, tuple->size);
       return std::nullopt;
     }
     if (!checked_hidden()) return std::nullopt;
@@ -1511,8 +1511,8 @@ auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_
     if (!check_base_path(object, owner, path, paths, at_)) return std::nullopt;
   }
   const ClassRec* record = class_rec(owner);
-  if (names != record->fields.size()) {
-    diag(at_, Diag::binding_member_arity, names, object, u64(record->fields.size()));
+  if (names && *names != record->fields.size()) {
+    diag(at_, Diag::binding_member_arity, *names, object, u64(record->fields.size()));
     return std::nullopt;
   }
   for (const FieldRec& field : record->fields) {

@@ -7673,6 +7673,10 @@ public:
       skip_to_brace_end_of_lambda();
       return Ex{NodeId::none, spec.begin, pos()};
     };
+    if (in_expansion_body_) {
+      s_->diag(spec.begin, Diag::expansion_entity_unsupported);
+      return fail();
+    }
     // lambda-capture ([expr.prim.lambda.capture]): a capture-default, then captures.
     if (!is(Tk::r_square)) spec.has_capture = true;
     if ((is(Tk::equal) || is(Tk::amp)) && (kind(1) == Tk::comma || kind(1) == Tk::r_square)) {
@@ -8075,8 +8079,10 @@ public:
     case Tk::kw_try: return try_statement();
     case Tk::kw_asm: return asm_declaration();
     case Tk::kw_co_return: return co_return_statement();
-    case Tk::kw_contract_assert:
     case Tk::kw_template:
+      if (kind(1) == Tk::kw_for) return expansion_statement();
+      [[fallthrough]];
+    case Tk::kw_contract_assert:
       unsupported(begin);
       skip_statement();
       return {NodeId::none, begin, pos()};
@@ -8094,7 +8100,8 @@ public:
       NameId n = name_of(tok());
       bump();
       bump();
-      s_->define_label(n, begin, maybe_unused);
+      if (in_expansion_body_) s_->diag(begin, Diag::expansion_entity_unsupported);
+      else s_->define_label(n, begin, maybe_unused);
       Ex st = labeled_statement();
       return s_->node(ast::Label{n, sema::Sema::at(st, begin)}, begin, pos());
     }
@@ -8932,6 +8939,231 @@ public:
     }
   }
 
+  // [stmt.expand]/5: a class with the range-for member pair, or candidates for
+  // both ADL-only calls, can be iterating rather than destructuring.
+  bool expansion_may_iterate(Ex source) {
+    auto& types = s_->types();
+    const auto begin_name = s_->ins().names.intern("begin");
+    const auto end_name = s_->ins().names.intern("end");
+    const auto record = types.class_of(source.type());
+    if (s_->find_member(record, begin_name) && s_->find_member(record, end_name)) return true;
+    const bool late = s_->instantiating();
+    const auto associations = s_->adl_associations(std::span(&source, 1), late, /*ordinary_call=*/!late);
+    const auto names = [&](NameId name) {
+      for (const auto ns : associations.namespaces)
+        if (!questions().adl_functions(ns, name, late).empty()) return true;
+      bool found = false;
+      s_->for_each_associated_friend(associations, name, late, [&](const ast::DeclSema&) { found = true; });
+      return found;
+    };
+    return names(begin_name) && names(end_name);
+  }
+
+  struct ExpansionRange {
+    Ex declaration;
+    std::vector<Ex> elements;
+  };
+
+  // Save the destructuring initializer once, including when there are no
+  // elements. The hidden reference extends a temporary through every instance.
+  std::optional<ExpansionRange> destructuring_expansion(Ex source) {
+    auto& types = s_->types();
+    const QualType declared = types.rvalue_ref(types.placeholder(false));
+    const u32 at = source.begin, end = source.end;
+    const auto name = s_->no_name();
+    QualType hidden_type;
+    Ex init;
+    const sema::ClassRec* record = nullptr;
+    u64 size = 0;
+    if (types.is_class(source.type())) {
+      if (!s_->require_complete(source.type(), at)) return std::nullopt;
+      if (expansion_may_iterate(source)) {
+        s_->diag(at, Diag::expansion_iterating_unsupported);
+        return std::nullopt;
+      }
+      auto binding = s_->class_binding(declared, source, std::nullopt, at);
+      if (!binding) return std::nullopt;
+      if (binding->tuple) {
+        s_->diag(at, Diag::expansion_tuple_unsupported);
+        return std::nullopt;
+      }
+      hidden_type = binding->type;
+      init = s_->bind_reference(source, hidden_type, at, /*extend=*/true);
+      record = binding->record;
+      size = record->fields.size();
+    } else if (types.is_array(source.type())) {
+      size = types.rec(source.type()).bound;
+      auto binding = s_->array_binding(declared, source, size, at);
+      if (!binding) return std::nullopt;
+      std::tie(hidden_type, init) = *binding;
+    } else {
+      s_->diag(at, Diag::binding_unsupported_type, source.type());
+      return std::nullopt;
+    }
+    if (!init.ok()) return std::nullopt;
+    const u32 hidden = s_->declare_local(name, hidden_type, 0, at, false);
+    const Ex var = s_->node(ast::LocalVar{hidden, sema::Sema::at(init, at), EntityId::none}, at, end);
+    s_->set_local_decl(hidden, var.id);
+    s_->set_initialized(hidden);
+    const ast::Child vars[] = {sema::Sema::at(var, at)};
+    ExpansionRange range{s_->node(ast::DeclStmt{s_->builder().list(vars)}, at, end), {}};
+    const Ex object = s_->local_ref(hidden, at, end);
+    const QualType index_type = s_->builtin(s_->world().target.ptrdiff_type);
+    for (u64 i = 0; i < size; ++i) {
+      Ex element;
+      QualType binding_type;
+      if (record) {
+        const auto& field = record->fields[i];
+        element = s_->member(object, false, field.name, end, at, at);
+        if (!element.ok()) return std::nullopt;
+        binding_type = types.is_reference(field.type) ? field.type : element.type();
+      } else {
+        const Ex index = s_->literal(index_type, s_->world().values.integer(index_type, i),
+                                     ast::ValueCategory::prvalue, at, end);
+        element = s_->subscript(object, index, end, at);
+        if (!element.ok()) return std::nullopt;
+        binding_type = element.type();
+      }
+      if (source.cat() != ast::ValueCategory::lvalue)
+        element = s_->static_cast_to(element, types.rvalue_ref(binding_type), at);
+      if (!element.ok()) return std::nullopt;
+      range.elements.push_back(element);
+    }
+    return range;
+  }
+
+  // The declaration has one copy per instance, deduced separately for
+  // heterogeneous elements. Its scope also contains that instance's body.
+  Ex expansion_binding(const DeclSpec& spec, const Declarator& d, Ex element, bool pattern) {
+    auto& types = s_->types();
+    QualType type = d.type;
+    if (types.has_placeholder(type)) {
+      if (pattern) type = s_->builtin(Builtin::dependent);
+      else if (auto deduced = s_->deduce_placeholder(type, element, element.begin)) type = *deduced;
+      else return {};
+    }
+    if (types.is_void(type)) {
+      s_->diag(d.name_at, Diag::void_variable, d.name);
+      return {};
+    }
+    if (spec.is_constexpr) type = types.add_cv(type, sema::Cv::const_);
+    const u32 local = s_->declare_local(d.name, type, 0, d.name_at);
+    Ex init;
+    EntityId destructor = EntityId::none;
+    if (!pattern) {
+      init = types.is_reference(type) ? s_->bind_reference(element, type, element.begin, /*extend=*/true)
+                                       : s_->convert(element, type, element.begin);
+      if (!init.ok()) return {};
+      if (!types.is_reference(type)) {
+        constant_local(local, type, spec.is_constexpr, init);
+        if (!s_->check_destructor_access(type, d.name_at)) return {};
+        destructor = s_->destructor_of(type);
+      } else if (spec.is_constexpr) {
+        record_local_constant_initializer(local, spec.begin, init, true);
+      }
+    }
+    const Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(init, spec.begin), destructor},
+                            spec.begin, d.name_at + 1);
+    s_->set_local_decl(local, var.id);
+    s_->set_initialized(local);
+    const ast::Child vars[] = {sema::Sema::at(var, spec.begin)};
+    return s_->node(ast::DeclStmt{s_->builder().list(vars)}, spec.begin, d.name_at + 1);
+  }
+
+  // [stmt.expand]: replay the compound-statement at the original offsets, in
+  // a fresh scope for each element. An unbound pack keeps one dependent body.
+  Ex expansion_statement() {
+    const u32 begin = pos();
+    bump();  // template
+    bump();  // for
+    if (!expect(Tk::l_paren)) return {NodeId::none, begin, pos()};
+    s_->push_scope();
+    const auto header = range_for_ahead();
+    Ex init;
+    if (header && *header) init = init_statement();
+    skip_attributes();
+    const DeclSpec spec = decl_specifiers();
+    const Declarator d = declarator(spec.type, false);
+    bool valid = expect(Tk::colon) && spec.ok && d.ok;
+    if (valid && (!d.named || d.qualified || d.unknown_bound || s_->types().is_function(d.type) ||
+                  spec.is_static || spec.is_extern || spec.is_inline || spec.is_typedef || spec.is_consteval ||
+                  spec.is_constinit || spec.defined_class || spec.constrained_auto_at)) {
+      s_->diag(spec.begin, Diag::expansion_declaration_unsupported);
+      valid = false;
+    }
+    std::vector<Ex> elements;
+    Ex range;
+    bool dependent = s_->types().is_dependent(d.type) && !s_->types().has_placeholder(d.type);
+    if (accept(Tk::l_brace)) {
+      while (!at_end() && !is(Tk::r_brace)) {
+        bool unexpanded = false;
+        auto more = expandable([&] { return assignment_expression(); }, nullptr, &unexpanded);
+        dependent |= unexpanded;
+        for (const Ex& e : more) {
+          valid &= e.ok();
+          if (e.ok()) dependent |= s_->dependent(e);
+        }
+        elements.append_range(more);
+        if (!accept(Tk::comma)) break;
+      }
+      valid = expect(Tk::r_brace) && valid;
+      if (dependent) range = s_->dependent_node(elements, begin, pos());
+    } else {
+      const Ex source = expression();
+      valid &= source.ok();
+      if (source.ok()) {
+        dependent |= s_->dependent(source);
+        if (dependent) {
+          range = source;
+        } else if (valid && spec.is_constexpr) {
+          s_->diag(spec.begin, Diag::expansion_declaration_unsupported);
+          valid = false;
+        } else if (valid) {
+          if (auto expanded = destructuring_expansion(source)) {
+            range = expanded->declaration;
+            elements = std::move(expanded->elements);
+          } else {
+            valid = false;
+          }
+        }
+      }
+    }
+    valid = expect(Tk::r_paren) && valid;
+    std::vector<ast::Child> bodies;
+    if (!is(Tk::l_brace)) {
+      expect(Tk::l_brace);
+      valid = false;
+    } else if (!valid || (!dependent && elements.empty())) {
+      skip_statement();
+    } else {
+      const u32 body_at = pos();
+      if (dependent) elements = {Ex{}};
+      for (const Ex& element : elements) {
+        i_ = begin_ + body_at;
+        s_->push_scope();
+        s_->guard_scope();
+        const Ex declaration = expansion_binding(spec, d, element, dependent);
+        const bool outer_expansion = std::exchange(in_expansion_body_, true);
+        ++s_->loop_depth;
+        const Ex body = compound_statement(/*barrier=*/true);
+        --s_->loop_depth;
+        in_expansion_body_ = outer_expansion;
+        s_->pop_scope();
+        if (!declaration.ok() || !body.ok()) {
+          valid = false;
+          break;
+        }
+        const ast::Child statements[] = {sema::Sema::at(declaration, begin), sema::Sema::at(body, begin)};
+        const Ex instance = s_->node(ast::Compound{s_->builder().list(statements)}, begin, pos());
+        bodies.push_back(sema::Sema::at(instance, begin));
+      }
+    }
+    s_->pop_scope();
+    if (!valid) return {NodeId::none, begin, pos()};
+    return s_->node(ast::ExpansionStmt{sema::Sema::at(init, begin), sema::Sema::at(range, begin),
+                                      s_->builder().list(bodies), dependent}, begin, pos());
+  }
+
   // [stmt.ranged]: `for ( init-statement_opt for-range-declaration : for-range-initializer )
   // statement` is the loop the draft expands it to, built from the existing kinds:
   //   { init-statement  auto&& __range = initializer;  auto __begin = begin-expr;  auto __end = end-expr;
@@ -9438,7 +9670,9 @@ public:
       if (kind(after) == Tk::identifier && kind(after + 1) == Tk::semi) {
         const NameId n = name_of(tok(after));
         const u32 name_at = begin + after;
-        if (auto b = s_->innermost_block_type_binding(n)) {
+        if (in_expansion_body_) {
+          s_->diag(name_at, Diag::expansion_entity_unsupported);
+        } else if (auto b = s_->innermost_block_type_binding(n)) {
           if (!b->second) s_->diag(name_at, Diag::elaborated_typedef, n);
           else if (!s_->types().is_class(b->first) || s_->is_union_type(b->first) == !(kind() == Tk::kw_union))
             s_->diag(name_at, Diag::conflicting_declaration, n);
@@ -9451,6 +9685,8 @@ public:
     }
     deduced_class_ok = true;
     DeclSpec spec = decl_specifiers(false, nullptr, false, false, /*allow_constrained_auto=*/true);
+    if (in_expansion_body_ && (spec.is_static || spec.defined_class))
+      s_->diag(begin, Diag::expansion_entity_unsupported);
     if (is(Tk::l_square) || ((is(Tk::amp) || is(Tk::ampamp)) && kind(1) == Tk::l_square))
       return structured_binding(spec, begin);
     if (spec.is_extern || spec.is_inline) {
@@ -9983,6 +10219,7 @@ public:
   };
   bool body = false;  // the part is a function body, not a declaration part
   bool dependent_decay_copy_body = false;  // a function template's compound statement, before replay
+  bool in_expansion_body_ = false;
   bool substituting_partial_arguments = false;
   bool class_template_base = false;  // class instantiation substitutes or reparses this base type
   bool namespace_alias_type = false;  // the namespace alias instantiation reparses this type-id

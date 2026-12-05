@@ -33,7 +33,7 @@ struct OwnershipBody {
 };
 
 enum class OwnershipEvent { branch, initialize, borrow, observe, consume, transfer, leave, may_unwind, variant_test, unsupported };
-enum class OwnershipControl { none, jump, label, switch_, try_, if_consteval, if_not_consteval };
+enum class OwnershipControl { none, jump, label, switch_, try_, if_consteval, if_not_consteval, expansion };
 
 struct OwnershipFinding {
   ast::u32 offset;
@@ -1114,6 +1114,7 @@ class OwnershipFlowBuilder {
     if (node.is<ast::IfConsteval>())
       return unsupported_control(node, node.get<ast::IfConsteval>().negated ? OwnershipControl::if_not_consteval
                                                                           : OwnershipControl::if_consteval);
+    if (node.is<ast::ExpansionStmt>()) return unsupported_control(node, OwnershipControl::expansion);
     if (const auto offset = owner_use(node)) return unsupported(*offset, "this resource use is outside the checked protocol");
     if (has_linear_)
       if (const auto throwing = throwing_site(node)) return add({Event::may_unwind, *throwing, next});
@@ -2492,6 +2493,10 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       construct = "an 'if !consteval' statement";
       control_help = "separate compile-time behavior from the code that owns the resource where possible";
       control_width = 3;
+      break;
+    case OwnershipControl::expansion:
+      construct = "a 'template for' statement";
+      control_width = 2;
       break;
     }
     auto message = construct.empty()
