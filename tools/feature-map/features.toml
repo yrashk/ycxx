@@ -1754,7 +1754,11 @@ clauses = ['dcl.attr.indet', 'basic.indet']
 std = 'C++26'
 detect = '\[\[\s*indeterminate\s*\]\]'
 status = 'partial'
-note = 'the attribute is accepted; uninitialized automatic variables are not given an erroneous value'
+note = 'accepts the attribute on initialized automatic variables and parameters; placement, argument and first-declaration constraints are unchecked, and erroneous initialization is unimplemented'
+coverage_tests = ['own/indeterminate-attribute/automatic-and-parameter.run.cpp',
+                  'own/indeterminate-attribute/argument-clause.reject.cpp',
+                  'own/indeterminate-attribute/late-parameter.reject.cpp',
+                  'own/indeterminate-attribute/static-storage.reject.cpp']
 issues = [305]
 
 # --- Classes ---------------------------------------------------------------------------------------------

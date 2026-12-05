@@ -2146,6 +2146,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   identities and read the earlier bodies through the program's existing queries. Edit an earlier
   delegation edge to check that the later diagnostic is updated. Learned on #1751.
 
+- **Ignorable attributes require a negative control.** An initialized local and a parameter
+  still produce the expected result when a compiler discards `[[indeterminate]]`. GCC diagnoses
+  use on a variable with static storage as an attribute warning, while Clang 23 recognizes
+  neither the placement constraint nor the attribute.
+  - Do: pair valid uses with isolated argument, storage and redeclaration diagnostics. Promote
+    GCC's diagnostic in the storage fixture only after verifying it recognizes the attribute.
+  - Learned on #2317.
+
 - **A container of a new element type first needs `new` and `delete` of that type.** On #329,
   `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase
   worked. The error was `'new' is not supported yet` in `memory_base.hpp`'s `construct_at`
