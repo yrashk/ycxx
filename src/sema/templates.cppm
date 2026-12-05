@@ -2475,6 +2475,17 @@ public:
                                                                     : std::nullopt;
         if (!v) return std::nullopt;
         d = *v;
+      } else if (params[i].placeholder == ast::Placeholder::none && types().is_dependent(params[i].type)) {
+        // A concrete default of a parameter whose type depends on earlier ones (`T N = 0`,
+        // `enable_if_t<C<T>, int> = 0`): converted to the substituted type, whose failure is
+        // a deduction failure ([temp.deduct.general]/5).
+        auto pt = substitute(params[i].type, bindings(depth, out));
+        if (!pt) return std::nullopt;
+        if (!types().is_dependent(*pt)) {
+          auto v = converted_value(d, types().canonical(*pt));
+          if (!v) return std::nullopt;
+          d = *v;
+        }
       }
       // A placeholder parameter's substituted default deduces its type ([temp.arg.nontype]/1).
       if (params[i].placeholder != ast::Placeholder::none && d.kind == TemplateArgKind::value) {
