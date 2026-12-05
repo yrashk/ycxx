@@ -152,6 +152,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   handlers separately because the latter also requires unwinding an interpreter call.
   - Learned on #2281.
 
+- **Replay both evaluations of a closure passed through a deduced reference.** In #1620 the
+  constant assertion and syntax check succeeded while the native call failed. Keep the
+  `if consteval` assertion and call the same template with a volatile input in the run case.
+  The runtime arm's distinct result checks that its call reaches the captured value.
+
 - **Keep a namespace-scope default argument's closure with its declaration item.** The default
   is bound where it is declared and used at each call that omits the argument. Give its closure
   internal linkage and let the existing item query supply the body. Learned on #2210.
@@ -1616,6 +1621,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     stopped at its unit stage, and CI found both refusals on #2089.
   - Learned on #1928 and #2051.
 
+- **Check the deduced class type and the constructor separately.** In the draft's overload
+  example, the nested deduction guide selects `A<A<int>>`, and the selected constructor then
+  accepts an `A<int>`. Assert the type and give each constructor a distinct runtime result so
+  the test checks both choices.
+  - Learned on #2385.
+
 - **An error in a header that nothing instantiates comes from the pattern's own analysis.**
   `<vector>` alone failed at `if constexpr (__y_bitwise())` with "the called function's body
   cannot be evaluated yet". The `consteval` and `if !consteval` on that line were not the cause:
@@ -2542,6 +2553,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run checks about what work did (sums, allocations, executions) on a build that re-runs
     something, and assert the total is non-zero.
   - Learned on #274.
+- **The compiler result can precede the engine summary in JSON.** A cold compile and a daemon
+  request delivered the same missing-semicolon report in different positions in the trace stream.
+  - Do: identify the compiler result by its `exit_status` field, and check the diagnostic
+    independently in the executing and reused query events.
+  - Learned on #2593.
 - **Editor aliases can have different unsaved contents.** Before offering an edit, compare the
   target buffer with the source snapshot that supplied the range. Attach the edit to that
   document's version. Test divergent open aliases and confirm that matching buffers receive
@@ -2959,6 +2975,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the example's expected failure and use the reduction to verify the compiler fix.
   - Learned on #2246 and #2247.
 
+- **A rejected module interface cannot supply its own importer.** The [basic.link] example
+  checks an invalid redeclaration in the interface and two independent conflicts after import.
+  GCC and Clang diagnose the interface error before they can write a module file.
+  - Do: check the original interface first, then build a second copy with just the offending
+    declaration removed. Compile the positive import and the original invalid importer against
+    that module file, retaining each expected diagnostic location.
+  - Learned on #2472.
+
 - **An independent guard makes constraint self-subsumption observable.** Equal constraints
   give neither overload a strict ordering advantage. Compare `C` with `C && Guard`: the
   latter can win only by matching `C`'s own atoms when the guard contributes a fresh atom.
@@ -3018,6 +3042,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
 
+- **A single function lookup finds is a plain `DeclRef`, and explicit template arguments on it are
+  dropped.** `explicit_template_args` records arguments only on an overload set or a `DepName`.
+  So `g<long>(n::S{})`, with one non-template `g` visible, lost `<long>` before ADL added the
+  template, and `g<long>(1)` silently called the non-template.
+  - Do: give a template-id callee its explicit arguments as an overload set (`adl_template_id`),
+    and test a template-id against each lookup result: nothing, one function, several, a template.
+  - Learned on #1766.
+
 - **A -fsyntax-only oracle run misses checks GCC makes only in code generation.** GCC 16 refuses
   a variable `__builtin_return_address` level only when it generates code, so the syntax-only
   reject run passed it while `g++ -c` refused it. At -O2 it also took a function returning
@@ -3032,6 +3064,22 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: dispatch a new L2 op in `select.cppm` through a `case` label (or a pattern in
     `aarch64.patterns`), and run `tools/check-policy` before pushing.
   - Learned on #2097.
+
+- **An import can fail at a line in a successfully compiled module.** GCC and Clang both accepted
+  a module containing a dependent call, then reported the error on that module's source line when
+  the importer instantiated the template. The test driver used to expect the error when compiling
+  the module itself and stopped before running the importer.
+  - Do: record the compile step and source location separately. Check that the provider builds
+    successfully and that the importer reports the exact provider location. Move a marker to the
+    wrong line or trigger an importer error to verify that the fixture rejects both substitutions.
+  - Learned on #2475.
+
+- **A run test of an extension's oracle answers needs every host's oracles before it merges.**
+  #2636 merged on Linux CI alone. Its level-1 frame check then failed under GCC on darwin-arm64,
+  where GCC leaves a nonzero level unspecified, and every later oracles run on macOS went red.
+  - Do: split checks that rest on behaviour an oracle documents as unspecified into their own
+    test, so one host's XFAIL does not hide the checks that hold everywhere.
+  - Learned on #2661.
 
 - **Two accepted declarations can still collapse into one entity.** A syntax-only
   [temp.over.link] fragment would admit a compiler that loses a dependent return

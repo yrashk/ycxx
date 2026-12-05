@@ -929,8 +929,6 @@ over.match.best.general-5	fe82e77813e46512	clang	1	2: cannot default 'operator<=
 over.match.best.general-5	fe82e77813e46512	gcc	0	
 over.match.best.general-6	587d48481e7af1c0	clang	0	
 over.match.best.general-6	587d48481e7af1c0	gcc	0	
-over.match.best.general-7	b341caeb28e01a80	clang	0	
-over.match.best.general-7	b341caeb28e01a80	gcc	0	
 over.match.best.general-8	05ceab6322f4b8d8	clang	1	8: call to 'Fcn' is ambiguous
 over.match.best.general-8	05ceab6322f4b8d8	gcc	1	8: call of overloaded 'Fcn(int*, short int&)' is ambiguous
 over.match.class.deduct-1	1fa5d55a048be40b	clang	1	10: no viable constructor or deduction guide for deduction of template arguments of 'C' ;; 11: no viable constructor or deduction guide for deduction of template arguments of 'D' ;; 13: no viable constructor or deduction guide for deduction of template arguments of 'C' ;; 19: no viable constructor or deduction guide for deduction of template arguments of 'E' ;; 26: expected ';' after struct ;; 28: no viable constructor or deduction guide for deduction of template arguments of 'G' ;; 45: no viable constructor or deduction guide for deduction of template arguments of 'J'
@@ -1137,8 +1135,6 @@ temp.dep.type-3	04ad465b7e3e2390	clang	0
 temp.dep.type-3	04ad465b7e3e2390	gcc	0	
 temp.dep.type-4	268ba5c423a2cace	clang	1	8: missing 'typename' prior to dependent type name 'decltype(t.A::f())::B'
 temp.dep.type-4	268ba5c423a2cace	gcc	1	8: need 'typename' before 'decltype (t.A::f())::B' because 'decltype (t.A::f())' is a dependent scope [-Wtemplate-body]
-temp.dep.type-5	194d6208a6dfbbf8	clang	1	11: member 'm' found in multiple base classes of different types
-temp.dep.type-5	194d6208a6dfbbf8	gcc	1	11: request for member 'm' is ambiguous
 temp.dep.type-6	893f9ead91bdfce3	clang	0	
 temp.dep.type-6	893f9ead91bdfce3	gcc	0	
 temp.expl.spec-1	3c1b0ee1b57bbc81	clang	0	
@@ -1333,5 +1329,3 @@ temp.variadic-5	e0b4c812adf999a9	clang	0
 temp.variadic-5	e0b4c812adf999a9	gcc	0	
 temp.variadic-7	c36fbb4173949682	clang	0	
 temp.variadic-7	c36fbb4173949682	gcc	0	
-temp.variadic-8	36203ca95a69c066	clang	0	
-temp.variadic-8	36203ca95a69c066	gcc	0	
