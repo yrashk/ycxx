@@ -216,6 +216,13 @@ enum class BuiltinOp : u8 {
   // `__builtin_return_address(n)` and `__builtin_frame_address(n)`: the one operand is the level
   // `n`, an `unsigned int` literal.
   return_address, frame_address,
+  // `__builtin_coro_*` on a coroutine frame's header (`CoroutineFrameHeader`, #318). Each takes the
+  // frame (or, for `coro_promise`, the frame or the promise) as a `void*`, then a `ptrdiff_t`
+  // literal: the byte offset of the word it reads (`coro_done`: the resume function, which is null
+  // once the coroutine is suspended at its final suspend point; `coro_resume`, `coro_destroy`: the
+  // function they call with the frame), or for `coro_promise` the signed offset from its operand to
+  // the result.
+  coro_done, coro_resume, coro_destroy, coro_promise,
 };
 struct BuiltinCall {
   ExprInfo info;

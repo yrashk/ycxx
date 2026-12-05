@@ -1412,6 +1412,23 @@ void check() {
 #endif
 }
 ''')
+    # A kind of special member none of whose declarations has satisfied constraints: the draft and
+    # GCC 16 find none eligible and let the other operations decide; Clang 23 counts it as
+    # nontrivial (docs/compatibility.toml, trivially-copyable-unsatisfied-kind).
+    (world.scope / 'unsatisfied-special-members.cpp').write_text('''\
+template <class T> concept small = sizeof(T) <= 4;
+template <class T> struct Assign { int x; Assign& operator=(const Assign&) requires small<T> { return *this; } };
+template <class T> struct Copy { int x; Copy() = default; Copy(const Copy&) requires small<T> = default; };
+template <class T> struct Member { Assign<T> a; };
+#ifdef CLANG_MODE
+static_assert(!__is_trivially_copyable(Assign<long long>) && !__is_trivially_copyable(Copy<long long>));
+static_assert(!__is_trivially_copyable(Member<long long>));
+#else
+static_assert(__is_trivially_copyable(Assign<long long>) && __is_trivially_copyable(Copy<long long>));
+static_assert(__is_trivially_copyable(Member<long long>));
+#endif
+static_assert(!__is_trivially_copyable(Assign<int>) && __is_trivially_copyable(Copy<int>));
+''')
     (world.scope / 'trait-symbol.cpp').write_text('''\
 #ifdef IN_BODY
 template<class T> auto transform(T n) { using U = __remove_cv(T); return U(n); }
@@ -1496,6 +1513,7 @@ int use() { return transform(7); }
         if mode != 'gcc':
             invoke(*flags, '-fsyntax-only', 'dependent-template-qualifier.cpp', status=1)
         invoke(*flags, '-fsyntax-only', 'alias-identity.cpp')
+        invoke(*flags, '-fsyntax-only', 'unsatisfied-special-members.cpp')
         # [except.throw]/5 and [expr.prim.id.unqual]/4 (docs/compatibility.toml, throw-copy-unrelated-context
         # and throw-parenthesized-move).
         invoke(*flags, '-fsyntax-only', 'throw-copies.cpp')

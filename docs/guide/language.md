@@ -315,7 +315,11 @@ Programs can use:
 - `[[…]]` attributes;
 - the GNU attributes and `asm` labels the macOS SDK's headers use;
 - the GNU pointer qualifiers glibc uses;
-- the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …).
+- the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …);
+- the `__builtin_coro_*` built-ins of `<coroutine>`: a `std::coroutine_handle` resumes, destroys
+  and reads the promise of a coroutine that GCC or Clang compiled, and `std::noop_coroutine()`
+  works. ycxx does not compile coroutines themselves yet
+  ([#318](https://github.com/yrashk/ycxx/issues/318)).
 
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
 for references, scalars, enumerations, and bounded arrays of destructible types. They give false
