@@ -1,12 +1,15 @@
 // ycxx.org/try/ (#1990): boots the playground's Linux in the page with unkernel and gives each
 // terminal window of wm.js a pty in it. The page's #playground element carries the settings:
-//   data-unkernel  the SDK's browser entry (web.mjs, with unkernel.wasm beside it)
-//   data-distro    the root image (an erofs image unkernel reads lazily by range requests)
+//   data-unkernel  the SDK's browser entry (web.mjs, with unkernel.wasm beside it), under its version
+//   data-distro    the root image (an erofs image unkernel reads lazily by range requests), named by
+//                  its hash: a new image never shares the browser's cached ranges of an old one (#2641)
 //   data-memory    guest memory in MiB (default 1024)
 //   data-kernel-bytes  unkernel.wasm's size, for the download's progress (Pages serves it gzipped)
 // Copy buttons ([data-copy]) copy a command; run buttons ([data-run]) type it into the focused terminal.
 
-import { WindowManager } from './wm.js';
+// wm.js with this module's own version (?v=, which covers both files), so a browser never pairs one
+// version of the two with the other from its cache (#2641).
+const { WindowManager } = await import(`./wm.js${new URL(import.meta.url).search}`);
 
 const root = document.getElementById('playground');
 const overlay = document.getElementById('pg-boot');

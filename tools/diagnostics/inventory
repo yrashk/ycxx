@@ -28,6 +28,15 @@ SITES = {
     "error-value": r"\b(?:BackError|CodegenError|LowerError|LegalizeError|ManifestError|PlanningError)\s*\{",
     "error-result": r"\bstd::unexpected\s*[({]|\b(?:errors|warnings)\.(?:push_back|emplace_back)\s*\(",
     "direct-stderr": r"\b(?:std::)?(?:println|print)\s*\(\s*std::cerr\b|\bstd::cerr\s*<<|\b(?:std::)?fprintf\s*\(\s*stderr\b",
+    "diagnostic-stream": r"\b(?:std::)?(?:println|print)\s*\(\s*err\b",
+    "direct-error-buffer": (
+        r"\bstd::format_to\s*\(\s*std::back_inserter\s*\(\s*(?:\w+\.)+(?:err|error_details)\s*\)"
+        r"|\b(?:\w+\.)+(?:err|error_details)\b\s*(?:\+=|=(?!=)|\.(?:append|push_back|insert)\s*\()"
+        r"|(?<![\w.])\.(?:err|error_details)\s*=(?!=)"
+    ),
+    "trace-error-callback": r"\bstatic\s+std::string\s+errors\s*\(\s*const\s+Value\s*&",
+    "trace-event-error": r"\b(?:\w+\.)*(?:event|ev)\.errors\s*(?:\+=|=(?!=))",
+    "queued-client-note": r"\bshared\.notes\.(?:push_back|emplace_back)\s*\(",
     "policy-finding": r"\b(?:OwnershipFinding|EffectFinding)\s*\{",
     "policy-declaration": r"\breport\s*\(",
     "policy-analysis-event": r"\bunsupported\s*\(|\.problem\s*=|\bco_return\s+Value\s*\{\s*\{\s*\{",
@@ -43,6 +52,7 @@ SITES = {
 SITE_PATTERNS = {name: re.compile(pattern) for name, pattern in SITES.items()}
 GENERATED_DIAGNOSTIC = re.compile(r"#error\s|static_assert\s*\(")
 SITE_SCOPES = {
+    "queued-client-note": ("src/client/client.cppm",),
     "policy-declaration": ("src/pipeline/policy_registry.cppm",),
     "policy-analysis-event": ("src/pipeline/policies.cppm",),
     "policy-object-metadata": ("src/pipeline/policy_objects.cppm",),
