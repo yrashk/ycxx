@@ -5071,6 +5071,9 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   cold/resident agreement.
 - Unreadable primary inputs share a file-level diagnostic across compilation and the build trace.
   `daemon.trace` checks multiple failed paths alongside an error in a readable input. (#2220)
+- Policy ownership reports label the previous consume, transfer or borrow separately. Effect
+  budget reports state the limit per call, the computed bound when finite, and point to the
+  contract and contributing calls. (#2196)
 
 ## Warning controls for freestanding builds
 
@@ -5292,6 +5295,8 @@ Fable decided the representation (ast.md §6.7); the Opus session wrote the code
 
 ## Resident project builds (#1251, #1255)
 
+- Unknown fields in the workspace manifest use the shared diagnostic range and help in the
+  build CLI and trace. A unique nearby unused field can be suggested. (#2468)
 `ycxx build <target>` reads `build.ycxx` in the workspace and publishes a successful
 native executable under `.ycxx/out`. The first rules are `cpp.executable`,
 `cpp.library` (a source-backed object group), and `generate` (a declared host
