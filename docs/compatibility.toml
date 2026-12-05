@@ -1195,6 +1195,44 @@ static_assert(!__builtin_is_virtual_base_of(Parent, Child));
 evidence = ["tests/own/virtual-bases/virtual-base-of-virtual-ancestor.accept.cpp", "tests/daemon/compatibility.py", "docs/EXTENSIONS.md", "https://github.com/yrashk/ycxx/issues/310", "GCC 16.2 and upstream Clang 23.1.6 syntax probes, with both result assertions and both Clang targets"]
 
 [[divergence]]
+id = "virtual-base-construction-tables"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "Itanium C++ ABI §2.6.2-§2.6.4, [class.cdtor]/4, #1780, #2489"
+prior = "Classes with polymorphic virtual bases were not constructed natively."
+spec = "A construction table group (_ZTC) has Clang's shape. In a group for a virtual base of the complete class, the primary table has that base's vcall offsets. Destructor entries name D1 and D0 and their thunks. The VTT points into that shape."
+gcc = "Same as spec. GCC 16.2 omits those vcall offsets, so its VTT points 16 bytes earlier into such a group. It also writes null words for every destructor entry of a construction table. Matching it is #2489."
+clang = "Same as spec."
+limits = "Mixing is link-safe. Each compiler's VTT points into its own construction groups, which have no external layout dependence, and every unit that emits a class's VTT emits all its construction groups (§2.6.2: constructors use the VTT rather than assuming a construction table exists). The design check for #1780 step 3 (Fable) found the difference."
+probe = '''
+struct X { virtual int x(); int xv; };
+struct A { virtual int f(); int a; };
+struct V : X, virtual A { int f() override; int v; };
+struct W : virtual A, virtual V { int f() override; int w; W(); };
+int X::x() { return 0; } int A::f() { return 0; } int V::f() { return 1; } int W::f() { return 2; } W::W() {}
+'''
+evidence = ["tests/own/virtual-bases/vcall-peer.run.cpp", "tests/own/virtual-bases/polymorphic.run.cpp", "https://github.com/yrashk/ycxx/issues/2489", "GCC 16.2 and Clang 23 table dumps of _ZTC1W32_1V and _ZTT1W"]
+
+[[divergence]]
+id = "vcall-offset-order"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "Itanium C++ ABI §2.5.3 category 3, #1780"
+prior = "Classes with polymorphic virtual bases were not constructed natively."
+spec = "A virtual base's vcall offsets come in this order, one per signature: its primary base's whole list, its own virtual functions, then each other nonvirtual dynamic base's whole list, recursively. The ABI's text orders the non-primary bases' functions in inheritance graph preorder instead. Both compilers recurse, and the offsets are in externally named tables, so every mode follows them."
+gcc = "Same as spec."
+clang = "Same as spec."
+probe = '''
+struct X { virtual int x(); int xv; };
+struct NP { virtual int np(); int a; };
+struct N2 { virtual int n2(); int a; };
+struct N : NP, N2 { virtual int n(); int n2() override; int nv; };
+struct K : X, N { int k; };
+struct W : virtual K { int w; W(); int np() override; int n() override; int n2() override; };
+'''
+evidence = ["tests/own/virtual-bases/vcall.run.cpp", "GCC 16.2 and Clang 23 dumps of _ZTV1W: the thunks _ZTvn16_n32_N1W2npEv, _ZTvn16_n40_N1W1nEv and _ZTvn16_n48_N1W2n2Ev"]
+
+[[divergence]]
 id = "layout-compatible-member-alignment"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -3057,3 +3095,35 @@ clang_observed = "Clang 23.1.6 treats f(Ex) as not viable for the same call and 
 limits = "All three reject the probe; only the reason differs."
 probe = 'struct Ex { template <class T> explicit Ex(T, T) {} }; int f(Ex); int f(long); int g() { return f({1, 2}); }'
 evidence = ["GCC 16.2 and Clang 23.1.6 probes on #231"]
+
+[[divergence]]
+id = "constexpr-unknown-object-virtual-call"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[expr.const] (P2280, constexpr-unknown dynamic type), #2140, #2151"
+prior = "Every use of a class object not usable in constant expressions was unsupported in constant evaluation."
+spec = "Treat a namespace-scope class object or reference that is not usable in constant expressions, and a class reference parameter, as a specific object of constexpr-unknown dynamic type. Non-virtual member calls that read nothing are constant. A virtual call on it is not."
+gcc = "Same as spec while this compatibility behavior is pending."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 evaluates a virtual call on an extern const object of a polymorphic class with the declared type's final overrider. It rejects one through a reference parameter."
+clang_observed = "Clang 23.1.5 rejects the virtual call in both cases."
+evidence = ["tests/own/consteval/unknown-objects/virtual-object.reject.cpp", "tests/own/consteval/unknown-objects/calls.accept.cpp"]
+example = '''
+struct V { virtual constexpr int g() const { return 2; } };
+extern const V v;
+static_assert(v.g() == 2);  // GCC accepts; the draft and Clang reject
+'''
+
+[[divergence]]
+id = "explicit-instantiation-storage-class"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.explicit]/3, #2394"
+prior = "An explicit instantiation of a function was not supported: 'template' is not supported yet."
+spec = "Reject a storage class other than thread_local in an explicit instantiation, as for inline, constexpr and consteval."
+gcc = "Same as spec: accepting the ill-formed declaration buys no header compatibility."
+gcc_observed = "GCC 16.2 accepts extern template static int get<char>(char); silently. It rejects inline and constexpr with errors that -fpermissive downgrades."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.6 reports that an explicit instantiation cannot have a storage class."
+probe = 'template <class C> int get(C c) { return int(c); } extern template static int get<char>(char);'
+evidence = ["tests/own/explicit-instantiation/storage-class.reject.cpp"]

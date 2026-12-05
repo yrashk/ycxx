@@ -57,7 +57,7 @@ namespace.qual-3	namespace.qual	3	source/basic.tex:2724	accept
 namespace.qual-4	namespace.qual	4	source/basic.tex:2756	reject	
 basic.lookup.elab-1	basic.lookup.elab	3	source/basic.tex:2804	reject	
 basic.splice-1	basic.splice	3	source/basic.tex:2888	reject	
-basic.link-1	basic.link	6	source/basic.tex:3044	accept	
+basic.link-1	basic.link	6	source/basic.tex:3044	run	Call the functions and read the nested extern variable to verify which declarations refer to the same entity.
 basic.link-2	basic.link	10	source/basic.tex:3106	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
 basic.link-3	basic.link	11	source/basic.tex:3173	reject	
 basic.link-4	basic.link	19	source/basic.tex:3330	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
@@ -858,7 +858,7 @@ except.handle-2	except.handle	7	source/exceptions.tex:650	accept
 except.spec-1	except.spec	2	source/exceptions.tex:793	reject	
 except.spec-2	except.spec	5	source/exceptions.tex:834	reject	
 except.spec-3	except.spec	12	source/exceptions.tex:961	accept	
-cpp.pre-1	cpp.pre	2	source/preprocessor.tex:238	skip	fragment: both oracles report errors an incomplete example produces (line 4: header file <string> (aka '~/.local/share/ycxx/toolchains/llvm-23.1.5/bin/../include/c++/v1/string') cannot be imported because it is not known to be a header unit)
+cpp.pre-1	cpp.pre	2	source/preprocessor.tex:238	skip	Directive classification needs prepared <string> and "squee" header units and an oracle for the phase-four keyword tokens. Clang exposes processed keywords in -E output, while GCC prints the same spellings for directive and ordinary tokens (#320).
 cpp.pre-2	cpp.pre	3	source/preprocessor.tex:266	accept	
 cpp.pre-3	cpp.pre	8	source/preprocessor.tex:318	pp	reviewed draft example harness
 cpp.cond-1	cpp.cond	14	source/preprocessor.tex:646	accept	
@@ -876,12 +876,12 @@ cpp.embed.param.suffix-1	cpp.embed.param.suffix	2	source/preprocessor.tex:1201	a
 cpp.embed.param.if.empty-1	cpp.embed.param.if.empty	2	source/preprocessor.tex:1232	accept	reviewed draft example harness
 cpp.embed.param.if.empty-2	cpp.embed.param.if.empty	2	source/preprocessor.tex:1246	accept	reviewed draft example harness
 cpp.embed.param.if.empty-3	cpp.embed.param.if.empty	2	source/preprocessor.tex:1263	pp	Supply the one-byte resource and check the replacement printed by the example.
-cpp.module-1	cpp.module	3	source/preprocessor.tex:1332	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
-cpp.module-2	cpp.module	3	source/preprocessor.tex:1353	reject	
-cpp.module-3	cpp.module	3	source/preprocessor.tex:1360	accept	
-cpp.module-4	cpp.module	3	source/preprocessor.tex:1368	accept	
-cpp.module-5	cpp.module	3	source/preprocessor.tex:1376	accept	
-cpp.import-1	cpp.import	7	source/preprocessor.tex:1504	skip	7 translation unit(s) (codeblocktu): needs a multi-unit test
+cpp.module-1	cpp.module	3	source/preprocessor.tex:1332	pp	Check the rejected name extension and accepted module attribute in separate preprocessing runs.
+cpp.module-2	cpp.module	3	source/preprocessor.tex:1353	pp	Check the required preprocessing diagnostic for a module-name dot on the next line.
+cpp.module-3	cpp.module	3	source/preprocessor.tex:1360	pp	Check a module directive whose attribute list starts on its first line and continues on the next.
+cpp.module-4	cpp.module	3	source/preprocessor.tex:1368	pp	Check a module directive whose attribute list starts on the line after the module name.
+cpp.module-5	cpp.module	3	source/preprocessor.tex:1376	pp	Check that preprocessing preserves a declaration split across lines after the module semicolon.
+cpp.import-1	cpp.import	7	source/preprocessor.tex:1504	skip	Needs ordered builds of the header units and named module f. GCC diagnoses the conflicting imported definitions of Z in e.h, while Clang accepts the transitive import and expands Z to a (#320, #78).
 cpp.replace.general-1	cpp.replace.general	3	source/preprocessor.tex:1581	reject	reviewed draft example harness
 cpp.replace.general-2	cpp.replace.general	12	source/preprocessor.tex:1687	accept	
 cpp.replace.general-3	cpp.replace.general	15	source/preprocessor.tex:1741	accept	
