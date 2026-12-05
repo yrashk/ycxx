@@ -4096,12 +4096,10 @@ auto ItemAnalysis::friend_declaration() -> void {
     return bad();
   }
   if (defaulted_comparison) {
-    // A class template's defaulted comparison is not done yet (#295).
-    if (templated) {
-      s_.diag(d.name_at, Diag::not_supported, Tk::kw_default);
-      return bad();
-    }
-    if (!defaulted_comparison_ok(d, types.class_type(p_->class_entity(it_->parent)), false)) return bad();
+    // In a class template, the pattern's parameters are the current instantiation's, and each
+    // specialization checks its own (#295).
+    const EntityId owner = inst_ ? inst_->spec : p_->class_entity(it_->parent);
+    if (!defaulted_comparison_ok(d, types.class_type(owner), false)) return bad();
     // [dcl.fct.def.default]: implicitly constexpr; constexpr-suitable or not, a call is
     // constant only when its subobject comparisons are ([expr.const]).
     if (!spec.is_consteval) spec.is_constexpr = true;

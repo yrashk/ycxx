@@ -3359,9 +3359,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   - A failure the trial cannot classify leaves the list unranked (`'{' is not supported yet`), for
     example an explicit constructor template in copy-list-initialization. GCC selects it and
     rejects the call; Clang finds no viable function.
-  - A constructor template whose parameter needs a user-defined conversion is not viable in
-    list-initialization (#2474), so `pick({1, 2})` against `Box(T, A)` and `Other(int, int)`
-    picks `Other` where GCC and Clang report ambiguity.
+  - List-initialization's constructor arguments, an ordinary constructor's or a constructor
+    template's, convert by user-defined conversions as direct-initialization's do
+    ([over.match.list], [over.best.ics]/4), so `Box b{1, 2}` with `Box(T, A)` and `A(int)` works,
+    and `pick({1, 2})` against `Box(T, A)` and `Other(int, int)` is ambiguous, as in GCC and
+    Clang (#2474, `tests/own/braced-overloads/constructor-argument-conversions*`).
 - Deducing an array bound and element from a list, nested lists in a constructor's list and array
   cases remain under #231.
 - Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
@@ -5295,6 +5297,8 @@ Fable decided the representation (ast.md §6.7); the Opus session wrote the code
 
 ## Resident project builds (#1251, #1255)
 
+- Unknown fields in the workspace manifest use the shared diagnostic range and help in the
+  build CLI and trace. A unique nearby unused field can be suggested. (#2468)
 `ycxx build <target>` reads `build.ycxx` in the workspace and publishes a successful
 native executable under `.ycxx/out`. The first rules are `cpp.executable`,
 `cpp.library` (a source-backed object group), and `generate` (a declared host
@@ -6628,7 +6632,7 @@ static argument tracked in #1301 and #209.
   `iterator_adaptors.hpp` conversion templates no longer fail.
 - **Direct-initialization** (#1724 item 4): a constructor's arguments accept user-defined
   conversions, conversion functions included (`Sema::constructor_argument_conversions_`,
-  [over.match.ctor], [over.best.ics]/4). Where `constructor_ics` cannot tell whether a
+  [over.match.ctor], [over.best.ics]/4); so do list-initialization's (#2474). Where `constructor_ics` cannot tell whether a
   converting constructor applies (a class template specialization, constructor templates),
   `Sema::converting_constructor_ics` and `convert` initialize the target by trial and otherwise
   call the conversion function, so `basic_string_view<C, T>(str)` and string `==` work
@@ -7660,8 +7664,8 @@ the body. A non-generic lambda body uses its own evaluation context.
 ## Comparisons: `<=>`, defaulted `==` and `<=>`, rewritten candidates (#295)
 
 - A defaulted `operator==` ([class.compare.default], [class.eq]) may be a const member taking
-  `const C&`, or a hidden friend taking two `const C&` or two `C`, of a non-template class. It
-  returns `bool` and is implicitly constexpr. Other signatures are diagnosed.
+  `const C&`, or a hidden friend taking two `const C&` or two `C`, of a class or a class
+  template. It returns `bool` and is implicitly constexpr. Other signatures are diagnosed.
 - When its class completes, `Program::complete_defaulted_comparisons` runs first, before default
   arguments and member initializers are bound. It builds the comparison in a trial `Sema`
   (`defaulted_equality`), comparing the bases, then the data members, then each array element,
@@ -7671,6 +7675,13 @@ the body. A non-generic lambda body uses its own evaluation context.
   it. Without a written noexcept-specifier, the exception specification is the noexcept of that
   expression ([except.spec]). `completed_declaration` publishes both results, and so does the
   friend's `written_member`. `BodyAnalysis` builds the same expression as the body.
+- A class template specialization completes its defaulted comparisons when `replay_class`
+  publishes it, from its own analysis of each member item (`class_member_cells_`), so it can be
+  deleted or noexcept where another specialization is not. The subobject comparisons are looked
+  up at its point of instantiation: `AtItem::instantiation_calls_all` makes every call in them
+  dependent, so argument-dependent lookup finds functions declared after the template
+  ([temp.dep.candidate]). `DefaultedComparison::instance` keeps the specialization's declaration
+  for `written_member`, and `friend_decl` and `class_friend` return it completed (#295).
 - `x != y` with no viable `operator!=`, and `x == y` with no viable `operator==`, try
   `operator==` for `x == y`, then reversed as `y == x`, and negate the result for `!=`
   (`Sema::rewritten_equality`, [over.match.oper]/3.4). This runs only when an operand has class
@@ -7728,11 +7739,12 @@ the body. A non-generic lambda body uses its own evaluation context.
   `==` and `<` ([#1197](https://github.com/yrashk/ycxx/issues/1197)); conversions between
   comparison categories, which need conversion functions between classes, so a defaulted `<=>`
   over mixed categories fails ([#339](https://github.com/yrashk/ycxx/issues/339)); defaulted
-  secondary operators, defaulted comparisons in class templates, out-of-class defaulting and
+  secondary operators, out-of-class defaulting and
   joint ranking of rewritten candidates ([#295](https://github.com/yrashk/ycxx/issues/295)).
   Classes with bases, class members and array members compare in constant evaluation (#1140).
-- Tests: `tests/own/three-way-comparison/`. Most use `inputs/compare.hpp`, a stand-in for
-  `<compare>`, because libycxx's `<compare>` stops at `<type_traits>` gaps (#776).
+- Tests: `tests/own/three-way-comparison/` and `tests/own/defaulted-comparison/` (`template-*`
+  for class templates). Most use `inputs/compare.hpp`, a stand-in for `<compare>`, because
+  libycxx's `<compare>` stops at `<type_traits>` gaps (#776).
 
 ## Static data members of class templates defined outside the class (#256, 2026-11-29)
 
