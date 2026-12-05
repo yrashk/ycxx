@@ -5765,7 +5765,9 @@ public:
     std::optional<QualType> type;
     std::optional<Ex> bound;
     bool literal_arithmetic_bound = false;
-    std::optional<Ex> placement;
+    // new-placement ([expr.new]/1): `( expression-list )`, the allocation function's arguments after
+    // the size.
+    std::vector<Ex> placement;
     bool excluded = false;
     if (is(Tk::l_paren)) {
       u32 past = i_ + past_parentheses(0);
@@ -5786,16 +5788,21 @@ public:
         }
       }
       if (!type) {
-        if (!is(Tk::r_paren)) {
-          int saved = std::exchange(angle_, 0);
-          placement = is(Tk::l_brace) ? s_->braced_argument(braced_init_list()) : assignment_expression();
-          angle_ = saved;
-        }
-        if (!placement || is(Tk::comma)) {
-          excluded = true;  // only one placement argument
+        if (is(Tk::r_paren)) {
+          excluded = true;  // an empty expression-list
           i_ = past;
-        } else if (!expect(Tk::r_paren) || !placement->ok()) {
-          return {NodeId::none, begin, pos()};
+        } else {
+          int saved = std::exchange(angle_, 0);
+          do {
+            // [temp.variadic]/5: an initializer-clause can be the pattern of a pack expansion.
+            auto part = expandable([&] {
+              return is(Tk::l_brace) ? s_->braced_argument(braced_init_list()) : assignment_expression();
+            });
+            placement.insert(placement.end(), part.begin(), part.end());
+          } while (accept(Tk::comma));
+          angle_ = saved;
+          if (!expect(Tk::r_paren) || std::ranges::any_of(placement, [](const Ex& e) { return !e.ok(); }))
+            return {NodeId::none, begin, pos()};
         }
         if (accept(Tk::l_paren)) {
           type = type_id(/*placeholder_ok=*/true);
@@ -5856,7 +5863,7 @@ public:
       angle_ = saved;
       if (!expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
     }
-    if (excluded || (placement && bound)) {
+    if (excluded) {
       s_->diag(begin, Diag::not_supported, Tk::kw_new);
       return {NodeId::none, begin, pos()};
     }
@@ -5873,18 +5880,19 @@ public:
       if (!t) return {NodeId::none, begin, pos()};
       type = s_->types().add_cv(*t, sema::Types::cv(*type));
     }
-    Ex result = bound ? s_->new_array(*type, *bound, literal_arithmetic_bound, args, braces.get(), begin, pos())
+    Ex result = bound ? s_->new_array(*type, *bound, literal_arithmetic_bound, args, braces.get(), begin, pos(), placement)
                       : s_->new_object(*type, args, braces.get(), begin, pos(), placement);
     if (writing_constraint_atom_ && result.ok()) record_written_new(result, *type, bound, placement, args, braces.get());
     return result;
   }
 
   void record_written_new(Ex result, QualType type, const std::optional<Ex>& bound,
-                          const std::optional<Ex>& placement, const std::optional<std::vector<Ex>>& args,
+                          std::span<const Ex> placement, const std::optional<std::vector<Ex>>& args,
                           const sema::Braced* braces) {
     const auto count = bound ? written_atom(*bound) : ConstId::none;
-    const auto place = placement ? written_atom(*placement) : ConstId::none;
-    if ((bound && count == ConstId::none) || (placement && place == ConstId::none)) return;
+    std::vector<ConstId> places;
+    for (const Ex& argument : placement) places.push_back(written_atom(argument));
+    if ((bound && count == ConstId::none) || std::ranges::contains(places, ConstId::none)) return;
     std::vector<ConstId> initializers;
     if (args)
       for (const auto& argument : *args) initializers.push_back(written_atom(argument));
@@ -5894,7 +5902,8 @@ public:
     if (std::ranges::contains(initializers, ConstId::none)) return;
     const bool global = r_->tokens[begin_ + result.begin].kind == Tk::coloncolon;
     written_operators_.insert_or_assign(result.id, s_->ins().intern_value(ast::VWrittenNew{
-        type, count, place, s_->ins().intern_seq(std::span<const ConstId>(initializers)),
+        type, count, s_->ins().intern_seq(std::span<const ConstId>(places)),
+        s_->ins().intern_seq(std::span<const ConstId>(initializers)),
         u8(braces ? 2 : args ? 1 : 0), global}));
   }
 
