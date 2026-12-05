@@ -206,6 +206,10 @@ export enum class Op : std::uint16_t {
   br [[=control({}, 1)]],
   cond_br [[=control({V}, 2)]],  // true, false
   ret [[=control({S, Vs}, 0)]],
+  // A guaranteed tail call of a `void(void*)` function: the callee's address, then its pointer
+  // argument. The frame is released and control jumps to the callee, which returns to this
+  // function's caller (coroutine symmetric transfer, [expr.await]/5; docs/design/coroutines.md).
+  tail_call_ind [[=control({S, V, V}, 0)]],
   unreachable [[=control({}, 0)]],
 
   // Variadic cursors. Start sets the cursor at its operand to the enclosing function's first
@@ -223,8 +227,9 @@ export enum class Op : std::uint16_t {
   // continues at the first successor as `br` takes it, and an exception from that call enters
   // the second, a landing pad with the implicit parameters (state, unwind header ptr, i64
   // selector) and no other predecessor. Nodes after the call in the block cannot throw, and an
-  // exceptional path never sees their values.
-  unwind_br [[=control({}, 2)]],
+  // exceptional path never sees their values. The u32 is the call site's action: 0 for a cleanup,
+  // or k for the function's `handler_chains[k - 1]` (#2454).
+  unwind_br [[=control({}, 2).imms({u32})]],
 
   // x86 INT3 can resume at the following instruction.
   int3 [[=state({S}, {S})]],
@@ -235,6 +240,11 @@ export enum class Op : std::uint16_t {
   bitcast [[=pure({V}, {V})]],
   // Orders reads and writes through selection. Emits no instruction.
   compiler_memory_barrier [[=state({S}, {S})]],
+  // The frame record the u32's count of frames above this function's (System V AMD64's RBP chain,
+  // AAPCS64 §6.4.6's x29 chain), or the return address saved in it, as a ptr. Each function keeps
+  // its frame record, so the chain is complete through ycxx's frames.
+  frame_address [[=state({S}, {V}).imms({u32})]],
+  return_address [[=state({S}, {V}).imms({u32})]],
 };
 
 export constexpr std::size_t op_count = std::meta::enumerators_of(^^Op).size();
@@ -302,6 +312,12 @@ export struct Function {
   // 1 + the index among the entry's value parameters of the address of an indirect result, as
   // the call op's third u32; 0 if none.
   std::uint32_t indirect_result = 0;
+  // The handler chains of the function's unwinding calls, as the LSDA's action table lists them
+  // (Itanium C++ ABI §2.5.3, #2454): each chain's filters, the nearest try block's handlers
+  // first. A positive filter i names `type_table[i - 1]`, whose `EntityId::none` is catch (...);
+  // 0 is a cleanup. The chains are distinct, and none is the lone cleanup `{0}`.
+  std::vector<std::vector<std::int32_t>> handler_chains;
+  std::vector<EntityId> type_table;  // the `type_info` objects the filters name
   ir::OriginMap origins;  // node → the L1 nodes it came from
 
   bool operator==(const Function&) const = default;
@@ -578,7 +594,7 @@ std::expected<void, std::string> verify(const Function& f) {
         case Op::int2ptr:
           if (r != Type::ptr || t(0) != Type::i64) return at("converts an i64 to ptr");
           break;
-        case Op::symbol: case Op::alloca:
+        case Op::symbol: case Op::alloca: case Op::frame_address: case Op::return_address:
           if (r != Type::ptr) return at("yields a ptr");
           break;
         case Op::load: case Op::store:
@@ -627,9 +643,14 @@ std::expected<void, std::string> verify(const Function& f) {
           if (invoke) return at("an unwinding call cannot share a function with a hosted invoke");
           const auto call = unwinding_call(f, b);
           if (!call) return at("an unwinding block needs a call");
+          if (f.imms_of(n)[0] > f.handler_chains.size()) return at("an unwinding call names no handler chain");
           unwinding.push_back({*call, f.succs_of(n)[1].target});
           break;
         }
+        case Op::tail_call_ind:
+          if (t(1) != Type::ptr || t(2) != Type::ptr) return at("a tail call takes a callee and an argument, both ptr");
+          if (!f.results.empty() || f.indirect_result) return at("a tail call ends a function that returns nothing");
+          break;
         case Op::ret: {
           if (ops.size() - 1 != f.results.size()) return at("returns the wrong number of values");
           for (std::size_t i = 1; i < ops.size(); ++i)

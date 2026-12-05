@@ -14,8 +14,8 @@
 //     unreachable
 //   }
 //
-// A node is `results = op flags operands [immediates] successors`. Types are `!state`, `!exn`,
-// `!coro` and `T<n>` (a QualType, until the AST's type printer is wired in). Immediates follow
+// A node is `results = op flags operands [immediates] successors`. Types are `!state`, `!exn`
+// and `T<n>` (a QualType, until the AST's type printer is wired in). Immediates follow
 // the op's spec: `T<n>` a type, `@<n>` an entity, `#<n>` a constant, a number, an enumerator's
 // name, `/f1/b0/v2/e3` an access path (field, base, virtual base, element; `/` is empty), and
 // `(#1, #2)` a list of constants. `//` starts a comment.
@@ -58,7 +58,6 @@ void print_type(std::string& out, Ty t) {
   switch (t.kind) {
     case TyKind::state: out += "!state"; break;
     case TyKind::exn: out += "!exn"; break;
-    case TyKind::coro: out += "!coro"; break;
     case TyKind::cxx: std::format_to(std::back_inserter(out), "T{}", raw(t.type)); break;
   }
 }
@@ -251,7 +250,6 @@ class Parser {
       auto w = word();
       if (w == "state") return Ty::state();
       if (w == "exn") return Ty::exn();
-      if (w == "coro") return Ty::coro();
       return fail(std::format("unknown IR type !{}", w));
     }
     if (auto n = prefixed('T'); n && *n <= 0xffffffffu) return Ty::of(QualType(std::uint32_t(*n)));
