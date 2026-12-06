@@ -3520,3 +3520,16 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp accepts a nonliteral chunk expression and diagnoses a literal zero."
 limits = "General chunk expressions are tracked by #2723."
 evidence = ["tests/own/openmp/static-chunks.run.cpp", "tests/own/openmp/static-chunk-arguments.reject.cpp"]
+
+[[divergence]]
+id = "openmp-barrier-worksharing-nesting"
+status = "shared"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "OpenMP 6.1 §23.3.1 and Appendix C, https://www.openmp.org/spec-html/6.1/openmpsu141.html, #2748"
+spec = "Diagnose an explicit barrier closely nested in a supported worksharing loop."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts the test under -fsyntax-only and rejects it under -c."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp diagnoses the barrier under -fsyntax-only."
+limits = "All ycxx compatibility modes diagnose the invalid nesting during semantic checking."
+evidence = ["tests/own/openmp/barrier.reject.cpp"]

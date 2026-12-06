@@ -93,6 +93,8 @@ enum class Diag : std::uint32_t {
   openmp_region [[=message{Severity::error, "this statement or expression is not supported inside an OpenMP structured block"}]],
   openmp_parallel_body [[=message{Severity::error, "expected a compound statement after the OpenMP parallel directive"}]],
   openmp_parallel_clause [[=message{Severity::error, "the experimental OpenMP parallel directive accepts only num_threads with one positive decimal int literal"}]],
+  openmp_barrier_operands [[=message{Severity::error, "the OpenMP barrier directive takes no operands"}]],
+  openmp_barrier_nesting [[=message{Severity::error, "an OpenMP barrier cannot be closely nested in a worksharing loop"}]],
   extended_float_not_supported [[=message{Severity::error, "extended floating-point types are not supported yet"}]],
   float_literal_out_of_range [[=message{Severity::warning, "floating-point literal overflows '{0:t}' and becomes infinity"}]],
   float_literal_underflow_gcc [[=message{Severity::warning, "floating-point literal is too small for '{0:t}' and rounds to zero", lex::Warning::overflow}]],

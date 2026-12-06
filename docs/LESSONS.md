@@ -3703,6 +3703,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the owning trace event and the written specialization and requirement in a real terminal.
   - Learned on #2781.
 
+- **An orphaned barrier must bind to the caller's current team.** Exercise a barrier in
+  an ordinary helper and run two nested teams through different synchronization rounds.
+  Keep each team's barrier lifetime tied to formation and join.
+  - Learned on #2748.
+
 - **A discarded `if constexpr` branch in a template still has a definition to check.** Clang
   rejects a non-dependent `__builtin_convertvector` operand or destination there; GCC waits for
   an instantiation, which a discarded branch never has. A first fixture that widened through a
