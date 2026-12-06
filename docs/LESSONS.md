@@ -1241,6 +1241,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the new test in each run.
   - Learned on #1135.
 
+- **A Darwin-only change still moves Linux CI's trace golden.** #2572 changed only arm64 Darwin's
+  lowering and frames, so I ran the Darwin and AArch64 tests and skipped `unit.trace`. Linux CI
+  failed it: the session's default target is arm64 Darwin, so the golden unit is a Darwin unit,
+  and its query tree gained `UnitNonthrowingFunctions` and the `FunctionIr` reads that decide its
+  FDEs. That cost a push and a restarted macOS run. In the next slice, a Mach-O object that
+  compiled and passed every object-level check still failed in ycxx's own link, which accepts
+  cleanup LSDAs only (#72). Linking one gated test locally showed it before CI did. Later, a test
+  with a handler that came in from main (#740) was ungated, and failed macOS shard 1 the same way.
+  - Do: for a change to a target's pipeline, also run `ctest -R unit.trace` and, when it
+    changed deliberately, regenerate `tests/unit/trace/stream.golden` with `--update`. Before
+    lifting a `REQUIRES:` gate, link the test for that target with ycxx on Linux, not just `-c`.
+    After each merge of main, link its new run tests that throw or catch the same way.
+  - Learned on #1930.
+
 - **A policy keyed on an operation that cannot be lowered breaks when it can.** `back.cppm` gave a
   retained immediate template an unreachable native body only when its IR held `sadd_overflow`
   or `smul_overflow`, the checked operations native code could not lower. On #2597 the checked

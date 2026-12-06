@@ -2,7 +2,7 @@
 // included, is the statement the replacement body runs. A handler's co_return reaches the
 // same promise as the protected block's. GCC and Clang agree.
 // REQUIRES: linux
-// PARITY: #1930
+// PARITY: #72
 #include <coroutine>
 
 struct Problem {

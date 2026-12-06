@@ -5,7 +5,7 @@
 // CHECKS: matched-class-handler unmatched-terminates
 // EXIT-CHECK: unmatched-terminates
 // REQUIRES: linux
-// PARITY: #1930
+// PARITY: #72
 
 // The C library's, declared here so the test reaches no system header (SIGABRT is 6 on both
 // Linux targets).
