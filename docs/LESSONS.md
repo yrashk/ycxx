@@ -3338,6 +3338,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
   - Learned on #2587.
 
+- **A temporary path on macOS is not its resolved path.** macOS's temporary directory
+  `/var/folders/...` is a symlink to `/private/var/folders/...`. A selftest built its expected
+  message from the `tempfile` name while the driver resolves companion paths, so it passed on
+  Linux and turned `macos-arm64 (build & ctest)` red on `main` before the build even started.
+  - Do: resolve a temporary root (`Path(tmp).resolve()`) before building expected paths or URIs
+    from it. Check on Linux with `TMPDIR` set to a symlink to a real directory.
+  - Learned on #2683.
+
 - **Qualified destruction combines type lookup and direct dispatch.** In [basic.lookup.qual],
   the type in `C::I::~I()` is looked up in `C`, and the terminal name in `I1::~I2()` takes
   type-only unqualified lookup.
