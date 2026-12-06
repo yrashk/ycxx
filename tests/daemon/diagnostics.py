@@ -346,10 +346,12 @@ def instantiation_paths(env):
                for e in events if e.get('kind') == 'TuFront'), events
 
     editor = Editor(env, env.scope.resolve())
-    header_uri = header.resolve().as_uri()
-    source_uri = source.resolve().as_uri()
-    editor.open(header, member_source)
-    editor.open(source, prefix + member_call)
+    # An editor's names: the scope resolved, as macOS's /var is /private/var.
+    opened_header, opened_source = header.resolve(), source.resolve()
+    header_uri = opened_header.as_uri()
+    source_uri = opened_source.as_uri()
+    editor.open(opened_header, member_source)
+    editor.open(opened_source, prefix + member_call)
 
     def editor_member(header_line, outer_line):
         def current(message):
@@ -375,8 +377,8 @@ def instantiation_paths(env):
             }}, diagnostic
 
     editor_member(3, 2)
-    editor.change(header, '\n' + member_source, 2)
-    editor.change(source, prefix + '\n' + member_call, 2)
+    editor.change(opened_header, '\n' + member_source, 2)
+    editor.change(opened_source, prefix + '\n' + member_call, 2)
     editor_member(4, 3)
     assert editor.finish() == 0
 
