@@ -830,3 +830,15 @@ the copies before the selected task can reuse or release its storage. The pinned
 GCC and Clang configurations reject `copyprivate` together with `nowait`. The
 experimental spec mode currently supports the barrier form.
 [OpenMP 6.1 §10.2](https://www.openmp.org/spec-html/6.1/openmpse60.html)
+
+## Lexically nested host parallel regions
+
+An outlined parallel worker can launch another standalone parallel region directly.
+The outer worker forwards the inner region's shared addresses, firstprivate inputs,
+and condition operands. Nested teams use the existing task-local controls and
+contention-group limits, including serialization at the maximum active level.
+GCC and Clang compatibility modes expose the legacy `omp_set_nested` routine. An
+on request in GCC mode selects its maximum of 255 active levels, while Clang
+mode preserves an existing level limit greater than one. The Clang-compatible
+routine emits a deprecation diagnostic.
+[OpenMP 6.1 §18.1](https://www.openmp.org/spec-html/6.1/openmpse107.html)

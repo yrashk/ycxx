@@ -241,7 +241,7 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
         s_->local(index).entity == EntityId::none) captures.insert(index);
   };
   auto check = [&](this auto&& walk, const ast::Red& node) -> void {
-    if (region == OpenMpRegion::teams && node.is<ast::OpenMpParallel>()) {
+    if ((region == OpenMpRegion::parallel || region == OpenMpRegion::teams) && node.is<ast::OpenMpParallel>()) {
       const auto parallel = node.get<ast::OpenMpParallel>();
       for (const auto locals : {parallel.shared, parallel.firstprivate_locals})
         for (const auto local : s_->ins().seqs.elements(locals)) capture(local);
@@ -963,11 +963,12 @@ Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken>
   if (!body.ok()) return body;
   auto& builder = s_->builder();
   const auto root = builder.commit(body.id);
-  if (!openmp_has_structured_body(root)) {
+  if (!openmp_has_structured_body(root) && !s_->ins().ast.is<ast::OpenMpParallel>(root)) {
     s_->diag(begin, Diag::openmp_parallel_body);
     return body;
   }
-  auto shared_locals = openmp_captures(root, body.begin, first_local, std::nullopt, parsed->private_locals);
+  auto shared_locals = openmp_captures(root, body.begin, first_local, std::nullopt,
+                                       parsed->private_locals, OpenMpRegion::parallel);
   // Only references in the region require a firstprivate copy (OpenMP 6.1 §7.3.3).
   std::vector<u32> copied_locals;
   std::erase_if(shared_locals, [&](u32 local) {

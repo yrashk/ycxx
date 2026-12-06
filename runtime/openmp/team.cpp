@@ -633,6 +633,16 @@ extern "C" int omp_get_max_active_levels() noexcept {
   return current_controls().max_active_level;
 }
 
+extern "C" void __ycxx_omp_set_nested_gcc_v1(int nested) noexcept {
+  omp_set_max_active_levels(nested ? 255 : 1);
+}
+
+extern "C" void __ycxx_omp_set_nested_clang_v1(int nested) noexcept {
+  fputs("ycxx OpenMP: omp_set_nested is deprecated, use omp_set_max_active_levels instead.\n", stderr);
+  if (!nested) omp_set_max_active_levels(1);
+  else if (omp_get_max_active_levels() <= 1) omp_set_max_active_levels(omp_get_supported_active_levels());
+}
+
 extern "C" int omp_get_supported_active_levels() noexcept {
   return INT_MAX;
 }
