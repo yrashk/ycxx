@@ -3508,3 +3508,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: render the identical text once in the error pane, where the source and help receive
     diagnostic colors. Exercise error navigation against the actual terminal frame.
   - Learned on #2742.
+
+- **CI can run the test driver from a shallow checkout.** The inventory scanner's regression
+  originally needed a historical commit that the ARM job's two-commit checkout lacked.
+  - Do: exercise scanner rules with self-contained input in unit tests. Use the pinned inventory
+    audit in a checkout that contains the baseline to verify the source anchors.
+  - Learned on #2709.

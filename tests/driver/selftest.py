@@ -801,21 +801,26 @@ class DiagnosticInventory(unittest.TestCase):
         ])
 
 
-    def test_tracks_worker_startup_on_pinned_baseline(self):
+    def test_tracks_worker_startup_in_scoped_sources(self):
         scan = runpy.run_path(str(REPO / 'tools/diagnostics/inventory'))
-        sources = scan['read_sources']('6ae219aad99a220fcb5d0ea348035a3cc25303e3')
+        sources = dict.fromkeys(scan['CATALOGS'], '')
+        sources['src/client/client.cppm'] = (
+            '  exec::start_worker([] {});\n'
+            '  std::jthread interactive([&] {});\n'
+            '  // std::thread follower([] {});\n'
+            '  auto example = "std::jthread misleading([] {})";\n'
+        )
+        sources['src/daemon/server.cppm'] = '  engine::Pool pool(options);\n'
+        sources['src/daemon/watch_linux.cppm'] = '    auto worker = std::thread{[&] {}};\n'
+        sources['src/parse/parser.cppm'] = '  std::thread outside([] {});\n'
+        sources['src/project_build/project.cppm'] = '  auto pool = std::make_unique<engine::Pool>(options);\n'
         found = [row[:3] for row in scan['inventory'](sources) if row[3] == 'worker-startup']
         self.assertEqual(found, [
-            ('src/client/client.cppm', 395, 3),
-            ('src/client/client.cppm', 521, 3),
-            ('src/client/client.cppm', 550, 5),
-            ('src/client/client.cppm', 736, 3),
-            ('src/daemon/connect.cppm', 233, 3),
-            ('src/daemon/server.cppm', 229, 7),
-            ('src/daemon/server.cppm', 1104, 15),
-            ('src/daemon/watch_linux.cppm', 42, 15),
-            ('src/engine/pool.cppm', 337, 13),
-            ('src/project_build/project.cppm', 1969, 5),
+            ('src/client/client.cppm', 1, 3),
+            ('src/client/client.cppm', 2, 3),
+            ('src/daemon/server.cppm', 1, 3),
+            ('src/daemon/watch_linux.cppm', 1, 19),
+            ('src/project_build/project.cppm', 1, 15),
         ])
 
 
