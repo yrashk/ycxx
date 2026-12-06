@@ -2574,7 +2574,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   [over.match.ref] selects binds the reference to its reference-compatible result: to an lvalue
   first (/5.1.2), else, for an rvalue or const lvalue reference, to an xvalue or materialized
   prvalue (/5.3.2), with no copy of an lvalue or xvalue result. Arguments rank the same binding as a
-  user-defined conversion (`Sema::bind_through_conversion`, #2352). Tests:
+  user-defined conversion (`Sema::bind_through_conversion`, #2352). The second standard
+  conversion breaks a tie when two sequences select the same conversion function or template
+  specialization ([over.ics.rank]/3.3, #2714). It records qualifications, the distance to a base
+  subobject, and the rank of a promotion or conversion. The tests live in
   `tests/own/reference-binding/conversion-function-*`.
 - **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
   `constructor_ics` ranks the converting constructors of an ordinary class without constructor
