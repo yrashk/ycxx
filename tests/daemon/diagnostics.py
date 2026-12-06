@@ -1247,13 +1247,18 @@ def primary_once_warning(env):
     scope = env.scope.resolve()
     headline = "'#pragma once' is ignored in the primary source file"
     repair = 'remove it if this file is never included. It takes effect when another file includes it'
-    cases = (('once-directive.cpp', '#pragma once', 8, 4), ('once-operator.cpp', '_Pragma("once")', 0, 7))
-    sources = {name: line + '\nint result;\n' for name, line, _, _ in cases}
+    cases = (
+        ('once-directive.cpp', '#pragma once', 1, 8, 4),
+        ('once-operator.cpp', '_Pragma("once")', 1, 0, 7),
+        ('once-macro.cpp', '#define ONCE _Pragma("once")\nONCE', 2, 0, 4),
+    )
+    sources = {name: directive + '\nint result;\n' for name, directive, *_ in cases}
     target = '--target=x86_64-linux-gnu'
-    for name, line, column, width in cases:
+    for name, directive, line, column, width in cases:
         (scope / name).write_text(sources[name])
-        report = (f'{name}:1:{column + 1}: warning: {headline}\n'
-                  f'  1 | {line}\n    | {" " * column}^{"~" * (width - 1)}\nhelp: {repair}\n')
+        written_line = directive.splitlines()[line - 1]
+        report = (f'{name}:{line}:{column + 1}: warning: {headline}\n'
+                  f'  {line} | {written_line}\n    | {" " * column}^{"~" * (width - 1)}\nhelp: {repair}\n')
         for front in ('-E', '-fsyntax-only'):
             for execution in (env.cold, env.daemon):
                 status, stdout, stderr = env.cxx([target, front, name], scope, execution)
@@ -1287,44 +1292,40 @@ def primary_once_warning(env):
         # The editor reuses the last resident compile options for this file.
         assert env.cxx([target, '-fsyntax-only', name], scope, env.daemon) == (0, b'', report.encode())
 
-    # Successful preprocessing prints its warning on the restored terminal after the browser closes.
-    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(42, 240),
-                command=['cxx', '--trace-engine=interactive', target, '-E', 'once-directive.cpp'])
-    try:
-        assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
-    finally:
-        trace.send(b'q')
-        status, cooked = trace.wait()
-        os.close(trace.fd)
-    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
-    _, restored, warning = trace.out.rpartition(b'\x1b[?1049l')
-    assert restored and b'\x1b[1;33mwarning' in warning and b'\x1b[1;33m^~~~' in warning, warning
-    assert b'\x1b[1;32mhelp' in warning and repair.encode() in warning, warning
+    for name, _, _, _, width in cases:
+        underline = '^' + '~' * (width - 1)
 
-    # The promoted _Pragma warning should point to the written operator in the trace.
-    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(42, 320),
-                command=['cxx', '--trace-engine=interactive', target, '-Werror', '-fsyntax-only', 'once-operator.cpp'])
+        def promoted_once_is_visible(out):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+            return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                    and any('\x1b[1;31m' in row and headline in row for row in pane)
+                    and any('\x1b[1;31m' in row and underline in row for row in pane)
+                    and any('\x1b[1;32m' in row and repair in row for row in pane))
 
-    def promoted_once_is_visible(out):
-        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
-                and any('\x1b[1;31m' in row and headline in row for row in pane)
-                and any('\x1b[1;31m' in row and '^~~~~~~' in row for row in pane)
-                and any('\x1b[1;32m' in row and repair in row for row in pane))
-
-    try:
-        assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
-        trace.send(b'x')
-        assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())
-    finally:
-        trace.send(b'q')
-        status, cooked = trace.wait()
-        os.close(trace.fd)
-    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+        for front in ('-E', '-fsyntax-only'):
+            for promoted in (False, True):
+                flags = ['-Werror'] if promoted else []
+                trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(42, 320),
+                            command=['cxx', '--trace-engine=interactive', target, *flags, front, name])
+                try:
+                    assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+                    if promoted and front == '-fsyntax-only':
+                        trace.send(b'x')
+                        assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())
+                finally:
+                    trace.send(b'q')
+                    status, cooked = trace.wait()
+                    os.close(trace.fd)
+                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == int(promoted) and cooked, (status, cooked)
+                # The final diagnostic is also printed on the restored terminal after the browser closes.
+                _, restored, final_report = trace.out.rpartition(b'\x1b[?1049l')
+                color, label = (b'\x1b[1;31m', b'error') if promoted else (b'\x1b[1;33m', b'warning')
+                assert restored and color + label in final_report and color + underline.encode() in final_report, final_report
+                assert b'\x1b[1;32mhelp' in final_report and repair.encode() in final_report, final_report
 
     editor = Editor(env, scope)
     try:
-        for name, _, column, width in cases:
+        for name, _, line, column, width in cases:
             unit = scope / name
             editor.open(unit, sources[name])
             published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
@@ -1332,8 +1333,8 @@ def primary_once_warning(env):
                                     'ignored directive in the primary source file')
             [diagnostic] = published['params']['diagnostics']
             assert diagnostic['code'] == 'pp.pragma_once_in_main' and diagnostic['severity'] == 2, diagnostic
-            assert diagnostic['range'] == {'start': {'line': 0, 'character': column},
-                                           'end': {'line': 0, 'character': column + width}}, diagnostic
+            assert diagnostic['range'] == {'start': {'line': line - 1, 'character': column},
+                                           'end': {'line': line - 1, 'character': column + width}}, diagnostic
             assert headline in diagnostic['message'] and f'help: {repair}' in diagnostic['message'], diagnostic
             editor.change(unit, 'int result;\n', 2)
             assert editor.diagnostics(unit, 2, 'remove the ignored directive') == []
