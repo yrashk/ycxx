@@ -8956,6 +8956,11 @@ public:
     std::span<const u32> private_locals;
     std::span<const u32> firstprivate_locals;
   };
+  struct OpenMpWorkshareContext {
+    const OpenMpWorkshareContext* parent;
+    std::span<const u32> private_locals;
+    std::optional<u32> induction;
+  };
   struct OpenMpDataClauses {
     u32 threads = 0;
     std::vector<u32> private_locals;
@@ -8965,6 +8970,7 @@ public:
   std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                                      OpenMpDataConstruct construct);
   bool openmp_task_shared(u32 local) const;
+  Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
@@ -8978,7 +8984,7 @@ public:
   Ex openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.
-  Ex for_statement() {
+  Ex for_statement(std::optional<std::span<const u32>> openmp_private = std::nullopt) {
     u32 begin = pos();
     bump();
     expect(Tk::l_paren);
@@ -9005,7 +9011,7 @@ public:
     if (!is(Tk::r_paren)) inc = s_->discarded(expression());  // a discarded-value expression ([stmt.for])
     expect(Tk::r_paren);
     ++s_->loop_depth;
-    Ex body = substatement();
+    Ex body = openmp_private ? openmp_workshare_body(init, *openmp_private) : substatement();
     --s_->loop_depth;
     s_->pop_scope();
     return s_->node(ast::For{sema::Sema::at(init, begin), sema::Sema::at(cond, begin), sema::Sema::at(inc, begin),
@@ -10457,6 +10463,7 @@ private:
   u32 openmp_ordinal_ = 0;
   const OpenMpParallelContext* openmp_parallel_context_ = nullptr;
   const OpenMpTaskContext* openmp_task_context_ = nullptr;
+  const OpenMpWorkshareContext* openmp_workshare_context_ = nullptr;
   sema::Questions* q_ = nullptr;
   LangLinkage linkage_ = LangLinkage::cxx;
   int in_params_ = 0;

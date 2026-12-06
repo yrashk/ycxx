@@ -539,7 +539,7 @@ extern "C" void __ycxx_omp_taskwait_v1() noexcept {
 
 extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noexcept {
   auto* participant = current_participant;
-  if (!participant || participant->team->size == 1) {
+  if (!participant) {
     *original += partial;
     return;
   }

@@ -446,7 +446,9 @@ CPU already provides.
 the hosted worker calling convention. It copies automatic `int`, `float`, `double`,
 and pointer values in firstprivate storage and retains the addresses of shared
 objects. The runtime owns queued capture storage and snapshots the generating task's
-control variables. An orphaned task outside a parallel team executes synchronously.
+control variables. Tasks inside standalone worksharing copy the loop's private index
+and private list items unless the task specifies shared storage. An orphaned task outside
+a parallel team executes synchronously.
 
 At a bare `taskwait`, the team worker may execute tasks descended from its current
 task. The wait finishes when the current task's direct children complete. Team workers at

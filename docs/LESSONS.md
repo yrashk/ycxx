@@ -4142,3 +4142,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   scheduler until those descendants complete, and retain the parent's task controls
   independently of the worker that executes a child.
   - Learned on #2829.
+
+- **A worksharing-private object is firstprivate by default in a nested task.**
+  Use a predeclared index and explicit private list item to distinguish the worksharing
+  environment from the enclosing parallel scope. Include the implicit worksharing barrier
+  of a one-thread reduction, which must still finish the team's tasks.
+  - Learned on #2829.
