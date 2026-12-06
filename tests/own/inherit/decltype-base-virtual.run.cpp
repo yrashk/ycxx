@@ -86,8 +86,17 @@ int main() {
   Lambdas<int> l;
   Own<int> w;
   static_assert(sizeof(Selected<char>) == 1 && Lambdas<char>::twice(4) == 8);
-  printf("%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n", id(i), id(o), o.extra(), size(s), c.size(), size(n), l.twice(3), Lambdas<int>::count,
-         Lambdas<char>::pick()(3), id(l), w.made());
+  printf("%d\n", id(i));
+  printf("%d\n", id(o));
+  printf("%d\n", o.extra());
+  printf("%d\n", size(s));
+  printf("%d\n", c.size());
+  printf("%d\n", size(n));
+  printf("%d\n", l.twice(3));
+  printf("%d\n", Lambdas<int>::count);
+  printf("%d\n", Lambdas<char>::pick()(3));
+  printf("%d\n", id(l));
+  printf("%d\n", w.made());
   destroyed = 0;
   {
     Nested<short> ns;
