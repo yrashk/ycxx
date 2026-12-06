@@ -426,7 +426,7 @@ inapplicable = { lsp = "Workspace manifests use project commands and are outside
 [[route.verification]]
 commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
 regression = "tests/daemon/project_build.py"
-assertion = '''assert result.stderr.startswith(diagnostic + 'Build failed · app ('), result.stderr'''
+assertion = '''check_views(expected)'''
 surfaces = ["terminal"]
 
 [[route.verification]]
@@ -460,7 +460,7 @@ inapplicable = { lsp = "Manifest inspection presents its output through the proj
 [[route.verification]]
 commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
 regression = "tests/daemon/project_build.py"
-assertion = '''for target in ('app', '--targets'):'''
+assertion = '''check_views(expected)'''
 surfaces = ["terminal", "json"]
 
 [[route]]
