@@ -3604,3 +3604,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: exercise scanner rules with self-contained input in unit tests. Use the pinned inventory
     audit in a checkout that contains the baseline to verify the source anchors.
   - Learned on #2709.
+
+- **A readable function signature can represent several linker names.** The Itanium ABI gives
+  constructor and destructor variants distinct names even when they demangle to the same signature.
+  - Do: place the readable name first in a native link error and retain the exact linker name
+    as context. Use the object format when removing its external-name prefix.
+  - Learned on #2754.
