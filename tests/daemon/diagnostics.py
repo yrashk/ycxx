@@ -319,6 +319,7 @@ void select(long);
     prefix = '#include "guides.hpp"\n'
     conflict = "Pair conflicting(1, 'x');"
     attempt = prefix + conflict + '\n'
+    selection = prefix + 'Direct copy = {1};\nChoice ambiguous(1, 2);\n'
     header.write_text(declarations)
     unit.write_text(attempt)
     flags = ['-ffreestanding', '-fsyntax-only', unit.name]
@@ -386,6 +387,15 @@ void select(long);
         check_guide(2, 1)
         editor.change(unit, prefix + 'Pair<int> fixed(1, 2);\n', 3)
         assert editor.diagnostics(unit, 3, 'explicit class template arguments') == []
+        editor.change(unit, selection, 4)
+        published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                                m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 4,
+                                'explicit and ambiguous deduction guide selection')
+        explicit, ambiguous = published['params']['diagnostics']
+        assert (explicit['code'], ambiguous['code']) == ('ctad.explicit_guide', 'ctad.ambiguous_guide'), published
+        assert explicit['codeDescription']['href'].endswith('over.match.list'), explicit
+        assert explicit['relatedInformation'][0]['location']['uri'] == header.as_uri(), explicit
+        assert len(ambiguous['relatedInformation']) == 2, ambiguous
     finally:
         assert editor.finish() == 0
 
@@ -409,6 +419,32 @@ Spread unresolved(select);
     assert detail.count(b'note: viable candidate') == 2 and b'better than every other candidate' in detail, detail
     assert b"argument 1 deduces 'char', conflicting with 'int' for the same template parameter" in detail, detail
     assert b"candidate 'Spread': template arguments could not be deduced from argument 1\n" in detail, detail
+    unit.write_text(selection)
+    status, _, selected = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and b'this explicit deduction guide was selected' in selected, selected
+    assert selected.count(b'note: viable candidate') == 2 and b'better than every other candidate' in selected, selected
+    status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, env.daemon)
+    records = [json.loads(line) for line in stderr.splitlines()]
+    [origin] = [record for record in records if record.get('error_here')]
+    assert status == 1 and origin['outcome'] == 'reused' and origin['errors'] == selected.decode(), origin
+
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(34, 440),
+                command=['cxx', '--trace-engine=interactive', *flags])
+    def shows_selection(output, note):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return any(note in row and '\x1b[1;36m' in row for row in pane)
+    try:
+        assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(lambda out: shows_selection(out, 'this explicit deduction guide was selected'), timeout=15), plain_lines(trace.last_frame())
+        trace.send(b'J' * 18)
+        assert trace.read_until(lambda out: shows_selection(out, 'better than every other candidate'), timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
     unit.write_text(prefix + '''\
 int i;
 Wire valid(&i);
