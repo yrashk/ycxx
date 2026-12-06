@@ -463,7 +463,16 @@ Tk classify_number(Literal& l, Tables& names, R&& report) {
         l.overflow = overflow;
       }
       if (overflow) {
-        if (l.float_suffix != FloatSuffix::l) report(0, LexDiag::float_out_of_range, 0, 0);
+        if (l.float_suffix != FloatSuffix::l) {
+          auto type = Tk::kw_double;
+          switch (l.float_suffix) {
+            case FloatSuffix::f: type = Tk::kw_float; break;
+            case FloatSuffix::f32: type = Tk::kw__Float32; break;
+            case FloatSuffix::f64: type = Tk::kw__Float64; break;
+            default: break;
+          }
+          report(0, LexDiag::float_out_of_range, std::to_underlying(type), 0);
+        }
         bits = single ? u64(std::bit_cast<std::uint32_t>(std::numeric_limits<float>::infinity()))
                       : std::bit_cast<u64>(std::numeric_limits<double>::infinity());
       }

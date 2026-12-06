@@ -3445,6 +3445,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
   - Learned on #2546.
 
+- **A floating literal's type and value come from its spelling and target (#2701).** Keep
+  lexer and target-specific sema warnings on their current paths. Name the actual literal type
+  and the resulting infinity or zero, and check each compatibility mode's warning controls.
+  The `f32` and `f64` suffixes have their own types even when they share storage formats with
+  `float` and `double`. Keep those names in preprocessor diagnostics too.
+
 - **The trace detail pane wraps a report independently of the full terminal width.** A budget
   headline crossed rows even in a 240-column terminal because the tree occupies most of the width.
   - Do: match wrapped detail text across rows and check the colors on the rows that carry the
@@ -3484,6 +3490,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: compare piped text to the live terminal with ANSI and verify the termination behavior
     for hosted reports, default traps, and disabled checks.
   - Learned on #2728.
+
+- **A missing command argument and a missing manifest reference have different locations.**
+  The target lookup once attached both reports to the manifest's first line or a single point.
+  - Do: report an unknown command target with invocation context and instructions to list targets.
+    Underline a written dependency name where its spelling survives rule lowering.
+  - Learned on #2730.
 - **Project trace regressions can wait for the diagnostic itself.** The compiler trace's
   completion sentence failed to synchronize the project-build browser in the generated-rule test.
   - Do: wait for the trace to open, navigate to the error origin and check the rule failure,
