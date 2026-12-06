@@ -104,6 +104,9 @@ struct Entity {
   std::optional<ast::Loc> at;  // its first declarator, for diagnostics
   EntityId scope = EntityId::none;  // the enclosing namespace or class
   Special special = Special::none;
+  // An inheriting constructor ([class.inhctor.init]): the base whose constructor it inherits,
+  // which its <ctor-dtor-name> encodes (`CI1 <base type>`, Itanium C++ ABI §5.1.4.3).
+  EntityId inherited_base = EntityId::none;
   std::int64_t this_adjustment = 0;  // a this-adjusting entry's (negative: toward the derived object)
   std::uint32_t vcall_offset = 0;    // a virtual this-adjusting entry's, in bytes before the address point
   // A function template specialization: its template's function type and its template arguments,
@@ -213,6 +216,8 @@ struct FunctionDef {
   // unqualified and sorted, and `std::terminate` (irgen::FunctionInput, #2454).
   std::vector<QualType> handler_classes{};
   EntityId terminate = EntityId::none;
+  EntityId openmp_runtime = EntityId::none;
+  EntityId openmp_parallel_runtime = EntityId::none;
 };
 
 // A variable definition at namespace scope with its constant initializer, or `ConstId::none` for
@@ -1132,10 +1137,27 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     l.layout_uncertain = it->layout_uncertain;
     l.contains_explicit_alignment = it->explicit_alignment != 0 || !it->field_alignments.empty();
     if (target.triple == ast::x86_64_linux.triple) {
-      l.sysv_stack_record = it->gcc_stack_calls && !l.layout_uncertain && !l.empty && l.align <= 16;
-      l.sysv_empty_record = l.empty && l.size == 1 && l.align == 1 && l.trivial_calls &&
-                            !l.copy_abi_unknown && !l.calls_abi_uncertain && !l.layout_uncertain &&
-                            !l.contains_explicit_alignment && !it->union_ && it->bases.empty() && it->fields.empty();
+      // A class whose bases and members, through arrays, are all such classes holds no data: it
+      // is NO_CLASS and takes no register or stack slot. Two subobjects of one empty base make it
+      // two bytes; an empty member makes it no empty class ([class.prop]). GCC 16 and Clang 23
+      // agree up to two eightbytes (#641). Past them, the psABI's post-merger rule (§3.2.3) makes
+      // an aggregate whose first eightbyte is not SSE MEMORY, as Clang does; GCC keeps it
+      // NO_CLASS at any size, and -fcompat=gcc follows it (empty-class-argument-transport).
+      // A nonzero unnamed bit-field is data to GCC (unnamed-bit-field-sysv-class).
+      const auto holds_no_data = [&](QualType t) {
+        while (in.types.is<ast::TArray>(in.types.canon(t))) t = in.types.get<ast::TArray>(in.types.canon(t)).elem;
+        return in.types.is<ast::TClass>(in.types.canon(t)) && type(t).sysv_empty_record;
+      };
+      l.sysv_empty_record = l.align == 1 && (l.size <= 16 || compatibility_ == ast::Compatibility::gcc) &&
+                            l.trivial_calls && !l.copy_abi_unknown && !l.calls_abi_uncertain &&
+                            !l.layout_uncertain && !l.contains_explicit_alignment && r->virtual_bases.empty() &&
+                            std::ranges::all_of(it->unnamed_bit_fields, [](const sema::UnnamedBitFieldRec& u) {
+                              return u.bit_width == 0 && u.wide_bit_width == 0;
+                            }) &&
+                            std::ranges::all_of(r->bases, [&](const ir::SubObject& b) { return holds_no_data(b.type); }) &&
+                            std::ranges::all_of(r->fields, [&](const ir::SubObject& f) { return holds_no_data(f.type); });
+      l.sysv_stack_record = it->gcc_stack_calls && !l.layout_uncertain && !l.empty && l.align <= 16 &&
+                            !l.sysv_empty_record;
     }
     // A homogeneous floating-point aggregate (AAPCS64 §5.9.5): every member, through arrays and
     // member classes, of one floating type, 1 to 4 of them; a union's members overlap, so it has
@@ -1745,6 +1767,8 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   irgen::FunctionInput input{d.entity, d.decl, d.body, d.item, d.body_offset};
   input.exceptions_enabled = !config || config->exceptions_enabled;
   input.this_type = d.this_type;
+  input.openmp_runtime = d.openmp_runtime;
+  input.openmp_parallel_runtime = d.openmp_parallel_runtime;
   input.destructor_table = d.destructor_table;
   input.constructor_table = d.constructor_table;
   input.secondary_vptrs = d.secondary_vptrs;
@@ -1942,10 +1966,11 @@ std::string_view linux_signature_error(const ast::Interners& in, const QueryLayo
     if ((result && l.kind == ir::TypeKind::void_) || linux_integer_scalar(l) ||
         (allow_aggregates && (l.sysv_eightbytes || l.sysv_stack_record || l.sysv_x87_record))) return {};
     if (fixed_direct && l.sysv_empty_record) return {};
-    // A class not trivial for calls passes by address and returns through the hidden result
-    // pointer; so does any result of more than two eightbytes (MEMORY) (#641).
-    if (allow_aggregates && l.kind == ir::TypeKind::record && !l.empty && !l.layout_uncertain &&
-        ((!l.trivial_calls && !l.calls_abi_uncertain) || (l.trivial_calls && result && l.size > 16)))
+    // A class not trivial for calls, empty or not, passes by address and returns through the
+    // hidden result pointer; so does any result of more than two eightbytes (MEMORY) (#641).
+    if (allow_aggregates && l.kind == ir::TypeKind::record && !l.layout_uncertain &&
+        ((!l.trivial_calls && !l.calls_abi_uncertain) ||
+         (l.trivial_calls && result && l.size > 16 && !l.empty && !l.sysv_empty_record)))
       return {};
     if (allow_aggregates && l.kind == ir::TypeKind::record)
       return result ? "unsupported aggregate result layout" : "unsupported aggregate parameter layout";
@@ -2021,6 +2046,7 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   const bool aapcs64_linux = object_target(target) == obj::target::aarch64_linux;
   config.passes_empty_argument =
       aapcs64_linux || (!target_is_linux && source_config && source_config->compatibility == ast::Compatibility::gcc);
+  config.passes_empty_records = aapcs64_linux;
   config.aapcs64_even_registers = aapcs64_linux;
   config.eight_byte_stack_slots = aapcs64_linux;
   config.aapcs64_va_list = aapcs64_linux;
@@ -3502,7 +3528,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     return symbol_name(in, name, entity.type, entity.is_function, entity.lang, names, entity.scope,
                        entity.special != Special::none, entity.template_type ? &spec : nullptr, !elf,
                        function_names, object_names, compatibility, target, entity.trailing_constraint,
-                       entity.explicit_object);
+                       entity.explicit_object, entity.inherited_base);
   };
 
   // Checked policy records can require a definition, and raw linker names can refer to
@@ -3869,7 +3895,9 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     }
     // Calls still name the complete-object entry. An eligible definition also emits C2 or D2
     // for a caller constructing or destroying a base subobject (Itanium ABI §5.1.4.3, §5.2.5).
-    const std::string_view entry = e.special == Special::constructor ? "C1" :
+    // An inheriting constructor's is `CI1 <base type>` (Itanium C++ ABI §5.1.4.3).
+    const bool inheriting = e.inherited_base != EntityId::none;
+    const std::string_view entry = e.special == Special::constructor ? (inheriting ? "CI1" : "C1") :
                                    e.special == Special::destructor ? "D1" :
                                    e.special == Special::base_object_destructor ? "D2" :
                                    e.special == Special::base_object_constructor ? "C2" :
@@ -3897,7 +3925,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       }
     }
     if (tu.base_object_variants.contains(e.id)) {
-      auto base_name = encode_symbol(e, e.special == Special::constructor ? "C2" : "D2");
+      auto base_name = encode_symbol(e, e.special == Special::constructor ? (inheriting ? "CI2" : "C2") : "D2");
       if (!base_name) {
         errors.push_back({e.at, std::format("the base-object name of '{}': {} is not supported yet", e.name, base_name.error())});
         continue;

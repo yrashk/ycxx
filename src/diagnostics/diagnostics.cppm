@@ -111,4 +111,9 @@ void describe_lexical_diagnostic(Message& m, lex::LexDiag kind);
 // A single line of diagnostic text with control characters and invalid UTF-8 shown visibly.
 std::string display_diagnostic_text(std::string_view text);
 
+enum class CxxSymbolFormat { elf, macho };
+
+std::optional<std::string> demangle_cxx_symbol(std::string_view symbol, CxxSymbolFormat format);
+std::string linker_symbol_text(std::string_view symbol, CxxSymbolFormat format);
+
 }  // namespace ycxx::diagnostics

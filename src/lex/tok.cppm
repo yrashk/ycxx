@@ -187,6 +187,7 @@ enum class Tk : u8 {
   // GNU declaration marker (docs/EXTENSIONS.md, #791). Keep it the last keyword.
   kw___extension__,
   embed,  // a phase-4 resource, unpacked when materializing parser tokens
+  omp_directive,  // a phase-6 marker carrying one expanded OpenMP directive
 };
 
 // Token flags. `line_start` and `space_before` describe whitespace and are not part of an item's
@@ -206,6 +207,7 @@ inline constexpr u8 whitespace = line_start | space_before;
 // - for `identifier` (and pp-only `header_name`), the index of its spelling in the region's names;
 // - for literals and `pp_number`, the index of its entry in the region's literals;
 // - for phase-4-only `embed`, the session's interned resource bytes;
+// - for `omp_directive`, the index in the parser region's OpenMP directive table;
 // - 0 otherwise.
 struct Tok {
   Tk kind = Tk::eof;
