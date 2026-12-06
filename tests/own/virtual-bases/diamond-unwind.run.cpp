@@ -4,7 +4,7 @@
 // constructed base subobjects with virtual bases are destroyed by their base-object destructors,
 // which leave the virtual bases to the most derived class's cleanup (Itanium C++ ABI §2.6.1).
 // REQUIRES: linux
-// PARITY: #1930
+// PARITY: #72
 // EXIT: 0
 int trace[64];
 int n;

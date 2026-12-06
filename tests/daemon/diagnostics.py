@@ -1096,6 +1096,83 @@ def editor_policy_composition(env):
     assert editor.finish() == 0
 
 
+def policy_capability_rights(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    unit = scope / 'rights.cpp'
+    header = (POLICIES_INCLUDE / 'ycxx' / 'capabilities.hpp').resolve()
+    source = ('#include <ycxx/capabilities.hpp>\nnamespace caps = ycxx::capabilities;\nstruct Store;\n'
+              'void publish(const caps::token<Store, 1>& reader) {\n  reader.require<2>(1);\n}\n')
+    unit.write_text(source)
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+    }]))
+    cause = "no matching function for call to 'require'"
+    requirement = 'missing_requested_rights(Granted, Required) == 0'
+    declarations = header.read_text().splitlines()
+    [rights_line] = [line for line, text in enumerate(declarations, 1) if requirement in text]
+    [zero_line] = [line for line, text in enumerate(declarations, 1) if 'Required != 0' in text]
+    rights_note = f'capabilities.hpp:{rights_line}:5: note:'
+
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and cause.encode() in report and rights_note.encode() in report, report
+    assert requirement.encode() in report and f'capabilities.hpp:{zero_line}:5: note:'.encode() not in report, report
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
+    for execution, kind in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [origin] = [record for record in records if record.get('error_here')]
+        assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin
+        if kind == 'Build':
+            assert origin['outcome'] == 'reused', origin
+
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(43, 380),
+                command=['cxx', '--trace-engine=interactive', *flags])
+
+    def shows_requirement(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                and any(rights_note in row and '\x1b[1;36m' in row for row in pane)
+                and any(requirement in row for row in plain_lines(pane)))
+
+    try:
+        assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(shows_requirement, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    editor = Editor(env, scope)
+    editor.open(unit, source)
+    message = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                          m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                          'the capability requirement and related source')
+    assert message is not None
+    [diagnostic] = message['params']['diagnostics']
+    assert diagnostic['code'] == 'overload.no_viable' and cause in diagnostic['message'], diagnostic
+    assert diagnostic['range']['start'] == {'line': 4, 'character': 2}, diagnostic
+    [note] = [note for note in diagnostic['relatedInformation'] if 'this constraint evaluated to false' in note['message']]
+    assert note['location']['uri'] == header.as_uri(), note
+    assert note['location']['range']['start'] == {'line': rights_line - 1, 'character': 4}, note
+    editor.change(unit, source.replace('require<2>', 'require<1>'), 2)
+    assert editor.diagnostics(unit, 2, 'the token grants the corrected requirement') == []
+    assert editor.finish() == 0
+
+    unit.write_text(source.replace('require<2>', 'require<0>'))
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert f'capabilities.hpp:{zero_line}:5: \x1b[1;36mnote'.encode() in colored and cause.encode() in colored, colored
+    assert requirement.encode() not in colored, colored
+
+
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
@@ -1119,6 +1196,7 @@ def main():
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
             policy_budget_missing_limit(env)
+            policy_capability_rights(env)
     finally:
         env.close()
 

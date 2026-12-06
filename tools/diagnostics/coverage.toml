@@ -7,6 +7,8 @@ reviewed = [
     "src/pipeline/policy_objects.cppm:182:7 error-result",
     "src/pipeline/policy_objects.cppm:182:7 policy-object-metadata",
     "packages/ycxx-policies/include/ycxx/capabilities.hpp:40:45 policy-runtime",
+    "packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
@@ -1739,6 +1741,114 @@ commit = "c68085e94ef86fcc1c0760c3e883b1f642dd2763"
 regression = "tests/unit/pipeline/policies_contracts.py"
 assertion = '''f"the guarantee in '{detached_object.name}' points at a different function location",'''
 surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.package.capability.require.standalone_missing_rights"
+anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint", "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint"]
+inapplicable = { lsp = "This route calls the external C++20 compiler directly. The YCXX editor request is covered separately.", json = "Standalone compiler diagnostics do not use the YCXX engine stream.", interactive = "The standalone package has no interactive engine trace." }
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''        check_capability_rights([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/unit/pipeline/policies_capability_rights.py"
+assertions = [
+    '''(2, "missing_requested_rights(Granted, Required) == 0")''',
+    '''(3, "missing_requested_rights(Granted, Required) == 0")''',
+    '''assert rejected.returncode == 1 and cause in rejected.stderr, rejected''',
+    '''assert f"capabilities.hpp:{line}:" in rejected.stderr, rejected''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.capability.require.standalone_empty_rights"
+anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint", "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint"]
+inapplicable = { lsp = "This route calls the external C++20 compiler directly. The YCXX editor request is tracked separately.", json = "Standalone compiler diagnostics do not use the YCXX engine stream.", interactive = "The standalone package has no interactive engine trace." }
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''        check_capability_rights([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/unit/pipeline/policies_capability_rights.py"
+assertions = [
+    '''(0, "Required != 0")''',
+    '''assert rejected.returncode == 1 and cause in rejected.stderr, rejected''',
+    '''assert f"capabilities.hpp:{line}:" in rejected.stderr, rejected''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.capability.require.native_missing_rights"
+anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint", "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_rights(env)''',
+    '''requirement = 'missing_requested_rights(Granted, Required) == 0''',
+    '''assert status == 1 and cause.encode() in report and rights_note.encode() in report, report''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_rights(env)''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert origin['outcome'] == 'reused', origin''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_rights(env)''',
+    '''assert note['location']['uri'] == header.as_uri(), note''',
+    '''assert note['location']['range']['start'] == {'line': rights_line - 1, 'character': 4}, note''',
+    '''assert editor.diagnostics(unit, 2, 'the token grants the corrected requirement') == []''',
+]
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_rights(env)''',
+    '''assert trace.read_until(shows_requirement, timeout=15), plain_lines(trace.last_frame())''',
+    '''and any(rights_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and any(requirement in row for row in plain_lines(pane))''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.package.capability.require.native_empty_rights"
+anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint", "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_rights(env)''',
+    '''unit.write_text(source.replace('require<2>', 'require<0>'))''',
+    '''assert f'capabilities.hpp:{zero_line}:5: \x1b[1;36mnote'.encode() in colored and cause.encode() in colored, colored''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.capability.grants.consumer_constraint"
+anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint"]
 
 [[route]]
 name = "policy.package.runtime.capability_scope"

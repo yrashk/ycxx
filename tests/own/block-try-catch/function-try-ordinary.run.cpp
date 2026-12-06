@@ -3,7 +3,7 @@
 // [except.pre], [except.ctor], [basic.scope.param]: the function handler sees its parameter
 // after the protected block's local has been destroyed.
 // REQUIRES: linux
-// PARITY: #1930
+// PARITY: #72
 struct Problem {
   int code;
 };
