@@ -13,7 +13,6 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime",
     "src/project_build/publication.cppm:434:42 error-result",
-    "src/project_build/publication.cppm:366:14 error-result",
 ]
 
 [[route]]
@@ -331,10 +330,13 @@ anchors = ["src/project_build/project.cppm:2538:27 trace-event-error", "src/proj
 inapplicable = { lsp = "The C++ editor request checks source without publishing project outputs." }
 
 [[route.verification]]
-commit = "3ef7f7c1528df6e6b112bb26a643f3dad6b27c7e"
+commit = "11169f12c4569ba86f6fc15f2ec5a7b417be7f96"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''assert result.returncode == 1 and not result.stdout and result.stderr.startswith(expected), result.stderr''',
+    '''check_publication_terminal(ycxx, scope, env, expected)''',
+    '''assert b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''',
+    '''assert expected in uncolored, uncolored''',
     '''check_publication_stream(ycxx, scope, env, expected)''',
     '''if 'ProjectPublication(app) failed' in row and row.endswith('← error here')''',
 ]
@@ -364,10 +366,11 @@ anchors = ["src/project_build/publication.cppm:366:14 error-result"]
 inapplicable = { lsp = "The C++ editor request checks source without publishing project outputs." }
 
 [[route.verification]]
-commit = "3ef7f7c1528df6e6b112bb26a643f3dad6b27c7e"
+commit = "11169f12c4569ba86f6fc15f2ec5a7b417be7f96"
 regression = "tests/daemon/project_runtime_assets.py"
 assertions = [
     '''assert plain.returncode == 1 and not plain.stdout and plain.stderr.startswith(expected_failure), plain''',
+    '''check_publication_terminal(ycxx, scope, env, expected_failure)''',
     '''check_publication_stream(ycxx, scope, env, expected_failure)''',
 ]
 surfaces = ["terminal"]
@@ -390,6 +393,21 @@ assertions = [
     ''''choose a different output name'''',
 ]
 surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "11169f12c4569ba86f6fc15f2ec5a7b417be7f96"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''def check_publication_terminal(ycxx, scope, env, expected):''',
+    '''assert b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''',
+    '''assert expected in uncolored, uncolored''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "project.publication.staged_asset_inspection"
+anchors = ["src/project_build/publication.cppm:366:14 error-result"]
+inapplicable = { lsp = "The C++ editor request checks source without publishing project outputs." }
 
 [[route]]
 name = "trace.model.failed_child_summary"
