@@ -556,6 +556,17 @@ def main(ycxx):
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
               'the ownership failure returns the compile error and restores the terminal')
 
+    t = Tui(ycxx, scope, dict(env, YCXX_THREADS='many'), options=('-Werror',))
+    check(t.read_until(lambda o: b'the build has ended' in o), 'the build ends with a worker setting warning')
+    check(b'ignoring YCXX_THREADS' not in t.out, 'the worker warning stays out of the live browser display')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked,
+          'a worker warning preserves success with -Werror and restores the terminal')
+    check(b'\x1b[1;33mwarning\x1b[0m: ignoring YCXX_THREADS="many"' in t.out
+          and b'\x1b[1;32mhelp\x1b[0m: set YCXX_THREADS' in t.out,
+          'the worker warning and help use the shared ANSI diagnostic after the browser closes')
+
     (scope / 'blocked.d').mkdir()
     prior_object = (scope / 'a.o').read_bytes()
     t = Tui(ycxx, scope, env, size=(42, 220), options=('-MD', '-MF', 'blocked.d'))

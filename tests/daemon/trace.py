@@ -22,6 +22,7 @@
 import json, os, subprocess, sys, tempfile, threading, time, shutil
 from pathlib import Path
 
+from process import Env
 from runtime_dir import runtime_root
 
 failures = []
@@ -41,7 +42,47 @@ SOURCE = 'int square(int x) { return x * x; }\nint main() { return square(3) - 9
 EDITED = 'int square(int x) {\n  return x  *  x;\n}\nint main() { return square(3) - 9; }\n'
 
 
+def worker_settings(ycxx):
+    world = Env(ycxx)
+    try:
+        (world.scope / 'a.cpp').write_text(SOURCE)
+        args = ['--trace-engine=json', '-ffreestanding', '-fsyntax-only', '-Werror', 'a.cpp']
+        invalid = {'YCXX_THREADS': 'many\nworkers', 'YCXX_CHAOS_SEED': '18446744073709551616'}
+        count = r'ycxx: warning: ignoring YCXX_THREADS="many\nworkers": expected an unsigned decimal integer'
+        seed = ('ycxx: warning: ignoring YCXX_CHAOS_SEED="18446744073709551616": '
+                'the value does not fit in an unsigned 64-bit integer')
+
+        def result(command, env):
+            status, stdout, stderr = world.cxx(command, world.scope, dict(env, **invalid))
+            records = [json.loads(line) for line in stderr.splitlines()]
+            assert status == 0 and not stdout, (status, stdout, stderr)
+            assert all('errors' not in event for event in records), records
+            end, = [record for record in records if 'exit_status' in record]
+            assert end['exit_status'] == 0, end
+            return end['diagnostics'].splitlines()
+
+        full = result(args, world.cold)
+        assert full[::3] == [count, seed], full
+        assert 'available CPUs' in full[1] and 'from 1 to 256' in full[2], full
+        assert 'usual worker scheduling' in full[4] and 'decimal seed' in full[5], full
+        assert result([*args, '-fdiagnostics-plain-output'], world.cold) == [count, seed]
+        status, stdout, stderr = world.cxx(['-fdiagnostics-plain-output', '--unknown-worker-test', 'a.cpp'],
+                                          world.scope, dict(world.cold, **invalid))
+        assert status == 1 and not stdout and stderr.decode().splitlines()[:2] == [count, seed], stderr
+        assert b'help:' not in stderr and b'\x1b' not in stderr, stderr
+
+        assert result(args, world.daemon) == []
+        assert result(args, world.daemon) == []
+        log, = Path(world.runtime).glob('*.log')
+        log_lines = log.read_text().splitlines()
+        assert log_lines.count(count) == 1 and log_lines.count(seed) == 1, log_lines
+        assert any(line.startswith('help: set YCXX_THREADS') for line in log_lines), log_lines
+    finally:
+        world.close()
+
+
 def main(ycxx):
+    worker_settings(ycxx)
     runtime = tempfile.mkdtemp(prefix='yt', dir=runtime_root('yt'))
     os.chmod(runtime, 0o700)
     scope = Path(tempfile.mkdtemp(prefix='ycxx-trace-'))

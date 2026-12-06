@@ -238,8 +238,7 @@ pipeline::Message compiler_worker_failure(unsigned count, std::error_code cause)
   return message;
 }
 
-std::expected<std::unique_ptr<engine::Pool>, pipeline::Message> compiler_workers() {
-  const compile::Threads config = compile::threads();
+std::expected<std::unique_ptr<engine::Pool>, pipeline::Message> compiler_workers(const compile::Threads& config) {
   try {
     return std::make_unique<engine::Pool>(config.count, config.chaos_seed);
   } catch (const std::system_error& error) {
@@ -775,11 +774,14 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       if (verbose) restart(std::format("running in-process: {}", d.error()));
       else restart("running in-process");
     }
-    auto workers = compiler_workers();
+    const compile::Threads t = compile::threads();
+    auto workers = compiler_workers(t);
     if (!workers) {
+      auto failed = compile::startup_failure(r, workers.error());
+      failed.err.insert(0, compile::render_worker_warnings(t, &r));
       std::lock_guard g(shared.m);
       shared.events.push_back(worker_failure_event(workers.error()));
-      shared.done = compile::startup_failure(r, workers.error());
+      shared.done = std::move(failed);
       shared.ended = true;
       return;
     }
@@ -795,6 +797,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
     }
     compile::Done d = compile::run(r, disk, session, {}, stopped, {}, &live);
     const auto engine_end_ns = live.now_ns();
+    d.err.insert(0, compile::render_worker_warnings(t, &r));
     auto publication = compile::write_outputs(d, r);
     std::lock_guard g(shared.m);
     shared.events.append_range(live.take());
@@ -1039,13 +1042,15 @@ int cxx(std::span<const std::string_view> args) {
     if (verbose) report_verbose(std::format("ycxx: running in-process: {}", d.error()), trace_mode);
     if (traced) traced->restart("running in-process");
   }
-  auto workers = compiler_workers();
+  const compile::Threads t = compile::threads();
+  auto workers = compiler_workers(t);
   if (!workers) {
     if (traced) {
       const auto event = worker_failure_event(workers.error());
       traced->events(std::span(&event, 1));
     }
     auto failed = compile::startup_failure(r, workers.error(), trace_mode == TraceMode::json);
+    failed.err.insert(0, compile::render_worker_warnings(t, &r));
     return finish(failed);
   }
   pp::DiskHost disk;
@@ -1057,6 +1062,7 @@ int cxx(std::span<const std::string_view> args) {
   const auto start = std::chrono::steady_clock::now();
   if (traced) collector.emplace([&](std::span<const trace::Event> batch) { traced->events(batch); }, r.trace == compile::Trace::values, start);
   compile::Done d = compile::run(r, disk, session, {}, stopped, {}, collector ? &*collector : nullptr);
+  d.err.insert(0, compile::render_worker_warnings(t, &r));
   if (collector) {
     collector->finish();
     traced->total(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()));
