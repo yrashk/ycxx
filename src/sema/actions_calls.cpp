@@ -3220,6 +3220,12 @@ auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u
     return {NodeId::none, begin, end};
   }
   if (d.kind == ast::DeclKind::enumerator) return enumerator(d.entity, d.type, begin, end);
+  if (d.anonymous_union_object != EntityId::none) {
+    const QualType type = w_->entities.rec(d.anonymous_union_object).type;
+    const ExprInfo info{type, ValueCategory::lvalue, 0};
+    const Ex object = node(ast::DeclRef{info, d.anonymous_union_object}, begin, end, info);
+    return member(object, false, name, end, begin, begin);
+  }
   if (d.kind == ast::DeclKind::function && ins().names.spelling(name) == "main" &&
       w_->entities.rec(d.entity).scope == EntityId::none) {
     diag(begin, Diag::main_named);  // [basic.start.main]/3: main shall not be used

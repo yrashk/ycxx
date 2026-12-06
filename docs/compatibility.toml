@@ -2800,6 +2800,48 @@ int main() { S s; s.a = 1; return s.a - 1; }
 evidence = ["tests/daemon/compatibility.py", "tests/own/unions/anonymous-nested-type.reject.cpp"]
 
 [[divergence]]
+id = "anonymous-union-unnamed-namespace-static"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.union.anon]/2, #1755"
+prior = "Reject namespace-scope anonymous unions."
+spec = "Require written static in namespaces with external linkage."
+gcc = "Require written static for anonymous unions in every namespace."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 rejects a plain anonymous union in an unnamed namespace and accepts it with static."
+clang_observed = "Clang 23.1.6 accepts either form in an unnamed namespace."
+probe = 'namespace { union { int x; }; } int main() { x = 3; return x - 3; }'
+evidence = ["tests/own/unions/anonymous-unnamed-namespace.run.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "anonymous-union-using-conflict"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[namespace.udecl]/10 and [class.union.anon]/1, #1755"
+prior = "Reject namespace-scope anonymous unions."
+spec = "Diagnose the conflict between a using-declaration and an anonymous union's introduced name at the union declaration."
+gcc = "Same as spec."
+clang = "Accept the declarations and diagnose an ambiguous use of the name."
+gcc_observed = "GCC 16.2.0 rejects the variant that conflicts with the using-declaration."
+clang_observed = "Clang 23.1.6 accepts the variant declaration until the conflicting name is used."
+probe = 'namespace A { int x; } namespace B { using A::x; static union { int y; int x; }; }'
+evidence = ["tests/own/unions/anonymous-namespace-using-conflict.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "anonymous-union-standalone-unnamed-bit-field"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.union.anon]/1 and [class.bit]/2, #1755"
+prior = "Reject namespace-scope anonymous unions."
+spec = "A bit-field with no name can accompany a named variant in the same declaration. Reject a declaration consisting only of unnamed bit-fields."
+gcc = "Accept a separate declaration of unnamed bit-fields without introducing a variant name."
+clang = "Same as GCC."
+gcc_observed = "GCC 16.2.0 accepts a standalone unnamed bit-field followed by a separate named variant declaration."
+clang_observed = "Clang 23.1.6 accepts the same declaration."
+probe = 'namespace N { static union { unsigned : 3; int x; }; }'
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "dependent-operator-decltype-symbol"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
