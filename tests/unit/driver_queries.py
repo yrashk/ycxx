@@ -43,6 +43,10 @@ def main():
         for triple, flags, header in (
             (LINUX, (f'--target={LINUX}',), 'stddef.h'),
             (DARWIN, ('--target', DARWIN), 'stdarg.h'),
+            ('wasm32-unknown-unknown', ('--target=wasm32-unknown-unknown',), 'stddef.h'),
+            ('wasm32-wasip1', ('--target=wasm32-wasip1',), 'stddef.h'),
+            ('wasm64-unknown-unknown', ('--target=wasm64-unknown-unknown',), 'stddef.h'),
+            ('wasm64-wasip1', ('--target=wasm64-wasip1',), 'stddef.h'),
         ):
             assert query(*flags, DUMP_MACHINE) == triple
             directory = resource(*flags)
@@ -55,6 +59,10 @@ def main():
                 assert query(*options, *ignored, *flags) == triple
 
         assert query('--target', 'x86_64-linux-gnu', DUMP_MACHINE) == LINUX
+        assert query('--target', 'wasm32-wasi', DUMP_MACHINE) == 'wasm32-wasip1'
+        assert query('--target=wasm64-wasi', DUMP_MACHINE) == 'wasm64-wasip1'
+        assert directories['wasm32-wasip1'] == directories[LINUX], directories
+        assert directories['wasm64-wasip1'] == directories[LINUX], directories
         assert directories[LINUX] != directories[DARWIN], directories
         # PARITY: by design: these build hosts have configured native defaults.
         machine = platform.machine().lower()

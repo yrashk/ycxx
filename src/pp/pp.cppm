@@ -669,6 +669,8 @@ Config with_system_dirs(Config cfg, std::string_view cwd, std::string_view sdkro
   if (!resource_dir.empty()) resource_dir = normal(resource_dir);
   if (!target_include_dir.empty()) target_include_dir = normal(target_include_dir);
   if (cfg.target->is_wasm() && want_libycxx && target_include_dir.empty()) {
+    const bool expect_freestanding_gen = cfg.target->architecture == ast::Architecture::wasm64;
+    if (cfg.freestanding != expect_freestanding_gen) include_wasm_generated = false;
     std::error_code ec;
     for (u32 i = cfg.system_from; i < cfg.angle_dirs.size(); ++i) {
       const std::filesystem::path dir(normal(cfg.angle_dirs[i]));

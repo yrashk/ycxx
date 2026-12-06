@@ -739,7 +739,7 @@ int main(int argc, char** argv) {
     pl::ClassNames names = [](ast::EntityId) { return pl::ClassName{}; };
     auto sym = pl::symbol_name(u0.session->interners(), main_ent->name, main_ent->type, true, main_ent->lang, names,
                                main_ent->scope, false, nullptr, false, {}, {}, ast::Compatibility::clang, target);
-    check(sym && *sym == "main",
+    check(sym && *sym == "__original_main",
           std::format("{}: main() mangled to {}", target.triple, sym ? *sym : sym.error()));
   }
 }

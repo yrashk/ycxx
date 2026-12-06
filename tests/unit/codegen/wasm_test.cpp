@@ -2151,6 +2151,48 @@ void test_negative_errors() {
     check(!wasm::assemble("oob64.o", {&cf, 1}, {}, {&s, 1}, obj::target::wasm64).has_value(),
           "assemble rejects 10-byte wasm64 uint32_t wraparound CodeReloc::offset");
   }
+  // 20. 0-arg int main() ABI: __original_main + __main_void alias + 2-arg main(i32, P) -> i32 thunk.
+  for (const obj::target arch : {obj::target::wasm32, obj::target::wasm64}) {
+    const bool is_64 = (arch == obj::target::wasm64);
+    const std::uint8_t pb = is_64 ? 8 : 4;
+    const auto ptr_vt = is_64 ? obj::wasm::val_type::i64() : obj::wasm::val_type::i32();
+    wasm::Unit u;
+    u.name = is_64 ? "main_abi_64.o" : "main_abi_32.o";
+    wasm::FunctionDef fd;
+    fd.entity = eid(590);
+    fd.body = make_const_i32_fn(pb, 42);
+    fd.aliases = {"__main_void"};
+    fd.main_argc_argv_wrapper = true;
+    u.functions.push_back(std::move(fd));
+    u.symbols.push_back({eid(590), "__original_main", obj::binding::global});
+    auto o = wasm::codegen(u, arch);
+    check(o.has_value() && o->wasm && o->wasm->linking,
+          is_64 ? "main_argc_argv_wrapper assembles cleanly on wasm64"
+                : "main_argc_argv_wrapper assembles cleanly on wasm32");
+    if (o && o->wasm && o->wasm->linking) {
+      const auto& m = *o->wasm;
+      std::optional<std::uint32_t> orig_f, void_f, main_f;
+      for (const auto& sym : m.linking->symbols) {
+        if (sym.kind != obj::wasm::symbol_kind::function || sym.is_undefined()) continue;
+        if (sym.name == "__original_main") orig_f = sym.index;
+        else if (sym.name == "__main_void") void_f = sym.index;
+        else if (sym.name == "main") main_f = sym.index;
+      }
+      check(orig_f && void_f && main_f, "0-arg main emits __original_main, __main_void, and main symbols");
+      if (orig_f && void_f && main_f) {
+        std::uint32_t n_imp = 0;
+        for (const auto& imp : m.imports)
+          if (imp.kind == obj::wasm::external_kind::func) ++n_imp;
+        const auto& orig_ty = m.types[m.functions[*orig_f - n_imp]];
+        const auto& void_ty = m.types[m.functions[*void_f - n_imp]];
+        const auto& main_ty = m.types[m.functions[*main_f - n_imp]];
+        check(orig_ty == obj::wasm::func_type{{}, {obj::wasm::val_type::i32()}}, "__original_main has () -> i32");
+        check(void_ty == obj::wasm::func_type{{}, {obj::wasm::val_type::i32()}}, "__main_void has () -> i32");
+        check(main_ty == obj::wasm::func_type{{obj::wasm::val_type::i32(), ptr_vt}, {obj::wasm::val_type::i32()}},
+              "main forwarding thunk has (i32, P) -> i32");
+      }
+    }
+  }
 }
 
 void emit_oracle_artifacts(const std::filesystem::path& out_dir) {

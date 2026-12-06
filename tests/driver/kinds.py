@@ -592,6 +592,12 @@ def check_requirements(test, host, lacks):
         elif req in ('darwin', 'linux'):
             if req != host.split('-', 1)[0]:
                 raise Unsupported(f'requires {req}')
+        elif req == 'wasm':
+            if not host.startswith('wasm'):
+                raise Unsupported('requires wasm')
+        elif req == 'wasi':
+            if not host.endswith('-wasip1'):
+                raise Unsupported('requires wasi')
         elif req in toolchain.TARGETS.values():
             if req != host:
                 raise Unsupported(f'requires {req}')

@@ -1239,7 +1239,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     return d;
   }
   if (opts->query != Options::Query::none) return answer_query(*opts);
-  if (opts->pp.target->is_wasm() && !opts->pp.nostdinc && !opts->pp.nostdincxx) {
+  if (opts->pp.target->is_wasm() && !opts->pp.nostdinc && !opts->pp.nostdincxx &&
+      opts->pp.freestanding == (opts->pp.target->architecture == ast::Architecture::wasm64)) {
     // When explicit `<dir>/libycxx.a` is passed on the CLI (as in external harnesses),
     // also add `<dir>/generated/include` as a system include directory if present.
     std::error_code ec;

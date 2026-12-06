@@ -29,12 +29,11 @@ Common front-end properties across all four targets:
 - `CallTriviality::itanium`, `apple_calls = false`, `always_pic = false`,
   `little_endian_unsigned_integers = true`, `unnamed_bit_field_alignment = false`.
 - `default_new_alignment = 16`, `threads = false`, `no_math_errno = true`.
-- `native_operations` includes `gnu_atomic8 | gnu_atomic16 | gnu_atomic32 | gnu_atomic64`
+- `native_operations` includes `source_location_descriptor | gnu_atomic8 | gnu_atomic16 | gnu_atomic32 | gnu_atomic64`
   (single-threaded WebAssembly atomics are always lock-free and lower to ordinary loads, stores,
   and read-modify-write operations).
-- `code_generation = false` in Slice 1: `-fsyntax-only`, `-E`, `-dumpmachine`, and
-  `-print-file-name=include` work immediately, while `-c` and linking report that code generation
-  for the target is not implemented yet until Slices 2–3 land.
+- `code_generation = true`: `-fsyntax-only`, `-E`, `-c`, freestanding `-nostdlib` links, and hosted
+  WASI links work across all four targets.
 
 Each target owns a dedicated `sema::World` in `src/pipeline/session.cppm`, indexed in
 `Universe` (`src/pipeline/back.cppm`) via `WorldId` so syntax checking, preprocessing, daemon
@@ -118,9 +117,10 @@ Let `P` be `i32` on `wasm32` and `i64` on `wasm64`.
   and the `this` adjustment in `adj >> 1` (because indirect function table indices are not
   even-aligned); non-virtual `ptr` is a non-zero table index and virtual `ptr` is a vtable byte
   offset. Constructors (`C1`/`C2`) and destructors (`D1`/`D2`) return `this` (`P`). Zero-argument
-  `int main()` defines symbol `main`, while `int main(int, char**)` defines `__main_argc_argv`.
-  Single-threaded static local initialization uses inline byte guards without calling
-  `__cxa_guard_*`.
+  `int main()` defines `__original_main: () -> i32`, alias `__main_void: () -> i32`, and a 2-arg
+  forwarding thunk `main: (i32, P) -> i32` matching Clang 23, while `int main(int, char**)` defines
+  `__main_argc_argv: (i32, P) -> i32`. Single-threaded static local initialization uses inline byte
+  guards without calling `__cxa_guard_*`.
 
 ## 4. Relocatable object format and archive support (Slice 2)
 
@@ -180,22 +180,28 @@ legalization, RTTI/vtable/init-function emission, and adds `src/target/wasm/` im
   `wasm32-unknown-unknown` and `wasm64-unknown-unknown`, validated with `wasm-validate` and
   executed under `wasmtime`.
 
-## 7. Hosted WASI runtime and libycxx integration (Slice 4)
+## 7. Hosted WASI runtime and libycxx integration (Slice 4, #2816)
 
-Hosted WASI linking builds on [yrashk/libycxx#175](https://github.com/yrashk/libycxx/issues/175)
-and `src/pipeline/runtime.cppm.in`:
+Hosted WASI linking builds on [yrashk/libycxx#175](https://github.com/yrashk/libycxx/issues/175),
+`src/pipeline/runtime.cppm.in` (`wasi_runtime`), `src/pipeline/executable.cppm`
+(`wasm64_reactor_startup`), and `src/client/compile.cppm`:
 
-- **`wasm32-wasip1`:** Links WASI sysroot startup (`crt1-command.o`), C and math libraries
-  (`libc.a`, `libm.a`), compiler builtins (`libclang_rt.builtins.a`), and `libycxx.a` /
-  `libycxx-abi.a` built with `YCXX_PAL=wasi` and `YCXX_EXCEPTIONS=OFF`.
-- **`wasm64-wasip1`:** Because WASI sysroots provide `wasm32` libraries only, hosted
-  `wasm64-wasip1` pairs a minimal `_start` CRT (calling `__wasm_call_ctors`, `main` or
-  `__main_argc_argv`, and `proc_exit`) with `libycxx`'s no-`clib` hosted layers backed directly
-  by `wasi_snapshot_preview1` imports (whose core Wasm signatures always take 32-bit `i32`
-  pointer/length parameters zero-extended into 64-bit linear memory) and a `memory.grow`
-  allocator.
-- **Test execution:** Extends `tools/test` with `--emulator wasmtime` for end-to-end execution
-  of WASI binaries.
+- **Staged runtime layout:** `lib/ycxx/<triple>/` beside `bin/ycxx` (or directories supplied via
+  `-L` / explicit `libycxx.a` operands) holds `libycxx.a`, `libycxx-abi.a`, `link-options`
+  (`-Wl,-u,__ycxx_allocation_table_anchor`), optional `include/` and `generated/include/`, and
+  (for `wasm64-wasip1`) `libycxx-wasi-crt.a`. Host Linux `generated/include/` is never added on
+  WebAssembly targets, and external `-isystem` `libycxx` roots suppress duplicate default includes.
+- **`wasm32-wasip1`:** Links WASI sysroot startup (`crt1-command.o` or `crt1-reactor.o` under
+  `-mexec-model=reactor`), `libycxx.a` / `libycxx-abi.a` (`YCXX_PAL=wasi`, `YCXX_EXCEPTIONS=OFF`),
+  `libc-printscan-long-double.a`, `libm.a`, `libc.a`, and `libclang_rt.builtins.a`. Supports
+  `--sysroot`, `-nostdlib++`, `-nostartfiles`, `-nodefaultlibs`, and `-nostdlib`.
+- **`wasm64-wasip1`:** Links `libycxx`'s raw `wasi_snapshot_preview1` no-`clib` hosted layers
+  (`libycxx.a`, `libycxx-abi.a`, `libycxx-wasi-crt.a`) without requiring a C sysroot. Under
+  `-mexec-model=reactor`, `pipeline::wasm64_reactor_startup()` synthesizes a guarded `_initialize`
+  entry invoking `__wasm_call_ctors` once and omitting `_start`.
+- **Test execution:** `tools/test` normalizes `--emulator wasmtime` (adding `--dir=.`,
+  `-W memory64=y` on `wasm64-wasip1`, and `--` unless overridden), gates `run` off on freestanding
+  targets, and supports `REQUIRES: wasm` and `REQUIRES: wasi`.
 
 ## 8. Deferred follow-ups
 
