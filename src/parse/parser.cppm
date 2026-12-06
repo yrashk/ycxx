@@ -8933,7 +8933,7 @@ public:
     std::optional<u32> reduction;
     std::span<const u32> control_inputs;
   };
-  enum class OpenMpRegion { ordinary, single, masked, task, combined_loop, unroll };
+  enum class OpenMpRegion { ordinary, single, masked, task, combined_loop, concurrent_loop, unroll };
   NodeId openmp_value_operand(NodeId id);
   std::optional<u32> openmp_local_ref(NodeId id);
   bool openmp_control_inputs(NodeId id, std::vector<u32>& inputs);
@@ -10481,6 +10481,7 @@ private:
   const OpenMpParallelContext* openmp_parallel_context_ = nullptr;
   const OpenMpTaskContext* openmp_task_context_ = nullptr;
   const OpenMpWorkshareContext* openmp_workshare_context_ = nullptr;
+  bool openmp_loop_defaults_to_parallel_ = false;
   sema::Questions* q_ = nullptr;
   LangLinkage linkage_ = LangLinkage::cxx;
   int in_params_ = 0;
