@@ -3050,6 +3050,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   snapshot and related ranges through build and watch as well as inspection. Compare the
   diagnostic text inside each command's output format, and test that repair resumes the build.
 
+- **A rule package has its own authored manifest (#2700).** Render parser spans against the
+  package's workspace-relative filename and mention the rule that required the package. Check
+  both an imported rule and a package used as a compiler probe when testing watch recovery.
+
+- **Rule expansion failures need both sides of the invocation (#2617).** Point to the rule call
+  in the workspace and label the offending output using the exact generated text. Reuse the failed
+  plan report when replaying a saved expansion and test that watch preserves the earlier executable.
+
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call
@@ -3423,3 +3431,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: underline the construct and name a resource only when the known incoming state supports
     the note. Keep the diagnostic tied to verification of that construct.
   - Learned on #2634.
+
+- **An object-only policy report can show the function signature.** The checked link has the
+  ABI symbol and the object format even after the written declaration is unavailable.
+  - Do: decode Itanium C++ names for display only, accounting for Mach-O's extra underscore.
+    Keep the raw symbol as a quoted fallback when the name has no supported decoding.
+  - Learned on #2718.
