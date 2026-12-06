@@ -5737,6 +5737,7 @@ public:
     u8 result_rank = 0;      // rank of the conversion function's result to the parameter type
     EntityId conversion_function = EntityId::none;
     ast::SeqId<TemplateArg> conversion_arguments{};
+    QualType conversion_result{};
     bool operator<(const Ics& o) const {
       if (rank != o.rank) return rank < o.rank;
       // Under [over.ics.rank]/3.3, comparing the second standard conversions requires
@@ -5776,6 +5777,11 @@ public:
     if (r.kind == TypeKind::array && object_cv(r.inner) != Cv::none)
       return types().canonical(types().array_dependent(object_unqualified(r.inner), r.bound_value));
     return types().canonical(Types::unqualified(types().canonical(t)));
+  }
+
+  bool array_reference_compatible(QualType from, QualType to) {
+    return types().is_array(from) && types().is_array(to) &&
+           qualification_convertible(types().pointer(from), types().pointer(to));
   }
 
   // [dcl.init.ref]/5: a nonvolatile const lvalue reference can also bind directly to an object xvalue.
@@ -7302,6 +7308,7 @@ public:
     // Lookup found the selected function's conversion-function-id in distinct base subobjects.
     bool ambiguous_lookup = false;
     Ics second{};  // the standard conversion from the selected function's result to the target
+    QualType result{};  // the selected specialization's declared return type
   };
   Ics conversion_function_ics(const ConversionChoice& choice);
   // The conversion functions class member lookup finds in `cls` ([class.conv.fct]/9: they are
@@ -7981,19 +7988,30 @@ public:
     return types().pointer(types().add_cv(builtin(Builtin::void_), cv));
   }
 
-  // [conv.qual]: pointers of equal depth to the same type, where each level of `to` holds the
-  // cv-qualifiers of `from`'s, and a level that adds some is preceded only by const levels.
+  // [conv.qual]: pointer and same-bound array levels to the same type, where each level of
+  // `to` holds `from`'s cv-qualifiers, and a level that adds some is preceded only by const levels.
   bool qualification_convertible(QualType from, QualType to) {
+    const Types& ts = types();
     QualType a = from, b = to;
     bool const_so_far = true;
-    while (types().is_pointer(a) && types().is_pointer(b)) {
-      a = types().pointee(a);
-      b = types().pointee(b);
+    for (;;) {
+      if (ts.is_pointer(a) && ts.is_pointer(b)) {
+        a = ts.pointee(a);
+        b = ts.pointee(b);
+      } else if (ts.is_array(a) && ts.is_array(b)) {
+        // The preceding level already compared the array's element cv-qualifiers.
+        if (same_unqualified(a, b)) return true;
+        const TypeRec source = ts.rec(a), target = ts.rec(b);
+        if (source.bound_value != target.bound_value) return false;
+        a = source.inner;
+        b = target.inner;
+      } else {
+        return same_unqualified(a, b);
+      }
       Cv ca = object_cv(a), cb = object_cv(b);
       if (!cv_within(ca, cb) || (ca != cb && !const_so_far)) return false;
       const_so_far = const_so_far && (std::to_underlying(cb) & 1);
     }
-    return !types().is_pointer(a) && !types().is_pointer(b) && same_unqualified(a, b);
   }
 
   bool function_indirection_convertible(QualType from, QualType to) {

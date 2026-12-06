@@ -2599,6 +2599,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   The fallback binding uses the chosen conversion function's result with its original type and
   value category ([dcl.init.ref]/5.4.1, #2694). Simple class value-initialization retains
   top-level cv-qualifiers in a functional cast (#2838).
+  An overload taking an rvalue reference is nonviable when the selected fallback conversion
+  yields a related lvalue, including a result from a conversion function template (#2841).
+  References bind directly through same-bound array and pointer qualification, preserving
+  the array storage and the lifetime of a materialized array prvalue (#2935).
 - **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
   `constructor_ics` ranks the converting constructors of an ordinary class without constructor
   templates. For a class template specialization, or a class with constructor templates, a
