@@ -135,6 +135,26 @@ struct Target {
   }
 };
 
+// A coroutine frame's header ([dcl.fct.def.coroutine], #318), shared with GCC and Clang on every
+// target, as both behave as black boxes: the resume function's address in the first pointer,
+// the destroy function's in the second, each a `void(void*)` called with the frame's address;
+// the promise follows at the header's size rounded up to its alignment. A frame whose resume
+// pointer is null is suspended at its final suspend point (`coroutine_handle::done`).
+struct CoroutineFrameHeader {
+  std::uint64_t resume_offset = 0;
+  std::uint64_t destroy_offset = 0;
+  std::uint64_t size = 0;
+};
+constexpr CoroutineFrameHeader coroutine_frame_header(const Target& t) {
+  return {0, t.pointer_size, 2u * t.pointer_size};
+}
+// The promise's offset from the frame for a promise aligned to `alignment`, a power of two.
+constexpr std::uint64_t coroutine_promise_offset(const Target& t, std::uint64_t alignment) {
+  const std::uint64_t header = coroutine_frame_header(t).size;
+  if (alignment <= 1) return header;
+  return (header + alignment - 1) / alignment * alignment;
+}
+
 // Itanium C++ ABI §2.3: a data member pointer is a ptrdiff_t; on both supported
 // LP64 targets a member function pointer is a code pointer and a ptrdiff_t adjustment.
 constexpr BuiltinLayout member_pointer_layout(const Target& t, bool function) {

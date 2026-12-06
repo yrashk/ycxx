@@ -48,8 +48,12 @@ On macOS:
   packs preceded by an ordinary template parameter.
   [#890](https://github.com/yrashk/ycxx/issues/890)
 - Pack expansions can have packs that appear only inside `decltype`, as in
-  `tuple<decltype(get<I>(u))...>`, in function bodies, generic lambdas and member aliases of
-  class templates. [#1819](https://github.com/yrashk/ycxx/issues/1819)
+  `tuple<decltype(get<I>(u))...>` and `common_type_t<decltype(s)...>` for a function parameter
+  pack `s`, in function bodies, generic lambdas and member aliases of class templates.
+  [#1819](https://github.com/yrashk/ycxx/issues/1819) [#2576](https://github.com/yrashk/ycxx/issues/2576)
+- In function bodies, a non-type template argument's expansion can have any expression as its
+  pattern, as in `extents<I, Js * 2 ...>` or `ext<sizes[Js]...>`.
+  [#2648](https://github.com/yrashk/ycxx/issues/2648)
 - Namespace variable template initializers can recurse with a dependent integral argument such
   as `extent<T, I - 1>`. [#1091](https://github.com/yrashk/ycxx/issues/1091)
 - Fixed braced initializer lists can use this replay while inferring a scalar array's bound.
@@ -58,6 +62,9 @@ On macOS:
   members can pass any value-dependent expression as a template argument, such as the member
   call in `bc<!value<T>.stop_possible()>::value`.
   [#2133](https://github.com/yrashk/ycxx/issues/2133)
+- A pack expansion can name its pack only through an alias template that drops it, as in
+  `regular_invocable<F, repeat<T, I>...>` with `using repeat = T`, anywhere a pattern can be
+  written. [#2575](https://github.com/yrashk/ycxx/issues/2575)
 
 ## Deduction
 
@@ -76,6 +83,10 @@ value-dependent conditional argument, such as
 `-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
 [#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
 
+A class template's argument list can expand a pack into parameters that are not packs, as in
+`cpv(Vs&&...) -> cpv<all_t<Vs>...>` for `template <class F, class... Vs> struct cpv`; the
+arguments are matched once the pack is known. [#2577](https://github.com/yrashk/ycxx/issues/2577)
+
 ### Deduction through a base
 
 Fixed reference and single-pointer arguments can deduce through a unique most-derived base that
@@ -93,6 +104,14 @@ empty one, so `std::println("text")` works.
 [#2518](https://github.com/yrashk/ycxx/issues/2518)
 
 ## Template arguments
+
+Call a generic lambda with explicit template arguments using `f.operator()<3>()` or
+`f.template operator()<3>()`. An explicit empty `<>` excludes non-template overloads.
+[#347](https://github.com/yrashk/ycxx/issues/347)
+
+For `auto f = []<class T, int N = sizeof(T)> { return N; };`, `f.operator()<char>()` uses
+`sizeof(char)` as the default for `N`. Defaults can also refer to a constant member of `T`.
+[#2438](https://github.com/yrashk/ycxx/issues/2438)
 
 ### `auto` non-type parameters
 
@@ -179,9 +198,16 @@ On macOS, programs can use these dependent forms in template arguments:
 - A pack index that depends on another template parameter in a member alias of a class template
   or of a partial specialization, as in `U...[pos_v<T> - 1]`.
   [#2100](https://github.com/yrashk/ycxx/issues/2100)
+- A pack index that is another value-dependent expression in a function template's signature, as
+  in a return type `pair<Ts...[J::value], J>`, a default template argument
+  `enable_if_t<is_constructible_v<Ts...[J::value], U>>` or `noexcept(...)` over it.
+  [#297](https://github.com/yrashk/ycxx/issues/297)
 - Unqualified static members of the current instantiation, as in
   `constant_wrapper<(value = R::value)>` and a data member of type
   `__subrange_size<size_type, _StoreSize>`. [#1775](https://github.com/yrashk/ycxx/issues/1775)
+- Calls of static member functions of the current instantiation in a member's declaration, as
+  `<mdspan>` writes `span<_OtherIndexType, rank()>`; each specialization's member has the
+  call's value. [#2647](https://github.com/yrashk/ycxx/issues/2647)
 - Dependent non-type template arguments from parameterless namespace `consteval` function
   templates with explicit type arguments, including fixed namespace-qualified calls. An
   unqualified call to a single ordinary external `consteval` function can also use direct
@@ -189,6 +215,10 @@ On macOS, programs can use these dependent forms in template arguments:
 - Unqualified dependent `bool` variable template-ids as `bool` template arguments, and logical
   negation of a qualified dependent `bool` variable template-id in a `bool` template argument or
   default. [#209](https://github.com/yrashk/ycxx/issues/209)
+- A class template's members can negate a variable template-id over a `decltype` type, as in
+  `cache<!is_ref_v<decltype(*declval<V&>())>, T>`, or use a concept-id over one, as in
+  `cache<reference<Inner>, T>`. [#2646](https://github.com/yrashk/ycxx/issues/2646)
+  [#2653](https://github.com/yrashk/ycxx/issues/2653)
 - A non-type parameter whose type depends on earlier parameters takes a default that does not:
   `T N = 0`, `enable_if_t<C<T>, int> = 0` and `enable_if_t<C<T>, int>* = nullptr`. The default is
   converted to the substituted type, and a type that cannot be formed removes the candidate.
@@ -255,8 +285,13 @@ there. It is used as `O<T>::M<args>` anywhere, and as `M<args>` in the class, it
 bodies, its default member initializers and the class's other member classes. Its members see
 both argument lists and the class's injected-class-name, and its friends work as in any class
 template, hidden friends and friend function templates included. Its specializations are
-mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). Not yet: one defined outside the
-class, and its partial and explicit specializations.
+mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). A class that is not a template can
+also declare one and define it outside, in a namespace that encloses the class
+(`struct L { template<class E> class mapping; }; template<class E> class L::mapping { … };`).
+A class template can too, after both heads (`template<int P> template<class E> class
+L<P>::mapping { … };`), and the member template's members can be defined outside both classes
+after both heads (`template<int P> template<class E> int L<P>::mapping<E>::get() const`), or after
+three for a member template. Not yet: partial and explicit specializations.
 [#340](https://github.com/yrashk/ycxx/issues/340)
 
 ### Static data members defined outside the class
@@ -495,6 +530,8 @@ On macOS:
 - A class template's non-template member with such a requires-clause, `int f() requires
   FromPair<U>`, no longer instantiates the later operands' arguments when its class is
   instantiated and an earlier `&&` operand is not satisfied. [#2170](https://github.com/yrashk/ycxx/issues/2170)
+- A fold of concept-ids over a pack can name member types of its elements, as in
+  `requires(constructible_from<decay_t<Args>, Args> && ...)`. [#2657](https://github.com/yrashk/ycxx/issues/2657)
 - Non-template code outside requires-expression bodies also checks constraints on directly named
   primary namespace variable templates with explicit non-dependent type arguments.
 - Directly written namespace alias-template IDs check constraints before expansion in
