@@ -350,15 +350,17 @@ def preprocessor_trace(env):
     assert [line.strip() for line in lines[origin + 1:origin + 1 + len(report_lines)]] == [
         line.strip() for line in report_lines], streamed
 
-    for source, colored_rows, plain_rows in (
-        (errors, (f'{errors}:2:2: error: first failure', f'{errors}:3:2: error: second failure', '    |  ^~~~~'),
+    for source, options, colored_rows, plain_rows in (
+        (errors, (), (f'{errors}:2:2: error: first failure', f'{errors}:3:2: error: second failure', '    |  ^~~~~'),
          ('2 | #error first failure', '3 | #error second failure')),
-        (missing, (f"ycxx: error: cannot read '{missing}'",), ()),
+        (missing, (), (f"ycxx: error: cannot read '{missing}'",), ()),
+        (warnings, ('-Werror',), (f'{warnings}:1:2: error: configuration notice', '    |  ^~~~~~~'),
+         ('1 | #warning configuration notice',)),
     ):
-        status, report = terminal(env, [*flags, source])
+        status, report = terminal(env, [*flags, *options, source])
         assert status == 1 and b'\x1b[1;31merror\x1b[0m' in report, report
         trace = Tui(env.ycxx, env.scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 260),
-                    command=['cxx', '--trace-engine=interactive', *flags, source])
+                    command=['cxx', '--trace-engine=interactive', *flags, *options, source])
 
         def selected(out):
             pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
@@ -375,6 +377,19 @@ def preprocessor_trace(env):
             status, cooked = trace.wait()
             os.close(trace.fd)
         assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    trace = Tui(env.ycxx, env.scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 260),
+                command=['cxx', '--trace-engine=interactive', *flags, warnings])
+    try:
+        assert trace.read_until(lambda out: b'the build has ended' in out and b'0 events' in out, timeout=15)
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
+    _, restored, output = trace.out.rpartition(b'\x1b[?1049l')
+    assert restored and b'\x1b[1;33mwarning\x1b[0m: configuration notice' in output, output
+    assert b'int still_visible;' in output, output
 
 
 def editor_case(env):
