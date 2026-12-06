@@ -1318,6 +1318,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Keep the owning child navigable and verify both presentations after a live edit.
   - Learned on #2805.
 
+- **A worksharing `single` selects one thread and synchronizes the whole team.** Emit the
+  implicit barrier after the branch rejoins, where every participant reaches it. Use a helper
+  called from the team to test that both selection and synchronization use the current team.
+  Test bare `nowait` with an executor that exercises progress of a nonexecutor. Learned on #2767.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and

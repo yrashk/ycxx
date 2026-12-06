@@ -237,6 +237,15 @@ may be declared in the loop initializer or refer to an existing automatic `int` 
 there. Its enclosing storage remains available after the worksharing statement.
 [Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
 
+## Single regions
+
+[#2767](https://github.com/yrashk/ycxx/issues/2767) supports `single` and `single nowait` in the
+ordinary-function subset. The implementation-defined selection policy chooses the primary
+thread of the current team, including in a helper called from a region. Every participant
+joins the implicit team barrier after `single`. Bare `nowait` omits that barrier. The parser
+checks direct nesting of worksharing and barrier regions.
+[Single construct](https://www.openmp.org/spec-html/6.1/openmpse113.html)
+
 ## Combined loop clauses and inequality bounds
 
 [#2760](https://github.com/yrashk/ycxx/issues/2760) exercises combined loops with
