@@ -24,7 +24,8 @@ from pathlib import Path
 
 from diagnostics import (MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
                          OWNERSHIP_CONTROL_FLAGS, POLICIES_INCLUDE, POLICY_BUDGET,
-                         POLICY_BUDGET_LOOP, ownership_control_source)
+                         POLICY_BUDGET_LOOP, POLICY_BUDGET_UNCAPPED_CALL, POLICY_BUDGET_UNCAPPED_DECLARATION,
+                         budget_control_reports, ownership_control_source)
 from process import Env
 
 failures = []
@@ -371,13 +372,14 @@ def main(ycxx):
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the preprocessing error returns its status and restores the terminal')
 
-    for source, headline, location, evidence, help_text in (
+    arithmetic_cases = (
         (POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10',
          ('8 |   return send(n);', 'budget.cpp:7:3: note: this call may use the effect up to 1 time'),
-         'reduce the effect uses'),
+         'reduce the effect uses', '^~~~~~~'),
         (POLICY_BUDGET_LOOP, 'cannot establish a finite usage bound', 'budget.cpp:7:19',
-         ('7 |   while (n-- > 0) send(n);',), 'including calls in loops'),
-    ):
+         ('7 |   while (n-- > 0) send(n);',), 'including calls in loops', '^~~~~~~'),
+    )
+    for source, headline, location, evidence, help_text, underline in (*arithmetic_cases, *budget_control_reports()):
         (scope / 'budget.cpp').write_text(source)
         t = Tui(ycxx, scope, env, 'budget.cpp', size=(45, 240),
                 options=('-fcheck-policies', '-I', str(POLICIES_INCLUDE)))
@@ -390,7 +392,7 @@ def main(ycxx):
             return ('allows at most 1 use' in details and headline in details
                     and all(label in details for label in evidence)
                     and any('\x1b[1;31m' in line and location in line for line in panes)
-                    and any('\x1b[1;31m' in line and '^~~~~~~' in line for line in panes)
+                    and any('\x1b[1;31m' in line and underline in line for line in panes)
                     and any('\x1b[1;36m' in line and 'limit comes from this effect contract' in line for line in panes)
                     and any('\x1b[1;32m' in line and help_text in line for line in panes))
 
@@ -400,6 +402,32 @@ def main(ycxx):
         status, cooked = t.wait()
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
               'the policy failure returns the compile error and restores the terminal')
+
+    (scope / 'uncapped.hpp').write_text(POLICY_BUDGET_UNCAPPED_DECLARATION)
+    (scope / 'missing-limit.cpp').write_text(POLICY_BUDGET_UNCAPPED_CALL)
+    t = Tui(ycxx, scope, env, 'missing-limit.cpp', size=(46, 260),
+            options=('-fcheck-policies', '-I', str(POLICIES_INCLUDE)))
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the missing callee limit ends the build')
+        t.send(b'x')
+
+        def missing_limit_is_visible(out):
+            panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            details = ' '.join(line.strip() for line in plain_lines(panes))
+            return ("'send' declares no limit" in details
+                    and any('\x1b[1;31m' in line and 'missing-limit.cpp:3:10' in line for line in panes)
+                    and any('\x1b[1;36m' in line and 'missing-limit.cpp:2:3' in line for line in panes)
+                    and any('\x1b[1;36m' in line and 'uncapped.hpp:6:3' in line for line in panes)
+                    and any('\x1b[1;32m' in line and 'help:' in line for line in panes))
+
+        check(t.read_until(missing_limit_is_visible, timeout=15),
+              f'caller and callee contracts are shown in the budget trace: {plain_lines(t.last_frame())}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the missing limit returns the policy error and restores the terminal')
 
     for text, construct, statement in OWNERSHIP_CONTROL_CASES:
         (scope / 'ownership-control.cpp').write_text(ownership_control_source(statement))
