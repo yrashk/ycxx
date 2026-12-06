@@ -8923,10 +8923,11 @@ public:
     std::optional<u32> reduction;
     std::optional<u32> bound;
   };
+  enum class OpenMpRegion { ordinary, single, masked };
   std::optional<u32> openmp_local_ref(NodeId id);
   ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, std::optional<u32> first_local,
                                 std::optional<OpenMpLoopLocals> loop = std::nullopt,
-                                std::span<const u32> private_locals = {}, bool single = false,
+                                std::span<const u32> private_locals = {}, OpenMpRegion region = OpenMpRegion::ordinary,
                                 std::optional<NameId> critical = std::nullopt);
   bool openmp_has_structured_body(NodeId root);
   EntityId openmp_worker_entity();
@@ -8943,6 +8944,7 @@ public:
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_masked_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   std::optional<u64> openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses);
   Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
