@@ -125,7 +125,8 @@ struct Link {
   static engine::query_task<Value> run(engine::Ctx& cx, ProgramId p);
   static std::string errors(const Value& v) {  // for traces (#245)
     std::string out;
-    for (const std::string& e : v.errors) Message{.offset = std::nullopt, .text = e}.append_trace_error(out, nullptr);
+    for (const std::string& e : v.errors)
+      Message{.offset = std::nullopt, .text = e, .where = {}}.append_trace_error(out, nullptr);
     for (const Message& m : v.diagnostics) m.append_trace_error(out, nullptr);
     return out;
   }
