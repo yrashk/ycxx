@@ -143,6 +143,7 @@ struct Include {
   u32 offset = 0;
   std::shared_ptr<const FileRegion> region;
   std::vector<Bound> bindings;
+  bool diagnostics_only = false;  // a header unit is preprocessed separately
 };
 
 // A directive line `-E` passes through (`#pragma`), before own token `at`.
@@ -309,7 +310,7 @@ struct Region {
   // A token's spelling: an identifier's name, a literal's spelling, a keyword's or punctuator's
   // primary spelling.
   std::string_view spelling(Tok t) const {
-    if (t.kind == Tk::identifier) return names[t.payload];
+    if (t.kind == Tk::identifier || t.kind == Tk::header_name) return names[t.payload];
     if (lex::is_literal(t.kind)) return literals[t.payload].spelling;
     return lex::spelling(t.kind);
   }

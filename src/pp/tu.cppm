@@ -87,7 +87,7 @@ public:
 
   void first(const FileRegion& r) { file(r.files[0], r.file_names[0]); }
 
-  void add(const FileRegion& r, const Bindings& bound) {
+  void add(const FileRegion& r, const Bindings& bound, bool diagnostics_only = false) {
     // The region's files in the TU's table, added when first used.
     std::vector<std::optional<u16>> local(r.files.size());
     auto files = [&](u16 i) {
@@ -95,7 +95,7 @@ public:
       return *local[i];
     };
     files(0);
-    if (r.system) out_->system.insert(r.files[0]);
+    if (r.system && !diagnostics_only) out_->system.insert(r.files[0]);
     const u32 base = static_cast<u32>(out_->expansions.size());
     auto exp = [&](u32 local) { return local == 0 ? 0 : base + local - 1; };
     // A location in the TU's tables; a bound one is relative to its definition.
@@ -127,9 +127,11 @@ public:
     };
     std::size_t inc = 0, pass = 0, diag = 0, cont = 0;
     for (std::size_t k = 0; k <= r.tokens.size(); ++k) {
-      for (; cont < r.continuations.size() && r.continuations[cont].at == k; ++cont)
-        out_->continuations.push_back(
-            {static_cast<u32>(out_->tokens.size()), files(0), r.continuations[cont].start, r.continuations[cont].end});
+      for (; cont < r.continuations.size() && r.continuations[cont].at == k; ++cont) {
+        if (!diagnostics_only)
+          out_->continuations.push_back(
+              {static_cast<u32>(out_->tokens.size()), files(0), r.continuations[cont].start, r.continuations[cont].end});
+      }
       const u32 limit = k < r.tokens.size() ? site(k) : std::numeric_limits<u32>::max();
       for (;;) {
         // The earliest pending event at this position.
@@ -153,15 +155,18 @@ public:
             Bindings child;
             for (const Bound& b : r.includes[inc].bindings)
               child.push_back(b.outer ? bound[b.binding] : std::pair{files(b.file), b.offset});
-            out_->boundaries.push_back(static_cast<u32>(out_->tokens.size()));
-            add(*r.includes[inc].region, child);
-            out_->boundaries.push_back(static_cast<u32>(out_->tokens.size()));
+            const bool only_diagnostics = diagnostics_only || r.includes[inc].diagnostics_only;
+            if (!only_diagnostics) out_->boundaries.push_back(static_cast<u32>(out_->tokens.size()));
+            add(*r.includes[inc].region, child, only_diagnostics);
+            if (!only_diagnostics) out_->boundaries.push_back(static_cast<u32>(out_->tokens.size()));
           }
           ++inc;
         } else if (which == 1) {
-          std::vector<PTok> line = r.passthrough[pass].tokens;
-          for (PTok& t : line) t.loc = map(t.loc);
-          out_->passthrough.emplace_back(static_cast<u32>(out_->tokens.size()), std::move(line));
+          if (!diagnostics_only) {
+            std::vector<PTok> line = r.passthrough[pass].tokens;
+            for (PTok& t : line) t.loc = map(t.loc);
+            out_->passthrough.emplace_back(static_cast<u32>(out_->tokens.size()), std::move(line));
+          }
           ++pass;
         } else {
           Diag d = r.diags[diag];
@@ -171,7 +176,7 @@ public:
           ++diag;
         }
       }
-      if (k < r.tokens.size()) {
+      if (!diagnostics_only && k < r.tokens.size()) {
         PTok t = r.tokens[k];
         if (t.tok.kind == Tk::identifier) {
           out_->has_line_builtin |= t.tok.payload == line_builtin_;
@@ -492,8 +497,10 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     case Tk::hash:
     case Tk::hashhash: report_at(i)(0, lex::LexDiag::stray_token, std::to_underlying(tok.kind), 0); break;
     case Tk::header_name:
-      // Formed only where a directive reads it.
-      contract_assert(false);
+      // Phase 4 imports macros. The frontend still needs header-unit declarations.
+      report_at(i)(0, lex::LexDiag::header_unit_unsupported, 0, 0);
+      tok.payload = tables.name(s.spellings.name(tok.payload));
+      emit(tok, i);
       break;
     default: emit(tok, i); break;
     }
