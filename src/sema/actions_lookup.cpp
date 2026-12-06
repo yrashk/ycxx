@@ -4211,9 +4211,14 @@ auto Sema::add_capture(LambdaFrame& f, u32 ctx, u32 key, NameId name, bool by_re
   u32 field = u32(f.fields.size());
   EntityId e = w_->entities.entity({EntityKind::data_member, name, t, LangLinkage::cxx, ast::Linkage::none, {}, f.closure});
   f.fields.push_back({name, t, e, ConstId::none, false});
+  if (src.ok() && (src.info.flags & expr_flag::dependent)) f.dependent_fields.insert(field);
   if (!(key & capture_bit)) {
     const std::vector<std::optional<ConstId>>& values = ctx == lambdas_.size() ? local_values_ : lambdas_[ctx].outer_values;
     if (key < values.size() && values[key] && types().is_scalar(ent)) f.const_fields[field] = *values[key];
+  } else if (ctx > 0) {
+    // A capture of an enclosing lambda's capture of a constant: the constant's value too.
+    const auto& outer = lambdas_[ctx - 1].const_fields;
+    if (auto c = outer.find(key & ~capture_bit); c != outer.end() && types().is_scalar(ent)) f.const_fields[field] = c->second;
   }
   // An array is copied element by element ([expr.prim.lambda.capture]/15): its member from the
   // array's value, as a class object is copied.
@@ -4560,8 +4565,12 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
         if (p->second & capture_bit) {
           const u32 field = p->second & ~capture_bit;
           if (ctx > 0 && field < lambdas_[ctx - 1].fields.size()) {
-            consts.push_back({p->first, lambdas_[ctx - 1].fields[field].type, EntityId::none, NodeId::none, 0});
-            values.push_back(ConstId::none);
+            // An enclosing lambda's copy of a constant stands for the constant's value.
+            const LambdaFrame& owner = lambdas_[ctx - 1];
+            const QualType type = owner.fields[field].type;
+            const auto value = owner.const_fields.find(field);
+            consts.push_back({p->first, type, EntityId::none, NodeId::none, 0});
+            values.push_back(value == owner.const_fields.end() || types().is_reference(type) ? ConstId::none : value->second);
             const_depths.push_back(d);
           }
           continue;
@@ -4632,19 +4641,28 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
                                                        using_enums, diag_count() > fr.diags_at};
     generic_closures_[std::to_underlying(fr.call)].init_capture_packs = std::move(fr.init_capture_packs);
     generic_closures_[std::to_underlying(fr.call)].pack_extents = pack_extents;
+    generic_closures_[std::to_underlying(fr.call)].const_fields.assign(fr.const_fields.begin(), fr.const_fields.end());
     if (declaration_part)
       generic_closures_[std::to_underlying(fr.call)].part = GenericClosure::Part{item_, loc_base_, current_class};
     q_->generic_defined(generic_closures_[std::to_underlying(fr.call)]);
   }
   std::vector<NameId> capture_names;
   for (const FieldRec& fd : fr.fields) capture_names.push_back(fd.name);
+  std::vector<u32> const_fields;
+  std::vector<ConstId> const_field_values;
+  if (generic)
+    for (const auto& [field, value] : fr.const_fields) {
+      const_fields.push_back(field);
+      const_field_values.push_back(value);
+    }
   closure_locals.push_back(locals);
   closures.push_back({fr.closure, fr.call, call_type, body.id, b_->seq(std::span<const ast::LocalRec>(locals)), invoker,
                       EntityId::none, invoker_body, NodeId::none, fr.begin, body_begin, end, flags,
                       b_->seq(std::span<const ast::TemplateParamSema>(fr.head)), b_->seq(std::span<const ast::LocalRec>(consts)),
                       b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names)),
                       b_->seq(std::span<const ast::UsingEnumRec>(using_enums)),
-                      b_->seq(std::span<const ast::PackExtentRec>(pack_extents))});
+                      b_->seq(std::span<const ast::PackExtentRec>(pack_extents)),
+                      b_->seq(std::span<const u32>(const_fields)), b_->seq(std::span<const ConstId>(const_field_values))});
   std::vector<Child> inits;
   for (std::size_t i = 0; i < fr.inits.size(); ++i) {
     const Ex& x = fr.inits[i];

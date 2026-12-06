@@ -22,9 +22,7 @@ void worksharing_clause() {
     {}
 }
 
-void no_compound_statement(int* value) {
-    _Pragma("omp parallel num_threads(1)") ++*value; //! error
-}
+void missing_associated_statement() { _Pragma("omp parallel num_threads(1)") } //! error
 
 void lexical_nesting() {
 #pragma omp parallel num_threads(1)

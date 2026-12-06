@@ -8908,7 +8908,7 @@ public:
   void diagnose_openmp_attributes(u32 begin, u32 end);
   struct OpenMpLoopLocals {
     u32 induction;
-    u32 reduction;
+    std::optional<u32> reduction;
     std::optional<u32> bound;
   };
   std::optional<u32> openmp_local_ref(NodeId id);

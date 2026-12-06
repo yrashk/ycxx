@@ -268,6 +268,10 @@ struct ClosureDef {
   SeqId<NameId> captures;  // the names its body knows its closure's fields by
   SeqId<UsingEnumRec> using_enums{};
   SeqId<PackExtentRec> pack_extents{};
+  // A generic lambda's fields that capture constants, and the constants' values, position by
+  // position: its specializations read those fields as the values.
+  SeqId<u32> const_fields{};
+  SeqId<ConstId> const_field_values{};
   constexpr bool operator==(const ClosureDef&) const = default;
 };
 
