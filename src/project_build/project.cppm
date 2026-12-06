@@ -1093,7 +1093,7 @@ pipeline::Message action_failure(const fs::path& cwd, std::string_view target, s
   else if (kind == "RuleWitness") role = "witness";
   else if (kind == "RuleWorker") role = "rule worker";
   else if (kind.starts_with("ToolchainProbe")) role = "toolchain probe";
-  const auto subject = std::format("{} '{}'", role, name);
+  const auto subject = std::format("{} '{}'", role, diagnostics::display_diagnostic_text(name));
   pipeline::Message message{.offset = std::nullopt, .text = {}, .where = "ycxx", .code = "build.action_failure"};
   GeneratorSources sources;
   if (manifest && kind == "ExternalAction") {
@@ -1108,25 +1108,26 @@ pipeline::Message action_failure(const fs::path& cwd, std::string_view target, s
   if (const auto& output = result.required_output) {
     using enum RequiredOutputFailure::Cause;
     const auto verb = output->cause == missing ? "did not produce" : "could not collect";
-    message.text = std::format("{} {} required output '{}' ({:?})", subject, verb, output->output.name, output->output.filename);
+    message.text = diagnostics::display_diagnostic_text(
+        std::format("{} {} required output '{}' ({:?})", subject, verb, output->output.name, output->output.filename));
     const std::string_view evidence = result.err;
-    const auto path = "outputs/" + output->output.filename;
+    const auto path = diagnostics::display_diagnostic_text(std::format("{:?}", "outputs/" + output->output.filename));
     switch (output->cause) {
       case missing:
-        message.help = std::format("make the tool write to {:?} before returning successfully", path);
+        message.help = std::format("make the tool write to {} before returning successfully", path);
         break;
       case wrong_file_type:
-        message.notes.push_back({std::string(evidence.substr(output->explanation_offset))});
-        message.help = std::format("make the tool write a regular file at {:?}", path);
+        message.notes.push_back({diagnostics::display_diagnostic_text(evidence.substr(output->explanation_offset))});
+        message.help = std::format("make the tool write a regular file at {}", path);
         break;
       case read_error:
-        message.notes.push_back({std::string(evidence.substr(output->explanation_offset))});
-        message.help = std::format("check that the tool leaves a readable regular file at {:?}", path);
+        message.notes.push_back({diagnostics::display_diagnostic_text(evidence.substr(output->explanation_offset))});
+        message.help = std::format("check that the tool leaves a readable regular file at {}", path);
         break;
       case alias:
         const auto& prior = *output->aliases;
-        message.notes.push_back({std::format("the same file also supplies output '{}' ({:?})", prior.name, prior.filename),
-                                 std::move(sources.alias)});
+        auto same_file = std::format("the same file also supplies output '{}' ({:?})", prior.name, prior.filename);
+        message.notes.push_back({diagnostics::display_diagnostic_text(same_file), std::move(sources.alias)});
         message.help = "make the tool write each declared output to a separate regular file";
         break;
     }

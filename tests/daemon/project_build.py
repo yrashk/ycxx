@@ -208,6 +208,32 @@ def check_wire_output_terminal(ycxx, scope, env, report):
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
 
+def check_wire_output_escaping(ycxx, scope, env):
+    manifest = scope / 'build.ycxx'
+    original = manifest.read_bytes()
+    try:
+        renamed = (original.replace(b'source = "wire.cc"', b'"first\\noutput" = "wire.cc"')
+                   .replace(b'output("source")', b'output("first\\noutput")')
+                   .replace(b'artifact("wire", "source")', b'artifact("wire", "first\\noutput")'))
+        manifest.write_bytes(renamed)
+        (scope / 'schema.txt').write_text('alias\n')
+        summary, events = traced_build(ycxx, scope, env, 'quoted alias binding', succeeds=False)
+        [report] = summary['diagnostics']
+        assert r"note: the same file also supplies output 'first\u{a}output' (" in report, report
+        assert "first\noutput" not in report, report
+        assert any(event.get('kind') == 'ExternalAction' and event.get('errors') == report for event in events), events
+
+        manifest.write_bytes(original.replace(b'header = "wire.h"', b'header = "wire\\n.h"'))
+        (scope / 'schema.txt').write_text('directory\n')
+        summary, events = traced_build(ycxx, scope, env, 'quoted output filename', succeeds=False)
+        [report] = summary['diagnostics']
+        assert r'note: action output is not a regular file: wire\u{a}.h' in report, report
+        assert 'wire\n.h' not in report, report
+        assert any(event.get('kind') == 'ExternalAction' and event.get('errors') == report for event in events), events
+    finally:
+        manifest.write_bytes(original)
+
+
 def check_program(executable, expected):
     p = subprocess.run([executable], cwd=executable.parent, capture_output=True, timeout=30)
     assert p.returncode == expected, (executable, expected, p.returncode, p.stderr)
@@ -322,6 +348,8 @@ def check_edit_sequence(ycxx, scope, env):
                                     line=8, output='wire.h')
         check_wire_output_terminal(ycxx, scope, env, report)
         assert executable.read_bytes() == incremental, 'failed output collection replaced the last successful output'
+    check_wire_output_escaping(ycxx, scope, env)
+    assert executable.read_bytes() == incremental, 'failed output collection replaced the last successful output'
     check_program(executable, 31)
     schema.write_text('slow\n')
     terminal_env = dict(env, TERM='xterm')
