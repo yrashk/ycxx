@@ -3219,13 +3219,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   leaves the member unconstructed unless a mem-initializer names it ([class.base.init]/9), and
   its written destructor leaves it alive ([class.dtor]/13). Placement new and an explicit
   destructor call manage it, and constant evaluation lays such a class out.
-- Every mode applies the deletion rules GCC and Clang implement. The union's implicit default
+- Anonymous unions still apply the deletion rules GCC and Clang implement. The union's implicit default
   constructor is deleted by a variant with a nontrivial, deleted or missing default constructor
   when no variant has a default member initializer. Its destructor is deleted by a nontrivial
   variant destructor. An enclosing class that does not write the member is deleted with it. The
-  default-constructor rule also covers named unions and classes with a member of their type. The
-  pinned draft's trivial union members (P3074) are #203 (`docs/compatibility.toml`,
-  `trivial-union-special-members`).
+  default-constructor rule also covers named unions and classes with a member of their type
+  in GCC and Clang modes. In spec mode, a named union with no variant default member
+  initializer has an implicit default constructor even when a variant has a nontrivial,
+  deleted or missing default constructor (#2285). Anonymous union constructors and the rest
+  of the P3074 destructor rules are #203 (`docs/compatibility.toml`, `trivial-union-special-members`).
 - A variant member can also have a nontrivial copy or move constructor or assignment (#2146), as
   `std::map<std::string, …>`'s nodes need. It deletes the union's matching implicit operation
   ([class.copy.ctor]/10, [class.copy.assign]/7). An enclosing class that does not write its own
@@ -6649,8 +6651,12 @@ dependent expression, typed by its target when that is not dependent. It is chec
 template is instantiated ([[temp.dep.expr]](https://eel.is/c++draft/temp.dep.expr) ·
 [#2107](https://github.com/yrashk/ycxx/issues/2107)).
 
-Keyless destinations, reference casts, `typeid`, non-null constant evaluation, and Darwin
-parity are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
+Statically determined `dynamic_cast` pointer and reference upcasts work for accessible,
+unambiguous nonvirtual bases. Reference results preserve the requested qualifiers and
+lvalue or xvalue category. [#2296](https://github.com/yrashk/ycxx/issues/2296)
+
+Keyless destinations, reference downcasts, `typeid`, non-null constant evaluation, and Darwin
+parity for the runtime casts are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
 [#659](https://github.com/yrashk/ycxx/issues/659).
 
 ## Deduced polymorphic lambda results (#569)
@@ -6964,6 +6970,9 @@ checked against Clang 23 and GCC 16 probes).
   TU-local. Names and capture layout are checked against Clang objects (`p2-impl-mangle`).
 - Tests: `tests/own/lambda/` (56 spec-only, 1 ABI): 55 pass, 2 XFAIL (default arguments #300,
   block-scope statics #291).
+- Front attributes are parsed before the lambda-declarator. In a template-head requires-clause,
+  trailing attributes following a dependent conversion-function-id belong to the lambda
+  ([expr.prim.lambda.general]/3, #2248).
 - Declaration-scope `static_assert` conditions can invoke their closures, which have internal
   linkage and an assertion-specific discriminator ([#2201](https://github.com/yrashk/ycxx/issues/2201)).
   The interpreter copies supported trivial records into explicit captures with their values and

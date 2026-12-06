@@ -251,6 +251,12 @@ int finish_json(compile::Done& d) {
   return d.exit_status;
 }
 
+std::string project_action_text(const daemon::ProjectBuildDone& d, bool colors) {
+  std::string text;
+  if (d.action_diagnostic) pipeline::render_diagnostic(text, *d.action_diagnostic, "ycxx", true, false, colors);
+  return text;
+}
+
 using BuildClock = std::chrono::steady_clock;
 
 bool live_build_terminal() {
@@ -329,6 +335,7 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::strin
   if (d.planning_diagnostic)
     pipeline::render_diagnostic(planning, *d.planning_diagnostic, "ycxx", true, false,
                                 mode != TraceMode::json && compile::diagnostic_terminal());
+  const auto action = project_action_text(d, mode != TraceMode::json && compile::diagnostic_terminal());
   if (mode == TraceMode::json) {
     std::string diagnostics;
     for (const std::string& message : d.diagnostics) {
@@ -339,12 +346,17 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::strin
       if (!diagnostics.empty()) diagnostics += ',';
       diagnostics += trace::json_string(planning);
     }
+    if (!action.empty()) {
+      if (!diagnostics.empty()) diagnostics += ',';
+      diagnostics += trace::json_string(action);
+    }
     std::println(std::cerr, R"({{"status":{},"output":{},"actions_executed":{},"diagnostics":[{}]}})",
                  d.status, trace::json_string(d.output), d.actions_executed, diagnostics);
   } else {
     for (const std::string& diagnostic : d.diagnostics)
       std::print(std::cerr, "{}{}", diagnostic, diagnostic.ends_with('\n') ? "" : "\n");
     if (!planning.empty()) std::cerr << planning;
+    if (!action.empty()) std::cerr << action;
     if (dry_run) std::print("{}", d.preview);
     else if (mode == TraceMode::off)
       std::println(std::cerr, "{}", project_summary(d, target, elapsed, compile::diagnostic_terminal(), previous));
@@ -933,6 +945,7 @@ int build(std::span<const std::string_view> args) {
         }
         if (d->planning_diagnostic)
           pipeline::render_diagnostic(answer.text, *d->planning_diagnostic, "ycxx", true, false, false);
+        answer.text += project_action_text(*d, false);
         answer.text += project_summary(*d, request.target, elapsed, false, previous) + "\n";
         if (!d->output.empty()) answer.text += d->output;
       } else {

@@ -1120,6 +1120,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when one set learns a selection, set the other from it (`move_template_nontrivial`), and
     test the call ABI with a mixed-object run and the move with a run test, not only the trait.
   - Learned on #2079.
+- **Deducing a class return type still leaves a result object to initialize.**
+  The return path selected a move for an explicit class result and a copy for the same
+  result deduced from an eligible name.
+  - Do: share class result initialization across both paths. Use a by-value parameter
+    to verify move selection and moved-from destruction, since returning a local permits
+    eliding the move.
+  - Learned on #2359.
 - **unkernel's build overrides some of its own environment knobs, and says nothing.** The
   playground image's first build with our warm set (`KW_DISTRO_DIR`) came out with Debian's apt
   warm set and no error: `guest/build.sh distro NAME` sets `KW_DISTRO_DIR` to unkernel's directory
@@ -1632,6 +1639,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `class_trivial_copyability`. Also check `classify_special_member`'s union branch, which
     handles defaulted ones.
   - Learned on #2146.
+
+- **Check union construction separately from variant construction.** For a default-initialized
+  named union without a variant initializer, spec mode can leave a variant with a deleted
+  constructor inactive. Test that an ordinary class still rejects its non-variant member and
+  that the older GCC and Clang rules survive in both cold and resident requests.
+  - Learned on #2285.
 
 - **"The interpreter does not evaluate 'alloc'" can mean the record has no constant layout.** On
   #2135, a constexpr function that only declared a local of a class holding an anonymous union
@@ -2671,6 +2684,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: before treating `EntityId::none` as "nothing there", check whether the place can mean the
     global namespace (an enclosing namespace, a scope, a lookup context). Test at global scope and
     inside a named namespace.
+- **Qualified lookup follows directives throughout the inline namespace set.** The visible-name
+  index can answer a direct search without visiting each inline child. If that search finds
+  nothing, the directive fallback must still visit the children, including nested inline
+  namespaces. Check qualified class and function templates and a direct declaration that hides
+  the nominated namespace's declaration.
+  - Learned on #2373.
 - **Test blocked storage past its first block.** #107's chunked pools passed a concurrency test
   that never left block 0; the review found that any list longer than the next block aborted,
   which one 3,000-statement function triggers.
@@ -2944,6 +2963,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     target only where the code is target-specific (object format, calling convention). Before
     porting a feature, compile its fixtures for both targets and diff the results.
   - Learned on #650.
+
+- **A dynamic reference upcast has its own result category.** Reuse the base-subobject
+  adjustment and apply the target qualifiers and value category to the resulting glvalue.
+  Use overloads to check the cast expression directly, since a reference declaration can
+  supply its own qualifiers and hide an incorrect expression type.
+  - Learned on #2296.
+
 - **Name target capabilities for the operation a caller needs.** The first #1241
   version used `int3_statement_asm`, exposing the x86 mnemonic in a capability
   check. Use a name such as `breakpoint_statement_asm`. Keep the accepted
@@ -2964,6 +2990,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
+- **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
+  exit status, signal, or missing required output in the headline even when the tool prints its own
+  message. Resolve a written generator's location against the manifest that produced the action so
+  the receipt stays valid when the declaration moves.
+
 - **Keep the manifest bytes that produced an inspection error (#2496).** Use the same parser
   evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
   and convert the parser's byte position to the displayed line before drawing its caret.
@@ -3247,6 +3278,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     bodies. Give the constrained members separate definitions and verify that
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
+
+- **Backend diagnostic ranges must identify the operation that failed lowering.** A function's
+  body location points at its opening brace when the x86-64 ABI check rejects the signature.
+  Calls such as `get()(x, 7)` also share a start token, although either call could fail lowering.
+  - Do: match written items and call targets before attaching ranges, resolve them against the
+    same snapshot as preprocessing, and use the shared renderer in the object and trace paths.
+  - Learned on #2223.
 
 - **A missing library declaration can hide the behavior a draft example checks.** The chained
   string example stopped at an undeclared assertion, and a defaulted three-way comparison
