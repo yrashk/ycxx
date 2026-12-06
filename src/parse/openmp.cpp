@@ -75,10 +75,7 @@ ast::SeqId<u32> Parser::openmp_shared(NodeId root, u32 offset, u32 first_local,
                        node.is<ast::NewArray>() || node.is<ast::DeleteArray>() || node.is<ast::CtorCall>() ||
                        node.is<ast::MemberCall>() || node.is<ast::VirtualMemberCall>() || node.is<ast::StaticInit>();
     if (node.is<ast::LocalVar>()) unsupported |= node.get<ast::LocalVar>().destructor != ast::EntityId::none;
-    if (node.is<ast::Call>()) {
-      const auto fn = node.get<ast::Call>().function;
-      unsupported |= fn == ast::EntityId::none || !s_->types().rec(s_->world().entities.rec(fn).type).fn_noexcept;
-    }
+    if (node.is<ast::Call>()) unsupported |= node.get<ast::Call>().function == ast::EntityId::none;
     if (node.is<ast::Assign>()) unsupported |= writes_loop_input(node.get<ast::Assign>().lhs.id);
     if (node.is<ast::Unary>()) {
       const auto unary = node.get<ast::Unary>();
@@ -181,19 +178,26 @@ std::optional<Parser::OpenMpParallelClauses> Parser::openmp_parallel_clauses(
 
 Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
   const auto parsed = openmp_parallel_clauses(begin, clauses);
-  if (!is(Tk::l_brace)) {
+  if (is(Tk::r_brace) || is(Tk::eof) || (!parsed && !is(Tk::l_brace))) {
     if (parsed) s_->diag(begin, Diag::openmp_parallel_body);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   if (parsed && !s_->openmp_function()) {
     s_->diag(begin, Diag::openmp_context);
-    return compound_statement();
+    return substatement();
   }
   const u32 first_local = static_cast<u32>(s_->locals().size());
-  const Ex body = compound_statement();
+  const Ex body = substatement();
   if (!parsed || !body.ok()) return body;
   auto& builder = s_->builder();
   const auto root = builder.commit(body.id);
+  const auto& tree = s_->ins().ast;
+  if (!tree.is<ast::Compound>(root) && !tree.is<ast::ExprStmt>(root) && !tree.is<ast::If>(root) &&
+      !tree.is<ast::IfConsteval>(root) && !tree.is<ast::Switch>(root) && !tree.is<ast::For>(root) &&
+      !tree.is<ast::While>(root) && !tree.is<ast::Do>(root)) {
+    s_->diag(begin, Diag::openmp_parallel_body);
+    return body;
+  }
   const auto shared = openmp_shared(root, body.begin, first_local, std::nullopt, parsed->private_locals);
   const auto private_locals = builder.seq(std::span<const u32>(parsed->private_locals));
   return s_->node(ast::OpenMpParallel{{builder.adopt(root), body.begin - begin}, shared, private_locals,

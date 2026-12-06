@@ -2186,6 +2186,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `ClosureDef`), never rebuild it by name, and test an init-capture that shadows the constant.
   - Learned on #2783.
 
+- **Macro recovery follows the rejected token through argument substitution.** Distinct tokens
+  in one expansion can share an outer source location. Matching that location can miss the
+  recovered name or suppress an independent error.
+  - Do: carry the recovery mark with the token that survives the rejected call. Check an
+    independent use of the same name inside the same outer expansion.
+  - Learned on #2232.
+
 ## Evidence and tests
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
@@ -3759,3 +3766,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   with and without the accumulator in one linked program. Compare the same logical iteration
   ownership after a schedule-only edit in cold and resident compilation.
   - Learned on #2752.
+
+- **A parallel structured block can be a single statement.** Use distinct observable effects
+  in an expression, a selection, and an iteration statement. Verify that associated statement
+  parsing still rejects a transfer across the outlined boundary.
+  - Learned on #2755.
+
+- **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
+  a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
+  Compare cold and resident artifacts to catch missing call dependencies in the outline.
+  - Learned on #2757.
