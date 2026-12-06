@@ -18,7 +18,8 @@
 #   probe     a whole program that returns 0 when the feature works; `feature-map probe`
 #             builds and runs it with ycxx, and checks it with an oracle first
 #   coverage_tests  paths under tests/ for feature-specific cases that supplement thin draft
-#                   examples. Include supported forms and known gaps where they can be tested.
+#                   examples. A grouped runtime test expands to its named checks, or use
+#                   path#check to select one. Include supported forms and known gaps.
 
 [[group]]
 id = 'lex'
@@ -461,6 +462,19 @@ clauses = ['basic.fundamental', 'lex.fcon', 'conv.fpprom', 'conv.double', 'conv.
 std = 'C++98'
 detect = '\b(?:float|double)\b'
 status = 'done'
+coverage_tests = [
+  'own/floating/run-arith.run.cpp',
+  'own/floating/run-compare.run.cpp',
+  'own/floating/run-compound.run.cpp',
+  'own/floating/run-conditional.run.cpp',
+  'own/floating/run-float-vs-double.run.cpp',
+  'own/floating/run-floating-to-int.run.cpp',
+  'own/floating/run-infinity.run.cpp',
+  'own/floating/run-int-to-floating.run.cpp',
+  'own/floating/run-nan-compare.run.cpp',
+  'own/floating/run-signed-zero.run.cpp',
+  'own/floating/run-subnormal.run.cpp',
+]
 issues = [336, 201, 643, 645]
 note = 'Linux x86-64 supports runtime `float` and `double` arithmetic, comparisons and conversions to and from `bool` and the integer types (#643). x87 `long double` remains in #645, strict exception status in #201.'
 probe = '''
@@ -573,6 +587,11 @@ core = true
 status = 'partial'
 issues = [165, 259]
 note = 'ordinary namespace calls, ordinary non-template hidden friends, inline namespaces, class bases and class template type arguments work. Supported ordinary free binary operators use the full association set. Supported dependent binary operators on ordinary non-template classes add associated nonmember candidates at instantiation. Remaining cases include other hidden friend operators and templates, block function declarations, template template arguments, dependent-call type arguments, overload sets and template-ids'
+coverage_tests = [
+  'own/argument-dependent-lookup/ordinary.run.cpp',
+  'own/argument-dependent-lookup/template-id-adl.run.cpp',
+  'own/argument-dependent-lookup/base-and-inline.run.cpp',
+]
 probe = '''
 namespace n { struct S {}; int f(S) { return 0; } }
 int main() { n::S s; return f(s); }
@@ -660,6 +679,9 @@ coverage_tests = [
   'own/static-locals/inline.run.cpp',
   'own/static-locals/mixed.run.cpp',
   'own/static-locals/constexpr-static-address.run.cpp',
+  'own/static-locals/class-array.run.cpp',
+  'own/static-locals/class-lazy.run.cpp',
+  'own/static-locals/with-globals.run.cpp',
 ]
 probe = '''
 int calls = 0;
@@ -683,6 +705,11 @@ coverage_tests = [
   'own/dynamic-init/destructor-order.run.cpp',
   'own/dynamic-init/references.run.cpp',
   'own/dynamic-init/inline-variables.run.cpp',
+  'own/dynamic-init/aggregates-and-arrays.run.cpp',
+  'own/dynamic-init/class-ctor-forms.run.cpp',
+  'own/dynamic-init/exit.run.cpp',
+  'own/dynamic-init/namespaces.run.cpp',
+  'own/dynamic-init/static-member.run.cpp',
 ]
 issues = [367, 368]
 note = 'function references and reference lifetime extension; inline and templated dynamic initialization'
@@ -1005,6 +1032,11 @@ coverage_tests = [
   'own/explicit-object/lambda-call.run.cpp',
   'own/consteval/if-consteval-template-closure/captured-lambda-reference.run.cpp',
   'own/lambda/block-using-enum.run.cpp',
+  'own/lambda/p2-capture-array.run.cpp',
+  'own/lambda/p2-capture-class.run.cpp',
+  'own/lambda/p2-capture-default-copy.run.cpp',
+  'own/lambda/p2-capture-default-ref.run.cpp',
+  'own/lambda/p2-mutable.run.cpp',
 ]
 probe = '''
 int main() { int k = 2; int s = 0; [&] { ++s; }(); return ([k](int x) { return x + k; }(1) == 3 && s == 1) ? 0 : 1; }
@@ -1042,6 +1074,10 @@ ftm = '__cpp_init_captures'
 detect = '(?:^|[=(,{;:?!]|\breturn)\s*\[[^\[\]]*?&?\b\w+\s*=[^=][^\[\]]*\]\s*[({<m]'
 status = 'done'
 issues = [280]
+coverage_tests = [
+  'own/lambda/p2-init-capture.run.cpp',
+  'own/lambda/p2-init-capture-mutable.run.cpp',
+]
 probe = '''
 int main() { auto f = [n = 2] { return n * 2; }; return f() == 4 ? 0 : 1; }
 '''
@@ -1199,6 +1235,7 @@ coverage_tests = [
   'own/range-for/adl-only.run.cpp',
   'own/range-for/sentinel.run.cpp',
   'own/range-for/temporary-range.run.cpp',
+  'own/range-for/nested.run.cpp',
 ]
 probe = '''
 struct R { int a[3]; int* begin() { return a; } int* end() { return a + 3; } };
@@ -1267,6 +1304,10 @@ group = 'dcl'
 clauses = ['dcl.fct.default']
 std = 'C++98'
 detect = '''\((?:[^();{}]|\([^();{}]*\))*\b\w+\s*=\s*[^=;{}](?:[^();{}]|\([^();{}]*\))*\)\s*(?:const\s*)?(?:noexcept\s*)?[;{]'''
+coverage_tests = [
+  'own/default-args/namespace-lambda.run.cpp',
+  'own/default-args/member-lambda.run.cpp',
+]
 probe = '''
 int f(int a, int b = 2) { return a + b; }
 int main() { return f(1) == 3 ? 0 : 1; }
@@ -1288,6 +1329,8 @@ coverage_tests = [
   'own/variadic/definitions.run.cpp',
   'own/variadic/many.run.cpp',
   'own/templates/p4-review-c-ellipsis.run.cpp',
+  'own/variadic/globals.run.cpp',
+  'own/variadic/local-buffer.run.cpp',
 ]
 issues = [196, 399, 647]
 note = 'Apple arm64 defines variadic functions with integer, pointer and `double` `va_arg` (#647). Linux x86-64 supports direct variadic calls and ordinary free definitions with scalar INTEGER and SSE values. Unnamed `float` promotes to `double`, and `va_arg` retrieves integers, pointers and `double`. Indirect calls pass INTEGER and SSE values, with AL set for variadic ones. Aggregate variadic classification remains in #196.'
@@ -1363,6 +1406,12 @@ detect = '\bauto\b'
 status = 'partial'
 note = '`auto x = {…}` and `auto x(e)` at namespace scope are not yet'
 issues = [286]
+coverage_tests = [
+  'own/auto/p1-auto-decay.run.cpp',
+  'own/auto/p1-auto-forwarding.run.cpp',
+  'own/auto/p1-ret-template.run.cpp',
+  'own/auto/p1-decltype-auto-var.run.cpp',
+]
 probe = '''
 int main() { auto x = 1; const auto& r = x; auto* p = &x; return x + r + *p - 3; }
 '''
@@ -1833,6 +1882,9 @@ detect = '\b(?:class|struct)\s+\w+\s*(?:final\s*)?[:{]'
 status = 'done'
 issues = [264, 216]
 clauses = ['class', 'class.pre', 'class.prop', 'class.name', 'class.mem', 'class.mem.general', 'class.mfct', 'class.mfct.non.static', 'class.static', 'class.static.general', 'class.static.mfct', 'class.static.data', 'class.free', 'basic.scope.class', 'basic.types.trivial']
+coverage_tests = [
+  'own/classes/s3-overload.run.cpp',
+]
 probe = '''
 struct S { int v; static int n; int get() const { return this->v + n; } static int sn() { return n; } };
 int S::n = 1;
@@ -1849,6 +1901,11 @@ detect = '''\b(?:class|struct)\s+\w+\s*(?:final\s*)?[:{][^{}]*\b(?:class|struct)
 status = 'partial'
 issues = [306, 1187]
 note = 'Ordinary classes support in-class and out-of-class member definitions. Class templates and their specializations support in-class definitions of non-template member classes with enclosing-class lookup, defaulted and deleted special members, and a base-clause naming the member class itself. A member class of a primary template can be defined outside it. Partial-specialization owners and members of member classes defined outside both classes remain (#1187).'
+coverage_tests = [
+  'own/classes/nested/declared-then-defined.run.cpp',
+  'own/classes/nested/incomplete-enclosing-scope.run.cpp',
+  'own/classes/nested/member-of-nested-type.run.cpp',
+]
 probe = '''
 struct S { struct In { int w; }; In i; };
 int main() { S s{{3}}; S::In j{4}; return s.i.w + j.w - 7; }
@@ -1880,6 +1937,11 @@ detect = '\boperator\s*=\s*\('
 status = 'partial'
 issues = [244, 360, 309, 157, 747]
 note = 'Memberwise implicit copy assignment for ordinary classes without bases. Copy and move operations defaulted on their first declaration, with base, member and array subobjects. Ordinary wrappers with a deleted implicit copy can synthesize a nonthrowing implicit move for scalar fields and class fields with nonthrowing initialization and destruction. User-declared assignments affect implicit constructor availability. Other implicit moves, implicit assignment with nontrivial base and array subobjects and virtual assignment remain open.'
+coverage_tests = [
+  'own/classes/implicit-move/move-constructor.run.cpp',
+  'own/classes/defaulted-special-members/copy-move.run.cpp',
+  'own/classes/defaulted-copy-assignment/direct.run.cpp',
+]
 probe = '''
 struct S { int v; S(int x) : v(x) {} S(const S& o) : v(o.v + 1) {} S& operator=(const S&) = default; };
 int main() { S a(1); S b(a); S c(5); c = b; return c.v == 2 ? 0 : 1; }
@@ -1976,6 +2038,12 @@ clauses = ['namespace.udecl', 'class.member.lookup', 'over.match.funcs.general']
 std = 'C++98'
 detect = '''\busing\s+(?:typename\s+)?\w+(?:<[^;]*>)?::(?:operator\b[^;]*|~?\w+)\s*(?:\.\.\.\s*)?;'''
 status = 'partial'
+coverage_tests = [
+  'own/using-member/multiple-bases.run.cpp',
+  'own/using-member/qualifiers.run.cpp',
+  'own/using-member/overload-set.run.cpp',
+  'own/using-member/template-pack-base.run.cpp',
+]
 probe = '''
 struct F { int operator()(int x) const { return x; } int g(long) { return 2; } };
 struct S : F { using F::operator(); using F::g; int g(int) { return 1; } };
@@ -2144,6 +2212,11 @@ clauses = ['class.virtual', 'class.abstract', 'class.access.virt']
 std = 'C++98'
 detect = '\bvirtual\b|\boverride\b'
 status = 'partial'
+coverage_tests = [
+  'own/classes/virtual-dispatch/template-instantiation-point.run.cpp',
+  'own/classes/virtual-dispatch/template-noexcept.run.cpp',
+  'own/classes/virtual-dispatch/immediate-member.run.cpp',
+]
 probe = '''
 struct B { virtual int f() = 0; virtual ~B() {} };
 struct D final : B { int f() override { return 0; } };
@@ -2164,6 +2237,8 @@ coverage_tests = [
   'own/virtual-bases/base-specifiers.accept.cpp',
   'own/virtual-bases/lookup.reject.cpp',
   'own/virtual-bases/construction.run.cpp',
+  'own/virtual-bases/diamond.run.cpp',
+  'own/virtual-bases/base-object-variants.run.cpp',
 ]
 issues = [310, 1780]
 note = 'Parsing, Itanium layout, lookup and conversions through virtual bases work, and ycxx code uses objects that another compiler constructed. Native constructors, tables and VTTs are #1780.'
@@ -2307,6 +2382,11 @@ detect = '\btemplate\s*<'
 status = 'done'
 issues = [209, 210, 406, 1144]
 note = 'Native specialization names handle unambiguous external function pointers. Fixed class-reference and one-pointer parameters deduce through a unique matching base. Function references and overload-set selection remain open.'
+coverage_tests = [
+  'own/templates/p4-deduction.run.cpp',
+  'own/templates/p4-review-ordering.run.cpp',
+  'own/abbreviated-function-templates/class-template-members.run.cpp',
+]
 probe = '''
 template<class T> T mx(T a, T b) { return a > b ? a : b; }
 template<class T> int k(T*) { return 1; } template<class T> int k(T) { return 2; }
@@ -2322,6 +2402,11 @@ std = 'C++98'
 detect = '\btemplate\s*<[^;{]*>\s*(?:class|struct|union)\b'
 status = 'done'
 issues = [256]
+coverage_tests = [
+  'own/templates/c2-basic.run.cpp',
+  'own/templates/c2-nested-template-id.run.cpp',
+  'own/templates/c2-dependent-members.run.cpp',
+]
 probe = '''
 template<class T, int N> struct A { T v[N]; int size() const { return N; } static const int n = N; };
 int main() { A<int, 3> a{}; return a.size() + A<char, 2>::n - 5; }
@@ -2335,6 +2420,11 @@ clauses = ['temp.mem']
 std = 'C++98'
 status = 'partial'
 note = 'Member function templates, member alias templates (also as `Q::template M<args>` and as template template arguments), static data member templates and conversion function templates (constrained and ref-qualified ones too) work. Member class templates (#306), explicit conversion function templates (#1723), specializations of static data member templates (#1594), defining one of a class template outside the class (#256) and `&S::f<int>` remain.'
+coverage_tests = [
+  'own/templates/c2-member-calls-function-template.run.cpp',
+  'own/templates/member-variable-template-class-template.run.cpp',
+  'own/templates/member-variable-template-requires-overload.run.cpp',
+]
 probe = '''
 struct S { template<class T> T get(T t) const { return t; } };
 template<class U> struct W { template<class T> int f(T) { return sizeof(U); } };
@@ -2673,7 +2763,32 @@ std = 'C++20'
 ftm = '__cpp_impl_coroutine'
 detect = '\bco_(?:await|yield|return)\b'
 status = 'partial'
-coverage_tests = ['own/coroutines/co-return.run.cpp', 'own/coroutines/co-await.run.cpp', 'own/coroutines/co-yield.run.cpp']
+coverage_tests = [
+  'own/coroutines/co-await.run.cpp',
+  'own/coroutines/co-yield.run.cpp',
+  'own/coroutines/aggregate-promise.reject.cpp',
+  'own/coroutines/allocation.run.cpp',
+  'own/coroutines/builtin-arguments.reject.cpp',
+  'own/coroutines/events.run.cpp',
+  'own/coroutines/example.run.cpp',
+  'own/coroutines/final-awaiter.reject.cpp',
+  'own/coroutines/final-suspend-call.reject.cpp',
+  'own/coroutines/front-end.accept.cpp',
+  'own/coroutines/gro.run.cpp',
+  'own/coroutines/handle-peer.run.cpp',
+  'own/coroutines/handle-peer-wide.run.cpp',
+  'own/coroutines/interop.run.cpp',
+  'own/coroutines/members.run.cpp',
+  'own/coroutines/noop.run.cpp',
+  'own/coroutines/not-coroutines.reject.cpp',
+  'own/coroutines/promise-alignment.reject.cpp',
+  'own/coroutines/promise-allocation.run.cpp',
+  'own/coroutines/promise-offsets.run.cpp',
+  'own/coroutines/promise-rules.reject.cpp',
+  'own/coroutines/static-init.reject.cpp',
+  'own/coroutines/suspension-context.reject.cpp',
+  'own/coroutines/transfer.run.cpp',
+]
 note = 'Non-template coroutines with `co_await` and `co_return` compile, and their frames interoperate with GCC and Clang. Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates, and exceptions inside a coroutine (#318).'
 probe = '''
 #include <coroutine>

@@ -1,3 +1,5 @@
+// CHECKS: s-f s-x r-value s-count fp-nonnull
+#include "../coverage-checks.h"
 // δ s2 (#86), from the step's review: a parenthesized member function name ([expr.prim.paren]);
 // an in-class constant read through an object and through `this`, no odr-use
 // ([basic.def.odr]); a static member function called through an object, whose object expression
@@ -24,14 +26,23 @@ constexpr int S::n;
 S g{2, {1, 2, 3}};
 S* get() { ++calls; return &g; }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   S s{3, {1, 2, 3}};
-  if ((s.f)() != 3) return 1;
-  if (s.x != 5 || s.g() != 15) return 2;
+  checks.fail_if("s-f", ((s.f)() != 3) ? true : false);
+  checks.fail_if("s-x", (s.x != 5 || s.g() != 15) ? true : false);
   int r = get()->sf();
-  if (r != 1 || calls != 1) return 3;
-  if (S::count != 5) return 4;
+  checks.fail_if("r-value", (r != 1 || calls != 1) ? true : false);
+  checks.fail_if("s-count", (S::count != 5) ? true : false);
   int (*fp)() = S::sf;
-  if (fp != &S::sf || fp == nullptr) return 5;
+  checks.fail_if("fp-nonnull", (fp != &S::sf || fp == nullptr) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

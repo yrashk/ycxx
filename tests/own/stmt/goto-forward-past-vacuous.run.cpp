@@ -1,3 +1,7 @@
+// CHECKS: forward-past-vacuous-5 forward-past-vacuous-7 switch-past-vacuous-1
+// CHECKS: switch-past-vacuous-2 goto-join-14 goto-join-20 switch-join-26 switch-join-32
+// CHECKS: scope-reentry nested-entry-43 nested-entry-84 nested-entry-47
+#include "../coverage-checks.h"
 // #337 (ι): jumping forward past a declaration with vacuous initialization is allowed
 // ([stmt.dcl]/2, [basic.life]/2), by goto and by a switch.
 // EXIT: 0
@@ -106,18 +110,27 @@ outside:
   return result;
 }
 
-int main() {
-  if (forward_past_vacuous(0) != 5) return 1;
-  if (forward_past_vacuous(1) != 7) return 2;
-  if (switch_past_vacuous(1) != 1) return 3;
-  if (switch_past_vacuous(2) != 2) return 4;
-  if (goto_join(false) != 14) return 5;
-  if (goto_join(true) != 20) return 6;
-  if (switch_join(1) != 26) return 7;
-  if (switch_join(2) != 32) return 8;
-  if (scope_reentry() != 72) return 9;
-  if (nested_entry(true, false) != 43) return 10;
-  if (nested_entry(false, true) != 84) return 11;
-  if (nested_entry(false, false) != 47) return 12;
+using Coverage = ycxx_test::Checks<12>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("forward-past-vacuous-5", (forward_past_vacuous(0) != 5) ? true : false);
+  checks.fail_if("forward-past-vacuous-7", (forward_past_vacuous(1) != 7) ? true : false);
+  checks.fail_if("switch-past-vacuous-1", (switch_past_vacuous(1) != 1) ? true : false);
+  checks.fail_if("switch-past-vacuous-2", (switch_past_vacuous(2) != 2) ? true : false);
+  checks.fail_if("goto-join-14", (goto_join(false) != 14) ? true : false);
+  checks.fail_if("goto-join-20", (goto_join(true) != 20) ? true : false);
+  checks.fail_if("switch-join-26", (switch_join(1) != 26) ? true : false);
+  checks.fail_if("switch-join-32", (switch_join(2) != 32) ? true : false);
+  checks.fail_if("scope-reentry", (scope_reentry() != 72) ? true : false);
+  checks.fail_if("nested-entry-43", (nested_entry(true, false) != 43) ? true : false);
+  checks.fail_if("nested-entry-84", (nested_entry(false, true) != 84) ? true : false);
+  checks.fail_if("nested-entry-47", (nested_entry(false, false) != 47) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

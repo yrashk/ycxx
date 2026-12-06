@@ -1,3 +1,5 @@
+// CHECKS: log-seq-12 log-seq-1265 log-count t-seq-127 t-seq-1276
+#include "../coverage-checks.h"
 // ζ c2 (#88): constructors and destructors of a class template run in RAII order: locals are
 // destroyed in reverse order of construction at the end of their block, observed through a log
 // held by reference; the destructor is declared with the injected-class-name, in the class and
@@ -31,23 +33,32 @@ Tagged<N>::Tagged(Log& l) : log(l) { log.push(N); }
 template<int N>
 Tagged<N>::~Tagged() { log.push(N + 5); }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   Log log{0, 0};
   {
     Guard<int> a(log, 1);
     Guard<long> b(log, 2L);
-    if (log.seq != 12) return 1;
+    checks.fail_if("log-seq-12", (log.seq != 12) ? true : false);
   }
-  if (log.seq != 1265) return 2;
-  if (log.count != 4) return 3;
+  checks.fail_if("log-seq-1265", (log.seq != 1265) ? true : false);
+  checks.fail_if("log-count", (log.count != 4) ? true : false);
   Log t{0, 0};
   {
     Tagged<1> x(t);
     {
       Tagged<2> y(t);
     }
-    if (t.seq != 127) return 4;
+    checks.fail_if("t-seq-127", (t.seq != 127) ? true : false);
   }
-  if (t.seq != 1276) return 5;
+  checks.fail_if("t-seq-1276", (t.seq != 1276) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

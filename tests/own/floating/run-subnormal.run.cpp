@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: double-subnormal-representation float-subnormal-representation subnormal-comparison
 // [basic.fundamental]: run-time arithmetic produces and consumes subnormal values (no flush to
 // zero): halving the smallest normal double and float, and stepping down to the smallest
 // subnormal and below it, to zero.

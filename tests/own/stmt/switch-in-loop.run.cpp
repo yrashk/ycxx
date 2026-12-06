@@ -1,8 +1,12 @@
+// CHECKS: sum iterations n-value seen odd k-value
+#include "../coverage-checks.h"
 // #337 (ι): break inside a switch inside a loop leaves only the switch ([stmt.break]); continue
 // inside a switch inside a loop continues the loop ([stmt.cont]); a break after the switch
 // leaves the loop.
 // EXIT: 0
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   int sum = 0;
   int iterations = 0;
   for (int i = 0; i < 6; ++i) {
@@ -17,8 +21,8 @@ int main() {
     sum += 1000;
   }
   // i=0: 100+1000, 1: 1+1000, 2: skip, 3: 3+4+1000, 4: 4+1000, 5: 100+1000
-  if (sum != 5212) return 1;
-  if (iterations != 6) return 2;
+  checks.fail_if("sum", (sum != 5212) ? true : false);
+  checks.fail_if("iterations", (iterations != 6) ? true : false);
 
   int n = 0;
   int seen = 0;
@@ -29,8 +33,8 @@ int main() {
     }
     break;
   }
-  if (n != 5) return 3;
-  if (seen != 5) return 4;
+  checks.fail_if("n-value", (n != 5) ? true : false);
+  checks.fail_if("seen", (seen != 5) ? true : false);
 
   // continue in a do statement goes to the loop condition.
   int k = 0;
@@ -42,7 +46,14 @@ int main() {
     }
     ++k;
   } while (k < 10);
-  if (odd != 5) return 5;
-  if (k != 10) return 6;
+  checks.fail_if("odd", (odd != 5) ? true : false);
+  checks.fail_if("k-value", (k != 10) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

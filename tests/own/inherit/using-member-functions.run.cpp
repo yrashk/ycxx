@@ -1,3 +1,5 @@
+// CHECKS: s-result s-g s-h g-result d p n p-g x-v s-s
+#include "../coverage-checks.h"
 // Member using-declarations naming base member functions ([namespace.udecl]): they join the
 // derived class's overload set (/1, [over.match.funcs.general]/4), a derived member with the
 // same parameter-type-list and qualifiers hides the base's (/11), the call's object is the base
@@ -36,7 +38,9 @@ class Priv : F { public: using F::g; };
 struct V { virtual int v(int) { return 1; } };
 struct W : V { int v(int) override { return 2; } };
 struct X : W { using V::v; int v(long) { return 3; } };  // dispatches to the final overrider
-int main() {
+using Coverage = ycxx_test::Checks<10>;
+
+static int exercise(Coverage& checks) {
   S s;
   G g;
   D<F> d;
@@ -44,15 +48,22 @@ int main() {
   X x;
   V& vr = x;
   int r = 0;
-  if (s(1) != 8 || s() != 5) r |= 1;
-  if (s.g(1) != 3 || s.g(1L) != 2) r |= 2;
-  if (s.h() != 102) r |= 4;
-  if (g(2) != 9 || g.g(1L) != 2 || g.g(1) != 3) r |= 8;
-  if (d(3) != 10 || d('c') != 9 || D<F>{}(1) != 8) r |= 16;
-  if (P<F, 0>{}(5) != 12 || P<F, 0>{}() != 0) r |= 32;
-  if (N<int>{}.g(1) != 4 || N<int>{}.g(1L) != 2) r |= 64;
-  if (p.g(1L) != 2) r |= 128;
-  if (x.v(1) != 2 || x.v(1L) != 3 || vr.v(0) != 2) r |= 256;
-  if (S::s(1) != 30) r |= 512;
+  if (checks.fail_if("s-result", bool(s(1) != 8 || s() != 5))) r |= 1;
+  if (checks.fail_if("s-g", bool(s.g(1) != 3 || s.g(1L) != 2))) r |= 2;
+  if (checks.fail_if("s-h", bool(s.h() != 102))) r |= 4;
+  if (checks.fail_if("g-result", bool(g(2) != 9 || g.g(1L) != 2 || g.g(1) != 3))) r |= 8;
+  if (checks.fail_if("d", bool(d(3) != 10 || d('c') != 9 || D<F>{}(1) != 8))) r |= 16;
+  if (checks.fail_if("p", bool(P<F, 0>{}(5) != 12 || P<F, 0>{}() != 0))) r |= 32;
+  if (checks.fail_if("n", bool(N<int>{}.g(1) != 4 || N<int>{}.g(1L) != 2))) r |= 64;
+  if (checks.fail_if("p-g", bool(p.g(1L) != 2))) r |= 128;
+  if (checks.fail_if("x-v", bool(x.v(1) != 2 || x.v(1L) != 3 || vr.v(0) != 2))) r |= 256;
+  if (checks.fail_if("s-s", bool(S::s(1) != 30))) r |= 512;
   return r;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

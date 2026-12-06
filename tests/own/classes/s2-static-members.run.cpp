@@ -1,3 +1,5 @@
+// CHECKS: a-take d-take a-number ticket-issued a-issued d-available d-take-101 b-issued arr
+#include "../coverage-checks.h"
 // δ s2 (#86): static data members with an out-of-class definition, `static constexpr` members,
 // static member functions called as `S::f()` and through an object, static members used
 // from non-static member functions, one static shared by all objects
@@ -22,20 +24,29 @@ int Ticket::issued = 0;
 
 static_assert(Ticket::limit == 3);
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
   Ticket a, b, c, d;
-  if (!a.take() || !b.take() || !c.take()) return 1;
-  if (d.take()) return 2;
-  if (a.number != 100 || c.number != 102) return 3;
-  if (Ticket::issued != 3) return 4;
-  if (a.issued != 3) return 5;  // the same object through any instance
+  checks.fail_if("a-take", (!a.take() || !b.take() || !c.take()) ? true : false);
+  checks.fail_if("d-take", (d.take()) ? true : false);
+  checks.fail_if("a-number", (a.number != 100 || c.number != 102) ? true : false);
+  checks.fail_if("ticket-issued", (Ticket::issued != 3) ? true : false);
+  checks.fail_if("a-issued", (a.issued != 3) ? true : false);  // the same object through any instance
   Ticket::issued = 1;
-  if (!d.available() || !Ticket::available()) return 6;
-  if (!d.take() || d.number != 101) return 7;
+  checks.fail_if("d-available", (!d.available() || !Ticket::available()) ? true : false);
+  checks.fail_if("d-take-101", (!d.take() || d.number != 101) ? true : false);
   int* p = &Ticket::issued;
   *p = 0;
-  if (b.issued != 0) return 8;
+  checks.fail_if("b-issued", (b.issued != 0) ? true : false);
   int arr[Ticket::limit] = {};
-  if (arr[Ticket::limit - 1] != 0) return 9;
+  checks.fail_if("arr", (arr[Ticket::limit - 1] != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: a p
+#include "../coverage-checks.h"
 // A lambda in the initializer of a class template's static data member (#338): each
 // specialization, instantiated when the member is used, has its own closure type ([temp.inst]/3).
 template <class T>
@@ -40,8 +42,19 @@ struct Lazy {
 static_assert(A<int>::m == 0 && Limits<int>::max == 2147483647 && Limits<signed char>::max == 127);
 static_assert(Limits<signed char>::min == -128 && F<int>::f(2) == 3 && F<int>::g == 4);
 static_assert(P<int*>::m == 4 && P<char*>::g(1) == 2 && P<long>::m == 77 && Lazy<int>::good == 1);
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   long one = 1;
-  if (A<int>::m != 0 || F<long>::f(one) != 2 || F<short>::h != 7 || F<int>::g != 4) return 1;
-  return P<char*>::g(int(one)) == 2 ? 0 : 2;
+  checks.fail_if("a", (A<int>::m != 0 || F<long>::f(one) != 2 || F<short>::h != 7 || F<int>::g != 4) ? true : false);
+  const int final_status = P<char*>::g(int(one)) == 2 ? 0 : 2;
+  checks.check("p", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -236,13 +236,16 @@ def run_tests(ui, args, stage, tests, ctx, results, shown_failures, interrupted,
     try:
         futs = {}
         for t in tests:
-            f = pool.submit(lambda t=t: (running.__setitem__(t.id, time.monotonic()), kinds.execute(t, ctx))[1])
-            futs[f] = t
+            named_results = {}
+            f = pool.submit(lambda t=t, named_results=named_results:
+                            (running.__setitem__(t.id, time.monotonic()),
+                             kinds.execute(t, ctx, named_results=named_results))[1])
+            futs[f] = t, named_results
         pending = set(futs)
         while pending:
             finished, pending = cf.wait(pending, timeout=0.2, return_when=cf.FIRST_COMPLETED)
             for f in finished:
-                t = futs[f]
+                t, named_results = futs[f]
                 started = running.pop(t.id, time.monotonic())
                 secs = time.monotonic() - started
                 try:
@@ -256,6 +259,8 @@ def run_tests(ui, args, stage, tests, ctx, results, shown_failures, interrupted,
                 err = summary_error(code, output)
                 results[t.id] = {'name': t.id, 'code': code, 'secs': round(secs, 3), 'steps': steps,
                                  'error': err, 'output': output, 'stage': stage, 'kind': t.kind, 'link': ''}
+                if named_results:
+                    results[t.id]['checks'] = named_results
                 good = code in accepted(args)
                 ok = ok and good
                 if not good:

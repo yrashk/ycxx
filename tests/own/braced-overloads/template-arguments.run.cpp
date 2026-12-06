@@ -1,3 +1,5 @@
+// CHECKS: take count-3 count-ref sum first pick which count-2 scalar
+#include "../coverage-checks.h"
 // [temp.deduct.call]/1: a braced-init-list argument is a non-deduced context, except that a
 // std::initializer_list<P'> parameter deduces P' from each element. The specialization then
 // converts the list as a non-template would ([over.ics.list]/5, /9, /10) (#329, #231).
@@ -29,15 +31,24 @@ int which(long) { return 2; }
 int scalar(const int& r) { return r; }
 int scalar(long, long) { return -1; }
 
-int main() {
-  if (take<int>({}) != 1 || take<Plain>({}) != 1 || take<int>({3}) != 1) return 1;
-  if (count({1, 2, 3}) != 3) return 2;
-  if (count_ref({'a', 'b'}) != 20) return 3;
-  if (sum({1.5, 2.5}) != 4.0) return 4;
-  if (first(1, {2}) != 2) return 5;
-  if (pick({1, 2}) != 2) return 6;
-  if (which({1}) != 1) return 7;
-  if (count<long>({1, 2}) != 2) return 8;
-  if (scalar({}) != 0 || scalar({4}) != 4) return 9;
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("take", (take<int>({}) != 1 || take<Plain>({}) != 1 || take<int>({3}) != 1) ? true : false);
+  checks.fail_if("count-3", (count({1, 2, 3}) != 3) ? true : false);
+  checks.fail_if("count-ref", (count_ref({'a', 'b'}) != 20) ? true : false);
+  checks.fail_if("sum", (sum({1.5, 2.5}) != 4.0) ? true : false);
+  checks.fail_if("first", (first(1, {2}) != 2) ? true : false);
+  checks.fail_if("pick", (pick({1, 2}) != 2) ? true : false);
+  checks.fail_if("which", (which({1}) != 1) ? true : false);
+  checks.fail_if("count-2", (count<long>({1, 2}) != 2) ? true : false);
+  checks.fail_if("scalar", (scalar({}) != 0 || scalar({4}) != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

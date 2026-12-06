@@ -1,3 +1,5 @@
+// CHECKS: r-value offset
+#include "../coverage-checks.h"
 // ι (#300): constexpr functions with default arguments (constructors and member functions are in
 // constexpr-class.run.cpp),
 // evaluated in constant expressions; a default naming a constexpr variable and calling another
@@ -20,8 +22,18 @@ static_assert(offset(1, 1) == 2);
 int buffer[scale(1, 4)];  // a default-using call can also be an array bound
 static_assert(sizeof(buffer) == 4 * sizeof(int));
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   constexpr int r = scale(3);
-  if (r != 30) return 1;
-  if (offset() != 10) return 2;
+  checks.fail_if("r-value", (r != 30) ? true : false);
+  checks.fail_if("offset", (offset() != 10) ? true : false);
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

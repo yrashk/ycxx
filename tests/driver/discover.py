@@ -19,7 +19,8 @@ KINDS = {  # file suffix -> kind
 SUITE_STAGE = {'draft': 'core', 'own': 'core', 'diff': 'wider', 'incremental': 'wider'}
 NOT_SUITES = {'driver', 'features', 'bootstrap'}  # bootstrap: #4's toolchain smoke test, run by tools/build
 
-DIRECTIVE = re.compile(r'^\s*//\s*(REQUIRES|XFAIL|FLAGS|TIMEOUT|EXIT|STDOUT|PP-COMPARE|PP-EXPECT|PP-MODULES|'
+DIRECTIVE = re.compile(r'^\s*//\s*(REQUIRES|XFAIL|FLAGS|TIMEOUT|EXIT|STDOUT|CHECKS|STDOUT-CHECKS|PP-COMPARE|'
+                       r'PP-EXPECT|PP-MODULES|CHECK-XFAIL|EXIT-CHECK|'
                        r'DRAFT-PART|DRAFT-UNIT|DRAFT-DIAGNOSTICS|ORACLE|DIFF|ACTION|MAIN|TIER|PEER|PEER-WITH|PARITY):(.*)$')
 PP_EXPECT = re.compile(r'^\s*//\s*PP-EXPECT:')
 # An expected error: `//! error` on its line, `//! error@+1` / `@-2` relative, `@12` absolute,
@@ -44,6 +45,42 @@ class Test:
     def one(self, key, default=None):
         v = self.directives.get(key)
         return v[-1] if v else default
+
+    def check_groups(self, host=None):
+        modes = [key for key in ('CHECKS', 'STDOUT-CHECKS') if key in self.directives]
+        if not modes:
+            if 'EXIT-CHECK' in self.directives:
+                raise ValueError('EXIT-CHECK needs CHECKS')
+            return ()
+        if len(modes) != 1:
+            raise ValueError('use CHECKS or STDOUT-CHECKS')
+        if self.kind != 'run' or self.suite != 'own' or 'DRAFT-UNIT' in self.directives:
+            raise ValueError('named checks require a standalone own/ runtime test')
+        groups, names = [], set()
+        for spec in ' '.join(self.directives[modes[0]]).split():
+            spec, host_separator, only = spec.partition('@')
+            if host_separator and (modes[0] != 'CHECKS'
+                                   or not re.fullmatch(r'(?:(?:linux|darwin)-)?(?:x86_64|arm64)', only)):
+                raise ValueError('only CHECKS accepts a host or architecture after @')
+            check, separator, count = spec.partition('*')
+            if separator and (modes[0] != 'STDOUT-CHECKS' or not count.isdecimal() or int(count) < 1):
+                raise ValueError('only STDOUT-CHECKS accepts a positive line count after *')
+            if check in names or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', check):
+                raise ValueError('CHECKS requires unique lower-case names separated by spaces')
+            names.add(check)
+            if host is None or not only or host == only or host.partition('-')[2] == only:
+                groups.append((check, int(count) if separator else 1))
+        if not names:
+            raise ValueError('CHECKS requires unique lower-case names separated by spaces')
+        if 'EXIT-CHECK' in self.directives:
+            exits = self.directives['EXIT-CHECK']
+            if (modes[0] != 'CHECKS' or len(exits) != 1 or exits[0] not in names
+                    or (exits[0], 1) not in groups):
+                raise ValueError('EXIT-CHECK must name one applicable CHECKS result')
+        return tuple(groups)
+
+    def named_checks(self, host=None):
+        return tuple(name for name, _ in self.check_groups(host))
 
 
 def kind_of(path):

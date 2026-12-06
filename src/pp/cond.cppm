@@ -13,7 +13,7 @@ export namespace ycxx::pp {
 
 class Condition {
 public:
-  using Report = std::function<void(const PTok&, lex::LexDiag)>;
+  using Report = std::function<void(const PTok&, lex::LexDiag, u64, u64)>;
 
   Condition(std::span<const PTok> toks, const Spellings& s, bool char_signed, Report report)
       : toks_(toks), s_(&s), char_signed_(char_signed), report_(std::move(report)) {}
@@ -40,7 +40,7 @@ public:
 
 private:
   std::nullopt_t fail(const PTok& at, lex::LexDiag d) {
-    if (!failed_) report_(at, d);
+    if (!failed_) report_(at, d, 0, 0);
     failed_ = true;
     return std::nullopt;
   }
@@ -189,8 +189,9 @@ private:
     lex::Tables tables;
     if (l.ud_suffix != lex::no_name) return fail(t, lex::LexDiag::cond_bad_token);
     bool bad = false;
-    Tk k = lex::classify_number(l, tables, [&](u32, lex::LexDiag d, u64, u64) {
-      if (!bad) report_(t, d);
+    Tk k = lex::classify_number(l, tables, [&](u32, lex::LexDiag d, u64 a, u64 b) {
+      if (d == lex::LexDiag::float_out_of_range) d = lex::LexDiag::cond_float_out_of_range;
+      if (!bad) report_(t, d, a, b);
       bad = true;
     });
     if (bad) {
@@ -210,7 +211,7 @@ private:
     bool bad = false;
     lex::evaluate_char(l, [&](u32, lex::LexDiag d, u64, u64) {
       if (lex::message_of(d).severity == lex::Severity::error) {
-        if (!bad) report_(t, d);
+        if (!bad) report_(t, d, 0, 0);
         bad = true;
       }
     });

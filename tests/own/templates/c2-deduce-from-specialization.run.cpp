@@ -1,3 +1,5 @@
+// CHECKS: get-3 get-4-l addr l-v kind-1 kind-2 kind-3 inner pair-kinds depth-1 depth-2
+#include "../coverage-checks.h"
 // ζ c2 (#88): function templates deduce their parameters from a class template specialization
 // in the argument's type: T from const Box<T>&, from Box<T>*, from a nested Box<Box<T>>&, two
 // parameters from Pair<T, U>&, and partial ordering prefers the more specialized
@@ -39,23 +41,32 @@ int depth(Box<T>&) { return 1; }
 template<class T>
 int depth(Box<Box<T>>&) { return 2; }
 
-int main() {
+using Coverage = ycxx_test::Checks<11>;
+
+static int exercise(Coverage& checks) {
   Box<int> a{3};
-  if (get(a) != 3) return 1;
+  checks.fail_if("get-3", (get(a) != 3) ? true : false);
   Box<long> l{4L};
-  if (get(l) != 4L) return 2;
-  if (addr(&a) != &a.v) return 3;
+  checks.fail_if("get-4-l", (get(l) != 4L) ? true : false);
+  checks.fail_if("addr", (addr(&a) != &a.v) ? true : false);
   *addr(&l) = 9L;
-  if (l.v != 9L) return 4;
+  checks.fail_if("l-v", (l.v != 9L) ? true : false);
   Box<char> c{'c'};
-  if (kind(a) != 1) return 5;
-  if (kind(l) != 2) return 6;
-  if (kind(c) != 3) return 7;
+  checks.fail_if("kind-1", (kind(a) != 1) ? true : false);
+  checks.fail_if("kind-2", (kind(l) != 2) ? true : false);
+  checks.fail_if("kind-3", (kind(c) != 3) ? true : false);
   Box<Box<int>> bb{{8}};
-  if (inner(bb) != 8) return 8;
+  checks.fail_if("inner", (inner(bb) != 8) ? true : false);
   Pair<long, char> p{1L, 'x'};
-  if (pair_kinds(p) != 23) return 9;
-  if (depth(a) != 1) return 10;
-  if (depth(bb) != 2) return 11;
+  checks.fail_if("pair-kinds", (pair_kinds(p) != 23) ? true : false);
+  checks.fail_if("depth-1", (depth(a) != 1) ? true : false);
+  checks.fail_if("depth-2", (depth(bb) != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

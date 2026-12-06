@@ -1,3 +1,5 @@
+// CHECKS: b-m-v d-v f-t-v
+#include "../../coverage-checks.h"
 // [class.copy.ctor]/7 (#244): the implicit copy constructor of a class takes `X&` when a base or
 // member can only be copied from a non-const lvalue, and copies through that subobject's copy.
 struct M {
@@ -9,12 +11,30 @@ struct X { M m; X() {} };
 struct Y : M { int k = 3; };
 template <class T> struct Z { T t; };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   X a;
-  if (X b(a); b.m.v != 1) return 1;
+  {
+    X b(a);
+    checks.fail_if("b-m-v", (b.m.v != 1) ? true : false);
+  }
   Y c;
-  if (Y d(c); d.v != 1 || d.k != 3) return 2;
+  {
+    Y d(c);
+    checks.fail_if("d-v", (d.v != 1 || d.k != 3) ? true : false);
+  }
   Z<M> e;
-  if (Z<M> f(e); f.t.v != 1) return 3;
+  {
+    Z<M> f(e);
+    checks.fail_if("f-t-v", (f.t.v != 1) ? true : false);
+  }
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

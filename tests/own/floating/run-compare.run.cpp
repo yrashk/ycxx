@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: less-than greater-than equality
 // [expr.rel], [expr.eq], [expr.arith.conv]: run-time comparisons of floats with doubles and of
 // integers with floating values, after the usual arithmetic conversions.
 // STDOUT: 0 1 1 1

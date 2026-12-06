@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: initializer-output zero-and-value-initialization explicit-initializers
 // #649 [expr.new]/9, [expr.delete], [dcl.init.general]/9: scalar arrays whose bound is evaluated
 // at run time, from bounds of several integer types, a constant that is not written literal
 // arithmetic, a zero bound, and a template's dependent bound. Default-initialization leaves the

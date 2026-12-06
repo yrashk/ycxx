@@ -1,3 +1,5 @@
+// CHECKS: log-3321 log-54 log-7 t-u log-0
+#include "../../coverage-checks.h"
 // #157 [class.dtor]: a defaulted destructor destroys its members in reverse order, then its bases.
 // EXIT: 0
 int log = 0;
@@ -28,16 +30,27 @@ public:
   static void use() { Closed c; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   { Whole w; }
-  if (log != 3321) return 1;
+  checks.fail_if("log-3321", (log != 3321) ? true : false);
   log = 0;
   { Two<Ends<4>, Two<int, Ends<5>>> t; }
-  if (log != 54) return 2;
+  checks.fail_if("log-54", (log != 54) ? true : false);
   log = 0;
   Closed::use();
-  if (log != 7) return 3;
+  checks.fail_if("log-7", (log != 7) ? true : false);
   log = 0;
-  { Two<int, long> t{1, 2}; if (t.u != 2) return 4; }
-  return log == 0 ? 0 : 5;
+  { Two<int, long> t{1, 2}; checks.fail_if("t-u", (t.u != 2) ? true : false); }
+  const int final_status = log == 0 ? 0 : 5;
+  checks.check("log-0", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

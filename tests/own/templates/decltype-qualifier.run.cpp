@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: lookup-through-decltype dependent-qualification alias-and-member-lookup value-and-type-members
 // A decltype-specifier before `::` ([expr.prim.id.qual], [dcl.type.decltype]), dependent or not:
 // a member type after `typename` or where a type is assumed ([temp.res.general]), and a member. (#1243)
 // STDOUT: 2 8 9 6

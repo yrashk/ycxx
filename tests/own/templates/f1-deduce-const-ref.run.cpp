@@ -1,3 +1,6 @@
+// CHECKS: cref-kind-12 cref-kind-12-2 cref-kind-12-3 cref-kind-12-4 min-ref-i min-ref-i-2
+// CHECKS: min-ref-10 length-4 length-6 total area-of
+#include "../coverage-checks.h"
 // ζ f1 (#88): deduction for a parameter of type const T&: T = int from an int lvalue, a const
 // int lvalue and an rvalue; no array-to-pointer conversion, so T and a non-type parameter are
 // deduced from an array's element type and bound; the reference binds to the argument itself
@@ -38,23 +41,32 @@ T total(const T (&a)[N]) {
 template<class T>
 int area_of(const T& s) { return s.area() + s.w; }
 
-int main() {
+using Coverage = ycxx_test::Checks<11>;
+
+static int exercise(Coverage& checks) {
   int i = 3;
   const int ci = 5;
-  if (cref_kind(i) != 12) return 1;
-  if (cref_kind(ci) != 12) return 2;
-  if (cref_kind(7) != 12) return 3;
-  if (cref_kind(i + 1) != 12) return 4;
+  checks.fail_if("cref-kind-12", (cref_kind(i) != 12) ? true : false);
+  checks.fail_if("cref-kind-12-2", (cref_kind(ci) != 12) ? true : false);
+  checks.fail_if("cref-kind-12-3", (cref_kind(7) != 12) ? true : false);
+  checks.fail_if("cref-kind-12-4", (cref_kind(i + 1) != 12) ? true : false);
   int j = 2;
-  if (&min_ref(i, j) != &j) return 5;
-  if (&min_ref(i, ci) != &i) return 6;
-  if (min_ref(10, 20) != 10) return 7;
+  checks.fail_if("min-ref-i", (&min_ref(i, j) != &j) ? true : false);
+  checks.fail_if("min-ref-i-2", (&min_ref(i, ci) != &i) ? true : false);
+  checks.fail_if("min-ref-10", (min_ref(10, 20) != 10) ? true : false);
   int arr[4] = {1, 2, 3, 4};
   const char text[6] = {'h', 'e', 'l', 'l', 'o', 0};
-  if (length(arr) != 4) return 8;
-  if (length(text) != 6) return 9;
-  if (total(arr) != 10) return 10;
+  checks.fail_if("length-4", (length(arr) != 4) ? true : false);
+  checks.fail_if("length-6", (length(text) != 6) ? true : false);
+  checks.fail_if("total", (total(arr) != 10) ? true : false);
   Rect r{3, 4};
-  if (area_of(r) != 15) return 11;
+  checks.fail_if("area-of", (area_of(r) != 15) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

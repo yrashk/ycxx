@@ -1,3 +1,5 @@
+// CHECKS: decltype-c deduced-nonnull constructible
+#include "../coverage-checks.h"
 // #2577: a pack expansion in a class template's argument list may match a parameter that is not
 // a pack ([temp.arg.general]/4, [temp.variadic]/5): `cpv<Vs...>` for `template <class F, class...
 // Vs> struct cpv` is checked once `Vs` is substituted. In a deduction guide's result
@@ -33,15 +35,24 @@ template <class... Vs>
 constexpr bool constructible(Vs...) { return true; }
 constexpr bool constructible(...) { return false; }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   cpv c(1, 2L);
   static_assert(same<decltype(c), cpv<int, long>>);
   cpv d(1);
   static_assert(same<decltype(d), cpv<int>>);
-  if (decltype(c)::size != 2) return 1;
-  if (deduced(static_cast<cpv<int, long, char>*>(nullptr)) != 3) return 2;
+  checks.fail_if("decltype-c", (decltype(c)::size != 2) ? true : false);
+  checks.fail_if("deduced-nonnull", (deduced(static_cast<cpv<int, long, char>*>(nullptr)) != 3) ? true : false);
   auto m = make(1, 'c');
   static_assert(same<decltype(m), cpv<int, char>>);
-  if (!constructible(1, 2) || constructible()) return 3;
+  checks.fail_if("constructible", (!constructible(1, 2) || constructible()) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

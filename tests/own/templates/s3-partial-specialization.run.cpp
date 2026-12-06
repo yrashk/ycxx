@@ -1,3 +1,5 @@
+// CHECKS: a-get b-null-null
+#include "../coverage-checks.h"
 // ζ s3 (#88): partial specializations of a class template (for pointers, pointers to const, and
 // arrays with the bound deduced) and of a variable template (for references, and for two equal
 // arguments): the most specialized one that matches is used, and the primary template otherwise
@@ -28,12 +30,21 @@ template<class T> constexpr int same<T, T> = 1;
 static_assert(is_lref<int&> && !is_lref<int>);
 static_assert(same<int, int> == 1 && same<int, long> == 0);
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Kind<int> a;
   Kind<int*> b;
   Kind<const char*> c;
   Kind<int[7]> d;
-  if (a.get() != 0 || b.get() != 1 || c.get() != 2 || d.get() != 7) return 1;
-  if (b.null() != nullptr) return 2;
+  checks.fail_if("a-get", (a.get() != 0 || b.get() != 1 || c.get() != 2 || d.get() != 7) ? true : false);
+  checks.fail_if("b-null-null", (b.null() != nullptr) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

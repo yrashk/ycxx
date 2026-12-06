@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: native-long-double-layout long-double-arithmetic
 // [basic.fundamental], [expr.call]/12: on Apple arm64 long double has the format of double:
 // 8 bytes, the same arithmetic results, and printf reads it with %Lg / %La.
 // REQUIRES: darwin

@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: argument-temporary-order*2 result-temporary-order*2
 // #116, from the review: a call's class result assigned to an object is a temporary destroyed at
 // the end of the full-expression ([expr.assign]/9, [class.temporary]/4); a class prvalue directly
 // initializes an object, also in parentheses and in a constructor's argument

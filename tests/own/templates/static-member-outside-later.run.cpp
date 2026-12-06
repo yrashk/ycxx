@@ -1,3 +1,5 @@
+// CHECKS: twice counter
+#include "../coverage-checks.h"
 // #256: a use before the definition outside the class instantiates it at the end of the
 // translation unit ([temp.point]/7); an explicit specialization replaces it for its arguments
 // ([temp.expl.spec]).
@@ -13,7 +15,18 @@ int twice() {
 }
 template <class T> int Counter<T>::count = 40;
 template <> int Counter<char>::count = 1;
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Counter<char>::bump();
-  return twice() == 42 && Counter<char>::count == 2 ? 0 : 1;
+  checks.check("twice", bool(twice() == 42));
+  checks.check("counter", bool(Counter<char>::count == 2));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

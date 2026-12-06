@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: truncation unsigned-conversion wide-integer-conversion narrow-conversion
 // [conv.fpint]/1: run-time conversions from double and float to signed, unsigned and 64-bit
 // integers truncate toward zero; every value here fits its destination after truncation.
 // STDOUT: 2 -2 0 0

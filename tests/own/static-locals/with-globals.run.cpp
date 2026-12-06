@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: pre-main-initialization*4 lazy-local-initialization main-completion reverse-destruction-order*4
 // ι (#291): static block variables and namespace-scope objects with static storage duration are
 // destroyed in one sequence, the reverse of the order in which their initializations completed
 // ([basic.start.term]/1). Namespace-scope variables of one translation unit are initialized in

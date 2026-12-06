@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: root-exponent-and-scaling double-rounding double-remainders float-overloads
 // [c.math], [cmath.syn]: calls of <math.h> functions taking and returning double whose results are
 // exact or correctly rounded: sqrt, pow with small integer powers, floor, ceil, trunc, round, fmod,
 // fmax, fmin and ldexp.

@@ -1,3 +1,8 @@
+// CHECKS: on-int-100 on-int-107 on-int-108 on-int-negative-1 on-char-1 on-char-26 on-char-10
+// CHECKS: on-char-negative-1 on-unsigned-1 on-unsigned-2 on-unsigned-3 on-unsigned-negative-1
+// CHECKS: on-long-1 on-long-2 on-long-3 on-long-negative-1 on-color-1 on-color-2 on-color-3
+// CHECKS: on-shape-1 on-shape-2 on-shape-3 on-shape-negative-1
+#include "../coverage-checks.h"
 // #337 (ι): switch on conditions of type int, char, unsigned, long, an unscoped and a scoped
 // enumeration ([stmt.switch]/2, /5).
 // EXIT: 0
@@ -58,29 +63,38 @@ int on_shape(Shape s) {
   return -1;
 }
 
-int main() {
-  if (on_int(0) != 100) return 1;
-  if (on_int(7) != 107) return 2;
-  if (on_int(1000000) != 108) return 3;
-  if (on_int(8) != -1) return 4;
-  if (on_char('a') != 1) return 5;
-  if (on_char('z') != 26) return 6;
-  if (on_char('\n') != 10) return 7;
-  if (on_char('b') != -1) return 8;
-  if (on_unsigned(0) != 1) return 9;
-  if (on_unsigned(4000000000u) != 2) return 10;
-  if (on_unsigned(5) != 3) return 11;
-  if (on_unsigned(6) != -1) return 12;
-  if (on_long(3) != 1) return 13;
-  if (on_long(-3) != 2) return 14;
-  if (on_long(2000000000L) != 3) return 15;
-  if (on_long(4) != -1) return 16;
-  if (on_color(Red) != 1) return 17;
-  if (on_color(Green) != 2) return 18;
-  if (on_color(Blue) != 3) return 19;
-  if (on_shape(Shape::Circle) != 1) return 20;
-  if (on_shape(Shape::Square) != 2) return 21;
-  if (on_shape(Shape::Triangle) != 3) return 22;
-  if (on_shape(static_cast<Shape>(15)) != -1) return 23;
+using Coverage = ycxx_test::Checks<23>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("on-int-100", (on_int(0) != 100) ? true : false);
+  checks.fail_if("on-int-107", (on_int(7) != 107) ? true : false);
+  checks.fail_if("on-int-108", (on_int(1000000) != 108) ? true : false);
+  checks.fail_if("on-int-negative-1", (on_int(8) != -1) ? true : false);
+  checks.fail_if("on-char-1", (on_char('a') != 1) ? true : false);
+  checks.fail_if("on-char-26", (on_char('z') != 26) ? true : false);
+  checks.fail_if("on-char-10", (on_char('\n') != 10) ? true : false);
+  checks.fail_if("on-char-negative-1", (on_char('b') != -1) ? true : false);
+  checks.fail_if("on-unsigned-1", (on_unsigned(0) != 1) ? true : false);
+  checks.fail_if("on-unsigned-2", (on_unsigned(4000000000u) != 2) ? true : false);
+  checks.fail_if("on-unsigned-3", (on_unsigned(5) != 3) ? true : false);
+  checks.fail_if("on-unsigned-negative-1", (on_unsigned(6) != -1) ? true : false);
+  checks.fail_if("on-long-1", (on_long(3) != 1) ? true : false);
+  checks.fail_if("on-long-2", (on_long(-3) != 2) ? true : false);
+  checks.fail_if("on-long-3", (on_long(2000000000L) != 3) ? true : false);
+  checks.fail_if("on-long-negative-1", (on_long(4) != -1) ? true : false);
+  checks.fail_if("on-color-1", (on_color(Red) != 1) ? true : false);
+  checks.fail_if("on-color-2", (on_color(Green) != 2) ? true : false);
+  checks.fail_if("on-color-3", (on_color(Blue) != 3) ? true : false);
+  checks.fail_if("on-shape-1", (on_shape(Shape::Circle) != 1) ? true : false);
+  checks.fail_if("on-shape-2", (on_shape(Shape::Square) != 2) ? true : false);
+  checks.fail_if("on-shape-3", (on_shape(Shape::Triangle) != 3) ? true : false);
+  checks.fail_if("on-shape-negative-1", (on_shape(static_cast<Shape>(15)) != -1) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

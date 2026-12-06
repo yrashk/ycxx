@@ -1,3 +1,6 @@
+// CHECKS: both-s one-s sized-s aligned-s cast-p unqualified-p-n allocated-n nothrow-b negated-b
+// CHECKS: self
+#include "../coverage-checks.h"
 // #2598 [dcl.ambig.res], [dcl.decl.general]: `T(static_cast<U>(e))` and the like cannot be a
 // parameter declaration, since no declarator begins with these keywords or with `!`, so
 // `md v(month(static_cast<unsigned>(m)))` declares an object, not a function.
@@ -44,29 +47,40 @@ struct Self {
 
 int no_throw() noexcept { return 0; }
 
-int main() {
+using Coverage = ycxx_test::Checks<10>;
+
+static int exercise(Coverage& checks) {
   int m = 1, d = 2;
   const md both(month(static_cast<unsigned>(m)), day(static_cast<unsigned>(d)));
-  if (both.s != 3) return 1;
+  checks.fail_if("both-s", (both.s != 3) ? true : false);
   md one(month(static_cast<unsigned>(m)));
-  if (one.s != 1) return 2;
+  checks.fail_if("one-s", (one.s != 1) ? true : false);
   md sized(month(sizeof m));
-  if (sized.s != sizeof(int)) return 3;
+  checks.fail_if("sized-s", (sized.s != sizeof(int)) ? true : false);
   md aligned(month(alignof(double)));
-  if (aligned.s != alignof(double)) return 4;
+  checks.fail_if("aligned-s", (aligned.s != alignof(double)) ? true : false);
 
   const Derived object;
   const Base* base = &object;
   Ptr cast(Ptr(static_cast<const Derived*>(base)));
-  if (cast.p != base) return 5;
+  checks.fail_if("cast-p", (cast.p != base) ? true : false);
   Ptr unqualified(Ptr(const_cast<Base*>(base)));
-  if (unqualified.p->n != 9) return 6;
+  checks.fail_if("unqualified-p-n", (unqualified.p->n != 9) ? true : false);
 
   Count allocated(Count(new int(7)));
-  if (allocated.n != 7) return 7;
+  checks.fail_if("allocated-n", (allocated.n != 7) ? true : false);
   Flag nothrow(Flag(noexcept(no_throw())));
-  if (!nothrow.b) return 8;
+  checks.fail_if("nothrow-b", (!nothrow.b) ? true : false);
   Flag negated(Flag(!m));
-  if (negated.b) return 9;
-  return Self{}.own() == 4 ? 0 : 10;
+  checks.fail_if("negated-b", (negated.b) ? true : false);
+  const int final_status = Self{}.own() == 4 ? 0 : 10;
+  checks.check("self", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

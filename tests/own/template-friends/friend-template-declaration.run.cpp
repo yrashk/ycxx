@@ -1,3 +1,5 @@
+// CHECKS: ops-get same ops-use-facet ops-has-facet peek p-value
+#include "../coverage-checks.h"
 // [temp.friend]/1, [class.friend]/2: a friend declaration of a function template of the
 // namespace, without a definition, in a class or in a class template's specialization, names the
 // template the namespace declares with that head and signature ([temp.over.link]), before or after
@@ -62,16 +64,25 @@ bool operator==(const It<U>& a, const It<U>& b) { return a.v == b.v; }
 
 static_assert(noexcept(ops::get<0>(ops::Box<int>{})));
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
     ops::Box<int, char> b;
-    if (ops::get<0>(b) != 7) return 1;
+    checks.fail_if("ops-get", (ops::get<0>(b) != 7) ? true : false);
     ops::Box<int> x, y;
-    if (!same(x, y)) return 2;
+    checks.fail_if("same", (!same(x, y)) ? true : false);
     ops::Locale l;
-    if (ops::use_facet<int>(l) != 4) return 3;
-    if (!ops::has_facet<int>(l)) return 4;
-    if (peek(ops::Cell<int>{}, 1) != 3) return 5;
+    checks.fail_if("ops-use-facet", (ops::use_facet<int>(l) != 4) ? true : false);
+    checks.fail_if("ops-has-facet", (!ops::has_facet<int>(l)) ? true : false);
+    checks.fail_if("peek", (peek(ops::Cell<int>{}, 1) != 3) ? true : false);
     It<int> p{1}, q{1};
-    if (!(p == q)) return 6;
+    checks.fail_if("p-value", (!(p == q)) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

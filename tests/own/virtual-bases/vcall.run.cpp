@@ -1,3 +1,5 @@
+// CHECKS: call-x-11 call-x-205 w-x call-a0 w2-a0 call-np call-f1 yb-y
+#include "../coverage-checks.h"
 // #1780 Itanium C++ ABI §2.5.3, §3.2.3: virtual calls through every base of hierarchies whose
 // virtual bases have nonvirtual dynamic bases of their own. Each call through a base whose
 // final overrider is elsewhere goes through a thunk: `Th`, `Tv0_n<v>_`, or `Tvn<k>_n<v>_` for a
@@ -61,22 +63,31 @@ int call_n(N& o) { return o.n() * 10000 + o.np(); }
 int call_f1(F1& o) { return o.f(); }
 int call_f2(F2& o) { return o.f() * 10000 + o.g(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   int r = 0;
   M m;
-  if (call_x(m) != 11 || call_y(m) != 22 || call_z(m) != 32 || call_vf(m) != 43) r |= 1;
+  if (checks.fail_if("call-x-11", bool(call_x(m) != 11 || call_y(m) != 22 || call_z(m) != 32 || call_vf(m) != 43))) r |= 1;
   W w;
-  if (call_x(w) != 205 || call_y(w) != 105 || call_z(w) != 32 || call_vf(w) != 43) r |= 2;
-  if (w.x() != 205 || w.y() != 105 || w.z() != 32 || w.vf() != 43) r |= 4;
+  if (checks.fail_if("call-x-205", bool(call_x(w) != 205 || call_y(w) != 105 || call_z(w) != 32 || call_vf(w) != 43))) r |= 2;
+  if (checks.fail_if("w-x", bool(w.x() != 205 || w.y() != 105 || w.z() != 32 || w.vf() != 43))) r |= 4;
   W2 w2;
-  if (call_a0(w2) != 510 || call_a1(w2) != 119 || call_p(w2) != 3100510 || call_v(w2) != 4100119) r |= 8;
-  if (w2.a0() != 510 || w2.a1() != 119 || w2.p() != 310 || w2.v() != 410) r |= 16;
+  if (checks.fail_if("call-a0", bool(call_a0(w2) != 510 || call_a1(w2) != 119 || call_p(w2) != 3100510 || call_v(w2) != 4100119))) r |= 8;
+  if (checks.fail_if("w2-a0", bool(w2.a0() != 510 || w2.a1() != 119 || w2.p() != 310 || w2.v() != 410))) r |= 16;
   W3 w3;
-  if (call_np(w3) != 615 || call_n2(w3) != 815 || call_n(w3) != 7150615 || call_x(w3) != 11) r |= 32;
+  if (checks.fail_if("call-np", bool(call_np(w3) != 615 || call_n2(w3) != 815 || call_n(w3) != 7150615 || call_x(w3) != 11))) r |= 32;
   WF wf;
-  if (call_f1(wf) != 1019 || call_f2(wf) != 10190917 || wf.f() != 1019 || wf.g() != 917) r |= 64;
+  if (checks.fail_if("call-f1", bool(call_f1(wf) != 1019 || call_f2(wf) != 10190917 || wf.f() != 1019 || wf.g() != 917))) r |= 64;
   V& vb = w;
   Y& yb = vb;
-  if (yb.y() != 105 || vb.x() != 205) r |= 128;
+  if (checks.fail_if("yb-y", bool(yb.y() != 105 || vb.x() != 205))) r |= 128;
   return r;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

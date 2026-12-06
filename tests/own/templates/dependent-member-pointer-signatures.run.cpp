@@ -1,3 +1,5 @@
+// CHECKS: classify-1 classify-2 classify-3 classify-3-2
+#include "../coverage-checks.h"
 // Substituted member-pointer predicates select distinct pointer overloads (#209).
 // EXIT: 0
 template<bool, bool, bool> struct Tag {};
@@ -23,14 +25,19 @@ template<class T> int classify() {
   return select(argument);
 }
 
-int main() {
-  if (classify<Data>() != 1)
-    return 1;
-  if (classify<Method>() != 2)
-    return 2;
-  if (classify<Ordinary>() != 3)
-    return 3;
-  if (classify<Method&>() != 3)
-    return 4;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("classify-1", (classify<Data>() != 1) ? true : false);
+  checks.fail_if("classify-2", (classify<Method>() != 2) ? true : false);
+  checks.fail_if("classify-3", (classify<Ordinary>() != 3) ? true : false);
+  checks.fail_if("classify-3-2", (classify<Method&>() != 3) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
