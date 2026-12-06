@@ -488,7 +488,9 @@ def policy_budget(env):
         report = reports[0]
         assert all(result == report for result in reports), reports
         assert report.startswith(f'{location}: error: contract allows at most 1 use') and headline in report, report
-        assert all(detail in report for detail in evidence) and underline in report, report
+        column = int(location.rsplit(':', 1)[1])
+        marker = f'    | {" " * (column - 1)}{underline}'
+        assert all(detail in report for detail in evidence) and marker in report.splitlines(), report
         assert 'budget.cpp:6:3: note: the limit comes from this effect contract' in report, report
         assert f'help: {help_text}' in report and '\x1b' not in report, report
         status, output = terminal(env, ['-fsyntax-only', *flags, unit.name])

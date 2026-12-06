@@ -389,10 +389,12 @@ def main(ycxx):
         def budget_is_visible(out):
             panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
             details = ' '.join(line.strip() for line in plain_lines(panes))
+            column = int(location.rsplit(':', 1)[1])
+            marker = f'| {" " * (column - 1)}{underline}'
             return ('allows at most 1 use' in details and headline in details
                     and all(label in details for label in evidence)
                     and any('\x1b[1;31m' in line and location in line for line in panes)
-                    and any('\x1b[1;31m' in line and underline in line for line in panes)
+                    and any('\x1b[1;31m' in line and SGR.sub('', line).strip() == marker for line in panes)
                     and any('\x1b[1;36m' in line and 'limit comes from this effect contract' in line for line in panes)
                     and any('\x1b[1;32m' in line and help_text in line for line in panes))
 
@@ -413,12 +415,23 @@ def main(ycxx):
 
         def missing_limit_is_visible(out):
             panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
-            details = ' '.join(line.strip() for line in plain_lines(panes))
+            lines = [line.strip() for line in plain_lines(panes)]
+            details = ' '.join(lines)
+            def annotated_excerpt(excerpt, marker, color, note=None):
+                return any(lines[i] == excerpt and lines[i + 1] == marker and color in panes[i + 1]
+                           and (note is None or (lines[i - 1] == note and color in panes[i - 1]))
+                           for i in range(1, len(lines) - 1))
+
             return ("'send' declares no limit" in details
                     and any('\x1b[1;31m' in line and 'missing-limit.cpp:3:10' in line for line in panes)
-                    and any('\x1b[1;36m' in line and 'missing-limit.cpp:2:3' in line for line in panes)
-                    and any('\x1b[1;36m' in line and 'uncapped.hpp:6:3' in line for line in panes)
-                    and any('\x1b[1;32m' in line and 'help:' in line for line in panes))
+                    and annotated_excerpt('3 |   return send(n);', '|          ^~~~~~~', '\x1b[1;31m')
+                    and annotated_excerpt('2 | [[=fx::contract<One>{}]] int run(int n) noexcept {', '|   ^', '\x1b[1;36m',
+                                          'missing-limit.cpp:2:3: note: the limit comes from this effect contract')
+                    and annotated_excerpt('6 | [[=fx::trusted_contract<Unbounded>{}]] int send(int) noexcept;',
+                                          '|   ^', '\x1b[1;36m',
+                                          "uncapped.hpp:6:3: note: the called function's contract lists this effect without a per-call limit")
+                    and any('\x1b[1;32m' in line and 'help: declare a finite limit on the called function' in line
+                            for line in panes))
 
         check(t.read_until(missing_limit_is_visible, timeout=15),
               f'caller and callee contracts are shown in the budget trace: {plain_lines(t.last_frame())}')
