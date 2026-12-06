@@ -735,7 +735,8 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
   auto ops = body_.operands_of(n);
   auto imms = body_.imms_of(n);
   const auto& nd = body_.node(n);
-  if (op != Op::call && op != Op::call_ind && !is_invoke(op) && op != Op::ret && op != Op::br && op != Op::cond_br &&
+  if (op != Op::call && op != Op::call_ind && !is_invoke(op) && op != Op::ret && op != Op::tail_call_ind && op != Op::br &&
+      op != Op::cond_br &&
       ((nd.nres && x87(body_.result(n, nd.nres - 1))) || std::ranges::any_of(ops, [&](ValueId v) { return x87(v); })))
     return x87_node(n);
   auto two = [&](std::initializer_list<std::uint8_t> opcode) {
@@ -1086,8 +1087,26 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
       frame_row(FrameState::entry);
       e_.emit({0xc3});  // ret
       return {};
+    case Op::tail_call_ind:
+      // The callee in R11, which no argument uses (AMD64 psABI §3.2.3), and the argument in RDI;
+      // then this frame is released as `ret` releases it and control jumps to the callee, which
+      // returns to this function's caller.
+      read(ops[1], r11);
+      read(ops[2], rdi);
+      e_.emit({0xc9});  // leave
+      frame_row(FrameState::entry);
+      e_.emit({0x41, 0xff, 0xe3});  // jmp r11 (Intel SDM vol. 2: FF /4)
+      return {};
     case Op::compiler_memory_barrier:
       return {};
+    case Op::frame_address:
+    case Op::return_address:
+      // RBP points at the frame record: the caller's RBP, then the return address (System V
+      // AMD64 ABI §3.2.2). Each level follows a saved RBP.
+      e_.move(rax, rbp);
+      for (std::uint64_t level = 0; level < imms[0]; ++level) e_.load(rax, rax, 0, 8);
+      if (op == Op::return_address) e_.load(rax, rax, 8, 8);
+      break;
     case Op::int3:
       e_.emit({0xcc});  // INT3 (Intel SDM vol. 2)
       return {};
