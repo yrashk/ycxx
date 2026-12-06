@@ -1292,6 +1292,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   narrowing it, and clamp the chunk end before the body. A short loop with an `INT_MAX` chunk
   and several workers exercises the bound without a long-running test. Learned on #2746.
 
+- **A watch request and its child can display the same report through different paths.** The
+  request pane combines build diagnostics, tool output, a status line, and watched files.
+  - Do: keep diagnostics separate from tool output and apply their colors after wrapping.
+    Keep the owning child navigable and verify both presentations after a live edit.
+  - Learned on #2805.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
@@ -3719,9 +3725,3 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: name the offending character, point to the opening quote, and show a supported escape
     when one exists. Check the same placed report in the terminal and the owning trace event.
   - Learned on #2789.
-
-- **A watch request and its child can display the same report through different paths.** The
-  request pane combines build diagnostics, tool output, a status line, and watched files.
-  - Do: keep diagnostics separate from tool output and apply their colors after wrapping.
-    Keep the owning child navigable and verify both presentations after a live edit.
-  - Learned on #2805.
