@@ -2094,6 +2094,30 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template argument, #2616), file that gap and rewrite the test the way the library spells it.
   - Learned on #297.
 
+- **A partial feature can pick a different overload without any error.** The first version of
+  inherited constructors added only the nominated base's own constructors. `struct C : B { using
+  B::B; }` with `B : A { using A::A; B(long); }` compiled, and `C(1)` silently ran `B(long)`
+  instead of `A(int)`, which B inherits. Only the draft example with two inheritance paths
+  showed that the base's inherited constructors are among those it names. The symbol names
+  had the same problem: precomputing `CI1 1B` as a string hid the base from the substitution
+  table, and that only showed in a signature that names the base again (`B(B*, int)` is
+  `CI11BEPS0_i` for GCC).
+  - Review then found the /9 exclusion inverted. A copy ran a forwarding template, and only a
+    run-time test that recorded which constructor ran could show it. The draft example was an
+    accept test that passed for an unrelated reason.
+  - Do: for a feature that adds overload candidates, run each draft example of its clauses and a
+    case where two candidates differ only by conversion, and check at run time which one ran, not
+    just that it compiles. Test each rule that removes candidates from both sides: one case it
+    removes and one it keeps. Check the other initialization forms too (copy-initialization, a
+    by-value argument, a return). For a new name component, probe a signature that repeats it,
+    with a namespaced and a template base, in every `-fcompat` mode.
+  - The second review found that a derived constructor template with other constraints hid the
+    base's: hiding used the helper that partial ordering uses, which ignores constraints. Do:
+    decide hiding and correspondence by the identity redeclarations use (`EntityRec::head` and
+    `constraints`), never a looser helper. Test both sides: a different type-constraint or
+    requires-clause keeps the base's template, and the same ones hide it.
+  - Learned on #308.
+
 - **A new conversion rule must reach every implicit conversion, not only `convert`.** #2302 made
   a lower-rank floating conversion explicit-only in `Sema::convert` and `Sema::ics`. Compound
   assignment converts only its right operand to the computation type and never converted the
