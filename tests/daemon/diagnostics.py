@@ -467,11 +467,20 @@ def policy_ownership_control(env):
         return report['params']['diagnostics']
 
     owner = "affine resource 'p' may still be live when verification stops"
+
+    def editor_report(version, text, headline, shift=0):
+        [finding] = diagnostics(version)
+        assert finding['code'] == 'policy.ownership' and headline in finding['message'], finding
+        assert finding['range'] == {
+            'start': {'line': 4 + shift, 'character': 2},
+            'end': {'line': 4 + shift, 'character': 2 + len(text)},
+        }, finding
+        [note] = finding['relatedInformation']
+        assert note['message'] == owner and note['location']['uri'] == unit.as_uri(), note
+        assert note['location']['range']['start']['line'] == 3 + shift, note
+
     for version, (text, construct, statement) in enumerate(OWNERSHIP_CONTROL_CASES, 1):
         source = ownership_control_source(statement)
-        # Move the last construct and its owner declaration to exercise cached source locations.
-        shift = int(version == len(OWNERSHIP_CONTROL_CASES))
-        source = '\n' * shift + source
         unit.write_text(source)
         headline = f'ownership checking cannot verify resource lifetimes across {construct}'
         status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
@@ -480,7 +489,7 @@ def policy_ownership_control(env):
                    if event.get('kind') == 'Build' and event.get('errors')]
         report = build['errors']
         marker = '^' + '~' * (len(text) - 1)
-        assert f'ownership-control.cpp:{5 + shift}:3: error: {headline}' in report, report
+        assert f'ownership-control.cpp:5:3: error: {headline}' in report, report
         assert f'|   {marker}\n' in report and owner in report and 'help: ' in report, report
         assert '\x1b' not in report, report
         status, colored = terminal(env, arguments)
@@ -492,20 +501,28 @@ def policy_ownership_control(env):
             editor.open(unit, source)
         else:
             editor.change(unit, source, version)
-        [finding] = diagnostics(version)
-        assert finding['code'] == 'policy.ownership' and headline in finding['message'], finding
-        assert finding['range'] == {
-            'start': {'line': 4 + shift, 'character': 2},
-            'end': {'line': 4 + shift, 'character': 2 + len(text)},
-        }, finding
-        [note] = finding['relatedInformation']
-        assert note['message'] == owner and note['location']['uri'] == unit.as_uri(), note
-        assert note['location']['range']['start']['line'] == 3 + shift, note
+        editor_report(version, text, headline)
 
-    cleared = len(OWNERSHIP_CONTROL_CASES) + 1
+    # A layout-only edit moves both ranges without changing the finding.
+    editor.change(unit, '\n' + source, version + 1)
+    editor_report(version + 1, text, headline, shift=1)
+    cleared = version + 2
     editor.change(unit, ownership_control_source('if (n) inspect(p);'), cleared)
     assert diagnostics(cleared) == []
     assert editor.finish() == 0
+
+    spent = ownership_control_source(OWNERSHIP_CONTROL_CASES[0][2]).replace('  inspect(p);\n', '')
+    spent = spent.replace('  auto p = issue();\n', '  auto p = issue();\n  redeem(static_cast<Permit&&>(p));\n')
+    with_live = spent.replace('  switch (n)', '  auto q = issue();\n  switch (n)')
+    for source, expected_owner in ((spent, b''), (with_live, owner.replace("'p'", "'q'").encode())):
+        unit.write_text(source)
+        status, _, report = env.cxx(arguments, scope, env.cold)
+        assert status == 1 and b"across a 'switch' statement" in report, report
+        assert b"affine resource 'p'" not in report, report
+        if expected_owner:
+            assert b'ownership-control.cpp:6:' in report and expected_owner in report, report
+        else:
+            assert b'note:' not in report, report
 
 
 def policy_budget_missing_limit(env):
