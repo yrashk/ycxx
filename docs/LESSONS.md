@@ -4172,3 +4172,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   with a unit static chunk, then check both the values and visit count of the original iterations
   across a partial final group.
   - Learned on #2836.
+
+- **Widen canonical loop controls after evaluating the written arithmetic.** Preserve signed
+  `int` division when computing the source start or bound. Check a negative start, a range
+  that becomes empty after division, and a captured variable used only in the initializer.
+  - Learned on #2837.
