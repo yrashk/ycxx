@@ -328,6 +328,10 @@ def check_malformed_package(ycxx, scope, env, executable):
             assert str(manifest) in watched and executable.read_bytes() == previous, (watched, summary)
             built = run_client(ycxx, scope, env, 'build', 'app')
             assert built.returncode == 1 and built.stderr.startswith(duplicate + 'Build failed · app ('), built
+            direct, direct_events = traced_build(ycxx, scope, env, 'duplicate package field in build', succeeds=False)
+            [direct_plan] = [origin for origin in direct_events if origin.get('kind') == 'ProjectPlan']
+            assert direct['diagnostics'] == [duplicate] and direct_plan['errors'] == duplicate, direct_plan
+            assert direct_plan['outcome'] == 'failed' and direct_plan['span'] == event['span'], direct_plan
 
             terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 240),
                            command=['build', 'app', '--trace-engine=interactive'])
