@@ -5717,8 +5717,15 @@ public:
     int base_depth = 0;       // a derived-to-base conversion's distance ([over.ics.rank]/4.4)
     bool function_ref = false;  // binding to a function lvalue ([over.ics.rank]/3.2.4)
     bool equal_float_rank = false;  // a floating conversion between types of equal rank
+    u8 result_rank = 0;      // rank of the conversion function's result to the parameter type
+    EntityId conversion_function = EntityId::none;
+    ast::SeqId<TemplateArg> conversion_arguments{};
     bool operator<(const Ics& o) const {
       if (rank != o.rank) return rank < o.rank;
+      // Under [over.ics.rank]/3.3, comparing the second standard conversions requires
+      // the same conversion function or template specialization.
+      if (conversion_function != o.conversion_function || conversion_arguments != o.conversion_arguments) return false;
+      if (result_rank != o.result_rank) return result_rank < o.result_rank;
       if (equal_float_rank != o.equal_float_rank) return equal_float_rank;
       if (base_depth && o.base_depth && base_depth != o.base_depth) return base_depth < o.base_depth;
       if (ref && o.ref) {
@@ -7273,7 +7280,9 @@ public:
     EntityId owner = EntityId::none;
     // Lookup found the selected function's conversion-function-id in distinct base subobjects.
     bool ambiguous_lookup = false;
+    Ics second{};  // the standard conversion from the selected function's result to the target
   };
+  Ics conversion_function_ics(const ConversionChoice& choice);
   // The conversion functions class member lookup finds in `cls` ([class.conv.fct]/9: they are
   // inherited), one set per conversion-function-id ([class.member.lookup]): a class's own
   // conversion function hides a base's only when both convert to the same type. A conversion
@@ -7815,7 +7824,7 @@ public:
     const ClassRec* record = nullptr;
     bool tuple = false;
   };
-  std::optional<ClassBinding> class_binding(QualType declared, const Ex& source, u64 names, u32 at_);
+  std::optional<ClassBinding> class_binding(QualType declared, const Ex& source, std::optional<u64> names, u32 at_);
 
   // [dcl.type.decltype]/1: an unparenthesized id-expression or member access names its entity's
   // declared type; any other expression has its type, as `T&&` for an xvalue and `T&` for an
