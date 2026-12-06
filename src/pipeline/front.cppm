@@ -17,18 +17,11 @@ import ycxx.items;
 import ycxx.sema;
 import ycxx.parse;
 import :back;
+import :diagnostic;
 import :lines;
 import :policy_registry;
 
 export namespace ycxx::pipeline {
-
-using diagnostics::DiagnosticInsertion;
-using diagnostics::DiagnosticNote;
-using diagnostics::Message;
-using diagnostics::describe_lexical_diagnostic;
-using diagnostics::render_diagnostic;
-
-Message unreadable_source_diagnostic(std::string_view path);
 
 // A function body of the unit, for an editor's position requests (#170): its item, the
 // declaration part's length (the body tree's item-relative offset) and its tree.
