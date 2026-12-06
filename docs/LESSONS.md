@@ -649,6 +649,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **Match the release flags when a module consumer reports a warning.** GCC 16 diagnosed
+  an uninitialized result after inlining floating-literal type selection at `-O3`. The
+  Dev build suppresses this warning class and passed the runtime cases.
+  - Do: first compile the affected implementation unit with the failing release flags,
+    keeping its module inputs, then confirm that the fix removes the diagnostic there.
+  - Learned on #2302.
+
 - **Check the violation before the runtime terminates.** With enforce contracts, a replacement
   handler can check the assertion kind and source location and exit with a test result. This
   distinguishes a call to the handler from an early trap. GCC diagnoses a manifestly
@@ -1247,6 +1254,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #318.
 
 ## Data the front end needs
+
+- **Check type identity and transport separately for extended floating types.** Binary32 and
+  binary64 use the same numeric formats as `float` and `double`. A test of only the result value
+  can miss a type aliasing error that changes overloads and symbols. Check type identity and
+  arithmetic rank in a constant expression. Check native rounding with a runtime operand near
+  the loss-of-precision boundary, passed through an ordinary function. GCC can keep extra
+  precision in a binary16 literal comparison, so assign it to the named type first. Exercise a
+  libc include before `<stdfloat>` to cover glibc's fallback typedefs for the GNU compatibility
+  version. Learned on #2302.
 
 - **When a gate of many conditions refuses, find out which one before relaxing any.** The
   constant evaluator's "does not evaluate 'alloc'" for a class with private members (#2530)
@@ -2071,6 +2087,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: keep those operations inside the protected region, and verify that the handler sees
     the function's parameters and obeys its separate return and rethrow rules.
   - Learned on #2651.
+
+- **A new conversion rule must reach every implicit conversion, not only `convert`.** #2302 made
+  a lower-rank floating conversion explicit-only in `Sema::convert` and `Sema::ics`. Compound
+  assignment converts only its right operand to the computation type and never converted the
+  result back, so `F32 x; x += 1.0;` still compiled. Before #2302 every arithmetic pair converted
+  implicitly, so no one had needed that check.
+  - Do: when a conversion stops being implicit, grep for each place that computes a type
+    without calling `convert` (compound assignment, list initialization) and add a reject
+    test for each.
+  - Learned on #2329.
 
 - **A directive may change a function with every C++ token preserved.** In the OpenMP design,
   `-E` retained pragmas separately while item identity hashed C++ body tokens. An edit to a
@@ -3443,3 +3469,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: decode Itanium C++ names for display only, accounting for Mach-O's extra underscore.
     Keep the raw symbol as a quoted fallback when the name has no supported decoding.
   - Learned on #2718.
+
+- **Independent build entry points need to request planning evidence.** The read-only preview
+  shared the planner with builds but discarded its structured source information by taking only
+  the fallback error string.
+  - Do: verify authored and cached generated failures at the preview entry point. Check that
+    previewing a cold rule leaves the workspace build state empty.
+  - Learned on #2706.
+
+- **A checked link can emit trace events after its diagnostics record.** Selecting the final
+  JSON line missed valid reports when parallel trace work finished later.
+  - Do: find the diagnostics record by its field and the origin by its failed `Link` event.
+    Compare both with plain stderr, including which object and evidence the report names.
+    The detail pane can wrap a demangled function name and the cause across lines. Check the
+    full cause across those lines and check the red label on the line naming the input object.
+  - Learned on #2717.
+
+- **A standalone policy guard has its own reporting surface.** Run the consuming program to
+  check its diagnostics. The compiler's editor or trace tests exercise a different phase.
+  - Do: compare piped text to the live terminal with ANSI and verify the termination behavior
+    for hosted reports, default traps, and disabled checks.
+  - Learned on #2728.
