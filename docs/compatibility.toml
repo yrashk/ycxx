@@ -3832,3 +3832,17 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp-version=61 accepts shared and private originals and preserves each tested initial value."
 limits = "One mutable automatic int with an addition reduction and an implied barrier."
 evidence = ["tests/own/openmp/worksharing-reduction-shared.run.cpp", "tests/own/openmp/worksharing-reduction-private.run.cpp", "tests/own/openmp/worksharing-reduction-private-gcc.reject.cpp", "data_environment/sources/priv_reduction.1.c (OpenMP ARB Examples)"]
+
+[[divergence]]
+id = "openmp-worksharing-reduction-original-modifier"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§7.1 and 8.10, https://www.openmp.org/spec-html/6.1/openmpse48.html, #2808"
+prior = "Standalone integer reductions accepted only non-reference originals and implicit sharing."
+spec = "Accept mutable int references with implicit sharing or original(private), original(shared), or original(default). Apply the combined value to each private referent or once to a common shared referent."
+gcc = "Accept a reference item with implicit sharing and diagnose an explicit original modifier."
+gcc_observed = "GCC 16.2 passes the implicit shared reference fixture and rejects all three explicit modifiers during object compilation."
+clang = "Accept implicit sharing and the private and shared modifiers. Diagnose the explicit default spelling."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 passes the implicit, private, and shared reference fixtures and diagnoses original(default)."
+limits = "One mutable int item under a standalone worksharing loop with an implicit barrier. The shared controls use a lexical shared reference, and the private control uses distinct per-task referents."
+evidence = ["tests/own/openmp/worksharing-reduction-reference.run.cpp", "tests/own/openmp/worksharing-reduction-original-private.run.cpp", "tests/own/openmp/worksharing-reduction-original-shared.run.cpp", "tests/own/openmp/worksharing-reduction-original-default.run.cpp"]
