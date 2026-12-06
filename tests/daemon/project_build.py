@@ -543,6 +543,8 @@ def check_missing_project_targets(ycxx):
                 status, cooked = terminal.wait()
                 os.close(terminal.fd)
             assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+            manifest.write_text(manifest.read_text().replace('deps = ["libary"]', 'deps = ["library"]'))
+            traced_build(ycxx, scope, env, 'apply the suggested library name')
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
