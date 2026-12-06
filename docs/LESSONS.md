@@ -1276,6 +1276,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   nested serialization from an active region. Check the caller's inquiries after each join.
   Learned on #2739.
 
+- **An OpenMP worker inherits controls for its implicit task.** The thread that encounters a
+  region also executes a child task, so thread-local settings alone can leak changes back to
+  the encountering task. Test a setter on rank zero, a sibling inquiry, and the caller's
+  inquiry after the join. Use a list of thread counts to test both inheritance and the request
+  for the next nesting level. Learned on #2741.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and

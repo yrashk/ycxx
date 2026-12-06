@@ -23,6 +23,7 @@ void enter_inner(int* matches, int expected_team) noexcept {
 }
 
 int main() {
+    omp_set_max_active_levels(1);
     ycxx_test::Checks<7> checks;
     bool inactive_before = false;
     bool inactive_after = false;
