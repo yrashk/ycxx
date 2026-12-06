@@ -57,6 +57,20 @@ clang = "Same as spec."
 evidence = ["tests/daemon/compatibility.py", "tests/own/pp/function-multiline.pp.cpp"]
 
 [[divergence]]
+id = "module-implementation-partition-reexport"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "[module.import], module.import-1, #319, #2372"
+prior = "The draft inventory skipped this ordered example after the initial oracle comparison."
+spec = "Reject re-export of a module implementation partition."
+gcc = "Accept the re-export after building the implementation partition."
+gcc_observed = "GCC 16.2.0 with -fmodules accepts the re-export on x86-64 Linux."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.6 with a precompiled implementation partition diagnoses the export import declaration on x86-64 Linux."
+limits = "Named partition loading and semantic validation of a re-export are pending under #319."
+evidence = ["tests/draft/module/module.import-1.reject.cpp"]
+
+[[divergence]]
 id = "source-line-builtin"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

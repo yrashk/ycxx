@@ -287,17 +287,23 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
     need(ctx.cut, KIND_FEATURE[test.kind])
     work = work.resolve()
     units = []
+    source_files = set()
     for path, module in draft_units(test):
         if module == '@include':
             continue
         files = with_headers(path, flags)
+        source_files.update(files)
         units.append((path, module, expected_errors(files, compiler=ctx.cut.name),
                       expected_errors(files, 'warning')))
     if not any(module != '@header' for _, module, _, _ in units):
         raise Unresolved('DRAFT-UNIT needs a source translation unit')
     if 'DRAFT-DIAGNOSTICS' in test.directives:
         defer_draft_errors(test, {path: errors for path, _, errors, _ in units})
-    if any(errors for _, _, errors, _ in units) != (test.kind == 'reject'):
+    has_error_marker = any(errors for _, _, errors, _ in units)
+    if test.kind == 'reject' and not has_error_marker:
+        has_error_marker = any(expected_errors(source_files, compiler=name)
+                               for name in ctx.compilers if name != ctx.cut.name)
+    if has_error_marker != (test.kind == 'reject'):
         raise Unresolved('DRAFT-UNIT error markers must agree with the test kind')
 
     cut = ctx.cut
