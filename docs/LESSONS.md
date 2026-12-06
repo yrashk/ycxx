@@ -2984,6 +2984,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
+- **Writing compiler outputs can fail after the engine has finished (#2508).** Keep the requested
+  destination and system error when intermediate I/O uses a temporary path. Emit the client-side
+  diagnostic before closing the trace so it remains visible in the browser.
+
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
   exit status, signal, or missing required output in the headline even when the tool prints its own
   message. Resolve a written generator's location against the manifest that produced the action so
