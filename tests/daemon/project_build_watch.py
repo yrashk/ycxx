@@ -2,6 +2,7 @@
 
 from collections import deque
 import json
+import os
 from pathlib import Path
 from queue import Empty, Queue
 import signal
@@ -12,9 +13,11 @@ from threading import Thread
 import time
 
 from project_build import (
-    action_keys, check_cold_actions, check_program, check_wire_action, check_wire_failure, env_for, prepare, tu_outcomes,
+    action_keys, check_cold_actions, check_program, check_wire_action, check_wire_failure,
+    env_for, prepare, run_client, tu_outcomes,
 )
 from runtime_dir import runtime_root
+from trace_tui import Tui, plain_lines
 
 
 class Watch:
@@ -198,6 +201,80 @@ def check_plain_watch(ycxx, scope, env):
         watch.close()
 
 
+def check_interactive_watch_diagnostics(ycxx, env):
+    with tempfile.TemporaryDirectory(prefix='ycxx-project-watch-report-') as workspace:
+        scope = Path(workspace).resolve()
+        manifest = 'cpp.executable "app" {\n    sources = ["main.cpp"]\n}\n'
+        source = 'int main() { return 0; }\n'
+        (scope / 'build.ycxx').write_text(manifest)
+        (scope / 'main.cpp').write_text(source)
+        terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(44, 250),
+                       command=['build', 'app', '--watch', '--trace-engine=interactive'])
+
+        def shows_report(out, cell, text, color, request=None):
+            if not out.endswith(b'\x1b[?25l'):
+                return False
+            pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+            rows = [row.strip() for row in plain_lines(pane)]
+            return (cell in rows and (request is None or any(row.startswith(request) for row in rows))
+                    and any(text in row and (color is None or f'\x1b[1;{color}m' in styled)
+                            for row, styled in zip(rows, pane)))
+
+        def shows_success(out, request):
+            return (shows_report(out, 'request', 'watching ', None, request)
+                    and (shows_report(out, 'request', 'Built app (', None, request)
+                         or shows_report(out, 'request', 'app is up to date (', None, request)))
+
+        def request_closed(out, request):
+            return out.endswith(b'\x1b[?25l') and any(
+                f'request({request}' in row and (') executed' in row or ') reused' in row)
+                for row in plain_lines(Tui.frame_of(out)))
+
+        try:
+            assert terminal.read_until(lambda out: request_closed(out, 'build 1)'), timeout=15)
+            terminal.send(b'g')
+            assert terminal.read_until(lambda out: shows_success(out, 'build 1'), timeout=15), plain_lines(terminal.last_frame())
+            bad = manifest.replace('    sources = ["main.cpp"]', '    sources = ["main.cpp"]\n    sources = []')
+            replace_source(scope, 'build.ycxx', bad)
+            headline = "build.ycxx:3:5: error: duplicate field 'sources'"
+
+            def shows_request_summary(out):
+                return any('request(build 2, after' in row and '(error below: ' + headline + ')' in row
+                           for row in plain_lines(Tui.frame_of(out)))
+
+            assert terminal.read_until(shows_request_summary, timeout=15), plain_lines(terminal.last_frame())
+            terminal.send(b'g')
+            for cell in ('request', 'ProjectPlan'):
+                assert terminal.read_until(lambda out: shows_report(out, cell, headline, '31'), timeout=15), \
+                    plain_lines(terminal.last_frame())
+                assert terminal.read_until(lambda out: shows_report(out, cell, '^~~~~~~', '31'), timeout=15)
+                assert terminal.read_until(lambda out: shows_report(out, cell, 'first assignment of this field', '36'), timeout=15)
+                assert terminal.read_until(lambda out: shows_report(out, cell, 'keep one assignment', '32'), timeout=15)
+                if cell == 'request':
+                    terminal.send(b'x')
+
+            replace_source(scope, 'build.ycxx', manifest)
+            assert terminal.read_until(lambda out: request_closed(out, 'build 3,'), timeout=15)
+            terminal.send(b'g')
+            assert terminal.read_until(lambda out: shows_success(out, 'build 3,'), timeout=15)
+
+            replace_source(scope, 'main.cpp', 'int main() { return missing; }\n')
+            assert terminal.read_until(lambda out: request_closed(out, 'build 4,'), timeout=15)
+            terminal.send(b'g')
+            assert terminal.read_until(lambda out: shows_report(out, 'request', "use of undeclared identifier 'missing'",
+                                                                 '31', 'build 4,'), timeout=15), plain_lines(terminal.last_frame())
+            replace_source(scope, 'main.cpp', source)
+            assert terminal.read_until(lambda out: request_closed(out, 'build 5,'), timeout=15)
+            terminal.send(b'g')
+            assert terminal.read_until(lambda out: shows_success(out, 'build 5,'), timeout=15)
+        finally:
+            terminal.send(b'q')
+            status, cooked = terminal.wait()
+            os.close(terminal.fd)
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with (
@@ -225,6 +302,7 @@ def main():
             finally:
                 watch.close()
             check_plain_watch(ycxx, scope, env)
+            check_interactive_watch_diagnostics(ycxx, env)
         finally:
             subprocess.run([ycxx, 'ctl', 'shutdown'], cwd=scope, env=env, capture_output=True, timeout=10)
 

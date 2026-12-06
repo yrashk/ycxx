@@ -1161,12 +1161,12 @@ int build(std::span<const std::string_view> args) {
       WatchAnswer answer{d->started_at, std::move(d->watched_project), {}};
       if (run.browsing) {
         for (const std::string& diagnostic : d->diagnostics) {
-          answer.text += diagnostic;
+          answer.text += trace::styled_diagnostic_text(diagnostic);
           if (!diagnostic.ends_with('\n')) answer.text += '\n';
         }
         if (d->planning_diagnostic)
-          pipeline::render_diagnostic(answer.text, *d->planning_diagnostic, "ycxx", true, false, false);
-        answer.text += project_execution_text(*d, false);
+          pipeline::render_diagnostic(answer.text, *d->planning_diagnostic, "ycxx", true, false, true);
+        answer.text += project_execution_text(*d, true);
         answer.text += project_summary(*d, request.target, elapsed, false, previous) + "\n";
         if (!d->output.empty()) answer.text += d->output;
       } else {

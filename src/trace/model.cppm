@@ -331,7 +331,25 @@ std::string_view diagnostic_line_sgr(std::string_view line, std::string_view& em
   if (line.starts_with("help: ")) return "1;32";
   if (line.starts_with("see: ")) return "2";
   if (line.starts_with("note: ") || line.contains(": note: ")) return emphasis = "1;36";
+  if (line.starts_with("warning: ") || line.contains(": warning: ")) return emphasis = "1;33";
   return emphasis = error_sgr;
+}
+
+// A request's detail pane can include a diagnostic alongside independently rendered output.
+std::string styled_diagnostic_text(std::string_view text) {
+  std::string out;
+  std::string_view emphasis = error_sgr;
+  bool first = true;
+  for (auto part : text | std::views::split('\n')) {
+    if (!first) out += '\n';
+    first = false;
+    const std::string_view line(part.begin(), part.end());
+    if (line.empty()) continue;
+    const auto color = diagnostic_line_sgr(line, emphasis);
+    if (color.empty()) out += line;
+    else out += sgr(Style{true, false}, color, line);
+  }
+  return out;
 }
 
 // `here`: the errors start at this cell (none of its children has any), so the whole line is
