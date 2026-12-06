@@ -119,7 +119,7 @@ name = "pp.include.unavailable.direct"
 anchors = ["src/lex/diag.cppm:79:3 LexDiag-error", "src/pp/unit.cppm:2131:25 catalog-use"]
 
 [[route.verification]]
-commit = "9e6745129e3eec61867e5da838a0622e764e942e"
+commit = "6eb04b7a79459003160d29ab0fe6029848df13cc"
 regression = "tests/daemon/macro_diagnostics.py"
 assertions = [
     "('angle.cpp',",
@@ -129,6 +129,10 @@ assertions = [
     "assert error['range'] ==",
     "origin['errors'] == result['diagnostics'] == report",
     "assert trace.read_until(shows_header",
+    "and f'{line} | {line_text}' in visible",
+    '''f'\x1b[1;31m{headline}\x1b[0m' in row''',
+    '''f'\x1b[1;31m{caret}\x1b[0m' in row''',
+    '''f'\x1b[1;32mhelp: {help_text}\x1b[0m' in row''',
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
@@ -137,7 +141,7 @@ name = "pp.include.unavailable.macro_operand"
 anchors = ["src/pp/unit.cppm:2131:25 catalog-use"]
 
 [[route.verification]]
-commit = "9e6745129e3eec61867e5da838a0622e764e942e"
+commit = "6eb04b7a79459003160d29ab0fe6029848df13cc"
 regression = "tests/daemon/macro_diagnostics.py"
 assertions = [
     "('expanded.cpp',",
@@ -149,6 +153,10 @@ assertions = [
     "assert error['range'] ==",
     "origin['errors'] == result['diagnostics'] == report",
     "assert trace.read_until(shows_header",
+    "and f'{line} | {line_text}' in visible",
+    '''f'\x1b[1;31m{headline}\x1b[0m' in row''',
+    '''f'\x1b[1;31m{caret}\x1b[0m' in row''',
+    '''f'\x1b[1;32mhelp: {help_text}\x1b[0m' in row''',
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
@@ -157,7 +165,7 @@ name = "pp.include.unavailable.absolute_path"
 anchors = ["src/pp/unit.cppm:2131:25 catalog-use"]
 
 [[route.verification]]
-commit = "9e6745129e3eec61867e5da838a0622e764e942e"
+commit = "6eb04b7a79459003160d29ab0fe6029848df13cc"
 regression = "tests/daemon/macro_diagnostics.py"
 assertions = [
     "'cannot open the header at the absolute path', 'pp.include_absolute_not_readable'",
@@ -165,6 +173,10 @@ assertions = [
     "assert error['range'] ==",
     "origin['errors'] == result['diagnostics'] == report",
     "assert trace.read_until(shows_header",
+    "and f'{line} | {line_text}' in visible",
+    '''f'\x1b[1;31m{headline}\x1b[0m' in row''',
+    '''f'\x1b[1;31m{caret}\x1b[0m' in row''',
+    '''f'\x1b[1;32mhelp: {help_text}\x1b[0m' in row''',
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
@@ -173,7 +185,7 @@ name = "pp.include.unavailable.include_next"
 anchors = ["src/pp/unit.cppm:2131:25 catalog-use"]
 
 [[route.verification]]
-commit = "9e6745129e3eec61867e5da838a0622e764e942e"
+commit = "6eb04b7a79459003160d29ab0fe6029848df13cc"
 regression = "tests/daemon/macro_diagnostics.py"
 assertions = [
     "'#include_next found no readable header later in the include search', 'pp.include_next_not_found'",
@@ -182,6 +194,10 @@ assertions = [
     "assert error['range'] ==",
     "origin['errors'] == result['diagnostics'] == report",
     "assert trace.read_until(shows_header",
+    "and f'{line} | {line_text}' in visible",
+    '''f'\x1b[1;31m{headline}\x1b[0m' in row''',
+    '''f'\x1b[1;31m{caret}\x1b[0m' in row''',
+    '''f'\x1b[1;32mhelp: {help_text}\x1b[0m' in row''',
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
@@ -192,11 +208,13 @@ inapplicable = { lsp = "The editor requests syntax diagnostics, without writing 
 # The final JSON report is verified. Selecting a report in the standalone interactive viewer is #2885.
 
 [[route.verification]]
-commit = "9e6745129e3eec61867e5da838a0622e764e942e"
+commit = "6eb04b7a79459003160d29ab0fe6029848df13cc"
 regression = "tests/daemon/macro_diagnostics.py"
 assertions = [
     "assert status == 1 and stderr == cold[2], stderr",
     "for front in (flags, preprocess_flags):",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == cold[2], colored",
+    "assert traced[:2] == (status, output) and final['exit_status'] == status, final",
     "assert final['diagnostics'].encode() == stderr, final",
 ]
 surfaces = ["terminal", "json"]
