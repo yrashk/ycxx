@@ -3427,3 +3427,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: find the diagnostics record by its field and the origin by its failed `Link` event.
     Compare both with plain stderr, including which object and evidence the report names.
   - Learned on #2717.
+
+- **A standalone policy guard has its own reporting surface.** Run the consuming program to
+  check its diagnostics. The compiler's editor or trace tests exercise a different phase.
+  - Do: compare piped text to the live terminal with ANSI and verify the termination behavior
+    for hosted reports, default traps, and disabled checks.
+  - Learned on #2728.

@@ -66,7 +66,11 @@ query that owns the error, its parent summaries, and any direct error buffers be
 which paths share evidence. [#2568](https://github.com/yrashk/ycxx/issues/2568)
 A `ycxx build` error can point into `build.ycxx`, or name the target and action that failed.
 Review manifest parsing, planning, and diagnostics from bundled rules. [#2468](https://github.com/yrashk/ycxx/issues/2468)
-A portable policy runtime guard can report at runtime without an editor or engine trace.
+A portable policy runtime guard reports from the consuming program. The standalone package test
+checks installed and vendored consumers, including the hosted terminal report, the default silent
+trap, disabled checks, and guard termination when stderr closes. Inactive variant access is
+tested with guards enabled because an unguarded access would have undefined behavior.
+[#2728](https://github.com/yrashk/ycxx/issues/2728)
 
 Check any generated source an existing producer emits. The P2688R6 proposal lowerer can send
 one issue through `ycxx rewrite` or emit a directive in its compiler input. Generated static
