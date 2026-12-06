@@ -132,6 +132,7 @@ enum class LexDiag : u32 {
   embed_in_arguments [[=message{Severity::error, "#embed within macro arguments is not supported"}]],
   embed_not_found [[=message{Severity::error, "embed resource not found"}]],
   macro_defined_here [[=message{Severity::error, "macro defined here"}]],
+  cond_float_out_of_range [[=message{Severity::warning, "'{0:k}' literal overflows and cannot be used in an integer preprocessor expression"}]],
 };
 
 // A diagnostic as the lexer produces it, before it reaches a query's context.

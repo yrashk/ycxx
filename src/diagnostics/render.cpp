@@ -121,6 +121,9 @@ void describe_lexical_diagnostic(Message& m, lex::LexDiag kind) {
     m.code = "literal.float_overflow";
     m.clause = "lex.fcon";
     m.help = "use a smaller magnitude or choose a literal type with a wider range on this target";
+  } else if (kind == lex::LexDiag::cond_float_out_of_range) {
+    m.code = "pp.float_operand_overflow";
+    m.help = "use an integer expression in this directive";
   } else if (kind == lex::LexDiag::too_few_arguments || kind == lex::LexDiag::too_many_arguments) {
     m.code = "pp.macro_arity";
     m.clause = "cpp.replace.general";

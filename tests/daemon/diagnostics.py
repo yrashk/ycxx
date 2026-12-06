@@ -456,6 +456,15 @@ def floating_literal_reports(env):
 
     prep = env.cxx(['-E', '-fcompat=gcc', unit.name], scope, env.daemon)
     assert prep[0] == 0 and prep[1] and prep[2] == b'', prep
+    directive = scope / 'floating-directive.cpp'
+    (scope / 'bytes.bin').write_bytes(b'y')
+    directive.write_text('#if 0x1p128f\n#endif\n#if 0\n#elif 1e309\n#endif\n'
+                         '#embed "bytes.bin" limit(0x1p128f)\n')
+    status, _, report = env.cxx(['-E', directive.name], scope, env.daemon)
+    assert status == 0 and report.count(b'use an integer expression in this directive') == 3, report
+    for line, column, ty in ((1, 5, 'float'), (4, 7, 'double'), (6, 26, 'float')):
+        expected = f"{directive.name}:{line}:{column}: warning: '{ty}' literal overflows"
+        assert expected.encode() in report, report
     status, styled = terminal(env, ['-fcompat=gcc', *args])
     assert status == 0 and b'\x1b[1;33mwarning' in styled and b'\x1b[1;32mhelp' in styled, styled
 
