@@ -12,6 +12,7 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime",
+    "src/pipeline/executable.cppm:130:3 trace-error-callback",
 ]
 
 [[route]]
@@ -276,6 +277,68 @@ inapplicable = { lsp = "The editor runs syntax checking, which stops before code
 name = "trace.executable_link.errors"
 anchors = ["src/pipeline/executable.cppm:130:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking and requests no executable." }
+
+[[route.verification]]
+commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"''',
+    '''assert duplicate in plain.stderr and 'second.o' in plain.stderr, plain''',
+    '''assert b'\x1b[1;31merror' in direct.out and plain.stderr.rstrip() in''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"''',
+    '''assert link['errors'] == final['diagnostics'] == expected, (link, final, expected)''',
+    '''check_json(plain.stderr, *args, resident=True)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"''',
+    '''and any('\x1b[1;31m' in row and duplicate in row for row in pane)''',
+    '''and shows_duplicate(output), timeout=15)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "trace.executable_link.checked_policy_errors"
+anchors = ["src/pipeline/executable.cppm:130:3 trace-error-callback"]
+inapplicable = { lsp = "The editor runs syntax checking and requests no executable." }
+
+[[route.verification]]
+commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''assert f"caller.o: verified effect bound '{symbol}' has no matching guarantee in provider.o" in plain.stderr, plain''',
+    '''assert plain.returncode == 1 and not plain.stdout, plain''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''assert f"caller.o: verified effect bound '{symbol}' has no matching guarantee in provider.o" in plain.stderr, plain''',
+    '''assert link['errors'] == plain.stderr, (link, plain)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''assert f"caller.o: verified effect bound '{symbol}' has no matching guarantee in provider.o" in plain.stderr, plain''',
+    '''assert terminal.read_until(names_function_in_color, timeout=15)''',
+]
+surfaces = ["interactive"]
 
 [[route]]
 name = "driver.request_rejection.buffer"
