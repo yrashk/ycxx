@@ -2668,7 +2668,7 @@ std = 'C++20'
 ftm = '__cpp_impl_coroutine'
 detect = '\bco_(?:await|yield|return)\b'
 status = 'partial'
-coverage_tests = ['own/coroutines/co-return.run.cpp', 'own/coroutines/co-await.run.cpp', 'own/coroutines/co-yield.run.cpp', 'own/coroutines/yield.run.cpp', 'own/coroutines/await-transform.run.cpp', 'own/coroutines/operator-co-await.run.cpp', 'own/coroutines/templates.run.cpp', 'own/coroutines/lambdas.run.cpp']
+coverage_tests = ['own/coroutines/co-return.run.cpp', 'own/coroutines/co-await.run.cpp', 'own/coroutines/co-yield.run.cpp', 'own/coroutines/yield.run.cpp', 'own/coroutines/await-transform.run.cpp', 'own/coroutines/operator-co-await.run.cpp', 'own/coroutines/templates.run.cpp', 'own/coroutines/lambdas.run.cpp', 'own/coroutines/lambdas-outside.run.cpp']
 note = 'Coroutines compile as functions, members, templates, lambdas and generic lambdas, with `co_await`, `co_yield`, `co_return`, `await_transform` and `operator co_await`, and their frames interoperate with GCC and Clang. Not yet: exceptions inside a coroutine (#318), a parameter pack among its parameters (#2685), a promise-specific `operator new` (#293).'
 probe = '''
 #include <coroutine>

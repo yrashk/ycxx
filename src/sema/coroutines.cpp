@@ -13,8 +13,11 @@ namespace ycxx::sema {
 
 auto Sema::begin_coroutine(u32 at_, lex::Tk keyword) -> bool {
   if (coroutine_) return !coroutine_->failed;
-  // Outside a function body, or in a default argument, nothing becomes a coroutine.
-  if (!in_function_body || current_function == EntityId::none) {
+  // Outside a function body, or in a default argument, nothing becomes a coroutine. A lambda's
+  // body is one wherever the lambda appears: at namespace scope or in a class member's
+  // initializer too.
+  const bool lambda_body = coroutine_function && coroutine_function->lambda;
+  if (!lambda_body && (!in_function_body || current_function == EntityId::none)) {
     diag(at_, Diag::coroutine_outside_function, keyword);
     return false;
   }
