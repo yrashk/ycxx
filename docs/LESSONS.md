@@ -1328,6 +1328,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   called from the team to test that both selection and synchronization use the current team.
   Test bare `nowait` with an executor that exercises progress of a nonexecutor. Learned on #2767.
 
+- **An inclusive OpenMP endpoint needs a wide loop condition.** A valid `int` value at the
+  bound may have a one-past position outside `int`. Schedule and compare wide logical
+  positions, then add the lower bound and materialize the private index inside the body.
+  Exercise an empty interval and a one-element inclusive interval. Learned on #2771.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
