@@ -477,8 +477,9 @@ def instantiation_paths(env):
 
 
 def named_class_constraints(env):
-    header = env.scope / 'positive.hpp'
-    source = env.scope / 'class-constraints.cpp'
+    scope = env.scope.resolve()
+    header = scope / 'positive.hpp'
+    source = scope / 'class-constraints.cpp'
     requirement = 'template<class Tag, unsigned Limit> requires (Limit > 0)'
     definition = requirement + '\nstruct Budget {};\n'
     specialization = 'Budget<int, 0>'
@@ -499,28 +500,48 @@ def named_class_constraints(env):
         assert 'this specialization supplies Limit = 0' in report and '[temp.constr]' in report, report
         assert requirement in report, report
 
-    traced = env.cxx(['--trace-engine=json', *flags], env.scope, env.cold)
-    events = [json.loads(line) for line in traced[2].splitlines()]
-    assert any('Limit > 0' in e.get('errors', '') and 'this constraint evaluated to false' in e.get('errors', '')
-               for e in events if e.get('kind') == 'TuFront'), events
+    for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+        status, out, traced = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        assert status == 1 and not out, (status, out, traced)
+        events = [json.loads(line) for line in traced.splitlines()]
+        [origin] = [e for e in events if e.get('kind') == kind and e.get('error_here')]
+        [final] = [e for e in events if 'exit_status' in e]
+        assert origin['outcome'] == outcome and origin['errors'] == final['diagnostics'] == report, (origin, final, report)
 
-    editor = Editor(env, env.scope.resolve())
-    # An editor's names: the scope resolved, as macOS's /var is /private/var.
-    editor.open(header.resolve(), definition)
-    editor.open(source.resolve(), prefix + written)
-    published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
-                            m['params']['uri'] == source.resolve().as_uri() and m['params']['diagnostics'],
-                            'failed concrete class template and its constraint source')
-    [diagnostic] = published['params']['diagnostics']
-    assert diagnostic['code'] == 'constraint.unsatisfied', diagnostic
-    assert diagnostic['range'] == {'start': {'line': 1, 'character': 0},
-                                   'end': {'line': 1, 'character': len(specialization)}}, diagnostic
-    related, binding = diagnostic['relatedInformation']
-    assert related['location']['uri'] == header.resolve().as_uri(), diagnostic
-    assert related['location']['range']['start'] == {'line': 0, 'character': requirement.index('Limit > 0')}, diagnostic
-    assert binding['location'] == {'uri': source.resolve().as_uri(), 'range': diagnostic['range']}, diagnostic
-    assert 'Limit = 0' in binding['message'], diagnostic
-    assert editor.finish() == 0
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+
+    editor = Editor(env, scope)
+    try:
+        def editor_constraint(version, source_shift, header_shift):
+            published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                                    m['params']['uri'] == source.as_uri() and m['params']['version'] == version,
+                                    'failed concrete class template and its constraint source')
+            [diagnostic] = published['params']['diagnostics']
+            assert diagnostic['code'] == 'constraint.unsatisfied', diagnostic
+            line = 1 + source_shift
+            assert diagnostic['range'] == {'start': {'line': line, 'character': 0},
+                                           'end': {'line': line, 'character': len(specialization)}}, diagnostic
+            related, binding = diagnostic['relatedInformation']
+            assert related['location']['uri'] == header.as_uri(), diagnostic
+            constraint = 'Limit > 0'
+            column = requirement.index(constraint)
+            assert related['location']['range'] == {
+                'start': {'line': header_shift, 'character': column},
+                'end': {'line': header_shift, 'character': column + len(constraint)},
+            }, diagnostic
+            assert binding['location'] == {'uri': source.as_uri(), 'range': diagnostic['range']}, diagnostic
+            assert 'Limit = 0' in binding['message'], diagnostic
+
+        editor.open(header, definition)
+        editor.open(source, prefix + written)
+        editor_constraint(1, 0, 0)
+        editor.change(header, '\n\n' + definition, 2)
+        editor.change(source, prefix + '\n' + written, 2)
+        editor_constraint(2, 1, 2)
+    finally:
+        assert editor.finish() == 0
 
     for declaration in ('template<class> struct Holder {};\nHolder<Budget<int, 0>> value;\n',
                         'template<> struct Budget<int, 0> {};\n'):
@@ -1075,6 +1096,83 @@ def editor_policy_composition(env):
     assert editor.finish() == 0
 
 
+def policy_capability_rights(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    unit = scope / 'rights.cpp'
+    header = (POLICIES_INCLUDE / 'ycxx' / 'capabilities.hpp').resolve()
+    source = ('#include <ycxx/capabilities.hpp>\nnamespace caps = ycxx::capabilities;\nstruct Store;\n'
+              'void publish(const caps::token<Store, 1>& reader) {\n  reader.require<2>(1);\n}\n')
+    unit.write_text(source)
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+    }]))
+    cause = "no matching function for call to 'require'"
+    requirement = 'missing_requested_rights(Granted, Required) == 0'
+    declarations = header.read_text().splitlines()
+    [rights_line] = [line for line, text in enumerate(declarations, 1) if requirement in text]
+    [zero_line] = [line for line, text in enumerate(declarations, 1) if 'Required != 0' in text]
+    rights_note = f'capabilities.hpp:{rights_line}:5: note:'
+
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and cause.encode() in report and rights_note.encode() in report, report
+    assert requirement.encode() in report and f'capabilities.hpp:{zero_line}:5: note:'.encode() not in report, report
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
+    for execution, kind in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [origin] = [record for record in records if record.get('error_here')]
+        assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin
+        if kind == 'Build':
+            assert origin['outcome'] == 'reused', origin
+
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(43, 380),
+                command=['cxx', '--trace-engine=interactive', *flags])
+
+    def shows_requirement(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                and any(rights_note in row and '\x1b[1;36m' in row for row in pane)
+                and any(requirement in row for row in plain_lines(pane)))
+
+    try:
+        assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(shows_requirement, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    editor = Editor(env, scope)
+    editor.open(unit, source)
+    message = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                          m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                          'the capability requirement and related source')
+    assert message is not None
+    [diagnostic] = message['params']['diagnostics']
+    assert diagnostic['code'] == 'overload.no_viable' and cause in diagnostic['message'], diagnostic
+    assert diagnostic['range']['start'] == {'line': 4, 'character': 2}, diagnostic
+    [note] = [note for note in diagnostic['relatedInformation'] if 'this constraint evaluated to false' in note['message']]
+    assert note['location']['uri'] == header.as_uri(), note
+    assert note['location']['range']['start'] == {'line': rights_line - 1, 'character': 4}, note
+    editor.change(unit, source.replace('require<2>', 'require<1>'), 2)
+    assert editor.diagnostics(unit, 2, 'the token grants the corrected requirement') == []
+    assert editor.finish() == 0
+
+    unit.write_text(source.replace('require<2>', 'require<0>'))
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert f'capabilities.hpp:{zero_line}:5: \x1b[1;36mnote'.encode() in colored and cause.encode() in colored, colored
+    assert requirement.encode() not in colored, colored
+
+
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
@@ -1098,6 +1196,7 @@ def main():
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
             policy_budget_missing_limit(env)
+            policy_capability_rights(env)
     finally:
         env.close()
 

@@ -47,11 +47,13 @@ On macOS, ranges can be arrays or classes with member `begin` and `end` or free 
 found by argument-dependent lookup.
 
 On hosted x86-64 Linux, compile and link with `ycxx cxx -fopenmp=experimental` to use standalone
-`#pragma omp parallel` with an optional positive decimal `num_threads` literal. Include
+`#pragma omp parallel` with an optional positive decimal `num_threads` literal. Its body can be
+a block, an expression statement, or a selection or iteration statement. A parallel region can
+call ordinary free functions, including definitions in separately compiled objects. Include
 `<omp.h>` for team and parallel level inquiries and to adjust the current task's thread request
 or active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and `OMP_MAX_ACTIVE_LEVELS`.
-The same mode supports the
-initial combined `parallel for` with `schedule(static)` and an integer addition reduction.
+The same mode supports combined `parallel for` with static scheduling and an optional integer
+addition reduction. A positive decimal chunk size selects cyclic distribution of chunks.
 [Experimental host coverage](../design/openmp-host-coverage.md)
 
 ## Functions, overloading and lookup
@@ -481,7 +483,9 @@ Lambdas in function bodies support:
 
 Closure types get Clang's names ([#1856](https://github.com/yrashk/ycxx/issues/1856)). An
 enclosing constant named for its value needs no capture, also when its initializer depends on a
-template parameter ([#1826](https://github.com/yrashk/ycxx/issues/1826)).
+template parameter ([#1826](https://github.com/yrashk/ycxx/issues/1826)). Under a capture-default
+it is still a constant, in generic lambdas and in templates
+([#2783](https://github.com/yrashk/ycxx/issues/2783)).
 
 ### Lambdas outside function bodies
 
@@ -506,10 +510,11 @@ Programs can use:
 
 ## Coroutines
 
-Programs can write coroutines ([#318](https://github.com/yrashk/ycxx/issues/318)) as
-non-template functions and member functions, with:
+Programs can write coroutines ([#318](https://github.com/yrashk/ycxx/issues/318)) as functions,
+member functions, function templates, lambdas and generic lambdas, with:
 
-- `co_await` and `co_return`;
+- `co_await`, `co_yield` and `co_return`;
+- the promise's `await_transform`, and member or non-member `operator co_await`;
 - `await_suspend` returning `void`, `bool` or a `coroutine_handle`, the last a guaranteed tail
   call, so symmetric transfer runs in constant stack;
 - the global `operator new` and `operator delete` for the frame;
@@ -521,8 +526,12 @@ promise declares `get_return_object_on_allocation_failure`, the allocation must 
 global one is `operator new(std::size_t, const std::nothrow_t&)`), and a null frame makes the
 coroutine return that function's result without running.
 
-Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates;
-exceptions inside a coroutine, which terminate for now.
+A lambda's closure is passed to its promise's constructor, as the draft says and GCC does;
+`-fcompat=clang` leaves it out, as Clang does.
+
+Not yet: a function parameter pack among a coroutine's parameters
+([#2685](https://github.com/yrashk/ycxx/issues/2685)); exceptions inside a coroutine, which
+terminate for now.
 
 ## Casts and conversions
 

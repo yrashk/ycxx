@@ -88,6 +88,9 @@ struct GenericClosure {
   std::optional<Part> part{};
   std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs{};  // field keys, by pack name
   std::vector<ast::PackExtentRec> pack_extents{};
+  // The closure's fields that capture constants, with the constants' values
+  // (`LambdaFrame::const_fields`): its specializations read them as those values.
+  std::vector<std::pair<u32, ConstId>> const_fields{};
 };
 
 // The enclosing function's template arguments and entity where a generic lambda is defined, for
@@ -4029,6 +4032,25 @@ public:
     u32 promise = 0;
     u32 first = 0;
     bool failed = false;
+    // In a template's definition, a promise type that depends on a template parameter: the
+    // await-expressions and co_return statements are analysed when it is instantiated
+    // (docs/design/coroutines.md, D1.10).
+    bool dependent = false;
+  };
+  // What a function body is, for its first `co_await`, `co_yield` or `co_return` to make it a
+  // coroutine: set by the body's analysis after it declares the parameters, and by a lambda's
+  // (docs/design/coroutines.md).
+  struct CoroutineFunction {
+    u32 flags = 0;  // the function's `decl_flag`s
+    bool main = false;
+    bool variadic = false;
+    bool packs = false;  // a function parameter pack's elements are parameters
+    std::vector<u32> params;  // the parameters' locals
+    std::vector<QualType> param_types;  // as the function type has them
+    // A lambda's function call operator: its object parameter is the closure, named in the body
+    // by `self`, the operator's `this` (none for a static operator), not by the enclosing `this`.
+    bool lambda = false;
+    std::optional<QualType> self = std::nullopt;
   };
   struct LambdaFrame {
     EntityId closure = EntityId::none;
@@ -4051,6 +4073,7 @@ public:
     std::vector<std::pair<NameId, u32>> init_captures;  // their names and fields
     std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs;  // their names and field keys
     std::map<u32, ConstId> const_fields;  // the fields of captured constants, with their values
+    std::set<u32> dependent_fields;       // the fields of captured value-dependent constants
     std::optional<u32> this_field;
     bool star_this = false;
     std::vector<ast::TemplateParamSema> head;  // a generic lambda's
@@ -4066,8 +4089,11 @@ public:
     bool return_deduced = false;
     bool return_seen = false;
     std::optional<CoroutineState> coroutine;
+    std::optional<CoroutineFunction> coroutine_function;
     std::optional<u32> first_return;
     u32 handler_depth = 0;
+    u32 last_await_at = ~0u;  // the enclosing body's, restored when the lambda closes
+    lex::Tk last_await_keyword = lex::Tk::kw_co_await;
     NodeId pending_result = NodeId::none;  // the checked functional cast at the current return
     bool polymorphic_result = false;
     u32 no_return_deduction = 0;
@@ -4121,7 +4147,9 @@ public:
     QualType t = ref ? types().referee(fd.type) : fr.mutable_ ? fd.type : types().add_cv(fd.type, Cv::const_);
     ExprInfo ti{fr.this_type, ValueCategory::prvalue, 0};
     Ex self = node(ast::This{ti}, begin, begin, ti);
-    ExprInfo info{t, ValueCategory::lvalue, 0};
+    // A value-dependent constant's capture is value-dependent too, as the constant is where it is
+    // declared (`source_expr`, [temp.dep.constexpr]/2).
+    ExprInfo info{t, ValueCategory::lvalue, fr.dependent_fields.contains(field) ? expr_flag::dependent : u8(0)};
     Ex m = node(ast::Member{info, fd.entity, field, 1, ref ? 1u : 0u, at(self, begin)}, begin, end, info);
     // A captured constant read as a value is its value ([expr.const]: not an odr-use, #355).
     if (auto c = fr.const_fields.find(field); c != fr.const_fields.end()) const_captures_[std::to_underlying(m.id)] = c->second;
@@ -4333,12 +4361,13 @@ public:
   // current context's locals.
   void open_generic(const GenericClosure& g, EntityId spec, QualType spec_type, std::span<const TemplateArg> args);
   // Ends it: the specialization's type with the return type deduced, and its locals; none after
-  // an error.
+  // an error. A coroutine's `body` becomes its `CoroutineBody`.
   struct GenericBody {
     QualType type;
     std::vector<ast::LocalRec> locals;
   };
-  std::optional<GenericBody> close_generic(const Ex& body, u32 end) {
+  std::optional<GenericBody> close_generic(Ex& body, u32 end) {
+    body = finish_coroutine(body, end);
     LambdaFrame& f = lambdas_.back();
     if (body.ok() && deduces_return() && !return_deduced_ && !return_seen_)
       if (!deduce_return(nullptr, end > 0 ? end - 1 : 0)) {}
@@ -4357,8 +4386,11 @@ public:
     return_deduced_ = fr.return_deduced;
     return_seen_ = fr.return_seen;
     coroutine_ = std::move(fr.coroutine);
+    coroutine_function = std::move(fr.coroutine_function);
     first_return_ = fr.first_return;
     handler_depth = fr.handler_depth;
+    last_await_at = fr.last_await_at;
+    last_await_keyword = fr.last_await_keyword;
     no_return_deduction = fr.no_return_deduction;
     loop_depth = fr.loop_depth;
     template_scopes = std::move(fr.outer_scopes);
@@ -4511,26 +4543,23 @@ public:
 
   // ------------------------------------------------------------ coroutines ([dcl.fct.def.coroutine])
 
-  // What a function body is, for its first `co_await` or `co_return` to make it a coroutine:
-  // set by the body's analysis after it declares the parameters (docs/design/coroutines.md).
-  struct CoroutineFunction {
-    u32 flags = 0;  // the function's `decl_flag`s
-    bool main = false;
-    bool variadic = false;
-    std::vector<u32> params;  // the parameters' locals
-    std::vector<QualType> param_types;  // as the function type has them
-  };
   std::optional<CoroutineFunction> coroutine_function;
   std::optional<CoroutineState> coroutine_;
   std::optional<u32> first_return_;  // the body's first `return` statement
   u32 handler_depth = 0;             // the handlers enclosing the point being analysed ([expr.await]/2)
   u32 last_await_at = ~0u;           // the last await-expression analysed
+  lex::Tk last_await_keyword = lex::Tk::kw_co_await;  // and its keyword
   bool is_coroutine() const { return coroutine_.has_value(); }
+  // A lambda body's: its parameters' locals, its call operator's `this` unless static.
+  CoroutineFunction lambda_coroutine_function(std::vector<u32> params, std::span<const QualType> types_, bool variadic,
+                                              bool packs);
   // The first `co_await` or `co_return` of a function body ([dcl.fct.def.coroutine]/1): checks
   // that the function can be a coroutine and finds its promise type. False once it has failed.
   bool begin_coroutine(u32 at, lex::Tk keyword);
   // `co_await operand` ([expr.await]).
   Ex co_await_expr(Ex operand, u32 begin, u32 end);
+  // `co_yield operand` ([expr.yield]): `co_await promise.yield_value(operand)`.
+  Ex co_yield_expr(Ex operand, u32 begin, u32 end);
   // `co_return operand;` ([stmt.return.coroutine]); a braced-init-list operand is a braced argument.
   Ex co_return_stmt(std::optional<Ex> operand, u32 begin, u32 end);
   // A `return` statement: ill-formed in a coroutine ([stmt.return]/1).

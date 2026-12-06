@@ -3446,6 +3446,9 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
                                              s_.ins().names.spelling(p_->world().entities.rec(scope).name).empty())) &&
                 s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "main",
         .variadic = signature.variadic,
+        .packs = std::ranges::any_of(p_->world().ins.seqs.elements(f->params), [](const ast::ParamSema& prm) {
+          return (prm.flags & sema::param_flag::pack_element) != 0;
+        }),
         .params = param_locals,
         .param_types = {signature.params.begin(), signature.params.end()}};
     const bool ctor = f->flags & sema::decl_flag::constructor;
@@ -3649,7 +3652,11 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
   s_.check_labels();
   for (std::size_t i = 0; i < depths.size(); ++i) s_.pop_scope();
   Ex root;
-  if (r && body.ok()) root = s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(body, 0)})}, 0, body.end);
+  // A coroutine's root is its CoroutineBody, as for any function (docs/design/coroutines.md).
+  if (r && body.ok())
+    root = s_.as<ast::CoroutineBody>(body)
+               ? body
+               : s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(body, 0)})}, 0, body.end);
   std::vector<ast::LocalRec> locals = r ? r->locals : std::vector<ast::LocalRec>{};
   std::vector<sema::Expansion> none;
   out_.value = b_.commit(ast::BodySema{root.id, b_.seq(std::span<const ast::LocalRec>(locals)), expansion_list(b_, none),

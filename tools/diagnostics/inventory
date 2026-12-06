@@ -35,6 +35,7 @@ SITES = {
         r"|(?<![\w.])\.(?:err|error_details)\s*=(?!=)"
     ),
     "trace-error-callback": r"\bstatic\s+std::string\s+errors\s*\(\s*const\s+Value\s*&",
+    "trace-json-encoder": r"\bstd::string\s+json_string\s*\(",
     "trace-event-error": r"\b(?:\w+\.)*(?:event|ev)\.errors\s*(?:\+=|=(?!=))",
     "queued-client-note": r"\bshared\.notes\.(?:push_back|emplace_back)\s*\(",
     "worker-startup": (
@@ -58,6 +59,7 @@ SITES = {
 SITE_PATTERNS = {name: re.compile(pattern) for name, pattern in SITES.items()}
 GENERATED_DIAGNOSTIC = re.compile(r"#error\s|static_assert\s*\(")
 SITE_SCOPES = {
+    "trace-json-encoder": ("src/trace/model.cppm",),
     "queued-client-note": ("src/client/client.cppm",),
     "worker-startup": (
         "src/client/client.cppm", "src/daemon/connect.cppm", "src/daemon/server.cppm", "src/daemon/watch_linux.cppm",

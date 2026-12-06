@@ -5,7 +5,7 @@
 // rethrows the handled exception ([expr.throw]/4), and the handler ends however it is left
 // ([except.handle]/16). The shapes are libycxx's `__guarded_io` and its ostream sentry (#2184).
 // REQUIRES: linux
-// PARITY: #1930
+// PARITY: #72
 struct Problem {
   int code;
 };

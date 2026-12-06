@@ -4144,9 +4144,14 @@ auto Sema::add_capture(LambdaFrame& f, u32 ctx, u32 key, NameId name, bool by_re
   u32 field = u32(f.fields.size());
   EntityId e = w_->entities.entity({EntityKind::data_member, name, t, LangLinkage::cxx, ast::Linkage::none, {}, f.closure});
   f.fields.push_back({name, t, e, ConstId::none, false});
+  if (src.ok() && (src.info.flags & expr_flag::dependent)) f.dependent_fields.insert(field);
   if (!(key & capture_bit)) {
     const std::vector<std::optional<ConstId>>& values = ctx == lambdas_.size() ? local_values_ : lambdas_[ctx].outer_values;
     if (key < values.size() && values[key] && types().is_scalar(ent)) f.const_fields[field] = *values[key];
+  } else if (ctx > 0) {
+    // A capture of an enclosing lambda's capture of a constant: the constant's value too.
+    const auto& outer = lambdas_[ctx - 1].const_fields;
+    if (auto c = outer.find(key & ~capture_bit); c != outer.end() && types().is_scalar(ent)) f.const_fields[field] = c->second;
   }
   // An array is copied element by element ([expr.prim.lambda.capture]/15): its member from the
   // array's value, as a class object is copied.
@@ -4363,8 +4368,11 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
   f.return_deduced = return_deduced_;
   f.return_seen = return_seen_;
   f.coroutine = std::exchange(coroutine_, std::nullopt);
+  f.coroutine_function = std::exchange(coroutine_function, std::nullopt);
   f.first_return = std::exchange(first_return_, std::nullopt);
   f.handler_depth = std::exchange(handler_depth, 0);
+  f.last_await_at = std::exchange(last_await_at, ~0u);
+  f.last_await_keyword = last_await_keyword;
   f.no_return_deduction = std::exchange(no_return_deduction, 0);
   f.loop_depth = std::exchange(loop_depth, 0);
   set_return_type(declared);
@@ -4373,7 +4381,13 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
   lambdas_.push_back(std::move(f));
   push_scope();
   guard_scope();
-  for (const LambdaParam& p : spec.params) declare_local(p.name, p.type, local_flag::parameter, p.at, false);
+  std::vector<u32> param_locals;
+  bool packs = false;
+  for (const LambdaParam& p : spec.params) {
+    param_locals.push_back(declare_local(p.name, p.type, local_flag::parameter, p.at, false));
+    packs |= types().kind(p.type) == TypeKind::pack_expansion;
+  }
+  coroutine_function = lambda_coroutine_function(std::move(param_locals), ps, spec.variadic, packs);
   for (const auto& [n, field] : lambdas_.back().init_captures) scopes_.back().push_back({n, capture_bit | field});
   for (const auto& [name, keys] : lambdas_.back().init_capture_packs) declare_init_capture_pack(name, keys);
   for (const CaptureSpec& c : spec.captures)
@@ -4382,6 +4396,7 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
 }
 
 auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
+  body = finish_coroutine(body, end);
   LambdaFrame& f = lambdas_.back();
   // No return statement deduces `void` ([dcl.type.auto.deduct]/2), unless a template's
   // definition left the type to its instantiations.
@@ -4412,8 +4427,11 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   return_deduced_ = fr.return_deduced;
   return_seen_ = fr.return_seen;
   coroutine_ = std::move(fr.coroutine);
+  coroutine_function = std::move(fr.coroutine_function);
   first_return_ = fr.first_return;
   handler_depth = fr.handler_depth;
+  last_await_at = fr.last_await_at;
+  last_await_keyword = fr.last_await_keyword;
   no_return_deduction = fr.no_return_deduction;
   loop_depth = fr.loop_depth;
   completed_closures_.push_back({fr.scope, fr.sig});
@@ -4480,8 +4498,12 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
         if (p->second & capture_bit) {
           const u32 field = p->second & ~capture_bit;
           if (ctx > 0 && field < lambdas_[ctx - 1].fields.size()) {
-            consts.push_back({p->first, lambdas_[ctx - 1].fields[field].type, EntityId::none, NodeId::none, 0});
-            values.push_back(ConstId::none);
+            // An enclosing lambda's copy of a constant stands for the constant's value.
+            const LambdaFrame& owner = lambdas_[ctx - 1];
+            const QualType type = owner.fields[field].type;
+            const auto value = owner.const_fields.find(field);
+            consts.push_back({p->first, type, EntityId::none, NodeId::none, 0});
+            values.push_back(value == owner.const_fields.end() || types().is_reference(type) ? ConstId::none : value->second);
             const_depths.push_back(d);
           }
           continue;
@@ -4552,19 +4574,28 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
                                                        using_enums, diag_count() > fr.diags_at};
     generic_closures_[std::to_underlying(fr.call)].init_capture_packs = std::move(fr.init_capture_packs);
     generic_closures_[std::to_underlying(fr.call)].pack_extents = pack_extents;
+    generic_closures_[std::to_underlying(fr.call)].const_fields.assign(fr.const_fields.begin(), fr.const_fields.end());
     if (declaration_part)
       generic_closures_[std::to_underlying(fr.call)].part = GenericClosure::Part{item_, loc_base_, current_class};
     q_->generic_defined(generic_closures_[std::to_underlying(fr.call)]);
   }
   std::vector<NameId> capture_names;
   for (const FieldRec& fd : fr.fields) capture_names.push_back(fd.name);
+  std::vector<u32> const_fields;
+  std::vector<ConstId> const_field_values;
+  if (generic)
+    for (const auto& [field, value] : fr.const_fields) {
+      const_fields.push_back(field);
+      const_field_values.push_back(value);
+    }
   closure_locals.push_back(locals);
   closures.push_back({fr.closure, fr.call, call_type, body.id, b_->seq(std::span<const ast::LocalRec>(locals)), invoker,
                       EntityId::none, invoker_body, NodeId::none, fr.begin, body_begin, end, flags,
                       b_->seq(std::span<const ast::TemplateParamSema>(fr.head)), b_->seq(std::span<const ast::LocalRec>(consts)),
                       b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names)),
                       b_->seq(std::span<const ast::UsingEnumRec>(using_enums)),
-                      b_->seq(std::span<const ast::PackExtentRec>(pack_extents))});
+                      b_->seq(std::span<const ast::PackExtentRec>(pack_extents)),
+                      b_->seq(std::span<const u32>(const_fields)), b_->seq(std::span<const ConstId>(const_field_values))});
   std::vector<Child> inits;
   for (std::size_t i = 0; i < fr.inits.size(); ++i) {
     const Ex& x = fr.inits[i];

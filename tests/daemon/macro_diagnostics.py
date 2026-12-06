@@ -6,6 +6,7 @@ import sys
 from diagnostics import terminal
 from lsp import Editor
 from process import Env
+from trace_tui import Tui, plain_lines
 
 
 DEFINITIONS = '#define ONE(x) x\n#define VAR(x, y, ...) (x + y)\n'
@@ -91,6 +92,169 @@ def compile_cases(env):
     assert env.cxx(flags, env.scope, env.daemon) == (0, b'', b'')
 
 
+
+def argument_count_variants(env):
+    scope = env.scope.resolve()
+    unit = scope / 'counts.cpp'
+    source = ('#define ONE(x) x\n'
+              '#define VAR(x, y, ...) (x + y)\n'
+              '#define FIXED(x, y) (x - y)\n'
+              'int too_many_empty = ONE(1,);\n'
+              'int too_few_variadic = VAR(1);\n'
+              'int too_few_fixed = FIXED(1);\n')
+    cases = (
+        (4, 28, 1, 1, "macro 'ONE' expects 1 argument, but received 2"),
+        (5, 24, 3, 2, "macro 'VAR' expects at least 2 arguments, but received 1"),
+        (6, 21, 5, 3, "macro 'FIXED' expects 2 arguments, but received 1"),
+    )
+    unit.write_text(source)
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', unit.name]
+
+    def underline(column, width):
+        return '| ' + ' ' * (column - 1) + '^' + '~' * (width - 1)
+
+    def read_reports(report):
+        lines = report.splitlines()
+        for line, column, width, definition, message in cases:
+            headline = f'counts.cpp:{line}:{column}: error: {message}'
+            index = lines.index(headline)
+            assert lines[index + 2].strip() == underline(column, width), report
+            assert lines[index + 3] == f'counts.cpp:{definition}:9: note: macro defined here', report
+        assert report.count('[cpp.replace.general]') == len(cases), report
+
+    for execution in (env.cold, env.daemon):
+        status, stdout, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        assert status == 1 and not stdout, stderr
+        events = [json.loads(line) for line in stderr.splitlines()]
+        [final] = [event for event in events if 'exit_status' in event]
+        [origin] = [event for event in events if event.get('kind') == 'Pp' and event['outcome'] == 'executed' and event.get('error_here')]
+        read_reports(origin['errors'])
+        code, output, plain = env.cxx(flags, scope, execution)
+        assert code == 1 and not output and plain.decode() == final['diagnostics'], (plain, final)
+        read_reports(plain.decode())
+
+    status, colored = terminal(env, flags)
+    assert status == 1 and colored.count(b'\x1b[1;31merror') == len(cases), colored
+    assert colored.count(b'\x1b[1;36mnote') == len(cases), colored
+
+    editor = Editor(env, scope)
+    try:
+        editor.open(unit, source)
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                             and m['params']['uri'] == unit.as_uri(), 'macro argument count variants')
+        diagnostics = [d for d in report['params']['diagnostics'] if d.get('code') == 'pp.macro_arity']
+        assert len(diagnostics) == len(cases), diagnostics
+        for diagnostic, (line, column, width, definition, message) in zip(diagnostics, cases):
+            assert diagnostic['message'] == message, diagnostic
+            assert diagnostic['range'] == {'start': {'line': line - 1, 'character': column - 1},
+                                           'end': {'line': line - 1, 'character': column + width - 1}}, diagnostic
+            [note] = diagnostic['relatedInformation']
+            assert note['location']['uri'] == unit.as_uri(), note
+            assert note['location']['range']['start'] == {'line': definition - 1, 'character': 8}, note
+    finally:
+        assert editor.finish() == 0
+
+    tui = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(50, 310),
+              command=['cxx', '--trace-engine=interactive', *flags])
+    try:
+        assert tui.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        tui.send(b'x')
+
+        def counts_visible(out):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+            rows = [row.strip() for row in plain_lines(pane)]
+            return ('Pp' in rows
+                    and all(any(f'counts.cpp:{line}:{column}:' in row and message in row and '\x1b[1;31m' in row
+                                for row in pane)
+                            and any(actual == underline(column, width) and '\x1b[1;31m' in styled
+                                    for actual, styled in zip(rows, pane))
+                            and any(f'counts.cpp:{definition}:9:' in row and '\x1b[1;36m' in row
+                                    for row in pane)
+                            for line, column, width, definition, message in cases))
+
+        assert tui.read_until(counts_visible, timeout=15), plain_lines(tui.last_frame())
+    finally:
+        tui.send(b'q')
+        status, cooked = tui.wait()
+        os.close(tui.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
+def nested_recovery(env):
+    source = ("#define BAD(x, y) x\n"
+              "#define WRAP(x) x\n"
+              "#define RELAY(x) WRAP(x)\n"
+              "int wrapped = WRAP(BAD(2));\n"
+              "int relayed = RELAY(BAD(2) + BAD);\n"
+              "int independent = BAD + missing;\n"
+              "int direct = BAD(3);\n")
+    unit = env.scope / 'nested.cpp'
+    unit.write_text(source)
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', unit.name]
+    arity = "macro 'BAD' expects 2 arguments, but received 1"
+    undeclared = "use of undeclared identifier 'BAD'"
+
+    def check_report(report):
+        errors = [line for line in report.splitlines() if ': error: ' in line]
+        assert len(errors) == 6, report
+        assert [line for line in errors if arity in line] == [
+            f'nested.cpp:{at}: error: {arity}' for at in ('4:20', '5:21', '7:14')
+        ], report
+        assert [line for line in errors if undeclared in line] == [
+            f'nested.cpp:{at}: error: {undeclared}' for at in ('5:15', '6:19')
+        ], report
+        assert "nested.cpp:6:25: error: use of undeclared identifier 'missing'" in errors, report
+
+    for execution in (env.cold, env.daemon):
+        traced = env.cxx(['--trace-engine=json', *flags], env.scope, execution)
+        assert traced[0] == 1 and not traced[1], traced
+        events = [json.loads(line) for line in traced[2].splitlines()]
+        [front] = [event for event in events if event.get('kind') == 'TuFront' and event.get('errors')]
+        [final] = [event for event in events if 'exit_status' in event]
+        plain = env.cxx(flags, env.scope, execution)
+        assert plain[0] == 1 and not plain[1], plain
+        check_report(plain[2].decode())
+        assert front['errors'] == final['diagnostics'] == plain[2].decode(), (front, final, plain)
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31m^~~' in colored and b'\x1b[1;36mnote' in colored, colored
+
+    editor = Editor(env, env.scope.resolve())
+    try:
+        editor.open(unit.resolve(), source)
+        data = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                           and m['params']['uri'] == unit.resolve().as_uri(), 'nested macro arity diagnostics')
+        diagnostics = data['params']['diagnostics']
+        assert [d['range']['start'] for d in diagnostics if d.get('code') == 'pp.macro_arity'] == [
+            {'line': line, 'character': column} for line, column in ((3, 19), (4, 20), (6, 13))
+        ], diagnostics
+        assert sum(d['message'] == undeclared for d in diagnostics) == 2, diagnostics
+        assert any(d['message'] == "use of undeclared identifier 'missing'" for d in diagnostics), diagnostics
+    finally:
+        assert editor.finish() == 0
+
+    tui = Tui(env.ycxx, env.scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(48, 240),
+              command=['cxx', '--trace-engine=interactive', *flags])
+    try:
+        assert tui.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        tui.send(b'x')
+
+        def nested_arity_visible(out):
+            panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            return ('Pp' in [line.strip() for line in plain_lines(panes)]
+                    and any('nested.cpp:4:20' in line and arity in line and '\x1b[1;31m' in line for line in panes)
+                    and any('macro defined here' in line and '\x1b[1;36m' in line for line in panes))
+
+        assert tui.read_until(nested_arity_visible, timeout=15), plain_lines(tui.last_frame())
+    finally:
+        tui.send(b'q')
+        status, cooked = tui.wait()
+        os.close(tui.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+    _, restored_screen, final_report = tui.out.rpartition(b'\x1b[?1049l')
+    assert restored_screen, tui.out
+    check_report('\n'.join(plain_lines(final_report.decode().splitlines())))
+
+
 def preprocessor_only(env):
     definition = env.scope / 'definitions.hpp'
     (env.scope / 'macro.cpp').write_text(INCLUDE + '#line 84 "logical.cpp"\n' + TOO_MANY + 'int still_printed;\n')
@@ -156,6 +320,8 @@ def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
         compile_cases(env)
+        argument_count_variants(env)
+        nested_recovery(env)
         preprocessor_only(env)
         editor_case(env)
     finally:

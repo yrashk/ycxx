@@ -1241,6 +1241,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the new test in each run.
   - Learned on #1135.
 
+- **A Darwin-only change still moves Linux CI's trace golden.** #2572 changed only arm64 Darwin's
+  lowering and frames, so I ran the Darwin and AArch64 tests and skipped `unit.trace`. Linux CI
+  failed it: the session's default target is arm64 Darwin, so the golden unit is a Darwin unit,
+  and its query tree gained `UnitNonthrowingFunctions` and the `FunctionIr` reads that decide its
+  FDEs. That cost a push and a restarted macOS run. In the next slice, a Mach-O object that
+  compiled and passed every object-level check still failed in ycxx's own link, which accepts
+  cleanup LSDAs only (#72). Linking one gated test locally showed it before CI did. Later, a test
+  with a handler that came in from main (#740) was ungated, and failed macOS shard 1 the same way.
+  - Do: for a change to a target's pipeline, also run `ctest -R unit.trace` and, when it
+    changed deliberately, regenerate `tests/unit/trace/stream.golden` with `--update`. Before
+    lifting a `REQUIRES:` gate, link the test for that target with ycxx on Linux, not just `-c`.
+    After each merge of main, link its new run tests that throw or catch the same way.
+  - Learned on #1930.
+
 - **A policy keyed on an operation that cannot be lowered breaks when it can.** `back.cppm` gave a
   retained immediate template an unreachable native body only when its IR held `sadd_overflow`
   or `smul_overflow`, the checked operations native code could not lower. On #2597 the checked
@@ -1297,6 +1311,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     new `diag.cppm` messages against the `message` length limit. Build with `-- -k 0` so one turn
     reports every error.
   - Learned on #293.
+
+- **A cyclic OpenMP chunk starts beyond the range on some workers.** Keep the candidate start
+  and stride wider than the induction variable. Test the start against the trip count before
+  narrowing it, and clamp the chunk end before the body. A short loop with an `INT_MAX` chunk
+  and several workers exercises the bound without a long-running test. Learned on #2746.
+
+- **A capability constraint can report which requested rights a token lacks.** Give the
+  missing-bit check a descriptive name, preserving the constrained overload and private issuance.
+  Check a partially authorized request and an empty request across portable compilers and YCXX.
+  - Learned on #2546.
 
 ## Data the front end needs
 
@@ -2185,6 +2209,30 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   reduction clause could therefore leave a cached body eligible for reuse. Hash the expanded
   directive and its placement in the body, and test a macro edit whose only use is in the
   directive. Keep its source range on the diagnostic and debug paths. Learned on #2721.
+
+- **A generic lambda's specialization rebuilds its frame from the closure, not the definition.**
+  A capture of a constant reads as the constant's value through `LambdaFrame::const_fields`,
+  which `add_capture` fills while the lambda is defined. `open_generic` rebuilt the frame from the
+  closure's `ClassRec` and lost that map, so `E<i>` in `[&](auto) { ... }` was "not a constant"
+  only once a call instantiated it. An uncalled generic lambda compiled. The same capture in a
+  template's definition was not marked value-dependent, unlike the constant itself. Together they
+  made `<thread>` fail with 32 errors.
+  - Do: when a frame or scope gains per-capture or per-local state, check that both replay paths
+    rebuild it: a generic lambda's specialization (`open_generic`, `GenericClosure`) and the
+    pattern analysed again for each template instantiation. Test each through a call, not just a
+    definition.
+  - Review found the first fix matching fields to the enclosing constants by name. An
+    init-capture `[i = 5]` then read the enclosing `constexpr i`, which compiled to the wrong value
+    with no error. Do: carry such state by field index from the definition (`GenericClosure`,
+    `ClosureDef`), never rebuild it by name, and test an init-capture that shadows the constant.
+  - Learned on #2783.
+
+- **Macro recovery follows the rejected token through argument substitution.** Distinct tokens
+  in one expansion can share an outer source location. Matching that location can miss the
+  recovered name or suppress an independent error.
+  - Do: carry the recovery mark with the token that survives the rejected call. Check an
+    independent use of the same name inside the same outer expansion.
+  - Learned on #2232.
 
 ## Evidence and tests
 
@@ -3674,6 +3722,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     its source evidence and the repair in the detail pane.
   - Learned on #2733.
 
+- **A lambda coroutine does not copy its closure.** The closure is the call operator's object
+  parameter, a reference, so [dcl.fct.def.coroutine]/13 copies only the other parameters into the
+  frame. #318's lambda test first called a lazy generator lambda as a temporary inside a function
+  template and resumed the generator after the template returned: it read a dead closure, and
+  the wrong output looked like a sema bug in the new template path.
+  - Do: in a coroutine test, keep a lambda alive until its coroutine finishes, or capture
+    nothing the body reads. When one output differs, check object lifetimes before debugging
+    the compiler.
+  - Learned on #318.
+
 - **A related policy declaration can have a point without a token range.** Proposal lowering
   can retain the original location when the diagnostic cannot show a source excerpt.
   - Do: format the point using the same note placement helper for registry conflicts and
@@ -3691,3 +3749,53 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: pin a native duplicate definition and a checked effect-bound mismatch separately.
     Verify the owning Link event and the report shown to the caller for each path.
   - Learned on #2774.
+
+- **Two nested teams can make sequential tests miss contention-group overcommit.** Either team
+  can legally reserve the remaining workers first. Hold both primary threads at a rendezvous
+  and compare the unordered team sizes. A second round with two initial pthreads checks that
+  the first reservation was released and that the groups have independent budgets.
+  - Learned on #2747.
+
+- **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
+  paths can carry those bytes even if an invalid source span is omitted.
+  - Do: test the whole JSON Lines stream with a strict UTF-8 decoder. Preserve valid text and
+    show invalid bytes with visible hex escapes at the serialization boundary.
+  - Learned on #2777.
+
+- **A class constraint diagnostic spans the use and the declaration.** Both locations can move
+  while the editor keeps its buffers open.
+  - Do: observe the moved ranges at the specific editor version. Check the complete report at
+    the owning trace event and the written specialization and requirement in a real terminal.
+  - Learned on #2781.
+
+- **An orphaned barrier must bind to the caller's current team.** Exercise a barrier in
+  an ordinary helper and run two nested teams through different synchronization rounds.
+  Keep each team's barrier lifetime tied to formation and join.
+  - Learned on #2748.
+
+- **Explicit OpenMP data sharing follows the resolved object.** A shared name keeps
+  its original address. Each worker binds a private name to its own storage. Editing
+  only the clause macro should change the affected function and preserve cold and
+  resident artifact parity.
+  - Learned on #2753.
+
+- **An invisible manifest character needs a name and a visible landmark.** A caret at the end of
+  the line can mark a line break correctly and still leave the cause unclear.
+  - Do: name the offending character, point to the opening quote, and show a supported escape
+    when one exists. Check the same placed report in the terminal and the owning trace event.
+  - Learned on #2789.
+
+- **Team launch and reduction completion are separate effects.** Exercise combined loops
+  with and without the accumulator in one linked program. Compare the same logical iteration
+  ownership after a schedule-only edit in cold and resident compilation.
+  - Learned on #2752.
+
+- **A parallel structured block can be a single statement.** Use distinct observable effects
+  in an expression, a selection, and an iteration statement. Verify that associated statement
+  parsing still rejects a transfer across the outlined boundary.
+  - Learned on #2755.
+
+- **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
+  a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
+  Compare cold and resident artifacts to catch missing call dependencies in the outline.
+  - Learned on #2757.

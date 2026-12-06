@@ -1,4 +1,4 @@
-"""Exercise OpenMP CPU teams and their resident inputs (#2722, #2739, #2741)."""
+"""Exercise OpenMP CPU teams, worksharing and their resident inputs."""
 
 import json
 import os
@@ -11,11 +11,13 @@ from process import Env, failures
 from system_includes import LINUX, NATIVE_LINUX
 
 
-HOSTED = (LINUX, '-std=c++26', '-nostdlib++')
+DEFAULT_HOSTED = (LINUX, '-std=c++26')
+HOSTED = (*DEFAULT_HOSTED, '-nostdlib++')
 OPENMP = '-fopenmp=experimental'
 
 POSIX_PROBE = '''\
 #include <pthread.h>
+#include <stdlib.h>
 
 static pthread_t encountering_thread;
 static pthread_t threads[2];
@@ -23,6 +25,7 @@ static bool arrived[2];
 static int different_threads;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+static pthread_barrier_t group_rendezvous;
 
 extern "C" void begin_thread_check() noexcept {
     encountering_thread = pthread_self();
@@ -55,6 +58,49 @@ extern "C" int check_thread(int rank, int team_size) noexcept {
     int result = different_threads;
     pthread_mutex_unlock(&mutex);
     return result;
+}
+
+extern "C" void begin_group_check() noexcept {
+    if (pthread_barrier_init(&group_rendezvous, nullptr, 2) != 0)
+        abort();
+}
+
+extern "C" void wait_for_other_group() noexcept {
+    const int result = pthread_barrier_wait(&group_rendezvous);
+    if (result != 0 && result != PTHREAD_BARRIER_SERIAL_THREAD)
+        abort();
+}
+
+extern "C" void end_group_check() noexcept {
+    if (pthread_barrier_destroy(&group_rendezvous) != 0)
+        abort();
+}
+
+extern "C" {
+using GroupWork = void(int*) noexcept;
+}
+
+struct GroupCall {
+    GroupWork* worker;
+    int* output;
+};
+
+extern "C" {
+static void* run_group(void* opaque) noexcept {
+    const auto* call = static_cast<const GroupCall*>(opaque);
+    call->worker(call->output);
+    return nullptr;
+}
+}
+
+extern "C" void run_independent_groups(GroupWork* worker, int* outputs) noexcept {
+    pthread_t thread;
+    GroupCall call{worker, outputs + 1};
+    if (pthread_create(&thread, nullptr, run_group, &call) != 0)
+        abort();
+    worker(outputs);
+    if (pthread_join(thread, nullptr) != 0)
+        abort();
 }
 '''
 
@@ -244,25 +290,208 @@ int main(int argc, char** argv) {
     int processors = 0;
     for (const char* digit = argv[1]; *digit; ++digit)
         processors = processors * 10 + *digit - '0';
-    return omp_get_max_threads() != processors || omp_get_max_active_levels() != 1;
+    return omp_get_max_threads() != processors || omp_get_max_active_levels() != 1 ||
+           omp_get_thread_limit() != __INT_MAX__ || omp_get_dynamic() != 0;
+}
+'''
+
+CONTENTION_GROUP = '''\
+#include <omp.h>
+
+extern "C" void begin_group_check() noexcept;
+extern "C" void wait_for_other_group() noexcept;
+extern "C" void end_group_check() noexcept;
+extern "C" {
+using GroupWork = void(int*) noexcept;
+void run_independent_groups(GroupWork* worker, int* outputs) noexcept;
+}
+
+void nested_team(int* size, int* level) noexcept {
+#pragma omp parallel num_threads(3)
+    {
+        if (omp_get_thread_num() == 0) {
+            *size = omp_get_num_threads();
+            *level = omp_get_active_level();
+            // Keep the reservation alive until the sibling team has joined the check.
+            wait_for_other_group();
+        }
+    }
+}
+
+extern "C" void independent_team(int* size) noexcept {
+    omp_set_dynamic(0);
+#pragma omp parallel num_threads(4)
+    {
+        if (omp_get_thread_num() == 0) {
+            *size = omp_get_num_threads();
+            wait_for_other_group();
+        }
+    }
+}
+
+int main(int argc, char** argv) {
+    if (argc != 2 || omp_get_thread_limit() != 4 || (omp_get_dynamic() != 0) != (argv[1][0] == '1'))
+        return 1;
+    omp_set_dynamic(0);
+    int teams[2] = {};
+    int active[2] = {};
+    begin_group_check();
+#pragma omp parallel num_threads(2)
+    {
+        int rank = omp_get_thread_num();
+        if (rank >= 0 && rank < 2)
+            nested_team(teams + rank, active + rank);
+    }
+    end_group_check();
+    if (!((teams[0] == 3 && teams[1] == 1 && active[0] == 2 && active[1] == 1) ||
+          (teams[1] == 3 && teams[0] == 1 && active[1] == 2 && active[0] == 1)))
+        return 2;
+
+    // The encounters overlap. The first team can only return the full count if the earlier
+    // reservations were released. The other team needs a separate contention group.
+    int independent[2] = {};
+    begin_group_check();
+    run_independent_groups(independent_team, independent);
+    end_group_check();
+    return independent[0] != 4 || independent[1] != 4 || omp_get_dynamic() != 0 ? 3 : 0;
+}
+'''
+
+CHUNK_SOURCE = '''\
+#include <omp.h>
+#include "chunk.h"
+
+int unchanged_chunk_neighbor(int x) { return x + 2; }
+
+int chunk_owners(int bound) {
+    int owner[7] = {-1, -1, -1, -1, -1, -1, -1};
+    int total = 7;
+#pragma omp parallel for schedule(static, CHUNK) reduction(+:total)
+    for (int i = 0; i < bound; ++i) {
+        owner[i] = omp_get_thread_num();
+        total += i;
+    }
+    if (total != 28)
+        return 8;
+    int signature = 0;
+    for (int i = 0; i < 7; ++i) {
+        if (owner[i] < 0 || owner[i] >= 2)
+            return 9;
+        signature = signature * 2 + owner[i];
+    }
+    return signature;
+}
+
+int main() {
+    if (unchanged_chunk_neighbor(1) != 3)
+        return 7;
+    return chunk_owners(7);
+}
+'''
+
+BARRIER_SOURCE = '''\
+#include <omp.h>
+#include "barrier-config.h"
+
+void rendezvous() noexcept {
+#pragma omp barrier
+    EXTRA_BARRIER
+}
+
+int unchanged_barrier_neighbor() noexcept {
+    return 19;
+}
+
+int main() {
+    rendezvous();
+    int arrival[2] = {};
+    int compared[2] = {};
+#pragma omp parallel num_threads(2)
+    {
+        int rank = omp_get_thread_num();
+        arrival[rank] = rank + 3;
+        rendezvous();
+        compared[rank] = arrival[1 - rank];
+#pragma omp barrier
+        arrival[rank] = -1;
+    }
+    return compared[0] != 4 || compared[1] != 3 || unchanged_barrier_neighbor() != 19;
+}
+'''
+
+DATA_CLAUSE_SOURCE = '''\
+#include "attribute-config.h"
+
+int unchanged_data_neighbor() noexcept { return 11; }
+
+int main() {
+    int subject = 5;
+#pragma omp parallel num_threads(1) ATTRIBUTE(subject)
+    { subject = 9; }
+    return subject + unchanged_data_neighbor();
+}
+'''
+
+WORKSHARING_SOURCE = '''\
+#include <omp.h>
+#include "schedule-config.h"
+
+int unchanged_schedule_neighbor() noexcept { return 1; }
+
+int main() {
+    int owner[7] = {-1, -1, -1, -1, -1, -1, -1};
+#pragma omp parallel for PARTITION
+    for (int i = 0; i < 7; ++i) {
+        owner[i] = omp_get_thread_num();
+    }
+    int total = 0;
+#pragma omp parallel for reduction(+:total)
+    for (int i = 0; i < 7; ++i) {
+        total += i;
+    }
+    if (total != 21)
+        return 99;
+    int signature = unchanged_schedule_neighbor();
+    for (int i = 0; i < 7; ++i) {
+        if (owner[i] < 0 || owner[i] > 1)
+            return 98;
+        signature += owner[i] << i;
+    }
+    return signature;
+}
+'''
+
+ORDINARY_CALL_SOURCE = '''\
+#include <omp.h>
+
+int adjust_for_rank(int rank);
+
+int main() {
+    int results[2] = {-1, -1};
+#pragma omp parallel num_threads(2)
+    {
+        int rank = omp_get_thread_num();
+        results[rank] = adjust_for_rank(rank);
+    }
+    return results[0] != 9 || results[1] != 10;
 }
 '''
 
 
-def build(world, env, *args):
-    result = world.cxx([*HOSTED, *args], world.scope, env, timeout=60)
+def build(world, env, *args, host_flags=HOSTED):
+    result = world.cxx([*host_flags, *args], world.scope, env, timeout=60)
     assert result[0] == 0, (args, result)
     return result[2]
 
 
-def run_program(world, output, workers, expected, *args, max_active_levels=None):
+def run_program(world, output, workers, expected, *args, max_active_levels=None, thread_limit=None, dynamic=None):
     env = dict(world.cold)
-    env.pop('OMP_NUM_THREADS', None)
-    if workers is not None:
-        env['OMP_NUM_THREADS'] = str(workers)
-    env.pop('OMP_MAX_ACTIVE_LEVELS', None)
-    if max_active_levels is not None:
-        env['OMP_MAX_ACTIVE_LEVELS'] = str(max_active_levels)
+    for name, value in (('OMP_NUM_THREADS', workers), ('OMP_MAX_ACTIVE_LEVELS', max_active_levels),
+                        ('OMP_THREAD_LIMIT', thread_limit), ('OMP_DYNAMIC', dynamic)):
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = str(value)
     result = subprocess.run([world.scope / output, *args], cwd=world.scope, env=env,
                             capture_output=True, timeout=15)
     assert result.returncode == expected, (output, workers, expected, result)
@@ -398,6 +627,136 @@ def check_team_controls(world):
     run_program(world, 'default-controls', '3,', 0, processors)
 
 
+def check_chunk_macro_edit(world):
+    (world.scope / 'chunk.cpp').write_text(CHUNK_SOURCE)
+    header = world.scope / 'chunk.h'
+    output = world.scope / 'chunk-program'
+
+    def compile_chunk(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, OPENMP, *flags, 'chunk.cpp', '-o', output.name)
+
+    header.write_text('#define CHUNK 1\n')
+    trace = compile_chunk(world.daemon, '--trace-engine=json')
+    assert 'executed' in codegen_outcomes(trace, 'unchanged_chunk_neighbor'), trace
+    run_program(world, output.name, 2, 42)  # Owners are 0101010.
+
+    header.write_text('#define CHUNK 3\n')
+    trace = compile_chunk(world.daemon, '--trace-engine=json')
+    neighbor = codegen_outcomes(trace, 'unchanged_chunk_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 2, 14)  # Owners are 0001110.
+    warm = output.read_bytes()
+    compile_chunk(world.cold)
+    assert output.read_bytes() == warm, 'the chunk size produced different warm and cold executables'
+
+
+def check_contention_groups(world):
+    (world.scope / 'contention-group.cpp').write_text(CONTENTION_GROUP)
+    build(world, world.cold, OPENMP, 'contention-group.cpp', 'probe.o', '-o', 'contention-group')
+    for dynamic, expected in (('FaLsE', '0'), ('TrUe', '1'), ('invalid', '0')):
+        run_program(world, 'contention-group', 1, 0, expected,
+                    max_active_levels=2, thread_limit=4, dynamic=dynamic)
+    processors = str(max(1, os.sysconf('SC_NPROCESSORS_ONLN')))
+    run_program(world, 'default-controls', None, 0, processors, thread_limit=0, dynamic='invalid')
+
+
+def check_barrier_edit(world):
+    source = world.scope / 'barrier.cpp'
+    source.write_text(BARRIER_SOURCE)
+    header = world.scope / 'barrier-config.h'
+    output = world.scope / 'barrier-program'
+
+    def compile_barrier(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, OPENMP, *flags, source.name, '-o', output.name)
+
+    header.write_text('#define EXTRA_BARRIER\n')
+    compile_barrier(world.daemon)
+    run_program(world, output.name, 1, 0)
+    initial = output.read_bytes()
+    build(world, world.cold, OPENMP, '-c', source.name, '-o', 'barrier.o')
+    build(world, world.cold, OPENMP, 'barrier.o', '-o', 'split-barrier')
+    run_program(world, 'split-barrier', 1, 0)
+
+    header.write_text('#define EXTRA_BARRIER _Pragma("omp barrier")\n')
+    trace = compile_barrier(world.daemon, '--trace-engine=json')
+    assert 'executed' in codegen_outcomes(trace, 'rendezvous'), trace
+    neighbor = codegen_outcomes(trace, 'unchanged_barrier_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 1, 0)
+    edited = output.read_bytes()
+    assert edited != initial, 'adding a barrier left the executable unchanged'
+    compile_barrier(world.cold)
+    assert output.read_bytes() == edited, 'adding a barrier produced different warm and cold executables'
+
+
+def check_data_clause_edit(world):
+    source = world.scope / 'data-clause.cpp'
+    source.write_text(DATA_CLAUSE_SOURCE)
+    header = world.scope / 'attribute-config.h'
+    output = world.scope / 'data-clause-program'
+
+    def compile_data(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, OPENMP, *flags, source.name, '-o', output.name)
+
+    header.write_text('#define ATTRIBUTE shared\n')
+    compile_data(world.daemon)
+    run_program(world, output.name, 1, 20)
+    header.write_text('#define ATTRIBUTE private\n')
+    trace = compile_data(world.daemon, '--trace-engine=json')
+    neighbor = codegen_outcomes(trace, 'unchanged_data_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 1, 16)
+    private = output.read_bytes()
+    compile_data(world.cold)
+    assert output.read_bytes() == private, 'the private data clause produced different warm and cold executables'
+
+
+def check_schedule_edit(world):
+    source = world.scope / 'worksharing.cpp'
+    source.write_text(WORKSHARING_SOURCE)
+    header = world.scope / 'schedule-config.h'
+    output = world.scope / 'worksharing-program'
+
+    def compile_schedule(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, OPENMP, *flags, source.name, '-o', output.name)
+
+    header.write_text('#define PARTITION\n')
+    compile_schedule(world.daemon)
+    run_program(world, output.name, 2, 113)  # Owners are 0000111.
+    build(world, world.cold, OPENMP, '-c', source.name, '-o', 'worksharing.o')
+    build(world, world.cold, OPENMP, 'worksharing.o', '-o', 'split-worksharing')
+    run_program(world, 'split-worksharing', 2, 113)
+
+    header.write_text('#define PARTITION schedule(static, 3)\n')
+    trace = compile_schedule(world.daemon, '--trace-engine=json')
+    neighbor = codegen_outcomes(trace, 'unchanged_schedule_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 2, 57)  # Owners are 0001110.
+    edited = output.read_bytes()
+    compile_schedule(world.cold)
+    assert output.read_bytes() == edited, 'the schedule edit produced different warm and cold executables'
+
+
+def check_ordinary_call_link(world):
+    (world.scope / 'ordinary-callee.cpp').write_text('int adjust_for_rank(int rank) { return rank + 9; }\n')
+    (world.scope / 'ordinary-caller.cpp').write_text(ORDINARY_CALL_SOURCE)
+    build(world, world.cold, '-c', 'ordinary-callee.cpp', '-o', 'ordinary-callee.o')
+    for profile, flags, exceptions in (('default', DEFAULT_HOSTED, ()), ('no-cxx-runtime', HOSTED, ('-fno-exceptions',))):
+        artifacts = {}
+        for env, mode in ((world.cold, 'cold'), (world.daemon, 'resident')):
+            obj = f'ordinary-caller-{profile}-{mode}.o'
+            output = f'ordinary-call-{profile}-{mode}'
+            build(world, env, OPENMP, *exceptions, '-c', 'ordinary-caller.cpp', '-o', obj, host_flags=flags)
+            build(world, env, OPENMP, obj, 'ordinary-callee.o', '-o', output, host_flags=flags)
+            run_program(world, output, 1, 0)
+            artifacts[mode] = ((world.scope / obj).read_bytes(), (world.scope / output).read_bytes())
+        assert artifacts['cold'] == artifacts['resident'], profile
+
+
 def main(ycxx, host):
     # PARITY: #2723. The first OpenMP CPU slice runs on hosted x86-64 Linux.
     if not NATIVE_LINUX:
@@ -410,6 +769,12 @@ def main(ycxx, host):
         pid = check_macro_edit(world)
         check_parallel_macro_edit(world)
         check_team_controls(world)
+        check_chunk_macro_edit(world)
+        check_contention_groups(world)
+        check_barrier_edit(world)
+        check_data_clause_edit(world)
+        check_schedule_edit(world)
+        check_ordinary_call_link(world)
         check_diagnostic_range(world)
         world.same_daemon('OpenMP macro edit and diagnostics', pid)
     finally:

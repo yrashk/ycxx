@@ -7,7 +7,7 @@
 // With none matching, the exception goes on to the enclosing try block's handlers, or out of the
 // function, after the objects in between are destroyed ([except.throw]/2, [except.ctor]) (#2454).
 // REQUIRES: linux
-// PARITY: #1930
+// PARITY: #72
 struct A {
   int a;
 };

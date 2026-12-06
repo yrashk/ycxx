@@ -2026,6 +2026,9 @@ public:
       bump();
     } else if (is(Tk::kw_new) || is(Tk::kw_delete)) {
       spelled = allocation_operator_name();
+    } else if (is(Tk::kw_co_await)) {  // [over.oper.general], as the splitter spells it
+      spelled += " co_await";
+      bump();
     } else if (lex::is_punctuator(kind()) && overloadable(kind())) {
       spelled += lex::spelling(kind());
       bump();
@@ -5697,13 +5700,12 @@ public:
       if (spans) spans->decomposable = false;
       return throw_expression();
     }
-    if (is(Tk::kw_co_yield)) {  // [expr.yield]: #318's later slice (docs/design/coroutines.md)
+    if (is(Tk::kw_co_yield)) {  // [expr.yield]: co_yield assignment-expression or braced-init-list
+      if (spans) spans->decomposable = false;
       const u32 begin = pos();
-      unsupported(begin);
       bump();
-      if (is(Tk::l_brace)) braced_init_list();
-      else assignment_expression();
-      return {NodeId::none, begin, pos()};
+      Ex operand = is(Tk::l_brace) ? s_->braced_argument(braced_init_list()) : assignment_expression();
+      return s_->co_yield_expr(operand, begin, pos());
     }
     Ex l = binary_expression(1, spans);
     if (is(Tk::question)) {
@@ -8882,15 +8884,22 @@ public:
   void diagnose_openmp_attributes(u32 begin, u32 end);
   struct OpenMpLoopLocals {
     u32 induction;
-    u32 reduction;
+    std::optional<u32> reduction;
     std::optional<u32> bound;
   };
   std::optional<u32> openmp_local_ref(NodeId id);
   ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, u32 first_local,
-                                std::optional<OpenMpLoopLocals> loop = std::nullopt);
+                                std::optional<OpenMpLoopLocals> loop = std::nullopt,
+                                std::span<const u32> private_locals = {});
   EntityId openmp_worker_entity();
+  struct OpenMpParallelClauses {
+    u32 threads = 0;
+    std::vector<u32> private_locals;
+  };
+  std::optional<OpenMpParallelClauses> openmp_parallel_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
+  Ex openmp_barrier_statement(u32 begin, bool has_operands);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.
   Ex for_statement() {
@@ -9221,7 +9230,7 @@ public:
     if (!spec.is_static) return s_->node(ast::LocalVar{local, sema::Sema::at(init, dbegin), dtor}, dbegin, pos());
     // [expr.await]/2: not in the initializer of a static or thread-local block variable.
     if (s_->last_await_at != ~0u && s_->last_await_at >= dbegin && s_->last_await_at < pos()) {
-      s_->diag(s_->last_await_at, Diag::coroutine_static_init);
+      s_->diag(s_->last_await_at, Diag::coroutine_static_init, s_->last_await_keyword);
       return {NodeId::none, dbegin, pos()};
     }
     if (s_->types().is_reference(s_->local(local).type)) {
