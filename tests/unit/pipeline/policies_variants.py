@@ -138,6 +138,12 @@ using Choice = own::variant<Receipt, Permit>;
     missing_owner = check("missing_owner", source.replace(" own::affine<Permit>,", ""),
                           "a tracked variant requires two unqualified registered owners")
     assert "alternative 'Permit' has no active ownership declaration" in missing_owner, missing_owner
+    qualified_owner = check("qualified_owner", declarations.replace(selection,
+        "using Choice = own::variant<const Receipt, Permit>;") + """
+        using Owners = own::use_policy<own::linear<Receipt>, own::affine<Permit>>;
+        """ + activation, "a tracked variant requires two unqualified registered owners")
+    assert "note: alternative 'const Receipt' is cv-qualified" in qualified_owner, qualified_owner
+    assert "help: use unqualified alternatives with active affine or linear declarations" in qualified_owner, qualified_owner
     check("wrong_side", source.replace("choice.first()", "choice.second()").replace(
         "    read(view);", "    read_permit(view);"),
           "owner variant 'choice' may not hold its second alternative")
