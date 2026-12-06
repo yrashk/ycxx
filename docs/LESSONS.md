@@ -2944,6 +2944,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     target only where the code is target-specific (object format, calling convention). Before
     porting a feature, compile its fixtures for both targets and diff the results.
   - Learned on #650.
+
+- **A dynamic reference upcast has its own result category.** Reuse the base-subobject
+  adjustment and apply the target qualifiers and value category to the resulting glvalue.
+  Use overloads to check the cast expression directly, since a reference declaration can
+  supply its own qualifiers and hide an incorrect expression type.
+  - Learned on #2296.
+
 - **Name target capabilities for the operation a caller needs.** The first #1241
   version used `int3_statement_asm`, exposing the x86 mnemonic in a capability
   check. Use a name such as `breakpoint_statement_asm`. Keep the accepted

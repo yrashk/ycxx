@@ -6651,8 +6651,12 @@ dependent expression, typed by its target when that is not dependent. It is chec
 template is instantiated ([[temp.dep.expr]](https://eel.is/c++draft/temp.dep.expr) ·
 [#2107](https://github.com/yrashk/ycxx/issues/2107)).
 
-Keyless destinations, reference casts, `typeid`, non-null constant evaluation, and Darwin
-parity are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
+Statically determined `dynamic_cast` pointer and reference upcasts work for accessible,
+unambiguous nonvirtual bases. Reference results preserve the requested qualifiers and
+lvalue or xvalue category. [#2296](https://github.com/yrashk/ycxx/issues/2296)
+
+Keyless destinations, reference downcasts, `typeid`, non-null constant evaluation, and Darwin
+parity for the runtime casts are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
 [#659](https://github.com/yrashk/ycxx/issues/659).
 
 ## Deduced polymorphic lambda results (#569)

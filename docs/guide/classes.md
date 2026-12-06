@@ -500,6 +500,13 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
 
 [#310](https://github.com/yrashk/ycxx/issues/310) · [#1780](https://github.com/yrashk/ycxx/issues/1780)
 
+## Dynamic casts to base classes
+
+`dynamic_cast` to an accessible, unambiguous nonvirtual base adjusts a pointer or
+reference to that subobject. A null pointer stays null. Reference casts preserve the
+requested qualifiers and lvalue or xvalue category.
+[#2296](https://github.com/yrashk/ycxx/issues/2296)
+
 ## Virtual functions
 
 ### Native virtual functions
