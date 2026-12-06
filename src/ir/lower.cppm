@@ -821,6 +821,13 @@ class Lowering {
       const std::uint32_t run = plan_->run_head[raw(b)];
       if (run != raw(b))
         for (auto [v, l2] : run_values_[run]) map_[raw(v)] = l2;
+      // An invoke's results reach their slots here, its `unwind_br` having ended its block.
+      if (unwinding_normal != landings_.end())
+        for (ValueId r : f_.results_of(unwinding_normal->invoke)) {
+          if (!plan_->store_at_definition[raw(r)]) continue;
+          if (run == raw(b)) return fail("an invoke's result is stored in a frame slot outside its run");
+          if (auto e = spill(r); !e) return e;
+        }
       if (auto e = reload(b); !e) return e;
       for (ValueId p : f_.params_of(b))
         if (auto e = spill(p); !e) return e;
@@ -831,6 +838,7 @@ class Lowering {
       if (!piece) continue;
       for (ValueId r : f_.results_of(n))
         if (f_.value(r).type.kind == TyKind::state) state_ = r;
+      if (const Op op = f_.node(n).op; op == Op::invoke || op == Op::invoke_ind) continue;  // its normal block stores them
       for (ValueId r : f_.results_of(n))
         if (auto e = spill(r); !e) return e;
     }
