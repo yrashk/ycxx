@@ -5918,7 +5918,6 @@ public:
     }
   }
 
-  // cast-expression ([expr.cast]); explicit type conversion is beyond the α subset.
   // Diagnoses and abandons the item when the nesting is too deep for the stack (#187).
   void deep_enough() {
     if (!stack::deep()) return;
@@ -5929,7 +5928,7 @@ public:
   Ex cast_expression() {
     deep_enough();  // parentheses and casts nest through here
     if (is(Tk::l_paren)) {
-      // `(T)e` ([expr.cast]), as static_cast performs it; a parenthesized expression otherwise.
+      // `(T)e` ([expr.cast]) or a parenthesized expression.
       u32 back = i_, begin = pos();
       bump();
       if (starts_type_id()) {
@@ -5938,7 +5937,7 @@ public:
         auto t = type_id();
         if (t && accept(Tk::r_paren) && !is(Tk::l_brace) && !is(Tk::period) && !is(Tk::arrow)) {
           Ex e = cast_expression();
-          Ex r = s_->static_cast_to(e, *t, begin);
+          Ex r = s_->c_style_cast_to(e, *t, begin);
           if (writing_constraint_atom_) record_written_operator(r, Tk::l_paren, {written_type(*t), written_atom(e)});
           // `(T)e` is `T(e)` ([expr.type.conv]/2), and the ABI spells both `cv` (§5.1.6).
           record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_construct, s_->types().is_void(*t));

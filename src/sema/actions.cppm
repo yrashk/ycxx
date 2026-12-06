@@ -7492,6 +7492,9 @@ public:
   // glvalue conversions. Every one stays out of constant evaluation ([expr.const]).
   Ex reinterpret_cast_to(Ex e, QualType to, u32 at_);
 
+  // [expr.cast]: cast notation also supports selected object pointer reinterpretations.
+  Ex c_style_cast_to(Ex e, QualType to, u32 at_);
+
   std::vector<ast::DeclSema> written_allocation_declarations(NameId name) {
     auto written = q_->namespace_members(EntityId::none, name);
     // A preceding declarator in this item is visible before the item is published.
