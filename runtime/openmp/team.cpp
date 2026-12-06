@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 
 extern "C" {
@@ -92,6 +93,10 @@ unsigned online_threads;
 
 void check(int result, const char* operation) noexcept {
   if (result != 0) fail(operation);
+}
+
+double seconds(const timespec& time) noexcept {
+  return static_cast<double>(time.tv_sec) + static_cast<double>(time.tv_nsec) * 1e-9;
 }
 
 pthread_mutex_t* simple_mutex(omp_lock_t* lock) noexcept {
@@ -356,6 +361,18 @@ extern "C" void omp_set_dynamic(int dynamic_threads) noexcept {
 
 extern "C" int omp_get_dynamic() noexcept {
   return current_controls().dynamic;
+}
+
+extern "C" double omp_get_wtime() noexcept {
+  timespec time;
+  check(clock_gettime(CLOCK_MONOTONIC, &time), "reading the OpenMP wall clock");
+  return seconds(time);
+}
+
+extern "C" double omp_get_wtick() noexcept {
+  timespec resolution;
+  check(clock_getres(CLOCK_MONOTONIC, &resolution), "reading the OpenMP clock resolution");
+  return seconds(resolution);
 }
 
 extern "C" void omp_init_lock(omp_lock_t* lock) noexcept {
