@@ -1287,6 +1287,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   inquiry after the join. Use a list of thread counts to test both inheritance and the request
   for the next nesting level. Learned on #2741.
 
+- **A cyclic OpenMP chunk starts beyond the range on some workers.** Keep the candidate start
+  and stride wider than the induction variable. Test the start against the trip count before
+  narrowing it, and clamp the chunk end before the body. A short loop with an `INT_MAX` chunk
+  and several workers exercises the bound without a long-running test. Learned on #2746.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and

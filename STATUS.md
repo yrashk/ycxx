@@ -8,6 +8,8 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `-fopenmp=experimental` enables a combined `parallel for` with static scheduling and an
   integer addition reduction, and standalone `parallel` with an optional positive decimal
   `num_threads` literal. Both forms use native outlined workers and POSIX thread teams.
+- `schedule(static, chunk)` on the combined loop assigns contiguous chunks cyclically. The
+  chunk is a positive decimal `int` literal. [#2746](https://github.com/yrashk/ycxx/issues/2746)
 - `<omp.h>` provides team and region inquiries, plus task-local control of the requested team
   size and active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and
   `OMP_MAX_ACTIVE_LEVELS`. It restores the caller's state after nested entry through a

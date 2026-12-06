@@ -3474,3 +3474,16 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp and libomp stores zero on a request of zero at active levels one and two."
 limits = "OpenMP is independent of the C++ compatibility mode."
 evidence = ["tests/own/openmp/team-controls.run.cpp"]
+
+[[divergence]]
+id = "openmp-static-chunk-argument"
+status = "shared"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "OpenMP 6.1 §19.6.3, https://www.openmp.org/spec-html/6.1/openmpsu126.html, #2746"
+spec = "The experimental combined loop accepts one positive decimal int literal after static in the schedule clause."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts a nonliteral chunk expression and warns for a literal zero."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp accepts a nonliteral chunk expression and diagnoses a literal zero."
+limits = "General chunk expressions are tracked by #2723."
+evidence = ["tests/own/openmp/static-chunks.run.cpp", "tests/own/openmp/static-chunk-arguments.reject.cpp"]
