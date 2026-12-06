@@ -491,8 +491,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   8-byte slots, variable arguments placed as named ones, a 4 KiB probe step; x18 stays unused.
   `lower` adds C.8's even register pair for 16-byte-aligned arguments (`__int128`), 8-byte slots
   in its stack bookkeeping, float HFAs on the stack two members to a slot (their memory image),
-  and passes an empty one-byte class in a register as GCC does
-  (`LowerConfig::aapcs64_even_registers`, `eight_byte_stack_slots`, `passes_empty_argument`).
+  and passes an empty one-byte class in a register as GCC does, and an empty class of any size,
+  such as two subobjects of one empty base, as the composite of its bytes, as Clang 23 does (#641)
+  (`LowerConfig::aapcs64_even_registers`, `eight_byte_stack_slots`, `passes_empty_argument`,
+  `passes_empty_records`).
 - Variadic definitions: the selector saves x0-x7 and q0-q7 whole in a register save
   area and `va_start` fills AAPCS64's `va_list` record; `lower` reads it branch-free
   (`LowerConfig::aapcs64_va_list`). A `va_list` passes to and from GCC's code.
@@ -1607,8 +1609,16 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   call. The callee still has a distinct parameter object. A result with the same layout,
   including a captureless closure, carries zero ABI value components in a fixed direct call.
   The callee evaluates the return operand and the caller keeps the result object in its own
-  storage when used. Other empty records remain tracked in
-  [#641](https://github.com/yrashk/ycxx/issues/641). Records with source layout directives
+  storage when used. The same holds for any class trivial for calls whose bases and members,
+  through arrays and unions, are all such classes, up to two eightbytes: an empty class with
+  empty bases, several empty bases, or two subobjects of one empty base (NO_CLASS, as with GCC
+  16 and Clang 23). Past two eightbytes it is MEMORY, as with Clang; `-fcompat=gcc` keeps it
+  NO_CLASS, as GCC does (docs/compatibility.toml, `empty-class-argument-transport`). A class
+  whose only content is a nonzero unnamed bit-field stays rejected. An empty base next to data
+  members adds nothing to the record's eightbytes.
+  An empty class not trivial for calls passes by address and returns through the hidden
+  pointer, as any such class does. `tests/own/abi/empty-*.run.cpp` check both directions
+  against a Clang peer ([#641](https://github.com/yrashk/ycxx/issues/641)). Records with source layout directives
   native layout does not apply stay out of memory passing, including records that contain
   those layouts as fields, array elements, or bases. A wrapper whose member makes its implicit
   destructor nontrivial uses the indirect result convention even when its copy and move traits

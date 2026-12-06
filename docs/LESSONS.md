@@ -3510,6 +3510,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
   - Learned on #2587.
 
+- **Settle an ABI classification with a mismatched prototype, not with the oracle's code.** For
+  #641 the question was which empty classes take a register or stack slot on x86-64. Reading the
+  code GCC or Clang emit is not allowed for that, so each shape went through an `extern "C"`
+  callee that omits the empty parameter while the caller declares it: if the later arguments
+  still arrive, the class takes no slot. Six shapes in both directions, and one aarch64 run under
+  `qemu-aarch64`, settled it in minutes. The answer was wider than the old one-byte rule: any
+  class whose bases and members are all such classes is NO_CLASS up to two eightbytes. Review
+  then found that past two eightbytes the oracles split (Clang: MEMORY; GCC: still NO_CLASS),
+  and that the new rule had made `struct { E e[17]; }` match neither: no probe had a shape that
+  big, or one whose only content is an unnamed bit-field.
+  - Do: for a calling-convention question, write a caller and a callee that disagree on purpose
+    about one parameter, build them with each oracle and with ycxx, and run every pairing. Probe
+    each size class boundary (1, 2, 8, 16, 17 and 64 bytes) and every member kind that layout
+    stores apart (unnamed bit-fields, `[[no_unique_address]]`), not just the shapes the issue
+    names. Then keep the agreed shapes as a `// PEER:` run test, which checks both directions in
+    CI, and record any split in docs/compatibility.toml.
+  - Learned on #641.
+
 - **A temporary path on macOS is not its resolved path.** macOS's temporary directory
   `/var/folders/...` is a symlink to `/private/var/folders/...`. A selftest built its expected
   message from the `tempfile` name while the driver resolves companion paths, so it passed on
