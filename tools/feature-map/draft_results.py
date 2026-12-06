@@ -64,6 +64,20 @@ def verify_results(tests, outcomes):
             raise ValueError(f'{test}: no conformance verdict ({code})')
 
 
+def verify_compiler_revision(source, version, revision):
+    if version is None:  # Legacy reports and release builds can omit Git metadata.
+        return
+    if not isinstance(version, str):
+        raise ValueError(f'{source}: invalid compiler version')
+    build = BUILD_REVISION.search(version)
+    if build:
+        compiler_revision, compiler_dirty = build.groups()
+        if compiler_dirty:
+            raise ValueError(f'{source}: compiler was built from a dirty checkout at {compiler_revision}')
+        if not revision.startswith(compiler_revision):
+            raise ValueError(f'{source}: compiler revision {compiler_revision} does not match {revision}')
+
+
 def collect(repo, paths, host, revision):
     tests, _, fingerprint = inventory(repo)
     outcomes = {}
@@ -73,13 +87,7 @@ def collect(repo, paths, host, revision):
         if (meta.get('compiler under test'), meta.get('target host'), meta.get('revision'), meta.get('dirty')) != (
                 'ycxx', host, revision, False):
             raise ValueError(f'{path}: expected a clean ycxx run for {host} at {revision}')
-        build = BUILD_REVISION.search(meta.get('ycxx') or '')
-        if build:
-            compiler_revision, compiler_dirty = build.groups()
-            if compiler_dirty:
-                raise ValueError(f'{path}: compiler was built from a dirty checkout at {compiler_revision}')
-            if not revision.startswith(compiler_revision):
-                raise ValueError(f'{path}: compiler revision {compiler_revision} does not match {revision}')
+        verify_compiler_revision(path, meta.get('ycxx'), revision)
         for result in report['tests']:
             name = result['name']
             if not name.startswith('draft/'):
