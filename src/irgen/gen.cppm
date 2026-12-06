@@ -1561,6 +1561,10 @@ class Gen {
       if constexpr (!F::evaluating_constants && requires { facts_.array_type(facts_.void_pointer_type(), 1); })
         openmp_parallel(a);
       else unsupported(a, "an OpenMP region outside native compilation");
+    } else if (is<ast::OpenMpTeams>(a)) {
+      if constexpr (!F::evaluating_constants && requires { facts_.array_type(facts_.void_pointer_type(), 1); })
+        openmp_teams(a);
+      else unsupported(a, "an OpenMP region outside native compilation");
     } else if (is<ast::OpenMpBarrier>(a)) {
       call_fn(get<ast::OpenMpBarrier>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
     } else if (is<ast::OpenMpTask>(a)) {
@@ -2599,6 +2603,18 @@ class Gen {
     pop_scope();
   }
 
+  void openmp_teams(At a) {
+    const auto region = get<ast::OpenMpTeams>(a);
+    const auto number_type = ast::builtin(facts_.interners(), ast::Builtin::unsigned_int);
+    const auto opaque = facts_.void_pointer_type();
+    push_scope();
+    const auto environment = openmp_environment(a, in_.seqs.elements(region.shared));
+    const ValueId args[] = {environment, pure(ir::Op::func_addr, opaque, {}, {word(region.worker)}),
+                            int_constant(number_type, region.teams), int_constant(number_type, region.thread_limit)};
+    call_fn(region.runtime, facts_.int_type(), args, ImplicitObject::none, true);
+    pop_scope();
+  }
+
   Place openmp_task_slot(Place environment, std::uint32_t index, ast::QualType type) {
     const auto position = indexed_element(environment, int_constant(facts_.ptrdiff_type(), index));
     return {openmp_pointer(position.ptr, type), type};
@@ -3306,6 +3322,14 @@ class Gen {
     const auto opaque = facts_.void_pointer_type();
     const auto integer = facts_.int_type();
     const Place environment{openmp_pointer(b_.param(block_, first), opaque), opaque};
+    if (is<ast::OpenMpTeams>(region)) {
+      const auto teams = get<ast::OpenMpTeams>(region);
+      openmp_bind_shared(environment, teams.shared, 0);
+      openmp_bind_private(teams.private_locals);
+      substmt(child(region, teams.body));
+      if (live_) ret_(int_constant(integer, 0));
+      return;
+    }
     if (is<ast::OpenMpTask>(region)) {
       const auto task = get<ast::OpenMpTask>(region);
       auto body = child(region, task.body);

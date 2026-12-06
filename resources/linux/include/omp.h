@@ -22,6 +22,10 @@ typedef struct __ycxx_omp_simple_lock* omp_lock_t;
 
 int omp_get_thread_num(void) __YCXX_OMP_NOTHROW;
 int omp_get_num_threads(void) __YCXX_OMP_NOTHROW;
+int omp_get_team_num(void) __YCXX_OMP_NOTHROW;
+int omp_get_num_teams(void) __YCXX_OMP_NOTHROW;
+int omp_get_max_teams(void) __YCXX_OMP_NOTHROW;
+void omp_set_num_teams(int num_teams) __YCXX_OMP_NOTHROW;
 int omp_get_level(void) __YCXX_OMP_NOTHROW;
 int omp_get_active_level(void) __YCXX_OMP_NOTHROW;
 int omp_in_parallel(void) __YCXX_OMP_NOTHROW;

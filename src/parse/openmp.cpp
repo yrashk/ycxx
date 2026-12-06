@@ -224,6 +224,12 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
         s_->local(index).entity == EntityId::none) captures.insert(index);
   };
   auto check = [&](this auto&& walk, const ast::Red& node) -> void {
+    if (region == OpenMpRegion::teams && node.is<ast::OpenMpParallel>()) {
+      const auto parallel = node.get<ast::OpenMpParallel>();
+      for (const auto locals : {parallel.shared, parallel.firstprivate_locals})
+        for (const auto local : s_->ins().seqs.elements(locals)) capture(local);
+      return;
+    }
     const bool nested_worksharing = node.is<ast::OpenMpWorkshare>() || node.is<ast::OpenMpSingle>() ||
                                     node.is<ast::OpenMpSections>();
     if (region == OpenMpRegion::concurrent_loop &&
@@ -261,7 +267,8 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
     bool unsupported = node.is<ast::Return>() || node.is<ast::Goto>() || node.is<ast::Label>() ||
                        node.is<ast::Throw>() || node.is<ast::TryBlock>() || node.is<ast::CoReturn>() ||
                        node.is<ast::CoAwait>() || node.is<ast::Lambda>() || node.is<ast::OpenMpFor>() ||
-                       node.is<ast::OpenMpParallel>() || node.is<ast::NewObject>() || node.is<ast::DeleteObject>() ||
+                       node.is<ast::OpenMpParallel>() || node.is<ast::OpenMpTeams>() ||
+                       node.is<ast::NewObject>() || node.is<ast::DeleteObject>() ||
                        node.is<ast::NewArray>() || node.is<ast::DeleteArray>() || node.is<ast::CtorCall>() ||
                        node.is<ast::MemberCall>() || node.is<ast::VirtualMemberCall>() || node.is<ast::StaticInit>();
     if (node.is<ast::LocalVar>()) unsupported |= node.get<ast::LocalVar>().destructor != ast::EntityId::none;
@@ -517,6 +524,7 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
   const bool workshare = sections || construct == OpenMpDataConstruct::worksharing_loop;
   const bool taskloop = construct == OpenMpDataConstruct::taskloop;
   const bool simd = construct == OpenMpDataConstruct::simd;
+  const bool teams = construct == OpenMpDataConstruct::teams;
   const bool explicit_task = construct == OpenMpDataConstruct::task;
   const bool task = explicit_task || taskloop;
   const bool combined_sections = construct == OpenMpDataConstruct::combined_sections;
@@ -531,7 +539,8 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
                           : sections ? Diag::openmp_sections_clause
                           : workshare ? Diag::openmp_workshare_clause
                           : combined_sections ? Diag::openmp_parallel_sections_clause
-                          : simd ? Diag::openmp_simd_clause : Diag::openmp_parallel_clause;
+                          : simd ? Diag::openmp_simd_clause
+                          : teams ? Diag::openmp_teams_clause : Diag::openmp_parallel_clause;
     s_->diag(begin, diagnostic);
     return std::nullopt;
   };
@@ -659,7 +668,19 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
       }
       continue;
     }
-    if (!workshare && !task && !simd && !result.threads && take("num_threads")) {
+    if (teams) {
+      const bool num_teams = take("num_teams");
+      if (num_teams || take("thread_limit")) {
+        auto& destination = num_teams ? result.teams : result.team_thread_limit;
+        if (destination || !take("(") || clauses.empty()) return malformed();
+        const auto count = positive_decimal(clauses.front().spelling);
+        clauses = clauses.subspan(1);
+        if (!count || !take(")")) return malformed();
+        destination = *count;
+        continue;
+      }
+    }
+    if (!workshare && !task && !simd && !teams && !result.threads && take("num_threads")) {
       if (!take("(") || clauses.empty()) return malformed();
       const auto count = positive_decimal(clauses.front().spelling);
       clauses = clauses.subspan(1);
@@ -874,6 +895,48 @@ Ex Parser::openmp_barrier_statement(u32 begin, bool has_operands) {
   }
   const auto runtime = openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
   return s_->node(ast::OpenMpBarrier{runtime}, begin, pos());
+}
+
+Ex Parser::openmp_teams_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  const auto data = openmp_data_clauses(begin, clauses, OpenMpDataConstruct::teams);
+  if (is(Tk::r_brace) || is(Tk::eof)) {
+    s_->diag(begin, Diag::openmp_teams_body);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  if (!data) return substatement();
+  if (!s_->openmp_function()) {
+    s_->diag(begin, Diag::openmp_context);
+    return substatement();
+  }
+  if (openmp_teams_region_ || openmp_parallel_context_ || openmp_task_context_ || openmp_workshare_context_) {
+    s_->diag(begin, Diag::openmp_teams_nesting);
+    return substatement();
+  }
+  const auto first_local = static_cast<u32>(s_->locals().size());
+  openmp_teams_region_ = true;
+  const auto body = substatement();
+  openmp_teams_region_ = false;
+  if (!body.ok()) return body;
+  auto& builder = s_->builder();
+  const auto root = builder.commit(body.id);
+  if (!openmp_has_structured_body(root) && !s_->ins().ast.is<ast::OpenMpParallel>(root)) {
+    s_->diag(begin, Diag::openmp_teams_body);
+    return body;
+  }
+  const auto captures = openmp_captures(root, body.begin, first_local, std::nullopt,
+                                        data->private_locals, OpenMpRegion::teams);
+  const auto worker = openmp_worker_entity();
+  const auto void_type = s_->builtin(sema::Builtin::void_);
+  const auto unsigned_type = s_->builtin(sema::Builtin::unsigned_int);
+  const auto params = std::array{s_->types().pointer(void_type),
+                                s_->types().pointer(s_->world().entities.rec(worker).type), unsigned_type, unsigned_type};
+  const auto symbol = s_->compatibility() == ast::Compatibility::clang ? "__ycxx_omp_teams_clang_v1"
+                                                                       : "__ycxx_omp_teams_v1";
+  const auto runtime = openmp_runtime_entity(symbol, void_type, params);
+  const auto shared = builder.seq(std::span<const u32>(captures));
+  const auto private_locals = builder.seq(std::span<const u32>(data->private_locals));
+  return s_->node(ast::OpenMpTeams{{builder.adopt(root), body.begin - begin}, shared, private_locals,
+                                  worker, runtime, data->teams, data->team_thread_limit}, begin, pos());
 }
 
 bool Parser::openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses) {
@@ -2009,6 +2072,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     return true;
   };
   if (word("assume")) return openmp_assume_statement(begin, std::span(directive).subspan(next));
+  if (word("teams")) return openmp_teams_statement(begin, std::span(directive).subspan(next));
   if (word("barrier")) return openmp_barrier_statement(begin, next < directive.size());
   if (word("flush")) return openmp_flush_statement(begin, std::span(directive).subspan(next));
   if (word("simd")) return openmp_simd_statement(begin, std::span(directive).subspan(next));

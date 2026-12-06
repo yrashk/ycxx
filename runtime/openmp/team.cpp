@@ -89,6 +89,13 @@ struct ContentionGroup {
 
 struct Participant;
 
+struct LeagueTeam {
+  unsigned number;
+  unsigned count;
+  ContentionGroup* group;
+  unsigned worker_limit;
+};
+
 struct Team {
   void* environment;
   Worker* worker;
@@ -96,6 +103,7 @@ struct Team {
   int level;
   int active_level;
   ContentionGroup* group;
+  const LeagueTeam* league;
   Participant* participants = nullptr;
   pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
   pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
@@ -121,11 +129,13 @@ thread_local Participant* current_participant;
 thread_local Task* current_task;
 thread_local Taskgroup* current_taskgroup;
 thread_local Controls initial_task;
+thread_local const LeagueTeam* current_league;
 pthread_key_t group_key;
 pthread_once_t group_key_once = PTHREAD_ONCE_INIT;
 pthread_once_t environment_once = PTHREAD_ONCE_INIT;
 Controls environment_controls;
 unsigned online_threads;
+int num_teams_setting;
 
 [[noreturn]] void fail(const char* operation) noexcept {
   fprintf(stderr, "ycxx OpenMP: %s failed\n", operation);
@@ -161,16 +171,22 @@ void create_group_key() noexcept {
   check(pthread_key_create(&group_key, destroy_group), "creating the contention group key");
 }
 
-ContentionGroup& current_group() noexcept {
-  if (current_participant) return *current_participant->team->group;
-  check(pthread_once(&group_key_once, create_group_key), "initializing the contention group key");
-  if (auto* group = static_cast<ContentionGroup*>(pthread_getspecific(group_key))) return *group;
+ContentionGroup* create_group() noexcept {
   auto* group = static_cast<ContentionGroup*>(malloc(sizeof(ContentionGroup)));
   if (!group) fail("allocating the contention group");
   check(pthread_mutex_init(&group->mutex, nullptr), "creating the contention group mutex");
   check(pthread_mutex_init(&group->unnamed_critical, nullptr), "creating the unnamed critical mutex");
   group->busy = 1;
   group->named_critical = nullptr;
+  return group;
+}
+
+ContentionGroup& current_group() noexcept {
+  if (current_participant) return *current_participant->team->group;
+  if (current_league) return *current_league->group;
+  check(pthread_once(&group_key_once, create_group_key), "initializing the contention group key");
+  if (auto* group = static_cast<ContentionGroup*>(pthread_getspecific(group_key))) return *group;
+  auto* group = create_group();
   check(pthread_setspecific(group_key, group), "assigning the contention group");
   return *group;
 }
@@ -243,6 +259,7 @@ static void read_environment_controls() noexcept {
   const ThreadRequests threads = read_thread_requests(online_threads);
   const int max_active_level = environment_number("OMP_MAX_ACTIVE_LEVELS", 0, threads.tail_size ? INT_MAX : 1);
   const int thread_limit = environment_number("OMP_THREAD_LIMIT", 1, INT_MAX);
+  num_teams_setting = environment_number("OMP_NUM_TEAMS", 1, 0);
   const char* dynamic = getenv("OMP_DYNAMIC");
   environment_controls = {threads, max_active_level, static_cast<unsigned>(thread_limit),
                           dynamic && strcasecmp(dynamic, "true") == 0};
@@ -397,15 +414,18 @@ void enter(Participant& participant) noexcept {
   auto* previous_participant = current_participant;
   auto* previous_task = current_task;
   auto* previous_taskgroup = current_taskgroup;
+  const auto* previous_league = current_league;
   current_participant = &participant;
   current_task = &participant.implicit_task;
   current_taskgroup = nullptr;
   Team& team = *participant.team;
+  current_league = team.league;
   participant.partial = team.worker(team.environment, participant.rank, team.size);
   wait_at_barrier(team);
   current_taskgroup = previous_taskgroup;
   current_task = previous_task;
   current_participant = previous_participant;
+  current_league = previous_league;
 }
 
 extern "C" {
@@ -433,10 +453,13 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   const bool serial_final = clang_compat && (requested == 1 || parent.thread_limit == 1) &&
                             current_task && current_task->final;
   ContentionGroup& group = current_group();
-  size = reserve_workers(group, size, parent.thread_limit);
+  auto worker_limit = parent.thread_limit;
+  if (current_league && current_league->worker_limit < worker_limit) worker_limit = current_league->worker_limit;
+  size = reserve_workers(group, size, worker_limit);
   const Controls child{parent.threads.nested(), parent.max_active_level, parent.thread_limit, parent.dynamic};
   Team team{.environment = environment, .worker = worker, .size = size,
-            .level = omp_get_level() + 1, .active_level = active_level + (size > 1), .group = &group};
+            .level = omp_get_level() + 1, .active_level = active_level + (size > 1), .group = &group,
+            .league = current_league};
   auto* participants = static_cast<Participant*>(calloc(team.size, sizeof(Participant)));
   if (!participants) fail("allocating the team");
   team.participants = participants;
@@ -487,6 +510,25 @@ extern "C" int omp_get_thread_num() noexcept {
 
 extern "C" int omp_get_num_threads() noexcept {
   return current_participant ? static_cast<int>(current_participant->team->size) : 1;
+}
+
+extern "C" int omp_get_team_num() noexcept {
+  return current_league ? static_cast<int>(current_league->number) : 0;
+}
+
+extern "C" int omp_get_num_teams() noexcept {
+  return current_league ? static_cast<int>(current_league->count) : 1;
+}
+
+extern "C" int omp_get_max_teams() noexcept {
+  check(pthread_once(&environment_once, read_environment_controls), "initializing team controls");
+  return __atomic_load_n(&num_teams_setting, __ATOMIC_RELAXED);
+}
+
+extern "C" void omp_set_num_teams(int num_teams) noexcept {
+  if (num_teams < 0) return;
+  check(pthread_once(&environment_once, read_environment_controls), "initializing team controls");
+  __atomic_store_n(&num_teams_setting, num_teams, __ATOMIC_RELAXED);
 }
 
 extern "C" int omp_get_level() noexcept {
@@ -879,6 +921,42 @@ extern "C" void __ycxx_omp_critical_leave_v1(void* handle) noexcept {
 
 extern "C" void __ycxx_omp_parallel_v1(void* environment, Worker* worker, unsigned requested) noexcept {
   run_team(environment, worker, requested, nullptr);
+}
+
+namespace {
+
+void run_league(void* environment, Worker* worker, unsigned requested, unsigned thread_limit,
+                bool clang_compat) noexcept {
+  if (current_participant || current_league || current_task) fail("entering host teams outside the initial task");
+  const auto configured = omp_get_max_teams();
+  auto count = requested ? requested : configured > 0 ? static_cast<unsigned>(configured) : 1u;
+  auto controls = current_controls();
+  const auto available = online_threads < controls.thread_limit ? online_threads : controls.thread_limit;
+  if (clang_compat && count > available) count = available;
+  if (thread_limit) controls.thread_limit = thread_limit;
+  const auto worker_limit = clang_compat ? available / count : controls.thread_limit;
+  for (unsigned number = 0; number < count; ++number) {
+    const LeagueTeam league{number, count, create_group(), worker_limit};
+    Task task{.controls = controls};
+    current_league = &league;
+    current_task = &task;
+    worker(environment, 0, 1);
+    current_task = nullptr;
+    current_league = nullptr;
+    destroy_group(league.group);
+  }
+}
+
+}  // namespace
+
+extern "C" void __ycxx_omp_teams_v1(void* environment, Worker* worker, unsigned requested,
+                                    unsigned thread_limit) noexcept {
+  run_league(environment, worker, requested, thread_limit, false);
+}
+
+extern "C" void __ycxx_omp_teams_clang_v1(void* environment, Worker* worker, unsigned requested,
+                                          unsigned thread_limit) noexcept {
+  run_league(environment, worker, requested, thread_limit, true);
 }
 
 extern "C" void __ycxx_omp_parallel_clang_v1(void* environment, Worker* worker, unsigned requested) noexcept {
