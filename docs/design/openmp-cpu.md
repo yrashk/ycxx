@@ -99,7 +99,7 @@ threads and also links with `-nostdlib++`.
 ## Standalone parallel regions
 
 [#2739](https://github.com/yrashk/ycxx/issues/2739) extends the experimental mode with
-`parallel` followed by a C++ compound statement. A standalone region may request the default
+`parallel` with a C++ structured body. A standalone region may request the default
 team or specify `num_threads` with one positive decimal integer literal. The expanded clause
 supplies the request and participates in the body identity. The existing structured-block checks
 also reject a `continue` aimed at an enclosing loop. Use the same outlining and shared storage
@@ -220,6 +220,14 @@ variable. A loop without a reduction uses the team launch already used by standa
 It returns after joining every worker. A loop with an addition reduction still calls the reduction
 entry point and combines one private integer per participant.
 [Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
+
+## Unbraced structured statements
+
+[#2755](https://github.com/yrashk/ycxx/issues/2755) accepts expression, iteration, and selection
+statements as the associated body of standalone `parallel`. The C++ substatement parser supplies
+the implicit scope. The resulting statement uses the existing OpenMP capture walk and outlining
+path. Validation still checks that control flow cannot branch into or out of the structured block.
+[Structured blocks](https://www.openmp.org/spec-html/6.1/openmpse32.html)
 
 ## Acceptance
 
