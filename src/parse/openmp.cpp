@@ -941,7 +941,8 @@ Ex Parser::openmp_statement() {
   }
 
   const u32 first_local = static_cast<u32>(s_->locals().size());
-  const Ex loop = combined ? for_statement() : for_statement(std::span<const u32>(data->private_locals));
+  const Ex loop = combined || serial_unroll ? for_statement()
+                                            : for_statement(std::span<const u32>(data->private_locals));
   if (!loop.ok()) return loop;
   auto& builder = s_->builder();
   const auto& tree = s_->ins().ast;
