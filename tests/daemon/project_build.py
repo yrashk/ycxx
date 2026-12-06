@@ -341,7 +341,7 @@ def check_manifest_field_diagnostic(ycxx):
             [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
             assert event['errors'] == expected, event
             assert event['span'] == {'file': 'build.ycxx', 'line': 2, 'column': 5,
-                                     'end_line': 2, 'end_column': 5}, event
+                                     'end_line': 2, 'end_column': 12}, event
 
             manifest.write_text(text.replace('}\n', '    sources = ["main.cpp"]\n}\n'))
             result = run_client(ycxx, scope, env, 'build', 'app')
