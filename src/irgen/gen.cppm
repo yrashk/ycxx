@@ -3097,8 +3097,8 @@ class Gen {
     enter(body);
     const auto row = arith(ast::BinaryOp::div, wide, iteration, inner.count);
     const auto column = arith(ast::BinaryOp::rem, wide, iteration, inner.count);
-    const auto outer_value = arith(ast::BinaryOp::add, wide, outer.first, row);
-    const auto inner_value = arith(ast::BinaryOp::add, wide, inner.first, column);
+    const auto outer_value = openmp_induction(outer.first, row, outer.step);
+    const auto inner_value = openmp_induction(inner.first, column, inner.step);
     store(outer_index, pure(ir::Op::iconv, integer, {outer_value}));
     store(inner_index, pure(ir::Op::iconv, integer, {inner_value}));
     openmp_iteration_body(statement, next, exit);
@@ -3126,9 +3126,9 @@ class Gen {
     const auto offset = arith(ast::BinaryOp::mul, wide, tile, step);
     const auto next = arith(ast::BinaryOp::add, wide, offset, step);
     const auto end = pure(ir::Op::select, wide, {openmp_less(axis.count, next), axis.count, next});
-    const auto first = arith(ast::BinaryOp::add, wide, axis.first, offset);
+    const auto first = openmp_induction(axis.first, offset, axis.step);
     const auto count = arith(ast::BinaryOp::sub, wide, end, offset);
-    body({first, count});
+    body({first, count, axis.step});
     br(head, {arith(ast::BinaryOp::add, wide, tile, int_constant(wide, 1))});
     enter(exit);
   }
@@ -3151,16 +3151,41 @@ class Gen {
     const auto inner_index = openmp_scalar_slot(inner_local, integer);
     const auto wide = facts_.ptrdiff_type();
     const auto zero = int_constant(wide, 0);
-    const auto row_tiles = openmp_tile_count(outer_range, tile.rows);
-    const OpenMpInterval column_tiles{zero, openmp_tile_count(inner_range, tile.columns)};
-    const auto visit_tiles = [&](OpenMpInterval interval) {
-      openmp_tile_axis(outer_range, tile.rows, interval, [&](OpenMpRange rows) {
-        openmp_tile_axis(inner_range, tile.columns, column_tiles, [&](OpenMpRange columns) {
-          const auto count = openmp_collapsed_count(rows.count, columns.count);
-          openmp_collapsed_iterations(child(a, tile.body), {zero, count}, rows, columns, outer_index, inner_index);
+    const auto sizes = in_.seqs.elements(tile.sizes);
+    struct TileAxes {
+      OpenMpRange rows;
+      OpenMpRange columns;
+    };
+    std::vector<TileAxes> inputs(sizes.size());
+    TileAxes grid{outer_range, inner_range};
+    // Each successive transform takes the grid produced by the transform below it.
+    for (std::size_t level = sizes.size(); level > 0;) {
+      --level;
+      inputs[level] = grid;
+      grid = {{zero, openmp_tile_count(grid.rows, sizes[level].rows)},
+              {zero, openmp_tile_count(grid.columns, sizes[level].columns)}};
+    }
+    const auto row_tiles = grid.rows.count;
+    const OpenMpInterval column_tiles{zero, grid.columns.count};
+    const auto to_interval = [&](OpenMpRange axis) {
+      return OpenMpInterval{axis.first, arith(ast::BinaryOp::add, wide, axis.first, axis.count)};
+    };
+    const auto emit_tile = [&](this auto&& self, std::size_t level, OpenMpInterval rows, OpenMpInterval columns) -> void {
+      const auto& input = inputs[level];
+      const auto size = sizes[level];
+      openmp_tile_axis(input.rows, size.rows, rows, [&](OpenMpRange row_range) {
+        openmp_tile_axis(input.columns, size.columns, columns, [&](OpenMpRange column_range) {
+          if (level + 1 < sizes.size()) {
+            self(level + 1, to_interval(row_range), to_interval(column_range));
+            return;
+          }
+          const auto count = openmp_collapsed_count(row_range.count, column_range.count);
+          openmp_collapsed_iterations(child(a, tile.body), {zero, count},
+                                       row_range, column_range, outer_index, inner_index);
         });
       });
     };
+    const auto visit_tiles = [&](OpenMpInterval interval) { emit_tile(0, interval, column_tiles); };
     if (workshare) {
       const auto rank = pure(ir::Op::iconv, wide, {*call_fn(workshare->rank, integer, {})});
       const auto threads = pure(ir::Op::iconv, wide, {*call_fn(workshare->threads, integer, {})});

@@ -1043,7 +1043,7 @@ Ex Parser::openmp_distribute_loop(u32 begin, u32 chunk) {
   if (!statement.ok()) return statement;
   auto& builder = s_->builder();
   const auto root = builder.commit(statement.id);
-  const auto control = openmp_canonical_control(root, statement.begin, statement.end, true);
+  const auto control = openmp_canonical_control(root, statement.begin, statement.end, OpenMpCanonicalForm::league);
   if (!control) {
     s_->diag(begin, Diag::openmp_distribute_loop);
     return statement;
@@ -1186,18 +1186,19 @@ std::optional<Parser::OpenMpCanonicalLoopParts> Parser::openmp_canonical_loop_pa
        !(allow_league_query && openmp_league_size_query(condition.rhs.id))) ||
       std::ranges::contains(inputs, *induction)) return std::nullopt;
   return OpenMpCanonicalLoopParts{*induction, std::move(inputs), initial,
-                                  {condition.rhs.id, comparison.at + condition.rhs.at}, loop.body, inclusive};
+                                  {condition.rhs.id, comparison.at + condition.rhs.at}, loop.body, inclusive, *step};
 }
 
 std::optional<Parser::OpenMpCanonicalControl> Parser::openmp_canonical_control(
-    NodeId root, u32 begin, u32 end, bool allow_league_query) {
-  auto parts = openmp_canonical_loop_parts(root, false, allow_league_query);
+    NodeId root, u32 begin, u32 end, OpenMpCanonicalForm form) {
+  auto parts = openmp_canonical_loop_parts(root, form == OpenMpCanonicalForm::strided,
+                                          form == OpenMpCanonicalForm::league);
   if (!parts) return std::nullopt;
   auto& builder = s_->builder();
   parts->initial.id = builder.adopt(parts->initial.id);
   parts->bound.id = builder.adopt(parts->bound.id);
   parts->body.id = builder.adopt(parts->body.id);
-  const auto bounds = s_->node(ast::OpenMpLoopBounds{parts->initial, parts->bound}, begin, end);
+  const auto bounds = s_->node(ast::OpenMpLoopBounds{parts->initial, parts->bound, parts->step}, begin, end);
   const auto canonical = s_->node(ast::OpenMpLoop{sema::Sema::at(bounds, begin), parts->induction,
                                                 ast::OpenMpLoop::no_reduction, 0, 0, parts->inclusive}, begin, end);
   return OpenMpCanonicalControl{parts->induction, std::move(parts->inputs), sema::Sema::at(canonical, begin), parts->body};
@@ -2042,19 +2043,31 @@ std::optional<ast::Child> Parser::openmp_rectangular_inner(NodeId root) {
 
 Ex Parser::openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                   OpenMpRegion region, u32 chunk) {
-  std::optional<u32> rows, columns;
-  if (clauses.size() == 6 && clauses[0].spelling == "sizes" && clauses[1].kind == Tk::l_paren &&
-      clauses[3].kind == Tk::comma && clauses[5].kind == Tk::r_paren) {
-    rows = positive_decimal(clauses[2].spelling);
-    columns = positive_decimal(clauses[4].spelling);
+  const auto before = s_->diag_count();
+  std::vector<ast::OpenMpTileSize> sizes;
+  u32 transform = begin;
+  for (;;) {
+    std::optional<u32> rows, columns;
+    if (clauses.size() == 6 && clauses[0].spelling == "sizes" && clauses[1].kind == Tk::l_paren &&
+        clauses[3].kind == Tk::comma && clauses[5].kind == Tk::r_paren) {
+      rows = positive_decimal(clauses[2].spelling);
+      columns = positive_decimal(clauses[4].spelling);
+    }
+    if (rows && columns) sizes.push_back({*rows, *columns});
+    else s_->diag(transform, Diag::openmp_tile_sizes);
+    if (!is(Tk::omp_directive)) break;
+    const auto& associated = r_->openmp_directives[tok().payload].tokens;
+    if (associated.empty() || associated.front().spelling != "tile") break;
+    transform = pos();
+    clauses = std::span(associated).subspan(1);
+    bump();
   }
-  if (!rows || !columns) s_->diag(begin, Diag::openmp_tile_sizes);
   if (!is(Tk::kw_for)) {
     s_->diag(begin, Diag::openmp_tile_loops);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   const auto statement = for_statement();
-  if (!statement.ok() || !rows || !columns) return statement;
+  if (!statement.ok() || s_->has_error_since(before)) return statement;
   if (!s_->openmp_function()) {
     s_->diag(begin, Diag::openmp_context);
     return statement;
@@ -2067,8 +2080,8 @@ Ex Parser::openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> cla
       !tree.is<ast::DeclStmt>(tree.get<ast::For>(nested->id).init.id)) return invalid();
   const auto inner_begin = statement.begin + nested->at;
   const auto inner_end = inner_begin + tree.width(nested->id);
-  const auto outer = openmp_canonical_control(root, statement.begin, statement.end);
-  const auto inner = openmp_canonical_control(nested->id, inner_begin, inner_end);
+  const auto outer = openmp_canonical_control(root, statement.begin, statement.end, OpenMpCanonicalForm::strided);
+  const auto inner = openmp_canonical_control(nested->id, inner_begin, inner_end, OpenMpCanonicalForm::strided);
   if (!outer || !inner || std::ranges::contains(outer->inputs, inner->induction) ||
       std::ranges::contains(inner->inputs, outer->induction)) return invalid();
   std::vector<u32> inputs = outer->inputs;
@@ -2087,8 +2100,9 @@ Ex Parser::openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> cla
   const auto scheduled_outer = s_->node(outer_control, statement.begin + outer->loop.at, statement.end);
   const auto loops = s_->node(ast::OpenMpCollapsedLoop{
       sema::Sema::at(scheduled_outer, begin), {inner->loop.id, inner_begin + inner->loop.at - begin}}, begin, pos());
-  return s_->node(ast::OpenMpTile{sema::Sema::at(loops, begin), {inner->body.id, body_begin - begin},
-                                   *rows, *columns}, begin, pos());
+  const auto levels = s_->builder().seq(std::span<const ast::OpenMpTileSize>(sizes));
+  return s_->node(ast::OpenMpTile{sema::Sema::at(loops, begin), {inner->body.id, body_begin - begin}, levels},
+                  begin, pos());
 }
 
 Ex Parser::openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,

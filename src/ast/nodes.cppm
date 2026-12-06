@@ -591,11 +591,16 @@ struct OpenMpUnroll {
   u32 full_count;
 };
 
+struct OpenMpTileSize {
+  u32 rows;
+  u32 columns;
+  constexpr bool operator==(const OpenMpTileSize&) const = default;
+};
+
 struct OpenMpTile {
   Child loops;
   Child body;
-  u32 rows;
-  u32 columns;
+  SeqId<OpenMpTileSize> sizes;
 };
 
 struct OpenMpSimd {
