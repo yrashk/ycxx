@@ -3276,6 +3276,24 @@ clang_observed = "Clang 23.1.6 rejects all five."
 evidence = ["tests/own/coroutines/final-awaiter.reject.cpp", "tests/own/coroutines/final-suspend-call.reject.cpp"]
 
 [[divergence]]
+id = "coroutine-lambda-promise-arguments"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.fct.def.coroutine]/3-5 and /9, [expr.prim.lambda.closure], #318"
+prior = "Lambdas could not be coroutines."
+spec = "A non-static lambda's function call operator is an implicit object member function, so the closure is its object parameter: the lvalue closure comes first among coroutine_traits' arguments, the promise constructor's arguments and the allocation function's placement arguments. A static lambda has no object parameter."
+gcc = "Same as spec."
+clang = "The closure stays in coroutine_traits' arguments but is left out of the promise constructor's arguments and the allocation function's placement arguments, which take only the declared parameters."
+gcc_observed = "GCC 16.2 passes the closure to a promise constructor `promise_type(const Closure&, int)` for a lambda called with 5."
+clang_observed = "Clang 23.1.6 calls `promise_type(int)` for the same lambda; coroutine_traits sees the closure in both oracles."
+example = '''
+struct P { struct promise_type { template <class C> promise_type(const C&, int); promise_type(int); /* ... */ }; };
+auto l = [](int) -> P { co_return; };
+P p = l(5);  // spec, gcc: promise_type(closure, 5); clang: promise_type(5)
+'''
+evidence = ["tests/own/coroutines/lambda-promise.run.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "coroutine-symmetric-transfer-tail-call"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
