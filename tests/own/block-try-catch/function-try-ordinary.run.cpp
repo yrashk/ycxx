@@ -1,3 +1,5 @@
+// CHECKS: protected-return handler-after-cleanup
+#include "../coverage-checks.h"
 // [except.pre], [except.ctor], [basic.scope.param]: the function handler sees its parameter
 // after the protected block's local has been destroyed.
 // REQUIRES: linux
@@ -21,9 +23,19 @@ int calculate(int argument, int& destroyed) try {
   return -argument + destroyed;
 }
 
-int main() {
-  int destroyed = 0;
-  if (calculate(4, destroyed) != 5 || destroyed != 1) return 1;
-  if (calculate(-9, destroyed) != 11 || destroyed != 2) return 2;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+  int returned = 0;
+  checks.fail_if("protected-return", calculate(4, returned) != 5 || returned != 1);
+  int handled = 0;
+  checks.fail_if("handler-after-cleanup", calculate(-9, handled) != 10 || handled != 1);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
