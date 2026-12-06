@@ -2373,6 +2373,8 @@ issues = [263, 241, 209]
 coverage_tests = [
   'own/temp-local/namespace-qualified-template-name.reject.cpp',
   'own/temp-local/class-template-parameter-name.reject.cpp',
+  'draft/temp/temp.res.general-6.reject.cpp',
+  'own/templates/dependent-multiplication.run.cpp',
 ]
 probe = '''
 template<class T> struct H { using type = int; };

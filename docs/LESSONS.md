@@ -1736,6 +1736,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   independently discards the branch.
   - Learned on #2375.
 
+- **Substitution does not change a dependent expression into a declaration.** When replay
+  resolves a type in `T::x * i;`, the written statement still parses as multiplication.
+  Put the statement in its own block when testing this rejection. A mistaken declaration
+  could otherwise fail by redeclaring the parameter and hide the parser bug.
+  - Learned on #2338.
+
 - **A target picked by a bool sends every new target to the other branch.** The policy body
   queries chose their semantic world with `linux_target ? x86_64_linux : aarch64_darwin`. On
   #1991, AArch64 Linux bodies were read in the Darwin world: effect checks aborted on a missing
