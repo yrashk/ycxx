@@ -463,11 +463,15 @@ anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
 inapplicable = { lsp = "The editor checks source units and does not open object-file operands for linking." }
 
 [[route.verification]]
-commit = "4a67e02ea1d1609ee69d75d0b97dbee0d9e8acfb"
+commit = "7f77c26a6ff7a58f483c1eeb4a7b690200f75c25"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
+    '''            unreadable_link_inputs(env)''',
     """(('missing.o',), "cannot read object file 'missing.o': No such file or directory",""",
     """(('directory.o',), "cannot read object file 'directory.o': the path is a directory",""",
+    '''status, colored = terminal(env, [*flags, *args], LC_ALL='C')''',
+    '''(b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), colored''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report.encode(), colored''',
     '''assert env.cxx([*flags, *args], scope, env_vars) == (1, b'', report.encode())''',
     '''assert inputs['key'] == 'link-app' and inputs['outcome'] == 'failed' and 'span' not in inputs, inputs''',
     '''assert inputs['errors'] == report and '\x1b' not in inputs['errors'], inputs''',
@@ -481,7 +485,9 @@ regression = "tests/daemon/trace_tui.py"
 assertions = [
     """(('unreadable.o',), "cannot read object file 'unreadable.o'"),""",
     '''return (any(line.strip() == 'LinkInputs' for line in plain_lines(pane))''',
-    '''error navigation shows the link input, invocation and repair in color''',
+    '''check(t.read_until(unreadable_link_input_is_visible, timeout=15),''',
+    '''fragments = (('31', headline),''',
+    '''and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(fragment), line) for line in pane)''',
 ]
 surfaces = ["interactive"]
 
@@ -491,10 +497,14 @@ anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
 inapplicable = { lsp = "The editor checks source units and does not open archive operands for linking." }
 
 [[route.verification]]
-commit = "4a67e02ea1d1609ee69d75d0b97dbee0d9e8acfb"
+commit = "7f77c26a6ff7a58f483c1eeb4a7b690200f75c25"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
+    '''            unreadable_link_inputs(env)''',
     """(('present.o', 'missing.a'), "cannot read archive 'missing.a': No such file or directory",""",
+    '''status, colored = terminal(env, [*flags, *args], LC_ALL='C')''',
+    '''(b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), colored''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report.encode(), colored''',
     '''assert env.cxx([*flags, *args], scope, env_vars) == (1, b'', report.encode())''',
     '''assert inputs['key'] == 'link-app' and inputs['outcome'] == 'failed' and 'span' not in inputs, inputs''',
     '''assert inputs['errors'] == report and '\x1b' not in inputs['errors'], inputs''',
@@ -508,7 +518,9 @@ regression = "tests/daemon/trace_tui.py"
 assertions = [
     """(('link-entry.o', 'unreadable.a'), "cannot read archive 'unreadable.a'"),""",
     '''return (any(line.strip() == 'LinkInputs' for line in plain_lines(pane))''',
-    '''error navigation shows the link input, invocation and repair in color''',
+    '''check(t.read_until(unreadable_link_input_is_visible, timeout=15),''',
+    '''fragments = (('31', headline),''',
+    '''and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(fragment), line) for line in pane)''',
 ]
 surfaces = ["interactive"]
 
@@ -518,9 +530,13 @@ anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
 inapplicable = { lsp = "Object-file decoding is part of the linker, outside the editor's source check." }
 
 [[route.verification]]
-commit = "4a67e02ea1d1609ee69d75d0b97dbee0d9e8acfb"
+commit = "7f77c26a6ff7a58f483c1eeb4a7b690200f75c25"
 regression = "tests/daemon/diagnostics.py"
-assertion = '''assert status == 1 and b'bad\\u{a}format.o: truncated ELF header' in stderr, stderr'''
+assertions = [
+    '''            unreadable_link_inputs(env)''',
+    '''assert status == 1 and b'\x1b[1;31merror' in colored and b'bad\\u{a}format.o: truncated ELF header' in colored, colored''',
+    '''assert status == 1 and b'bad\\u{a}format.o: truncated ELF header' in stderr, stderr''',
+]
 surfaces = ["terminal"]
 
 [[route]]
