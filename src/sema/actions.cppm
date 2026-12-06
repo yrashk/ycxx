@@ -7776,7 +7776,7 @@ public:
     const ClassRec* record = nullptr;
     bool tuple = false;
   };
-  std::optional<ClassBinding> class_binding(QualType declared, const Ex& source, u64 names, u32 at_);
+  std::optional<ClassBinding> class_binding(QualType declared, const Ex& source, std::optional<u64> names, u32 at_);
 
   // [dcl.type.decltype]/1: an unparenthesized id-expression or member access names its entity's
   // declared type; any other expression has its type, as `T&&` for an xvalue and `T&` for an

@@ -3148,18 +3148,21 @@ clauses = ['stmt.expand']
 std = 'C++26'
 ftm = '__cpp_expansion_statements'
 detect = '\btemplate\s+for\b'
-status = 'missing'
+status = 'partial'
 probe = '''
-int main() { int s = 0; template for (auto x : {1, 2, 3}) s += x; return s - 6; }
+int main() { int s = 0; template for (auto x : {1, 2, 3}) { s += x; } return s - 6; }
 '''
 issues = [325, 80]
 coverage_tests = [
   'own/expansion-statements/enumerating.run.cpp',
+  'own/expansion-statements/enumerating-array-pack.accept.cpp',
   'own/expansion-statements/iterating.run.cpp',
   'own/expansion-statements/destructuring.run.cpp',
+  'own/expansion-statements/destructuring-temporaries.run.cpp',
   'own/expansion-statements/isolated-bodies.run.cpp',
+  'own/expansion-statements/nondependent-discarded-arm.reject.cpp',
 ]
-note = 'Separate cases exercise enumerating, iterating and destructuring expansion statements, plus distinct static locals in the expanded bodies.'
+note = 'Enumerating lists and packs and destructuring arrays and record members are supported. Iterator ranges, tuple-like decomposition, and instance-specific local entities remain open.'
 
 # --- Contracts -------------------------------------------------------------------------------------------------
 
