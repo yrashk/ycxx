@@ -458,6 +458,92 @@ name = "driver.request_rejection.buffer"
 anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
 
 [[route]]
+name = "driver.link_inputs.unreadable_object"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor checks source units and does not open object-file operands for linking." }
+
+[[route.verification]]
+commit = "4a67e02ea1d1609ee69d75d0b97dbee0d9e8acfb"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    """(('missing.o',), "cannot read object file 'missing.o': No such file or directory",""",
+    """(('directory.o',), "cannot read object file 'directory.o': the path is a directory",""",
+    '''assert env.cxx([*flags, *args], scope, env_vars) == (1, b'', report.encode())''',
+    '''assert inputs['key'] == 'link-app' and inputs['outcome'] == 'failed' and 'span' not in inputs, inputs''',
+    '''assert inputs['errors'] == report and '\x1b' not in inputs['errors'], inputs''',
+    '''assert result == {'exit_status': 1, 'diagnostics': report}, result''',
+]
+surfaces = ["terminal", "json"]
+
+[[route.verification]]
+commit = "079bfd27cb8099d7d6fab3e1516376cb25e2d68f"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    """(('unreadable.o',), "cannot read object file 'unreadable.o'"),""",
+    '''return (any(line.strip() == 'LinkInputs' for line in plain_lines(pane))''',
+    '''error navigation shows the link input, invocation and repair in color''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "driver.link_inputs.unreadable_archive"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor checks source units and does not open archive operands for linking." }
+
+[[route.verification]]
+commit = "4a67e02ea1d1609ee69d75d0b97dbee0d9e8acfb"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    """(('present.o', 'missing.a'), "cannot read archive 'missing.a': No such file or directory",""",
+    '''assert env.cxx([*flags, *args], scope, env_vars) == (1, b'', report.encode())''',
+    '''assert inputs['key'] == 'link-app' and inputs['outcome'] == 'failed' and 'span' not in inputs, inputs''',
+    '''assert inputs['errors'] == report and '\x1b' not in inputs['errors'], inputs''',
+    '''assert result == {'exit_status': 1, 'diagnostics': report}, result''',
+]
+surfaces = ["terminal", "json"]
+
+[[route.verification]]
+commit = "079bfd27cb8099d7d6fab3e1516376cb25e2d68f"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    """(('link-entry.o', 'unreadable.a'), "cannot read archive 'unreadable.a'"),""",
+    '''return (any(line.strip() == 'LinkInputs' for line in plain_lines(pane))''',
+    '''error navigation shows the link input, invocation and repair in color''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "driver.link_inputs.malformed_object"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "Object-file decoding is part of the linker, outside the editor's source check." }
+
+[[route.verification]]
+commit = "4a67e02ea1d1609ee69d75d0b97dbee0d9e8acfb"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert status == 1 and b'bad\\u{a}format.o: truncated ELF header' in stderr, stderr'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.link_inputs.hosted_runtime_resolution"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "Runtime discovery is a linker operation outside the editor's source check." }
+
+[[route]]
+name = "driver.link_inputs.hosted_script"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor does not load linker scripts for source diagnostics." }
+
+[[route]]
+name = "driver.link_inputs.configured_runtime_archive"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor does not open compiler runtime archives for source diagnostics." }
+
+[[route]]
+name = "driver.link_inputs.explicit_shared_library"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor does not open shared libraries for source diagnostics." }
+
+[[route]]
 name = "driver.freestanding_link.buffer"
 anchors = ["src/client/compile.cppm:1242:47 direct-error-buffer"]
 
