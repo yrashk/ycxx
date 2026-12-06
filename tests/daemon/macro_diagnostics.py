@@ -250,6 +250,9 @@ def nested_recovery(env):
         status, cooked = tui.wait()
         os.close(tui.fd)
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+    _, restored_screen, final_report = tui.out.rpartition(b'\x1b[?1049l')
+    assert restored_screen, tui.out
+    check_report('\n'.join(plain_lines(final_report.decode().splitlines())))
 
 
 def preprocessor_only(env):
