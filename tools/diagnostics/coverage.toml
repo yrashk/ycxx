@@ -758,6 +758,57 @@ anchors = ["src/project_build/plan.cppm:623:5 build-manifest", "src/project_buil
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route]]
+name = "project.target.command_typo"
+anchors = ["src/project_build/plan.cppm:957:39 build-manifest"]
+inapplicable = { lsp = "The project client reports an argument to the build command." }
+
+[[route.verification]]
+commit = "276326ed525ddb0b91a75687509809b07c792696"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''missing = run_client(ycxx, scope, env, 'build', 'appp', '--trace-engine=json')''',
+    '''assert plan['outcome'] == 'failed' and 'span' not in plan, plan''',
+    '''assert reported.startswith("ycxx: error: unknown target 'appp'\n"), reported''',
+    '''assert built.returncode == 1 and not built.stdout and built.stderr.startswith(reported + 'Build failed'), built''',
+    '''check_inspection_and_preview('appp', reported)''',
+]
+surfaces = ["terminal", "json"]
+
+[[route]]
+name = "project.target.authored_dependency_typo"
+anchors = ["src/project_build/plan.cppm:957:39 build-manifest"]
+inapplicable = { lsp = "The project client reports a dependency in the project manifest." }
+
+[[route.verification]]
+commit = "276326ed525ddb0b91a75687509809b07c792696"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''summary, events = traced_build(ycxx, scope, env, 'unknown authored dependency', succeeds=False)''',
+    ''''file': 'build.ycxx', 'line': 3, 'column': 13, 'end_line': 3, 'end_column': 21''',
+    '''assert cached['diagnostics'] == [reported] and not action_keys(events, 'RuleWorker'), (cached, events)''',
+    '''check_inspection_and_preview('app', reported)''',
+    '''assert preview.returncode == 1 and not preview.stdout and preview.stderr == diagnostic, preview''',
+    '''assert terminal.read_until(shows_dependency, timeout=15), plain_lines(terminal.last_frame())''',
+    '''and any('\x1b[1;32m' in row and "did you mean 'library'?" in row for row in pane)''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.target.dependency_without_compatible_suggestion"
+anchors = ["src/project_build/plan.cppm:957:39 build-manifest"]
+inapplicable = { lsp = "The project client reports a dependency in the project manifest." }
+
+[[route.verification]]
+commit = "276326ed525ddb0b91a75687509809b07c792696"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''summary, _ = traced_build(ycxx, scope, env, 'non-library dependency suggestion', succeeds=False)''',
+    '''assert reported.endswith('help: refer to a declared library or add a library declaration for this dependency\n')''',
+    '''assert 'note:' not in reported and 'did you mean' not in reported, reported''',
+]
+surfaces = ["json"]
+
+[[route]]
 name = "policy.link.missing_coverage"
 anchors = ["src/pipeline/policy_objects.cppm:180:28 error-result", "src/pipeline/policy_objects.cppm:180:28 policy-object-metadata"]
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
