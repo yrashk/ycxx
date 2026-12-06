@@ -3741,3 +3741,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   with and without the accumulator in one linked program. Compare the same logical iteration
   ownership after a schedule-only edit in cold and resident compilation.
   - Learned on #2752.
+
+- **A parallel structured block can be a single statement.** Use distinct observable effects
+  in an expression, a selection, and an iteration statement. Verify that associated statement
+  parsing still rejects a transfer across the outlined boundary.
+  - Learned on #2755.
