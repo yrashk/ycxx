@@ -294,6 +294,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: tools/ci/feature-map-publish build/feature-map/measurements.json
 
+      - name: Refresh the measured feature map on Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [ "$main_sha" = "$GITHUB_SHA" ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=feature-coverage-published
+          fi
+
   draft-results:
     name: Publish the measured draft inventory
     needs: [macos-arm64-tests]

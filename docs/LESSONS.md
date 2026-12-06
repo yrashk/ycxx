@@ -513,6 +513,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     result, so a wrong selection shows.
   - Learned on #209 (#2601), while reducing `<mdspan>` for #340.
 
+- **The train gate must run the CTests of every area the train touches.** #2502 asserted the
+  exact terminal stderr of a failed project build. #2658, already on `main`, appends a
+  `Build failed · <target>` summary to that stderr. Each PR was green on its own base. The train
+  gate ran `tools/test --fast` and core draft, which leave out the `daemon` CTests, and so it
+  merged a red `daemon.project_rule_package`. Four PRs that merged `main` then failed on it.
+  - Do: gate each train with `ctest -L daemon` as well as `--fast`. When a test compares a whole
+    output stream, compare the part it is about and let output added by other features follow.
+  - Learned on #2687.
+
 ## Working with Fable subagents
 
 - **Agree the contract between parts before splitting a design.** #1's engine part and C++ part
@@ -2949,6 +2958,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
+- **Keep the manifest bytes that produced an inspection error (#2496).** Use the same parser
+  evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
+  and convert the parser's byte position to the displayed line before drawing its caret.
+
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call
@@ -3173,6 +3186,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: record the distinct path, ledger anchors, concrete regression, and tested commit. Check
     each applicable surface before counting the path as verified.
   - Learned on #2556.
+
+- **Effect budget checks can stop before counting calls.** A callee can supply no finite limit,
+  and the checker can encounter a `goto` or `switch` before it can verify the caller's limit.
+  - Do: carry the limiting contract into both reports. Point at the callee contract or the
+    control-flow keyword and give help specific to the reason the check stopped.
+  - Learned on #2590.
 
 - **Check the trace node that owns the diagnostic.** The translation-unit trace had a complete
   macro error while the preprocessing node only had a headline.
