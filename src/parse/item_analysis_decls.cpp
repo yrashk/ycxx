@@ -514,16 +514,83 @@ auto AtItem::introduced_declaration(const sema::MemberDeclRec& f) -> ast::DeclSe
   return d;
 }
 
+void ItemAnalysis::analyse_module_directive() {
+  const auto directive = items::module_directive(p_->region(), it_->declaration_begin());
+  const auto& facts = p_->index_facts();
+  using Kind = items::ModuleDirectiveKind;
+  switch (directive->kind) {
+    case Kind::declaration:
+      if (it_->parent != items::none)
+        s_.diag(0, Diag::module_declaration_position);
+      else if (facts.module_declaration != k_)
+        s_.diag(0, Diag::module_repeated_declaration);
+      else if (facts.global_fragment == items::none && k_ != p_->items().unlogged().top.front())
+        s_.diag(0, Diag::module_declaration_position);
+      else if (!directive->exported && facts.module_partition.empty())
+        s_.diag(0, Diag::module_implicit_import_unsupported, s_.ins().names.intern(directive->name));
+      else return;
+      break;
+    case Kind::global_fragment:
+      if (facts.global_fragment == k_ && facts.module_declaration != items::none) return;
+      s_.diag(0, Diag::module_fragment_position);
+      break;
+    case Kind::private_fragment:
+      s_.diag(0, Diag::module_private_fragment_unsupported);
+      break;
+    case Kind::import:
+      if (directive->exported && !p_->is_module_interface(k_))
+        s_.diag(0, Diag::module_export_position);
+      else if (it_->parent != items::none || (p_->in_module_purview(k_) && k_ > facts.first_non_import))
+        s_.diag(0, Diag::module_import_position);
+      else if (directive->name.starts_with(':') && !p_->in_module_purview(k_))
+        s_.diag(0, Diag::module_partition_import_position);
+      else if (facts.module_partition.empty() && directive->name == p_->module_name(k_))
+        s_.diag(0, Diag::module_self_import);
+      else
+        s_.diag(0, Diag::module_import_unsupported, s_.ins().names.intern(directive->name));
+      break;
+  }
+  bad();
+}
+
 auto ItemAnalysis::analyse() -> void {
   // A local class its block never defined (an error came first, and said so) declares nothing.
   if (const u32 l = p_->local_class_item(k_); l != items::none && !p_->local_class(l)) return;
   // Keep token offsets relative to the item's written beginning.
   ps_.seek(it_->declaration_begin());
+  if (p_->compatibility() == ast::Compatibility::gcc && k_ == p_->index_facts().global_fragment_text)
+    s_.diag(0, Diag::module_global_text_gcc);
   bool member = it_->parent != items::none && p_->items().items[it_->parent].kind == ItemKind::class_def;
   const bool anonymous_union = member && p_->items().items[it_->parent].anonymous_union_variable;
   if (anonymous_union && it_->kind != ItemKind::empty && it_->kind != ItemKind::access_spec &&
       (it_->kind != ItemKind::declaration || ps_.is(Tk::kw_using))) {
     s_.diag(ps_.pos(), Diag::anonymous_union_declaration);
+    return bad();
+  }
+  if (it_->kind == ItemKind::module_directive) return analyse_module_directive();
+  const bool written_export = ps_.is(Tk::kw_export);
+  if (written_export) {
+    if (!p_->is_module_interface(k_) || !p_->in_global_scope(k_)) {
+      s_.diag(0, Diag::module_export_position);
+      return bad();
+    }
+    if (it_->parent != items::none && p_->exported(it_->parent)) {
+      s_.diag(0, Diag::module_export_nested);
+      return bad();
+    }
+    ps_.bump();
+  }
+  if (p_->is_module_interface(k_) && p_->exported(k_) && (Program::unnamed(p_->ns_of(k_)) ||
+      (it_->kind == ItemKind::namespace_def && Program::unnamed(p_->index_facts().inner_of[k_])))) {
+    s_.diag(0, Diag::module_export_internal);
+    return bad();
+  }
+  // Classes, enums and templates need module-aware type identities and mangling (#319).
+  if (p_->in_module_purview(k_) && !enclosing_linkage() && it_->local_owner == items::none &&
+      (it_->kind == ItemKind::class_def || it_->kind == ItemKind::enum_def ||
+       (Parser::is_class_key(ps_.kind()) && ps_.kind(1) == Tk::identifier && ps_.kind(2) == Tk::semi) ||
+       ps_.is(Tk::kw_enum) || it_->template_depth || it_->specialization || it_->explicit_instantiation)) {
+    s_.diag(ps_.pos(), Diag::module_declaration_kind_unsupported);
     return bad();
   }
   switch (it_->kind) {
@@ -533,7 +600,8 @@ auto ItemAnalysis::analyse() -> void {
     s_.diag(0, Diag::extraneous_brace);
     bad();
     break;
-  case ItemKind::linkage_block:  // its members are items of their own
+  case ItemKind::export_block:
+  case ItemKind::linkage_block:  // their members are items of their own
     braces_closed();
     break;
   case ItemKind::declaration:
@@ -1295,11 +1363,16 @@ auto ItemAnalysis::using_declarator() -> bool {
   }
   std::vector<DeclId> found;
   ast::DeclSema first{};
+  const bool exported = p_->is_module_interface(k_) && p_->exported(k_);
   for (DeclId d : p_->qualified_decls(p_->world().ins.names.spelling(n), p_->namespace_path(*sc->ns), k_, false,
                                      Program::LookupNames::using_declaration))
     if (auto ds = p_->decl_sema(d); ds && ds->entity != EntityId::none) {
       if (ds->kind == ast::DeclKind::namespace_) {  // [namespace.udecl]/3: it names no namespace
         s_.diag(at, Diag::using_namespace_name, n);
+        return false;
+      }
+      if (exported && ds->kind != ast::DeclKind::type_alias && ds->linkage != ast::Linkage::external) {
+        s_.diag(at, Diag::module_export_using_linkage, n);
         return false;
       }
       if (found.empty()) first = *ds;

@@ -1027,6 +1027,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     only that it compiles. Reduce a module ICE to two files with `g++-16 -fmodules` first.
   - Learned on #14.
 
+- **A draft example can state its verdict only in the surrounding prose.** The extractor treated
+  [cpp.pre]'s alias named `module` example as an acceptance case because its code block has no
+  error marker. The prose says it is an invalid preprocessing file. GCC also accepts it in an
+  invocation with modules disabled.
+  - Do: use the surrounding prose for the expected verdict and compare the peers with modules
+    enabled through the ordered translation-unit harness.
+  - Learned on #319.
+
 - **A class defined inside a coroutine template's body breaks the build** when an object of it
   lives across a `co_await` (an awaitable): GCC 16.2 stores it in the frame type and reports
   `-Werror=subobject-linkage` ("has a field whose type has no linkage") in every importer.

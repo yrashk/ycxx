@@ -2821,13 +2821,14 @@ clauses = ['module', 'module.unit', 'module.interface', 'module.import', 'module
 std = 'C++20'
 ftm = '__cpp_modules'
 detect = '(?m)^\s*(?:export\s+)?module\s+[\w.:]+\s*;|^\s*(?:export\s+)?import\s+[\w.:]+\s*;'
-status = 'missing'
+status = 'partial'
 compile_only = true
 probe = '''
 export module m;
 export int f() { return 0; }
 '''
 issues = [319]
+note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Interface loading, reachability, private fragments and module-owned classes and templates remain in #319.'
 
 [[feature]]
 id = 'module-header-units'
