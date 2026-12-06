@@ -3154,17 +3154,19 @@ status = 'partial'
 probe = '''
 int main() { int s = 0; template for (auto x : {1, 2, 3}) { s += x; } return s - 6; }
 '''
-issues = [325, 80]
+issues = [325, 80, 1906]
 coverage_tests = [
   'own/expansion-statements/enumerating.run.cpp',
   'own/expansion-statements/enumerating-array-pack.accept.cpp',
   'own/expansion-statements/iterating.run.cpp',
+  'own/expansion-statements/iterating-adl-sentinel.run.cpp',
+  'own/expansion-statements/iterating-runtime-distance.reject.cpp',
   'own/expansion-statements/destructuring.run.cpp',
   'own/expansion-statements/destructuring-temporaries.run.cpp',
   'own/expansion-statements/isolated-bodies.run.cpp',
   'own/expansion-statements/nondependent-discarded-arm.reject.cpp',
 ]
-note = 'Enumerating lists and packs and destructuring arrays and record members are supported. Iterator ranges, tuple-like decomposition, and instance-specific local entities remain open.'
+note = 'Enumerates lists and packs, destructures arrays and record members, and iterates supported constant-distance class ranges in spec and GCC modes. The pinned local constexpr array, tuple-like decomposition, and instance-specific local entities remain open.'
 
 # --- Contracts -------------------------------------------------------------------------------------------------
 
