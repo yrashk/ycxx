@@ -1578,13 +1578,17 @@ assertions = [
 surfaces = ["terminal", "interactive"]
 
 [[route.verification]]
-commit = "97bf3f6d3166c60b79045acd67596b7ba2dfc22f"
+commit = "22e3ee30f067fa5d36a629ac5f217fe9cd2dcd66"
 regression = "tests/daemon/project_build_watch.py"
 assertions = [
     '''assert all(piece in terminal.out for piece in colored), terminal.out''',
-    '''assert headline in output and earlier_note in output and context in output and rejected_source in output, output''',
+    '''assert headline in output and earlier_note in output and context in output, output''',
+    "assert has_excerpt(styled_rows, duplicate_line, '31'), output",
+    "assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output",
+    "return any(before == source_row and marker == caret_row and caret_color.search(styled)",
     '''armed = browser.read_until(lambda out: request_succeeded(out, 'build 1', watched=True), timeout=15)''',
-    '''and any('^~~~~~~' in row and '\x1b[1;31m' in row for row in pane)''',
+    "and has_excerpt(pane, duplicate_line, '31', ' ')",
+    "and has_excerpt(pane, duplicate_line - 1, '36', ' ')",
     '''and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)''',
     '''and any(repair in row and '\x1b[1;32m' in row for row in pane)''',
     '''assert browser.read_until(request_report, timeout=15), plain_lines(browser.last_frame())''',
@@ -1613,13 +1617,17 @@ assertions = [
 surfaces = ["terminal", "interactive"]
 
 [[route.verification]]
-commit = "97bf3f6d3166c60b79045acd67596b7ba2dfc22f"
+commit = "22e3ee30f067fa5d36a629ac5f217fe9cd2dcd66"
 regression = "tests/daemon/project_build_watch.py"
 assertions = [
     '''assert all(piece in terminal.out for piece in colored), terminal.out''',
-    '''assert headline in output and earlier_note in output and context in output and rejected_source in output, output''',
+    '''assert headline in output and earlier_note in output and context in output, output''',
+    "assert has_excerpt(styled_rows, duplicate_line, '31'), output",
+    "assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output",
+    "return any(before == source_row and marker == caret_row and caret_color.search(styled)",
     '''armed = browser.read_until(lambda out: request_succeeded(out, 'build 1', watched=True), timeout=15)''',
-    '''and any('^~~~~~~' in row and '\x1b[1;31m' in row for row in pane)''',
+    "and has_excerpt(pane, duplicate_line, '31', ' ')",
+    "and has_excerpt(pane, duplicate_line - 1, '36', ' ')",
     '''and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)''',
     '''and any(repair in row and '\x1b[1;32m' in row for row in pane)''',
     '''assert browser.read_until(request_report, timeout=15), plain_lines(browser.last_frame())''',
