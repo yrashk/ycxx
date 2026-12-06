@@ -3023,9 +3023,9 @@ auto Sema::openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin) -> E
   return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
 }
 
-auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin) -> Ex {
+auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, bool explicit_order, u32 begin) -> Ex {
   using enum lex::AtomicBuiltin;
-  if (compatibility() == ast::Compatibility::clang &&
+  if (explicit_order && compatibility() == ast::Compatibility::clang &&
       (order == ir::MemOrder::acquire || order == ir::MemOrder::acq_rel)) {
     diag(begin, Diag::openmp_atomic_order);
     return body;

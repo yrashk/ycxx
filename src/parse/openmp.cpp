@@ -47,14 +47,22 @@ std::optional<bool> openmp_boolean_literal(std::string_view text) {
   return std::nullopt;
 }
 
-std::optional<ir::MemOrder> openmp_memory_order(std::string_view spelling) {
+std::optional<ir::MemOrder> openmp_memory_order(pp::OpenMpMemoryOrder order) {
+  using enum pp::OpenMpMemoryOrder;
   using ir::MemOrder;
-  if (spelling == "relaxed") return MemOrder::relaxed;
-  if (spelling == "acquire") return MemOrder::acquire;
-  if (spelling == "release") return MemOrder::release;
-  if (spelling == "acq_rel") return MemOrder::acq_rel;
-  if (spelling == "seq_cst") return MemOrder::seq_cst;
+  switch (order) {
+  case none: return std::nullopt;
+  case relaxed: return MemOrder::relaxed;
+  case acquire: return MemOrder::acquire;
+  case release: return MemOrder::release;
+  case acq_rel: return MemOrder::acq_rel;
+  case seq_cst: return MemOrder::seq_cst;
+  }
   return std::nullopt;
+}
+
+std::optional<ir::MemOrder> openmp_memory_order(std::string_view spelling) {
+  return openmp_memory_order(pp::openmp_memory_order(spelling));
 }
 
 std::optional<int> masked_filter(std::span<const pp::OpenMpToken> clauses) {
@@ -1021,8 +1029,7 @@ Ex Parser::openmp_sections_body(u32 begin, const OpenMpDataClauses& data) {
   s_->push_scope();
   const auto is_section = [&] {
     if (!is(Tk::omp_directive)) return false;
-    const auto& operands = r_->openmp_directives[tok().payload];
-    return !operands.empty() && operands.front().spelling == "section";
+    return r_->openmp_directives[tok().payload].name() == "section";
   };
   std::vector<ast::Child> sequences;
   std::set<u32> copied_locals;
@@ -1031,7 +1038,7 @@ Ex Parser::openmp_sections_body(u32 begin, const OpenMpDataClauses& data) {
     const auto marker = pos();
     const bool marked = is_section();
     if (marked) {
-      if (r_->openmp_directives[tok().payload].size() != 1) s_->diag(marker, Diag::openmp_section_clause);
+      if (r_->openmp_directives[tok().payload].tokens.size() != 1) s_->diag(marker, Diag::openmp_section_clause);
       bump();
     }
     const auto first = pos();
@@ -1140,7 +1147,8 @@ std::optional<u64> Parser::openmp_sync_hint(u32 begin, std::span<const pp::OpenM
   return bits.lo;
 }
 
-Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
+                                   pp::OpenMpMemoryOrder atomic_default) {
   using ir::MemOrder;
   enum class Form { read, write, update };
   std::optional<Form> form;
@@ -1218,10 +1226,18 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
   }
   const auto body = statement();
   if (!body.ok() || !valid) return body;
-  const auto memory_order = order.value_or(MemOrder::relaxed);
+  const auto form_kind = form.value_or(Form::update);
+  auto memory_order = order.value_or(openmp_memory_order(atomic_default).value_or(MemOrder::relaxed));
+  if (!order && !compare && form_kind != Form::update) {
+    if (memory_order == MemOrder::acq_rel)
+      memory_order = form_kind == Form::read ? MemOrder::acquire : MemOrder::release;
+    else if (s_->compatibility() == ast::Compatibility::spec &&
+             (form_kind == Form::read ? !ir::atomic_load_order(memory_order) : !ir::atomic_store_order(memory_order)))
+      memory_order = MemOrder::relaxed;
+  }
   if (compare) return s_->openmp_atomic_compare(body, memory_order, failure_order, begin);
-  if (form.value_or(Form::update) == Form::update) return s_->openmp_atomic_update(body, memory_order, begin);
-  return s_->openmp_atomic(body, form == Form::read, memory_order, begin);
+  if (form_kind == Form::update) return s_->openmp_atomic_update(body, memory_order, order.has_value(), begin);
+  return s_->openmp_atomic(body, form_kind == Form::read, memory_order, begin);
 }
 
 Ex Parser::openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
@@ -1432,8 +1448,13 @@ Ex Parser::openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
 
 Ex Parser::openmp_statement(bool immediate_substatement) {
   const u32 begin = pos();
-  const auto& directive = r_->openmp_directives[tok().payload];
+  const auto& pragma = r_->openmp_directives[tok().payload];
+  const auto& directive = pragma.tokens;
   bump();
+  if (pragma.name() == "requires") {
+    s_->diag(begin, Diag::openmp_requires_scope);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
   constexpr std::string_view standalones[] = {"barrier", "flush", "taskwait", "taskyield"};
   if (immediate_substatement && !directive.empty() && std::ranges::contains(standalones, directive.front().spelling)) {
     s_->diag(begin, Diag::openmp_standalone_substatement);
@@ -1462,7 +1483,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   if (word("single")) return openmp_single_statement(begin, std::span(directive).subspan(next));
   if (word("sections")) return openmp_sections_statement(begin, std::span(directive).subspan(next));
   if (word("masked")) return openmp_masked_statement(begin, std::span(directive).subspan(next));
-  if (word("atomic")) return openmp_atomic_statement(begin, std::span(directive).subspan(next));
+  if (word("atomic")) return openmp_atomic_statement(begin, std::span(directive).subspan(next), pragma.atomic_default);
   if (word("critical")) return openmp_critical_statement(begin, std::span(directive).subspan(next));
   const bool combined = word("parallel");
   if (combined && !word("for")) {
@@ -1576,7 +1597,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     } else clauses_ok = false;
   }
   if (!serial_unroll && is(Tk::omp_directive)) {
-    const auto& associated = r_->openmp_directives[tok().payload];
+    const auto& associated = r_->openmp_directives[tok().payload].tokens;
     if (!associated.empty() && associated.front().spelling == "unroll") {
       const auto transform = pos();
       bump();

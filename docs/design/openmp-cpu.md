@@ -343,11 +343,21 @@ adding the start. Standalone `for nowait` omits the implied team barrier.
 [#2761](https://github.com/yrashk/ycxx/issues/2761) translates `atomic read` and `atomic write`
 assignments to the existing native atomic access operations. Ordinary assignment conversion
 still applies, and the addressed object must have a supported integral width and alignment.
-The default order is relaxed. A read can use acquire or sequentially consistent ordering,
+The fallback order is relaxed. A read can use acquire or sequentially consistent ordering,
 and a write can use release or sequentially consistent ordering. For `acq_rel`, spec and
 GCC modes use the acquire half of a read and the release half of a write. Clang mode
 diagnoses that spelling on both forms, matching the reference probe.
 [OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
+
+At file or namespace scope, `omp requires atomic_default_mem_order` supplies the order
+for supported atomic operations that omit an explicit order. Preprocessing tracks the
+requirement across expanded directives and includes. Affected atomic tokens carry the
+default in their semantic fingerprint so editing a requirement invalidates their cached
+bodies. An `acq_rel` default supplies acquire on reads and release on writes. Spec mode
+uses relaxed when the selected form cannot accept the configured `acquire` or `release`
+order. Compatibility mode controls accepted orders, repeated requirements, and lexical
+placement after explicit atomic orders.
+[Atomic default memory order](https://www.openmp.org/spec-html/6.1/openmpsu104.html)
 
 ## Host atomic integer updates
 

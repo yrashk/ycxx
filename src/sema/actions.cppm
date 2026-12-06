@@ -6746,7 +6746,7 @@ public:
                          bool rhs_before_address = false);
   Ex openmp_flush(ir::MemOrder order, u32 begin, u32 end);
   Ex openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin);
-  Ex openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin);
+  Ex openmp_atomic_update(Ex body, ir::MemOrder order, bool explicit_order, u32 begin);
   Ex openmp_atomic_compare(Ex body, ir::MemOrder order, std::optional<ir::MemOrder> failure_order, u32 begin);
 
   // Builtins with ordinary expression arguments (docs/EXTENSIONS.md).

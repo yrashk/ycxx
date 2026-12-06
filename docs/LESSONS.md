@@ -4282,3 +4282,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   exit successfully after printing a stale task value. Pin the expectation to
   the reviewed source digest and repeat the original program at different team
   sizes. [#3318](https://github.com/yrashk/ycxx/issues/3318)
+
+- **An OpenMP requirement can change an unchanged function body.** Include the
+  effective atomic default in the pragma's semantic fingerprint. Change only the
+  defining header in a resident run and check the resulting IR even when relaxed
+  and acquire or release lower to the same processor instructions.
+  - Learned on #2908.
