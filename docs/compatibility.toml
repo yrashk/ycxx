@@ -3665,8 +3665,8 @@ gcc = "Same as spec."
 gcc_observed = "GCC 16.2 with -fopenmp accepts acquire and acq_rel on implicit and explicit update."
 clang = "Diagnose acquire and acq_rel on implicit and explicit atomic update."
 clang_observed = "Clang 23.1 with -fopenmp -fopenmp-version=61 diagnoses both memory orders on implicit and explicit update."
-limits = "The experimental host update subset covers increment, decrement, addition, subtraction, and bitwise compound assignments on supported integral storage."
-evidence = ["tests/own/openmp/atomic-update.run.cpp", "tests/own/openmp/atomic-update-order-clang.reject.cpp"]
+limits = "The experimental host update subset supports native integral operations and addition or subtraction on float and double objects."
+evidence = ["tests/own/openmp/atomic-update.run.cpp", "tests/own/openmp/atomic-update-order-clang.reject.cpp", "tests/own/openmp/atomic-floating-update.run.cpp"]
 
 [[divergence]]
 id = "openmp-atomic-remainder-update"

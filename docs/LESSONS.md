@@ -3992,3 +3992,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   independent pthread can enter a critical region under that spelling while the first
   group holds its lock. Drop the group metadata mutex before waiting on any region lock.
   - Learned on #2784.
+
+- **A floating atomic update can compute at a wider type than it stores.** Preserve
+  the ordinary C++ arithmetic conversions and narrow the result at the write.
+  Retry compare-and-exchange with the observed representation and keep the user
+  operand and address outside the loop.
+  - Learned on #2790.

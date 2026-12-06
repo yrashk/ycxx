@@ -2810,7 +2810,7 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
   const ExprInfo info{*result, ValueCategory::prvalue, 0};
   return node(ast::AtomicCall{info, operation, std::to_underlying(order.value_or(MemOrder::seq_cst)),
                              std::to_underlying(failure.value_or(MemOrder::relaxed)), std::to_underlying(update),
-                             returns_new, rhs_before_address, b_->list(children)}, begin, end, info);
+                             returns_new, rhs_before_address, false, b_->list(children)}, begin, end, info);
 }
 
 auto Sema::openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin) -> Ex {
@@ -2877,9 +2877,20 @@ auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin) -> Ex {
   auto expression = conversion_operand(body, statement->expr);
   while (const auto paren = as<ast::Paren>(expression)) expression = conversion_operand(expression, paren->operand);
 
+  const auto unwrapped = [&](Ex input) {
+    for (;;) {
+      if (const auto paren = as<ast::Paren>(input))
+        input = conversion_operand(input, paren->operand);
+      else if (const auto conversion = as<ast::ImplicitConversion>(input))
+        input = conversion_operand(input, conversion->operand);
+      else return input;
+    }
+  };
   lex::AtomicBuiltin operation;
   Ex object;
   Ex operand;
+  QualType computation{};
+  bool reverse = false;
   const auto integer = builtin(Builtin::int_);
   if (const auto unary = as<ast::Unary>(expression)) {
     switch (unary->op) {
@@ -2891,9 +2902,31 @@ auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin) -> Ex {
     }
     object = conversion_operand(expression, unary->operand);
     operand = literal(integer, w_->values.integer(integer, 1), ValueCategory::prvalue, begin, begin);
+    computation = object.type();
   } else if (const auto assignment = as<ast::Assign>(expression)) {
-    if (!types().is_integral(types().canonical(assignment->computation))) return bad_update();
+    object = conversion_operand(expression, assignment->lhs);
+    operand = conversion_operand(expression, assignment->rhs);
+    computation = assignment->computation;
     switch (assignment->op) {
+      case ast::AssignOp::assign: {
+        const auto arithmetic = unwrapped(operand);
+        const auto binary = as<ast::Binary>(arithmetic);
+        if (!binary || (binary->op != ast::BinaryOp::add && binary->op != ast::BinaryOp::sub)) return bad_update();
+        const auto left = conversion_operand(arithmetic, binary->lhs);
+        const auto right = conversion_operand(arithmetic, binary->rhs);
+        const auto locator = [&](Ex candidate) {
+          return b_->commit(ast::Child{unwrapped(candidate).id, 0}).id;
+        };
+        const auto destination = locator(object);
+        const bool left_is_object = locator(left) == destination;
+        const bool right_is_object = locator(right) == destination;
+        if (left_is_object == right_is_object) return bad_update();
+        operation = binary->op == ast::BinaryOp::add ? fetch_add : fetch_sub;
+        computation = arithmetic.type();
+        reverse = right_is_object;
+        operand = reverse ? left : right;
+        break;
+      }
       case ast::AssignOp::add: operation = fetch_add; break;
       case ast::AssignOp::sub: operation = fetch_sub; break;
       case ast::AssignOp::bit_and: operation = fetch_and; break;
@@ -2901,14 +2934,31 @@ auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin) -> Ex {
       case ast::AssignOp::bit_xor: operation = fetch_xor; break;
       default: return bad_update();
     }
-    object = conversion_operand(expression, assignment->lhs);
-    operand = conversion_operand(expression, assignment->rhs);
   } else {
     return bad_update();
   }
 
   const auto type = types().canonical(object.type());
-  if (!object.glvalue() || !types().is_integral(type) || types().is(type, Builtin::bool_)) return bad_update();
+  const auto arithmetic = types().canonical(computation);
+  if (!object.glvalue()) return bad_update();
+  if (types().is(type, Builtin::float_) || types().is(type, Builtin::double_)) {
+    const auto size = layout_of(type, false);
+    if (!size || !w_->target.gnu_atomic_width(*size) || layout_of(type, true) != size ||
+        (!types().is(arithmetic, Builtin::float_) && !types().is(arithmetic, Builtin::double_)) ||
+        (operation != fetch_add && operation != fetch_sub)) return bad_update();
+    const auto address = builtin_address_of(object, object.begin, object.end, object.begin);
+    const auto value = convert(operand, Types::unqualified(arithmetic), operand.begin);
+    if (!address.ok() || !value.ok()) return body;
+    const auto update = operation == fetch_add ? ir::Rmw::add : ir::Rmw::sub;
+    const ExprInfo info{builtin(Builtin::void_), ValueCategory::prvalue, 0};
+    const auto result = node(ast::AtomicCall{info, ast::AtomicOp::floating_update, std::to_underlying(order),
+                                            std::to_underlying(ir::MemOrder::relaxed), std::to_underlying(update),
+                                            false, true, reverse, b_->list({at(address, begin), at(value, begin)})},
+                             begin, body.end, info);
+    return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
+  }
+  if (!types().is_integral(type) || types().is(type, Builtin::bool_) || !types().is_integral(arithmetic) ||
+      (reverse && operation == fetch_sub)) return bad_update();
   const auto address = builtin_address_of(object, object.begin, object.end, object.begin);
   if (!address.ok()) return body;
   const auto ordering = literal(integer, w_->values.integer(integer, std::to_underlying(order)),

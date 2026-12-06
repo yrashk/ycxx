@@ -236,7 +236,7 @@ struct BuiltinCall {
 };
 
 // Native atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
-enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence };
+enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence, floating_update };
 struct AtomicCall {
   ExprInfo info;
   AtomicOp op;
@@ -245,6 +245,7 @@ struct AtomicCall {
   u8 update;
   bool returns_new;
   bool rhs_before_address;
+  bool reverse_operands;
   [[=indeterminately_sequenced]] ChildList args;
 };
 
