@@ -483,7 +483,7 @@ enum class Diag : std::uint32_t {
   bit_cast_incomplete [[=message{Severity::error, "'__builtin_bit_cast' requires a complete operand type, but '{0:t}' is incomplete"}]],
   bit_cast_nontrivial [[=message{Severity::error, "'__builtin_bit_cast' requires a trivially copyable type, but '{0:t}' is not"}]],
   bit_cast_size [[=message{Severity::error, "'__builtin_bit_cast' requires equal sizes, but '{0:t}' and '{1:t}' have sizes {2} and {3}"}]],
-  convertvector_unsupported [[=message{Severity::error, "'__builtin_convertvector' converts GNU vector types, which ycxx does not support yet (#2800); '{0:t}' is not a vector type"}]],
+  convertvector_unsupported [[=message{Severity::error, "'__builtin_convertvector' needs GNU vector types, which ycxx lacks (#2800); '{0:t}' is not one"}]],
   offsetof_type [[=message{Severity::error, "offsetof requires a complete class type, but '{0:t}' is not one"}]],
   offsetof_member [[=message{Severity::error, "offsetof requires a direct non-static data member named '{0:n}' in '{1:t}'"}]],
   offsetof_bit_field [[=message{Severity::error, "offsetof cannot be applied to a bit-field"}]],
