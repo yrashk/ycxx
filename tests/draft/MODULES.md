@@ -19,7 +19,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 
 | Paragraph | Evidence or tracking issue | Coverage to verify |
 | --- | --- | --- |
-| 1 | `module.unit-1`, project named directive discovery, #2966 | Check module classification and reserved module names, including the libycxx standard library modules. Attribute appertainment has a verified native gap in #2966. |
+| 1 | `module.unit-1`, project named directive discovery, `daemon.module_attributes` on #2966 | Check module classification and reserved module names, including the libycxx standard library modules. The staged check rejects misplaced standard attributes in spec and Clang modes and accepts them in GCC mode. |
 | 2 | `module.unit-1`, project provider conflict reporting | Exactly one primary interface, including zero and duplicate cases with correct diagnostic policy. |
 | 3 | `module.unit-1`, `module.import-1` | Unique partitions, direct or indirect export of every interface partition, partition identity and outside access. |
 | 4 | `module.unit-1` passed in cold and resident native runs on #2892 and with both pinned peers | Verify on main after the source dependency work lands. |
@@ -45,7 +45,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 
 | Paragraph | Evidence or tracking issue | Coverage to verify |
 | --- | --- | --- |
-| 1 | #2844 parser checks, `daemon.module_private_fragment` on #2895, #2966 | The focused case checks independent public and private import sequences. Spec mode accepts a private import after a public declaration and pinned Clang rejects it. #2966 tracks the unvalidated import attributes and the GCC and Clang verdicts. |
+| 1 | #2844 parser checks, `daemon.module_private_fragment` on #2895, `daemon.module_attributes` on #2966 | The focused case checks independent public and private import sequences. Spec mode accepts a private import after a public declaration and pinned Clang rejects it. Named, partition and header-name attribute controls pass in their measured modes. The resident trace verifies provider reuse after an attribute-only edit. |
 | 2 | `basic.lookup.general-1` linked and returned the expected result in cold and resident runs on #2892 and with both pinned peers | Test further declaration kinds in #2893 and the distinction between name lookup and reachability in #2894. |
 | 3 | `module.unit-1`, `daemon.module_import_sets` on #2892, `daemon.header_unit_declarations` on #2937 | The header's ordinary named import uses the configured provider, including after replacement in a resident project. Check the source loader on main and extend these cases to persistent interfaces in #2878. |
 | 4 | `module.unit-2`, `module.import-1` | Test same-module partition resolution, declaration ordering and outside rejection. |
@@ -130,7 +130,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | 4 | header isolation peer witness, #320 | Check definition identity, first definition and undefinition, reimport, and the exclusion of keyword, module and import macro names. |
 | 5 | header isolation peer witness, #320 | Check definition and undefinition order around import, including a distinct same-spelling local macro. |
 | 6 | `cpp.import-1`, #320 | Check compatible and conflicting active definitions at replacement or redefinition. Check both import orders. |
-| 7 | `cpp.import-1`, #320 | Check macro verdicts from prepared header units at preprocessing time. Record the difference on Z. Test the later restriction on non-inline definitions separately. |
+| 7 | Ordered `cpp.import-1` on #2882 | Both required macro diagnostics and both positive output steps passed in cold and resident runs. The peer evidence records the difference on Z. The later non-inline definition restriction is covered under [module.import]/6. |
 
 ## Cross-clause coverage
 
@@ -139,7 +139,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | [basic.lookup], [temp.point], [temp.dep.candidate] | Compare ordinary lookup and ADL before and after import. Test context-sensitive instantiations, re-exports and declarations whose types are reachable while their names stay hidden. |
 | [basic.link], [basic.def.odr], [dcl.link], Itanium C++ ABI | #2898 verified source header-storage symbol ownership on Linux x86-64, Linux arm64 and Darwin arm64, and tested mixed Linux x86-64 objects with both pinned peers in their compatibility modes. Extend entity matching and module ownership coverage to persisted artifacts, named units and textual includes. Preserve the no-diagnostic-required treatment of the applicable ODR examples. |
 | [basic.start.dynamic] | `daemon.module_initialization` in #2897 checks dependency order, repeated paths, equivalent cold and resident behavior after a provider edit, and separate object links. #2937 covers a named initializer reached through direct and nested header units, including the observed Clang link-order difference. Both paths have mixed-object Linux x86-64 coverage with the pinned peers. Persistent interface tests remain. Module tests for thread storage depend on #292. |
-| [std.modules]/1–3, /6 | Verify native builds of the pinned libycxx interfaces. Pinned GCC and Clang ran Linux smoke tests for `std` and `std.compat`, including the latter's global C names and the absence of macro imports. #2960 verified the pinned `<new>` and `std::launder` prerequisite in all three native modes, cold and resident. Cover allocation and deallocation, the C23 headers and exclusions in `std.compat`, and the exported declaration set. Native prerequisites are tracked in #2899. [#320](https://github.com/yrashk/ycxx/issues/320#issuecomment-7459806502) |
+| [std.modules]/1–3, /6 | Verify native builds of the pinned libycxx interfaces. Pinned GCC and Clang ran Linux smoke tests for `std` and `std.compat`, including the latter's global C names and the absence of macro imports. #2960 verified the pinned `<new>` and `std::launder` prerequisite, and #2939 verified the pinned calendar delegation. Both passed in all three native modes, cold and resident. Cover allocation and deallocation, the C23 headers and exclusions in `std.compat`, and the exported declaration set. Native prerequisites are tracked in #2899. [#320](https://github.com/yrashk/ycxx/issues/320#issuecomment-7459806502) |
 | [std.modules]/4–5 | Check one entity across a textual include, a header unit and a library module, including both include and import orders. Both pinned peers accept the `<cstring>` and `std.compat` function identity control. The `<vector>` combination succeeds with a preceding include on pinned Clang, and the broader mixed inputs encounter peer failures documented in #2899. |
 | Native BMI production and loading | Verify cold and resident parity after provider body changes, interface changes and provider replacement. Test configured project inputs, persisted interfaces, cache invalidation and object links. |
 
