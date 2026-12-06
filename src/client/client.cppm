@@ -343,6 +343,8 @@ int finish_json(const compile::Done& d) {
 std::string project_execution_text(const daemon::ProjectBuildDone& d, bool colors) {
   std::string text;
   if (d.execution_diagnostic) pipeline::render_diagnostic(text, *d.execution_diagnostic, "ycxx", true, false, colors);
+  for (const auto& diagnostic : d.link_diagnostics)
+    pipeline::render_diagnostic(text, diagnostic, "ycxx", diagnostic.error, false, colors);
   return text;
 }
 
@@ -424,24 +426,32 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::strin
   if (d.planning_diagnostic)
     pipeline::render_diagnostic(planning, *d.planning_diagnostic, "ycxx", true, false,
                                 mode != TraceMode::json && compile::diagnostic_terminal());
-  const auto execution = project_execution_text(d, mode != TraceMode::json && compile::diagnostic_terminal());
   if (mode == TraceMode::json) {
     std::string diagnostics;
-    for (const std::string& message : d.diagnostics) {
+    const auto append = [&](std::string_view message) {
       if (!diagnostics.empty()) diagnostics += ',';
       diagnostics += trace::json_string(message);
+    };
+    for (const auto& message : d.diagnostics) append(message);
+    if (!planning.empty()) append(planning);
+    if (d.execution_diagnostic) {
+      std::string text;
+      pipeline::render_diagnostic(text, *d.execution_diagnostic, "ycxx", true, false, false);
+      append(text);
     }
-    if (!planning.empty()) {
-      if (!diagnostics.empty()) diagnostics += ',';
-      diagnostics += trace::json_string(planning);
-    }
-    if (!execution.empty()) {
-      if (!diagnostics.empty()) diagnostics += ',';
-      diagnostics += trace::json_string(execution);
+    for (const auto& diagnostic : d.link_diagnostics) {
+      // Keep the existing JSON entry for a linker error without additional diagnostic information.
+      if (diagnostic.code.empty()) append(diagnostic.text);
+      else {
+        std::string text;
+        pipeline::render_diagnostic(text, diagnostic, "ycxx", diagnostic.error, false, false);
+        append(text);
+      }
     }
     std::println(std::cerr, R"({{"status":{},"output":{},"actions_executed":{},"diagnostics":[{}]}})",
                  d.status, trace::json_string(d.output), d.actions_executed, diagnostics);
   } else {
+    const auto execution = project_execution_text(d, compile::diagnostic_terminal());
     for (const std::string& diagnostic : d.diagnostics)
       std::print(std::cerr, "{}{}", diagnostic, diagnostic.ends_with('\n') ? "" : "\n");
     if (!planning.empty()) std::cerr << planning;
