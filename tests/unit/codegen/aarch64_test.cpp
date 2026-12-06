@@ -1005,11 +1005,38 @@ void test_landing_pads() {
               std::vector<std::uint8_t>{0xff, 0xff, 0x01, 16, 0, 8, 0, 0, 8, 4, 16, 0, 12, 4, 16, 0, 16, 12, 0, 0},
           "each protected call has its own row");
 
+  // A catch (...) handler: action record 1 (filter 1, no next) and a null type entry, read
+  // PC-relative (DW_EH_PE_pcrel | sdata4).
   const auto handler = function({{8, 16, true}});
   const auto darwin = a64::assemble("pads.o", std::span(&handler, 1), {}, names);
-  check(!darwin && darwin.error().message.contains("not supported on arm64 Darwin"), "Mach-O refuses a handler's landing pad");
+  check(darwin.has_value(), "Mach-O describes a handler's landing pad");
+  if (darwin)
+    check(lsda_of(*darwin) == std::vector<std::uint8_t>{0xff, 0x1b, 20, 0x01, 12, 0, 8, 0, 0, 8, 4, 16, 1, 12, 16, 0, 0,
+                                                         1, 0, 0, 0, 0, 0},
+          "a catch (...) LSDA has an action record and a null type entry");
   const auto elf = a64::assemble("pads.o", std::span(&handler, 1), {}, names, obj::target::aarch64_linux);
   check(elf && std::ranges::any_of(elf->sections, &obj::section::is_gcc_except_table), "ELF describes it in an LSDA");
+
+  // A catch (int) entry reaches `_ZTIi` through the GOT (DW_EH_PE_indirect | pcrel | sdata4).
+  auto typed = function({{8, 16, true}});
+  typed.catch_int = true;
+  const auto int_handler = a64::assemble("pads.o", std::span(&typed, 1), {}, names);
+  check(int_handler.has_value(), "Mach-O describes a catch (int)");
+  if (int_handler) {
+    const auto table = lsda_of(*int_handler);
+    const auto t = std::ranges::find_if(int_handler->sections, [](const obj::section& s) { return s.name == "__gcc_except_tab"; });
+    check(table.size() == 23 && table[1] == 0x9b && t->relocs.size() == 1 && t->relocs[0].kind == obj::reloc_kind::got_rel32 &&
+              t->relocs[0].offset == 19 && int_handler->symbols[t->relocs[0].symbol].name_view() == "__ZTIi",
+          "the catch (int) type entry is a GOT-relative word to __ZTIi");
+  }
+
+  // A terminating frame (a noexcept function with a try block) has rows for its pads only, so an
+  // exception from another call terminates ([except.spec]/5).
+  auto terminating = function({{8, 16, false}});
+  terminating.unwind = a64::FrameUnwind::terminates;
+  const auto noexcept_frame = a64::assemble("pads.o", std::span(&terminating, 1), {}, names);
+  check(noexcept_frame && lsda_of(*noexcept_frame) == std::vector<std::uint8_t>{0xff, 0xff, 0x01, 4, 8, 4, 16, 0},
+        "a terminating frame's LSDA has no rows for its other calls");
 }
 
 // A guaranteed tail call (#318, coroutine symmetric transfer): `tail_call_ind` ends with the
