@@ -3646,6 +3646,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     its source evidence and the repair in the detail pane.
   - Learned on #2733.
 
+- **A related policy declaration can have a point without a token range.** Proposal lowering
+  can retain the original location when the diagnostic cannot show a source excerpt.
+  - Do: format the point using the same note placement helper for registry conflicts and
+    ownership or effect checks. Exercise this fallback with a lowered ownership conflict.
+  - Learned on #2705.
+
 - **The Link trace callback renders native errors and checked-policy messages.** Both arrive
   through the same event but use separate code paths.
   - Do: pin a native duplicate definition and a checked effect-bound mismatch separately.

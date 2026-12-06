@@ -50,6 +50,23 @@ with tempfile.TemporaryDirectory() as directory:
         int step(int) noexcept;
         int run(int) noexcept;
     """)
+    signature = syntax(write("bad_effect_signature.cpp", """\
+        #include "effects.hpp"
+        struct Payload {};
+        [[=fx::contract<Empty>{}]] Payload publish(int);
+    """), error="effect bound requires a non-variadic namespace function")
+    assert "'publish' has type 'Payload (int)'" in signature, signature
+    assert "help: attach the effect bound to a function with this signature shape" in signature, signature
+
+    differences = syntax(write("multiple_effect_differences.cpp", """\
+        #include "effects.hpp"
+        using Allowed = fx::set<net::Read, file::Write, file::Read>;
+        [[=fx::contract<Allowed>{}]] void dispatch();
+        [[=fx::contract<Empty>{}]] void dispatch();
+    """), error="conflicting effect bounds for a function 'dispatch'")
+    assert "allows no uses for effect 'file::Read' (2 other effect differences omitted)" in differences, differences
+    assert "previous declaration requires verification and allows unlimited uses for effect 'file::Read'" in differences, differences
+
     metadata = """\
         #include "effects.hpp"
         using Adapter = fx::policy<fx::trusted<decltype(&adapter), &adapter, Read>>;
