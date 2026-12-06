@@ -2796,6 +2796,54 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
                              returns_new, b_->list(children)}, begin, end, info);
 }
 
+auto Sema::openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin) -> Ex {
+  using ir::MemOrder;
+  if (order == MemOrder::acq_rel && compatibility() != ast::Compatibility::clang)
+    order = read ? MemOrder::acquire : MemOrder::release;
+  if (read ? !ir::atomic_load_order(order) : !ir::atomic_store_order(order)) {
+    diag(begin, Diag::openmp_atomic_order);
+    return body;
+  }
+
+  const auto bad_assignment = [&] {
+    diag(begin, Diag::openmp_atomic_assignment);
+    return body;
+  };
+  const auto unparenthesized = [&](Ex expression) {
+    while (const auto paren = as<ast::Paren>(expression)) expression = conversion_operand(expression, paren->operand);
+    return expression;
+  };
+  const auto expression = as<ast::ExprStmt>(body);
+  if (!expression || expression->expr.id == NodeId::none) return bad_assignment();
+  const auto assignment_expr = unparenthesized(conversion_operand(body, expression->expr));
+  const auto assignment = as<ast::Assign>(assignment_expr);
+  if (!assignment || assignment->op != ast::AssignOp::assign) return bad_assignment();
+
+  const auto destination = conversion_operand(assignment_expr, assignment->lhs);
+  const auto value = conversion_operand(assignment_expr, assignment->rhs);
+  auto object = destination;
+  if (read) {
+    object = value;
+    while (const auto conversion = as<ast::ImplicitConversion>(object))
+      object = conversion_operand(object, conversion->operand);
+    object = unparenthesized(object);
+  }
+  if (!object.glvalue() || !types().is_integral(types().canonical(object.type()))) return bad_assignment();
+  const auto address = builtin_address_of(object, object.begin, object.end, object.begin);
+  const auto integer = builtin(Builtin::int_);
+  const auto call_begin = read ? value.begin : begin;
+  const auto call_end = read ? value.end : body.end;
+  const auto ordering = literal(integer, w_->values.integer(integer, std::to_underlying(order)),
+                                ValueCategory::prvalue, call_begin, call_begin);
+  std::vector<Ex> args{address};
+  if (!read) args.push_back(value);
+  args.push_back(ordering);
+  auto result = builtin_atomic_call(read ? lex::AtomicBuiltin::load : lex::AtomicBuiltin::store,
+                                   args, call_begin, call_end);
+  if (read && result.ok()) result = assign(AsgOp::assign, destination, result, assignment_expr.begin);
+  return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
+}
+
 auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args, u32 begin, u32 end, u32 paren_at) -> Ex {
   using enum lex::BuiltinFunction;
   if (b.function == atomic) return builtin_atomic_call(b.atomic_op, args, begin, end);
