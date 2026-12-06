@@ -1,0 +1,156 @@
+# Module conformance inventory
+
+This inventory follows the [draft and CWG pins](PINS). Example IDs refer to the
+[ordered example inventory](examples.tsv), including examples that still need a
+harness or a native implementation. The evidence column lists a fixture,
+measurement or issue. The last column records the checks still needed for
+native conformance.
+
+Named module implementation is tracked in [#319](https://github.com/yrashk/ycxx/issues/319)
+and its first configured import slice in [#2852](https://github.com/yrashk/ycxx/issues/2852).
+Header units and the standard library modules are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
+The ordered fixture work is tracked in [#76](https://github.com/yrashk/ycxx/issues/76),
+[#2372](https://github.com/yrashk/ycxx/issues/2372) and [#2854](https://github.com/yrashk/ycxx/issues/2854).
+This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
+
+## Pinned requirements
+
+### [module.unit]
+
+| Paragraph | Evidence or tracking issue | Coverage to verify |
+| --- | --- | --- |
+| 1 | `module.unit-1`, project named directive discovery | Check module classification and reserved module names, including the libycxx standard library modules. |
+| 2 | `module.unit-1`, project provider conflict reporting | Exactly one primary interface, including zero and duplicate cases with correct diagnostic policy. |
+| 3 | `module.unit-1`, `module.import-1` | Unique partitions, direct or indirect export of every interface partition, partition identity and outside access. |
+| 4 | `module.unit-1` | Ordered A interface and both partitions, then implicit implementation import. |
+| 5 | #2844 phase-four module placement | Purview and private fragment boundaries as consumed by later rules. |
+| 6 | #2844 global fragment and attachment | Compare global declarations from plain TUs and textual includes against module declarations. |
+| 7 | #2844 mixed-object C++ linkage probe | Test all attachment exceptions for friends, linkage specifications, namespace definitions, aliases and global replacement functions. |
+| 8 | `module.unit-2`, `module.import-2` | Test implicit primary dependency and both partition forms without an implicit dependency. |
+
+### [module.interface]
+
+| Paragraph | Evidence or tracking issue | Coverage to verify |
+| --- | --- | --- |
+| 1 | `module.interface-1`, #2844 export placement | Test export contexts, enclosing namespace requirements and nested exports, including passing controls. |
+| 2 | #2852 namespace lookup plan | Test nested namespace definitions, global namespace implications, header-unit implicit export and entity identity. |
+| 3 | `module.interface-1`, #2844 export diagnostics | Check the internal-linkage export restriction and the header-unit exception. |
+| 4 | `module.interface-1` | Preserve all required rejecting locations and valid nearby constructs. |
+| 5 | `module.interface-2` and `module.interface-3` | Test external declarations, aliases and the rules for using-declarations that re-export imported names. |
+| 6 | `module.interface-4` | Test repeat exports, implicit export of redeclarations and allowed alias/namespace exceptions. |
+| 7 | `module.interface-5`, `basic.link-2` | Test linkage and cross-TU lookup, and align the stale example with the controlling TU-local exposure rules. |
+| 8 | `module.interface-6` | Test exports inherited from namespace and linkage wrappers, including legal and illegal using declarations. |
+
+### [module.import]
+
+| Paragraph | Evidence or tracking issue | Coverage to verify |
+| --- | --- | --- |
+| 1 | #2844 parser checks, native private-fragment gap | Test global scope, import ordering in both declaration sequences and attribute appertainment. |
+| 2 | `basic.lookup.general-1`, #2852 | Test declarations and reachability before and after import in ordinary TUs. |
+| 3 | `module.unit-1` | Test named interface set with partitions and indirect exports. |
+| 4 | `module.unit-2`, `module.import-1` | Test same-module partition resolution, declaration ordering and outside rejection. |
+| 5 | header isolation peer witness, #320 | Test independent preprocessing, library importable headers, canonical identity and distinct files. |
+| 6 | #320 | Check internal linkage, repeated references and ODR, and the prohibition on definitions of non-inline external functions and objects in a header unit. |
+| 7 | `basic.lookup.general-1`, two-peer named re-export witness | Test re-export closure, repeated edges and header units exported through named units. |
+| 8 | #2372 `module.import-1` | Check the required rejection, GCC's observed acceptance and the valid interface-partition control. |
+| 9 | `module.import-2` | Check the native diagnostic for explicit self-import and success for the corresponding implicit import. |
+| 10 | `module.import-3`, existing project SCC tests | Test native self and transitive cycles from explicit and implicit edges with stable diagnostics. |
+
+### [module.global.frag]
+
+| Paragraph | Evidence or tracking issue | Coverage to verify |
+| --- | --- | --- |
+| 1 | #2844 phase-four tests | Test declarations attached to the global module without leaks into the interface. |
+| 2 | `module.global.frag-2`, #2854 | Test direct and transitive declaration reachability, including default arguments, dependent calls and the effects of deduction guides. |
+| 3 | `module.global.frag-2`, #2854 | Test discarding from later units and ADL. |
+| 4 | `module.global.frag-1` | Test guaranteed dependencies, avoiding observations of unspecified reachability. |
+| 5 | `module.global.frag-2`, #2854 | Test template-dependent calls in the implementation unit and preserve peer diagnostic source location. |
+
+### [module.private.frag]
+
+| Paragraph | Evidence or tracking issue | Coverage to verify |
+| --- | --- | --- |
+| 1 | `module.private.frag-1`, #2844 compatibility catalog | Test primary interface only, no named siblings required to diagnose, and accepted single-unit private fragment. |
+| 2 | `module.private.frag-1` | Test effects before and after the interface cutoff. |
+| 3 | `module.private.frag-1` | Test inline definition availability and end of definition domain. |
+
+### [module.context]
+
+| Paragraph | Evidence or tracking issue | Coverage to verify |
+| --- | --- | --- |
+| 1 | #2854 combined [module.context] example | Targeted ADL versus semantic reachability by program point. |
+| 2 | #319 | Test implicit definition of defaulted functions across modules, including comparison. |
+| 3 | #319 | Test enclosing specialization points and cross-interface context contribution. |
+| 4 | #319 | Test implicit specialization referenced from defaulted functions. |
+| 5 | #319 | Test ordinary point of instantiation with positive and negative lookup. |
+| 6 | #319 | Test points inherited from constant evaluation when instantiating a construct. |
+| 7 | #319 | Test current point in a non-instantiation context. |
+| 8 | #319 | Test excluded points with portable negative controls. |
+| 9 | `module.context-1`, #2854 | Require f(0). Document the optional reachability used by g(0) and the peers. |
+
+### [module.reach]
+
+| Paragraph | Evidence or tracking issue | Coverage to verify |
+| --- | --- | --- |
+| 1 | `module.reach-2`, #319 | Test transitive interface dependency without ordinary name exposure and effects before/after the import point. |
+| 2 | `module.reach-2`, #319 | Record the optional additional reachable translation units. Test the guaranteed cases independently. |
+| 3 | `module.reach-1`, #319 | Test same-unit order, discarded declarations, other reachable units and private fragment exclusion. |
+| 4 | `module.reach-3`, #319 | Test at least one instantiation context point and independent ordinary name visibility. |
+| 5 | `module.reach-2`, #319 | Test type completeness, default arguments and reachable initializers. |
+| 6 | `module.reach-3` | Native accept the exported alias and reject lookup of the underlying name. |
+
+### [cpp.pre]
+
+| Paragraph | Evidence or tracking issue | Coverage to verify |
+| --- | --- | --- |
+| 1 | existing preprocessor suite | Test the header-unit macro capability from [cpp.import]. |
+| 2 | `cpp.pre-1` remains skipped, module keyword parser tests | Test exact directive classification versus ordinary tokens with prepared header units. |
+| 3 | `cpp.pre-2` | Test invalid preprocessing file under the pinned wording and non-directive named tokens. |
+| 4 | existing preprocessor suite | Audit the shared preprocessing behavior for embed parameter names if it changes. |
+| 5 | #2844 global fragment text modes | Test both text lines and pp-import in the global fragment before expansion. |
+| 6 | existing conditional preprocessing, #2844 module scanner | Test skipped malformed and inactive directives while preserving phase-four classification. |
+| 7 | existing preprocessor suite | Test module/import directive whitespace rules and note open CWG 2002. |
+| 8 | `cpp.pre-3`, `cpp.module-1` | Test ordinary directive macro rules and explicit exceptions. |
+
+### [cpp.module]
+
+| Paragraph | Evidence or tracking issue | Coverage to verify |
+| --- | --- | --- |
+| 1 | `cpp.module-1` through -5 | Test names, partition dots, attributes, line continuation and no expansion of names. |
+| 2 | `cpp.module-1` through -5 | Test marked module/export keyword tokens and surviving line. |
+| 3 | `cpp.module-1` through -5 | Keep compiled peer comparisons synchronized with pinned defects and outcomes. |
+
+### [cpp.import]
+
+| Paragraph | Evidence or tracking issue | Coverage to verify |
+| --- | --- | --- |
+| 1 | header isolation peer witness, #320 | Check both forms of header import after macro expansion, the macro import point after the directive's newline and the absence of a macro import point for a named import. |
+| 2 | #320 | Test direct and rewritten nested imports from included text in a module file. |
+| 3 | #320 | Test directive token replacement and reconstructed header name. |
+| 4 | header isolation peer witness, #320 | Check definition identity, first definition and undefinition, reimport, and the exclusion of keyword, module and import macro names. |
+| 5 | header isolation peer witness, #320 | Check definition and undefinition order around import, including a distinct same-spelling local macro. |
+| 6 | `cpp.import-1`, #320 | Check compatible and conflicting active definitions at replacement or redefinition. Check both import orders. |
+| 7 | `cpp.import-1`, #320 | Check macro verdicts from prepared header units at preprocessing time. Record the difference on Z. Test the later restriction on non-inline definitions separately. |
+
+## Cross-clause coverage
+
+| Requirements | Coverage to verify |
+| --- | --- |
+| [basic.lookup], [temp.point], [temp.dep.candidate] | Compare ordinary lookup and ADL before and after import. Test context-sensitive instantiations, re-exports and declarations whose types are reachable while their names stay hidden. |
+| [basic.link], [basic.def.odr], [dcl.link], Itanium C++ ABI | Test entity matching and module ownership with named units, partitions, header units, textual includes and mixed objects across supported targets and modes. Preserve the no-diagnostic-required treatment of the applicable ODR examples. |
+| [basic.start.dynamic] | Test initialization order across dependency edges, repeated import paths, module initializers and mixed-object links. Assert the ordering the draft guarantees. |
+| [std.modules]/2–3 | Verify native builds of the pinned libycxx interfaces. Pinned GCC and Clang ran Linux smoke tests for `std` and `std.compat`, including the latter's global C names and the absence of macro imports. [#320](https://github.com/yrashk/ycxx/issues/320#issuecomment-7459806502) |
+| Native BMI production and loading | Verify cold and resident parity after provider body changes, interface changes and provider replacement. Test configured project inputs, persisted interfaces, cache invalidation and object links. |
+
+## Core language issue checks
+
+The [pinned CWG list](cwg-issues.tsv) identifies resolved issues and their
+subclauses. The module audit especially needs tests for export and attachment
+changes (2443, 2491, 2597, 2921, 2990 and 3090), unnamed declarations and
+reachability in the global fragment (2783), and preprocessing and header import
+changes (2667, 2732, 2927, 2947, 3074, 3075 and 3077).
+
+At the pin, 2002, 2607, 2727, 2971, 3185 and 3222 are unresolved. Use the
+pinned wording for their cases and record peer differences separately. For
+rules where the draft leaves a choice to the implementation, record the chosen
+behavior and pair it with a test of the portable guarantee.
