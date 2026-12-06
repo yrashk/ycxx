@@ -1054,7 +1054,7 @@ GeneratorSources generator_sources(const fs::path& cwd, Fp128 stamp, std::string
   GeneratorSources sources{place(offset, offset + declaration->kind.size()), std::nullopt};
   if (!failure) return sources;
 
-  const auto field = std::ranges::find(declaration->fields, "outputs", &Record::value_type::first);
+  const auto field = std::ranges::find_if(declaration->fields, [](const auto& entry) { return entry.first == "outputs"; });
   if (field == declaration->fields.end()) return sources;
   const auto* outputs = std::get_if<Record>(&field->second.data);
   if (!outputs) return sources;
