@@ -23,6 +23,7 @@ import base64, fcntl, os, re, select, signal, struct, subprocess, sys, tempfile,
 from pathlib import Path
 
 from diagnostics import MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, POLICIES_INCLUDE, POLICY_BUDGET
+from process import Env
 
 failures = []
 
@@ -313,6 +314,22 @@ def main(ycxx):
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
               'the semicolon error returns the compile error and restores the terminal')
 
+    t = Tui(ycxx, scope, env, size=(40, 180), options=('-fcheck-policy',))
+    check(t.read_until(lambda o: b'the build has ended' in o), 'the invocation rejection ends the trace')
+    t.send(b'x')
+
+    def invocation_is_visible(out):
+        frame = Tui.frame_of(out)
+        return (any('\x1b[1;31m' in row and "unsupported option '-fcheck-policy'" in row for row in frame)
+                and any('\x1b[1;32m' in row and "use '-fcheck-policies'" in row for row in frame))
+
+    check(t.read_until(invocation_is_visible, timeout=15),
+          f'error navigation shows the invocation error and help in color: {plain_lines(t.last_frame())}')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the rejected invocation returns the error and restores the terminal')
+
     (scope / 'promoted.cpp').write_text("int value = 'az';\n")
     t = Tui(ycxx, scope, env, 'promoted.cpp', size=(40, 150), options=('-Werror',))
     check(t.read_until(lambda o: b'the build has ended' in o), 'the promoted warning ends the build')
@@ -370,6 +387,43 @@ def main(ycxx):
     status, cooked = t.wait()
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the policy failure returns the compile error and restores the terminal')
+
+    (scope / 'blocked.d').mkdir()
+    prior_object = (scope / 'a.o').read_bytes()
+    t = Tui(ycxx, scope, env, size=(42, 220), options=('-MD', '-MF', 'blocked.d'))
+    check(t.read_until(lambda o: b'the build has ended' in o), 'the output failure ends the build')
+    t.send(b'x')
+
+    def publication_is_visible(out):
+        frame = Tui.frame_of(out)
+        return (any('\x1b[1;31m' in line and "cannot write dependency file 'blocked.d': it is a directory" in line
+                    for line in frame)
+                and any('\x1b[1;32m' in line and "pass a file path to '-MF'" in line for line in frame))
+
+    check(t.read_until(publication_is_visible, timeout=15),
+          f'error-origin navigation shows the publication failure in color: {plain_lines(t.last_frame())}')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the publication failure returns a nonzero status and restores the terminal')
+    check((scope / 'a.o').read_bytes() == prior_object, 'the blocked dependency file preserves the previous object')
+
+    world = Env(ycxx)
+    try:
+        (world.scope / 'a.cpp').write_text(SOURCE)
+        (world.scope / 'blocked.d').mkdir()
+        watch_env = dict(world.daemon, TERM='xterm-256color', NO_COLOR='', YCXX_THREADS='2')
+        t = Tui(ycxx, world.scope, watch_env, size=(42, 220), options=('--watch', '-MD', '-MF', 'blocked.d'))
+        check(t.read_until(lambda o: b'OutputPublication' in o), 'the watch trace shows a failed output node')
+        t.send(b'x')
+        check(t.read_until(publication_is_visible, timeout=15),
+              f'watch error-origin navigation shows the publication failure in color: {plain_lines(t.last_frame())}')
+        t.send(b'q')
+        _, cooked = t.wait()
+        check(cooked, 'closing watch restores the terminal')
+        world.pid()
+    finally:
+        world.close()
 
     for sig in (signal.SIGTERM, signal.SIGABRT):
         t = Tui(ycxx, scope, env)

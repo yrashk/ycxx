@@ -1,5 +1,16 @@
 # Test context for examples from the pinned draft's declarations chapter.
 
+["dcl.constexpr-1"]
+fingerprint = "84e17bb46f948734"
+reason = "Give constructor checks a valid class and test the invalid class specifier on its own declaration."
+replace = [
+  {from = "constexpr struct pixel {        //! error: pixel is a type", to = "struct pixel {"},
+  {from = "  { square(x); }", to = "  { square(x); }                //! error[gcc]: square has not been defined"},
+  {from = "//! error: square not defined, so small(2)", to = "//! error[ycxx] //! error[clang]: square has not been defined"},
+  {from = "                                // not constant so constexpr not satisfied\n", to = ""},
+]
+append = "\nconstexpr struct invalid_pixel {}; //! error: a class declaration cannot be constexpr\n"
+
 ["dcl.constexpr-2"]
 fingerprint = "1c83e21c62ba0809"
 reason = "Force the uninitialized read in constant evaluation and check the valid constexpr calls. GCC diagnoses the read and ycxx and Clang diagnose the required initializer."
@@ -154,6 +165,85 @@ reason = "Give the three calls that illustrate default arguments a function scop
 replace = [
     { from = "point(1,2);  point(1);  point();", to = "void test() { point(1,2);  point(1);  point(); }" },
 ]
+
+["dcl.fct.def.coroutine-1"]
+fingerprint = "434b18b1e1432c8d"
+reason = "Supply the task and promise declarations, instantiate the accepted parameter pack, and check the C variadic coroutine at its await expression."
+xfail = "missing coroutine builtins and co_await syntax prevent reaching the variadic diagnostic (#318)"
+prepend = '''
+#include <coroutine>
+
+template<class T> struct task {
+  struct promise_type {
+    task get_return_object();
+    std::suspend_never initial_suspend() noexcept;
+    std::suspend_never final_suspend() noexcept;
+    void return_void();
+    void unhandled_exception();
+  };
+  bool await_ready() noexcept;
+  void await_suspend(std::coroutine_handle<>) noexcept;
+  T await_resume() noexcept;
+};
+
+'''
+append = "\ntemplate task<void> g2<int>(int&&);"
+replace = [{ from = '''
+task<void> g3(int a, ...) {     //! error: variable parameter list not allowed
+  int i = co_await f();''', to = '''
+task<void> g3(int a, ...) {     // error: variable parameter list not allowed
+  int i = co_await f();        //! error'''}]
+
+["dcl.fct.def.coroutine-2"]
+fingerprint = "9ee9efe8c639c46b"
+kind = "run"
+reason = "Declare the nothrow allocation overload, check the two yielded values, and observe the empty generator if frame allocation is attempted and fails."
+xfail = "missing coroutine frame builtins and co_yield syntax prevent building the generator (#318)"
+stdout = "1\n2\n"
+prepend = '''
+#include <cstdlib>
+#include <new>
+
+namespace {
+bool watch_frame_allocation;
+bool fail_frame_allocation;
+bool used_throwing_new;
+bool failed_nothrow_new;
+}
+
+void* operator new(std::size_t size) {
+  if (watch_frame_allocation) used_throwing_new = true;
+  if (void* ptr = std::malloc(size ? size : 1)) return ptr;
+  throw std::bad_alloc{};
+}
+
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+  if (watch_frame_allocation && fail_frame_allocation) {
+    failed_nothrow_new = true;
+    return nullptr;
+  }
+  return std::malloc(size ? size : 1);
+}
+
+void operator delete(void* ptr) noexcept { std::free(ptr); }
+void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
+
+'''
+replace = [{ from = '''
+  auto g = f();
+  while (g.move_next()) std::cout << g.current_value() << std::endl;''', to = '''
+  watch_frame_allocation = true;
+  auto g = f();
+  watch_frame_allocation = false;
+  while (g.move_next()) std::cout << g.current_value() << std::endl;
+
+  fail_frame_allocation = true;
+  watch_frame_allocation = true;
+  auto empty = f();
+  watch_frame_allocation = false;
+  if (used_throwing_new) return 1;
+  // An implementation may elide coroutine frame allocation.
+  if (failed_nothrow_new && empty.move_next()) return 2;'''}]
 
 ["dcl.init.aggr-6"]
 fingerprint = "25273654da321c8f"

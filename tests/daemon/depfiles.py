@@ -1,5 +1,6 @@
 """Check object-producing dependency files and the Ninja consumer (#1016)."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -139,21 +140,25 @@ def output_integrity(world, scope):
 
     source.write_text('int staged_value() { return 43; }\n')
 
-    def reject_output(depfile, env):
-        result = world.cxx([*args, '-MF', depfile], scope, env, timeout=30)
-        assert result[0] == 1 and b'error:' in result[2], (depfile, result)
+    def reject_output(depfile, env, *expected):
+        status, stdout, report = world.cxx([*args, '-MF', depfile], scope, env, timeout=30)
+        assert status == 1 and not stdout and all(text in report for text in expected), (depfile, report)
         assert prior_dep.read_bytes() == prior_report and prior_dep.stat().st_mtime_ns == prior_stamp
+        assert obj.read_bytes() == original, depfile
+        return report
 
     # Path aliases and a missing staging directory must preserve the prior pair.
-    depfiles = ['alias/t.o', 'absent-dir/t.d']
+    aliases = ['alias/t.o']
     case_alias = scope / 'real/T.o'
     # PARITY: by design: this alias exists only on a case-insensitive scratch filesystem.
     if case_alias.is_file() and case_alias.samefile(obj):
-        depfiles.append('real/T.o')
-    for depfile in depfiles:
-        for env in (world.cold, world.daemon):
-            reject_output(depfile, env)
-            assert obj.read_bytes() == original, depfile
+        aliases.append('real/T.o')
+    for env in (world.cold, world.daemon):
+        for depfile in aliases:
+            reject_output(depfile, env, b'error: the dependency file and object output must be different paths',
+                          f"dependency file '{depfile}' and object output 'real/t.o'".encode(), b"help: use '-MF'")
+        reject_output('absent-dir/t.d', env,
+                      b"error: cannot open dependency file 'absent-dir/t.d' for writing: No such file or directory")
 
     # A regular staged depfile cannot replace this directory, even with both parents present.
     blocked = scope / 'deps/blocked.d'
@@ -163,14 +168,47 @@ def output_integrity(world, scope):
     link = blocked / 'prior-depfile'
     link.symlink_to(os.path.relpath(prior_dep, blocked))
     entry = blocked.stat()
+    headline = b"ycxx: error: cannot write dependency file 'deps/blocked.d': it is a directory"
+    help_line = b"help: pass a file path to '-MF' to name the dependency file"
     for env in (world.cold, world.daemon):
-        if not obj.exists():
-            obj.write_bytes(original)
-        reject_output('deps/blocked.d', env)
+        report = reject_output('deps/blocked.d', env, headline, help_line)
         assert blocked.is_dir() and not blocked.is_symlink() and os.path.samestat(entry, blocked.stat())
         assert guard.read_text() == 'existing depfile entry\n'
         assert link.is_symlink() and link.samefile(prior_dep)
-        assert (not obj.exists() and not obj.is_symlink()) or obj.read_bytes() == original
+
+        command = [*args, '-MF', 'deps/blocked.d']
+        plain = world.cxx([*command, '-fdiagnostics-plain-output'], scope, env, timeout=30)
+        assert plain == (1, b'', headline + b'\n'), plain
+        status, stdout, trace = world.cxx([*command, '--trace-engine=json'], scope, env, timeout=30)
+        assert status == 1 and not stdout, (status, stdout, trace)
+        records = [json.loads(line) for line in trace.splitlines()]
+        events = [record for record in records if 'kind' in record]
+        event = events[-1]
+        assert len(events) > 1 and event['kind'] == 'OutputPublication' and event['outcome'] == 'failed', event
+        assert event['error_here'] and 'span' not in event and help_line.decode() in event['errors'], event
+        assert event['duration_ns'] > 0 and event['start_ns'] >= max(
+            prior['start_ns'] + prior['duration_ns'] for prior in events[:-1]), event
+        summary, = [record['summary'] for record in records if 'summary' in record]
+        assert summary['total_ns'] == event['start_ns'] + event['duration_ns'], summary
+        result, = [record for record in records if 'exit_status' in record]
+        assert result == {'exit_status': 1, 'diagnostics': report.decode()}, result
+        assert obj.read_bytes() == original
+
+        unopened = world.cxx([*TARGET, '-c', source.name, '-o', 'absent-dir/t.o'], scope, env, timeout=30)
+        assert unopened == (1, b'', b"ycxx: error: cannot open 'absent-dir/t.o' for writing: No such file or directory\n"), unopened
+
+    # PARITY: by design: a privileged runner can modify the directory despite its mode.
+    if os.geteuid() != 0:
+        locked = scope / 'locked'
+        locked.mkdir()
+        (locked / 'leaf.o').symlink_to('../real/t.o')
+        locked.chmod(0o500)
+        try:
+            result = world.cxx([*TARGET, '-c', source.name, '-o', 'locked/leaf.o'], scope, world.cold, timeout=30)
+            assert result == (1, b'', b"ycxx: error: cannot replace 'locked/leaf.o': Permission denied\n"), result
+            assert (locked / 'leaf.o').is_symlink() and obj.read_bytes() == original
+        finally:
+            locked.chmod(0o700)
 
 
 def ninja_rebuild(ninja, compiler, scope, env):

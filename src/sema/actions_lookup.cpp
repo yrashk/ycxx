@@ -11,6 +11,32 @@ import ycxx.lex;
 
 namespace ycxx::sema {
 
+auto Sema::bound_pack_extent(NameId name) -> std::optional<ast::PackExtentRec> {
+  std::optional<ast::PackExtentRec> extent;
+  if (const auto pack = find_param_pack(name); pack != param_packs_.end())
+    extent = ast::PackExtentRec{name, u32(pack->locals.size()), pack->depth};
+  for (const ast::PackExtentRec& replayed : replayed_pack_extents_)
+    if (replayed.name == name && replayed.depth < scopes_.size() &&
+        (!extent || replayed.depth > extent->depth))
+      extent = replayed;
+  if (extent)
+    for (std::size_t d = scopes_.size(); d-- > extent->depth + 1;)
+      if (std::ranges::contains(scopes_[d], name, &std::pair<NameId, u32>::first))
+        return std::nullopt;
+  return extent;
+}
+
+auto Sema::visible_pack_extents() -> std::vector<ast::PackExtentRec> {
+  std::set<NameId> names;
+  for (const ParamPack& pack : param_packs_) names.insert(pack.name);
+  for (const ast::PackExtentRec& pack : replayed_pack_extents_) names.insert(pack.name);
+  names.erase(no_name());
+  std::vector<ast::PackExtentRec> extents;
+  for (NameId name : names)
+    if (auto extent = bound_pack_extent(name)) extents.push_back(*extent);
+  return extents;
+}
+
 bool Sema::is_function_pack_pattern(NameId name) {
   auto src = capture_source(name);
   if (!src) return false;
@@ -2643,7 +2669,9 @@ auto Sema::using_declaration(const Scope& s, NameId n, u32 at_) -> void {
   std::vector<ast::DeclSema> found = s.ns ? q_->namespace_members(*s.ns, n) : std::vector<ast::DeclSema>{};
   // [namespace.udecl], [basic.scope.scope]: a local value can hide a class or enumeration
   // name. Type aliases and type templates conflict with the value.
-  if (!scopes_.empty() && std::ranges::any_of(scopes_.back(), [&](const auto& p) { return p.first == n; }) &&
+  if (!scopes_.empty() &&
+      (std::ranges::any_of(scopes_.back(), [&](const auto& p) { return p.first == n; }) ||
+       block_enumerator(n, scopes_.size() - 1, /*declared_here=*/true)) &&
       (found.empty() || !std::ranges::all_of(found, is_non_template_tag))) {
     diag(at_, Diag::redeclared_local, n);
     return;
@@ -3215,12 +3243,18 @@ auto Sema::aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, 
         !check_destructor_access(type, begin)) return fail;
   }
   const auto omitted = [&](const Element& element, u32 at) {
-    // [dcl.init.aggr]: copy-list-initialize an omitted union element and the
-    // first variant of an empty union list in the absence of a default member initializer.
-    if (element.init == ConstId::none && element.default_member == EntityId::none &&
-        (union_ || (is_union(element.type) && is_aggregate(element.type))))
+    if (element.init != ConstId::none || element.default_member != EntityId::none)
+      return element_default(element, true, replay, at, at);
+    // [dcl.init.aggr]: an omitted element with no default member initializer is
+    // copy-initialized from {}, except that an uninitialized reference is ill-formed.
+    if (types().is_reference(element.type)) {
+      diag(at, Diag::reference_uninitialized);
+      return Ex{NodeId::none, at, at};
+    }
+    if (union_ || types().is_class(types().innermost_array_element(element.type)))
       return list_init(element.type, Braced{at, at, {}}, Construction::copy_list);
-    return element_default(element, true, replay, at, at);
+    // An empty list value-initializes scalar elements. Keep arrays of them compact.
+    return value_init(element.type, at, at);
   };
   bool elided = begin != b.begin || end != b.end;
   for (std::size_t i = 0; i < elems.size(); ++i) {
@@ -3918,6 +3952,10 @@ auto Sema::inaccessible_local(const ast::LocalRec& local, std::optional<ConstId>
 auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
   const ast::LocalRec* local = nullptr;
   if (!(key & capture_bit)) local = ctx == lambdas_.size() ? &locals_[key] : &lambdas_[ctx].outer_locals[key];
+  if (local && (local->flags & local_flag::ambiguous_binding)) {
+    diag(begin, Diag::ambiguous_name, name);
+    return {NodeId::none, begin, end};
+  }
   if (local && types().has_placeholder(local->type)) {
     diag(begin, Diag::auto_used_in_initializer, name);
     return {NodeId::none, begin, end};
@@ -4204,6 +4242,9 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
   f.declared_return = declared_return_;
   f.return_deduced = return_deduced_;
   f.return_seen = return_seen_;
+  f.coroutine = std::exchange(coroutine_, std::nullopt);
+  f.first_return = std::exchange(first_return_, std::nullopt);
+  f.handler_depth = std::exchange(handler_depth, 0);
   f.no_return_deduction = std::exchange(no_return_deduction, 0);
   f.loop_depth = std::exchange(loop_depth, 0);
   set_return_type(declared);
@@ -4250,6 +4291,9 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   declared_return_ = fr.declared_return;
   return_deduced_ = fr.return_deduced;
   return_seen_ = fr.return_seen;
+  coroutine_ = std::move(fr.coroutine);
+  first_return_ = fr.first_return;
+  handler_depth = fr.handler_depth;
   no_return_deduction = fr.no_return_deduction;
   loop_depth = fr.loop_depth;
   completed_closures_.push_back({fr.scope, fr.sig});
@@ -4303,7 +4347,11 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   std::vector<std::size_t> alias_depths;
   std::vector<u8> alias_is_tag;
   std::vector<GenericClosure::CapturedUsing> usings;
+  std::vector<ast::UsingEnumRec> using_enums;
+  std::vector<ast::PackExtentRec> pack_extents;
   if (generic) {
+    for (const auto& [depth, enumeration] : using_enums_) using_enums.push_back({u32(depth), enumeration});
+    pack_extents = visible_pack_extents();
     std::set<u32> seen;
     for (std::size_t d = scopes_.size(); d-- > 0;) {
       const u32 ctx = context_of(d);
@@ -4381,8 +4429,9 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
     std::vector<std::vector<ast::TemplateParamSema>> outer(template_scopes.begin(), template_scopes.end() - (template_scopes.empty() ? 0 : 1));
     generic_closures_[std::to_underlying(fr.call)] = {fr.closure, fr.call, call_type, fr.head, names, captures, body_begin, flags, consts,
                                                        values, const_depths, exps, outer, template_args, aliases, alias_depths, alias_is_tag, usings,
-                                                       diag_count() > fr.diags_at};
+                                                       using_enums, diag_count() > fr.diags_at};
     generic_closures_[std::to_underlying(fr.call)].init_capture_packs = std::move(fr.init_capture_packs);
+    generic_closures_[std::to_underlying(fr.call)].pack_extents = pack_extents;
     if (declaration_part)
       generic_closures_[std::to_underlying(fr.call)].part = GenericClosure::Part{item_, loc_base_, current_class};
     q_->generic_defined(generic_closures_[std::to_underlying(fr.call)]);
@@ -4393,7 +4442,9 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   closures.push_back({fr.closure, fr.call, call_type, body.id, b_->seq(std::span<const ast::LocalRec>(locals)), invoker,
                       EntityId::none, invoker_body, NodeId::none, fr.begin, body_begin, end, flags,
                       b_->seq(std::span<const ast::TemplateParamSema>(fr.head)), b_->seq(std::span<const ast::LocalRec>(consts)),
-                      b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names))});
+                      b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names)),
+                      b_->seq(std::span<const ast::UsingEnumRec>(using_enums)),
+                      b_->seq(std::span<const ast::PackExtentRec>(pack_extents))});
   std::vector<Child> inits;
   for (std::size_t i = 0; i < fr.inits.size(); ++i) {
     const Ex& x = fr.inits[i];
