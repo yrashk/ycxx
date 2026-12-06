@@ -8933,13 +8933,14 @@ public:
   EntityId openmp_worker_entity();
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
   EntityId openmp_runtime_entity(std::string_view name, QualType result, std::span<const QualType> params);
-  struct OpenMpParallelClauses {
+  enum class OpenMpDataConstruct { parallel, combined_loop, worksharing_loop };
+  struct OpenMpDataClauses {
     u32 threads = 0;
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
   };
-  std::optional<OpenMpParallelClauses> openmp_parallel_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
-                                                             bool combined = false);
+  std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
+                                                     OpenMpDataConstruct construct);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
