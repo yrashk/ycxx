@@ -2582,6 +2582,14 @@ class Gen {
     call_fn(critical.leave, facts_.int_type(), argument, ImplicitObject::none, true);
   }
 
+  void openmp_bind_private(ast::SeqId<std::uint32_t> locals) {
+    for (const auto local : in_.seqs.elements(locals)) {
+      const auto object = begin_object(facts_.int_type(), ir::Init::indeterminate);
+      start_lifetime(object);
+      slots_[local] = object;
+    }
+  }
+
   void openmp_worker(At a, std::uint32_t first) {
     const At region = child(a, get<ast::OpenMpWorker>(a).region);
     const auto opaque = facts_.void_pointer_type();
@@ -2590,11 +2598,7 @@ class Gen {
     if (is<ast::OpenMpParallel>(region)) {
       const auto parallel = get<ast::OpenMpParallel>(region);
       openmp_bind_shared(environment, parallel.shared, 0);
-      for (const auto local : in_.seqs.elements(parallel.private_locals)) {
-        const auto object = begin_object(integer, ir::Init::indeterminate);
-        start_lifetime(object);
-        slots_[local] = object;
-      }
+      openmp_bind_private(parallel.private_locals);
       substmt(child(region, parallel.body));
       if (live_) ret_(int_constant(integer, 0));
       return;
@@ -2605,6 +2609,7 @@ class Gen {
     const auto threads = b_.param(block_, first + 2);
     const auto count = openmp_count(load(openmp_capture(environment, 0, integer)), loop);
     openmp_bind_shared(environment, directive.shared, 1);
+    openmp_bind_private(directive.private_locals);
     const auto bind = [&](std::uint32_t index) {
       const auto place = begin_object(integer, ir::Init::indeterminate);
       store(place, int_constant(integer, 0));

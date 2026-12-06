@@ -203,6 +203,18 @@ parameters. A `private` item is initially an unqualified `int` object. Giving on
 both attributes is invalid. Repeated names with the same attribute have the same effect
 as one name.
 
+[#2794](https://github.com/yrashk/ycxx/issues/2794) applies the same private storage
+to automatic `int` list items on a combined `parallel for`. The canonical induction
+variable already has private storage, so an explicit entry uses that same object.
+Other private names receive separate worker storage and their enclosing objects keep
+their values. A reduction item cannot also appear in the private list. Spec mode
+accepts an ordinary temporary in both lists because `shared` applies to the enclosing
+`parallel` and `private` to the worksharing loop. GCC and Clang modes diagnose that
+combination. The supported invariant bound is evaluated before the workers launch
+and cannot be a private list item.
+[List item privatization](https://www.openmp.org/spec-html/6.1/openmpse35.html) ·
+[Clauses on compound constructs](https://www.openmp.org/spec-html/6.1/openmpse159.html)
+
 [#2759](https://github.com/yrashk/ycxx/issues/2759) accepts one explicit `default(shared)` on
 standalone `parallel`. It selects the same capture behavior as the implicit default. Explicit
 `private` list items still use the worker's private storage.
