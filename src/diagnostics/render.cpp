@@ -8,6 +8,9 @@ import std;
 import ycxx.engine;
 import ycxx.lex;
 
+// The host's Itanium C++ ABI demangler (https://itanium-cxx-abi.github.io/cxx-abi/abi.html#demangler).
+extern "C" char* __cxa_demangle(const char*, char*, std::size_t*, int*);
+
 namespace ycxx::diagnostics {
 namespace {
 
@@ -170,6 +173,7 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
     }
     std::format_to(std::back_inserter(out), "{}note{}: {}\n", related, reset(), note.text);
     if (!note.source) continue;
+    if (m.source && *note.source == *m.source) continue;
     if (i + 1 < m.notes.size()) {
       const auto& next = m.notes[i + 1].source;
       if (next && *note.source == *next) continue;
@@ -191,6 +195,24 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
 void Message::append_trace_error(std::string& out, const engine::Tracer* tracer) const {
   if (error || (tracer && tracer->promotes_warning(std::to_underlying(warning))))
     render_diagnostic(out, *this, "ycxx", true, false, false);
+}
+
+std::optional<std::string> demangle_cxx_symbol(std::string_view symbol, CxxSymbolFormat format) {
+  const bool macho = format == CxxSymbolFormat::macho;
+  if (!symbol.starts_with(macho ? "__Z" : "_Z") || symbol.contains('\0')) return std::nullopt;
+  const std::string name(macho ? symbol.substr(1) : symbol);
+  std::unique_ptr<char, decltype(&std::free)> decoded(
+      __cxa_demangle(name.c_str(), nullptr, nullptr, nullptr), &std::free);
+  if (!decoded) return std::nullopt;
+  return std::string(decoded.get());
+}
+
+std::string linker_symbol_text(std::string_view symbol, CxxSymbolFormat format) {
+  auto linkage_name = display_diagnostic_text(symbol);
+  if (format == CxxSymbolFormat::elf) linkage_name = std::format("'{}'", linkage_name);
+  if (const auto decoded = demangle_cxx_symbol(symbol, format))
+    return std::format("'{}' (linker name {})", display_diagnostic_text(*decoded), linkage_name);
+  return linkage_name;
 }
 
 }  // namespace ycxx::diagnostics

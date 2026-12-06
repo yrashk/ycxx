@@ -2257,6 +2257,54 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     }
   };
   Runtime<decltype(declare)> runtime{world, declare};
+  auto outline_openmp = [&](std::size_t owner_index) {
+    if (!region.openmp) return;
+    auto& owner = tu.functions[owner_index];
+    if (owner.body.tree == ast::NodeId::none) return;
+    std::vector<FunctionDef> workers;
+    const auto visit = [&](this auto&& self, const ast::Red& node) -> void {
+      const bool loop = node.is<ast::OpenMpFor>();
+      if (!loop && !node.is<ast::OpenMpParallel>()) {
+        node.for_each_child(self);
+        return;
+      }
+      ast::DeclSema d{};
+      d.entity = loop ? node.get<ast::OpenMpFor>().worker : node.get<ast::OpenMpParallel>().worker;
+      d.type = world.entities.rec(d.entity).type;
+      d.kind = ast::DeclKind::function;
+      d.linkage = ast::Linkage::internal;
+      d.storage = ast::Storage::static_;
+      d.flags = sema::decl_flag::implicit | sema::decl_flag::definition | sema::decl_flag::lang_c;
+      d.attributes = ins.intern_seq(std::span<const ast::NodeId>{});
+      d.constraint = d.contracts = ast::NodeId::none;
+      d.constraints = ast::ConstId::none;
+      const auto fn = world.types.rec(d.type);
+      std::vector<ast::ParamSema> params;
+      for (const auto type : fn.params)
+        params.push_back({EntityId::none, type, ins.names.intern(""), ast::NodeId::none, 0});
+      d.params = ins.intern_seq(std::span<const ast::ParamSema>(params));
+      d.template_params = ins.intern_seq(std::span<const ast::TemplateParamSema>{});
+      declare(d, ast::Loc{owner.item, node.offset()});
+
+      const auto v = world.types.builtin(sema::Builtin::void_);
+      const auto vp = world.types.pointer(v);
+      const QualType args[] = {vp, world.types.pointer(d.type), loop ? world.types.pointer(runtime.int_())
+                                                                  : world.types.builtin(sema::Builtin::unsigned_int)};
+      auto& entry = loop ? owner.openmp_runtime : owner.openmp_parallel_runtime;
+      if (entry == EntityId::none)
+        entry = runtime.declared(loop ? "__ycxx_omp_parallel_reduce_add_int_v1" : "__ycxx_omp_parallel_v1",
+            world.types.function(v, args, false, ast::LangLinkage::c, ast::Cv::none, ast::RefQual::none, true), true);
+
+      ast::Builder builder(ins);
+      auto body = owner.body;
+      body.tree = builder.commit(builder.add(ast::OpenMpWorker{{builder.adopt(node.id()), 0}}, node.width()));
+      body.deduced = 0;
+      body.deduced_type = {};
+      workers.push_back({d.entity, d, body, owner.item, node.offset()});
+    };
+    visit(ast::Red(ins.ast, owner.body.tree, owner.body_offset));
+    tu.functions.insert(tu.functions.end(), std::make_move_iterator(workers.begin()), std::make_move_iterator(workers.end()));
+  };
   std::optional<ast::DeclSema> root_deallocator;
   auto coalesce_inline_function = [&](FunctionDef& f, bool in_class) {
     const auto& entity = world.entities.rec(f.entity);
@@ -2649,6 +2697,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       }
       coalesce_inline_function(tu.functions.back(), member);
       if (!dynamic_member(tu.functions.size() - 1)) return tu;
+      outline_openmp(tu.functions.size() - 1);
       closures_of(body.closures, program.id(k), it.body_begin - it.begin);
       continue;
     }
@@ -3575,6 +3624,8 @@ engine::query_task<pp::Region> PpTokens::run(engine::Ctx& cx, pp::FileId file) {
   out.presumed_files = full.presumed_files;
   out.names = full.names;
   out.literals = full.literals;
+  out.openmp = full.openmp;
+  out.openmp_directives = full.openmp_directives;
   out.files = full.files;
   out.file_names = full.file_names;
   out.possibly_packed = full.possibly_packed;

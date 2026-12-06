@@ -3,13 +3,11 @@ module ycxx.pipeline:policy_objects;
 
 import std;
 import ycxx.ast;
+import ycxx.diagnostics;
 import ycxx.obj;
 import :back;
 import :front;
 import :policies;
-
-// The host's Itanium C++ ABI demangler (https://itanium-cxx-abi.github.io/cxx-abi/abi.html#demangler).
-extern "C" char* __cxa_demangle(const char*, char*, std::size_t*, int*);
 
 namespace ycxx::pipeline {
 
@@ -49,13 +47,8 @@ std::string display_contract_symbol(std::string_view symbol, obj::target target)
     }
     return quoted;
   };
-  const bool elf = obj::is_elf(target);
-  if (symbol.starts_with(elf ? "_Z" : "__Z") && !symbol.contains('\0')) {
-    const std::string name(elf ? symbol : symbol.substr(1));
-    std::unique_ptr<char, decltype(&std::free)> decoded(
-        __cxa_demangle(name.c_str(), nullptr, nullptr, nullptr), &std::free);
-    if (decoded) return quote(decoded.get());
-  }
+  const auto format = obj::is_elf(target) ? diagnostics::CxxSymbolFormat::elf : diagnostics::CxxSymbolFormat::macho;
+  if (const auto decoded = diagnostics::demangle_cxx_symbol(symbol, format)) return quote(*decoded);
   return quote(symbol);
 }
 

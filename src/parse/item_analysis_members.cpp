@@ -3391,9 +3391,23 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
         .variadic = signature.variadic,
         .params = param_locals,
         .param_types = {signature.params.begin(), signature.params.end()}};
-    bool ctor = f->flags & sema::decl_flag::constructor;
+    const bool ctor = f->flags & sema::decl_flag::constructor;
+    const bool dtor = f->flags & sema::decl_flag::destructor;
+    const bool function_try = ps_.is(lex::Tk::kw_try);
+    if (function_try) {
+      s_.check_exception_construct(ps_.pos(), lex::Tk::kw_try);
+      ps_.bump();
+    }
     ConstructorInitializers inits;
     if (ctor && ps_.is(lex::Tk::colon)) inits = mem_initializers();
+    std::optional<ast::ChildList> handlers;
+    // [except.pre]: the function-try-block's handlers around its protected region.
+    const auto function_try_block = [&](Ex body) -> Ex {
+      if (!body.ok() || !handlers) return {};
+      const Ex trial = s_.node(ast::TryBlock{sema::Sema::at(body, 0), *handlers, ctor || dtor}, 0, ps_.pos());
+      const ast::Child statements[] = {sema::Sema::at(trial, 0)};
+      return s_.node(ast::Compound{b_.list(statements)}, 0, ps_.pos());
+    };
     const bool defaulted = p_->defaulted_body(k_);
     if (defaulted && p_->defaulted_comparison(f->entity) &&
         s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "operator<=>") {
@@ -3413,10 +3427,19 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       // A failed class keeps its written comparison declaration without completing its body.
       const bool failed_comparison = defaulted && p_->failed_class_assertions_.contains(s_.current_class) &&
           s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "operator==";
-      if (!failed_comparison) ps_.unsupported(ps_.pos());
+      if (function_try) ps_.expect(lex::Tk::l_brace);
+      else if (!failed_comparison) ps_.unsupported(ps_.pos());
     } else {
       ps_.dependent_decay_copy_body = function_template && !inst_;
-      root = ps_.compound_statement();
+      if (function_try) s_.enter_try_body();
+      root = ps_.compound_statement(/*barrier=*/function_try);
+      if (function_try) {
+        s_.leave_try_body();
+        handlers = ps_.exception_handlers(0, ctor);
+        // [dcl.fct.def.coroutine]/5: a coroutine's replacement body holds its whole function-body,
+        // handlers included. A constructor or destructor wraps its subobject work below instead.
+        if (!ctor && !dtor) root = function_try_block(root);
+      }
       ps_.dependent_decay_copy_body = false;
       if (!ps_.at_end()) s_.diag(ps_.pos(), sema::Diag::unexpected_token, ps_.kind());
       s_.check_labels();  // labels have function scope ([stmt.label]/2)
@@ -3426,7 +3449,6 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
         if (!s_.deduce_return(nullptr, ps_.pos() > 0 ? ps_.pos() - 1 : 0)) root = {};
     }
     s_.pop_scope();
-    const bool dtor = f->flags & sema::decl_flag::destructor;
     if (root.ok() && (dtor || (ctor && !inits.delegation)) && !check_subobject_destructors(root.begin)) root = {};
     if (root.ok() && ctor) {
       if (defaulted && !param_locals.empty()) {
@@ -3440,6 +3462,8 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       }
     }
     if (root.ok() && dtor) root = destructor_body(s_, s_.current_class, root);
+    // [except.pre]: the protected region includes construction or destruction of subobjects.
+    if (function_try && (ctor || dtor)) root = function_try_block(root);
   }
   std::vector<ast::LocalRec> locals(s_.locals().begin(), s_.locals().end());
   // A template's definition demands nothing; its instantiations do. What it keeps for them is

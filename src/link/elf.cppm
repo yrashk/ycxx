@@ -6,6 +6,7 @@ export module ycxx.link.elf;
 export import ycxx.obj;
 export import ycxx.link.elf.shared;
 import std;
+import ycxx.diagnostics;
 export import ycxx.obj.archive;
 import ycxx.obj.elf;
 
@@ -216,7 +217,9 @@ std::expected<void, std::string> register_symbols(const obj::object& o, std::siz
     if (s.bind == binding::local) continue;
     auto [existing, inserted] = globals.try_emplace(name, definition{oi, &s});
     if (inserted || s.weak) continue;
-    if (!existing->second.symbol->weak) return object_error(o, std::format("duplicate symbol '{}'", name));
+    if (!existing->second.symbol->weak)
+      return object_error(o, std::format("duplicate symbol {}",
+                                         diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::elf)));
     existing->second = {oi, &s};
   }
   return {};
@@ -494,8 +497,10 @@ std::expected<std::vector<patch>, std::string> shared_patches(
         definition resolved{oi, &symbol};
         if (symbol.bind != binding::local) {
           const auto global = globals.find(symbol.name_view());
-          if (global == globals.end())
-            return section_error(object, section, std::format("undefined symbol '{}'", symbol.name_view()));
+          if (global == globals.end()) {
+            const auto name = diagnostics::linker_symbol_text(symbol.name_view(), diagnostics::CxxSymbolFormat::elf);
+            return section_error(object, section, std::format("undefined symbol {}", name));
+          }
           resolved = global->second;
           if (!hidden.contains(symbol.name_view()))
             return section_error(object, section,
@@ -893,10 +898,13 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
         return object_error(o, "undefined symbol '_Unwind_Resume': exception landing pads need the C++ runtime's "
                                "unwinder; compile freestanding code with -fno-exceptions");
       if (!dynamic || s.bind != binding::global)
-        return object_error(o, std::format("undefined symbol '{}'", name));
+        return object_error(o, std::format("undefined symbol {}",
+                                           diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::elf)));
       if (imports.contains(name)) continue;
       const auto* provider = provided_symbol(*dynamic, name);
-      if (!provider) return object_error(o, std::format("undefined symbol '{}'", name));
+      if (!provider)
+        return object_error(o, std::format("undefined symbol {}",
+                                           diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::elf)));
       if (!provider->supported_function)
         return object_error(o, std::format("unsupported ELF import '{}': expected a default-visible global function", name));
       imports.try_emplace(name);
@@ -908,10 +916,11 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
     for (const auto& library : dynamic->libraries) {
       for (const auto& name : library.strong_imports) {
         if (provided_symbol(*dynamic, name)) continue;
+        const auto symbol = diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::elf);
         if (globals.contains(name))
-          return std::unexpected(std::format("{}: undefined symbol '{}' is defined by the executable, which an explicit "
-                                             "dynamic link does not export", library.name, name));
-        return std::unexpected(std::format("{}: undefined symbol '{}'", library.name, name));
+          return std::unexpected(std::format("{}: undefined symbol {} is defined by the executable, which an explicit "
+                                             "dynamic link does not export", library.name, symbol));
+        return std::unexpected(std::format("{}: undefined symbol {}", library.name, symbol));
       }
     }
   }

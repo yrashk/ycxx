@@ -966,7 +966,7 @@ int cxx(std::span<const std::string_view> args) {
   if (trace_mode == TraceMode::off) memory::disable();
 
   const bool diagnostic_terminal = compile::diagnostic_terminal();
-  if (auto query = compile::driver_query(argv, diagnostic_terminal))
+  if (auto query = compile::driver_query(argv, diagnostic_terminal, trace_mode == TraceMode::json))
     return query->exit_status != 0 && trace_mode == TraceMode::json ? finish_json(*query) : compile::finish(*query);
 
   if (watch && use == Use::off) {
@@ -985,6 +985,7 @@ int cxx(std::span<const std::string_view> args) {
 
   compile::Request r{std::move(argv), cwd_now(), compile::environment_now(), now_seconds()};
   r.color_diagnostics = diagnostic_terminal;
+  r.json_diagnostics = trace_mode == TraceMode::json;
   if (watch) {
     if (trace_mode != TraceMode::off)
       r.trace = trace_mode == TraceMode::stream ? compile::Trace::events : compile::Trace::values;
@@ -1049,7 +1050,7 @@ int cxx(std::span<const std::string_view> args) {
       const auto event = worker_failure_event(workers.error());
       traced->events(std::span(&event, 1));
     }
-    auto failed = compile::startup_failure(r, workers.error(), trace_mode == TraceMode::json);
+    auto failed = compile::startup_failure(r, workers.error());
     failed.err.insert(0, compile::render_worker_warnings(t, &r));
     return finish(failed);
   }
