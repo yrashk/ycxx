@@ -51,6 +51,8 @@ struct ContentionGroup {
   NamedCritical* named_critical;
 };
 
+struct Participant;
+
 struct Team {
   void* environment;
   Worker* worker;
@@ -58,6 +60,7 @@ struct Team {
   int level;
   int active_level;
   ContentionGroup* group;
+  Participant* participants = nullptr;
   pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
   pthread_cond_t formation = PTHREAD_COND_INITIALIZER;
   pthread_barrier_t barrier{};
@@ -70,6 +73,7 @@ struct Participant {
   Team* team;
   unsigned rank;
   int partial;
+  int* reduction_original;
   Controls controls;
 };
 
@@ -261,6 +265,7 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   if (size > 1) check(pthread_barrier_init(&team.barrier, nullptr, size), "creating the team barrier");
   auto* participants = static_cast<Participant*>(calloc(team.size, sizeof(Participant)));
   if (!participants) fail("allocating the team");
+  team.participants = participants;
   participants[0].team = &team;
   participants[0].controls = child;
   unsigned started = 1;
@@ -389,6 +394,33 @@ extern "C" void __ycxx_omp_barrier_v1() noexcept {
   if (!current_participant || current_participant->team->size == 1) return;
   const int status = pthread_barrier_wait(&current_participant->team->barrier);
   if (status != PTHREAD_BARRIER_SERIAL_THREAD) check(status, "waiting at the team barrier");
+}
+
+extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noexcept {
+  auto* participant = current_participant;
+  if (!participant || participant->team->size == 1) {
+    *original += partial;
+    return;
+  }
+
+  const Team& team = *participant->team;
+  participant->partial = partial;
+  participant->reduction_original = original;
+  __ycxx_omp_barrier_v1();
+  if (participant->rank == 0) {
+    int sum = 0;
+    bool shared = true;
+    for (unsigned rank = 0; rank < team.size; ++rank) {
+      sum += team.participants[rank].partial;
+      shared &= team.participants[rank].reduction_original == original;
+    }
+    if (shared) {
+      *original += sum;
+    } else {
+      for (unsigned rank = 0; rank < team.size; ++rank) *team.participants[rank].reduction_original += sum;
+    }
+  }
+  __ycxx_omp_barrier_v1();
 }
 
 extern "C" void* __ycxx_omp_critical_enter_v1(const char* name) noexcept {

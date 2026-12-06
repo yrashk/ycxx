@@ -8936,6 +8936,10 @@ public:
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
   EntityId openmp_runtime_entity(std::string_view name, QualType result, std::span<const QualType> params);
   enum class OpenMpDataConstruct { parallel, combined_loop, worksharing_loop };
+  struct OpenMpParallelContext {
+    u32 first_local;
+    std::span<const u32> private_locals;
+  };
   struct OpenMpDataClauses {
     u32 threads = 0;
     std::vector<u32> private_locals;
@@ -10299,6 +10303,7 @@ private:
   u32 i_;
   sema::Sema* s_;
   u32 openmp_ordinal_ = 0;
+  const OpenMpParallelContext* openmp_parallel_context_ = nullptr;
   sema::Questions* q_ = nullptr;
   LangLinkage linkage_ = LangLinkage::cxx;
   int in_params_ = 0;

@@ -2327,7 +2327,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if (node.is<ast::OpenMpBarrier>()) declare_runtime(node.get<ast::OpenMpBarrier>().runtime);
       if (node.is<ast::OpenMpWorkshare>()) {
         const auto workshare = node.get<ast::OpenMpWorkshare>();
-        for (const auto entity : {workshare.rank, workshare.threads, workshare.barrier}) declare_runtime(entity);
+        for (const auto entity : {workshare.rank, workshare.threads, workshare.completion}) declare_runtime(entity);
       }
       if (node.is<ast::OpenMpSingle>()) {
         const auto single = node.get<ast::OpenMpSingle>();
