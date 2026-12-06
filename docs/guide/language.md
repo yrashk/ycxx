@@ -65,6 +65,8 @@ addition reduction. A positive decimal chunk size selects cyclic distribution of
 An invariant upper bound can use integer addition, subtraction, and parentheses, as in `i < n - 1`.
 Specify automatic `int`, `float`, or `double` variables in a `private` list on `parallel`, `for`,
 or `parallel for` to give each implicit task its own storage during the construct.
+On standalone `for`, `lastprivate(i)` copies the final index to the predeclared shared `int`
+variable `i` after the loop.
 Use `reduction(+:sum)` on a standalone `for` to add the team's partial sums to an enclosing
 `int` object or referent at the implicit barrier. In spec mode, `original(private)` explicitly
 selects the case where each implicit task has its own original object.

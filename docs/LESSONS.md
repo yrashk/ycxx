@@ -4082,3 +4082,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Use a shared reference with an unambiguous enclosing data attribute, and pass distinct
   task-local objects by reference to the private-original control.
   - Learned on #2808.
+
+- **An empty loop can still assign to a predeclared induction variable.** Test a sentinel
+  distinct from the initializer and verify both static ownership and the completed sequential
+  value. The OpenMP induction-specific rule applies even when the first condition is false.
+  - Learned on #2812.

@@ -46,6 +46,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   [#2753](https://github.com/yrashk/ycxx/issues/2753) · [#2798](https://github.com/yrashk/ycxx/issues/2798)
 - The canonical combined loop can omit the reduction and schedule clauses. The default schedule
   partitions the range into contiguous chunks. [#2752](https://github.com/yrashk/ycxx/issues/2752)
+- `lastprivate(i)` on standalone `for` copies the final sequential value to a predeclared
+  shared `int` induction variable. [#2812](https://github.com/yrashk/ycxx/issues/2812)
 - Standalone `for` accepts an addition reduction on `int` objects and references. It combines
   partial results at the implicit barrier and updates the original objects according to sharing.
   [#2803](https://github.com/yrashk/ycxx/issues/2803) · [#2808](https://github.com/yrashk/ycxx/issues/2808)
