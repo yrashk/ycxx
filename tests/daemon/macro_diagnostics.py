@@ -380,8 +380,14 @@ def preprocessor_trace(env):
 
     trace = Tui(env.ycxx, env.scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 260),
                 command=['cxx', '--trace-engine=interactive', *flags, warnings])
+
+    def completed_without_events(out):
+        rows = [row.strip() for row in plain_lines(Tui.frame_of(out))]
+        return (out.endswith(b'\x1b[?25l') and any('the build has ended' in row for row in rows)
+                and any(row.startswith('0 events,') for row in rows))
+
     try:
-        assert trace.read_until(lambda out: b'the build has ended' in out and b'0 events' in out, timeout=15)
+        assert trace.read_until(completed_without_events, timeout=15), plain_lines(trace.last_frame())
     finally:
         trace.send(b'q')
         status, cooked = trace.wait()
