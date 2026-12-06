@@ -337,9 +337,11 @@ def check_publication_tui(ycxx, scope, env, cause, repair):
     def publication_is_visible(out):
         pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
         rows = [line.strip() for line in plain_lines(pane)]
+        # The detail pane can wrap even inside a filename. The CLI and JSON checks pin exact spacing.
+        details = ''.join(''.join(rows).split())
         return ('ProjectPublication' in rows
                 and any('\x1b[1;31m' in line and "cannot publish target 'app'" in line for line in pane)
-                and cause in ' '.join(rows)
+                and ''.join(cause.split()) in details
                 and any('\x1b[1;32m' in line and repair in line for line in pane))
 
     try:
