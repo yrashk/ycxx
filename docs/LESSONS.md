@@ -3143,6 +3143,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Report the stage that failed when replacing an archive (#2527).** Capture the filesystem
   reason before cleaning up staging files. Use the user's destination path when reporting the
   error and name the operation that failed.
+- **Startup warnings belong to the caller's output route (#2512).** Return a diagnostic from
+  configuration parsing so a cold compile can include it in its JSON result. A resident process
+  reports its startup settings in its own log.
 - **Resolve the output mode before reporting launcher settings (#2526).** Carry option and
   environment diagnostics through mode selection so an invocation can report the effective setting
   and keep every stderr record parseable in JSON mode.
