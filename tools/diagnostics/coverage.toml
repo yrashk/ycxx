@@ -488,6 +488,42 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
+name = "project.native_link_failure.final_report"
+anchors = ["src/client/client.cppm:257:5 direct-stderr", "src/client/client.cppm:260:57 direct-stderr"]
+inapplicable = { lsp = "The editor checks source without invoking the project's native linker." }
+
+[[route.verification]]
+commit = "1e0d0cedc21a98f1ce817892ee0f2b742a225357"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_cached_link_diagnostic(ycxx)''',
+    "first, second = fresh['diagnostics']",
+    "reused['diagnostics'] == fresh['diagnostics']",
+    '''f'ycxx: \x1b[1;31merror\x1b[0m: {message}'.encode()''',
+    "assert [row for row in stderr.splitlines() if row in styled] == styled, stderr",
+    "assert restored and [row for row in final_report.splitlines() if row in styled] == styled, final_report",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "trace.project.native_link_failure.watch_request"
+anchors = ["src/pipeline/executable.cppm:775:52 error-result"]
+inapplicable = { terminal = "The request detail pane is part of the interactive watch viewer.", json = "JSON emits events and final diagnostics without the request detail pane.", lsp = "The editor does not run native project links or the build watch viewer." }
+
+[[route.verification]]
+commit = "1e0d0cedc21a98f1ce817892ee0f2b742a225357"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_cached_link_diagnostic(ycxx)''',
+    "command=['build', 'app', '--watch', '--trace-engine=interactive', *args]",
+    "assert watch.read_until(request_finished, timeout=15)",
+    "watch.send(b'g')",
+    "assert watch.read_until(lambda out: reused_report_is_visible(out, 'request'), timeout=15)",
+    '''f'\x1b[1;31m{line}\x1b[0m' in row''',
+]
+surfaces = ["interactive"]
+
+[[route]]
 name = "trace.function_gen.errors"
 anchors = ["src/pipeline/back.cppm:751:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking, which stops before function IR generation." }
