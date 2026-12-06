@@ -1111,9 +1111,14 @@ def policy_capability_rights(env):
     }]))
     cause = "no matching function for call to 'require'"
     requirement = 'missing_requested_rights(Granted, Required) == 0'
+    declarations = header.read_text().splitlines()
+    [rights_line] = [line for line, text in enumerate(declarations, 1) if requirement in text]
+    [zero_line] = [line for line, text in enumerate(declarations, 1) if 'Required != 0' in text]
+    rights_note = f'capabilities.hpp:{rights_line}:5: note:'
 
     status, _, report = env.cxx(flags, scope, env.daemon)
-    assert status == 1 and cause.encode() in report and requirement.encode() in report, report
+    assert status == 1 and cause.encode() in report and rights_note.encode() in report, report
+    assert requirement.encode() in report and f'capabilities.hpp:{zero_line}:5: note:'.encode() not in report, report
     status, colored = terminal(env, flags)
     assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
     assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
@@ -1132,7 +1137,7 @@ def policy_capability_rights(env):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
         return ('TuFront' in [row.strip() for row in plain_lines(pane)]
                 and any(cause in row and '\x1b[1;31m' in row for row in pane)
-                and any('note: this constraint' in row and '\x1b[1;36m' in row for row in pane)
+                and any(rights_note in row and '\x1b[1;36m' in row for row in pane)
                 and any(requirement in row for row in plain_lines(pane)))
 
     try:
@@ -1156,7 +1161,7 @@ def policy_capability_rights(env):
     assert diagnostic['range']['start'] == {'line': 4, 'character': 2}, diagnostic
     [note] = [note for note in diagnostic['relatedInformation'] if 'this constraint evaluated to false' in note['message']]
     assert note['location']['uri'] == header.as_uri(), note
-    assert requirement in header.read_text().splitlines()[note['location']['range']['start']['line']], note
+    assert note['location']['range']['start'] == {'line': rights_line - 1, 'character': 4}, note
     editor.change(unit, source.replace('require<2>', 'require<1>'), 2)
     assert editor.diagnostics(unit, 2, 'the token grants the corrected requirement') == []
     assert editor.finish() == 0
@@ -1164,7 +1169,8 @@ def policy_capability_rights(env):
     unit.write_text(source.replace('require<2>', 'require<0>'))
     status, colored = terminal(env, flags)
     assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
-    assert b'Required != 0' in colored and cause.encode() in colored, colored
+    assert f'capabilities.hpp:{zero_line}:5: \x1b[1;36mnote'.encode() in colored and cause.encode() in colored, colored
+    assert requirement.encode() not in colored, colored
 
 
 def main():

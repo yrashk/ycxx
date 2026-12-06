@@ -278,9 +278,9 @@ resource is live. Instances of the same issuer type share the scope identifier s
 Use `grants<Granted, Required>` to constrain an adapter's interface. Call
 `authority.template require<Required>(scope)` before accessing the resource. That operation
 requires the rights at compile time and checks the scope and the token's live state at runtime.
-Request at least one right. If a compile-time diagnostic shows `missing_requested_rights`,
-the nonzero mask identifies the requested bits the token does not grant. Use a token with all
-the required rights, or request fewer rights if the operation permits it.
+Request at least one right. When the compiler marks the `missing_requested_rights` comparison
+as false, `Required & ~Granted` identifies the requested bits the token does not grant. Use a
+token with all the required rights, or request fewer rights if the operation permits it.
 
 ```cpp
 #include <ycxx/capabilities.hpp>

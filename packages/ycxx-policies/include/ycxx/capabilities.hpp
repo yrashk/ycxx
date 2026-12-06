@@ -16,7 +16,9 @@ constexpr rights_mask missing_requested_rights(rights_mask granted, rights_mask 
 }  // namespace detail
 
 template<rights_mask Granted, rights_mask Required>
-concept grants = Required != 0 && detail::missing_requested_rights(Granted, Required) == 0;
+concept grants =
+    Required != 0 &&
+    detail::missing_requested_rights(Granted, Required) == 0;
 
 // The issuer defines the meaning of the scope identifiers and rights in its domain.
 template<class Issuer, rights_mask Granted>
