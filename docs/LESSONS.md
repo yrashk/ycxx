@@ -1326,6 +1326,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Keep the owning child navigable and verify both presentations after a live edit.
   - Learned on #2805.
 
+- **A worksharing `single` selects one thread and synchronizes the whole team.** Emit the
+  implicit barrier after the branch rejoins, where every participant reaches it. Use a helper
+  called from the team to test that both selection and synchronization use the current team.
+  Test bare `nowait` with an executor that exercises progress of a nonexecutor. Learned on #2767.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
@@ -2036,6 +2041,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: test the ranking with an ambiguous pair as well as a winning one. A trial inherits the
     initialization's own gaps: #2474 turns an ambiguity into a choice.
   - Learned on #231.
+- **Rank the result after identifying its conversion function.** Comparing reference
+  qualifications alone picked a winner between different conversion functions. Dropping the
+  result's standard conversion made an exact reference binding tie with a base conversion,
+  and a promotion tie with a conversion.
+  - Do carry both the selected function and its deduced arguments into overload ranking.
+    Reuse the standard conversion sequence already computed for its result. Exercise the
+    chosen overload at runtime and check ambiguity between distinct specializations.
+  - Learned on #2714.
 - **A new kind of member template inherits every check written for the old one.** Member alias
   templates were the only member templates whose template-id is a type, and six lookup sites
   tested `kind == type_alias && template_` to mean "a member type template". A member class
@@ -3688,6 +3701,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     full cause across those lines and check the red label on the line naming the input object.
   - Learned on #2717.
 
+- **A runtime budget's minimum is part of the type constraint.** Verify the stated maximum
+  in the compiler report for a directly named invalid budget. The generic type requirement
+  should evaluate cleanly, and an empty static effect set remains available.
+  - Learned on #2546.
+
 - **A standalone policy guard has its own reporting surface.** Run the consuming program to
   check its diagnostics. The compiler's editor or trace tests exercise a different phase.
   - Do: compare piped text to the live terminal with ANSI and verify the termination behavior
@@ -3723,6 +3741,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     its source evidence and the repair in the detail pane.
   - Learned on #2733.
 
+- **A variadic callee can disagree with its own compiler's callers.** GCC 16.2's callers omit a
+  24-byte class of empty classes through an ellipsis, but its variadic definition with such a
+  fixed parameter starts the ellipsis three words further on the stack. A probe that pairs only
+  a caller with a callee of the other compiler misses it.
+  - Do: run every caller–callee pairing of each compiler, itself included, with enough leading
+    arguments to exhaust the registers. Have the callee read the values back rather than
+    returning a pass flag, so a skipped slot shows which side moved.
+  - Learned on #641.
+
+- **A compatibility mode's trait and its call rule are separate facts.** Under `-fcompat=gcc`,
+  `__is_trivially_copyable` of a class with a volatile class member already matched GCC, so the
+  mode looked done. Its call rule still read the deleted copy, and x86-64 Linux refused the class
+  by value. A class holding such a class, which GCC also passes in registers, needed the rule
+  carried through its subobjects.
+  - Do: for an ABI divergence, probe the trait, the call (registers or address, by a callee
+    that reads the first argument register) and a class that contains the shape, in every mode.
+  - Learned on #641.
+
 - **A lambda coroutine does not copy its closure.** The closure is the call operator's object
   parameter, a reference, so [dcl.fct.def.coroutine]/13 copies only the other parameters into the
   frame. #318's lambda test first called a lazy generator lambda as a temporary inside a function
@@ -3757,12 +3793,23 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the first reservation was released and that the groups have independent budgets.
   - Learned on #2747.
 
+- **An ignored once directive can be written as a pragma or a pragma operator.** Both spellings
+  need the same advice during preprocessing and compilation. A `.cpp` can be compiled directly
+  and included in a unity build, which still uses the directive to suppress repeated inclusion.
+  - Learned on #2850.
+
 - **A linker input can fail before a Link event exists.** A directory named like an object file
   once reached the ELF parser and produced a truncated-header error. A missing object failed the
   command while the compilation events all appeared successful.
   - Do: preserve the file-system cause while opening the input and report the output named by the
     invocation. Put the same report in a failed trace event once the source files have compiled.
   - Learned on #2832.
+
+- **Explicit shared inputs go through format-specific readers.** Linux shared objects and Darwin
+  dylibs take different driver paths before a link starts.
+  - Do: choose the target explicitly, verify the failed input's report, then build the library
+    and link again with the same arguments.
+  - Learned on #2847.
 
 - **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
   paths can carry those bytes even if an invalid source span is omitted.
@@ -3797,6 +3844,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   with and without the accumulator in one linked program. Compare the same logical iteration
   ownership after a schedule-only edit in cold and resident compilation.
   - Learned on #2752.
+
+- **A discarded `if constexpr` branch in a template still has a definition to check.** Clang
+  rejects a non-dependent `__builtin_convertvector` operand or destination there; GCC waits for
+  an instantiation, which a discarded branch never has. A first fixture that widened through a
+  plain `long` passed GCC and failed Clang.
+  - Do: make every type a discarded-branch fixture relies on depend on a template parameter, as
+    `<simd>` does, and run both oracles before writing its marks. Record a split like this one in
+    docs/compatibility.toml with a `-fcompat=gcc` case.
+  - Learned on #2785.
 
 - **A parallel structured block can be a single statement.** Use distinct observable effects
   in an expression, a selection, and an iteration statement. Verify that associated statement

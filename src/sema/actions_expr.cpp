@@ -1046,6 +1046,26 @@ auto Sema::bit_cast(QualType destination, Ex source, u32 begin, u32 end, u32 typ
   return node(ast::BitCast{info, destination, at(source, begin), type_at - begin, supported}, begin, end, info);
 }
 
+auto Sema::convert_vector(Ex source, QualType destination, u32 begin, u32 end, u32 type_at) -> Ex {
+  if (!source.ok()) return {NodeId::none, begin, end};
+  const QualType from = types().referee(source.type());
+  const bool source_dependent = has_proven_dependent_type(source) || types().is_dependent(from);
+  const bool destination_dependent = types().is_dependent(destination);
+  // GCC and Clang need an integer or floating vector on both sides, and ycxx has none (#2800), so
+  // a known operand or destination type is an error. Clang says so in a template's definition;
+  // GCC waits for an instantiation, which a discarded branch of `if constexpr` never has
+  // (docs/compatibility.toml, `convertvector-template-definition`).
+  const bool defer = compatibility() == ast::Compatibility::gcc && in_template_definition();
+  if (!defer && (!source_dependent || !destination_dependent)) {
+    diag(source_dependent ? type_at : source.begin, Diag::convertvector_unsupported, source_dependent ? destination : from);
+    return {NodeId::none, begin, end};
+  }
+  // Each instantiation analyses it again with the types known; libycxx's `<simd>` without vector
+  // chunks keeps every use in a discarded branch.
+  return dependent_node({source}, begin, end, destination_dependent ? std::nullopt : std::optional(destination),
+                        ValueCategory::prvalue, destination_dependent ? expr_flag::type_dependent : u8(0));
+}
+
 auto Sema::offset_of(QualType t, NameId name, u32 begin, u32 end, u32 name_at) -> Ex {
   QualType size = builtin(w_->target.size_type);
   if (types().is_dependent(t)) return dependent_node({}, begin, end, size);

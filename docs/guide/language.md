@@ -757,6 +757,11 @@ them, such as `<charconv>`'s byte view of a floating value, and from a `bool` or
 `__builtin_bit_cast` preserves the representation of `int` and `unsigned int` scalars, including
 through libycxx's `std::bit_cast`. [#1531](https://github.com/yrashk/ycxx/issues/1531)
 
+`__builtin_convertvector(e, T)` parses in templates, such as `<simd>`'s discarded vector
+branches, but ycxx has no GNU vector types to convert yet, so a use with known types is an error.
+[#2785](https://github.com/yrashk/ycxx/issues/2785)
+[#2800](https://github.com/yrashk/ycxx/issues/2800)
+
 ### String and memory functions
 
 `__builtin_strlen`, used by libycxx's exception headers, scans character storage in constant

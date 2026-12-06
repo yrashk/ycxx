@@ -10,7 +10,7 @@
 // leaving the handler ends it and destroys the handled exception ([except.handle]/16,
 // [except.throw]/4), then unwinds the rest of the frame ([except.throw]/2).
 // REQUIRES: linux
-// PARITY: #1930
+// PARITY: #72
 int live_problems = 0;
 struct Problem {
   int code;

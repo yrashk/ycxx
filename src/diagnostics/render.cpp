@@ -130,6 +130,9 @@ void describe_lexical_diagnostic(Message& m, lex::LexDiag kind) {
   } else if (kind == lex::LexDiag::global_module_text) {
     m.code = "pp.global_module_text";
     m.clause = "cpp.pre";
+  } else if (kind == lex::LexDiag::pragma_once_in_main) {
+    m.code = "pp.pragma_once_in_main";
+    m.help = "remove it if this file is never included. It takes effect when another file includes it";
   } else if (kind == lex::LexDiag::too_few_arguments || kind == lex::LexDiag::too_many_arguments) {
     m.code = "pp.macro_arity";
     m.clause = "cpp.replace.general";

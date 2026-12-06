@@ -6305,6 +6305,19 @@ public:
     return result;
   }
 
+  // `__builtin_convertvector(assignment-expression, type-id)` (docs/EXTENSIONS.md).
+  Ex convertvector_expression(u32 begin) {
+    bump();  // builtin name
+    bump();  // '('
+    Unangle unangle{angle_};
+    Ex source = assignment_expression();
+    if (!expect(Tk::comma)) return {NodeId::none, begin, pos()};
+    const u32 type_at = pos();
+    const auto destination = type_id();
+    if (!destination || !expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
+    return s_->convert_vector(source, *destination, begin, pos(), type_at);
+  }
+
   // [support.types.layout]: a type-id and a direct non-static data member.
   Ex offsetof_expression(u32 begin) {
     const NameId name = name_of(tok());
@@ -6790,6 +6803,7 @@ public:
           return {r.id, begin, pos(), r.info};
         }
       if (kind(1) == Tk::l_paren && s_->builtin_bit_cast(n)) return bit_cast_expression(begin);
+      if (kind(1) == Tk::l_paren && s_->builtin_convertvector(n)) return convertvector_expression(begin);
       if (kind(1) == Tk::l_paren && s_->builtin_offsetof(n)) return offsetof_expression(begin);
       // A type-testing built-in, `__is_same(T, U)` (docs/EXTENSIONS.md).
       if (kind(1) == Tk::l_paren)
@@ -8894,7 +8908,8 @@ public:
   std::optional<u32> openmp_local_ref(NodeId id);
   ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, std::optional<u32> first_local,
                                 std::optional<OpenMpLoopLocals> loop = std::nullopt,
-                                std::span<const u32> private_locals = {});
+                                std::span<const u32> private_locals = {}, bool single = false);
+  bool openmp_has_structured_body(NodeId root);
   EntityId openmp_worker_entity();
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
   struct OpenMpParallelClauses {
@@ -8906,6 +8921,7 @@ public:
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
+  Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.

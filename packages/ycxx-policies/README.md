@@ -392,6 +392,8 @@ Pass the same budget by reference to every mediated adapter that should share it
 The adapter calls `spend()` for each use. Exhausting the budget traps on the next attempted
 spend. Declare the limit in the budget's type, for example
 `ycxx::effects::budget<ReadSettings, 3>`. The counter cannot be copied or moved.
+The runtime maximum must be greater than zero. Omit an effect from the static contract
+to say that the function may never use it.
 The adapter still needs a capability for the resource it accesses.
 
 ## Static usage grades
