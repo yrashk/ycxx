@@ -1,3 +1,5 @@
+// CHECKS: operator-3 f-value-4 operator-5 f-value-14 k-value
+#include "../coverage-checks.h"
 // #1178, [over.oper.general], [basic.lookup.argdep]: hidden friend operators called in function
 // notation, with deduced and decltype(auto) return types.
 // EXIT: 0
@@ -15,16 +17,27 @@ public:
 };
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
     n::F f;
-    if (operator~(f) != 3.5 || ~f != 3.5) return 1;
+    checks.fail_if("operator-3", (operator~(f) != 3.5 || ~f != 3.5) ? true : false);
     operator*(f) = 4;
-    if (*f != 4 || operator!(f) != 4 || !f != 4) return 2;
-    if (*operator^=(f, 1) != 5) return 3;
+    checks.fail_if("f-value-4", (*f != 4 || operator!(f) != 4 || !f != 4) ? true : false);
+    checks.fail_if("operator-5", (*operator^=(f, 1) != 5) ? true : false);
     operator^=(f ^= 1, 8) ^= 2;
-    if (*f != 14) return 4;
+    checks.fail_if("f-value-14", (*f != 14) ? true : false);
     auto k = n::F::K::q;
     static_assert(__is_same(decltype(operator--(k)), n::F::K));
     operator--(k);
-    return k == n::F::K::p ? 0 : 5;
+    const int final_status = k == n::F::K::p ? 0 : 5;
+    checks.check("k-value", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

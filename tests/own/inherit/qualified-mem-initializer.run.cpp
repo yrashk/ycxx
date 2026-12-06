@@ -1,3 +1,5 @@
+// CHECKS: c-r e g-g p-r d-p h-p h2-p w-c v-c m-s
+#include "../coverage-checks.h"
 // A mem-initializer-id may name a base by a qualified class-or-decltype ([class.base.init]/1-2):
 // its nested-name-specifier is looked up as usual, and the class it names must be a direct or
 // virtual base, or the constructor's class. (#1760)
@@ -72,25 +74,34 @@ struct S {
 };
 }  // namespace m
 
-int main() {
+using Coverage = ycxx_test::Checks<10>;
+
+static int exercise(Coverage& checks) {
   C c(2);
-  if (c.r != 2) return 1;
-  if (E{}.r != 3) return 2;
+  checks.fail_if("c-r", (c.r != 2) ? true : false);
+  checks.fail_if("e", (E{}.r != 3) ? true : false);
   Global g;
-  if (g.g != 4 || g.r != 5) return 3;
+  checks.fail_if("g-g", (g.g != 4 || g.r != 5) ? true : false);
   P<long> p(10);
-  if (p.r != 6 || p.t != 10) return 4;
+  checks.fail_if("p-r", (p.r != 6 || p.t != 10) ? true : false);
   D<int> d;
-  if (d.p != &d.x) return 5;
+  checks.fail_if("d-p", (d.p != &d.x) ? true : false);
   int i = 0;
   H<int> h(&i);
-  if (h.p != &i) return 9;
+  checks.fail_if("h-p", (h.p != &i) ? true : false);
   H2<int> h2(&i);
-  if (h2.p != &i) return 10;
+  checks.fail_if("h2-p", (h2.p != &i) ? true : false);
   W<char> w('a');
-  if (w.c != 'a' || w.k != 7) return 6;
+  checks.fail_if("w-c", (w.c != 'a' || w.k != 7) ? true : false);
   V<short> v(11);
-  if (v.c != 11 || v.k != 8) return 7;
-  if (m::S{}.v != 9) return 8;
+  checks.fail_if("v-c", (v.c != 11 || v.k != 8) ? true : false);
+  checks.fail_if("m-s", (m::S{}.v != 9) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

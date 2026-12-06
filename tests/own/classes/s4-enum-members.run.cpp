@@ -1,3 +1,5 @@
+// CHECKS: s-light-go s-ticks s-light-go-2 m-value raw next sum
+#include "../coverage-checks.h"
 // δ s4 (#86): a traffic-light state machine: enums as struct members, parameters and return
 // values, an enum nested in a class named as `Class::enumerator`, enums with a fixed
 // underlying type ([dcl.enum], [class.mem], [basic.lookup.qual]).
@@ -24,23 +26,32 @@ void step(Signal* s) {
   s->ticks++;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   Signal s = {stop, Signal::automatic, 0};
   for (int i = 0; i < 6; i++) step(&s);
-  if (s.light != go) return 1;
-  if (s.ticks != 6) return 2;
+  checks.fail_if("s-light-go", (s.light != go) ? true : false);
+  checks.fail_if("s-ticks", (s.ticks != 6) ? true : false);
   s.mode = Signal::manual;
   step(&s);
-  if (s.light != go || s.ticks != 6) return 3;
+  checks.fail_if("s-light-go-2", (s.light != go || s.ticks != 6) ? true : false);
   Signal::Mode m = s.mode;
-  if (m != Signal::manual) return 4;
+  checks.fail_if("m-value", (m != Signal::manual) ? true : false);
   Light l = caution;
   unsigned char raw = l;
-  if (raw != 3) return 5;
-  if (next(caution) != stop) return 6;
+  checks.fail_if("raw", (raw != 3) ? true : false);
+  checks.fail_if("next", (next(caution) != stop) ? true : false);
   Light lights[4] = {stop, ready, go, caution};
   int sum = 0;
   for (int i = 0; i < 4; i++) sum += lights[i];
-  if (sum != 6) return 7;
+  checks.fail_if("sum", (sum != 6) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

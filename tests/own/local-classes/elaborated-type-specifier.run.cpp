@@ -1,3 +1,5 @@
+// CHECKS: first second
+#include "../coverage-checks.h"
 // Local classes (#117), spec-only: an elaborated-type-specifier `struct Later` in a block declaration,
 // when lookup finds nothing, declares a new class in that block; it is completed later in the same
 // block, and another block can declare its own `Later` ([dcl.type.elab], [basic.scope.pdecl],
@@ -22,8 +24,17 @@ int second() {
   return static_cast<int>(p->a + p->b);
 }
 
-int main() {
-  if (first() != 7) return 1;
-  if (second() != 7) return 2;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("first", (first() != 7) ? true : false);
+  checks.fail_if("second", (second() != 7) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

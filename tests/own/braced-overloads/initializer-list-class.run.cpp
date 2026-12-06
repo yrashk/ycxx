@@ -1,3 +1,6 @@
+// CHECKS: list-constructor-selection list-size empty-list const-reference rvalue-reference
+// CHECKS: standard-conversion-ranking element-conversions
+#include "../coverage-checks.h"
 // [over.ics.list]/7, [over.match.list]/1.1, [over.best.ics]: a braced argument converts to a class
 // with an initializer-list constructor that takes the list by a user-defined conversion sequence,
 // before any other constructor or the class's constructor templates are considered (#231).
@@ -40,13 +43,29 @@ int strings(Two) { return -1; }
 int standard(Counted) { return -1; }
 int standard(long) { return 1; }
 
-int main() {
-  if (pick({1, 2, 3}) != 3) return 1;  // Two(int, int) does not take three
-  if (count({4, 5, 6, 7}) != 4) return 2;
-  if (count({}) != 0) return 3;        // Counted has no default constructor: an empty list
-  if (bound({1, 2, 3}) != 3) return 4;
-  if (lvalue({1, 2}) != 2) return 5;   // the temporary cannot bind Counted&
-  if (standard({1}) != 1) return 6;    // a standard conversion beats a user-defined one
-  if (strings({"a", "bcd"}) != 4) return 7;  // [over.ics.list]/5: user-defined element conversions
+using Coverage = ycxx_test::Checks<7>;
+
+int exercise(Coverage& checks) {
+  if (checks.fail_if("list-constructor-selection", pick({1, 2, 3}) != 3))
+    return 1;  // Two(int, int) does not take three
+  if (checks.fail_if("list-size", count({4, 5, 6, 7}) != 4))
+    return 2;
+  if (checks.fail_if("empty-list", count({}) != 0))
+    return 3;        // Counted has no default constructor: an empty list
+  if (checks.fail_if("const-reference", bound({1, 2, 3}) != 3))
+    return 4;
+  if (checks.fail_if("rvalue-reference", lvalue({1, 2}) != 2))
+    return 5;   // the temporary cannot bind Counted&
+  if (checks.fail_if("standard-conversion-ranking", standard({1}) != 1))
+    return 6;    // a standard conversion beats a user-defined one
+  if (checks.fail_if("element-conversions", strings({"a", "bcd"}) != 4))
+    return 7;  // [over.ics.list]/5: user-defined element conversions
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

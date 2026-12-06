@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: array-accumulation indexed-values multidimensional-access
 // [dcl.array], [expr.sub], [expr.add]: local arrays of doubles and floats filled, summed and
 // searched in loops, indexed directly and through pointers.
 // STDOUT: sum=5.5 mean=1.1 min=-2 max=4.5

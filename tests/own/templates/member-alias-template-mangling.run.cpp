@@ -1,3 +1,5 @@
+// CHECKS: f-result-null nest-null peer
+#include "../coverage-checks.h"
 // #340 item 2: function templates whose signatures name a member alias template through a
 // dependent qualifier, as `typename Q::template M<args>` and as the template template argument
 // `Q::template M` ([temp.names]/4, [temp.over.link]). They are mangled as the Itanium ABI says
@@ -28,12 +30,23 @@ template <class T> typename T::template ptr<typename T::template ptr<T>> nest(T)
 template <class T> typename T::template wrap<int>::template first<char> inner(T) { return 5; }
 template <class T> typename T::self::template ptr<int> self(T) { return nullptr; }
 int peer();
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   int i = 0;
   long l = 0;
   X x;
   two<X>(&i, &l);
-  if (f(1L) != 2 || g(1L) != nullptr || h(1L, &i) != &i) return 1;
-  if (nest(x) != nullptr || inner(x) != 5 || self(x) != nullptr) return 2;
-  return peer();
+  checks.fail_if("f-result-null", (f(1L) != 2 || g(1L) != nullptr || h(1L, &i) != &i) ? true : false);
+  checks.fail_if("nest-null", (nest(x) != nullptr || inner(x) != 5 || self(x) != nullptr) ? true : false);
+  const int final_status = peer();
+  checks.check("peer", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

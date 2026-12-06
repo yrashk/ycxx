@@ -1,3 +1,6 @@
+// CHECKS: pick-1 pick-2 pick-3 pick-4 pick-5 pick-6 pick-7 pick-8 pick-9 pick-10 pick-11 pick-4-2
+// CHECKS: pick-13 pick-0 pick-0-2
+#include "../coverage-checks.h"
 // #337 (ι): case values are converted constant expressions ([stmt.switch]/2): negative values,
 // constexpr variables, enumerators, arithmetic, character literals, constexpr function calls.
 // EXIT: 0
@@ -26,21 +29,30 @@ int pick(int v) {
   return 0;
 }
 
-int main() {
-  if (pick(-1) != 1) return 1;
-  if (pick(-2147483647 - 1) != 2) return 2;
-  if (pick(40) != 3) return 3;
-  if (pick(41) != 4) return 4;
-  if (pick(7) != 5) return 5;
-  if (pick(-20) != 6) return 6;
-  if (pick(20) != 7) return 7;
-  if (pick(3) != 8) return 8;
-  if (pick(100) != 9) return 9;
-  if (pick(65) != 10) return 10;
-  if (pick(4) != 11) return 11;
-  if (pick(sizeof(int) == 4 ? 1000 : 1001) != 12) return 12;
-  if (pick(81) != 13) return 13;
-  if (pick(0) != 0) return 14;
-  if (pick(-3) != 0) return 15;
+using Coverage = ycxx_test::Checks<15>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("pick-1", (pick(-1) != 1) ? true : false);
+  checks.fail_if("pick-2", (pick(-2147483647 - 1) != 2) ? true : false);
+  checks.fail_if("pick-3", (pick(40) != 3) ? true : false);
+  checks.fail_if("pick-4", (pick(41) != 4) ? true : false);
+  checks.fail_if("pick-5", (pick(7) != 5) ? true : false);
+  checks.fail_if("pick-6", (pick(-20) != 6) ? true : false);
+  checks.fail_if("pick-7", (pick(20) != 7) ? true : false);
+  checks.fail_if("pick-8", (pick(3) != 8) ? true : false);
+  checks.fail_if("pick-9", (pick(100) != 9) ? true : false);
+  checks.fail_if("pick-10", (pick(65) != 10) ? true : false);
+  checks.fail_if("pick-11", (pick(4) != 11) ? true : false);
+  checks.fail_if("pick-4-2", (pick(sizeof(int) == 4 ? 1000 : 1001) != 12) ? true : false);
+  checks.fail_if("pick-13", (pick(81) != 13) ? true : false);
+  checks.fail_if("pick-0", (pick(0) != 0) ? true : false);
+  checks.fail_if("pick-0-2", (pick(-3) != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

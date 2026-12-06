@@ -1,3 +1,5 @@
+// CHECKS: l-value b-t
+#include "../coverage-checks.h"
 // #340 item 3: a conversion function template's specialization is named as the Itanium ABI says
 // (§5.1.3: `cv <type>` written in terms of the template's own parameters, then its arguments).
 // The peer, compiled by the oracle, defines the specializations this test calls.
@@ -11,10 +13,21 @@ template <class T> struct R {
   T t;
   template <class U> operator R<U>() const&;
 };
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   S s{4};
   long l = s;
   R<int> a{1};
   R<long> b = a;
-  return l == 5 && b.t == 3 ? 0 : 1;
+  checks.check("l-value", bool(l == 5));
+  checks.check("b-t", bool(b.t == 3));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

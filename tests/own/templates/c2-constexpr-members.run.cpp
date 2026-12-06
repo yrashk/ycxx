@@ -1,3 +1,5 @@
+// CHECKS: sized-size runtime-twice six-get buffer-11
+#include "../coverage-checks.h"
 // ζ c2 (#88): constexpr constructors and member functions of a class template are usable in
 // constant expressions (static_assert, an array bound, a template argument), and the same
 // calls work at run time ([temp.class], [dcl.constexpr], [expr.const], [temp.arg.nontype]).
@@ -24,13 +26,22 @@ constexpr Box<int> six(6);
 int buffer[six.twice()];
 Arr<six.get()> sized{};
 
-int main() {
-  if (sized.size() != 6) return 1;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("sized-size", (sized.size() != 6) ? true : false);
   int n = 7;
   Box<int> runtime(n);
-  if (runtime.twice() != 14) return 2;
-  if (six.get() != 6) return 3;
+  checks.fail_if("runtime-twice", (runtime.twice() != 14) ? true : false);
+  checks.fail_if("six-get", (six.get() != 6) ? true : false);
   buffer[11] = 1;
-  if (buffer[11] != 1) return 4;
+  checks.fail_if("buffer-11", (buffer[11] != 1) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

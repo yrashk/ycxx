@@ -1,3 +1,7 @@
+// CHECKS: local-and-constant constant-and-volatile volatile-and-prvalue literal-and-local
+// CHECKS: comma-equality comma-inequality prvalue-call-equality prvalue-call-inequality
+// CHECKS: assignment-left assignment-right
+#include "../coverage-checks.h"
 using N = decltype(nullptr);
 
 static_assert(N{} == nullptr);
@@ -30,38 +34,38 @@ const N& right_null() {
 }
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<10>;
+
+int exercise(Coverage& checks) {
   N local = nullptr;
   const N constant = nullptr;
   volatile N observed = nullptr;
 
-  if (!(local == constant) || local != constant)
-    return 1;
-  if (!(constant == observed) || observed != constant)
-    return 2;
-  if (!(observed == N{}) || nullptr != observed)
-    return 3;
-  if (!(nullptr == local) || constant != N{})
-    return 4;
+  checks.check("local-and-constant", !(!(local == constant) || local != constant));
+  checks.check("constant-and-volatile", !(!(constant == observed) || observed != constant));
+  checks.check("volatile-and-prvalue", !(!(observed == N{}) || nullptr != observed));
+  checks.check("literal-and-local", !(!(nullptr == local) || constant != N{}));
 
   int lhs = 0;
   int rhs = 0;
   const bool equal = (++lhs, local) == (++rhs, observed);
-  if (!equal || lhs != 1 || rhs != 1)
-    return 5;
+  checks.check("comma-equality", !(!equal || lhs != 1 || rhs != 1));
   const bool unequal = (++lhs, observed) != (++rhs, constant);
-  if (unequal || lhs != 2 || rhs != 2)
-    return 6;
+  checks.check("comma-inequality", !(unequal || lhs != 2 || rhs != 2));
 
   const bool calls_equal = left_null() == right_null();
-  if (!calls_equal || left_calls != 1 || right_calls != 1)
-    return 7;
+  checks.check("prvalue-call-equality", !(!calls_equal || left_calls != 1 || right_calls != 1));
   const bool calls_unequal = right_null() != left_null();
-  if (calls_unequal || left_calls != 2 || right_calls != 2)
-    return 8;
+  checks.check("prvalue-call-inequality", !(calls_unequal || left_calls != 2 || right_calls != 2));
 
-  if (!((local = nullptr) == local))
-    return 9;
-  if (local != (local = nullptr))
-    return 10;
+  checks.check("assignment-left", !(!((local = nullptr) == local)));
+  checks.check("assignment-right", !(local != (local = nullptr)));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

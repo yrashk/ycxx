@@ -1,3 +1,5 @@
+// CHECKS: n-compare n-differ
+#include "../coverage-checks.h"
 // #2186: a binary operator on a dependent operand finds, at the point of instantiation, the hidden
 // friends of a class template specialization as it does a non-template class's
 // ([temp.dep.candidate], [basic.lookup.argdep]/4). libycxx's `reverse_iterator` requires
@@ -27,9 +29,20 @@ static_assert(N::equal<It<int>>() && N::unequal<It<int>>() && !N::less<It<int>>(
 static_assert(!N::equal<Plain<int>>());
 static_assert(N::same(It<int>{1}, It<int>{1}) && N::differ(It<int>{1}, It<int>{2}));
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   N::rev<It<int>> a{{1}}, b{{2}};
   N::rev<Plain<int>> c{{1}};
-  if (N::compare(a, b) != 1 || N::compare(c, c) != 2) return 1;
-  return N::differ(It<long>{3}, It<long>{3}) ? 2 : 0;
+  checks.fail_if("n-compare", (N::compare(a, b) != 1 || N::compare(c, c) != 2) ? true : false);
+  const int final_status = N::differ(It<long>{3}, It<long>{3}) ? 2 : 0;
+  checks.check("n-differ", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

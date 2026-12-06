@@ -1,3 +1,5 @@
+// CHECKS: c-f ru-f p-f
+#include "../../coverage-checks.h"
 // #1153 [temp.inst]: the virtual members a table needs are instantiated where it is used, with
 // what they use in turn, and complete types named before their definition. A table that nothing
 // installs needs none.
@@ -51,16 +53,27 @@ struct Final : Pure<int> {
 
 Inherits<short> global;
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   Calls<short>& c = global;
-  if (c.f() != 4) return 1;
+  checks.fail_if("c-f", (c.f() != 4) ? true : false);
   Uses<Later> u;
   Uses<Later>& ru = u;
   Holds<Later> h;
   Holds<Later> copy = h;
   Holds<Later>& rh = copy;
-  if (ru.f() + rh.f() != 8) return 2;
+  checks.fail_if("ru-f", (ru.f() + rh.f() != 8) ? true : false);
   Final f;
   Pure<int>& p = f;
-  return p.f() == 10 ? 0 : 3;
+  const int final_status = p.f() == 10 ? 0 : 3;
+  checks.check("p-f", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

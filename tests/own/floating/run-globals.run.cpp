@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: scalar-initialization array-initialization array-access static-local
 // [basic.start.static], [dcl.init]: floating globals and arrays of doubles with static storage
 // duration, constant-initialized, zero-initialized or partly initialized, read and written at run
 // time; a static local double keeps its value between calls.

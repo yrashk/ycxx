@@ -1,3 +1,5 @@
+// CHECKS: f-result m-c x-value
+#include "../coverage-checks.h"
 // #1722: a qualified type before a parenthesized declarator, in a parameter and in a member
 // declaration, declares as `int (x)` does ([dcl.ambig.res], [class.mem]). GCC 16.2 and Clang 23.1.5
 // accept this program; libycxx's cmath_special.hpp writes `const N::B (&src)[K]`. Each member form
@@ -52,15 +54,26 @@ N::S M::fn(int i) { return N::S(i); }
 struct Outer { N::S(r); } outer;
 struct Next { N::S(y); N::V<int>(z); };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   N::B a[3] = {{1}, {2}, {7}};
-  if (f(a) != 7 || g(a, N::S(4)) != 5 || fp(make, 9) != 9) return 1;
+  checks.fail_if("f-result", (f(a) != 7 || g(a, N::S(4)) != 5 || fp(make, 9) != 9) ? true : false);
   int x = 0;
   struct L { N::S(y); N::V<int>(z); };
   L l;
   l.z = 0;
   M m;
-  if (m.c != 3 || m.n != 4 || m.a.v != 0 || m.fn(6).v != 6) return 2;
+  checks.fail_if("m-c", (m.c != 3 || m.n != 4 || m.a.v != 0 || m.fn(6).v != 6) ? true : false);
   Next next;
-  return x + l.z + l.y.v + outer.r.v + next.y.v;
+  const int final_status = x + l.z + l.y.v + outer.r.v + next.y.v;
+  checks.check("x-value", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: i-value-a i-value-e get value f-result
+#include "../coverage-checks.h"
 // A friend function defined in a class nested in a non-template class ([class.friend]/6-7,
 // [basic.lookup.argdep]/4, #1277): argument-dependent lookup finds it through the nested class.
 struct E {
@@ -24,13 +26,22 @@ struct R {
 };
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   int a[2] = {7, 8};
   E::It i{a};
-  if (!((i + 1).p == a + 1)) return 1;
-  if (!(i + 1 == E::It{a + 1})) return 2;
-  if (get(i + 1) != 8) return 3;
-  if (value(E::Outer::Inner{9}) != 9) return 4;
-  if (f(n::R::It{6}) != 6) return 5;
+  checks.fail_if("i-value-a", (!((i + 1).p == a + 1)) ? true : false);
+  checks.fail_if("i-value-e", (!(i + 1 == E::It{a + 1})) ? true : false);
+  checks.fail_if("get", (get(i + 1) != 8) ? true : false);
+  checks.fail_if("value", (value(E::Outer::Inner{9}) != 9) ? true : false);
+  checks.fail_if("f-result", (f(n::R::It{6}) != 6) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

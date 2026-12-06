@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: pre-and-post-increment rounded-float-increment
 // [expr.pre.incr], [expr.post.incr]: ++ and -- on double and float objects at run time; postfix
 // yields the old value, prefix the new one, and float stops counting at 2^24.
 // STDOUT: 0.5 1.5 2.5 2.5 -0.5

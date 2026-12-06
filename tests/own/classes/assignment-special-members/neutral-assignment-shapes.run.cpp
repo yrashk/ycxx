@@ -1,3 +1,5 @@
+// CHECKS: copied-template-value copied-integer-value
+#include "../../coverage-checks.h"
 struct TemplateAssigned {
     int value;
 
@@ -10,7 +12,9 @@ struct IntegerAssigned {
     void operator=(int);
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
     TemplateAssigned template_source;
     template_source.value = 37;
     const TemplateAssigned& template_lvalue = template_source;
@@ -20,5 +24,14 @@ int main() {
     integer_source.value = 53;
     const IntegerAssigned& integer_lvalue = integer_source;
     IntegerAssigned copied_integer(integer_lvalue);
-    return copied_template.value == 37 && copied_integer.value == 53 ? 0 : 1;
+    checks.check("copied-template-value", bool(copied_template.value == 37));
+    checks.check("copied-integer-value", bool(copied_integer.value == 53));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

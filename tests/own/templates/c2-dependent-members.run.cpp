@@ -1,3 +1,5 @@
+// CHECKS: m-kinds m-ptr m-items-2 m-boxed-v m-count n-kinds x-value
+#include "../coverage-checks.h"
 // ζ c2 (#88): data members whose types depend on the template parameters: T, T*, T[N], a
 // reference T&, a specialization of another class template Box<T>, and members of two
 // independent parameters; their types are checked through overloads on pointers
@@ -30,18 +32,27 @@ struct Ref {
   void set(T x) { target = x; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   int x = 5;
   Mixed<int, char, 3> m{1, &x, {'a', 'b', 'c'}, {2}};
-  if (m.kinds() != 1431) return 1;
-  if (*m.ptr != 5) return 2;
-  if (m.items[2] != 'c') return 3;
-  if (m.boxed.v != 2) return 4;
-  if (m.count() != 3) return 5;
+  checks.fail_if("m-kinds", (m.kinds() != 1431) ? true : false);
+  checks.fail_if("m-ptr", (*m.ptr != 5) ? true : false);
+  checks.fail_if("m-items-2", (m.items[2] != 'c') ? true : false);
+  checks.fail_if("m-boxed-v", (m.boxed.v != 2) ? true : false);
+  checks.fail_if("m-count", (m.count() != 3) ? true : false);
   Mixed<long, long, 1> n{1L, nullptr, {2L}, {3L}};
-  if (n.kinds() != 2522) return 6;
+  checks.fail_if("n-kinds", (n.kinds() != 2522) ? true : false);
   Ref<int> r{x};
   r.set(9);
-  if (x != 9) return 7;
+  checks.fail_if("x-value", (x != 9) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

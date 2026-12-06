@@ -1,3 +1,5 @@
+// CHECKS: explicit-default-override repeated-default-evaluation
+#include "../coverage-checks.h"
 // [dcl.fct.default], [expr.prim.lambda]: namespace lookup and evaluation at the call (#2210).
 namespace defaults {
 constexpr int value = 13;
@@ -15,8 +17,19 @@ static_assert(defaults::sum() == 27);
 static_assert(defaults::sum(1) == 15);
 static_assert(defaults::other() == 26);
 
-int main() {
-  if (defaults::next(8) != 8 || defaults::calls != 0) return 1;
-  if (defaults::next() != 1 || defaults::next() != 2) return 2;
+using Coverage = ycxx_test::Checks<2>;
+
+int exercise(Coverage& checks) {
+  if (checks.fail_if("explicit-default-override", defaults::next(8) != 8 || defaults::calls != 0))
+    return 1;
+  if (checks.fail_if("repeated-default-evaluation", defaults::next() != 1 || defaults::next() != 2))
+    return 2;
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

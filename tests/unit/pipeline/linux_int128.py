@@ -28,15 +28,14 @@ def peers(host, scope, env):
 
 def main():
     ycxx, host, tests = sys.argv[1:]
+    fixtures = Path(tests).resolve()
     env = {key: value for key, value in os.environ.items() if key not in ('YCXX_DAEMON', 'YCXX_ROOT')}
     env.update(LC_ALL='C', YCXX_NO_DAEMON='1', YCXX_THREADS='2')
     with tempfile.TemporaryDirectory(prefix='ycxx-int128-') as temporary:
         scope = Path(temporary)
-        for source in Path(tests).iterdir():
-            (scope / source.name).write_bytes(source.read_bytes())
         for test in ('arith', 'abi', 'symbols'):
             run([ycxx, 'cxx', '--target=x86_64-pc-linux-gnu', '-std=c++26', '-Wno-pedantic', '-c',
-                 f'{test}.run.cpp', '-o', f'{test}.o'], scope, env)
+                 str(fixtures / f'{test}.run.cpp'), '-o', f'{test}.o'], scope, env)
         # Without a peer nothing below runs; that is a failure, not a pass.
         chosen = list(peers(host, scope, env))
         if not chosen:
@@ -46,7 +45,8 @@ def main():
             for level in ('-O0', '-O2'):
                 print(f'Checking mixed int128 tests with {compiler} ({version}) at {level}', flush=True)
                 for test in ('abi', 'symbols'):
-                    run([compiler, '-std=c++26', level, '-fno-lto', '-fno-pie', '-c', f'{test}-peer.cpp',
+                    run([compiler, '-std=c++26', level, '-fno-lto', '-fno-pie', '-c',
+                         str(fixtures / f'{test}-peer.cpp'),
                          '-o', f'{test}-peer.o'], scope, env)
                     run([compiler, '-fno-lto', '-no-pie', f'{test}.o', f'{test}-peer.o', '-o', test], scope, env)
                     run([f'./{test}'], scope, env)

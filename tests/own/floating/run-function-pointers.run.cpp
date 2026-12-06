@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: indirect-floating-calls returned-floating-values
 // [conv.func], [expr.call], [dcl.fct]: calls through pointers to functions taking and returning
 // double and float, from a table and as arguments.
 // STDOUT: 3.5 -0.5 3 0.75

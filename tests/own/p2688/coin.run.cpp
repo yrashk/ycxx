@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: constructor-member-match calculated-match
 // P2688R6 §2.1 and the post "Pattern Matching for C++29": value patterns on an enumeration in a
 // match selection expression, which a return statement returns.
 // FLAGS: -fproposal=p2688r6

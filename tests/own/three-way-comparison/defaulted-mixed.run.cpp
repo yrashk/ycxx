@@ -1,3 +1,5 @@
+// CHECKS: a-value w-value
+#include "../coverage-checks.h"
 // [class.spaceship]/2-3: a defaulted three-way comparison of subobjects of several comparison
 // categories returns their common category, each subobject's result converted to it; a declared
 // return type R converts each result to R.
@@ -22,8 +24,19 @@ struct W {
 static_assert(same<decltype(W{} <=> W{}), std::weak_ordering>);
 static_assert((W{1} <=> W{2}) < 0);
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
     F a{1, 2.0}, b{1, 1.0};
     W w{3}, v{3};
-    return (a <=> b) > 0 && (w <=> v) == 0 ? 0 : 1;
+    checks.check("a-value", bool((a <=> b) > 0));
+    checks.check("w-value", bool((w <=> v) == 0));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

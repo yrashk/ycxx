@@ -1,3 +1,5 @@
+// CHECKS: object-base object-member trace
+#include "../coverage-checks.h"
 // [class.inhctor.init] The inherited constructor's argument is evaluated before the derived
 // object's initialization. The base is initialized before the derived member.
 int trace;
@@ -17,7 +19,19 @@ struct Derived : Base {
     int member = record(3);
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
     Derived object(record(1) + 1);
-    return object.base == 2 && object.member == 3 && trace == 123 ? 0 : 1;
+    checks.check("object-base", bool(object.base == 2));
+    checks.check("object-member", bool(object.member == 3));
+    checks.check("trace", bool(trace == 123));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

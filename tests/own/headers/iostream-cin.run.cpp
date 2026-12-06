@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: formatted-extraction end-of-input
 // #776: <iostream> input through std::cin, compiled by ycxx and linked with libycxx's runtime.
 // std::cin reads from an in-memory buffer, so the test does not depend on the driver's stdin.
 // Covers formatted input of int, long and std::string (num_get, the istream sentry), a stream

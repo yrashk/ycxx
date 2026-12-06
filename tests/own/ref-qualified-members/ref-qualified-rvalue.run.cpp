@@ -1,3 +1,5 @@
+// CHECKS: box-select static-cast fixture-box fixture-as-rvalue
+#include "../coverage-checks.h"
 // EXIT: 0
 namespace fixture {
 struct Box {
@@ -13,11 +15,20 @@ int Box::select() & { return value + 10; }
 Box&& as_rvalue(Box& box) { return static_cast<Box&&>(box); }
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   fixture::Box box{4};
-  if (box.select() != 14) return 1;
-  if (static_cast<fixture::Box&&>(box).select() != 24) return 2;
-  if (fixture::Box{5}.select() != 25) return 3;
-  if (fixture::as_rvalue(box).select() != 24) return 4;
+  checks.fail_if("box-select", (box.select() != 14) ? true : false);
+  checks.fail_if("static-cast", (static_cast<fixture::Box&&>(box).select() != 24) ? true : false);
+  checks.fail_if("fixture-box", (fixture::Box{5}.select() != 25) ? true : false);
+  checks.fail_if("fixture-as-rvalue", (fixture::as_rvalue(box).select() != 24) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
