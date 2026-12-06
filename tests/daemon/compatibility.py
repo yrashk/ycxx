@@ -2407,9 +2407,18 @@ def empty_union(world, gxx):
     fixtures = Path(__file__).with_name('empty_union')
     for case in nested_cases:
         shutil.copyfile(fixtures / case, scope / case)
+    named_default = 'named-trivial-default.run.cpp'
+    union_tests = Path(__file__).resolve().parents[1] / 'own' / 'unions'
+    shutil.copyfile(union_tests / named_default, scope / named_default)
     for mode in MODES:
         flags = ['-fcompat=' + mode] + (['-DGCC_MODE'] if mode == 'gcc' else [])
         for target in (LINUX, DARWIN):
+            command = [target, *flags, '-fsyntax-only', named_default]
+            cold = world.cxx(command, scope, world.cold, timeout=30)
+            warm = world.cxx(command, scope, world.daemon, timeout=30)
+            assert cold == warm and warm[0] == (mode != 'spec'), (mode, target, cold, warm)
+            if mode != 'spec':
+                assert warm[2].count(b'calls a deleted constructor') == 2, (mode, target, warm)
             compile_args = [target, *flags, '-c', 'empty-union.cpp', '-o', 'empty-union.o']
             reject_args = [target, *flags, '-DEXPLICIT', '-fsyntax-only', 'empty-union.cpp']
             for env in (world.cold, world.daemon):

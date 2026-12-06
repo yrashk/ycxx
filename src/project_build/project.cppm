@@ -7,6 +7,7 @@ import ycxx.execution;
 import ycxx.ast;
 import ycxx.build.action;
 import ycxx.build.inspection_model;
+import ycxx.build.manifest;
 import ycxx.build.module_providers;
 import ycxx.build.plan;
 import ycxx.build.publication;
@@ -41,7 +42,8 @@ struct ProjectReport {
 
 std::expected<PlanInspection, std::string> inspect_built_project(
     const std::filesystem::path& cwd, std::string_view target, const RuleToolchain& toolchain,
-    const ast::Target* selected_target = nullptr, bool dependencies_only = false);
+    std::optional<ManifestParseEvidence>& syntax, const ast::Target* selected_target = nullptr,
+    bool dependencies_only = false);
 
 class Coordinator {
  public:
@@ -1049,7 +1051,7 @@ using FindActionReceipt = std::function_ref<const ActionOutputs*(Fp128)>;
 using AdmitRuleValue = std::function<void(std::string_view, std::string_view, RuleValueRecord)>;
 using UseRuleCompiler = std::function<void(const RulePackageRef&, const RulePackagePlan&, const RulePackageAction&)>;
 using ResolveRuleArguments = std::function<std::expected<ProjectedRuleArguments, std::string>(
-    const RuleDemand&, RuleSnapshot&)>;
+    const RuleDemand&, RuleSnapshot&, std::optional<UnknownManifestField>&)>;
 
 bool current_rules(const fs::path& cwd, const RuleToolchain& toolchain, const PreparedProject& prepared,
                    RuleCompilerFingerprints* compiler_fingerprints = nullptr);
@@ -1372,7 +1374,8 @@ std::expected<void, std::string> prepare_project(
     if (toolchain.executable.empty()) return std::unexpected("cannot locate the rule worker executable");
     if (watch) prepared.attempt_watch = watch_rules(cwd, target, toolchain, prepared.rules, native_triple).stamp;
 
-    auto package = plan_rule_package(cwd, demand.package, rule_sdk_header(), toolchain);
+    auto package = plan_rule_package(cwd, demand.package, rule_sdk_header(), toolchain, nullptr, nullptr,
+                                     &planning_diagnostic);
     if (!package) return std::unexpected(package.error());
     const auto library_key = package_key(*package);
     const auto current_package = [&](RuleCompilerFingerprints& fingerprints) {
@@ -1392,7 +1395,7 @@ std::expected<void, std::string> prepare_project(
     };
     if (std::ranges::any_of(demand.capabilities, [](const auto& binding) { return !binding.value; }) &&
         !current_rules(cwd, toolchain, prepared)) return changed_rule_inputs();
-    auto arguments = resolve_arguments(demand, prepared.rules);
+    auto arguments = resolve_arguments(demand, prepared.rules, planning_diagnostic);
     if (!arguments) return std::unexpected(arguments.error());
     if (watch && !arguments->profiles.empty()) {
       prepared.rules.pending_projections.insert_or_assign(demand.target, arguments->profiles);
@@ -1405,7 +1408,8 @@ std::expected<void, std::string> prepare_project(
     std::optional<RuleInputPlan> planning_plan;
     std::optional<Fp128> planning_stamp;
     if (!demand.plan_inputs.empty()) {
-      auto captured = plan_rule_inputs(cwd, demand, prepared.rules.expansions, native_triple);
+      auto captured = plan_rule_inputs(cwd, demand, prepared.rules.expansions, native_triple, nullptr,
+                                       &planning_diagnostic);
       if (!captured) return std::unexpected(std::move(captured.error()));
       planning_stamp = fingerprint(*captured);
       planning_plan = std::move(*captured);
@@ -1500,7 +1504,8 @@ std::expected<void, std::string> prepare_project(
           pending.push_back(expansion);
         prepared.attempt_watch = watch_rules(cwd, target, toolchain, prepared.rules, native_triple).stamp;
       }
-      auto witness_plan = plan_rule_witness(cwd, expansion, prepared.rules.expansions, native_triple);
+      auto witness_plan = plan_rule_witness(cwd, expansion, prepared.rules.expansions, native_triple, nullptr,
+                                            &planning_diagnostic);
       if (!witness_plan) {
         if (planning_plan && !current_planning()) return staging_failure(changed_rule_inputs().error());
         return std::unexpected(std::move(witness_plan.error()));
@@ -1724,9 +1729,13 @@ ProjectWatchState watch_rules(const fs::path& cwd, std::string_view target, cons
     auto package = packages.find(key);
     if (package == packages.end()) {
       std::vector<std::string> failed_paths;
-      const auto plan = plan_rule_package(cwd, reference, rule_sdk_header(), toolchain, &failed_paths, &fingerprints);
+      std::optional<UnknownManifestField> diagnostic;
+      const auto plan = plan_rule_package(cwd, reference, rule_sdk_header(), toolchain, &failed_paths, &fingerprints,
+                                          &diagnostic);
       paths.append_range(plan ? plan->observed_paths : failed_paths);
-      const auto stamp = plan ? package_key(*plan) : fingerprint128(plan.error());
+      // An edit can change the excerpt or suggestion while preserving the same planning error.
+      const auto stamp = plan ? package_key(*plan)
+          : diagnostic ? fingerprint(std::tie(plan.error(), diagnostic->snapshot)) : fingerprint128(plan.error());
       const auto config = plan ? fingerprint(std::tuple{
           plan->probe_flags, plan->probe_inputs, fingerprint_toolchain_probe_inputs({plan->probe_inputs, {}})})
           : Fp128{};
@@ -1860,14 +1869,14 @@ std::vector<RuleExpansion> current_expansions(
 }  // namespace
 
 std::expected<PlanInspection, std::string> inspect_built_project(
-    const fs::path& cwd, std::string_view target, const RuleToolchain& toolchain, const ast::Target* selected_target,
-    bool dependencies_only) {
+    const fs::path& cwd, std::string_view target, const RuleToolchain& toolchain,
+    std::optional<ManifestParseEvidence>& syntax, const ast::Target* selected_target, bool dependencies_only) {
   const auto native_triple = explicit_triple(selected_target);
   auto snapshot = read_rule_snapshot(cwd, target, native_triple);
   RuleCompilerFingerprints fingerprints;
   const auto current = current_expansions(cwd, toolchain, snapshot, fingerprints, native_triple);
   ProjectPlan plan;
-  auto inspection = inspect_project(cwd, target, current, native_triple, plan);
+  auto inspection = inspect_project(cwd, target, current, native_triple, plan, syntax);
   if (dependencies_only) return inspection;
   const auto* native_target = selected_target ? selected_target : pp::native_target;
   if (inspection && native_target) {
@@ -2298,7 +2307,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   };
 
   const auto saved = read_rule_snapshot(cwd, target, native_triple);
-  const ResolveRuleArguments resolve_arguments = [&](const RuleDemand& demand, RuleSnapshot& snapshot)
+  const ResolveRuleArguments resolve_arguments = [&](const RuleDemand& demand, RuleSnapshot& snapshot,
+                                                     std::optional<UnknownManifestField>& planning_diagnostic)
       -> std::expected<ProjectedRuleArguments, std::string> {
     auto& profiles = snapshot.probes;
     std::map<std::string, std::vector<std::string>, std::less<>> requests;
@@ -2352,7 +2362,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     for (const auto& [spelling, names] : requests) {
       const auto package = capability_package(spelling);
       if (!package) return std::unexpected(package.error());
-      const auto plan = plan_rule_package(cwd, *package, rule_sdk_header(), toolchain);
+      const auto plan = plan_rule_package(cwd, *package, rule_sdk_header(), toolchain, nullptr, nullptr,
+                                          &planning_diagnostic);
       if (!plan) return std::unexpected(plan.error());
       if (std::ranges::none_of(plan->candidates, [](const auto& candidate) { return candidate.cxx; }))
         return std::unexpected(std::format("package '{}' needs an available cxx() tool for compiler probes", spelling));
@@ -2472,18 +2483,23 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     if (!prepared) {
       if (!planning_diagnostic) return fail(prepared.error());
       auto& field = *planning_diagnostic;
-      const pipeline::LineTable lines(field.snapshot);
-      const auto offset = static_cast<std::uint32_t>(field.range.first);
-      const auto first = lines.line_column(offset);
-      const auto end = lines.line_column(static_cast<std::uint32_t>(field.range.end));
-      const auto line_begin = lines.start_of(first.line);
-      const auto line_end = field.snapshot.find_first_of("\r\n", line_begin);
       pipeline::Message message{
-          .offset = offset, .text = std::move(field.message),
-          .where = std::format("build.ycxx:{}:{}", first.line, first.column),
-          .source = pipeline::DiagnosticSource{"build.ycxx", first, end,
-                                               field.snapshot.substr(line_begin, line_end - line_begin)},
-          .code = "build.unknown_field", .help = std::move(field.help)};
+          .offset = std::nullopt, .text = std::move(field.message), .where = "ycxx", .code = "build.unknown_field"};
+      if (field.snapshot) {
+        const pipeline::LineTable lines(*field.snapshot);
+        const auto offset = static_cast<std::uint32_t>(field.range ? field.range->first : field.location.offset);
+        const auto first = lines.line_column(offset);
+        const auto end = field.range ? lines.line_column(static_cast<std::uint32_t>(field.range->end)) : first;
+        const auto line_begin = lines.start_of(first.line);
+        const auto line_end = field.snapshot->find_first_of("\r\n", line_begin);
+        message.offset = offset;
+        message.where = std::format("{}:{}:{}", field.path, first.line, first.column);
+        message.source = pipeline::DiagnosticSource{
+            field.path, first, end, field.snapshot->substr(line_begin, line_end - line_begin)};
+        message.help = std::move(field.help);
+        if (!field.range) message.notes.push_back({"this field was emitted by the rule invoked here"});
+      }
+      if (!field.context.empty()) message.notes.push_back({std::move(field.context)});
       if (tracer) {
         engine::TraceEvent event;
         event.id = session_.db().reserve_trace_id();
@@ -2491,7 +2507,10 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         event.key = target;
         event.start = event.end = std::chrono::steady_clock::now();
         event.outcome = engine::Outcome::executed;
-        event.span = {"build.ycxx", first.line, first.column, first.line, first.column};
+        if (const auto& source = message.source) {
+          const auto& first = source->first;
+          event.span = {source->file, first.line, first.column, first.line, first.column};
+        }
         message.append_trace_error(event.errors, tracer);
         tracer->event(std::move(event));
       }

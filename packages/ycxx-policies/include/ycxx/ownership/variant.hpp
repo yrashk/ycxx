@@ -36,7 +36,10 @@ class variant {
 
   void require_active([[maybe_unused]] active expected) const noexcept {
 #if YCXX_POLICIES_RUNTIME_CHECKS
-    if (active_ != expected) detail::ownership_violation();
+    if (active_ == active::empty) detail::ownership_violation(detail::guard_violation::empty_variant);
+    if (active_ != expected)
+      detail::ownership_violation(detail::guard_violation::inactive_variant,
+                                  expected == active::second_selected, active_ == active::second_selected);
 #endif
   }
 
