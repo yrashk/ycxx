@@ -3422,6 +3422,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the note. Keep the diagnostic tied to verification of that construct.
   - Learned on #2634.
 
+- **An object-only policy report can show the function signature.** The checked link has the
+  ABI symbol and the object format even after the written declaration is unavailable.
+  - Do: decode Itanium C++ names for display only, accounting for Mach-O's extra underscore.
+    Keep the raw symbol as a quoted fallback when the name has no supported decoding.
+  - Learned on #2718.
+
 - **A checked link can emit trace events after its diagnostics record.** Selecting the final
   JSON line missed valid reports when parallel trace work finished later.
   - Do: find the diagnostics record by its field and the origin by its failed `Link` event.
