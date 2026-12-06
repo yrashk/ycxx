@@ -11,12 +11,47 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from . import discover, incremental, kinds, main as driver, state, toolchain
-from .transcript import Transcript
+from . import discover, incremental, kinds, main as driver, openmp_oracles, state, toolchain
+from .transcript import Run, Transcript
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 FIXTURES = HERE / 'fixtures'
+
+
+class OpenMpExternalOracles(unittest.TestCase):
+    def test_rejections_and_observations_are_distinct_from_passes(self):
+        self.assertEqual(openmp_oracles.verdict(0, 'success', 'run'), 'pass')
+        self.assertEqual(openmp_oracles.verdict(1, 'ct-error', 'compile'), 'rejected')
+        self.assertEqual(openmp_oracles.verdict(0, 'ct-error', 'compile'), 'unexpected-accept')
+        self.assertEqual(openmp_oracles.verdict(1, 'success', 'link'), 'link-fail')
+        self.assertEqual(openmp_oracles.verdict(-11, 'ct-error', 'compile'), 'process-error')
+        self.assertEqual(openmp_oracles.verdict(None, 'success', 'run'), 'timeout')
+
+    def test_unspecified_example_preserves_source_bytes_and_records_build_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'example.c'
+            source.write_bytes(b'int main() { return 0; }\n')
+            report = root / 'report'
+            report.mkdir()
+            example = openmp_oracles.Example(Path(source.name), '', 'C', 'run', 'unspecified', '6.1', (), False)
+            compiler = toolchain.Compiler('gcc', 'g++')
+            commands = []
+
+            def command(phase, args, **kwargs):
+                commands.append(phase)
+                if phase == 'compile':
+                    adapted = Path(args[-3])
+                    self.assertEqual(adapted.suffix, '.cpp')
+                    self.assertEqual(adapted.read_bytes(), source.read_bytes())
+                return Run(0, '', '', 0)
+
+            with mock.patch.object(Transcript, 'run', side_effect=command):
+                result = openmp_oracles.run_example(example, root, compiler, 5, report, (), None)
+            self.assertEqual(commands, ['compile', 'link'])
+            self.assertEqual(result['verdict'], 'observed')
+            self.assertEqual(result['exit_status'], {'compile': 0, 'link': 0})
 
 
 class NamedRuntimeChecks(unittest.TestCase):
