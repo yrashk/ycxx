@@ -371,6 +371,28 @@ def main(ycxx):
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the preprocessing error returns its status and restores the terminal')
 
+    (scope / 'literal.cpp').write_text('#if 0\n"skipped\n#endif\nint value;\n')
+    t = Tui(ycxx, scope, env, 'literal.cpp', size=(42, 225))
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the lexical failure ends the build')
+        t.send(b'x')
+
+        def lexical_error_is_visible(out):
+            pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            return (any(line.strip() == 'Pp' for line in plain_lines(pane))
+                    and any('\x1b[1;31m' in line and 'literal.cpp:2:1: error: missing terminating' in line for line in pane)
+                    and any('2 | "skipped' in line for line in pane)
+                    and any('\x1b[1;31m' in line and '^~~~~~~~' in line for line in pane))
+
+        check(t.read_until(lexical_error_is_visible, timeout=15),
+              f'the Pp error origin shows the unterminated string in color: {plain_lines(t.last_frame())}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the lexical error returns its status and restores the terminal')
+
     for source, headline, location, evidence, help_text in (
         (POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10',
          ('8 |   return send(n);', 'budget.cpp:7:3: note: this call may use the effect up to 1 time'),
