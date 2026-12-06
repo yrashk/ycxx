@@ -646,6 +646,12 @@ before publishing the task. The worker binds private storage once and executes i
 whole interval. The existing taskgroup encloses the submissions and waits for the
 generated tasks and their descendants.
 
+Taskloop `if` and `final` accept Boolean values, signed decimal integer literals in
+the `int` range, automatic integral variables, and built-in equality and inequality
+between these operands. Evaluate the conditions once in the encountering task. A
+false `if` makes the generated tasks undeferred. A true `final` makes the generated
+tasks final, and the existing task runtime includes their descendants as required.
+
 For scalar `lastprivate`, also capture the whole loop's exclusive end and the
 addresses of the original variables. Only the task whose chunk reaches that end
 publishes its final values. Its copyout precedes task completion so the encounterer

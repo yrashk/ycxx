@@ -9000,6 +9000,7 @@ public:
     u32 task_count = 0;
     bool nowait = false;
     std::optional<bool> task_condition;
+    std::optional<Ex> taskloop_immediate;
     std::optional<Ex> task_final;
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
@@ -9020,6 +9021,7 @@ public:
                                                      OpenMpDataConstruct construct);
   bool openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>& clauses,
                               std::vector<ast::OpenMpDependence>& dependences);
+  Ex openmp_taskloop_condition(u32 begin, std::span<const pp::OpenMpToken> tokens);
   bool openmp_task_shared(u32 local) const;
   bool openmp_task_value_type(QualType type) const;
   Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals, bool concurrent);

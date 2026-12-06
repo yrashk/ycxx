@@ -2528,8 +2528,16 @@ class Gen {
                                                           : std::nullopt;
     std::optional<OpenMpRange> range;
     std::optional<ir::BlockId> done;
+    std::optional<ValueId> loop_immediate, loop_final;
+    std::optional<ast::OpenMpTaskloopControl> taskloop_control;
     if (taskloop) {
-      const auto control = child(body, taskloop->loop);
+      const auto controls = child(body, taskloop->control);
+      taskloop_control = get<ast::OpenMpTaskloopControl>(controls);
+      if (taskloop_control->immediate.id != ast::NodeId::none)
+        loop_immediate = full_expression([&] { return rvalue(child(controls, taskloop_control->immediate)); });
+      if (taskloop_control->final.id != ast::NodeId::none)
+        loop_final = full_expression([&] { return rvalue(child(controls, taskloop_control->final)); });
+      const auto control = child(controls, taskloop_control->loop);
       const auto loop = get<ast::OpenMpLoop>(control);
       const auto bounds = child(control, loop.bounds);
       const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
@@ -2579,16 +2587,20 @@ class Gen {
         int_constant(facts_.size_type(), static_cast<std::int64_t>(count * facts_.pointer_size())),
         pure(ir::Op::func_addr, opaque, {}, {word(task.worker)})};
     std::size_t argument_count = 3;
-    if (final_body || in_.seqs.size(task.dependences) != 0) {
+    if (final_body || loop_immediate || loop_final || in_.seqs.size(task.dependences) != 0) {
       std::ranges::copy(openmp_dependence_arguments(a, task.dependences), args.begin() + argument_count);
       argument_count += 4;
     }
     if (final_body) {
       args[argument_count++] = full_expression([&] { return rvalue(child(body, final_body->condition)); });
       args[argument_count++] = int_constant(facts_.bool_type(), final_body->immediate);
+    } else if (loop_immediate || loop_final) {
+      const auto disabled = int_constant(facts_.bool_type(), 0);
+      args[argument_count++] = loop_final.value_or(disabled);
+      args[argument_count++] = loop_immediate.value_or(disabled);
     }
     const auto arguments = std::span(args).first(argument_count);
-    if (taskloop) openmp_submit_taskloop(*taskloop, *range, environment, task.submit, arguments);
+    if (taskloop_control) openmp_submit_taskloop(*taskloop_control, *range, environment, task.submit, arguments);
     else call_fn(task.submit, facts_.int_type(), arguments, ImplicitObject::none, true);
     pop_scope();
     if (done) {
@@ -2727,12 +2739,12 @@ class Gen {
     return openmp_range(initial, bound, loop);
   }
 
-  void openmp_submit_taskloop(const ast::OpenMpTaskloopBody& taskloop, OpenMpRange range, Place environment,
-                              ast::EntityId submit, std::span<const ValueId> arguments) {
+  void openmp_submit_taskloop(const ast::OpenMpTaskloopControl& control, OpenMpRange range,
+                              Place environment, ast::EntityId submit, std::span<const ValueId> arguments) {
     const auto wide = facts_.ptrdiff_type();
     const auto integer = facts_.int_type();
-    const auto request = taskloop.requested_tasks ? int_constant(wide, taskloop.requested_tasks)
-        : pure(ir::Op::iconv, wide, {*call_fn(taskloop.threads, integer, {})});
+    const auto request = control.requested_tasks ? int_constant(wide, control.requested_tasks)
+        : pure(ir::Op::iconv, wide, {*call_fn(control.threads, integer, {})});
     const auto count = pure(ir::Op::select, wide, {openmp_less(range.count, request), range.count, request});
     const auto length = arith(ast::BinaryOp::div, wide, range.count, count);
     const auto remainder = arith(ast::BinaryOp::rem, wide, range.count, count);
@@ -3147,7 +3159,8 @@ class Gen {
         slots_[local] = object;
       }
       if (taskloop) {
-        const auto loop = get<ast::OpenMpLoop>(child(body, taskloop->loop));
+        const auto controls = child(body, taskloop->control);
+        const auto loop = get<ast::OpenMpLoop>(child(controls, get<ast::OpenMpTaskloopControl>(controls).loop));
         const auto wide = facts_.ptrdiff_type();
         const auto induction = openmp_scalar_slot(loop.induction, integer);
         const auto begin = load(openmp_task_slot(environment, 0, wide));
