@@ -4075,6 +4075,8 @@ public:
     std::optional<CoroutineFunction> coroutine_function;
     std::optional<u32> first_return;
     u32 handler_depth = 0;
+    u32 last_await_at = ~0u;  // the enclosing body's, restored when the lambda closes
+    lex::Tk last_await_keyword = lex::Tk::kw_co_await;
     NodeId pending_result = NodeId::none;  // the checked functional cast at the current return
     bool polymorphic_result = false;
     u32 no_return_deduction = 0;
@@ -4367,6 +4369,8 @@ public:
     coroutine_function = std::move(fr.coroutine_function);
     first_return_ = fr.first_return;
     handler_depth = fr.handler_depth;
+    last_await_at = fr.last_await_at;
+    last_await_keyword = fr.last_await_keyword;
     no_return_deduction = fr.no_return_deduction;
     loop_depth = fr.loop_depth;
     template_scopes = std::move(fr.outer_scopes);
