@@ -20,6 +20,27 @@ What is true of the code today. Work in progress and its owners are tracked in
 - The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
   implementation choices, and the remaining OpenMP 6.1 work under #2723.
 
+## Coroutines: exceptions (#318, slice 6, 2026-12-06)
+
+- On x86-64 and AArch64 Linux a coroutine's body runs inside the replacement body's handler
+  ([dcl.fct.def.coroutine]/5): an exception after the initial await resumes reaches
+  `promise.unhandled_exception()`, after the objects created since are destroyed, and the
+  coroutine goes on to its final suspend point. `initial-await-resume-called` is a flag in the
+  frame. Before it is set the handler rethrows: the ramp destroys the returned object, the
+  promise and the parameter copies, newest first ([except.ctor]/2), and frees the frame, as it
+  does when a copy's or the promise's construction or `get_return_object()` throws.
+- An exception that leaves `unhandled_exception()` suspends the coroutine at a final suspend
+  point of its own (`coro.suspend_unwind`, /14): the resumer gets it, `done()` is true and
+  `destroy()` ends the frame. A noexcept coroutine terminates only when the exception leaves
+  the ramp. Clang 23 frees the frame in the ramp's case (#2607), terminates in a noexcept
+  coroutine's resumption and runs the handler before destroying the initial awaiter; ycxx
+  follows the draft and GCC in every mode (docs/compatibility.toml, `coroutine-exceptions`).
+- `coro.start` has an unwind edge, the ramp's pads read the flag, and `lower` keeps an invoke's
+  normal block in its block's run: values flow between them directly and a save window goes on
+  into it. Try blocks, function-try-blocks and `throw;` work inside coroutine bodies.
+- A coroutine whose exceptions would need cleanup the landing pads cannot express is generated
+  as before, without pads: an exception in it terminates. arm64 Darwin waits for #1930.
+
 ## Coroutines: co_yield, lambdas and templates (#318, slice 5, 2026-12-05)
 
 - `co_yield e` is `co_await promise.yield_value(e)` without `await_transform`; a braced list is
@@ -51,8 +72,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   `tail_call_ind`, so a chain of a million transfers runs in constant stack.
 - Frames interoperate with GCC's and Clang's: `own/coroutines/interop.run.cpp` resumes ycxx
   frames from Clang code and back through a chain of 200,000 mixed links.
-- Not yet: exceptions in a coroutine terminate, and its locals get no unwind cleanup (slice 6,
-  after #2608); a promise's own `operator new` (#293, `promise-allocation.run.cpp` XFAIL).
+- Slice 6 above adds exceptions; a promise's own `operator new` waits for #293
+  (`promise-allocation.run.cpp` XFAIL).
 
 ## Coroutine definitions: the front end (#318, slice 2, 2026-12-05)
 

@@ -494,7 +494,11 @@ member functions, function templates, lambdas and generic lambdas, with:
 - `await_suspend` returning `void`, `bool` or a `coroutine_handle`, the last a guaranteed tail
   call, so symmetric transfer runs in constant stack;
 - the global `operator new` and `operator delete` for the frame;
-- frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
+- frames that GCC- and Clang-compiled code resumes and destroys, and the reverse;
+- exceptions, on Linux: one in the body reaches `promise.unhandled_exception()`, one before the
+  initial await resumes leaves the call after the frame is destroyed, and one that leaves
+  `unhandled_exception()` reaches the resumer with the coroutine suspended at its final suspend
+  point. Try blocks and function-try-blocks work in coroutine bodies.
 
 A lambda's closure is passed to its promise's constructor, as the draft says and GCC does;
 `-fcompat=clang` leaves it out, as Clang does.
@@ -502,7 +506,7 @@ A lambda's closure is passed to its promise's constructor, as the draft says and
 Not yet: a function parameter pack among a coroutine's parameters
 ([#2685](https://github.com/yrashk/ycxx/issues/2685)); a promise's own `operator new`
 ([#293](https://github.com/yrashk/ycxx/issues/293)), which `std::generator` needs; exceptions
-inside a coroutine, which terminate for now.
+inside a coroutine on macOS, which terminate ([#1930](https://github.com/yrashk/ycxx/issues/1930)).
 
 ## Casts and conversions
 

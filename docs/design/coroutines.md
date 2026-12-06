@@ -97,9 +97,11 @@ irgen emits one unsplit L1 function per coroutine, and `lower` splits it into:
 
 After the `await_suspend` call of a suspend point, nothing reads or writes the frame
 ([expr.await]/5: the coroutine may already be resumed or destroyed), and the ramp never touches
-the frame after it starts the body. `lower` checks these invariants and never repairs them.
-A save window is the nodes from `coro.save` to the end of its block, in the order the L1
-builder schedules them by dataflow. A pure value that does not depend on the window's state may
+the frame after it starts the body, except on `coro.start`'s unwind edge (Exceptions below).
+`lower` checks these invariants and never repairs them. A save window is the nodes from
+`coro.save` to the end of its block's run (an invoke's normal block goes on with the invoke's),
+in the order the L1 builder schedules them by dataflow. A pure value that does not depend on the
+window's state may
 come before `coro.save`; it then reaches the frame before the suspension, which is allowed. A
 value the window computes from its state (the `await_suspend` call's result, say) is not used
 after the suspend point.
@@ -113,10 +115,52 @@ Symmetric transfer is a guaranteed tail call on every target at every optimizati
 
 ## Exceptions
 
-The replacement body's handler uses irgen's try-block path. When `unhandled_exception()`
-rethrows, the frame stays suspended at its final suspend point in every mode: the draft's and
-GCC's behaviour. Clang instead frees the frame during the ramp's first run (#2607). Exceptions in
-coroutine bodies wait for #2608 and, on arm64 Darwin, for #1930.
+On Linux, where the unit has the handler runtime (`FunctionInput::catches`), irgen gives the
+body the replacement body's handler ([dcl.fct.def.coroutine]/5) through its try-block path:
+
+```
+try { co_await promise.initial_suspend(); function-body }
+catch (...) { if (!initial-await-resume-called) throw; promise.unhandled_exception(); }
+```
+
+- `initial-await-resume-called` is a `bool` the ramp allocates and clears before `coro.start`;
+  the body uses it, so it is a frame object. The initial await sets it just before its
+  `await_resume`.
+- An exception before that point can only arise while the ramp runs the body for the first
+  time. The handler rethrows it through the catch's end, out of the resume function, leaving the
+  frame's objects alive. `coro.start`'s third successor is its unwind edge: the ramp destroys the
+  returned object (or the kept `get_return_object()` result), then, when the flag is still
+  false, the promise and the copies, and frees the frame. That is the reverse order of their
+  construction ([except.ctor]/2), as GCC and Clang do.
+- An exception from the copies' or the promise's construction or from `get_return_object()`
+  goes through the ramp's pads, which destroy what was built and free the frame.
+- An exception that leaves `unhandled_exception()` goes, through the catch's end, to
+  `coro.suspend_unwind`: a final suspend point of its own (/14). `coro.save` stores its index and
+  nulls the resume word, so `done()` is true; the exception goes on to the resumer
+  (`_Unwind_Resume`); its one successor is where `destroy()` continues, ending the frame's
+  objects and freeing it. Resuming it is undefined, so it has no resume target.
+- The suspend points' destroy successors are outside the handler: destroying a coroutine
+  transfers control out of it (/11).
+- A noexcept coroutine's `noexcept` is the ramp's: an exception that leaves the ramp terminates,
+  one that reaches a resumer does not. The resume and destroy functions let an exception
+  through.
+
+The draft and GCC keep the frame alive when `unhandled_exception()` throws during the ramp; ycxx
+does so in every mode, while Clang frees it (#2607). Clang also terminates in a noexcept
+coroutine's resumption and runs the handler before it destroys the initial awaiter's temporary;
+ycxx follows the draft there too (docs/compatibility.toml, `coroutine-exceptions`).
+
+`lower` treats an invoke's normal block, entered from the invoke alone, as part of its block's
+run: values flow between them directly instead of through frame slots, and a save window goes on
+into it, so an `await_suspend` that may throw keeps the window's rules. The pads lowered between
+a run's blocks reload what they use for themselves, so a later block of the run takes back the
+L2 values its run's earlier blocks defined. A handler's exception (`!exn`) used in another run
+gets a frame slot like any pointer. The resume function puts the selector slot of the body's
+class handlers in its entry.
+
+A coroutine whose exceptions would need cleanup the pads cannot express is generated without
+them, as before slice 6: an exception in it terminates. So is every coroutine on arm64 Darwin,
+until #1930.
 
 ## Slices
 

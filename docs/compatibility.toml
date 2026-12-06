@@ -3307,6 +3307,37 @@ clang_observed = "Clang 23 runs the million-link chain at -O0 and -O2."
 evidence = ["tests/own/coroutines/transfer-chain.run.cpp", "tests/own/coroutines/interop.run.cpp"]
 
 [[divergence]]
+id = "coroutine-unhandled-exception-ramp"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[dcl.fct.def.coroutine]/5, /14, #2607, #318"
+prior = "An exception in a coroutine terminated."
+spec = "When promise.unhandled_exception() exits via an exception while the ramp runs the coroutine for the first time, the coroutine is suspended at a final suspend point: the returned object is destroyed, the frame stays alive with done() true, and the exception reaches the caller."
+gcc = "Same as spec."
+clang = "Same as spec. Emulating Clang waits for the decision on #2607."
+gcc_observed = "GCC 16.2 keeps the frame and the promise alive; destroy() through a saved handle frees them later."
+clang_observed = "Clang 23.1.6 also destroys the promise and frees the frame, so a return type whose destructor calls destroy() frees it twice."
+example = '''
+struct E { struct promise_type { E get_return_object(); std::suspend_never initial_suspend();
+  std::suspend_always final_suspend() noexcept; void return_void(); void unhandled_exception() { throw; } }; };
+E f() { throw 1; co_return; }  // spec, gcc: the frame stays, suspended at its final suspend point; clang: freed
+'''
+evidence = ["tests/own/coroutines/exceptions-divergent.run.cpp"]
+
+[[divergence]]
+id = "coroutine-exceptions"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.fct.def.coroutine]/5, /14, [except.ctor]/1, [except.spec], #318"
+prior = "An exception in a coroutine terminated."
+spec = "An exception from the initial await's await_resume destroys the awaiter, a temporary of the try block's full-expression, before the replacement body's handler calls unhandled_exception(). A noexcept coroutine's noexcept is the ramp's: an exception that leaves unhandled_exception() after the first suspension reaches the resumer."
+gcc = "Same as spec."
+clang = "Same as spec, a shared policy: the draft specifies both."
+gcc_observed = "GCC 16.2 destroys the initial awaiter first and lets the exception reach a noexcept coroutine's resumer."
+clang_observed = "Clang 23.1.6 calls unhandled_exception() before it destroys the initial awaiter, and calls std::terminate when an exception leaves a noexcept coroutine's resumption."
+evidence = ["tests/own/coroutines/exceptions-divergent.run.cpp", "tests/own/coroutines/noexcept-unhandled.run.cpp"]
+
+[[divergence]]
 id = "gnu-empty-throw-specification"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
