@@ -4124,3 +4124,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   with sequentially consistent failure. Add a separate publication witness whose acquire
   ordering comes from a failed comparison.
   - Learned on #2823.
+
+- **Firstprivate copies use the encountering task's value.** Snapshot referenced items
+  before launching the team, then initialize separate objects from the snapshots. Check
+  private addresses while their lifetimes overlap and check the enclosing values through
+  aliases established before the region.
+  - Learned on #2826.
