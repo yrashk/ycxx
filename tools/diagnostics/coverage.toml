@@ -261,12 +261,15 @@ anchors = ["src/lex/diag.cppm:118:3 LexDiag-warning", "src/pp/unit.cppm:1214:63 
 inapplicable = { lsp = "The editor requests syntax checking. These surface checks use standalone preprocessing." }
 
 [[route.verification]]
-commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
+commit = "d71de16b50dee3ddbe151d299ff4167401ae820b"
 regression = "tests/daemon/macro_diagnostics.py"
 assertions = [
     "warning = check_json([*flags, warnings], 0, [])",
     "assert traced[:2] == reference[:2] and final['exit_status'] == status, final",
-    "assert trace.read_until(lambda out: b'the build has ended' in out and b'0 events' in out, timeout=15)",
+    "rows = [row.strip() for row in plain_lines(Tui.frame_of(out))]",
+    "and any('the build has ended' in row for row in rows)",
+    "and any(row.startswith('0 events,') for row in rows)",
+    "assert trace.read_until(completed_without_events, timeout=15), plain_lines(trace.last_frame())",
     "assert restored and b'\\x1b[1;33mwarning\\x1b[0m: configuration notice' in output, output",
 ]
 surfaces = ["terminal", "json", "interactive"]
