@@ -698,7 +698,7 @@ anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project
 inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
 
 [[route.verification]]
-commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
+commit = "ff3235ca428d8db05bfc26977fc821f050d9c708"
 regression = "tests/daemon/project_build.py"
 assertions = [
     ''''control character 0x01 inside a quoted string'''',
@@ -716,7 +716,7 @@ anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project
 inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
 
 [[route.verification]]
-commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
+commit = "ff3235ca428d8db05bfc26977fc821f050d9c708"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''check_syntax_surfaces('line break inside a quoted name', line_break, {''',
@@ -733,7 +733,7 @@ anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project
 inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
 
 [[route.verification]]
-commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
+commit = "ff3235ca428d8db05bfc26977fc821f050d9c708"
 regression = "tests/daemon/project_build.py"
 assertions = [
     ''''tab inside a quoted string'''',
@@ -751,7 +751,7 @@ anchors = ["src/project_build/manifest.cppm:213:26 build-manifest", "src/project
 inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
 
 [[route.verification]]
-commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
+commit = "ff3235ca428d8db05bfc26977fc821f050d9c708"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''check_syntax_surfaces('bad name', expected_point, {''',
@@ -768,7 +768,7 @@ anchors = ["src/project_build/manifest.cppm:205:22 build-manifest", "src/project
 inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
 
 [[route.verification]]
-commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
+commit = "ff3235ca428d8db05bfc26977fc821f050d9c708"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''check_syntax_surfaces('missing assignment delimiter', assignment, {''',
@@ -785,7 +785,7 @@ anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project
 inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
 
 [[route.verification]]
-commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
+commit = "ff3235ca428d8db05bfc26977fc821f050d9c708"
 regression = "tests/daemon/project_build.py"
 assertions = [
     ''''control character 0x01 inside a quoted string'''',
@@ -802,7 +802,7 @@ anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project
 inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
 
 [[route.verification]]
-commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
+commit = "ff3235ca428d8db05bfc26977fc821f050d9c708"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''check_views(line_break)''',
@@ -818,7 +818,7 @@ anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project
 inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
 
 [[route.verification]]
-commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
+commit = "ff3235ca428d8db05bfc26977fc821f050d9c708"
 regression = "tests/daemon/project_build.py"
 assertions = [
     ''''tab inside a quoted string'''',
@@ -835,7 +835,7 @@ anchors = ["src/project_build/manifest.cppm:213:26 build-manifest", "src/project
 inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
 
 [[route.verification]]
-commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
+commit = "ff3235ca428d8db05bfc26977fc821f050d9c708"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''check_views(expected_point)''',
@@ -851,7 +851,7 @@ anchors = ["src/project_build/manifest.cppm:205:22 build-manifest", "src/project
 inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
 
 [[route.verification]]
-commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
+commit = "ff3235ca428d8db05bfc26977fc821f050d9c708"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''check_views(assignment)''',
