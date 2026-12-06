@@ -10,6 +10,7 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime",
+    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:8:49 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
@@ -1875,6 +1876,45 @@ commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
 regression = "tests/unit/pipeline/policies_package.py"
 assertion = '''(("unwind", "with", "a", "live", "linear", "variant", "arm", "open"), 0,'''
 surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.budget.positive_maximum"
+anchors = ["packages/ycxx-policies/include/ycxx/effects/runtime.hpp:8:49 policy-package-constraint"]
+
+[[route.verification]]
+commit = "a895f4b5f70ad781640cdb6d8743171285e7b6ae"
+regression = "tests/unit/pipeline/policies_runtime_budget.py"
+assertions = [
+    '''static_assert(CanNameRuntimeBudget<1>);''',
+    '''static_assert(!CanNameRuntimeBudget<0>);''',
+    '''assert "Maximum > 0" in rejected.stderr and "Maximum = 0" in rejected.stderr, rejected''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "a895f4b5f70ad781640cdb6d8743171285e7b6ae"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_runtime_budget_constraint(env)''',
+    """constraint = 'Maximum > 0'""",
+    """binding = 'this specialization supplies Maximum = 0'""",
+    '''assert origin['errors'] == result['diagnostics'] == report.decode(), (origin, result)''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored''',
+    '''assert value == {'location': {'uri': unit.as_uri(), 'range': diagnostic['range']}, 'message': binding}, value''',
+    '''assert editor.diagnostics(unit, 2, 'a positive runtime budget') == []''',
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "36db40f5f0aabe3b27b9f49626569010e5669e45"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    ''''TuFront' in rows''',
+    '''and any('8 | template<class Tag, unsigned long long Maximum> requires (Maximum > 0)' == rows[i]''',
+    '''and any('this specialization supplies Maximum = 0' in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and rejected_budget_visible(out), timeout=15)''',
+]
+surfaces = ["interactive"]
 
 [[route]]
 name = "policy.package.runtime.effect_budget"
