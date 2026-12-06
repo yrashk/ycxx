@@ -1,3 +1,5 @@
+// CHECKS: a-v evaluated s
+#include "../coverage-checks.h"
 // #340: a static data member template named through an object, `object.v<args>` and
 // `pointer->v<args>`, whose object expression is evaluated and discarded ([expr.ref]/2,
 // [temp.mem]); and initializers with lambdas, whose closure types the member template's
@@ -21,11 +23,22 @@ A& object() {
   return a;
 }
 static_assert(S<int>::sq<long> == 64 && N::sq<int> == 16);
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   A a;
   A* p = &a;
-  if (a.v<int> + p->v<char> != 5) return 1;
+  checks.fail_if("a-v", (a.v<int> + p->v<char> != 5) ? true : false);
   object().n<long> = 3;
-  if (evaluated != 1 || A::n<long> != 3 || p->n<long> != 3) return 2;
-  return S<int>::f<long>(2) == 3 ? 0 : 3;
+  checks.fail_if("evaluated", (evaluated != 1 || A::n<long> != 3 || p->n<long> != 3) ? true : false);
+  const int final_status = S<int>::f<long>(2) == 3 ? 0 : 3;
+  checks.check("s", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

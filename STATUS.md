@@ -575,6 +575,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   incremental (format and hook). Fail-fast state, `--fast`, tiers, failed-first, duration
   sharding, affected-test hook. A smoke suite of each kind passes with Clang and GCC as the
   compiler under test; ycxx runs what `tests/features/ycxx.txt` lists.
+  Grouped runtime fixtures report named, host-aware results from one execution (#2712).
+  The feature inventory reads the same suite reports used by CI, including expected
+  failures for individual observations.
 - Incremental == cold (#19): ycxx's `.incr` side is a private resident daemon per test, with each
   request repeated (no engine cell may execute) and each edit costing no more than a fresh
   daemon; `tools/incr-fuzz` (random token edits, `-fsyntax-only`, delta-minimized `.incr`
@@ -7172,8 +7175,11 @@ values, end to end; results match Clang's bit for bit.
 - `_Float16` is a typedef-name the implementation declares for `Builtin::float16` where the
   target has binary16, beside `__int128_t`, so the macOS SDK's `math.h` declarations of it
   parse. Exact-match overloads on it resolve, and symbols spell it `DF16_` (#351).
-- Not yet: the extended floating-point types' values and conversions (#351), floating
-  non-type template parameters (#317), `-ffast-math`-style options, and `<cmath>` (#349).
+- Extended binary32 and binary64 values use distinct builtin types in spec and GCC modes. Their
+  suffixes round directly in the named format, `<stdfloat>` exposes both aliases, and ordinary
+  function symbols encode them as `DF32_` and `DF64_`. Coverage is under `tests/own/extended-floating`.
+- Not yet: binary16 values and conversions, bfloat16 and binary128 (#351), floating non-type
+  template parameters (#317), `-ffast-math`-style options, and `<cmath>` (#349).
 
 ## Generic lambdas, θ step 3 (#281, 2026-11-19)
 

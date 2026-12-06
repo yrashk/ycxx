@@ -1,3 +1,5 @@
+// CHECKS: at-least bytes aligned both peer
+#include "../coverage-checks.h"
 // #209: function templates whose signatures hold a value-dependent conditional template argument
 // with dependent alternatives, mangled `X qu <condition> <then> <else> E` (Itanium C++ ABI
 // §5.1.6): a template parameter, a named variable `L_Z <encoding> E`, `sizeof(T)` (`st <type>`)
@@ -19,10 +21,21 @@ template <class T, size_t E> sp<T, (E < 4 && sizeof(T) > 1 ? 1 : 2)> both(sp<T, 
 
 int peer();
 
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("at-least", (at_least(sp<int, 1>{}).extent != 2 || at_least(sp<int, 9>{}).extent != 9) ? true : false);
+  checks.fail_if("bytes", (bytes(sp<int, 3>{}).extent != 12 || bytes(sp<int, dynamic_extent>{}).extent != dynamic_extent) ? true : false);
+  checks.fail_if("aligned", (aligned(sp<double, 1>{}).extent != alignof(double) || aligned(sp<double, 0>{}).extent != dynamic_extent) ? true : false);
+  checks.fail_if("both", (both(sp<short, 2>{}).extent != 1 || both(sp<char, 2>{}).extent != 2) ? true : false);
+  const int final_status = peer();
+  checks.check("peer", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (at_least(sp<int, 1>{}).extent != 2 || at_least(sp<int, 9>{}).extent != 9) return 1;
-  if (bytes(sp<int, 3>{}).extent != 12 || bytes(sp<int, dynamic_extent>{}).extent != dynamic_extent) return 2;
-  if (aligned(sp<double, 1>{}).extent != alignof(double) || aligned(sp<double, 0>{}).extent != dynamic_extent) return 3;
-  if (both(sp<short, 2>{}).extent != 1 || both(sp<char, 2>{}).extent != 2) return 4;
-  return peer();
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

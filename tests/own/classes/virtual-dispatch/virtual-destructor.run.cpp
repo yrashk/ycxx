@@ -1,3 +1,5 @@
+// CHECKS: trace-21 l-id trace-21-2 r-id-5 trace-321 r-id-1 trace-7 r-id-2 trace-8 trace-1
+#include "../../coverage-checks.h"
 // #309 [class.dtor], [class.virtual]: destroying a derived automatic object runs the derived
 // destructor body, then the base's; an implicit destructor overrides a virtual base destructor;
 // `virtual ~B() = default;`, `virtual ~B() {}`, and an out-of-class `B::~B() {}`.
@@ -44,27 +46,36 @@ struct FromBraced : Braced {
   ~FromBraced() { trace = trace * 10 + 8; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<10>;
+
+static int exercise(Coverage& checks) {
   { Middle m; }
-  if (trace != 21) return 1;
+  checks.fail_if("trace-21", (trace != 21) ? true : false);
   trace = 0;
-  { Leaf l; if (l.id() != 5) return 2; }
-  if (trace != 21) return 3;
+  { Leaf l; checks.fail_if("l-id", (l.id() != 5) ? true : false); }
+  checks.fail_if("trace-21-2", (trace != 21) ? true : false);
   trace = 0;
   {
     Last x;
     OutOfClass& r = x;
-    if (r.id() != 5) return 4;
+    checks.fail_if("r-id-5", (r.id() != 5) ? true : false);
   }
-  if (trace != 321) return 5;
+  checks.fail_if("trace-321", (trace != 321) ? true : false);
   trace = 0;
-  { FromDefaulted d; Defaulted& r = d; if (r.id() != 1) return 6; }
-  if (trace != 7) return 7;
+  { FromDefaulted d; Defaulted& r = d; checks.fail_if("r-id-1", (r.id() != 1) ? true : false); }
+  checks.fail_if("trace-7", (trace != 7) ? true : false);
   trace = 0;
-  { FromBraced b; Braced& r = b; if (r.id() != 2) return 8; }
-  if (trace != 8) return 9;
+  { FromBraced b; Braced& r = b; checks.fail_if("r-id-2", (r.id() != 2) ? true : false); }
+  checks.fail_if("trace-8", (trace != 8) ? true : false);
   trace = 0;
   { OutOfClass o; }
-  if (trace != 1) return 10;
+  checks.fail_if("trace-1", (trace != 1) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

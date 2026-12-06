@@ -1,3 +1,6 @@
+// CHECKS: e-code-7 a-allocations-1 e-code-8 evaluations kept a-allocations-5 usual-released-1
+// CHECKS: usual-released-2
+#include "../coverage-checks.h"
 // #1135 [expr.new]/28: when the initialization of a new-expression's object exits by an exception,
 // the deallocation function matching its allocation function releases the storage before the
 // exception propagates. A placement function receives the storage and the new-placement's
@@ -68,31 +71,32 @@ int tag(int t) {
   return t;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   Arena a{};
   // A scalar placement new: the storage and the placement argument.
   try {
     new (a, 1) int(boom(7));
     return 1;
   } catch (const Failure& e) {
-    if (e.code != 7) return 2;
+    checks.fail_if("e-code-7", (e.code != 7) ? true : false);
   }
-  if (a.allocations != 1 || a.released != 1 || a.last != a.storage + 16 || a.last_tag != 1) return 3;
+  checks.fail_if("a-allocations-1", (a.allocations != 1 || a.released != 1 || a.last != a.storage + 16 || a.last_tag != 1) ? true : false);
 
   // A class: its constructor throws; the placement argument is evaluated once.
   try {
     new (a, tag(2)) S(8);
     return 4;
   } catch (const Failure& e) {
-    if (e.code != 8) return 5;
+    checks.fail_if("e-code-8", (e.code != 8) ? true : false);
   }
-  if (evaluations != 1 || a.allocations != 2 || a.released != 2 || a.last != a.storage + 32 || a.last_tag != 2)
-    return 6;
+  checks.fail_if("evaluations", (evaluations != 1 || a.allocations != 2 || a.released != 2 || a.last != a.storage + 32 || a.last_tag != 2) ? true : false);
 
   // Completed initializations keep their storage.
   int* kept = new (a, 3) int(boom(0));
   S* object = new (a, 0) S(0);
-  if (*kept != 5 || object->v != 5 || a.released != 2) return 7;
+  checks.fail_if("kept", (*kept != 5 || object->v != 5 || a.released != 2) ? true : false);
 
   // No matching placement deallocation function: nothing is released.
   try {
@@ -100,7 +104,7 @@ int main() {
     return 8;
   } catch (const Failure&) {
   }
-  if (a.allocations != 5 || a.released != 2) return 9;
+  checks.fail_if("a-allocations-5", (a.allocations != 5 || a.released != 2) ? true : false);
 
   // Reusing storage releases nothing.
   int raw = 0;
@@ -116,12 +120,19 @@ int main() {
     return 11;
   } catch (const Failure&) {
   }
-  if (usual_released != 1 || usual_size != sizeof(int) || !usual_last) return 12;
+  checks.fail_if("usual-released-1", (usual_released != 1 || usual_size != sizeof(int) || !usual_last) ? true : false);
   try {
     new S(12);
     return 13;
   } catch (const Failure&) {
   }
-  if (usual_released != 2 || usual_size != sizeof(S)) return 14;
+  checks.fail_if("usual-released-2", (usual_released != 2 || usual_size != sizeof(S)) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

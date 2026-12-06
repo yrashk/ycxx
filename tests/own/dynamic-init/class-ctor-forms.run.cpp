@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: constructor-initialization-forms destructor-calls
 // ι (#94), spec-only: namespace-scope class objects with user-provided constructors, in the forms
 // `S s;`, `S s(1, 2);`, `S s = S(3);` and `S s{4};`, are constructed before main in the order of
 // their definitions ([basic.start.dynamic], [dcl.init.general], [class.ctor]); `S(3)` initializes

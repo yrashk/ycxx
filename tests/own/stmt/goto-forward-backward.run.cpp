@@ -1,3 +1,6 @@
+// CHECKS: forward-1 forward-negative-1 backward out-of-blocks into-block-5 into-block-105
+// CHECKS: skips-code
+#include "../coverage-checks.h"
 // #337 (ι): goto transfers control to a labelled statement before or after it in the function
 // ([stmt.goto], [stmt.label]); labels have function scope, so a goto may name a label defined
 // later and may jump into and out of nested blocks.
@@ -54,13 +57,22 @@ later:
   return 0;
 }
 
-int main() {
-  if (forward(5) != 1) return 1;
-  if (forward(-5) != -1) return 2;
-  if (backward() != 4) return 3;
-  if (out_of_blocks() != 26) return 4;
-  if (into_block(1) != 5) return 5;
-  if (into_block(0) != 105) return 6;
-  if (skips_code() != 0) return 7;
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("forward-1", (forward(5) != 1) ? true : false);
+  checks.fail_if("forward-negative-1", (forward(-5) != -1) ? true : false);
+  checks.fail_if("backward", (backward() != 4) ? true : false);
+  checks.fail_if("out-of-blocks", (out_of_blocks() != 26) ? true : false);
+  checks.fail_if("into-block-5", (into_block(1) != 5) ? true : false);
+  checks.fail_if("into-block-105", (into_block(0) != 105) ? true : false);
+  checks.fail_if("skips-code", (skips_code() != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

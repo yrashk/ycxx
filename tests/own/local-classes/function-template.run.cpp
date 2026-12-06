@@ -1,3 +1,6 @@
+// CHECKS: int-instantiation double-instantiation distinct-instantiations same-instantiation
+// CHECKS: dependent-int-member dependent-double-member char-layout long-long-layout
+#include "../coverage-checks.h"
 // Local classes (#117), spec-only: a local class in a function template is instantiated with the
 // function; each specialization has its own distinct local class, which can use the template
 // parameter for a member type ([temp.inst], [temp.local], [class.local]).
@@ -17,16 +20,25 @@ template <class T> int size_of_local() {
   return sizeof(L);
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+int exercise(Coverage& checks) {
   auto i = make(21);
   auto d = make(1.5);
-  if (i.twice() != 42) return 1;
-  if (d.twice() != 3.0) return 2;
-  if (same<decltype(i), decltype(d)>::value) return 3;
-  if (!same<decltype(i), decltype(make(7))>::value) return 4;
-  if (!same<decltype(i.value), int>::value) return 5;
-  if (!same<decltype(d.value), double>::value) return 6;
-  if (size_of_local<char>() != 2) return 7;
-  if (size_of_local<long long>() != 2 * sizeof(long long)) return 8;
+  checks.check("int-instantiation", !(i.twice() != 42));
+  checks.check("double-instantiation", !(d.twice() != 3.0));
+  checks.check("distinct-instantiations", !(same<decltype(i), decltype(d)>::value));
+  checks.check("same-instantiation", !(!same<decltype(i), decltype(make(7))>::value));
+  checks.check("dependent-int-member", !(!same<decltype(i.value), int>::value));
+  checks.check("dependent-double-member", !(!same<decltype(d.value), double>::value));
+  checks.check("char-layout", !(size_of_local<char>() != 2));
+  checks.check("long-long-layout", !(size_of_local<long long>() != 2 * sizeof(long long)));
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: scaled-15 scaled-10 add-8 add-1
+#include "../coverage-checks.h"
 // [temp.friend]/1, [class.friend]/6-7: a friend function template defined in a class, or in a
 // class template, is a function template of the class's namespace that only argument-dependent
 // lookup finds; its specializations are deduced and instantiated as any function template's.
@@ -27,12 +29,21 @@ public:
 static_assert(scaled(ops::Meter(3), 2) == 6);
 static_assert(add(ops::Box<int>(4), 1L) == 5);
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
     ops::Meter m(5);
-    if (scaled(m, 3) != 15) return 1;
-    if (scaled(m, 2.0) != 10) return 2;
+    checks.fail_if("scaled-15", (scaled(m, 3) != 15) ? true : false);
+    checks.fail_if("scaled-10", (scaled(m, 2.0) != 10) ? true : false);
     ops::Box<long> b(7);
-    if (add(b, 1) != 8) return 3;
-    if (add(ops::Box<int>(1), 'a' - 'a') != 1) return 4;
+    checks.fail_if("add-8", (add(b, 1) != 8) ? true : false);
+    checks.fail_if("add-1", (add(ops::Box<int>(1), 'a' - 'a') != 1) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

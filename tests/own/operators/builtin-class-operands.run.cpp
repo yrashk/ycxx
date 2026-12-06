@@ -1,3 +1,5 @@
+// CHECKS: r-value d c-value
+#include "../coverage-checks.h"
 // #2392: with no operator function selected, a class operand reaches a built-in arithmetic,
 // comparison, bitwise or shift operator through its conversion function ([over.match.oper]/3.3,
 // /11; [over.built]/13, /17). The candidate's parameters are promoted types, so the operand is
@@ -39,8 +41,20 @@ template <class T> concept wrapper_like = bc<T() == T::value>::value;
 static_assert(wrapper_like<W>);
 static_assert(!wrapper_like<C>);
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   R r;
   C c{27};
-  return r * 2 == 8 && D() - 9 == 0 && c == 27 ? 0 : 1;
+  checks.check("r-value", bool(r * 2 == 8));
+  checks.check("d", bool(D() - 9 == 0));
+  checks.check("c-value", bool(c == 27));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

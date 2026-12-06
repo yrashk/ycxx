@@ -1,3 +1,5 @@
+// CHECKS: call-all-1 call-all-2 call-all-2-2 b-plain d-plain p-plain
+#include "../../coverage-checks.h"
 // #309 [class.virtual], [class.mfct]: virtual member functions defined out of class (the first
 // non-inline, non-pure one is the key function), mixed with inline ones, and overriders defined
 // out of class.
@@ -29,16 +31,25 @@ int MoreDerived::other() { return 300 + Base::other(); }
 
 int call_all(Base& b) { return b.inline_first() + b.key() + b.other(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   Base b;
   Derived d;
   MoreDerived m;
-  if (call_all(b) != 1 + 10 + 110) return 1;
-  if (call_all(d) != 2 + 20 + 120) return 2;
-  if (call_all(m) != 2 + 20 + 420) return 3;
-  if (b.plain() != 11) return 4;
-  if (d.plain() != 22) return 5;
+  checks.fail_if("call-all-1", (call_all(b) != 1 + 10 + 110) ? true : false);
+  checks.fail_if("call-all-2", (call_all(d) != 2 + 20 + 120) ? true : false);
+  checks.fail_if("call-all-2-2", (call_all(m) != 2 + 20 + 420) ? true : false);
+  checks.fail_if("b-plain", (b.plain() != 11) ? true : false);
+  checks.fail_if("d-plain", (d.plain() != 22) ? true : false);
   Base* p = &m;
-  if (p->plain() != 22) return 6;
+  checks.fail_if("p-plain", (p->plain() != 22) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

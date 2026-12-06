@@ -1,3 +1,5 @@
+// CHECKS: plus two c-g spec-nonnull
+#include "../coverage-checks.h"
 // What the review of #338 found: lambdas in declarations combined with argument-dependent lookup,
 // operators, folds, captures, function templates, later declarations and complete-class contexts.
 template <class F>
@@ -86,11 +88,22 @@ constexpr auto spec<int> = [](int) { return 40; };
 template <>
 constexpr auto spec<long> = [](int) { return 50; };
 static_assert(spec<char>(1) == 1 && spec<int>(1) == 40 && spec<long>(1) == 50);
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   int one = 1;
-  if (plus() != 6 || applied != 9 || A::p(one) != 1 || A::f() != 7 || At<int>::p(one) != 1) return 1;
-  if (two(1, 2) != 1 || two(1) != 0 || capturing_body(0) != 1) return 2;
+  checks.fail_if("plus", (plus() != 6 || applied != 9 || A::p(one) != 1 || A::f() != 7 || At<int>::p(one) != 1) ? true : false);
+  checks.fail_if("two", (two(1, 2) != 1 || two(1) != 0 || capturing_body(0) != 1) ? true : false);
   Complete c;
-  if (c.g() != 3 || pointers[0](one) != 2 || numbers[0] != 5 || c_linkage(one) != 3) return 3;
-  return spec<char*>(nullptr) == 30 && spec<int>(one) == 40 && spec<long>(one) == 50 ? 0 : 4;
+  checks.fail_if("c-g", (c.g() != 3 || pointers[0](one) != 2 || numbers[0] != 5 || c_linkage(one) != 3) ? true : false);
+  const int final_status = spec<char*>(nullptr) == 30 && spec<int>(one) == 40 && spec<long>(one) == 50 ? 0 : 4;
+  checks.check("spec-nonnull", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

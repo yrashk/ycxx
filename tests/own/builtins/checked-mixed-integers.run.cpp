@@ -1,3 +1,5 @@
+// CHECKS: all add-overflow
+#include "../coverage-checks.h"
 // #2597: the GNU checked add, subtract and multiply builtins take operands of any integral or
 // unscoped enumeration type and a pointer to any integer other than bool. They compute the exact
 // result, store it converted to the destination's type and return whether that changed it.
@@ -52,9 +54,20 @@ constexpr bool all(i64 k) {
 
 static_assert(all(0));
 
-int main(int argc, char**) {
-  if (!all(argc - 1)) return 1;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks, int argc, char**) {
+  if (checks.fail_if("all", (!all(argc - 1)) ? true : false))
+    return 1;
   volatile int stored = 0;
-  if (__builtin_add_overflow(argc, 41, &stored) || stored != 42) return 2;
+  if (checks.fail_if("add-overflow", (__builtin_add_overflow(argc, 41, &stored) || stored != 42) ? true : false))
+    return 2;
   return 0;
+}
+
+int main(int argc, char** argument_values) {
+  Coverage checks;
+  const int status = exercise(checks, argc, argument_values);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

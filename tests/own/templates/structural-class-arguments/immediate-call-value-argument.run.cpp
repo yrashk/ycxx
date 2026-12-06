@@ -1,3 +1,5 @@
+// CHECKS: sum-num twice
+#include "../../coverage-checks.h"
 // [temp.arg.nontype]/4, [temp.dep.constexpr], [expr.const], [ratio.arithmetic]: an alias template's
 // structural argument is a dependent immediate call whose explicit arguments mix types and a
 // concrete integral value, like libycxx's `__ratio_add_of<_R1, _R2, false>()`, and whose producer
@@ -39,4 +41,15 @@ static_assert(Difference::num == 1 && Difference::den == 6);
 static_assert(__is_same(Sum, Pair<5, 6>) && __is_same(Difference, Pair<1, 6>));
 static_assert(__is_same(twice<Pair<3, 4>>, Pair<6, 4>));
 
-int main() { return Sum::num - Difference::num == 4 && twice<Pair<1, 2>>::num == 2 ? 0 : 1; }
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) { checks.check("sum-num", bool(Sum::num - Difference::num == 4));
+  checks.check("twice", bool(twice<Pair<1, 2>>::num == 2));
+  return 0; }
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
+}

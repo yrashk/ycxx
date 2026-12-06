@@ -1,3 +1,7 @@
+// CHECKS: default-count default-kind explicit-kind count-with-argument all-explicit-kind
+// CHECKS: all-explicit-count default-specialization-match partial-argument-match
+// CHECKS: explicit-argument-match both-defaults combined-arguments
+#include "../coverage-checks.h"
 // ζ c2 (#88): default template arguments of a class template: Box<> takes every default, a
 // default may name an earlier parameter, an explicit argument replaces a default, and a
 // specialization named with its defaults spelt out is the same type ([temp.param], [temp.arg],
@@ -25,23 +29,32 @@ int which(Store<long, 2>&) { return 1; }
 int which(Store<int, 2>&) { return 2; }
 int which(Store<int, 5>&) { return 3; }
 
-int main() {
+using Coverage = ycxx_test::Checks<11>;
+
+static int exercise(Coverage& checks) {
   Store<> a{};
-  if (a.count() != 2) return 1;
-  if (a.kind() != 2) return 2;
+  checks.fail_if("default-count", (a.count() != 2) ? true : false);
+  checks.fail_if("default-kind", (a.kind() != 2) ? true : false);
   Store<int> b{};
-  if (b.kind() != 1) return 3;
-  if (b.count() != 2) return 4;
+  checks.fail_if("explicit-kind", (b.kind() != 1) ? true : false);
+  checks.fail_if("count-with-argument", (b.count() != 2) ? true : false);
   Store<char, 6> c{};
-  if (c.kind() != 3) return 5;
-  if (c.count() != 6) return 6;
-  if (which(a) != 1) return 7;
-  if (which(b) != 2) return 8;
+  checks.fail_if("all-explicit-kind", (c.kind() != 3) ? true : false);
+  checks.fail_if("all-explicit-count", (c.count() != 6) ? true : false);
+  checks.fail_if("default-specialization-match", (which(a) != 1) ? true : false);
+  checks.fail_if("partial-argument-match", (which(b) != 2) ? true : false);
   Store<int, 5> d{};
-  if (which(d) != 3) return 9;
+  checks.fail_if("explicit-argument-match", (which(d) != 3) ? true : false);
   Pair<int> p{1, 2};
-  if (p.kinds() != 11) return 10;
+  checks.fail_if("both-defaults", (p.kinds() != 11) ? true : false);
   Pair<char, long> q{'a', 3L};
-  if (q.kinds() != 32) return 11;
+  checks.fail_if("combined-arguments", (q.kinds() != 32) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

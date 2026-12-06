@@ -1,3 +1,7 @@
+// CHECKS: deduced-character-constructor template-constructor-with-extra-argument
+// CHECKS: template-constructor-with-leading-argument int-specialization trait-based-constructor
+// CHECKS: defaulted-declaration
+#include "../coverage-checks.h"
 // #1762: a class template's constructor with a value-dependent noexcept-specifier. The condition
 // is evaluated for each specialization when it is needed ([except.spec]/13, [temp.inst]/14), with
 // the constructor's parameters in scope ([basic.scope.param]). Each check agrees with Clang.
@@ -49,6 +53,13 @@ int main() {
   View<int> d(none);
   Traited<char> e(text);
   Holder<int> f;
-  if (a.n != 1 || b.n != 3 || c.n != 4 || d.n != 2 || e.p != text || f.v != 0) return 1;
-  return 0;
+  ycxx_test::Checks<6> checks;
+  checks.check("deduced-character-constructor", a.n == 1);
+  checks.check("template-constructor-with-extra-argument", b.n == 3);
+  checks.check("template-constructor-with-leading-argument", c.n == 4);
+  checks.check("int-specialization", d.n == 2);
+  checks.check("trait-based-constructor", e.p == text);
+  checks.check("defaulted-declaration", f.v == 0);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }

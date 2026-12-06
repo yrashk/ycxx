@@ -27,6 +27,12 @@ On macOS, comparisons and conditional expressions involving object pointers and 
 combine the pointee qualifiers. One with an unscoped enumeration and an integer promotes the
 enumeration. [#1833](https://github.com/yrashk/ycxx/issues/1833)
 
+The C++23 optional `std::float32_t` and `std::float64_t` types are available in spec and GCC
+compatibility modes. Include `<stdfloat>` for the aliases, or use `f32` and `f64` literals. These
+types work in constant expressions, arithmetic, explicit conversions and ordinary function calls.
+Their formats are binary32 and binary64. Each has its own type identity for overload resolution.
+[#351](https://github.com/yrashk/ycxx/issues/351)
+
 ## Statements
 
 On macOS, statements include:

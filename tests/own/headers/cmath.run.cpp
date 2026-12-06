@@ -1,3 +1,5 @@
+// CHECKS: int-float int-double int-30
+#include "../coverage-checks.h"
 // [c.math], [cmath.syn]: <cmath>'s functions for float, double and long double, through libycxx
 // and the C library (#1625, #1722, #2117). Each result is exact or correctly rounded.
 // PARITY: #349 x86-64 Linux compiles glibc's <math.h> since #1625, #1722 and #2117
@@ -17,9 +19,30 @@ template <class T> int check(int base) {
   return 0;
 }
 
-int main() {
-  if (int r = check<float>(10)) return r;
-  if (int r = check<double>(20)) return r;
-  if (int r = check<long double>(30)) return r;
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  if (int r = check<float>(10)) {
+    checks.check("int-float", false);
+    return r;
+  }
+  checks.check("int-float", true);
+  if (int r = check<double>(20)) {
+    checks.check("int-double", false);
+    return r;
+  }
+  checks.check("int-double", true);
+  if (int r = check<long double>(30)) {
+    checks.check("int-30", false);
+    return r;
+  }
+  checks.check("int-30", true);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

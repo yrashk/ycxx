@@ -1,3 +1,5 @@
+// CHECKS: result-payload copies rvalue-tests
+#include "../coverage-checks.h"
 // [class.spaceship]/3, [except.spec]/11
 // The nonzero test uses an lvalue. Copying the selected result can throw.
 #include "inputs/compare.hpp"
@@ -27,10 +29,22 @@ struct B {
 static_assert(!noexcept(B{1} <=> B{2}));
 static_assert(!noexcept(R(std::strong_ordering::equal) != 0));
 
-int main(int argc, char**) {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks, int argc, char**) {
     R zero = std::strong_ordering::equal;
     static_assert(noexcept(zero != 0));
 
     R result = B{argc} <=> B{argc + 1};
-    return result.payload != -1 || copies == 0 || rvalue_tests != 0;
+    checks.fail_if("result-payload", bool(result.payload != -1));
+    checks.fail_if("copies", bool(copies == 0));
+    checks.fail_if("rvalue-tests", bool(rvalue_tests != 0));
+    return 0;
+}
+
+int main(int argc, char** argument_values) {
+  Coverage checks;
+  const int status = exercise(checks, argc, argument_values);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

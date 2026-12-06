@@ -1,3 +1,5 @@
+// CHECKS: through-template through-alias implicit-overrider own-class from-middle heap nonvirtual
+#include "../coverage-checks.h"
 // #765 [class.dtor]/16: an explicit call of a virtual destructor calls the final overrider of the
 // object's dynamic type, through a template parameter or a typedef-name as through the class name.
 // EXIT: 0
@@ -78,13 +80,22 @@ int nonvirtual() {
   return log;
 }
 
-int main() {
-  if (through_template() != 21) return 1;
-  if (through_alias() != 21) return 2;
-  if (implicit_overrider() != 21) return 3;
-  if (own_class() != 1) return 4;
-  if (from_middle() != 21) return 5;
-  if (heap() != 21) return 6;
-  if (nonvirtual() != 4) return 7;
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("through-template", (through_template() != 21) ? true : false);
+  checks.fail_if("through-alias", (through_alias() != 21) ? true : false);
+  checks.fail_if("implicit-overrider", (implicit_overrider() != 21) ? true : false);
+  checks.fail_if("own-class", (own_class() != 1) ? true : false);
+  checks.fail_if("from-middle", (from_middle() != 21) ? true : false);
+  checks.fail_if("heap", (heap() != 21) ? true : false);
+  checks.fail_if("nonvirtual", (nonvirtual() != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

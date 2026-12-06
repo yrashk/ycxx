@@ -1,3 +1,5 @@
+// CHECKS: union-array-lifetime probed-then-called called
+#include "../coverage-checks.h"
 // #2443: a specialization that only a constraint's satisfaction check instantiates is checked
 // but gets no code. The check is a constant evaluation that nothing runs ([temp.constr.atomic]/3),
 // so its callees' definitions are not required either. libycxx's `<inplace_vector>` probes P3074
@@ -40,8 +42,19 @@ template <class T> constexpr bool called() {
 }
 template <class T> concept probed_then_called = requires { typename bc<called<T>()>; };
 
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("union-array-lifetime", (union_array_lifetime || probed<elem>) ? true : false);
+  checks.fail_if("probed-then-called", (probed_then_called<elem> && !called<elem>()) ? true : false);
+  const int final_status = called<elem>() ? 0 : 3;
+  checks.check("called", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (union_array_lifetime || probed<elem>) return 1;
-  if (probed_then_called<elem> && !called<elem>()) return 2;
-  return called<elem>() ? 0 : 3;
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

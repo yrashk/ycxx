@@ -86,9 +86,9 @@ enum class Diag : std::uint32_t {
   not_supported [[=message{Severity::error, "'{0:k}' is not supported yet"}]],
   not_supported_name [[=message{Severity::error, "'{0:n}' is not supported yet"}]],
   extended_float_not_supported [[=message{Severity::error, "extended floating-point types are not supported yet"}]],
-  float_literal_out_of_range [[=message{Severity::warning, "floating-point literal is out of the range of its type; it is infinity"}]],
-  float_literal_underflow_gcc [[=message{Severity::warning, "floating constant truncated to zero", lex::Warning::overflow}]],
-  float_literal_underflow_clang [[=message{Severity::warning, "floating-point literal is too small for type '{0:t}' and rounds to zero", lex::Warning::literal_range}]],
+  float_literal_out_of_range [[=message{Severity::warning, "floating-point literal overflows '{0:t}' and becomes infinity"}]],
+  float_literal_underflow_gcc [[=message{Severity::warning, "floating-point literal is too small for '{0:t}' and rounds to zero", lex::Warning::overflow}]],
+  float_literal_underflow_clang [[=message{Severity::warning, "floating-point literal is too small for '{0:t}' and rounds to zero", lex::Warning::literal_range}]],
   extraneous_template_head [[=message{Severity::error, "extraneous template parameter list: only a member template of a class template is declared after two"}]],
   // [dcl.spec], [dcl.type]
   duplicate_specifier [[=message{Severity::error, "duplicate '{0:k}'"}]],
@@ -617,6 +617,10 @@ enum class Diag : std::uint32_t {
   // [dcl.attr.unused]
   unused_label [[=message{Severity::warning, "unused label '{0:n}'", lex::Warning::unused_label}]],
   unused_local [[=message{Severity::warning, "unused variable '{0:n}'", lex::Warning::unused_variable}]],
+
+  // Help attached to the floating-point range warnings.
+  float_overflow_help [[=message{Severity::error, "use a smaller magnitude, or express infinity explicitly if that is your intended value"}]],
+  float_underflow_help [[=message{Severity::error, "use a larger magnitude if the value must stay nonzero, or spell zero directly if that is what you intend"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
@@ -627,6 +631,9 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
+    case Diag::float_literal_out_of_range: return {"literal.float_overflow", "lex.fcon"};
+    case Diag::float_literal_underflow_gcc:
+    case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};
     case Diag::bit_field_excess_width:
     case Diag::bit_field_truncated_width: return {"sema.bit_field_excess_width", "class.bit"};
     case Diag::expected_token:

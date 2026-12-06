@@ -1,3 +1,5 @@
+// CHECKS: b-value b-steps b-is c-is b-self c-self
+#include "../coverage-checks.h"
 // δ s2 (#86): `this`: its value is the object's address, `this->m` and `(*this).m`, returning
 // `this` to chain calls, a parameter that hides a member ([expr.prim.this], [class.this]).
 // EXIT: 0
@@ -19,15 +21,24 @@ struct Builder {
   Builder* self() { return this; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   Builder b = {0, 0};
   b.add(2)->times(5)->add(1);
-  if (b.value != 11) return 1;
-  if (b.steps != 3) return 2;
-  if (!b.is(&b)) return 3;
+  checks.fail_if("b-value", (b.value != 11) ? true : false);
+  checks.fail_if("b-steps", (b.steps != 3) ? true : false);
+  checks.fail_if("b-is", (!b.is(&b)) ? true : false);
   Builder c = b;
-  if (c.is(&b)) return 4;
-  if (b.self() != &b) return 5;
-  if (c.self()->value != 11) return 6;
+  checks.fail_if("c-is", (c.is(&b)) ? true : false);
+  checks.fail_if("b-self", (b.self() != &b) ? true : false);
+  checks.fail_if("c-self", (c.self()->value != 11) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

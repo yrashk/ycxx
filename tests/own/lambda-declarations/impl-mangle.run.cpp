@@ -1,3 +1,5 @@
+// CHECKS: int peer-check
+#include "../coverage-checks.h"
 // The closure types of declarations' lambdas have the names Clang gives them (#338): the variable
 // or member is a <closure-prefix>, `<name> M`, its name a substitution candidate, then
 // `Ul <lambda-sig> E [n] _` (docs/design/closures.md). The peer, compiled by Clang, calls ycxx's
@@ -32,9 +34,24 @@ int calls(int one, A* pa, N::Q* q) {
   if (N::B<int>::f(one, q) != 6 || N::B<N::Q*>::g(one, q) != 7 || N::v(one, q) != 8 || N::w(one, q) != 9) return 2;
   return N::vt<int>(one, q) == 10 && N::gt<int>(one, q) == 11 ? 0 : 3;
 }
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   A a;
   N::Q q;
-  if (int r = calls(1, &a, &q)) return r;
-  return peer_check();
+  if (int r = calls(1, &a, &q)) {
+    checks.check("int", false);
+    return r;
+  }
+  checks.check("int", true);
+  const int final_status = peer_check();
+  checks.check("peer-check", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

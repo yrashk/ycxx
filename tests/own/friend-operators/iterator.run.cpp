@@ -1,3 +1,5 @@
+// CHECKS: sum a-0 total-5 total-12
+#include "../coverage-checks.h"
 // #1178, [stmt.ranged], [over.match.oper]: a range-based for statement whose iterator's unary *
 // and prefix ++ are hidden friends.
 // EXIT: 0
@@ -34,16 +36,25 @@ template <class R> constexpr int total(R r) {
     return sum;
 }
 
-constexpr int check() {
+using Coverage = ycxx_test::Checks<4>;
+
+constexpr int check(Coverage* checks = nullptr) {
     int sum = 0;
     for (int sq : n::Range{4}) sum += sq;
-    if (sum != 14) return 1;
+    if (Coverage::fail_if(checks, "sum", bool(sum != 14)) && !checks) return 1;
     int a[] = {1, 2, 3};
     for (int& x : n::Span<int>{a, a + 3}) x *= 2;
-    if (a[0] != 2 || a[2] != 6) return 2;
-    if (total(n::Range{3}) != 5) return 3;
-    return total(n::Span<int>{a, a + 3}) == 12 ? 0 : 4;
+    if (Coverage::fail_if(checks, "a-0", bool(a[0] != 2 || a[2] != 6)) && !checks) return 2;
+    if (Coverage::fail_if(checks, "total-5", bool(total(n::Range{3}) != 5)) && !checks) return 3;
+    const int final_status = total(n::Span<int>{a, a + 3}) == 12 ? 0 : 4;
+    Coverage::fail_if(checks, "total-12", final_status != 0);
+    return final_status;
 }
 static_assert(check() == 0);
 
-int main() { return check(); }
+int main() {
+  Coverage checks;
+  const int status = check(&checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
+}

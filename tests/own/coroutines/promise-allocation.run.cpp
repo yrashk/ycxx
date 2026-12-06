@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: allocation-arguments allocated-frame-identity sized-deallocation
 // The frame's allocation by the promise ([dcl.fct.def.coroutine]/9-12): the promise's operator new
 // gets the size, then the coroutine's arguments (the originals, not the frame's copies); a sized
 // operator delete gets the same size back. The frame's address is what operator new returned, and

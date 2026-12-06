@@ -33,6 +33,8 @@ struct ManifestError {
 struct ManifestParseEvidence {
   ManifestError error;
   std::string definition;
+  std::string path = "build.ycxx";
+  std::string context{};
 };
 
 struct Glob {
@@ -79,17 +81,21 @@ struct Value {
   std::variant<std::string, List, Record, Glob, ArtifactRef, InputArg, OutputArg, CxxTool, ProbeRef, ValueRef,
                TargetTriple, HostTriple> data;
   std::optional<SourceRange> field_name{};
+  std::optional<SourceRange> written_string{};  // complete token for a string written in the manifest
 };
 
 struct TargetDecl {
   SourceLocation location;
+  SourceRange header;
   std::string kind;
   std::string name;
   Record fields;
+  SourceRange name_range{};
 };
 
 struct PluginUse {
   SourceLocation location;
+  SourceRange header;
   std::string package;
   std::string alias;
 };
@@ -150,6 +156,7 @@ class Parser {
     skip_space();
     while (pos_ != text_.size()) {
       const auto at = location();
+      const auto start = pos_;
       std::string kind = identifier();
       if (kind == "use") {
         const auto plugin_keyword = next_point();
@@ -169,7 +176,7 @@ class Parser {
         if (!inserted) fail(range, std::format("duplicate plugin alias '{}'", alias),
                             ManifestNote{previous->second, "first declaration of this alias"},
                             "use a distinct alias for each plugin import");
-        result.plugins.push_back({at, std::move(package), std::move(alias)});
+        result.plugins.push_back({at, {at, start, pos_}, std::move(package), std::move(alias)});
         skip_space();
         continue;
       }
@@ -182,8 +189,9 @@ class Parser {
       if (!inserted) fail(range, std::format("duplicate target '{}'", name),
                           ManifestNote{previous->second, "first declaration of this target"},
                           "use a distinct name for each target");
+      const SourceRange header{at, start, pos_};
       expect('{');
-      result.targets.push_back({at, std::move(kind), std::move(name), record(0)});
+      result.targets.push_back({at, header, std::move(kind), std::move(name), record(0), range});
       skip_space();
     }
     return result;
@@ -358,7 +366,10 @@ class Parser {
     const auto opening = next_point();
     const auto at = opening.location;
     if (depth > 64) fail(opening, "value nested too deeply");
-    if (peek() == '"') return {at, string()};
+    if (peek() == '"') {
+      auto text = string();
+      return {at, std::move(text), {}, SourceRange{at, at.offset, pos_}};
+    }
     if (consume('[')) return {at, list(depth, SourceRange{at, pos_ - 1, pos_})};
     if (consume('{')) return {at, record(depth)};
     const auto name = identifier();

@@ -2,6 +2,16 @@ baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
     "src/lex/literal.cppm:547:13 catalog-use",
     "src/pipeline/policies.cppm:1099:45 policy-analysis-event",
+    "src/pipeline/policy_objects.cppm:180:28 error-result",
+    "src/pipeline/policy_objects.cppm:180:28 policy-object-metadata",
+    "src/pipeline/policy_objects.cppm:182:7 error-result",
+    "src/pipeline/policy_objects.cppm:182:7 policy-object-metadata",
+    "packages/ycxx-policies/include/ycxx/capabilities.hpp:40:45 policy-runtime",
+    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime",
+    "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime",
+    "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
+    "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime",
 ]
 
 [[route]]
@@ -417,3 +427,389 @@ commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
 regression = "tests/daemon/trace_tui.py"
 assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
 surfaces = ["interactive"]
+
+[[route]]
+name = "project.manifest.authored.build.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "Workspace manifests use project commands and are outside the compiler's C++ editor diagnostic protocol." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''check_views(expected)'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''summary, events = traced_build(ycxx, scope, env, 'duplicate manifest field', succeeds=False)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''assert terminal.read_until(displays_notes, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.manifest.authored.watch.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "The build watcher is a project command and does not send compiler diagnostics to editor clients." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build_watch.py"
+assertion = '''assert ("error: duplicate field 'deps'" in diagnostic and 'note: first assignment' in diagnostic'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.manifest.authored.inspection.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest", "src/project_build/inspection.cppm:243:12 error-result"]
+inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''check_views(expected)'''
+surfaces = ["terminal", "json"]
+
+[[route]]
+name = "project.manifest.authored.build.string_control_character"
+anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''assert 'error: control character in string' in event['errors'], event'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.manifest.authored.build.bad_name"
+anchors = ["src/project_build/manifest.cppm:213:26 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''check_views(expected_point)'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "project.manifest.authored.build.missing_assignment_delimiter"
+anchors = ["src/project_build/manifest.cppm:205:22 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''check_views(assignment)'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''assert "expected '='" in summary['diagnostics'][0], summary'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.manifest.workspace_package.build.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
+inapplicable = { lsp = "Planning an imported rule package is a project build operation outside the compiler's C++ editor protocol." }
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert built.returncode == 1 and built.stderr.startswith(duplicate + 'Build failed · app ('), built'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert direct_plan['outcome'] == 'failed' and direct_plan['span'] == event['span'], direct_plan'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert terminal.read_until(displays_package_error, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.manifest.workspace_package.watch.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
+inapplicable = { lsp = "This watch request observes the project build definition outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert summary['diagnostics'] == [refreshed], (summary, events)'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.manifest.capability_package.watch.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
+inapplicable = { lsp = "This watch request observes the package that provides project build probes." }
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_capability_header.py"
+assertion = '''assert f"while planning rule package '{PACKAGE}' required by rule 'profile'" in failure['errors'], failure'''
+surfaces = ["json"]
+
+[[route]]
+name = "policy.link.missing_coverage"
+anchors = ["src/pipeline/policy_objects.cppm:180:28 error-result", "src/pipeline/policy_objects.cppm:180:28 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''unmarked_caller.name, "missing checked policy coverage"'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.incomplete_metadata"
+anchors = ["src/pipeline/policy_objects.cppm:182:7 error-result", "src/pipeline/policy_objects.cppm:182:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''incomplete.name, "incomplete checked policy metadata"'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.missing_definition"
+anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''"no supplied object provides an externally visible function definition",'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.multiple_definitions"
+anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"'{stale_object.name}' defines the symbol as strong"'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.weak_definition"
+anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route]]
+name = "policy.link.additional_definitions_omitted"
+anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route]]
+name = "policy.link.provider_without_guarantee"
+anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/policy_objects.cppm:200:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"'{covered_without_proof.name}' defines the symbol without a guarantee",'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.forwarded_provider_without_guarantee"
+anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/policy_objects.cppm:200:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"'{unchecked_leaf_object.name}' defines the symbol without a guarantee",'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.contract_mismatch"
+anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/policy_objects.cppm:200:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"the checked signature or contract in '{stale_object.name}' differs",'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.detached_guarantee"
+anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/policy_objects.cppm:200:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route]]
+name = "policy.package.runtime.capability_scope"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/capabilities.hpp:40:45 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''(("wrong-scope",), 22, b"capability scope does not match the requested resource"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.moved_capability"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''(("use", "moved"), 17, b"cannot observe a resource that is no longer live"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.released_capability"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''(("use", "released", "token"), 17, b"cannot observe a resource that is no longer live"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.borrow_after_move"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''(("borrow",) * 11, 0, b"cannot observe a resource that is no longer live"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.repeated_consumption"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''(("again",) * 10, 0, b"cannot consume or transfer a resource that is no longer live"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.transfer_after_consumption"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''(("transfer",) * 13, 0, b"cannot consume or transfer a resource that is no longer live"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.linear_scope_exit"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''(("leave",) * 12, 0, b"a live linear resource reached the end of its scope"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.linear_variant_scope_exit"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''(("drop", "a", "live", "linear", "owner"), 0, b"a live linear resource reached the end of its scope"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.linear_variant_unwind"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''(("unwind", "with", "a", "live", "linear", "variant", "arm", "open"), 0,'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.effect_budget"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''(budget_args, 17, b"effect budget exhausted before the next use"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.inactive_variant"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''b"the operation requested the first alternative and the second alternative is active"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.empty_variant"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''b"use the value returned by take_first() or take_second()"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.default_silent_trap"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/capabilities.hpp:40:45 policy-runtime", "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''assert result.returncode in guard_traps and not result.stderr and not result.stdout, (args, result)'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.disabled_checks"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/capabilities.hpp:40:45 policy-runtime", "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''assert result.returncode == unguarded_result and not result.stderr and not result.stdout, (args, result)'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime.closed_stderr"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime"]
+inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program's stderr can close independently of compiler trace." }
+
+[[route.verification]]
+commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''assert broken.returncode in guard_traps, broken'''
+surfaces = ["terminal"]

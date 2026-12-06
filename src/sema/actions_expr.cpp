@@ -44,22 +44,40 @@ bool Sema::narrows_floating(const Ex& from, Builtin a, Builtin b) {
 auto Sema::float_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
   using enum lex::FloatSuffix;
   const lex::FloatSuffix suffix = lit.float_suffix;
-  const Builtin k = suffix == f ? Builtin::float_ : suffix == l ? Builtin::long_double : Builtin::double_;
-  const ast::FloatFormat want = suffix == f ? ast::FloatFormat::binary32 : ast::FloatFormat::binary64;
+  Builtin k = Builtin::double_;
+  switch (suffix) {
+    case none: break;
+    case f: k = Builtin::float_; break;
+    case l: k = Builtin::long_double; break;
+    case f16: k = Builtin::float16; break;
+    case f32: k = Builtin::float32; break;
+    case f64: k = Builtin::float64; break;
+    case f128: k = Builtin::float128; break;
+    case bf16: k = Builtin::bfloat16; break;
+  }
+  const ast::FloatFormat want = suffix == f || suffix == f32 ? ast::FloatFormat::binary32 : ast::FloatFormat::binary64;
   const ast::FloatFormat format = w_->target[k].format;
   const bool extended = suffix == l && (format == ast::FloatFormat::x87_extended || format == ast::FloatFormat::binary128);
-  if ((suffix != none && suffix != f && suffix != l) || (!extended && format != want)) {
+  if ((!ast::is_standard_floating(k) && !ast::supports_extended_float(k, compatibility())) ||
+      (!extended && format != want)) {
     diag(begin, Diag::extended_float_not_supported);
     return {NodeId::none, begin, end};
   }
   const auto encoding = format == ast::FloatFormat::x87_extended ? lit.x87 : lit.binary128;
   const ast::Bits128 bits = extended ? ast::Bits128{encoding[0], encoding[1]} : ast::Bits128{lit.value, 0};
   const bool overflow = extended ? fp::classify(ast::fp_format(format), ast::fp_bits(bits)) == fp::Class::infinity : lit.overflow;
-  if (suffix == l && overflow) diag(begin, Diag::float_literal_out_of_range);
   const QualType t = builtin(k);
+  const auto report_range_warning = [&](Diag kind, Diag help) {
+    engine::Diagnostic diagnostic{diagnostic_location(begin), diag_id(kind), {arg(t)}};
+    diagnostic.notes.push_back({{}, diag_id(help), {}, true});
+    emit_diagnostic(std::move(diagnostic));
+  };
+  if (suffix == l && overflow) report_range_warning(Diag::float_literal_out_of_range, Diag::float_overflow_help);
   if (lit.nonzero_float_spelling && bits.lo == 0 && bits.hi == 0) {
-    if (compatibility() == ast::Compatibility::gcc) diag(begin, Diag::float_literal_underflow_gcc);
-    if (compatibility() == ast::Compatibility::clang) diag(begin, Diag::float_literal_underflow_clang, t);
+    if (compatibility() == ast::Compatibility::gcc)
+      report_range_warning(Diag::float_literal_underflow_gcc, Diag::float_underflow_help);
+    if (compatibility() == ast::Compatibility::clang)
+      report_range_warning(Diag::float_literal_underflow_clang, Diag::float_underflow_help);
   }
   return literal(t, ast::float_value(ins(), w_->target, t, bits), ValueCategory::prvalue, begin, end);
 }
@@ -195,6 +213,10 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
   if (types().is_pointer(from) && types().is_pointer(target) && types().is_void(types().pointee(from)) &&
       types().is_object(types().pointee(target)) && cv_within(object_cv(types().pointee(from)), object_cv(types().pointee(target))))
     return convert_node(v, ast::ConversionKind::pointer, target);
+  // [expr.static.cast]: explicitly converting between floating types may lower the rank.
+  if (types().is_value_floating(from) && types().is_value_floating(target) &&
+      !ast::implicit_float_conversion(w_->target, *types().builtin_of(from), *types().builtin_of(target)))
+    return arithmetic_conversion(v, target);
   Ex converted = convert(v, to, at_);
   // An explicit cast to the field's declared type produces a new prvalue without its width.
   if (converted.ok() && converted.info.bit_width)
@@ -2924,6 +2946,14 @@ auto Sema::assign(AsgOp op, Ex l, Ex r, u32 op_at) -> Ex {
         Builtin right = sema::promoted(w_->target, *types().builtin_of(tr), rv.info.bit_width);
         Builtin common = common_integer(w_->target, left, right);
         computation = builtin(common);
+        // [expr.assign]: `E1 op= E2` is `E1 = E1 op E2`, so the result converts back to E1's
+        // type, and [conv.double] has no implicit conversion that lowers the rank there.
+        if (const Builtin destination = *types().builtin_of(tl);
+            ast::is_floating(common) && ast::is_floating(destination) &&
+            !ast::implicit_float_conversion(w_->target, common, destination)) {
+          diag(op_at, Diag::no_conversion, computation, lt);
+          return {NodeId::none, begin, end};
+        }
         c = convert(rv, computation, r.begin);
       }
     } else if ((op == AsgOp::add || op == AsgOp::sub) && is_object_pointer(tl) && types().is_integral(tr)) {

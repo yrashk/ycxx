@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: wide-promise-address peer-frame-release
 // libycxx's std::coroutine_handle, compiled by the compiler under test, finds the promise of a
 // Clang-compiled coroutine frame (handle-peer-frames.cpp) when the promise is aligned to 32: at
 // twice the pointer size rounded up to 32 ([coroutine.handle], [dcl.fct.def.coroutine], #318).

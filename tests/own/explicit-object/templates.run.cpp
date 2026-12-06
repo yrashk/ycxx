@@ -1,3 +1,5 @@
+// CHECKS: deduced-cvref by-value-this inherited-member class-template-operators
+#include "../coverage-checks.h"
 // #312: deducing `this` ([dcl.fct]/6, [temp.deduct.call]): an explicit object parameter of a
 // member function template deduces from the object expression as any parameter does from its
 // argument, by forwarding reference, by value and through a derived class.
@@ -39,14 +41,23 @@ static_assert(same<decltype(ci<1>{} += ci<4>{}), ci<5>>);
 constexpr int constant() { return Box<int>{4}.get() + *Box<int>{5}; }
 static_assert(constant() == 9);
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+int exercise(Coverage& checks) {
   S s;
   const S cs;
-  if (s.kind() != 1 || cs.kind() != 2 || S{}.kind() != 3 || static_cast<const S&&>(s).kind() != 4) return 1;
-  if (s.copy() != 1 || cs.copy() != 1) return 2;
-  if (Derived{}.name() != 7) return 3;
+  checks.check("deduced-cvref", !(s.kind() != 1 || cs.kind() != 2 || S{}.kind() != 3 || static_cast<const S&&>(s).kind() != 4));
+  checks.check("by-value-this", !(s.copy() != 1 || cs.copy() != 1));
+  checks.check("inherited-member", !(Derived{}.name() != 7));
   Box<int> b{3};
   b.get() = 8;
-  if (b.get() != 8 || *b != 8 || Box<long>{9}.get() != 9) return 4;
+  checks.check("class-template-operators", !(b.get() != 8 || *b != 8 || Box<long>{9}.get() != 9));
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

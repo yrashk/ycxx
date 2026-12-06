@@ -339,7 +339,8 @@ std::expected<std::string, pipeline::Message> show_project(
   if (against && format == InspectionFormat::tree)
     return std::unexpected(inspection_error("--tree cannot be combined with --against"));
   std::optional<ManifestParseEvidence> syntax;
-  auto inspected = inspect_built_project(cwd, target, toolchain, syntax, selected_target,
+  std::optional<pipeline::Message> planning_error;
+  auto inspected = inspect_built_project(cwd, target, toolchain, syntax, planning_error, selected_target,
                                          format == InspectionFormat::tree);
   if (!inspected) {
     if (syntax) {
@@ -347,6 +348,7 @@ std::expected<std::string, pipeline::Message> show_project(
         return std::unexpected(manifest_encoding_diagnostic(syntax->definition, *location));
       return std::unexpected(manifest_syntax_diagnostic(syntax->error, syntax->definition));
     }
+    if (planning_error) return std::unexpected(std::move(*planning_error));
     return std::unexpected(inspection_error(std::move(inspected.error())));
   }
   if (format == InspectionFormat::tree) return as_tree(*inspected);

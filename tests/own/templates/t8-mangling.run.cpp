@@ -1,3 +1,5 @@
+// CHECKS: packs f-result
+#include "../coverage-checks.h"
 // ζ t8 (#88, #208): template template arguments and `__make_integer_seq` in function template
 // specializations' names are Clang's (Itanium §5.1.5.7-8, with Clang's <template-param-decl>
 // prefixes `Tn`, `Tp`, `Tt`, for packs too, and `TT<args>` with TT's defaults): the peer, compiled
@@ -23,8 +25,19 @@ template<int... Is> int q2();
 template<template<class, class...> class TT> int d2(TT<char>*);
 template<template<class, class = long> class TT> int d1(TT<char>*);
 int packs() { return p1<>() + p1<V>() + p1<Box, V>() + p1<V, Box>() + p5<Box>() + q2<>() + d2<Var>(0) + d1<P2>(0); }
-int main() {
-  if (packs() != 1 + 1 + 1 + 1 + 2 + 3 + 4 + 5) return 2;
-  return f((Box<int>*)0) + f((V<int>*)0) + g<iseq>() + h<ns::NBox>() + h<V>() + k<int, 3>() +
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("packs", (packs() != 1 + 1 + 1 + 1 + 2 + 3 + 4 + 5) ? true : false);
+  const int final_status = f((Box<int>*)0) + f((V<int>*)0) + g<iseq>() + h<ns::NBox>() + h<V>() + k<int, 3>() +
                  count((iseq<unsigned long, 0, 1, 2>*)0) + m<int, 2>(0) == 45 ? 0 : 1;
+  checks.check("f-result", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

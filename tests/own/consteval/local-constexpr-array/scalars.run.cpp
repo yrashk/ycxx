@@ -1,3 +1,5 @@
+// CHECKS: literals matrix c-check
+#include "../../coverage-checks.h"
 // [dcl.constexpr], [expr.const], [dcl.init.aggr]: a block-scope constexpr array of scalars has a
 // constant initializer and is usable in later constant expressions of its function, including
 // passed by reference or pointer and from a pack expansion in a template (#1860).
@@ -47,10 +49,19 @@ template <class... Ts> int pack() {
   return ks[0];
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   Context<char> c;
-  if (literals() != 5 || calls() != 4 || padded() != 4 || by_reference() != 3) return 1;
-  if (matrix() != 3 || indexed(2) != 30 || statics() != 4) return 2;
-  if (c.check<char, short, int>() != 3 || pack<int, char>() != 4) return 3;
+  checks.fail_if("literals", (literals() != 5 || calls() != 4 || padded() != 4 || by_reference() != 3) ? true : false);
+  checks.fail_if("matrix", (matrix() != 3 || indexed(2) != 30 || statics() != 4) ? true : false);
+  checks.fail_if("c-check", (c.check<char, short, int>() != 3 || pack<int, char>() != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
