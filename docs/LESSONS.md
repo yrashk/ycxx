@@ -3321,3 +3321,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`--target aarch64-unknown-linux-gnu`, `arm64-apple-darwin`) before deciding it still fails,
     and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
   - Learned on #2587.
+
+- **A portable guard's compile-time assertion needs its own explanation.** A variant's
+  `noexcept(T(...))` checks both constructing the temporary and destroying it.
+  - Do: name the selected alternative and both obligations. Test throwing construction,
+    throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
+  - Learned on #2546.
