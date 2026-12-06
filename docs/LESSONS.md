@@ -3657,3 +3657,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: format the point using the same note placement helper for registry conflicts and
     ownership or effect checks. Exercise this fallback with a lowered ownership conflict.
   - Learned on #2705.
+
+- **A project build can fail after the compiler produces an executable.** The publisher stages
+  the output and its runtime assets, then installs them or restores the previous executable.
+  - Do: keep the failing publication step and path in the shared report. Carry restoration
+    results as notes so they remain visible in the CLI, watch, and the failed trace event.
+  - Learned on #2588.

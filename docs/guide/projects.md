@@ -15,6 +15,8 @@ targets from C++ source groups and declared external generators. The executable 
 - Use `ycxx build app --watch` to rebuild after workspace edits.
 - An unknown field in `build.ycxx` points at the field name and suggests a replacement when
   there is one clear match among that target's fields.
+- A publication error identifies the target and the output path that failed. If a directory
+  occupies the executable path, move it aside and run the build again.
 
 Stdout contains the executable path. Stderr shows the result and elapsed time, including
 whether the target was already up to date or outputs were restored from memory.
