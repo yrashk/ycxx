@@ -3222,7 +3222,14 @@ auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution
   const ast::ItemSema& is = p_->item_sema(k_).value;
   if (ins.seqs.size(is.decls) > 0) {
     ast::DeclSema d = ins.seqs.at(is.decls, 0);
-    if (ins.seqs.size(d.template_params) > 0) s_.template_scopes.push_back(ins.seqs.elements(d.template_params));
+    if (ins.seqs.size(d.template_params) > 0) {
+      s_.template_scopes.push_back(ins.seqs.elements(d.template_params));
+      const bool member_template = atom_.lookup_class != EntityId::none && d.kind == ast::DeclKind::function;
+      // Normalization places a named concept's atom in the concept's declaration, with
+      // the actual arguments supplied by the candidate being checked.
+      if ((member_template || d.kind == ast::DeclKind::concept_) && !explicit_specifier_)
+        s_.constraint_binding_notes = &binding_notes_;
+    }
     if (atom_.lookup_class != EntityId::none && p_->this_type(d)) {
       const auto cv = s_.types().rec(d.type).fn_cv;
       s_.this_type = s_.types().pointer(s_.types().add_cv(s_.types().class_type(atom_.lookup_class), cv));
@@ -3336,7 +3343,8 @@ auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution
     hard.push_back(sink_.back());
     return false;
   }
-  return p_->world().values.as_signed(*v.value) != 0;
+  evaluated_false_ = p_->world().values.as_signed(*v.value) == 0;
+  return !evaluated_false_;
 }
 
 auto BodyAnalysis::analyse() -> Result<ast::BodySema> {

@@ -2448,6 +2448,16 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
       return Ex{NodeId::none, begin, end};
     }
     if (auto a = bound_arg(*p)) {
+      if (constraint_binding_notes && constraint_binding_notes->size() < 3 && !p->pack &&
+          a->kind == ast::TemplateArgKind::value && ins().values.is<ast::VInt>(a->value) &&
+          types().builtin_of(ins().values.get<ast::VInt>(a->value).type)) {
+        const auto label = arg(name);
+        const auto value = arg(a->value);
+        if (std::ranges::none_of(*constraint_binding_notes, [&](const auto& note) {
+              return note.args.front() == label && note.args.back() == value;
+            }))
+          constraint_binding_notes->push_back({{}, diag_id(Diag::constraint_integer_binding), {label, value}});
+      }
       if (!ins().values.is<ast::VAggregate>(a->value))
         return literal(Types::unqualified(a->type), a->value, ValueCategory::prvalue, begin, end);
       QualType declared = types().canonical(Types::unqualified(a->type));

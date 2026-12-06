@@ -808,7 +808,10 @@ auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const Template
           diagnostic.range = engine::DiagnosticRange{location, *written_end - at};
         if (checked != ConstId::none) {
           const auto evidence = q_->constraint_failure(checked);
-          diagnostic.notes.append_range(evidence);
+          // The class template-id already reports its own bindings at the written use.
+          diagnostic.notes.append_range(evidence | std::views::filter([](const auto& note) {
+            return note.id != diag_id(Diag::constraint_integer_binding);
+          }));
           if (!evidence.empty()) {
             const auto binding_site = diagnostic.range.value_or(engine::DiagnosticRange{location, 1});
             const auto parameters = ins().seqs.elements(tmpl.template_params);

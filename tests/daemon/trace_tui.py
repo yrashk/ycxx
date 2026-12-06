@@ -22,7 +22,8 @@ The model behind the frames is unit-tested (`unit.trace`); this checks the termi
 import base64, fcntl, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
-from diagnostics import (MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
+from diagnostics import (MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
+                         MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
                          OWNERSHIP_CONTROL_FLAGS, POLICIES_INCLUDE, POLICY_BUDGET,
                          POLICY_BUDGET_LOOP, POLICY_BUDGET_UNCAPPED_CALL, POLICY_BUDGET_UNCAPPED_DECLARATION,
                          budget_control_reports, ownership_control_source)
@@ -396,6 +397,29 @@ def main(ycxx):
         status, cooked = t.wait()
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
               'the semicolon error returns the compile error and restores the terminal')
+
+    (scope / 'member-gate.hpp').write_text(MEMBER_CONSTRAINT_HEADER)
+    (scope / 'member-constraint.cpp').write_text('#include "member-gate.hpp"\n' + MEMBER_CONSTRAINT_CALL)
+    t = Tui(ycxx, scope, env, 'member-constraint.cpp', size=(49, 260), options=('-ffreestanding',))
+    check(t.read_until(lambda o: b'the build has ended' in o), 'the member template constraint finishes the trace')
+    t.send(b'x')
+
+    def member_constraint_values_are_visible(out):
+        pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+        return (any(line.strip() == 'TuFront' for line in plain_lines(pane))
+                and any(re.search(r"\x1b\[1;31m[^\x1b]*no matching function for call to 'take'\x1b\[0m", line)
+                        for line in pane)
+                and all(any(re.search(r'\x1b\[1;36m[^\x1b]*note: this specialization supplies '
+                                      + re.escape(binding) + r'\x1b\[0m', line)
+                            for line in pane)
+                        for binding in ('Granted = 1', 'Required = 3', 'Filter = 3')))
+
+    check(t.read_until(member_constraint_values_are_visible, timeout=15),
+          f'error navigation shows the bound values in cyan: {plain_lines(t.last_frame())}')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the rejected member call restores the terminal')
 
     t = Tui(ycxx, scope, env, size=(40, 180), options=('-fcheck-policy',))
     check(t.read_until(lambda o: b'the build has ended' in o), 'the invocation rejection ends the trace')

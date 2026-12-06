@@ -2495,12 +2495,15 @@ assertions = [
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+commit = "d95ceed13e4062decfae20c2833d2ffea32c0a70"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            policy_capability_rights(env)''',
     '''assert trace.read_until(shows_requirement, timeout=15), plain_lines(trace.last_frame())''',
-    '''and any(rights_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')''',
+    '''cyan_rows = [match.group(1) if (match := cyan_span.match(row)) else '\n' for row in pane]''',
+    '''and constraint_note in ''.join(cyan_rows)''',
+    '''and all(constraint_note not in row for row in cyan_rows)''',
     '''and any(requirement in row for row in plain_lines(pane))''',
 ]
 surfaces = ["interactive"]
@@ -2508,6 +2511,22 @@ surfaces = ["interactive"]
 [[route]]
 name = "policy.package.capability.require.native_empty_rights"
 anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint", "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint"]
+
+[[route.verification]]
+commit = "20b623ce58514bb673ad44f242291927e4964138"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_constraint_cases(env)''',
+    '''('empty-rights.cpp', 'require', 'reader.require<0>(1)', 'reader.require<1>(1)',''',
+    ''''Required != 0', ('Required = 0',)),''',
+    '''assert all(report.count(binding.encode()) == 1 for binding in bindings), report''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored''',
+    '''assert origin['errors'] == final['diagnostics'] == report.decode(), final''',
+    '''assert trace.read_until(selected_constraint, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert all(item['location'] == expected_location for item in evidence), evidence''',
+    '''assert editor.diagnostics(unit, 2, 'the supplied right is granted') == []''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
 
 [[route.verification]]
 commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
@@ -2522,6 +2541,45 @@ surfaces = ["terminal"]
 [[route]]
 name = "policy.package.capability.grants.consumer_constraint"
 anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint"]
+
+[[route.verification]]
+commit = "20b623ce58514bb673ad44f242291927e4964138"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_constraint_cases(env)''',
+    '''('consumer-grants.cpp', 'publish', 'publish<2>()', 'publish<1>()',''',
+    ''''detail::missing_requested_rights(Granted, Required) == 0', ('Granted = 1', 'Required = 2')),''',
+    '''assert all(report.count(binding.encode()) == 1 for binding in bindings), report''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored''',
+    '''assert origin['errors'] == final['diagnostics'] == report.decode(), final''',
+    '''assert trace.read_until(selected_constraint, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert all(item['location'] == expected_location for item in evidence), evidence''',
+    '''assert editor.diagnostics(unit, 2, 'the supplied right is granted') == []''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "policy.package.capability.grants.standalone_consumer_constraint"
+anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint"]
+inapplicable = { lsp = "The installed package test calls the external C++20 compiler directly.", json = "The external compiler has no YCXX engine trace.", interactive = "The external compiler has no YCXX trace browser." }
+
+[[route.verification]]
+commit = "20b623ce58514bb673ad44f242291927e4964138"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''        check_capability_rights([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "20b623ce58514bb673ad44f242291927e4964138"
+regression = "tests/unit/pipeline/policies_capability_rights.py"
+assertions = [
+    '''("capability-consumer-grants.cpp", CONSUMER_PROBE)''',
+    '''template<caps::rights_mask Required> requires caps::grants<1, Required>''',
+    '''assert accepted.returncode == 0, accepted''',
+    '''assert rejected.returncode == 1 and cause in rejected.stderr, rejected''',
+    '''assert f"capabilities.hpp:{line}:" in rejected.stderr, rejected''',
+]
+surfaces = ["terminal"]
 
 [[route]]
 name = "policy.package.runtime.capability_scope"
@@ -2749,6 +2807,37 @@ commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
 regression = "tests/unit/pipeline/policies_package.py"
 assertion = '''assert broken.returncode in guard_traps, broken'''
 surfaces = ["terminal"]
+
+[[route]]
+name = "sema.template.member_constraint_bindings"
+anchors = ["src/sema/actions_calls.cpp:581:39 catalog-use", "src/parse/parse.cppm:8337:41 catalog-use"]
+
+[[route.verification]]
+commit = "20b623ce58514bb673ad44f242291927e4964138"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            member_constraint_arguments(env)''',
+    '''assert tuple(notes) == wanted, report''',
+    '''assert all(value in first for value in wanted[:2]) and wanted[2] not in first, report''',
+    '''assert wanted[2] in second and all(value not in second for value in wanted[:2]), report''',
+    '''assert owner['outcome'] == outcome and owner['errors'] == report, owner''',
+    '''assert granted['location'] == required['location'] == first['location'], related''',
+    '''assert filtered['location'] == second['location'], related''',
+    '''    editor_report(2, 1)''',
+    '''assert editor.diagnostics(source, 3, 'a different overload meets the constraint') == []''',
+    '''assert status == 1 and b'note: this specialization supplies Flags = 4' in stderr, stderr''',
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "bd881041ed18cdfadf7616e648afe198147616d1"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    '''check(t.read_until(member_constraint_values_are_visible, timeout=15),''',
+    '''and any(re.search(r"\x1b\[1;31m[^\x1b]*no matching function for call to 'take'\x1b\[0m", line)''',
+    '''for binding in ('Granted = 1', 'Required = 3', 'Filter = 3')''',
+]
+surfaces = ["interactive"]
 
 [[route]]
 name = "sema.template.named_class_constraint"

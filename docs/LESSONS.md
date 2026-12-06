@@ -3878,6 +3878,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     show invalid bytes with visible hex escapes at the serialization boundary.
   - Learned on #2777.
 
+- **Overload candidates can bind the same template parameter differently.** For a failed
+  member template constraint, collect scalar bindings while resolving names in the written atom.
+  An inherited member uses its declaring class's arguments. Keep each binding with the atom
+  that used it so one candidate's evidence stays with that candidate.
+  - Learned on #2830.
+
 - **A class constraint diagnostic spans the use and the declaration.** Both locations can move
   while the editor keeps its buffers open.
   - Do: observe the moved ranges at the specific editor version. Check the complete report at
@@ -3919,6 +3925,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   in an expression, a selection, and an iteration statement. Verify that associated statement
   parsing still rejects a transfer across the outlined boundary.
   - Learned on #2755.
+
+- **An interactive note can wrap inside its source location.** Give the fixture a long path,
+  verify the ANSI color on the wrapped rows, and check the complete note after joining them.
+  The ordinary terminal and editor checks can still require the exact location.
+  - Learned on #2846.
 
 - **Standalone preprocessing still needs a trace origin when it fails.** The driver can return
   a complete `-E` diagnostic even while its trace viewer has no selectable event.

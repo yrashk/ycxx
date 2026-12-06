@@ -1480,8 +1480,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   arm64 macOS with or without runtime guards.
   [Variant conformance](tests/unit/pipeline/policies_variants.py)
   The standalone C++20 package also provides move-only issuer-scoped capability tokens with
-  rights constraints and runtime scope checks. On Linux x86-64, a checked YCXX object and a
-  hosted GCC or Clang object exchange the token by value in either direction.
+  rights constraints and runtime scope checks. YCXX shows the supplied rights masks next to a
+  failed constraint on a token or a consuming call (#2830). On Linux x86-64, a checked YCXX
+  object and a hosted GCC or Clang object exchange the token by value in either direction.
   [ABI support #661](https://github.com/yrashk/ycxx/issues/661) · [Dependent type friends #689](https://github.com/yrashk/ycxx/issues/689)
   Finite effect bounds from `<ycxx/effects.hpp>` check every direct callee of an annotated
   function, including calls in default arguments and recursive calls. Typed declarations
