@@ -606,10 +606,22 @@ name = "policy.link.weak_definition"
 anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
 
+[[route.verification]]
+commit = "c68085e94ef86fcc1c0760c3e883b1f642dd2763"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"'{weak_object.name}' defines the symbol as weak",'''
+surfaces = ["terminal", "json", "interactive"]
+
 [[route]]
 name = "policy.link.additional_definitions_omitted"
 anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "c68085e94ef86fcc1c0760c3e883b1f642dd2763"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''"2 further definitions were found"),'''
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "policy.link.provider_without_guarantee"
@@ -648,6 +660,12 @@ surfaces = ["terminal", "json", "interactive"]
 name = "policy.link.detached_guarantee"
 anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/policy_objects.cppm:200:7 policy-object-metadata"]
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "c68085e94ef86fcc1c0760c3e883b1f642dd2763"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"the guarantee in '{detached_object.name}' points at a different function location",'''
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "policy.package.runtime.capability_scope"
