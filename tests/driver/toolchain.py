@@ -20,7 +20,7 @@ import os, platform, re, shutil, subprocess, sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-FEATURES = ('syntax', 'preprocess', 'run', 'incremental')
+FEATURES = ('syntax', 'preprocess', 'run', 'incremental', 'openmp-experimental')
 ORACLES = ('clang', 'gcc')
 
 # file:line:col: error: ... (GCC and Clang, and the form ycxx's c++-compatible front emits,
@@ -192,11 +192,13 @@ def discover(repo, target=None, sysroot=None, emulator=()):
             why = f'set $YCXX or build it ({build / "bin" / "ycxx"})'
     out['ycxx'] = Compiler('ycxx', exe, ycxx_features(repo, host), ycxx_xfails(repo, host), why_missing=why,
                            target_flags=target_flags)
+    if cross:
+        out['ycxx'].why_lacking['openmp-experimental'] = 'experimental OpenMP requires a native x86-64 Linux build'
     for name, var, names in (('clang', 'YCXX_CLANGXX', ('clang++-23',)), ('gcc', 'YCXX_GXX', ('g++-16',))):
         exe, why = _find(var, names)
         if name == 'gcc' and cross:
             exe, why = None, f'GCC has no --target, so a run for {target} has no GCC oracle'
-        out[name] = Compiler(name, exe, set(FEATURES), why_missing=why,
+        out[name] = Compiler(name, exe, set(FEATURES) - {'openmp-experimental'}, why_missing=why,
                              target_flags=target_flags if name == 'clang' else [])
     if cross and not emulator:
         for c in out.values():

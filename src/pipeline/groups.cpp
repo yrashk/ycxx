@@ -251,6 +251,7 @@ class GroupFacts {
     const lex::Tok tok = r_->tokens[i];
     const std::string_view spelling = r_->spelling(tok);
     h.uint(std::to_underlying(tok.kind)).uint(tok.flags).uint(spelling.size()).bytes(spelling);
+    if (tok.kind == lex::Tk::omp_directive) items::hash_token(h, *r_, tok);
   }
   // What every group reads: the namespaces, the using-directives and aliases at namespace scope,
   // the inline namespaces, the specialization items and whether virtual layout checks can run.

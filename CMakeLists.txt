@@ -133,6 +133,10 @@ block(SCOPE_FOR VARIABLES)
   add_subdirectory(packages/ycxx-bench)
 endblock()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
+   AND NOT CMAKE_CROSSCOMPILING)
+  add_subdirectory(runtime/openmp)
+endif()
 add_subdirectory(src)
 if(YCXXC_INSTALL)
   include(cmake/ycxx-install.cmake)

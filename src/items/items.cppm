@@ -1442,6 +1442,11 @@ void hash_token(Hasher& h, const pp::Region& r, Tok t) {
     std::string_view s = r.spelling(t);
     h.uint(static_cast<std::uint64_t>(s.size()));
     h.bytes(s);
+  } else if (t.kind == Tk::omp_directive) {
+    const auto& line = r.openmp_directives[t.payload];
+    h.uint(line.size());
+    for (const pp::OpenMpToken& token : line)
+      h.uint(std::to_underlying(token.kind)).uint(token.spelling.size()).bytes(token.spelling);
   }
 }
 
