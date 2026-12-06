@@ -1,5 +1,8 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
-reviewed = ["src/lex/literal.cppm:547:13 catalog-use"]
+reviewed = [
+    "src/lex/literal.cppm:547:13 catalog-use",
+    "src/pipeline/policies.cppm:1099:45 policy-analysis-event",
+]
 
 [[route]]
 name = "lex.multichar"
@@ -271,3 +274,101 @@ reason = "The parse::check_file helper has no in-tree caller and is not invoked 
 [[inapplicable]]
 anchors = ["src/engine/engine.cppm:2809:7 trace-event-error", "src/trace/trace.cppm:33:3 trace-event-error"]
 reason = "These assignments forward existing error text from a query or engine event. The emitting callbacks and distinct presentation paths have separate anchors."
+
+# The interactive trace iterates the same fixtures identified in the other surfaces.
+
+[[route]]
+name = "policy.ownership.control_flow.switch"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('switch', "a 'switch' statement","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.goto"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('goto', "a 'goto' jump","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.label"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('done', 'a statement label',"""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.try"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('try', "a 'try' block","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.if_consteval"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('if consteval', "an 'if consteval' statement","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.if_not_consteval"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('if !consteval', "an 'if !consteval' statement","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
