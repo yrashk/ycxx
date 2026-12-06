@@ -395,6 +395,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template. Do: combine the new construct with each neighbouring one it can nest in or call
     (lambdas in templates and templates in lambdas) before the review.
   - Learned on #279; confirmed on #280 and #281.
+- **Generic lambda replay needs the block's enumerator imports and their depths.** A `using enum`
+  declaration is visible in the lambda's definition even when its call operator is instantiated
+  elsewhere. Save the enumeration and its scope depth in both the live closure metadata and
+  the AST record used to reconstruct it. Exercise a closure called after leaving its definition
+  scope and an inner import that shadows an outer enumerator.
+  - Learned on #1744.
 - **`tools/test <paths>` with no stage name runs every stage, `build` included.** Meant to
   check a few tests in a fresh worktree, it started a full build there.
   - Do: name the stages, as in `YCXX=<binary> tools/test core own/pp/x`, or `policy` alone.
@@ -506,6 +512,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     waiting only when every selected job has a conclusion. Print each job's conclusion with the
     result, so a wrong selection shows.
   - Learned on #209 (#2601), while reducing `<mdspan>` for #340.
+
+- **The train gate must run the CTests of every area the train touches.** #2502 asserted the
+  exact terminal stderr of a failed project build. #2658, already on `main`, appends a
+  `Build failed · <target>` summary to that stderr. Each PR was green on its own base. The train
+  gate ran `tools/test --fast` and core draft, which leave out the `daemon` CTests, and so it
+  merged a red `daemon.project_rule_package`. Four PRs that merged `main` then failed on it.
+  - Do: gate each train with `ctest -L daemon` as well as `--fast`. When a test compares a whole
+    output stream, compare the part it is about and let output added by other features follow.
+  - Learned on #2687.
 
 ## Working with Fable subagents
 
@@ -1105,6 +1120,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when one set learns a selection, set the other from it (`move_template_nontrivial`), and
     test the call ABI with a mixed-object run and the move with a run test, not only the trait.
   - Learned on #2079.
+- **Deducing a class return type still leaves a result object to initialize.**
+  The return path selected a move for an explicit class result and a copy for the same
+  result deduced from an eligible name.
+  - Do: share class result initialization across both paths. Use a by-value parameter
+    to verify move selection and moved-from destruction, since returning a local permits
+    eliding the move.
+  - Learned on #2359.
 - **unkernel's build overrides some of its own environment knobs, and says nothing.** The
   playground image's first build with our warm set (`KW_DISTRO_DIR`) came out with Debian's apt
   warm set and no error: `guest/build.sh distro NAME` sets `KW_DISTRO_DIR` to unkernel's directory
@@ -1629,6 +1651,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `class_trivial_copyability`. Also check `classify_special_member`'s union branch, which
     handles defaulted ones.
   - Learned on #2146.
+
+- **Check union construction separately from variant construction.** For a default-initialized
+  named union without a variant initializer, spec mode can leave a variant with a deleted
+  constructor inactive. Test that an ordinary class still rejects its non-variant member and
+  that the older GCC and Clang rules survive in both cold and resident requests.
+  - Learned on #2285.
 
 - **"The interpreter does not evaluate 'alloc'" can mean the record has no constant layout.** On
   #2135, a constexpr function that only declared a local of a class holding an anonymous union
@@ -2662,6 +2690,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: before treating `EntityId::none` as "nothing there", check whether the place can mean the
     global namespace (an enclosing namespace, a scope, a lookup context). Test at global scope and
     inside a named namespace.
+- **Qualified lookup follows directives throughout the inline namespace set.** The visible-name
+  index can answer a direct search without visiting each inline child. If that search finds
+  nothing, the directive fallback must still visit the children, including nested inline
+  namespaces. Check qualified class and function templates and a direct declaration that hides
+  the nominated namespace's declaration.
+  - Learned on #2373.
 - **Test blocked storage past its first block.** #107's chunked pools passed a concurrency test
   that never left block 0; the review found that any list longer than the next block aborted,
   which one 3,000-statement function triggers.
@@ -2935,6 +2969,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     target only where the code is target-specific (object format, calling convention). Before
     porting a feature, compile its fixtures for both targets and diff the results.
   - Learned on #650.
+
+- **A dynamic reference upcast has its own result category.** Reuse the base-subobject
+  adjustment and apply the target qualifiers and value category to the resulting glvalue.
+  Use overloads to check the cast expression directly, since a reference declaration can
+  supply its own qualifiers and hide an incorrect expression type.
+  - Learned on #2296.
+
 - **Name target capabilities for the operation a caller needs.** The first #1241
   version used `int3_statement_asm`, exposing the x86 mnemonic in a capability
   check. Use a name such as `breakpoint_statement_asm`. Keep the accepted
@@ -2955,11 +2996,28 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
+- **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
+  exit status, signal, or missing required output in the headline even when the tool prints its own
+  message. Resolve a written generator's location against the manifest that produced the action so
+  the receipt stays valid when the declaration moves.
+
+- **Keep the manifest bytes that produced an inspection error (#2496).** Use the same parser
+  evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
+  and convert the parser's byte position to the displayed line before drawing its caret.
+
+- **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
+  Policies stderr reporter explicitly so bare links keep working. Test the same installed package
+  with both interface targets and a failure originating in a separate translation unit. Call
+  POSIX signal-set operations unqualified so Darwin's function-like macros can expand.
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 - **An unreadable input still has an origin.** Keep the operand as written in the per-input build
   result so the compiler and the build trace can identify the same failed input. Test several
   missing operands alongside a readable file with its own diagnostic. Learned on #2220.
+- **An option's operand can look like a diagnostic flag.** Keep the first invocation error and
+  continue reading presentation flags and query options through the same argument parser. Check a
+  late color flag and the same spelling used as the operand of `-o`. An invocation failure can be
+  a trace event before there are any compiler queries. Learned on #2506.
 
 - **A written template call and a synthetic demand can share one worklist (#2197).** Keep the
   source range explicitly on written calls. Attach the caller path when collecting diagnostics
@@ -3168,6 +3226,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     each applicable surface before counting the path as verified.
   - Learned on #2556.
 
+- **Effect budget checks can stop before counting calls.** A callee can supply no finite limit,
+  and the checker can encounter a `goto` or `switch` before it can verify the caller's limit.
+  - Do: carry the limiting contract into both reports. Point at the callee contract or the
+    control-flow keyword and give help specific to the reason the check stopped.
+  - Learned on #2590.
+
 - **Check the trace node that owns the diagnostic.** The translation-unit trace had a complete
   macro error while the preprocessing node only had a headline.
   - Do: verify the source range and related locations at the earliest failing query in JSON
@@ -3220,6 +3284,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     bodies. Give the constrained members separate definitions and verify that
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
+
+- **Backend diagnostic ranges must identify the operation that failed lowering.** A function's
+  body location points at its opening brace when the x86-64 ABI check rejects the signature.
+  Calls such as `get()(x, 7)` also share a start token, although either call could fail lowering.
+  - Do: match written items and call targets before attaching ranges, resolve them against the
+    same snapshot as preprocessing, and use the shared renderer in the object and trace paths.
+  - Learned on #2223.
 
 - **A missing library declaration can hide the behavior a draft example checks.** The chained
   string example stopped at an undeclared assertion, and a defaulted three-way comparison

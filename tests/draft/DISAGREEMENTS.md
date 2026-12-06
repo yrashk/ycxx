@@ -12,7 +12,7 @@ filed against the subclause (`cwg-issues.tsv`): an open one is often the cause, 
 can mean the example or the compiler predates the resolution. Triage notes go in the issue
 that fixes the test or the compiler, not here.
 
-168 tests; both oracles disagree on 75.
+167 tests; both oracles disagree on 74.
 
 | test | draft | Clang 23 | GCC 16 | CWG issues on the subclause |
 |---|---|---|---|---|
@@ -40,7 +40,6 @@ that fixes the test or the compiler, not here.
 | [expr.prim.id.general-4](expr/expr.prim.id.general-4.accept.cpp) | accept | rejects: error at unannotated line 6 — 6: expected variable name or 'this' in lambda capture list | agrees | open: [2902](https://wg21.link/cwg2902); 1 resolved |
 | [expr.prim.id.unqual-2](expr/expr.prim.id.unqual-2.reject.cpp) | reject | no error at line 8, 9, 11, 12, 15, 16, 24, 33, 34, 38, 45; error at unannotated line 7, 32, 37, 44 — 7: expected ';' at end of declaration list; 32: expected ';' at end of declaration list | no error at line 15, 38, 45 — 8: increment of read-only location '(const int)n'; 9: increment of read-only location '(const int)i' | open: [2738](https://wg21.link/cwg2738), [3138](https://wg21.link/cwg3138); 2 resolved |
 | [expr.prim.id.qual-1](expr/expr.prim.id.qual-1.reject.cpp) | reject | error at unannotated line 7, 8, 9, 10, 11 — 7: expected variable name or 'this' in lambda capture list; 8: expected expression | agrees | open: [2972](https://wg21.link/cwg2972); 5 resolved |
-| [expr.prim.lambda.general-2](expr/expr.prim.lambda.general-2.accept.cpp) | accept | rejects: error at unannotated line 1 — 1: expected ';' after top level declarator | rejects: error at unannotated line 1 — 1: expected ',' or ';' at end of input | 2 resolved |
 | [expr.prim.lambda.closure-2](expr/expr.prim.lambda.closure-2.reject.cpp) | reject | agrees | error at unannotated line 3 — 8: a lambda with captures may not have an explicit object parameter of an unrelated type; 8: 'int func(int)::&lt;lambda(this C)&gt;::&lt;i capture&gt;' is inaccessible within this context | 24 resolved |
 | [expr.prim.lambda.closure-6](expr/expr.prim.lambda.closure-6.reject.cpp) | reject | error at unannotated line 4, 8, 15, 19 — 4: expected body of lambda expression; 7: expected body of lambda expression | agrees | 24 resolved |
 | [expr.prim.lambda.closure-7](expr/expr.prim.lambda.closure-7.reject.cpp) | reject | error at unannotated line 11, 14 — 11: unknown type name 'f1'; 12: unknown type name 'f2' | error at unannotated line 11, 14 — 11: expected constructor, destructor, or type conversion before '(' token; 12: expected constructor, destructor, or type conversion before '(' token | 24 resolved |

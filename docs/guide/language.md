@@ -439,6 +439,7 @@ Lambdas in function bodies support:
 - conversion to a pointer to function;
 - generic lambdas (`auto` parameters);
 - template lambdas (`[]<class T>`, `[]<class... U>(U... xs)`);
+- front-attribute syntax before the parameter list, including after a template-head requires-clause;
 - closures passed to and called from function templates.
 
 Closure types get Clang's names ([#1856](https://github.com/yrashk/ycxx/issues/1856)). An
