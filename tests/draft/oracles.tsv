@@ -763,8 +763,6 @@ expr.prim.lambda.closure-9	43cd678563d50221	clang	1	8: static assertion expressi
 expr.prim.lambda.closure-9	43cd678563d50221	gcc	1	8: non-constant condition for static assertion ;; 7: '<lambda(auto:3)> [with auto:3 = int]' called in a constant expression ;; 7: 's' defined 'static' in 'constexpr' context
 expr.prim.lambda.general-1	9e8e1048b01edbc9	clang	0	
 expr.prim.lambda.general-1	9e8e1048b01edbc9	gcc	0	
-expr.prim.lambda.general-2	97e2a37d24b50fa1	clang	1	1: expected ';' after top level declarator
-expr.prim.lambda.general-2	97e2a37d24b50fa1	gcc	1	1: expected ',' or ';' at end of input
 expr.prim.req.compound-2	26202cac84f9a81e	clang	0	
 expr.prim.req.compound-2	26202cac84f9a81e	gcc	0	
 expr.prim.req.general-1	9e151e783c8c6141	clang	0	
@@ -949,8 +947,6 @@ over.sub-1	fcfe5f84a04960bf	clang	1	3: unknown type name 'Z' ;; 4: unknown type 
 over.sub-1	fcfe5f84a04960bf	gcc	1	3: 'Z' does not name a type ;; 4: 'Z' does not name a type ;; 7: 'x' does not name a type ;; 7: expected unqualified-id before ']' token ;; 8: 'x' does not name a type ;; 10: 'a' does not name a type ;; 10: expected unqualified-id before ']' token ;; 11: 'a' does not name a type
 special-1	2dc74480377b411c	clang	0	
 special-1	2dc74480377b411c	gcc	0	
-stmt.ambig-2	c0c6a25a3805bcf9	clang	0	
-stmt.ambig-2	c0c6a25a3805bcf9	gcc	0	
 stmt.ambig-4	22edfe4181f3d29b	clang	0	
 stmt.ambig-4	22edfe4181f3d29b	gcc	1	19: 's' function with trailing return type not declared with 'auto' type specifier
 stmt.contract.assert-1	607b657f65018c55	clang	1	3: use of undeclared identifier 'contract_assert' ;; 4: use of undeclared identifier 'contract_assert'
@@ -1271,8 +1267,6 @@ temp.res.general-1	fd695ea4e7546beb	clang	0
 temp.res.general-1	fd695ea4e7546beb	gcc	1	4: there are no arguments to 'operator T' that depend on a template parameter, so a declaration of 'operator T' must be available [-Wtemplate-body]
 temp.res.general-3	e7187d369d9b71bf	clang	0	
 temp.res.general-3	e7187d369d9b71bf	gcc	0	
-temp.res.general-6	02dba3c61eb020a0	clang	1	2: missing 'typename' prior to dependent type name 'Foo::x' (aka 'int')
-temp.res.general-6	02dba3c61eb020a0	gcc	1	2: dependent-name 'T::x' is parsed as a non-type, but instantiation yields a type
 temp.spec.general-1	f0651f5d522444cc	clang	0	
 temp.spec.general-1	f0651f5d522444cc	gcc	0	
 temp.spec.general-2	33cc107edaf7890e	clang	0	

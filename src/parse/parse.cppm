@@ -9435,11 +9435,12 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
   if (class_diags && !types.is_dependent(ct) &&
       !check_virtual_destructor(item, cls, rec, deferred_dtor_exception, *class_diags, true))
     pending_virtual_destructor_checks_[cls] = {item, deferred_dtor_exception};
-  // [class.default.ctor]/2 before P3074, as GCC and Clang implement (#2135): a union's implicit
-  // default constructor is deleted when no variant member has a default member initializer and one
-  // has a nontrivial, deleted or missing default constructor, and so is that of a class with a
-  // member it cannot default-initialize that way. P3074's trivial union constructor is #203.
+  // [class.default.ctor]/2: a variant without a default member initializer does not delete the
+  // named union's default constructor in spec mode. GCC and Clang use the earlier rule (#2135).
+  // Anonymous union constructors still use that rule until their enclosing-class handling is
+  // supported (#203).
   if (!rec.user_ctors && !rec.closure && !types.is_dependent(ct)) {
+    const bool spec_named_union = rec.union_ && !unnamed_union && compatibility() == ast::Compatibility::spec;
     const auto initialized = [](const sema::FieldRec& f) { return f.dmi || f.init != ConstId::none; };
     const auto nontrivial_default = [&](this auto&& self, QualType t) -> bool {
       t = types.innermost_array_element(t);
@@ -9450,7 +9451,7 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
       return std::ranges::any_of(r->bases, [&](const sema::BaseRec& b) { return b.virtual_ || self(types.class_type(b.cls)); }) ||
              std::ranges::any_of(r->fields, [&](const sema::FieldRec& f) { return initialized(f) || self(f.type); });
     };
-    const bool deleted = rec.union_ ? std::ranges::none_of(rec.fields, initialized) &&
+    const bool deleted = rec.union_ ? !spec_named_union && std::ranges::none_of(rec.fields, initialized) &&
                                           std::ranges::any_of(rec.fields, [&](const sema::FieldRec& f) { return nontrivial_default(f.type); })
                                     : std::ranges::any_of(rec.fields, [&](const sema::FieldRec& f) {
                                         const QualType element = types.innermost_array_element(f.type);
@@ -10187,7 +10188,7 @@ std::optional<Program::DefaultedThreeWay> Program::defaulted_three_way(sema::Sem
   // [class.spaceship]/3, [except.spec]: initializing the return value can throw. Resolve it
   // after forming the synthesized comparisons, which determine implicit deletion (/2.2).
   for (auto& part : r.subobjects) {
-    part.return_value = sm.init_explicit_return(sm.local_ref(part.local, 0, 0), r.result);
+    part.return_value = sm.init_return(sm.local_ref(part.local, 0, 0), r.result);
     if (!part.return_value.ok()) break;
   }
   return r;
@@ -12036,6 +12037,7 @@ sema::GenericResult Program::generic_instance(EntityId spec, const sema::Generic
       x.flags = c.flags;
       x.consts = w_->ins.seqs.elements(c.consts);
       x.captures = w_->ins.seqs.elements(c.captures);
+      x.pack_extents = w_->ins.seqs.elements(c.pack_extents);
       for (const ast::ExpansionRec& e : w_->ins.seqs.elements(body->expansions)) {
         if (e.begin < c.body_begin || e.begin >= c.end) continue;
         sema::Expansion xe{e.begin, e.end, {}};

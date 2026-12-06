@@ -11,6 +11,32 @@ import ycxx.lex;
 
 namespace ycxx::sema {
 
+auto Sema::bound_pack_extent(NameId name) -> std::optional<ast::PackExtentRec> {
+  std::optional<ast::PackExtentRec> extent;
+  if (const auto pack = find_param_pack(name); pack != param_packs_.end())
+    extent = ast::PackExtentRec{name, u32(pack->locals.size()), pack->depth};
+  for (const ast::PackExtentRec& replayed : replayed_pack_extents_)
+    if (replayed.name == name && replayed.depth < scopes_.size() &&
+        (!extent || replayed.depth > extent->depth))
+      extent = replayed;
+  if (extent)
+    for (std::size_t d = scopes_.size(); d-- > extent->depth + 1;)
+      if (std::ranges::contains(scopes_[d], name, &std::pair<NameId, u32>::first))
+        return std::nullopt;
+  return extent;
+}
+
+auto Sema::visible_pack_extents() -> std::vector<ast::PackExtentRec> {
+  std::set<NameId> names;
+  for (const ParamPack& pack : param_packs_) names.insert(pack.name);
+  for (const ast::PackExtentRec& pack : replayed_pack_extents_) names.insert(pack.name);
+  names.erase(no_name());
+  std::vector<ast::PackExtentRec> extents;
+  for (NameId name : names)
+    if (auto extent = bound_pack_extent(name)) extents.push_back(*extent);
+  return extents;
+}
+
 bool Sema::is_function_pack_pattern(NameId name) {
   auto src = capture_source(name);
   if (!src) return false;
@@ -4017,6 +4043,10 @@ auto Sema::inaccessible_local(const ast::LocalRec& local, std::optional<ConstId>
 auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
   const ast::LocalRec* local = nullptr;
   if (!(key & capture_bit)) local = ctx == lambdas_.size() ? &locals_[key] : &lambdas_[ctx].outer_locals[key];
+  if (local && (local->flags & local_flag::ambiguous_binding)) {
+    diag(begin, Diag::ambiguous_name, name);
+    return {NodeId::none, begin, end};
+  }
   if (local && types().has_placeholder(local->type)) {
     diag(begin, Diag::auto_used_in_initializer, name);
     return {NodeId::none, begin, end};
@@ -4409,8 +4439,10 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   std::vector<u8> alias_is_tag;
   std::vector<GenericClosure::CapturedUsing> usings;
   std::vector<ast::UsingEnumRec> using_enums;
+  std::vector<ast::PackExtentRec> pack_extents;
   if (generic) {
     for (const auto& [depth, enumeration] : using_enums_) using_enums.push_back({u32(depth), enumeration});
+    pack_extents = visible_pack_extents();
     std::set<u32> seen;
     for (std::size_t d = scopes_.size(); d-- > 0;) {
       const u32 ctx = context_of(d);
@@ -4490,6 +4522,7 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
                                                        values, const_depths, exps, outer, template_args, aliases, alias_depths, alias_is_tag, usings,
                                                        using_enums, diag_count() > fr.diags_at};
     generic_closures_[std::to_underlying(fr.call)].init_capture_packs = std::move(fr.init_capture_packs);
+    generic_closures_[std::to_underlying(fr.call)].pack_extents = pack_extents;
     if (declaration_part)
       generic_closures_[std::to_underlying(fr.call)].part = GenericClosure::Part{item_, loc_base_, current_class};
     q_->generic_defined(generic_closures_[std::to_underlying(fr.call)]);
@@ -4501,7 +4534,8 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
                       EntityId::none, invoker_body, NodeId::none, fr.begin, body_begin, end, flags,
                       b_->seq(std::span<const ast::TemplateParamSema>(fr.head)), b_->seq(std::span<const ast::LocalRec>(consts)),
                       b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names)),
-                      b_->seq(std::span<const ast::UsingEnumRec>(using_enums))});
+                      b_->seq(std::span<const ast::UsingEnumRec>(using_enums)),
+                      b_->seq(std::span<const ast::PackExtentRec>(pack_extents))});
   std::vector<Child> inits;
   for (std::size_t i = 0; i < fr.inits.size(); ++i) {
     const Ex& x = fr.inits[i];

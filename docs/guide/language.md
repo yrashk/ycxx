@@ -439,6 +439,7 @@ Lambdas in function bodies support:
 - conversion to a pointer to function;
 - generic lambdas (`auto` parameters);
 - template lambdas (`[]<class T>`, `[]<class... U>(U... xs)`);
+- front-attribute syntax before the parameter list, including after a template-head requires-clause;
 - closures passed to and called from function templates.
 
 Closure types get Clang's names ([#1856](https://github.com/yrashk/ycxx/issues/1856)). An
@@ -632,6 +633,13 @@ addresses. [#330](https://github.com/yrashk/ycxx/issues/330)
 A `constexpr` variable without an initializer is accepted when its class type is
 const-default-constructible, and its value is usable in constant expressions.
 [#1825](https://github.com/yrashk/ycxx/issues/1825)
+
+### Name-independent variables
+
+Automatic variables named `_` can be declared more than once in the same block. Each
+declaration runs its own initializer. After a second declaration, a reference or simple
+capture of `_` in that scope is ambiguous. An inner block can introduce its own binding.
+[#2290](https://github.com/yrashk/ycxx/issues/2290)
 
 ## Built-in functions
 

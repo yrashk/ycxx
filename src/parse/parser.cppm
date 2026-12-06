@@ -452,6 +452,12 @@ public:
     }
     if (starts_decl_specifier(kind()) && !decltype_qualifier_ahead()) return true;
     if (qualified_type_ahead()) {
+      // Substitution cannot turn a dependent expression into a declaration. A direct
+      // type parameter qualifier still needs `typename` in this statement context.
+      if (statement && s_->instantiating() && is(Tk::identifier) && kind(1) == Tk::coloncolon) {
+        const auto* parameter = s_->template_param(name_of(tok()));
+        if (parameter && parameter->kind == ast::TemplateArgKind::type) return false;
+      }
       bool failed_qualifier = false;
       bool dependent_member = false;
       const bool saved_deduced = std::exchange(qualified_deduced_ok_, true);
@@ -493,6 +499,12 @@ public:
     if (kind(next + 1) == Tk::star || kind(next + 1) == Tk::amp || kind(next + 1) == Tk::ampamp ||
         member_pointer_star(next + 1))
       return after != Tk::period && after != Tk::arrow;
+    // In a block, `T(g)(h,2);` declares g. Another postfix operation after the
+    // second group, as in `T(x)(h,2).m`, keeps the expression interpretation.
+    if (statement && after == Tk::l_paren) {
+      const Tk tail = kind(past_parentheses(j + 1));
+      return (tail == Tk::semi || tail == Tk::comma) && grouped_declarator_ahead(next, j, true);
+    }
     return after != Tk::period && after != Tk::arrow && after != Tk::l_paren && after != Tk::l_square;
   }
 
@@ -800,7 +812,7 @@ public:
   // class names and elaborated-type-specifiers ([dcl.type.elab]), and the cv-qualifiers.
   DeclSpec decl_specifiers(bool in_type_id = false, std::optional<u32>* friend_at = nullptr,
                            bool allow_conversion_id = false, bool class_member = false,
-                           bool allow_constrained_auto = false) {
+                           bool allow_constrained_auto = false, bool before_lambda_front_attributes = false) {
     DeclSpec d;
     d.begin = pos();
     // A parameter-declaration's own decl-specifier-seq, not one nested in it.
@@ -850,6 +862,7 @@ public:
       return false;
     };
     for (;;) {
+      if (before_lambda_front_attributes && lambda_front_attributes_ahead()) break;
       // A standard attribute after a decl-specifier-seq appertains to its type ([dcl.spec.general]).
       const bool annotation_type_context = in_type_id || pos() != d.begin;
       if (skip_attributes(&d.attributes, attr_gnu, nullptr, annotation_type_context)) continue;
@@ -1885,8 +1898,20 @@ public:
   }
   std::string_view name_spelling() const { return r_->name(tok()); }
 
+  // [expr.prim.lambda.general]/3: attributes at the end of an ambiguous requires-clause
+  // belong to the lambda. Attributes followed by more of the conversion type stay in it.
+  bool lambda_front_attributes_ahead() {
+    if (!is(Tk::l_square) || kind(1) != Tk::l_square) return false;
+    const u32 after = past_attributes(0);
+    switch (kind(after)) {
+    case Tk::star: case Tk::amp: case Tk::ampamp: case Tk::kw_const: case Tk::kw_volatile:
+    case Tk::kw___restrict: case Tk::kw___restrict__: return false;
+    default: return !member_pointer_star(after);
+    }
+  }
+
   // Shared by a declarator and the ptr-operators of an unparenthesized new-type-id.
-  void pointer_operators(Level& l, bool& ok) {
+  void pointer_operators(Level& l, bool& ok, bool before_lambda_front_attributes = false) {
     for (;;) {
       u32 at = pos();
       Tk op = kind();
@@ -1906,7 +1931,8 @@ public:
         break;
       }
       bump();
-      if (op == Tk::star)  // appertains to the pointer type ([dcl.ptr], [dcl.mptr])
+      // Pointer attributes appertain to the pointer type ([dcl.ptr], [dcl.mptr]).
+      if (op == Tk::star && !(before_lambda_front_attributes && lambda_front_attributes_ahead()))
         skip_attributes(nullptr, attr_std | attr_gnu, nullptr, /*annotation_type_context=*/true);
       int cv = 0;
       std::optional<u32> restrict_at;
@@ -1936,15 +1962,18 @@ public:
     return kind(ahead) == Tk::kw_operator && (kind(ahead + 1) == Tk::kw_new || kind(ahead + 1) == Tk::kw_delete);
   }
 
-  bool conversion_id_ahead() const {
-    Tk next = kind(1);
-    return is(Tk::kw_operator) && (starts_decl_specifier(next) || next == Tk::identifier || next == Tk::coloncolon);
+  bool conversion_id_ahead(u32 ahead = 0) const {
+    Tk next = kind(ahead + 1);
+    return kind(ahead) == Tk::kw_operator &&
+           (starts_decl_specifier(next) || next == Tk::identifier || next == Tk::coloncolon);
   }
 
   // [class.conv.fct]: a type-specifier-seq followed by its ptr-operators. The
   // conversion function's own parameter list is outside the conversion-type-id.
-  std::optional<QualType> conversion_type_id() {
-    DeclSpec spec = decl_specifiers(/*in_type_id=*/true);
+  std::optional<QualType> conversion_type_id(bool before_lambda_front_attributes = false) {
+    DeclSpec spec = decl_specifiers(/*in_type_id=*/true, /*friend_at=*/nullptr, /*allow_conversion_id=*/false,
+                                   /*class_member=*/false, /*allow_constrained_auto=*/false,
+                                   before_lambda_front_attributes);
     if (!spec.ok) return std::nullopt;
     if (spec.is_static || spec.is_extern || spec.is_inline || spec.is_constexpr || spec.is_consteval ||
         spec.is_constinit || spec.is_typedef) {
@@ -1954,7 +1983,7 @@ public:
     Level target;
     Declarator d;
     d.begin = spec.begin;
-    pointer_operators(target, d.ok);
+    pointer_operators(target, d.ok, before_lambda_front_attributes);
     const Suffix* fn = nullptr;
     QualType type = build(target, spec.type, fn, d, true);
     if (!d.ok) return std::nullopt;
@@ -4682,22 +4711,22 @@ public:
     return result;
   }
 
-  sema::ConstId constraint_expression(bool primaries, sema::ConstId* written = nullptr) {
-    sema::ConstId l = constraint_conjunction(primaries, written);
+  sema::ConstId constraint_expression(bool primaries, sema::ConstId* written = nullptr, bool lambda_head = false) {
+    sema::ConstId l = constraint_conjunction(primaries, written, lambda_head);
     while (is(Tk::pipepipe)) {
       bump();
       sema::ConstId rhs = sema::ConstId::none;
-      l = s_->templates().constraint_op(1, l, constraint_conjunction(primaries, written ? &rhs : nullptr));
+      l = s_->templates().constraint_op(1, l, constraint_conjunction(primaries, written ? &rhs : nullptr, lambda_head));
       if (written) *written = written_constraint_op(1, *written, rhs);
     }
     return l;
   }
-  sema::ConstId constraint_conjunction(bool primaries, sema::ConstId* written) {
-    sema::ConstId l = constraint_operand(primaries, written);
+  sema::ConstId constraint_conjunction(bool primaries, sema::ConstId* written, bool lambda_head) {
+    sema::ConstId l = constraint_operand(primaries, written, lambda_head);
     while (is(Tk::ampamp)) {
       bump();
       sema::ConstId rhs = sema::ConstId::none;
-      l = s_->templates().constraint_op(0, l, constraint_operand(primaries, written ? &rhs : nullptr));
+      l = s_->templates().constraint_op(0, l, constraint_operand(primaries, written ? &rhs : nullptr, lambda_head));
       if (written) *written = written_constraint_op(0, *written, rhs);
     }
     return l;
@@ -4827,7 +4856,7 @@ public:
     return primaries || token == Tk::ampamp || token == Tk::pipepipe || token == Tk::r_paren ||
            token == Tk::semi || i_ + ahead >= end_;
   }
-  sema::ConstId constraint_operand(bool primaries, sema::ConstId* written) {
+  sema::ConstId constraint_operand(bool primaries, sema::ConstId* written, bool lambda_head) {
     u32 back = i_;
     std::size_t n = s_->diag_count();
     // `( constraint-expression )`, when it is the whole operand.
@@ -4852,7 +4881,7 @@ public:
     const bool saved = std::exchange(writing_constraint_atom_, written != nullptr);
     const bool saved_folds = std::exchange(normalizing_constraint_atom_, s_->compatibility() != ast::Compatibility::gcc);
     const u32 deferred_arguments = deferred_atom_arguments_;
-    Ex e = primaries ? primary_expression() : binary_expression(3);
+    Ex e = primaries ? primary_expression(lambda_head) : binary_expression(3);
     if (written) {
       *written = written_atom(e);
       if (r_->tokens[begin_ + begin].kind == Tk::kw_requires &&
@@ -6583,7 +6612,7 @@ public:
   }
 
   // primary-expression ([expr.prim]).
-  Ex primary_expression() {
+  Ex primary_expression(bool before_lambda_front_attributes = false) {
     u32 begin = pos();
     switch (kind()) {
     case Tk::int_lit: {
@@ -6744,7 +6773,7 @@ public:
           }
           return result;
         }
-      if (qualified_ahead()) return qualified_id(begin);
+      if (qualified_ahead()) return qualified_id(begin, before_lambda_front_attributes);
       // `X<args>(…)` and `X<args>{…}` for a class template X ([expr.type.conv]).
       if (kind(1) == Tk::less && s_->names_type_template(n)) {
         auto t = class_template_type();
@@ -6774,7 +6803,7 @@ public:
           bump();
           return deduced_type_conversion(templ, begin);
         }
-      if (kind(1) == Tk::coloncolon) return qualified_id(begin);
+      if (kind(1) == Tk::coloncolon) return qualified_id(begin, before_lambda_front_attributes);
       bump();
       if (is(Tk::less))
         if (const auto* parameter = s_->template_param(n); parameter && parameter->concept_template) {
@@ -6859,11 +6888,12 @@ public:
       return result;
     }
     case Tk::coloncolon:
-      if (!allocation_operator_ahead(1)) return qualified_id(begin);
+      if (!allocation_operator_ahead(1)) return qualified_id(begin, before_lambda_front_attributes);
       bump();
       return allocation_function_id(begin);
     case Tk::kw_decltype:
-      if (kind(1) == Tk::l_paren && kind(past_parentheses(1)) == Tk::coloncolon) return qualified_id(begin);
+      if (kind(1) == Tk::l_paren && kind(past_parentheses(1)) == Tk::coloncolon)
+        return qualified_id(begin, before_lambda_front_attributes);
       s_->diag(begin, Diag::expected_expression);
       return {NodeId::none, begin, begin};
     case Tk::kw_this: bump(); return s_->this_expr(begin, pos());
@@ -7230,7 +7260,7 @@ public:
   }
 
   // A qualified-id ([expr.prim.id.qual]): `N::x`, `::x`, `C::m`, `E::e`, `N::C::f`.
-  Ex qualified_id(u32 begin) {
+  Ex qualified_id(u32 begin, bool before_lambda_front_attributes = false) {
     u32 next = 0;
     auto address = address_op_ && *address_op_ + 1 == begin ? address_op_ : std::nullopt;
     std::vector<TypeQualifier> type_qualifiers;
@@ -7250,7 +7280,9 @@ public:
     if (keyword) ++next;
     std::string_view suffix;
     if (s && kind(next) == Tk::kw_operator) suffix = punctuator_operator_suffix(next + 1);
-    if (!s || (suffix.empty() && !lookup_id_ahead(next))) {
+    const bool dependent_conversion = before_lambda_front_attributes && s && s->type && !keyword &&
+                                      conversion_id_ahead(next) && s_->types().is_dependent(*s->type);
+    if (!s || (suffix.empty() && !lookup_id_ahead(next) && !dependent_conversion)) {
       if (!decltype_qualifier_ahead()) {
         s_->diag(begin, Diag::not_a_namespace, is(Tk::identifier) ? name_of(tok()) : s_->no_name());
       } else {
@@ -7262,6 +7294,13 @@ public:
     }
     const NameId ambiguous_name = ambiguous_namespace ? name_of(tok(*ambiguous_namespace)) : s_->no_name();
     for (u32 j = 0; j < next; ++j) bump();
+    if (dependent_conversion) {
+      // The conversion-function-id is dependent. Constraint satisfaction
+      // replays this atom with the template arguments substituted.
+      bump();
+      if (!conversion_type_id(before_lambda_front_attributes)) return {NodeId::none, begin, pos()};
+      return s_->dependent_node({}, begin, pos(), std::nullopt, ast::ValueCategory::lvalue);
+    }
     u32 name_at = pos();
     bool operator_name = !suffix.empty() || literal_operator_ahead();
     auto name = expression_id(suffix);
@@ -7681,11 +7720,12 @@ public:
         const auto at = pos();
         const auto before = s_->diag_count();
         const sema::Sema::LambdaConstraintScope context(*s_, {});
-        head_requires = constraint_expression(true, &spec.head_constraint.expression);
+        head_requires = constraint_expression(true, &spec.head_constraint.expression, /*lambda_head=*/true);
         spec.head_constraint.tokens = clause_fp(at, pos());
         if (s_->has_error_since(before)) return fail();
       }
     }
+    skip_attributes();
     // lambda-declarator ([expr.prim.lambda.general]): parameters, specifiers, trailing return type;
     // without parameters, it may still have specifiers (C++23).
     if (is(Tk::l_paren) || is(Tk::kw_mutable) || is(Tk::kw_constexpr) || is(Tk::kw_noexcept) || is(Tk::arrow) ||
@@ -9067,7 +9107,7 @@ public:
         if (e.ok() && !s_->types().is_void(e.type()) && !s_->dependent(e)) s_->diag(begin, Diag::return_value_in_void);
         value = e;
       } else if (e.ok() && s_->check_destructor_access(rt, begin, Diag::return_unusable_destructor)) {
-        value = s_->init_explicit_return(e, rt);
+        value = s_->init_return(e, rt);
       }
     } else if (!s_->types().is_void(rt) && !s_->types().is_dependent(rt)) {
       s_->diag(begin, Diag::return_missing_value);
@@ -9456,10 +9496,12 @@ public:
         d.type = s_->types().array(d.type, n);
         d.unknown_bound = false;
       }
+      const u16 local_flags = !spec.is_static && s_->ins().names.spelling(d.name) == "_"
+                                  ? sema::local_flag::name_independent : 0;
       // A placeholder type, deduced from the initializer ([dcl.type.auto.deduct]); the name is
       // declared first, so that its initializer cannot use it ([dcl.spec.auto.general]/11).
       if (s_->types().has_placeholder(d.type)) {
-        u32 local = s_->declare_local(d.name, d.type, 0, d.name_at);
+        u32 local = s_->declare_local(d.name, d.type, local_flags, d.name_at);
         Ex init = placeholder_variable(spec, d, local, replaced);
         if (!init.ok()) {
           // Its uses say nothing more ([temp.dep.expr]: as a dependent name would).
@@ -9479,7 +9521,7 @@ public:
         vars.push_back(var);
         continue;
       }
-      u32 local = s_->declare_local(d.name, d.type, 0, d.name_at);
+      u32 local = s_->declare_local(d.name, d.type, local_flags, d.name_at);
       Ex init;
       bool list = is(Tk::l_brace) || (is(Tk::equal) && kind(1) == Tk::l_brace);
       if (d.unknown_bound && !list) {

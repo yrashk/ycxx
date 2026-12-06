@@ -87,6 +87,7 @@ struct GenericClosure {
   };
   std::optional<Part> part{};
   std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs{};  // field keys, by pack name
+  std::vector<ast::PackExtentRec> pack_extents{};
 };
 
 // The enclosing function's template arguments and entity where a generic lambda is defined, for
@@ -459,6 +460,8 @@ namespace local_flag {
 inline constexpr u16 parameter = 1;
 inline constexpr u16 default_argument_parameter = 8;
 inline constexpr u16 value_dependent = 16;
+inline constexpr u16 name_independent = 64;
+inline constexpr u16 ambiguous_binding = 128;
 }
 namespace param_flag {
 inline constexpr u16 pack_element = 1;  // an element of a function parameter pack ([temp.variadic]/8)
@@ -3267,18 +3270,21 @@ public:
   }
 
   // Declares a block-scope variable or a parameter in the innermost scope ([basic.scope.block]).
-  // A name may not be redeclared in its scope, nor in the outermost block of a function body
-  // when it names a parameter ([basic.scope.param]).
   // A name may not be redeclared in its scope, nor in the outermost block of a substatement whose
   // enclosing scope is guarded: a function's parameters, a for-init-statement's or a condition's
-  // declarations ([basic.scope.block]/2). Parameters are checked by the parser (`check` false).
+  // declarations ([basic.scope.block]/2). A name-independent declaration may coexist with a
+  // local binding, which makes lookup in that scope ambiguous ([basic.scope.scope]).
+  // Parameters are checked by the parser (`check` false).
   u32 declare_local(NameId name, QualType type, u16 flags, u32 at, bool check = true) {
     // [temp.local]/6: a template parameter's name is not redeclared in its scope.
     // (Parameters are checked where the declarator is.)
     if (!(flags & local_flag::parameter) && name != no_name() && declared_template_param(name)) diag(at, Diag::redeclared_local, name);
     if (name != no_name() && check) {
       const std::size_t depth = scopes_.size() - 1;
-      bool clash = std::ranges::any_of(scopes_.back(), [&](auto& p) { return p.first == name; }) ||
+      const bool independent = (flags & local_flag::name_independent) != 0;
+      const bool same_scope = std::ranges::contains(scopes_.back(), name, [](const auto& p) { return p.first; });
+      if (independent && same_scope) flags |= local_flag::ambiguous_binding;
+      bool clash = (!independent && same_scope) ||
                    block_enumerator(name, depth, /*declared_here=*/true) ||
                    std::ranges::any_of(block_types_, [&](auto& t) { return t.depth == depth && t.name == name; }) ||
                    std::ranges::any_of(block_usings_, [&](const BlockUsing& used) {
@@ -3626,20 +3632,26 @@ public:
   bool in_expansion() const { return !frames_.empty(); }
   // A function parameter pack of the function being instantiated: its name, and its parameters'
   // locals, one per element ([temp.variadic]/8).
-  void declare_param_pack(NameId name) { param_packs_.push_back({name, {}, u32(lambdas_.size())}); }
+  void declare_param_pack(NameId name) {
+    param_packs_.push_back({name, {}, u32(lambdas_.size()), u32(scopes_.size() - 1)});
+  }
   u32 declare_pack_element(NameId name, QualType type, u16 flags = local_flag::parameter) {
     u32 l = declare_local(no_name(), type, flags, 0, false);
     locals_[l].name = name;
     auto it = find_param_pack(name);
     if (it == param_packs_.end()) {
-      param_packs_.push_back({name, {}, u32(lambdas_.size())});
+      declare_param_pack(name);
       it = param_packs_.end() - 1;
     }
     it->locals.push_back(l);
     return l;
   }
   void declare_init_capture_pack(NameId name, std::vector<u32> elements) {
-    param_packs_.push_back({name, std::move(elements), u32(lambdas_.size()), scopes_.size() - 1});
+    param_packs_.push_back({name, std::move(elements), u32(lambdas_.size()), u32(scopes_.size() - 1),
+                            scopes_.size() - 1});
+  }
+  void replay_pack_extent(NameId name, u32 count) {
+    replayed_pack_extents_.push_back({name, count, u32(scopes_.size() - 1)});
   }
   std::optional<std::size_t> init_capture_pack_scope(NameId name) {
     const auto pack = find_param_pack(name);
@@ -3665,8 +3677,8 @@ public:
   // pack's length, value-dependent until it is bound.
   Ex sizeof_pack(NameId name, u32 begin, u32 end) {
     QualType size_t_ = builtin(Builtin::unsigned_long);
-    auto it = find_param_pack(name);
-    if (it != param_packs_.end()) return literal(size_t_, w_->values.integer(size_t_, it->locals.size()), ValueCategory::prvalue, begin, end);
+    if (auto extent = bound_pack_extent(name))
+      return literal(size_t_, w_->values.integer(size_t_, extent->count), ValueCategory::prvalue, begin, end);
     const ast::TemplateParamSema* p = template_param(name);
     if (!p || !p->pack) {
       if (is_function_pack_pattern(name)) return dependent_node({}, begin, end, size_t_);
@@ -4545,9 +4557,9 @@ public:
     return convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
   }
 
-  // [stmt.return], [expr.prim.id.unqual]: copy-initialize an explicit class result from an
-  // eligible local name as an xvalue.
-  Ex init_explicit_return(Ex e, QualType type) {
+  // [stmt.return], [expr.prim.id.unqual]: copy-initialize a class result from an eligible local
+  // name as an xvalue.
+  Ex init_return(Ex e, QualType type) {
     if (types().is_class(type) && implicitly_movable_local(e)) e = implicitly_moved(e);
     return convert(e, type, e.begin);
   }
@@ -4561,7 +4573,7 @@ public:
         return e;
       }
     }
-    return convert(e, type, e.begin);
+    return init_return(e, type);
   }
 
   // What `return e;` (`e` none for `return;` or the end of the body) deduces: the return type,
@@ -8778,9 +8790,14 @@ private:
     NameId name;
     std::vector<u32> locals;
     u32 ctx = 0;  // the context whose locals they are: the function's, or a lambda's
+    u32 depth = 0;  // its declaring scope
     std::optional<std::size_t> init_capture_scope{};  // installed at the lambda's capture scope
   };
   std::vector<ParamPack> param_packs_;
+  // Replay sees the length but has no slots for the enclosing function's individual parameters.
+  std::vector<ast::PackExtentRec> replayed_pack_extents_;
+  std::optional<ast::PackExtentRec> bound_pack_extent(NameId name);
+  std::vector<ast::PackExtentRec> visible_pack_extents();
   // The innermost function parameter pack named `name`: a requires-expression's can hide the
   // function's ([basic.scope.block]).
   std::vector<ParamPack>::iterator find_param_pack(NameId name) {
