@@ -98,6 +98,7 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
   f.return_deduced = return_deduced_;
   f.return_seen = return_seen_;
   f.coroutine = std::exchange(coroutine_, std::nullopt);
+  f.coroutine_function = std::exchange(coroutine_function, std::nullopt);
   f.first_return = std::exchange(first_return_, std::nullopt);
   f.handler_depth = std::exchange(handler_depth, 0);
   f.no_return_deduction = std::exchange(no_return_deduction, 0);
@@ -113,15 +114,19 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
   TypeRec r = types().rec(spec_type);
   TypeRec pat = types().rec(g.call_type);
   std::size_t elems = r.params.size() + 1 >= pat.params.size() ? r.params.size() + 1 - pat.params.size() : 0;
+  std::vector<u32> param_locals;
+  bool packs = false;
   for (std::size_t i = 0, k = 0; i < pat.params.size(); ++i) {
     NameId n = i < g.params.size() ? g.params[i] : no_name();
     if (types().kind(pat.params[i]) == TypeKind::pack_expansion) {
       declare_param_pack(n);
       for (std::size_t e = 0; e < elems && k < r.params.size(); ++e) declare_pack_element(n, r.params[k++]);
+      packs = true;
       continue;
     }
-    if (k < r.params.size()) declare_local(n, r.params[k++], local_flag::parameter, 0, false);
+    if (k < r.params.size()) param_locals.push_back(declare_local(n, r.params[k++], local_flag::parameter, 0, false));
   }
+  coroutine_function = lambda_coroutine_function(std::move(param_locals), r.params, r.variadic, packs);
   const LambdaFrame& fr = lambdas_.back();
   for (u32 i = 0; i < fr.fields.size(); ++i)
     if (fr.fields[i].name != no_name() && (!fr.this_field || *fr.this_field != i)) scopes_.back().push_back({fr.fields[i].name, capture_bit | i});

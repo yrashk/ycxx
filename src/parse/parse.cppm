@@ -4753,7 +4753,7 @@ private:
     }
     std::size_t count = written;
     bool ok = op == "->"                                  ? count == 0
-              : op == "~" || op == "!"                    ? count == 0
+              : op == "~" || op == "!" || op == " co_await" ? count == 0
               : op == "+" || op == "-" || op == "*" || op == "&" || op == "++" || op == "--" ? count <= 1
                                                                                              : count == 1;
     if (!ok) s_.diag(d.name_at, Diag::operator_arity, d.name);
@@ -4805,7 +4805,7 @@ private:
       return false;
     }
     std::size_t count = d.params.size();
-    bool unary_only = op == "~" || op == "!", binary_only = !(unary_only || op == "+" || op == "-" || op == "*" || op == "&" ||
+    bool unary_only = op == "~" || op == "!" || op == " co_await", binary_only = !(unary_only || op == "+" || op == "-" || op == "*" || op == "&" ||
                                                               op == "++" || op == "--");
     if (count == 0 || count > 2 || (unary_only && count != 1) || (binary_only && count != 2) || types.rec(d.type).variadic) {
       s_.diag(d.name_at, Diag::operator_arity, d.name);

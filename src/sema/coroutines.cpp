@@ -22,9 +22,9 @@ auto Sema::begin_coroutine(u32 at_, lex::Tk keyword) -> bool {
   CoroutineState& c = *coroutine_;
   c.first = at_;
   c.failed = true;
-  // Lambdas, templates and the bodies analysed without a `coroutine_function` are #318's later
-  // slice (docs/design/coroutines.md, S5).
-  if (!lambdas_.empty() || templated() || !coroutine_function) {
+  // A body analysed without a `coroutine_function`, or one with a function parameter pack's
+  // elements as parameters (#2685), is not a coroutine ycxx can define.
+  if (!coroutine_function || coroutine_function->packs) {
     diag(at_, Diag::not_supported, keyword);
     return false;
   }
@@ -56,20 +56,32 @@ auto Sema::begin_coroutine(u32 at_, lex::Tk keyword) -> bool {
   }
   if (!ok) return false;
   // [dcl.fct.def.coroutine]/3: std::coroutine_traits<R, P1, ..., Pn>::promise_type, with the
-  // object parameter's type first for an implicit object member function.
+  // object parameter's type first for an implicit object member function and for a lambda's
+  // non-static function call operator ([dcl.fct.def.coroutine]/4).
+  std::vector<QualType> signature{return_type()};
+  if (f.lambda) {
+    if (f.self) signature.push_back(types().lvalue_ref(types().pointee(*f.self)));
+  } else if (this_type) {
+    const QualType object = types().pointee(*this_type);
+    const auto fn = types().rec(w_->entities.rec(current_function).type);
+    signature.push_back(fn.fn_ref == ast::RefQual::rvalue ? types().rvalue_ref(object) : types().lvalue_ref(object));
+  }
+  signature.insert(signature.end(), f.param_types.begin(), f.param_types.end());
+  // In a template's definition, a signature that depends on a template parameter leaves the
+  // coroutine to each instantiation ([temp.res], docs/design/coroutines.md, D1.10).
+  if (in_template_definition() &&
+      std::ranges::any_of(signature, [&](QualType t) { return types().is_dependent(t); })) {
+    c.dependent = true;
+    c.failed = false;
+    return true;
+  }
   const auto traits = std_class_template("coroutine_traits");
   if (!traits) {
     diag(at_, Diag::coroutine_traits_missing);
     return false;
   }
-  std::vector<TemplateArg> args{templates().type_arg(return_type())};
-  if (this_type) {
-    const QualType object = types().pointee(*this_type);
-    const auto fn = types().rec(w_->entities.rec(current_function).type);
-    args.push_back(templates().type_arg(fn.fn_ref == ast::RefQual::rvalue ? types().rvalue_ref(object)
-                                                                           : types().lvalue_ref(object)));
-  }
-  for (const QualType t : f.param_types) args.push_back(templates().type_arg(t));
+  std::vector<TemplateArg> args;
+  for (const QualType t : signature) args.push_back(templates().type_arg(t));
   const auto holder = class_template_id(*traits, args, at_);
   if (!holder) return false;
   if (!types().is_class(*holder) || !require_complete(*holder, at_)) return false;
@@ -89,6 +101,17 @@ auto Sema::begin_coroutine(u32 at_, lex::Tk keyword) -> bool {
   return true;
 }
 
+auto Sema::lambda_coroutine_function(std::vector<u32> params, std::span<const QualType> types_, bool variadic,
+                                     bool packs) -> CoroutineFunction {
+  const LambdaFrame& fr = lambdas_.back();
+  return {.variadic = variadic,
+          .packs = packs,
+          .params = std::move(params),
+          .param_types = {types_.begin(), types_.end()},
+          .lambda = true,
+          .self = fr.static_ ? std::nullopt : std::optional{fr.this_type}};
+}
+
 void Sema::note_return(u32 at_) {
   if (coroutine_) diag(at_, Diag::coroutine_return);
   else if (!first_return_) first_return_ = at_;
@@ -101,9 +124,16 @@ auto Sema::promise_call(std::string_view name, std::vector<Ex> args, u32 begin, 
   return call(callee, std::move(args), end, end);
 }
 
-auto Sema::build_await(Ex o, ast::AwaitKind kind, u32 begin, u32 end, std::array<Ex, 4>* parts_out) -> Ex {
+auto Sema::build_await(Ex a, ast::AwaitKind kind, u32 begin, u32 end, std::array<Ex, 4>* parts_out) -> Ex {
   const Ex invalid{NodeId::none, begin, end};
-  if (!o.ok()) return invalid;
+  if (!a.ok()) return invalid;
+  // [expr.await]/3.3: `o` is `operator co_await(a)` when overload resolution selects one (a
+  // member or a non-member); with no viable function, `a` itself.
+  Ex o = a;
+  if (const auto selected = overloaded(" co_await", {a}, begin, end, begin)) {
+    if (!selected->ok()) return invalid;
+    o = *selected;
+  }
   // [expr.await]/3: a prvalue `o` is materialized; `e` is an lvalue referring to the result.
   if (o.cat() == ValueCategory::prvalue) {
     o = materialize(o, o.type(), false);
@@ -168,6 +198,7 @@ auto Sema::build_await(Ex o, ast::AwaitKind kind, u32 begin, u32 end, std::array
   const Ex resume = call_member("await_resume", {});
   if (!ready.ok() || !suspend.ok() || !resume.ok()) return invalid;
   last_await_at = begin;
+  last_await_keyword = kind == ast::AwaitKind::yield ? lex::Tk::kw_co_yield : lex::Tk::kw_co_await;
   if (parts_out) *parts_out = {o, ready, suspend, resume};
   const ExprInfo info{resume.type(), resume.cat(), 0};
   const Child parts[] = {at(o, begin), at(ready, begin), at(suspend, begin), at(resume, begin)};
@@ -186,12 +217,34 @@ auto Sema::co_await_expr(Ex operand, u32 begin, u32 end) -> Ex {
     return invalid;
   }
   if (!begin_coroutine(begin, lex::Tk::kw_co_await) || !operand.ok()) return invalid;
-  // [expr.await]/3: `await_transform` is #318's later slice (docs/design/coroutines.md, S5).
+  if (coroutine_->dependent || dependent(operand)) return dependent_node({operand}, begin, end);
+  // [expr.await]/3.2: `a` is `promise.await_transform(operand)` when the promise's class has a
+  // member named await_transform, found by class member lookup.
+  Ex a = operand;
   if (find_member(types().class_of(coroutine_->promise_type), ins().names.intern("await_transform"))) {
-    diag(begin, Diag::not_supported, lex::Tk::kw_co_await);
+    a = promise_call("await_transform", {operand}, begin, end);
+    if (!a.ok()) return invalid;
+  }
+  return build_await(a, ast::AwaitKind::plain, begin, end);
+}
+
+auto Sema::co_yield_expr(Ex operand, u32 begin, u32 end) -> Ex {
+  const Ex invalid{NodeId::none, begin, end};
+  // [expr.yield]/1: a yield-expression appears only in a suspension context ([expr.await]/2).
+  if (unevaluated > 0) {
+    diag(begin, Diag::coroutine_unevaluated, lex::Tk::kw_co_yield);
     return invalid;
   }
-  return build_await(operand, ast::AwaitKind::plain, begin, end);
+  if (handler_depth > 0) {
+    diag(begin, Diag::coroutine_in_handler, lex::Tk::kw_co_yield);
+    return invalid;
+  }
+  if (!begin_coroutine(begin, lex::Tk::kw_co_yield) || !operand.ok()) return invalid;
+  if (coroutine_->dependent || dependent(operand)) return dependent_node({operand}, begin, end);
+  // [expr.yield]/1: `co_await promise.yield_value(operand)`, without await_transform
+  // ([expr.await]/3.2).
+  const Ex yielded = promise_call("yield_value", {operand}, begin, end);
+  return yielded.ok() ? build_await(yielded, ast::AwaitKind::yield, begin, end) : invalid;
 }
 
 auto Sema::co_return_stmt(std::optional<Ex> operand, u32 begin, u32 end) -> Ex {
@@ -200,6 +253,11 @@ auto Sema::co_return_stmt(std::optional<Ex> operand, u32 begin, u32 end) -> Ex {
   }
   if (!begin_coroutine(begin, lex::Tk::kw_co_return)) return invalid;
   if (operand && !operand->ok()) return invalid;
+  // In a template's definition, analysed again at each instantiation.
+  if (coroutine_->dependent || (operand && dependent(*operand))) {
+    const Ex deferred = operand ? dependent_node({*operand}, begin, end) : dependent_node(std::span<const Ex>{}, begin, end);
+    return node(ast::ExprStmt{at(deferred, begin)}, begin, end);
+  }
   // [stmt.return.coroutine]/2: `co_return;` and `co_return e;` for a void `e` call return_void;
   // otherwise `promise.return_value(e)`.
   Child first{};
@@ -219,6 +277,8 @@ auto Sema::finish_coroutine(Ex body, u32 end) -> Ex {
   const CoroutineState c = *coroutine_;
   const Ex invalid{NodeId::none, c.first, end};
   if (c.failed || !body.ok()) return invalid;
+  // A template's definition keeps its written body; each instantiation is a coroutine of its own.
+  if (in_template_definition()) return body;
   const u32 at_ = c.first;
   const CoroutineFunction& f = *coroutine_function;
   const EntityId promise_class = types().class_of(c.promise_type);
@@ -232,10 +292,21 @@ auto Sema::finish_coroutine(Ex body, u32 end) -> Ex {
 
   // p_i: the original parameters, with the object parameter first ([dcl.fct.def.coroutine]/4).
   std::vector<Ex> originals, copies_q;
-  if (this_type) {
-    const Ex self = unary(ast::UnaryOp::deref, this_expr(at_, at_), at_, at_, at_);
-    originals.push_back(self);
-    copies_q.push_back(self);
+  std::optional<Ex> object;
+  if (f.lambda) {
+    // A lambda's closure object: `*this` of its function call operator.
+    if (f.self) {
+      const ExprInfo self_info{*f.self, ValueCategory::prvalue, 0};
+      object = unary(ast::UnaryOp::deref, node(ast::This{self_info}, at_, at_, self_info), at_, at_, at_);
+    }
+  } else if (this_type) {
+    object = unary(ast::UnaryOp::deref, this_expr(at_, at_), at_, at_, at_);
+  }
+  // Clang passes a lambda's closure to neither the promise's constructor nor its allocation
+  // function (docs/compatibility.toml, coroutine-lambda-promise-arguments).
+  if (object && !(f.lambda && compatibility() == ast::Compatibility::clang)) {
+    originals.push_back(*object);
+    copies_q.push_back(*object);
   }
   // /13: a copy of each parameter, direct-initialized from an xvalue referring to it. A
   // reference's copy is bound to the same object: the parameter itself serves.

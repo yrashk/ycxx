@@ -3470,3 +3470,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: verify authored and cached generated failures at the preview entry point. Check that
     previewing a cold rule leaves the workspace build state empty.
   - Learned on #2706.
+
+- **A lambda coroutine does not copy its closure.** The closure is the call operator's object
+  parameter, a reference, so [dcl.fct.def.coroutine]/13 copies only the other parameters into the
+  frame. #318's lambda test first called a lazy generator lambda as a temporary inside a function
+  template and resumed the generator after the template returned: it read a dead closure, and
+  the wrong output looked like a sema bug in the new template path.
+  - Do: in a coroutine test, keep a lambda alive until its coroutine finishes, or capture
+    nothing the body reads. When one output differs, check object lifetimes before debugging
+    the compiler.
+  - Learned on #318.

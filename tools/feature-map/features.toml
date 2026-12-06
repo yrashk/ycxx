@@ -2669,7 +2669,7 @@ ftm = '__cpp_impl_coroutine'
 detect = '\bco_(?:await|yield|return)\b'
 status = 'partial'
 coverage_tests = ['own/coroutines/co-return.run.cpp', 'own/coroutines/co-await.run.cpp', 'own/coroutines/co-yield.run.cpp']
-note = 'Non-template coroutines with `co_await` and `co_return` compile, and their frames interoperate with GCC and Clang. Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates, and exceptions inside a coroutine (#318).'
+note = 'Coroutines compile as functions, members, templates, lambdas and generic lambdas, with `co_await`, `co_yield`, `co_return`, `await_transform` and `operator co_await`, and their frames interoperate with GCC and Clang. Not yet: exceptions inside a coroutine (#318), a parameter pack among its parameters (#2685), a promise-specific `operator new` (#293).'
 probe = '''
 #include <coroutine>
 struct T { struct promise_type { int v = 0; T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
@@ -2679,7 +2679,7 @@ struct T { struct promise_type { int v = 0; T get_return_object() { return {std:
 T co() { co_return 7; }
 int main() { T t = co(); t.h.resume(); int v = t.h.promise().v; t.h.destroy(); return v == 7 ? 0 : 1; }
 '''
-issues = [318]
+issues = [318, 2685, 293]
 
 # --- Modules --------------------------------------------------------------------------------------------------
 
