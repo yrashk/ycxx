@@ -175,7 +175,7 @@ def check_wire_failure(summary, events, status, cause, *evidence, line=1, output
     return report
 
 
-def check_wire_output_terminal(ycxx, scope, env, report):
+def check_wire_output_terminal(ycxx, scope, env, report, *, has_source=True):
     plain = run_client(ycxx, scope, env, 'build', 'app')
     assert plain.returncode == 1 and not plain.stdout and report in plain.stderr, plain
     colored_env = dict(env, TERM='xterm-256color', NO_COLOR='')
@@ -195,11 +195,12 @@ def check_wire_output_terminal(ycxx, scope, env, report):
 
     def output_is_visible(out):
         pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        caret = any('\x1b[1;31m' in row and '^~~~~~~~' in row for row in pane)
         return ('ExternalAction' in [line.strip() for line in plain_lines(pane)]
                 and any(f'\x1b[1;31m{headline}\x1b[0m' in row for row in pane)
                 and any(f'\x1b[1;36m{note}\x1b[0m' in row for row in pane)
                 and any(f'\x1b[1;32m{help_line}\x1b[0m' in row for row in pane)
-                and any('\x1b[1;31m' in row and '^~~~~~~~' in row for row in pane))
+                and caret == has_source)
 
     try:
         assert browser.read_until(generator_has_failed, timeout=15), plain_lines(browser.last_frame())
