@@ -399,6 +399,34 @@ def run_tier_b(
     p = run_cmd([wasmtime, out], env=env)
     assert p.stdout == "hi-alias32\n", p.stdout
 
+    # 10. Multi-TU nested static locals with destructors (regression for atexit_wrapper vector growth).
+    s_sta = tmp / "b_static_a.cpp"
+    s_sta.write_text(
+        '#include <cstdio>\n'
+        'extern const int* get_b32();\n'
+        'namespace {\n'
+        'struct A { int v; A() : v(10 + *get_b32()) { std::puts("initA"); } ~A() { std::puts("dtorA"); } };\n'
+        '}\n'
+        'const int* get_a32() { static A a; return &a.v; }\n'
+    )
+    s_stb = tmp / "b_static_b.cpp"
+    s_stb.write_text(
+        '#include <cstdio>\n'
+        'namespace {\n'
+        'struct B { int v; B() : v(20) { std::puts("initB"); } ~B() { std::puts("dtorB"); } };\n'
+        '}\n'
+        'const int* get_b32() { static B b; return &b.v; }\n'
+    )
+    s_stm = tmp / "b_static_main.cpp"
+    s_stm.write_text(
+        '#include <cstdio>\n'
+        'extern const int* get_a32();\n'
+        'int main() { std::printf("v=%d\\n", *get_a32()); return *get_a32() == 30 ? 0 : 1; }\n'
+    )
+    out, _ = build_w32([s_sta, s_stb, s_stm], "b_static_multi.wasm")
+    p = run_cmd([wasmtime, out], env=env)
+    assert p.stdout.splitlines() == ["initB", "initA", "v=30", "dtorA", "dtorB"], p.stdout.splitlines()
+
     print("  Tier B (hosted wasm32-wasip1): PASS")
 
 
@@ -537,6 +565,49 @@ def run_tier_c(
     out, _ = build_w64([s_use, mod_a], "c_alias.wasm", triple="wasm64-wasi")
     p = run_cmd([wasmtime, out], env=env)
     assert p.stdout == "alias64\n", p.stdout
+
+    # 7. Hosted wasm64-wasip1 WITHOUT -ffreestanding: <cstdio>, std::getenv, soft <cmath>, and multi-TU static locals.
+    s_h64_a = tmp / "c_hosted_a.cpp"
+    s_h64_a.write_text(
+        '#include <cstdio>\n'
+        'extern const int* get_b64();\n'
+        'namespace {\n'
+        'struct A64 { int v; A64() : v(10 + *get_b64()) { std::puts("initA64"); } ~A64() { std::puts("dtorA64"); } };\n'
+        '}\n'
+        'const int* get_a64() { static A64 a; return &a.v; }\n'
+    )
+    s_h64_b = tmp / "c_hosted_b.cpp"
+    s_h64_b.write_text(
+        '#include <cstdio>\n'
+        'namespace {\n'
+        'struct B64 { int v; B64() : v(20) { std::puts("initB64"); } ~B64() { std::puts("dtorB64"); } };\n'
+        '}\n'
+        'const int* get_b64() { static B64 b; return &b.v; }\n'
+    )
+    s_h64_m = tmp / "c_hosted_main.cpp"
+    s_h64_m.write_text(
+        '#include <cmath>\n'
+        '#include <cstdio>\n'
+        '#include <cstdlib>\n'
+        '#include <cstring>\n'
+        'extern const int* get_a64();\n'
+        'int main() {\n'
+        '  const char* ev = std::getenv("W64_KEY");\n'
+        '  if (!ev || std::strcmp(ev, "ok=1") != 0) return 1;\n'
+        '  volatile double vx = 9.0;\n'
+        '  double r = std::sqrt(vx);\n'
+        '  std::printf("h64=%s v=%d r=%.1f\\n", ev, *get_a64(), r);\n'
+        '  std::fflush(stdout);\n'
+        '  return (r > 2.999 && r < 3.001) ? 0 : 2;\n'
+        '}\n'
+    )
+    out_h64 = tmp / "c_hosted_stdio.wasm"
+    run_cmd([ycxx, "cxx", "--no-daemon", "--target=wasm64-wasip1",
+             "-fno-exceptions", *extra_hdr_flags, *rt_flags,
+             s_h64_a, s_h64_b, s_h64_m, "-o", out_h64], env=env)
+    validate_wasm(wasm_validate, out_h64, is_64=True)
+    p = run_cmd([wasmtime, "--env", "W64_KEY=ok=1", out_h64], env=env)
+    assert p.stdout.splitlines() == ["initB64", "initA64", "h64=ok=1 v=30 r=3.0", "dtorA64", "dtorB64"], p.stdout.splitlines()
 
     print("  Tier C (hosted wasm64-wasip1): PASS")
 

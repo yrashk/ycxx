@@ -594,7 +594,7 @@ struct Runtime {
 // constant if it has one, else zero; one initialized by code, or with a destructor, also gets a
 // guard variable, and the function the runtime entry points its initialization calls.
 template <class R>
-void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
+void static_locals(sema::World& world, TranslationUnit& tu, std::size_t fn_index,
                    std::span<const ast::LocalRec> locals, R& runtime) {
   ast::Interners& ins = world.ins;
   for (const ast::LocalRec& l : locals) {
@@ -602,10 +602,12 @@ void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
     auto s = ins.ast.get<ast::StaticVar>(l.decl);
     bool code = s.destructor != EntityId::none || (s.value == ast::ConstId::none && s.init.id != ast::NodeId::none);
     const sema::EntityRec& r = world.entities.rec(l.entity);
+    const EntityId fn_entity = tu.functions[fn_index].entity;
+    const ast::ItemId fn_item = tu.functions[fn_index].item;
     auto local = [&](EntityId e, QualType t, bool guard) {
       tu.entities.push_back({e, std::string(ins.names.spelling(r.name)), t, false, ast::LangLinkage::cxx, ast::Linkage::internal,
                              false, std::nullopt, EntityId::none, Special::none});
-      tu.entities.back().local_function = f.entity;
+      tu.entities.back().local_function = fn_entity;
       tu.entities.back().discriminator = r.ordinal;
       tu.entities.back().guard = guard;
     };
@@ -622,14 +624,16 @@ void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
     tu.variables.back().guarded = true;
     EntityId dtor_cb = EntityId::none;
     if (s.destructor != EntityId::none) {
-      dtor_cb = runtime.atexit_wrapper(s.destructor, l.type, f.item);
-      f.atexit = runtime.atexit();
-      f.dso = runtime.dso();
+      // On Wasm, atexit_wrapper appends a trampoline to tu.functions, which can reallocate it;
+      // re-index tu.functions[fn_index] after the call.
+      dtor_cb = runtime.atexit_wrapper(s.destructor, l.type, fn_item);
+      tu.functions[fn_index].atexit = runtime.atexit();
+      tu.functions[fn_index].dso = runtime.dso();
     }
-    f.guards.push_back({l.entity, g, dtor_cb});
+    tu.functions[fn_index].guards.push_back({l.entity, g, dtor_cb});
     if (world.target.threads) {
-      f.guard_acquire = runtime.acquire();
-      f.guard_release = runtime.release();
+      tu.functions[fn_index].guard_acquire = runtime.acquire();
+      tu.functions[fn_index].guard_release = runtime.release();
     }
   }
 }
@@ -3172,7 +3176,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     table.type = world.entities.rec(entity).type;
     declare(table, at);
   };
-  for (FunctionDef& f : tu.functions) {
+  const std::size_t function_count = tu.functions.size();
+  for (std::size_t fi = 0; fi < function_count; ++fi) {
+    FunctionDef& f = tu.functions[fi];
     f.explicit_weak = weak_declarations.contains(f.entity) && !inline_declarations.contains(f.entity);
     if (f.destructor_table != EntityId::none)
       declare_virtual_table(f.destructor_table, ast::Loc{f.item, f.body_offset});
@@ -3196,7 +3202,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         declare_virtual_table(table, ast::Loc{f.item, f.body_offset});
       }
     }
-    static_locals(world, tu, f, locals, runtime);
+    static_locals(world, tu, fi, locals, runtime);
   }
   if (has_typed_cast) {
     // Any definition that can reach native emission needs its RTTI checked here. The object
