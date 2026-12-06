@@ -1,3 +1,6 @@
+// CHECKS: r-value-1 r-value r-value-1-2 r-value-2 v-value-5 v-value-6 v-value-9 v-value-9-2
+// CHECKS: v-value-23 v-value-14 f-value none i-value
+#include "../coverage-checks.h"
 // #740 [expr.log.and], [expr.log.or], [expr.cond], [class.temporary]/4: a temporary with a
 // destructor created in a conditionally evaluated operand is destroyed at the end of the
 // full-expression, last created first, only on the paths that created it.
@@ -44,43 +47,52 @@ constexpr int constant_destructions(bool c) {
 static_assert(constant_destructions(true) == 3);
 static_assert(constant_destructions(false) == 1);
 
-int main(int argc, char**) {
+using Coverage = ycxx_test::Checks<13>;
+
+static int exercise(Coverage& checks, int argc, char**) {
   const bool t = argc == 1, f = !t;
 
   bool r = t && V(1).ok();
-  if (!r || !destroyed(1, 1)) return 1;
+  checks.fail_if("r-value-1", (!r || !destroyed(1, 1)) ? true : false);
   r = f && V(2).ok();
-  if (r || !none()) return 2;
+  checks.fail_if("r-value", (r || !none()) ? true : false);
 
   r = f || V(3).ok();
-  if (!r || !destroyed(1, 3)) return 3;
+  checks.fail_if("r-value-1-2", (!r || !destroyed(1, 3)) ? true : false);
   r = t || V(4).ok();
-  if (!r || !none()) return 4;
+  checks.fail_if("r-value-2", (!r || !none()) ? true : false);
 
   int v = t ? V(5).get() : V(6).get();
-  if (v != 5 || !destroyed(1, 5)) return 5;
+  checks.fail_if("v-value-5", (v != 5 || !destroyed(1, 5)) ? true : false);
   v = f ? V(5).get() : V(6).get();
-  if (v != 6 || !destroyed(1, 6)) return 6;
+  checks.fail_if("v-value-6", (v != 6 || !destroyed(1, 6)) ? true : false);
 
   // Created before and after the conditional one: the destructors run in reverse.
   v = (V(7).get(), t && make(8).ok(), V(9).get());
-  if (v != 9 || !destroyed(3, 9, 8, 7)) return 7;
+  checks.fail_if("v-value-9", (v != 9 || !destroyed(3, 9, 8, 7)) ? true : false);
   v = (V(7).get(), f && make(8).ok(), V(9).get());
-  if (v != 9 || !destroyed(2, 9, 7)) return 8;
+  checks.fail_if("v-value-9-2", (v != 9 || !destroyed(2, 9, 7)) ? true : false);
 
   // Nested, and two in the selected arm, whose order is unspecified ([expr.add]).
   v = t ? (f ? V(10).get() : V(11).get() + V(12).get()) : 0;
   const bool either = count == 2 && ((events[0] == 12 && events[1] == 11) || (events[0] == 11 && events[1] == 12));
   count = 0;
-  if (v != 23 || !either) return 9;
+  checks.fail_if("v-value-23", (v != 23 || !either) ? true : false);
   v = t ? (t && V(13).ok() ? V(14).get() : 0) : V(15).get();
-  if (v != 14 || !destroyed(2, 14, 13)) return 10;
+  checks.fail_if("v-value-14", (v != 14 || !destroyed(2, 14, 13)) ? true : false);
 
   // In a condition, and once per iteration of a loop.
-  if (f && !make(16).ok()) return 11;
-  if (!none()) return 12;
+  checks.fail_if("f-value", (f && !make(16).ok()) ? true : false);
+  checks.fail_if("none", (!none()) ? true : false);
   int i = 1;
   while (i < 3 && V(i).ok()) ++i;
-  if (i != 3 || !destroyed(2, 1, 2)) return 13;
+  checks.fail_if("i-value", (i != 3 || !destroyed(2, 1, 2)) ? true : false);
   return 0;
+}
+
+int main(int argc, char** argument_values) {
+  Coverage checks;
+  const int status = exercise(checks, argc, argument_values);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

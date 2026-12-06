@@ -1,3 +1,6 @@
+// CHECKS: sum-6 box-calls-1 box-calls-2 global-box-v-0 sum-100 array-calls-1 array-calls-2
+// CHECKS: global-array-1
+#include "../coverage-checks.h"
 // ι (#298): the range expression is evaluated exactly once, before the first iteration, to
 // initialize `auto&& __range` ([stmt.ranged]/1); a function returning a reference to a global
 // container is called once, and a global array returned by reference is iterated in place
@@ -28,23 +31,32 @@ int (&the_array())[4] {
   return global_array;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   int sum = 0;
   for (int x : the_box()) sum += x;
-  if (sum != 6) return 1;
-  if (box_calls != 1) return 2;
+  checks.fail_if("sum-6", (sum != 6) ? true : false);
+  checks.fail_if("box-calls-1", (box_calls != 1) ? true : false);
 
   for (int& x : the_box()) x += 1;
-  if (box_calls != 2) return 3;
-  if (global_box.v[0] != 2 || global_box.v[2] != 4) return 4;
+  checks.fail_if("box-calls-2", (box_calls != 2) ? true : false);
+  checks.fail_if("global-box-v-0", (global_box.v[0] != 2 || global_box.v[2] != 4) ? true : false);
 
   sum = 0;
   for (int x : the_array()) sum += x;
-  if (sum != 100) return 5;
-  if (array_calls != 1) return 6;
+  checks.fail_if("sum-100", (sum != 100) ? true : false);
+  checks.fail_if("array-calls-1", (array_calls != 1) ? true : false);
 
   for (auto& x : the_array()) x = 0;
-  if (array_calls != 2) return 7;
-  if (global_array[1] != 0 || global_array[3] != 0) return 8;
+  checks.fail_if("array-calls-2", (array_calls != 2) ? true : false);
+  checks.fail_if("global-array-1", (global_array[1] != 0 || global_array[3] != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

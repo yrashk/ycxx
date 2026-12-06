@@ -1,3 +1,7 @@
+// CHECKS: enum-member-initialization scoped-enumerator scoped-enum-switch enum-order
+// CHECKS: unsigned-underlying-order enum-from-integer enum-inequality unnamed-scope-enumerator
+// CHECKS: unscoped-enum-result
+#include "../coverage-checks.h"
 // δ s4 (#86): scoped enumerations: `enum class` and `enum struct`, qualified enumerators,
 // a fixed underlying type, comparison of enumerators with each other, scoped enumerators in
 // different enumerations with the same name, as members and parameters, initialization from a
@@ -31,7 +35,9 @@ struct Robot {
   }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+int exercise(Coverage& checks) {
   Robot r = {Dir::north, 0, 0};
   r.forward();
   r.facing = turn_right(r.facing);
@@ -39,18 +45,25 @@ int main() {
   r.forward();
   r.facing = turn_right(turn_right(r.facing));
   r.forward();
-  if (r.x != 1 || r.y != 1) return 1;
-  if (r.facing != Dir::west) return 2;
-  if (axis_of(r.facing) != Axis::horizontal) return 3;
-  if (!(Dir::north < Dir::west)) return 4;
-  if (Size::medium <= Size::small) return 5;
+  checks.check("enum-member-initialization", !(r.x != 1 || r.y != 1));
+  checks.check("scoped-enumerator", !(r.facing != Dir::west));
+  checks.check("scoped-enum-switch", !(axis_of(r.facing) != Axis::horizontal));
+  checks.check("enum-order", !(!(Dir::north < Dir::west)));
+  checks.check("unsigned-underlying-order", !(Size::medium <= Size::small));
   Dir d{2};  // list-initialization from the underlying type
-  if (d != Dir::south) return 6;
+  checks.check("enum-from-integer", !(d != Dir::south));
   Size s = Size::large;
-  if (s == Size::small) return 7;
+  checks.check("enum-inequality", !(s == Size::small));
   Unit u = Unit::large;
-  if (u != Unit::large) return 8;
+  checks.check("unnamed-scope-enumerator", !(u != Unit::large));
   using enum Axis;
-  if (axis_of(Dir::east) != horizontal) return 9;
+  checks.check("unscoped-enum-result", !(axis_of(Dir::east) != horizontal));
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: g-value-10 cget g-value-11 get
+#include "../coverage-checks.h"
 // θ step 1 (#279), spec-only: `auto&` and `const auto&` return types deduce a reference to the returned
 // lvalue; `auto*` deduces from a returned pointer ([dcl.spec.auto.general],
 // [dcl.type.auto.deduct], [stmt.return]).
@@ -13,12 +15,21 @@ static_assert(same<decltype(get()), int&>::value);
 static_assert(same<decltype(cget()), const int&>::value);
 static_assert(same<decltype(pget()), int*>::value);
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   get() = 10;
-  if (g != 10) return 1;
-  if (cget() != 10) return 2;
+  checks.fail_if("g-value-10", (g != 10) ? true : false);
+  checks.fail_if("cget", (cget() != 10) ? true : false);
   *pget() = 11;
-  if (g != 11) return 3;
-  if (&get() != &g || &cget() != &g) return 4;
+  checks.fail_if("g-value-11", (g != 11) ? true : false);
+  checks.fail_if("get", (&get() != &g || &cget() != &g) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

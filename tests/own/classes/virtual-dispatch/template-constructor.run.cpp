@@ -1,3 +1,5 @@
+// CHECKS: r-f q-f j-f k-f
+#include "../../coverage-checks.h"
 // #1153 [class.cdtor]: a constructor template's specialization installs its class's table, in a
 // class template and in an ordinary class. A default member initializer names a function template.
 // EXIT: 0
@@ -20,7 +22,9 @@ template <class T> struct Initialized {
   T x = next(T(3));
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   S<int> s(4);
   S<int>& r = s;
   Plain p('a');
@@ -29,5 +33,16 @@ int main() {
   Initialized<long>& j = i;
   S<int> local([] { return 5; }());
   S<int>& k = local;
-  return r.f() == 4 && q.f() == 'a' && j.f() == 4 && k.f() == 5 ? 0 : 1;
+  checks.check("r-f", bool(r.f() == 4));
+  checks.check("q-f", bool(q.f() == 'a'));
+  checks.check("j-f", bool(j.f() == 4));
+  checks.check("k-f", bool(k.f() == 5));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

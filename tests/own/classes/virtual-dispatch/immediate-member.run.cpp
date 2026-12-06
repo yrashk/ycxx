@@ -1,3 +1,5 @@
+// CHECKS: read-value-17 read-value-29
+#include "../../coverage-checks.h"
 // #1097 [class.virtual]: immediate members coexist with ordinary virtual dispatch.
 // EXIT: 0
 
@@ -13,8 +15,19 @@ struct Derived : Base {
 
 int read_value(const Base& object) { return object.value(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Base b;
   Derived d;
-  return read_value(b) == 17 && read_value(d) == 29 ? 0 : 1;
+  checks.check("read-value-17", bool(read_value(b) == 17));
+  checks.check("read-value-29", bool(read_value(d) == 29));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

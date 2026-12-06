@@ -1,3 +1,5 @@
+// CHECKS: choose nested
+#include "../coverage-checks.h"
 // [stmt.if] Discarding the try skips every handler and preserves the enclosing else.
 template <class T>
 int choose() {
@@ -25,6 +27,17 @@ int nested() {
     catch (...) { return 0; }
 }
 
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+  checks.check("choose", bool(choose<int>() == 17));
+  checks.check("nested", bool(nested<1>() == 23));
+  return 0;
+}
+
 int main() {
-  return choose<int>() == 17 && nested<1>() == 23 ? 0 : 1;
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

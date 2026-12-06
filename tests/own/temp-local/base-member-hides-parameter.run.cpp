@@ -1,3 +1,6 @@
+// CHECKS: value type injected function indirect static default signature lambda own outside-1
+// CHECKS: outside-13 member-template plain-get dependent dependent-type param via explicit
+#include "../coverage-checks.h"
 // #800: in a class template, and in a definition of its member outside it, the class's scope
 // with its nondependent bases is searched before the template parameter scope, so a member of a
 // nondependent base (or of the class, outside its definition) hides a template parameter of the
@@ -52,25 +55,34 @@ template<class T> struct DepT { static constexpr int I = 9; };
 template<int I> struct Dependent : DepI<I> { static int get() { return I; } };
 template<class T, int I> struct DependentType : DepT<T> { static int get() { return I; } };
 
-int main() {
-  if (Value<false>::get() != 1) return 1;
-  if (Type<char>::get() != sizeof(int) || sizeof(Type<char>) != sizeof(int)) return 2;
-  if (Injected<int>::get() != 7) return 3;
-  if (Function<0>::get() != 3) return 4;
-  if (Indirect<false>::get() != 1) return 5;
-  if (Static<false>::v != 1) return 6;
-  if (Default<false>{}.x != 1) return 7;
-  if (Signature<false>::g() != 7) return 8;
-  if (Lambda<false>::get() != 11) return 9;
-  if (Own<char>::f() != sizeof(int)) return 10;
-  if (Outside<false>::get() != 1) return 11;
-  if (Outside<false>::g<3>() != 13) return 12;
-  if (MemberTemplate<int>::get<5>() != 5) return 13;
-  if (Plain::get<5>() != 5) return 14;
-  if (Dependent<3>::get() != 3) return 15;
-  if (DependentType<int, 3>::get() != 3) return 16;
-  if (Param<char>::f(0) != sizeof(int)) return 17;
-  if (Via<char>::get() != sizeof(int) || sizeof(Via<char>) != sizeof(int)) return 18;
-  if (Explicit<int>::get<5>() != 5) return 19;
+using Coverage = ycxx_test::Checks<19>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("value", (Value<false>::get() != 1) ? true : false);
+  checks.fail_if("type", (Type<char>::get() != sizeof(int) || sizeof(Type<char>) != sizeof(int)) ? true : false);
+  checks.fail_if("injected", (Injected<int>::get() != 7) ? true : false);
+  checks.fail_if("function", (Function<0>::get() != 3) ? true : false);
+  checks.fail_if("indirect", (Indirect<false>::get() != 1) ? true : false);
+  checks.fail_if("static", (Static<false>::v != 1) ? true : false);
+  checks.fail_if("default", (Default<false>{}.x != 1) ? true : false);
+  checks.fail_if("signature", (Signature<false>::g() != 7) ? true : false);
+  checks.fail_if("lambda", (Lambda<false>::get() != 11) ? true : false);
+  checks.fail_if("own", (Own<char>::f() != sizeof(int)) ? true : false);
+  checks.fail_if("outside-1", (Outside<false>::get() != 1) ? true : false);
+  checks.fail_if("outside-13", (Outside<false>::g<3>() != 13) ? true : false);
+  checks.fail_if("member-template", (MemberTemplate<int>::get<5>() != 5) ? true : false);
+  checks.fail_if("plain-get", (Plain::get<5>() != 5) ? true : false);
+  checks.fail_if("dependent", (Dependent<3>::get() != 3) ? true : false);
+  checks.fail_if("dependent-type", (DependentType<int, 3>::get() != 3) ? true : false);
+  checks.fail_if("param", (Param<char>::f(0) != sizeof(int)) ? true : false);
+  checks.fail_if("via", (Via<char>::get() != sizeof(int) || sizeof(Via<char>) != sizeof(int)) ? true : false);
+  checks.fail_if("explicit", (Explicit<int>::get<5>() != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: array-element-initialization*3 independent-local-initialization retained-values reverse-destruction-order*4
 // ι (#291): a static block array of class type is constructed element by element on the first
 // pass ([dcl.init.aggr], [stmt.dcl]/3) and destroyed after main in reverse order of the
 // elements' construction ([basic.start.term]/1, [class.dtor]); a static whose constructor takes

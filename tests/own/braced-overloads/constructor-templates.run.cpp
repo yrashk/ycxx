@@ -1,3 +1,5 @@
+// CHECKS: m-insert put take over arity pick hold
+#include "../coverage-checks.h"
 // [over.ics.list]/7, [over.match.list]/1.2, [temp.deduct.call]/1: a braced argument converts to a
 // class template specialization, or a class with constructor templates or class-valued clauses,
 // by the constructor its list-initialization selects. That is a user-defined conversion sequence,
@@ -56,14 +58,23 @@ struct Holder { A a; B b; Holder(A x, B y) : a(x), b(y) {} };
 int hold(Holder h) { return h.a.v + h.b.v; }
 int hold(int) { return -1; }
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   Map m;
-  if (m.insert({4, Counted(40)}) != 2 || m.last != 1040) return 1;
-  if (put({4, Counted(40)}) != 42) return 2;
-  if (take({1, 2}) != 3) return 3;
-  if (over({1, 2}) != 1) return 4;
-  if (arity({1, 2}) != 1 || arity({1, 2, 3}) != 2) return 5;
-  if (pick({1, A(2)}) != 3) return 6;
-  if (hold({A(1), B(2)}) != 3) return 7;
+  checks.fail_if("m-insert", (m.insert({4, Counted(40)}) != 2 || m.last != 1040) ? true : false);
+  checks.fail_if("put", (put({4, Counted(40)}) != 42) ? true : false);
+  checks.fail_if("take", (take({1, 2}) != 3) ? true : false);
+  checks.fail_if("over", (over({1, 2}) != 1) ? true : false);
+  checks.fail_if("arity", (arity({1, 2}) != 1 || arity({1, 2, 3}) != 2) ? true : false);
+  checks.fail_if("pick", (pick({1, A(2)}) != 3) ? true : false);
+  checks.fail_if("hold", (hold({A(1), B(2)}) != 3) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

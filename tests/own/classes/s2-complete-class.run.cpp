@@ -1,3 +1,5 @@
+// CHECKS: t-elapsed-7 t-doubled t-elapsed-0 t-elapsed-1
+#include "../coverage-checks.h"
 // δ s2 (#86): a member function body is a complete-class context: it uses data members and
 // member functions declared later in the class, as do default member initializers
 // ([class.mem.general] complete-class context, [basic.scope.class]).
@@ -15,16 +17,25 @@ struct Timer {
   static int twice(int v) { return 2 * v; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   Timer t;
   t.tick();
   t.tick();
   t.advance(5);
-  if (t.elapsed() != 7) return 1;
-  if (t.doubled() != 14) return 2;
+  checks.fail_if("t-elapsed-7", (t.elapsed() != 7) ? true : false);
+  checks.fail_if("t-doubled", (t.doubled() != 14) ? true : false);
   t.reset();
-  if (t.elapsed() != 0) return 3;
+  checks.fail_if("t-elapsed-0", (t.elapsed() != 0) ? true : false);
   t.tick();
-  if (t.elapsed() != 1 || t.now != 8) return 4;
+  checks.fail_if("t-elapsed-1", (t.elapsed() != 1 || t.now != 8) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

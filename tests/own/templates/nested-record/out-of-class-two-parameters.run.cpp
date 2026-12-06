@@ -1,3 +1,5 @@
+// CHECKS: s-write z-write m-u
+#include "../../coverage-checks.h"
 // #2535 regression: a member class of a class template defined outside it, under the class
 // template's head (`template<class C, class T> class S<C, T>::sentry { … }`, [temp.mem.class]),
 // as <ostream> defines `basic_ostream<C, T>::sentry`. The head belongs to the enclosing class
@@ -34,11 +36,22 @@ struct Plain {
   };
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   S<char, int> s{'\x03', 4};
-  if (s.write() != 12) return 1;
+  checks.fail_if("s-write", (s.write() != 12) ? true : false);
   S<long, short> z{0, 2};
-  if (z.write() != -1) return 2;
+  checks.fail_if("z-write", (z.write() != -1) ? true : false);
   Plain::M<int> m{5};
-  return m.u == 5 ? 0 : 3;
+  const int final_status = m.u == 5 ? 0 : 3;
+  checks.check("m-u", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

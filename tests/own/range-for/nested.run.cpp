@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: nested-ranges character-range variable-length-rows
 // ι (#298): nested range-based for loops over different kinds of range (an array of strings
 // as arrays of char, a class range inside an array loop), the inner loop's range depending on the
 // outer loop variable, each loop with its own `__range`, `__begin` and `__end`; the output is

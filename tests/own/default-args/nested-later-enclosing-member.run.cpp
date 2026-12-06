@@ -1,3 +1,5 @@
+// CHECKS: a-get b-get
+#include "../coverage-checks.h"
 // A complete-class context of a nested class is also one of its enclosing class
 // ([class.mem.general]): a nested class's default argument names a member the enclosing class
 // declares later, in an ordinary class and in a class template ([dcl.fct.default]).
@@ -13,10 +15,19 @@ struct OuterT {
   static constexpr int later = 200;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Outer::Nested a;
-  if (a.get() != 101 || a.get(3) != 3) return 1;
+  checks.fail_if("a-get", (a.get() != 101 || a.get(3) != 3) ? true : false);
   OuterT<int>::Nested b;
-  if (b.get() != 204) return 2;
+  checks.fail_if("b-get", (b.get() != 204) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

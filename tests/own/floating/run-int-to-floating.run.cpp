@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: ordinary-integer-conversion wide-integer-conversion float-rounding character-and-bool-conversion
 // [conv.fpint]/2: run-time conversions from signed, unsigned and 64-bit integers to double and
 // float; values too wide for the significand round to nearest (the target's choice).
 // STDOUT: -1 4294967295 -2147483648

@@ -1,3 +1,5 @@
+// CHECKS: k-result peer-check
+#include "../coverage-checks.h"
 // θ step 3 (#281): the specializations of generic lambdas' function call operators have the
 // Itanium names Clang gives them: the closure's <lambda-sig> with the invented parameters as
 // `T_` and the explicit ones declared (`Ty`), then the operator's <template-args> and its
@@ -28,7 +30,18 @@ inline int heads() {
   return d(1) + e(1) + f(1) + u(1);
 }
 int peer_check();
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("k-result", (k() != 15 || t(2) != 3 || packs() != 13 || heads() != 5) ? true : false);
+  const int final_status = peer_check();
+  checks.check("peer-check", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (k() != 15 || t(2) != 3 || packs() != 13 || heads() != 5) return 1;
-  return peer_check();
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

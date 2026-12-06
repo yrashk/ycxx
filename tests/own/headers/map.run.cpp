@@ -1,3 +1,5 @@
+// CHECKS: it sum m-size-2 m-size-1 inserted c-count lb copy-size keys copy-empty counted-live
+#include "../coverage-checks.h"
 // [map.overview], [map.access], [map.modifiers], [associative.reqmts]: a std::map is filled
 // with try_emplace, emplace and operator[], searched with find, count, contains and lower_bound,
 // walked in order and in reverse ([reverse.iterators]), copied, and erased by key and by iterator.
@@ -14,20 +16,22 @@ struct Counted {
 };
 int Counted::live = 0;
 
-int main() {
+using Coverage = ycxx_test::Checks<11>;
+
+static int exercise(Coverage& checks) {
   std::map<int, int> m;
   m.try_emplace(1, 10);
   m[2] = 20;
   m[3] = 30;
   auto it = m.find(2);
-  if (it == m.end() || it->second != 20 || m[1] != 10) return 1;
+  checks.fail_if("it", (it == m.end() || it->second != 20 || m[1] != 10) ? true : false);
   int sum = 0;
   for (const auto& p : m) sum += p.first * p.second;
-  if (sum != 140) return 2;
+  checks.fail_if("sum", (sum != 140) ? true : false);
   m.erase(2);
-  if (m.size() != 2 || m.find(2) != m.end()) return 3;
+  checks.fail_if("m-size-2", (m.size() != 2 || m.find(2) != m.end()) ? true : false);
   m.erase(m.begin());
-  if (m.size() != 1 || m.begin()->first != 3) return 4;
+  checks.fail_if("m-size-1", (m.size() != 1 || m.begin()->first != 3) ? true : false);
   {
     std::map<int, Counted> c;
     c.emplace(5, 50);
@@ -36,18 +40,27 @@ int main() {
     c[7];
     const bool inserted = c.insert({8, Counted(80)}).second;
     const bool again = c.insert({8, Counted(81)}).second;
-    if (!inserted || again || c.at(8).v != 80) return 11;
+    checks.fail_if("inserted", (!inserted || again || c.at(8).v != 80) ? true : false);
     c.erase(8);
-    if (c.count(5) != 1 || !c.contains(4) || c.contains(9) || c[6].v != 60) return 5;
+    checks.fail_if("c-count", (c.count(5) != 1 || !c.contains(4) || c.contains(9) || c[6].v != 60) ? true : false);
     auto lb = c.lower_bound(5);
-    if (lb == c.end() || lb->first != 5 || lb->second.v != 50) return 6;
+    checks.fail_if("lb", (lb == c.end() || lb->first != 5 || lb->second.v != 50) ? true : false);
     std::map<int, Counted> copy = c;
-    if (copy.size() != 4) return 7;
+    checks.fail_if("copy-size", (copy.size() != 4) ? true : false);
     int keys = 0;
     for (auto r = copy.rbegin(); r != copy.rend(); ++r) keys = keys * 10 + r->first;
-    if (keys != 7654) return 8;
+    checks.fail_if("keys", (keys != 7654) ? true : false);
     copy.clear();
-    if (!copy.empty() || c.size() != 4) return 9;
+    checks.fail_if("copy-empty", (!copy.empty() || c.size() != 4) ? true : false);
   }
-  return Counted::live == 0 ? 0 : 10;
+  const int final_status = Counted::live == 0 ? 0 : 10;
+  checks.check("counted-live", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

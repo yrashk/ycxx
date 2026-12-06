@@ -1,3 +1,5 @@
+// CHECKS: m-run p-value copy-run trace
+#include "../../coverage-checks.h"
 // #309 [class.virtual], [class.mem]: a non-polymorphic class holding polymorphic member objects;
 // the members dispatch through references, and their destructors run in reverse order.
 // EXIT: 0
@@ -24,17 +26,26 @@ struct Machine {
   int run() { return total(first, second); }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   {
     Machine m;
-    if (m.run() != 1 + 200 + 9) return 1;
+    checks.fail_if("m-run", (m.run() != 1 + 200 + 9) ? true : false);
     Part& p = m.second;
-    if (p.value() != 200) return 2;
+    checks.fail_if("p-value", (p.value() != 200) ? true : false);
     Machine copy = m;
-    if (copy.run() != 210) return 3;
+    checks.fail_if("copy-run", (copy.run() != 210) ? true : false);
     trace = 0;
   }
   // copy destroyed first (2 then 1), then m (2 then 1).
-  if (trace != 2121) return 4;
+  checks.fail_if("trace", (trace != 2121) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

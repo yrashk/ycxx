@@ -1,3 +1,5 @@
+// CHECKS: seen seen-pointer effects-seen later pointer later-value effects
+#include "../coverage-checks.h"
 // ι (#94), spec-only: zero-initialization of every static-storage variable happens before any
 // dynamic initialization ([basic.start.static]), so an initializer that reads a variable defined
 // later, whose own dynamic initialization has not happened yet, sees zero; that variable is
@@ -30,13 +32,22 @@ int* pointer = note(&later);
 int later_value() { return later; }
 int* later_pointer() { return pointer; }
 
-int main() {
-  if (seen != 1) return 1;
-  if (seen_pointer != 0) return 2;
-  if (effects_seen != 0) return 3;
-  if (later != 7) return 4;
-  if (pointer != &later) return 5;
-  if (later_value() != 7) return 6;
-  if (effects != 2) return 7;
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("seen", (seen != 1) ? true : false);
+  checks.fail_if("seen-pointer", (seen_pointer != 0) ? true : false);
+  checks.fail_if("effects-seen", (effects_seen != 0) ? true : false);
+  checks.fail_if("later", (later != 7) ? true : false);
+  checks.fail_if("pointer", (pointer != &later) ? true : false);
+  checks.fail_if("later-value", (later_value() != 7) ? true : false);
+  checks.fail_if("effects", (effects != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,6 @@
+// CHECKS: dependent-body-type deduced-parameter-types indexed-reference variadic-signature
+// CHECKS: indexed-member-types
+#include "../../coverage-checks.h"
 // #297: pack-index-specifiers `T...[I]` ([dcl.type.pack.index]) in alias templates, function
 // signatures (leading and trailing return types, parameters, a variable template), bodies (with an
 // index computed from `sizeof...`) and a type-trait operand. The index is a constant or a non-type
@@ -43,12 +46,21 @@ template<class... T> struct Pick {
   template<int I> static Nth<I, T...> nth() { return Nth<I, T...>(I + 2); }
 };
 
-int main() {
-  if (body<const int&, long>() != int(sizeof(long)) + 3) return 1;
-  if (first(1, 2.0) != 5 || last(1.0, 2) != 6) return 2;
-  if (at<1>(1.5, 2) != 7 || second_v<char, int> != 8) return 3;
-  if (sum<int>(1, 2, nullptr) != 3) return 4;
+using Coverage = ycxx_test::Checks<5>;
+
+int exercise(Coverage& checks) {
+  checks.check("dependent-body-type", !(body<const int&, long>() != int(sizeof(long)) + 3));
+  checks.check("deduced-parameter-types", !(first(1, 2.0) != 5 || last(1.0, 2) != 6));
+  checks.check("indexed-reference", !(at<1>(1.5, 2) != 7 || second_v<char, int> != 8));
+  checks.check("variadic-signature", !(sum<int>(1, 2, nullptr) != 3));
   Pick<char, long> p;
-  if (p.get<1>() != 2 || Pick<int, char>::arg<0>(9) != 9 || Pick<char, short>::nth<1>() != 3) return 5;
+  checks.check("indexed-member-types", !(p.get<1>() != 2 || Pick<int, char>::arg<0>(9) != 9 || Pick<char, short>::nth<1>() != 3));
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

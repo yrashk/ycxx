@@ -1,3 +1,5 @@
+// CHECKS: spelling-size spelling-data-4 spelling-data-5
+#include "../coverage-checks.h"
 // [lex.ext], [over.literal]: the operator receives the string and its code-unit count (#2202).
 using Size = decltype(sizeof 0);
 struct Text { const char* data; Size size; };
@@ -27,7 +29,19 @@ static_assert(u"\U0001F600"_length == 2);
 static_assert(U"\U0001F600"_length == 1);
 static_assert(L"xy"_length == 2);
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
     const Text& spelling = keywords[1].spelling;
-    return spelling.size == 5 && spelling.data[4] == 'e' && spelling.data[5] == 0 ? 0 : 1;
+    checks.check("spelling-size", bool(spelling.size == 5));
+    checks.check("spelling-data-4", bool(spelling.data[4] == 'e'));
+    checks.check("spelling-data-5", bool(spelling.data[5] == 0));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

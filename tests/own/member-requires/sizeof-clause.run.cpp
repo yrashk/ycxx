@@ -1,3 +1,5 @@
+// CHECKS: bytes-1 bytes-2 bytes-4 bytes-4-2 bytes-8
+#include "../coverage-checks.h"
 // #1417 [dcl.decl.general], [temp.constr.atomic], [over.match.viable]: a trailing
 // requires-clause that is a parenthesized `sizeof` comparison (an atomic constraint) and a
 // conjunction of two such atomic constraints.
@@ -11,11 +13,20 @@ struct Bytes {
 
 struct Five { char c[5]; };
 
-int main() {
-  if (Bytes<char>::size_class() != 1) return 1;
-  if (Bytes<short>::size_class() != 2) return 2;
-  if (Bytes<char[3]>::size_class() != 4) return 3;
-  if (Bytes<int>::size_class() != 4) return 4;
-  if (Bytes<Five>::size_class() != 8) return 5;
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("bytes-1", (Bytes<char>::size_class() != 1) ? true : false);
+  checks.fail_if("bytes-2", (Bytes<short>::size_class() != 2) ? true : false);
+  checks.fail_if("bytes-4", (Bytes<char[3]>::size_class() != 4) ? true : false);
+  checks.fail_if("bytes-4-2", (Bytes<int>::size_class() != 4) ? true : false);
+  checks.fail_if("bytes-8", (Bytes<Five>::size_class() != 8) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

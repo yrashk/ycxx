@@ -1,3 +1,5 @@
+// CHECKS: select-1 select-2 select-3 select-4
+#include "../coverage-checks.h"
 // The four substituted bool pairs select four distinct overloads (#209).
 // EXIT: 0
 template<bool, bool> struct Tag {};
@@ -9,19 +11,24 @@ int select(Signature<int* const>*) { return 2; }
 int select(Signature<const int* volatile>*) { return 3; }
 int select(Signature<const volatile int>*) { return 4; }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   Tag<false, false>* unqualified = nullptr;
   Tag<true, false>* const_only = nullptr;
   Tag<false, true>* volatile_only = nullptr;
   Tag<true, true>* const_volatile = nullptr;
 
-  if (select(unqualified) != 1)
-    return 1;
-  if (select(const_only) != 2)
-    return 2;
-  if (select(volatile_only) != 3)
-    return 3;
-  if (select(const_volatile) != 4)
-    return 4;
+  checks.fail_if("select-1", (select(unqualified) != 1) ? true : false);
+  checks.fail_if("select-2", (select(const_only) != 2) ? true : false);
+  checks.fail_if("select-3", (select(volatile_only) != 3) ? true : false);
+  checks.fail_if("select-4", (select(const_volatile) != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: sizeof-n bb-u a-v c-v value-v imported-unqualified e-v f-v sizeof-l s-width-1 s-width-2
+#include "../coverage-checks.h"
 // #1721 case 2: default template arguments that a later redeclaration adds are merged with the
 // earlier declarations' ([temp.param]/12), so every lookup that reaches the template sees them:
 // a qualified name, a `::`-qualified name, a name through an inline namespace, and a name a
@@ -38,27 +40,36 @@ template <class C> int width(const s::basic_string<C>& v) { return v.size(); }
 n::B<char>* b;
 ::n::B<char> bb{'a', 3};
 
-int main() {
-  if (sizeof(n::B<char>::u) != sizeof(int)) return 1;
-  if (bb.u != 3) return 2;
+using Coverage = ycxx_test::Checks<11>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("sizeof-n", (sizeof(n::B<char>::u) != sizeof(int)) ? true : false);
+  checks.fail_if("bb-u", (bb.u != 3) ? true : false);
   source::Box<> a;
-  if (a.v != 7) return 3;
+  checks.fail_if("a-v", (a.v != 7) ? true : false);
   imported::Box<> c;
-  if (c.v != 7) return 4;
+  checks.fail_if("c-v", (c.v != 7) ? true : false);
   auto value = imported::Box<>{};
-  if (value.v != 7) return 5;
-  if (imported::unqualified() != 7) return 9;
+  checks.fail_if("value-v", (value.v != 7) ? true : false);
+  checks.fail_if("imported-unqualified", (imported::unqualified() != 7) ? true : false);
   Box<> e;
-  if (e.v != 7) return 10;
+  checks.fail_if("e-v", (e.v != 7) ? true : false);
   {
     using imported::Box;
     Box<> f;
-    if (f.v != 7) return 11;
+    checks.fail_if("f-v", (f.v != 7) ? true : false);
   }
   lib::S<int> l{};
-  if (sizeof(l.a) != sizeof(long)) return 6;
+  checks.fail_if("sizeof-l", (sizeof(l.a) != sizeof(long)) ? true : false);
   s::basic_string<char> str;
-  if (s::width(str) != 1) return 7;
-  if (s::width(s::basic_string<short>{}) != 2) return 8;
+  checks.fail_if("s-width-1", (s::width(str) != 1) ? true : false);
+  checks.fail_if("s-width-2", (s::width(s::basic_string<short>{}) != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

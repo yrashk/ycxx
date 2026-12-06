@@ -1,3 +1,5 @@
+// CHECKS: f-result walk-14 walk-6 v-value first-of
+#include "../coverage-checks.h"
 // #285. Structured bindings in templates and generic lambdas bind when the initializer's type is
 // known, at instantiation ([dcl.struct.bind], [temp.dep]).
 #include <utility>
@@ -18,19 +20,30 @@ template <class T> auto& first_ref(T& t) {
   auto& [x, y] = t;
   return x;
 }
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   auto f = [](auto p) {
     auto [x, y] = p;
     return x + y;
   };
-  if (f(std::pair<int, int>{1, 2}) != 3 || f(S{3, 4}) != 7) return 1;
+  checks.fail_if("f-result", (f(std::pair<int, int>{1, 2}) != 3 || f(S{3, 4}) != 7) ? true : false);
   std::pair<int, int> ps[] = {{1, 2}, {3, 4}};
-  if (walk(ps) != 14) return 2;
+  checks.fail_if("walk-14", (walk(ps) != 14) ? true : false);
   S ss[] = {{2, 3}};
-  if (walk(ss) != 6) return 3;
+  checks.fail_if("walk-6", (walk(ss) != 6) ? true : false);
   int v = 5;
   std::pair<int&, int> pr{v, 1};
   first_ref(pr) = 6;
-  if (v != 6) return 4;
-  return first_of(std::pair<int, int>{7, 8}) == 7 ? 0 : 5;
+  checks.fail_if("v-value", (v != 6) ? true : false);
+  const int final_status = first_of(std::pair<int, int>{7, 8}) == 7 ? 0 : 5;
+  checks.check("first-of", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

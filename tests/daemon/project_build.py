@@ -43,10 +43,10 @@ def run_client(ycxx, cwd, env, *args):
                           text=True, encoding='utf-8', timeout=120)
 
 
-def terminal_build(ycxx, scope, env):
+def terminal_build(ycxx, scope, env, *args):
     master, slave = pty.openpty()
     try:
-        with subprocess.Popen([ycxx, 'build', 'app'], cwd=scope, env=env, stderr=slave,
+        with subprocess.Popen([ycxx, 'build', 'app', *args], cwd=scope, env=env, stderr=slave,
                               stdout=subprocess.PIPE) as client:
             os.close(slave)
             slave = None
@@ -336,6 +336,9 @@ def check_manifest_field_diagnostic(ycxx):
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 1 and result.stderr.startswith(expected), result.stderr
             assert result.stderr.removeprefix(expected).startswith('Build failed · app ('), result.stderr
+            # The bundled rule first has to resolve the field schema. The preview reuses that result.
+            preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+            assert preview.returncode == 1 and not preview.stdout and preview.stderr == expected, preview
             summary, events = traced_build(ycxx, scope, env, 'unknown manifest field', succeeds=False)
             assert expected in summary['diagnostics'], summary
             [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
@@ -372,6 +375,8 @@ def check_manifest_syntax_diagnostic(ycxx):
                     '    |     ^~~~~~~\n'
                     'help: keep one assignment for this field and combine the values if needed\n')
         def check_views(diagnostic):
+            preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+            assert preview.returncode == 1 and not preview.stdout and preview.stderr == diagnostic, preview
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 1 and not result.stdout, result
             assert result.stderr.startswith(diagnostic + 'Build failed · app ('), result.stderr
@@ -446,6 +451,104 @@ def check_manifest_syntax_diagnostic(ycxx):
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
 
+def check_missing_project_targets(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-missing-target-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        env = env_for(runtime)
+        manifest = scope / 'build.ycxx'
+        app = 'cpp.executable "app" {\n    sources = ["main.cpp"]\n}\n'
+        manifest.write_text(app)
+        (scope / 'main.cpp').write_text('int main() { return 0; }\n')
+        (scope / 'core.cpp').write_text('int core() { return 0; }\n')
+
+        def check_inspection_and_preview(target, diagnostic):
+            for options in ((), ('--tree',)):
+                shown = run_client(ycxx, scope, env, 'show', target, *options)
+                assert shown.returncode == 1 and not shown.stdout and shown.stderr == diagnostic, shown
+            shown = run_client(ycxx, scope, env, 'show', target, '--format=json')
+            assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': diagnostic}, shown
+            preview = run_client(ycxx, scope, env, 'build', target, '--dry-run')
+            assert preview.returncode == 1 and not preview.stdout and preview.stderr == diagnostic, preview
+
+        try:
+            missing = run_client(ycxx, scope, env, 'build', 'appp', '--trace-engine=json')
+            assert missing.returncode == 1 and not missing.stdout, missing
+            events = [json.loads(line) for line in missing.stderr.splitlines()]
+            [plan] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert plan['outcome'] == 'failed' and 'span' not in plan, plan
+            reported = plan['errors']
+            assert events[-1]['diagnostics'] == [reported], events
+            assert reported.startswith("ycxx: error: unknown target 'appp'\n"), reported
+            assert 'build.ycxx:1:16: note: this target is declared here' in reported, reported
+            assert "help: did you mean 'app'? Run 'ycxx show --targets' to list the declared targets\n" in reported
+            built = run_client(ycxx, scope, env, 'build', 'appp')
+            assert built.returncode == 1 and not built.stdout and built.stderr.startswith(reported + 'Build failed'), built
+            check_inspection_and_preview('appp', reported)
+            raw = subprocess.run([os.fsencode(ycxx), b'build', b'bad-\xff', b'--trace-engine=json'],
+                                 cwd=scope, env=env, capture_output=True, timeout=30)
+            assert raw.returncode == 1 and not raw.stdout, raw
+            records = [json.loads(line) for line in raw.stderr.splitlines()]
+            [raw_plan] = [event for event in records if event.get('kind') == 'ProjectPlan']
+            assert raw_plan['key'] == r'bad-\xff' and r"unknown target 'bad-\xff'" in raw_plan['errors'], raw_plan
+
+            manifest.write_text(app + 'cpp.executable "appe" {}\n')
+            preview = run_client(ycxx, scope, env, 'build', 'appp', '--dry-run')
+            assert preview.returncode == 1 and not preview.stdout, preview
+            assert preview.stderr == ("ycxx: error: unknown target 'appp'\n"
+                                      "help: Run 'ycxx show --targets' to list the declared targets\n"), preview
+
+            manifest.write_text(app.replace('}\n', '    deps = ["apq"]\n}\n'))
+            summary, _ = traced_build(ycxx, scope, env, 'non-library dependency suggestion', succeeds=False)
+            [reported] = summary['diagnostics']
+            assert reported.endswith('help: refer to a declared library or add a library declaration for this dependency\n')
+            assert 'note:' not in reported and 'did you mean' not in reported, reported
+
+            manifest.write_text(app.replace('}\n', '    deps = ["libary"]\n}\n')
+                                + 'cpp.library\n    "library" {\n    sources = ["core.cpp"]\n}\n'
+                                + 'cpp.executable "libaryx" {}\n')
+            summary, events = traced_build(ycxx, scope, env, 'unknown authored dependency', succeeds=False)
+            [plan] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert plan['outcome'] == 'failed' and plan['span'] == {
+                'file': 'build.ycxx', 'line': 3, 'column': 13, 'end_line': 3, 'end_column': 21}, plan
+            reported = plan['errors']
+            assert summary['diagnostics'] == [reported], summary
+            assert ("build.ycxx:3:13: error: unknown target 'libary'\n"
+                    '  3 |     deps = ["libary"]\n'
+                    '    |             ^~~~~~~~\n') in reported, reported
+            assert ('build.ycxx:6:5: note: this target is declared here\n'
+                    '  6 |     "library" {\n'
+                    '    |     ^~~~~~~~~\n') in reported, reported
+            assert reported.endswith("help: did you mean 'library'?\n"), reported
+            cached, events = traced_build(ycxx, scope, env, 'cached authored dependency', succeeds=False)
+            assert cached['diagnostics'] == [reported] and not action_keys(events, 'RuleWorker'), (cached, events)
+            check_inspection_and_preview('app', reported)
+
+            terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 220),
+                           command=['build', 'app', '--trace-engine=interactive'])
+
+            def shows_dependency(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                return (any('\x1b[1;31m' in row and 'unknown target' in row for row in pane)
+                        and any('\x1b[1;31m' in row and '^~~~~~~~' in row for row in pane)
+                        and any('\x1b[1;36m' in row and 'this target is declared here' in row for row in pane)
+                        and any('\x1b[1;32m' in row and "did you mean 'library'?" in row for row in pane))
+
+            try:
+                assert terminal.read_until(lambda output: b'ycxx trace' in output, timeout=15), plain_lines(terminal.last_frame())
+                terminal.send(b'x')
+                assert terminal.read_until(shows_dependency, timeout=15), plain_lines(terminal.last_frame())
+            finally:
+                terminal.send(b'q')
+                status, cooked = terminal.wait()
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+            manifest.write_text(manifest.read_text().replace('deps = ["libary"]', 'deps = ["library"]'))
+            traced_build(ycxx, scope, env, 'apply the suggested library name')
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix='ycxx-project-') as workspace:
@@ -473,6 +576,7 @@ def main():
     check_nested_scope(ycxx)
     check_manifest_field_diagnostic(ycxx)
     check_manifest_syntax_diagnostic(ycxx)
+    check_missing_project_targets(ycxx)
 
 
 if __name__ == '__main__':

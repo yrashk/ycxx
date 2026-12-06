@@ -111,13 +111,10 @@ jobs:
 
       # The feature map's probes built and run for x86-64 Linux too (#646): a status a probe
       # contradicts here fails the run, as on macOS. The map itself is drawn from macOS's run.
-      - name: Feature map probes and coverage cases
+      - name: Feature map probes
         run: |
           tools/feature-map/feature-map probe -j 4
-          tools/feature-map/feature-map measure -j 4
-          tools/feature-map/feature-map render --measurements build/feature-map/measurements.json
           tools/feature-map/feature-map check --probes
-          tools/feature-map/feature-map audit --measurements build/feature-map/measurements.json >> "$GITHUB_STEP_SUMMARY"
 
       # The driver's fail-fast state (DECISIONS §9.6), keyed as tools/test (#5) expects.
       - name: Restore test state
@@ -145,6 +142,12 @@ jobs:
         with:
           path: build/test-state
           key: test-state-${{ github.head_ref || github.ref_name }}-linux-x86_64-${{ github.run_id }}
+
+      - name: Measure feature coverage from the suite results
+        run: |
+          tools/feature-map/feature-map measure --test-report build/test-logs/report.json
+          tools/feature-map/feature-map render --measurements build/feature-map/measurements.json
+          tools/feature-map/feature-map audit --measurements build/feature-map/measurements.json >> "$GITHUB_STEP_SUMMARY"
 
       - name: Test reports
         if: always()
@@ -225,13 +228,10 @@ jobs:
 
       # The feature map (DECISIONS §6.9, #366): every feature's probe built and run by ycxx, then
       # a status its probe contradicts fails the run.
-      - name: Feature map probes and coverage cases
+      - name: Feature map probes
         run: |
           tools/feature-map/feature-map probe -j 3
-          tools/feature-map/feature-map measure -j 3
-          tools/feature-map/feature-map render --measurements build/feature-map/measurements.json
           tools/feature-map/feature-map check --probes
-          tools/feature-map/feature-map audit --measurements build/feature-map/measurements.json >> "$GITHUB_STEP_SUMMARY"
 
       # ycxx.org's pipeline page (#1989): the example traced, run, edited and traced again, on
       # main only. The Pages workflow downloads the artifact; a failure here never fails the run.
@@ -249,13 +249,50 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-      - name: Feature map files
+      - name: Feature map probes
         if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: feature-probes-darwin-arm64
+          path: build/feature-map/probes.tsv
+          if-no-files-found: ignore
+
+  macos-feature-coverage:
+    name: Measure macOS feature coverage
+    needs: [macos-arm64, macos-arm64-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download macOS test reports
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: test-logs-macos-arm64-shard-*
+          path: build/feature-reports
+
+      - name: Download feature map probes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: feature-probes-darwin-arm64
+          path: build/feature-map
+
+      - name: Measure feature coverage from the suite results
+        run: |
+          reports=()
+          for report in build/feature-reports/*/report.json; do
+            reports+=(--test-report "$report")
+          done
+          tools/feature-map/feature-map measure --host darwin-arm64 "${reports[@]}"
+          tools/feature-map/feature-map render --host darwin-arm64 --measurements build/feature-map/measurements.json
+          tools/feature-map/feature-map audit --host darwin-arm64 --measurements build/feature-map/measurements.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Feature map files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: feature-map
           path: build/feature-map/
-          if-no-files-found: ignore
+          if-no-files-found: error
 
       - name: macOS feature coverage results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -267,11 +304,11 @@ jobs:
   # The feature map's picture and tracking issue (#282, #1920), on main only. A job of its own, so
   # that a failure here (a 502 from GitHub) cannot skip a test (#1356), and the only job that
   # writes: it appends the map to the feature-map-assets branch and rewrites the issue's body.
-  # It renders from the macOS job's measurements for the same checkout.
+  # It renders from the macOS test shards' measurements for the same checkout.
   feature-map:
     name: feature map (#282, main only)
     if: github.event_name == 'push'
-    needs: macos-arm64
+    needs: macos-feature-coverage
     runs-on: ubuntu-latest
     permissions:
       contents: write

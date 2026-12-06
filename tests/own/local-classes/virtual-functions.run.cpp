@@ -1,3 +1,5 @@
+// CHECKS: measure-94 measure-10 ps-sides destroyed
+#include "../coverage-checks.h"
 // Local classes (#117), spec-only: a local class can derive from a namespace-scope class and
 // override its virtual functions; calls through a base reference dispatch to the local class
 // ([class.virtual], [class.local], [class.derived]).
@@ -9,7 +11,9 @@ struct Shape {
 
 int measure(const Shape& s) { return s.area() * 10 + s.sides(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   int destroyed = 0;
   {
     struct Square : Shape {
@@ -25,11 +29,18 @@ int main() {
     };
     Square sq(3, &destroyed);
     Blob b;
-    if (measure(sq) != 94) return 1;
-    if (measure(b) != 10) return 2;
+    checks.fail_if("measure-94", (measure(sq) != 94) ? true : false);
+    checks.fail_if("measure-10", (measure(b) != 10) ? true : false);
     Shape* ps = &sq;
-    if (ps->sides() != 4) return 3;
+    checks.fail_if("ps-sides", (ps->sides() != 4) ? true : false);
   }
-  if (destroyed != 1) return 4;
+  checks.fail_if("destroyed", (destroyed != 1) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

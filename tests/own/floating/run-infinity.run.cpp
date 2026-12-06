@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: infinite-values overflow-and-arithmetic nan-self-comparison
 // [basic.fundamental], [expr.mul], [expr.add], [expr.rel]: at run time, a nonzero value over zero
 // and an overflowing product are infinities, which order above every finite value; infinity minus
 // infinity is a NaN.

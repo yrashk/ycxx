@@ -429,8 +429,9 @@ Tk classify_number(Literal& l, Tables& names, R&& report) {
       l.bad = true;
       return Tk::float_lit;
     }
-    if (l.ud_suffix == no_name && (l.float_suffix == FloatSuffix::none || l.float_suffix == FloatSuffix::f ||
-                                   l.float_suffix == FloatSuffix::l)) {
+    const bool single = l.float_suffix == FloatSuffix::f || l.float_suffix == FloatSuffix::f32;
+    if (l.ud_suffix == no_name && (single || l.float_suffix == FloatSuffix::none || l.float_suffix == FloatSuffix::l ||
+                                   l.float_suffix == FloatSuffix::f64)) {
       std::string text = digits;
       if (!fraction.empty() || hex) text += '.' + fraction;
       text += (hex ? "p" : "e") + (exponent.empty() ? std::string("0") : exponent);
@@ -450,8 +451,8 @@ Tk classify_number(Literal& l, Tables& names, R&& report) {
       bool at_least_one = magnitude + e > 0;
       bool overflow = false;
       auto fmt = hex ? std::chars_format::hex : std::chars_format::scientific;
-      auto bits = l.float_suffix == FloatSuffix::f ? float_bits<float>(text, fmt, at_least_one, overflow)
-                                                    : float_bits<double>(text, fmt, at_least_one, overflow);
+      auto bits = single ? float_bits<float>(text, fmt, at_least_one, overflow)
+                         : float_bits<double>(text, fmt, at_least_one, overflow);
       if (l.float_suffix == FloatSuffix::l) {
         const auto extended = [&](fp::Format format) {
           const fp::Bits b = fp::literal(format, digits, fraction, exponent, hex);
@@ -462,9 +463,18 @@ Tk classify_number(Literal& l, Tables& names, R&& report) {
         l.overflow = overflow;
       }
       if (overflow) {
-        if (l.float_suffix != FloatSuffix::l) report(0, LexDiag::float_out_of_range, 0, 0);
-        bits = l.float_suffix == FloatSuffix::f ? u64(std::bit_cast<std::uint32_t>(std::numeric_limits<float>::infinity()))
-                                                : std::bit_cast<u64>(std::numeric_limits<double>::infinity());
+        if (l.float_suffix != FloatSuffix::l) {
+          auto type = Tk::kw_double;
+          switch (l.float_suffix) {
+            case FloatSuffix::f: type = Tk::kw_float; break;
+            case FloatSuffix::f32: type = Tk::kw__Float32; break;
+            case FloatSuffix::f64: type = Tk::kw__Float64; break;
+            default: break;
+          }
+          report(0, LexDiag::float_out_of_range, std::to_underlying(type), 0);
+        }
+        bits = single ? u64(std::bit_cast<std::uint32_t>(std::numeric_limits<float>::infinity()))
+                      : std::bit_cast<u64>(std::numeric_limits<double>::infinity());
       }
       l.value = bits.value_or(0);
     }

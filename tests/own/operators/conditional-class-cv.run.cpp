@@ -1,3 +1,5 @@
+// CHECKS: a-off ref pick2
+#include "../coverage-checks.h"
 // #2453: `c ? r : sp` with a const and a non-const lvalue of one class is an lvalue of the const
 // type ([expr.cond]/4.1, /5); returned by value, it is copied once, as libycxx's
 // stringbuf::seekpos does (sstream.hpp:261).
@@ -18,14 +20,23 @@ Trivial pick2(Trivial sp, long v) {
   const Trivial r{v};
   return r.off == -1 ? r : sp;
 }
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   Pos five(5);
   const Pos a = pick(five, -1), b = pick(five, 3);
-  if (a.off != -1 || b.off != 5) return 1;
+  checks.fail_if("a-off", (a.off != -1 || b.off != 5) ? true : false);
   Pos m(7);
   const Pos c(8);
   const Pos& ref = true ? c : m;  // binds directly: no copy
-  if (&ref != &c) return 2;
-  if (pick2({5}, -1).off != -1 || pick2({5}, 3).off != 5) return 3;
+  checks.fail_if("ref", (&ref != &c) ? true : false);
+  checks.fail_if("pick2", (pick2({5}, -1).off != -1 || pick2({5}, 3).off != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

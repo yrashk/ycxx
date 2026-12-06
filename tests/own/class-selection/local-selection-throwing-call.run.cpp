@@ -1,3 +1,5 @@
+// CHECKS: grouped-3 grouped-0 plain-7 plain-8
+#include "../coverage-checks.h"
 // #1879 [expr.cond]/7.1, [dcl.init.general]/16.6.1, [class.temporary]/4, [except.terminate]
 // A selected class initializer that calls a potentially throwing function in a frame without
 // unwind cleanups: an exception would terminate there, so no exceptional cleanup is needed.
@@ -31,10 +33,19 @@ int plain(bool b, int n) {
   return t.length;
 }
 
-int main() {
-  if (grouped(Punct{3}, 1, 2) != 3 || destroyed != 1) return 1;
-  if (grouped(Punct{3}, 2, 1) != 0 || destroyed != 2) return 2;
-  if (plain(true, 7) != 7 || destroyed != 3) return 3;
-  if (plain(false, 7) != 8 || destroyed != 4) return 4;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("grouped-3", (grouped(Punct{3}, 1, 2) != 3 || destroyed != 1) ? true : false);
+  checks.fail_if("grouped-0", (grouped(Punct{3}, 2, 1) != 0 || destroyed != 2) ? true : false);
+  checks.fail_if("plain-7", (plain(true, 7) != 7 || destroyed != 3) ? true : false);
+  checks.fail_if("plain-8", (plain(false, 7) != 8 || destroyed != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

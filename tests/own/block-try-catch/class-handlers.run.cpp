@@ -1,3 +1,6 @@
+// CHECKS: unrelated base-first duplicate second-base unmatched nested-10 nested-20 selector-kept
+// CHECKS: looped from-handler rethrown
+#include "../coverage-checks.h"
 // [except.handle]: a try block's handlers of class reference type are tested in order, and the
 // first that matches the exception, by its class or an unambiguous public base
 // ([except.handle]/3–4), takes it, bound to the exception object itself ([except.handle]/15–16).
@@ -219,22 +222,31 @@ int rethrown() {
   return 0;
 }
 
-int main() {
-  if (unrelated(0) != 11 || unrelated(1) != 22 || unrelated(2) != 33) return 1;
-  if (base_first() != 40 || derived_first() != 41) return 2;
-  if (duplicate() != 10) return 3;
-  if (second_base() != 51) return 4;
+using Coverage = ycxx_test::Checks<11>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("unrelated", (unrelated(0) != 11 || unrelated(1) != 22 || unrelated(2) != 33) ? true : false);
+  checks.fail_if("base-first", (base_first() != 40 || derived_first() != 41) ? true : false);
+  checks.fail_if("duplicate", (duplicate() != 10) ? true : false);
+  checks.fail_if("second-base", (second_base() != 51) ? true : false);
   destroyed = 0;
-  if (unmatched(1) != 20 || destroyed != 2) return 5;
+  checks.fail_if("unmatched", (unmatched(1) != 20 || destroyed != 2) ? true : false);
   destroyed = 0;
-  if (nested(0) != 10 || destroyed != 2) return 6;
+  checks.fail_if("nested-10", (nested(0) != 10 || destroyed != 2) ? true : false);
   destroyed = 0;
-  if (nested(1) != 20 || destroyed != 2 || nested(2) != 30 || destroyed != 4) return 7;
+  checks.fail_if("nested-20", (nested(1) != 20 || destroyed != 2 || nested(2) != 30 || destroyed != 4) ? true : false);
   destroyed = 0;
-  if (selector_kept() != 30 || destroyed != 1) return 8;
-  if (looped() != 140) return 9;
+  checks.fail_if("selector-kept", (selector_kept() != 30 || destroyed != 1) ? true : false);
+  checks.fail_if("looped", (looped() != 140) ? true : false);
   destroyed = 0;
-  if (from_handler() != 20 || destroyed != 1) return 10;
-  if (rethrown() != 77) return 11;
+  checks.fail_if("from-handler", (from_handler() != 20 || destroyed != 1) ? true : false);
+  checks.fail_if("rethrown", (rethrown() != 77) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: s-g f-result c-g k-result-5 k-result-6
+#include "../coverage-checks.h"
 // [namespace.memdef]/3, [basic.lookup.argdep]/4: a function template first declared as a friend
 // is not found by ordinary lookup, but argument-dependent lookup finds it through the class, even
 // before the namespace declares it.
@@ -28,9 +30,23 @@ template <class U>
 int k(const C<U>& c, int t) { return c.v + t; }
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
     n::S s;
     n::C<int> c;
     n::C<long> l;
-    return s.g() == 6 && f(s, 0) == 5 && c.g() == 6 && k(c, 0) == 5 && k(l, 1) == 6 ? 0 : 1;
+    checks.check("s-g", bool(s.g() == 6));
+    checks.check("f-result", bool(f(s, 0) == 5));
+    checks.check("c-g", bool(c.g() == 6));
+    checks.check("k-result-5", bool(k(c, 0) == 5));
+    checks.check("k-result-6", bool(k(l, 1) == 6));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

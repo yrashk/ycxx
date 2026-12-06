@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: zero-representation zero-comparison reciprocal-zero signed-zero-arithmetic
 // [basic.fundamental], [expr.unary.op], [expr.mul]: negative zero compares equal to zero but keeps
 // its sign: unary minus makes it, printf shows it, and 1 / -0.0 is negative infinity.
 // STDOUT: -0 0 -0x0p+0
