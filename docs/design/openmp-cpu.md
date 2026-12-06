@@ -3,10 +3,16 @@
 Design issue [#2721](https://github.com/yrashk/ycxx/issues/2721). The baseline is the November
 2026 [OpenMP 6.1 specification](https://www.openmp.org/spec-html/6.1/openmp.html). The
 [first CPU implementation](https://github.com/yrashk/ycxx/issues/2722) targets hosted x86-64
-Linux and supports ordinary non-template free functions. CPU coverage and host parity are
-tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723) and
+Linux and supports ordinary non-template free functions. [CPU coverage](openmp-host-coverage.md)
+and host parity are tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723) and
 [#659](https://github.com/yrashk/ycxx/issues/659). Device compilation and mapping are the
 [offload design](https://github.com/yrashk/ycxx/issues/2724).
+
+On a native x86-64 Linux build, enable the CPU slice when compiling OpenMP source and
+when linking the executable. For example, `ycxx cxx -fopenmp=experimental sum.cpp -o sum`
+builds a hosted program, and `OMP_NUM_THREADS=4 ./sum` requests a four-thread team. The
+driver selects `libycxx-openmp.a` from the target runtime files. The archive uses POSIX
+threads and also links with `-nostdlib++`.
 
 ## Mode and front end
 
@@ -31,16 +37,17 @@ tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723) and
    [Item identity](ast.md) · [Per-function queries](../../src/pipeline/back.cppm)
 4. Parse the directive at statement entry, reusing the existing C++ `for` parser for the
    associated statement. Sema checks the canonical loop shape before producing a typed OpenMP
-   node. Initially accept `parallel for` and `parallel+for` with explicit `schedule(static)`
+   node. Initially accept `parallel for` with explicit `schedule(static)`
    and one `reduction(+:name)`. The loop declares an `int` initialized to zero, uses `i < bound`
-   with an invariant `int` bound, and increments by one. Sema binds the reduction list item in
-   the enclosing scope and validates its type as an ordinary non-volatile local `int`. Use
+   with an invariant local `int` or an `int` literal, and increments by one. Sema binds the
+   reduction list item in the enclosing scope and checks for a mutable non-volatile local `int`. Use
    resolved local identities to distinguish the private induction variable, the private
    reduction copy and shared enclosing objects. Diagnose unsupported constructs or placement
    in the enabled mode, including recognized OpenMP attribute spellings, at the directive or
    clause. Check the structured-block restrictions, including early exits and jumps that escape
-   the region. Require calls in the slice to have a non-throwing exception specification and
-   reject bodies requiring exception or nontrivial lifetime handling.
+   the region. Diagnose direct writes to the induction variable or loop bound. Require calls in
+   the slice to have a non-throwing exception specification and reject bodies requiring exception
+   or nontrivial lifetime handling.
    [Canonical loop form](https://www.openmp.org/spec-html/6.1/openmpsu48.html) ·
    [Compound names and clauses](https://www.openmp.org/spec-html/6.1/openmpse158.html) ·
    [Clause association](https://www.openmp.org/spec-html/6.1/openmpse159.html)
@@ -76,9 +83,9 @@ tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723) and
    order and storing the result once. The host environment stays live until the call returns.
    If team creation fails, release any waiting workers without entering user code,
    join them and report a runtime failure. This guarantees each loop executes at most once.
-   Use a fixed team for this slice, with the positive single-value form of `OMP_NUM_THREADS`
-   and a default based on online processors. Expose `omp_get_thread_num()` and
-   `omp_get_num_threads()` from the same runtime for inspection inside and outside the team.
+   Use a fixed team for each region, with the request from the encountering task's controls.
+   Expose `omp_get_thread_num()` and `omp_get_num_threads()` from the same runtime for
+   inspection inside and outside the team.
    [Parallel construct](https://www.openmp.org/spec-html/6.1/openmpse107.html)
 4. Compile-only builds emit normal relocatable objects with a reference to the private entry
    point. At the final hosted link, the experimental option selects the runtime archive as an
@@ -88,6 +95,56 @@ tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723) and
    Diagnose unsupported native targets explicitly. The implementation uses the existing
    native Linux backend and hosted linker.
    [Hosted linking](linux-hosted-link.md)
+
+## Standalone parallel regions
+
+[#2739](https://github.com/yrashk/ycxx/issues/2739) extends the experimental mode with
+`parallel` followed by a C++ compound statement. A standalone region may request the default
+team or specify `num_threads` with one positive decimal integer literal. The expanded clause
+supplies the request and participates in the body identity. The existing structured-block checks
+also reject a `continue` aimed at an enclosing loop. Use the same outlining and shared storage
+as the combined loop, including its restrictions on calls and object lifetimes.
+[Parallel construct](https://www.openmp.org/spec-html/6.1/openmpse107.html) ·
+[Thread count clause](https://www.openmp.org/spec-html/6.1/openmpsu114.html)
+
+The standalone entry point supplies the team request in place of a reduction address. Both
+entry points form and join teams through the same runtime code. Each participant's thread-local
+state makes rank and team size visible to calls inside the region. The team records its
+parallel depth and active depth. Size-one teams increase the parallel depth only. When the
+active depth reaches the encountering task's limit, nested entry through a function call
+forms a size-one team. The encountering thread restores its enclosing state before returning
+from the runtime call.
+
+The compiler's hosted Linux resource directory provides `<omp.h>` with the five supported
+team queries. Its C declarations use C linkage and a non-throwing specification in C++.
+Verify the header and library from a relocated prefix as well as in the build tree. The
+experimental host coverage inventory remains under [#2723](https://github.com/yrashk/ycxx/issues/2723).
+[Parallel region support routines](https://www.openmp.org/spec-html/6.1/openmpch27.html)
+
+## Team controls
+
+[#2741](https://github.com/yrashk/ycxx/issues/2741) initializes the runtime controls once.
+The initial task on each encountering thread starts with an independent copy. Accept a
+comma-separated list of positive decimal values in `OMP_NUM_THREADS`. A syntactically invalid
+list selects the online processor default. Initialize the maximum active level to one for a
+single thread count, or to `INT_MAX` for a list with more than one value. A valid nonnegative
+`OMP_MAX_ACTIVE_LEVELS` value overrides that default. POSIX resource limits still govern whether
+the requested team can form.
+
+The first count belongs to the encountering task. Each generated implicit task inherits the
+remaining list when it has multiple entries and retains the last entry thereafter. A standalone
+region's single `num_threads` literal overrides only the current request. Each participant
+receives its own mutable copy of the inherited first count and active-level limit. The remaining
+counts are immutable and shared for the lifetime of the runtime. A participant's setters
+affect the teams it encounters. Returning from the region restores the enclosing task's controls.
+
+Expose the current requested count, current active-level limit and supported active-level limit
+through `<omp.h>`. Setters ignore arguments outside their documented ranges. When a task requests
+an active-level limit below its active depth, use its current active depth as the new limit.
+[Inheritance](https://www.openmp.org/spec-html/6.1/openmpse12.html) ·
+[Thread-count list](https://www.openmp.org/spec-html/6.1/openmpsu11.html) ·
+[Active-level limit](https://www.openmp.org/spec-html/6.1/openmpsu13.html) ·
+[Team routines](https://www.openmp.org/spec-html/6.1/openmpch27.html)
 
 ## Acceptance
 

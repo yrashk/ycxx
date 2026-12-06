@@ -1,0 +1,191 @@
+"""Check policy registry causes and declaration evidence on every compiler reporting surface."""
+
+from dataclasses import dataclass
+import json
+import os
+import re
+import sys
+
+from diagnostics import POLICIES_INCLUDE, terminal
+from lsp import Editor
+from process import Env
+from trace_tui import Tui, plain_lines
+
+
+@dataclass(frozen=True)
+class Case:
+    filename: str
+    source: str
+    code: str
+    primary: tuple[int, int, int]
+    cause: str
+    repair: str
+    note: str = ''
+    related: tuple[int, int, int, str] | None = None
+
+
+CASES = (
+    Case('signature.cpp', '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+struct Payload {};
+using NoEffects = fx::set<>;
+[[=fx::contract<NoEffects>{}]] Payload publish(int);
+''', 'policy.effect_signature', (5, 3, 1),
+         "'publish' has type 'Payload (int)'",
+         'attach the effect bound to a function with this signature shape'),
+    Case('alternatives.cpp', '''\
+#include <ycxx/ownership.hpp>
+#include <ycxx/ownership/variant.hpp>
+namespace own = ycxx::ownership;
+struct Receipt {};
+struct Permit {};
+using Choice = own::variant<const Receipt, Permit>;
+using Active = own::use_policy<own::linear<Receipt>, own::affine<Permit>, own::tracks_variant<Choice>>;
+''', 'policy.variant_owners', (7, 1, 5),
+         'a tracked variant requires two unqualified registered owners',
+         'use unqualified alternatives with active affine or linear declarations',
+         "alternative 'const Receipt' is cv-qualified"),
+    Case('effect-differences.cpp', '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+namespace network {
+struct Audit {};
+struct Read {};
+struct Send {};
+}
+using Allowed = fx::set<network::Send, network::Read, network::Audit>;
+using Denied = fx::set<>;
+[[=fx::contract<Allowed>{}]] void dispatch();
+[[=fx::contract<Denied>{}]] void dispatch();
+''', 'policy.effect_bound_conflict', (11, 3, 1),
+         "conflicting effect bounds for a function 'dispatch'",
+         'make the allowed effects, use limits, and verification mode agree across declarations',
+         "this declaration requires verification and allows no uses for effect 'network::Audit' (2 other effect differences omitted)",
+         (10, 3, 1, "previous declaration requires verification and allows unlimited uses for effect 'network::Audit'")),
+)
+
+
+def marker(column, length):
+    return f'| {" " * (column - 1)}^' + '~' * (length - 1)
+
+
+def check_cli(env, scope, case, flags):
+    line, column, length = case.primary
+    anchor = f'{case.filename}:{line}:{column}:'
+    args = ['-fsyntax-only', *flags, case.filename]
+    reports = []
+    for execution in (env.cold, env.daemon):
+        status, stdout, stderr = env.cxx(['--trace-engine=json', *args], scope, execution)
+        assert status == 1 and not stdout, stderr
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [build] = [r for r in records if r.get('kind') == 'Build' and r.get('errors')]
+        [final] = [r for r in records if 'exit_status' in r]
+        assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)
+        reports.append(build['errors'])
+    report = reports[0]
+    assert report == reports[1], reports
+    assert report.startswith(f'{anchor} error:') and case.cause in report, report
+    assert case.note in report and f'help: {case.repair}' in report, report
+    lines = report.splitlines()
+    assert lines[2].strip() == marker(column, length), report
+    if case.related:
+        row, col, size, note = case.related
+        related = lines.index(f'{case.filename}:{row}:{col}: note: {note}')
+        assert lines[related + 1].strip().startswith(f'{row} |') and lines[related + 2].strip() == marker(col, size), report
+
+    status, colored = terminal(env, args)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
+    assert b'\x1b[1;31m' + (b'^' + b'~' * (length - 1)) in colored, colored
+    if case.note:
+        assert b'\x1b[1;36mnote' in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+
+    tui = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(48, 340),
+              command=['cxx', '--trace-engine=interactive', *args])
+    try:
+        assert tui.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        tui.send(b'x')
+
+        def shows_report(out):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+            rows = [row.strip() for row in plain_lines(pane)]
+            plain = ' '.join(rows)
+
+            def colored_excerpt(row, col, size, color, label):
+                excerpt = f'{row} | {case.source.splitlines()[row - 1]}'
+                for i in range(1, len(rows) - 1):
+                    if rows[i] != excerpt or rows[i + 1] != marker(col, size) or color not in pane[i + 1]:
+                        continue
+                    heading = next((pane[j] for j in range(i - 1, -1, -1)
+                                    if ': error:' in rows[j] or ': note:' in rows[j]), '')
+                    return label in heading and color in heading
+                return False
+
+            if case.related:
+                row, col, size, note = case.related
+                if note not in plain or not colored_excerpt(row, col, size, '\x1b[1;36m', f'{case.filename}:{row}:{col}:'):
+                    return False
+            return (case.cause in plain and case.note in plain and case.repair in plain
+                    and colored_excerpt(line, column, length, '\x1b[1;31m', anchor)
+                    and any('help' in row and '\x1b[1;32m' in row for row in pane))
+
+        assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())
+    finally:
+        tui.send(b'q')
+        status, cooked = tui.wait()
+        os.close(tui.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
+def check_editor(editor, unit, case, version, added_lines=0):
+    notification = editor.wait(
+        lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+        and m['params']['uri'] == unit.as_uri() and m['params']['version'] == version,
+        f'policy registry diagnostic for {case.filename} at version {version}')
+    [diagnostic] = notification['params']['diagnostics']
+
+    def token_range(line, column, length):
+        return {'start': {'line': line + added_lines - 1, 'character': column - 1},
+                'end': {'line': line + added_lines - 1, 'character': column - 1 + length}}
+
+    assert diagnostic['code'] == case.code and diagnostic['severity'] == 1, diagnostic
+    assert diagnostic['range'] == token_range(*case.primary), diagnostic
+    message = diagnostic['message']
+    assert case.cause in message and case.note in message and f'help: {case.repair}' in message, diagnostic
+    if case.related:
+        row, column, length, note = case.related
+        assert diagnostic['relatedInformation'] == [
+            {'location': {'uri': unit.as_uri(), 'range': token_range(row, column, length)}, 'message': note}
+        ], diagnostic
+
+
+def main(ycxx):
+    env = Env(ycxx)
+    try:
+        scope = env.scope.resolve()
+        flags = ['--target=x86_64-linux-gnu', '-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
+        commands = []
+        for case in CASES:
+            (scope / case.filename).write_text(case.source)
+            commands.append({'directory': str(scope), 'file': case.filename,
+                             'arguments': ['c++', *flags, '-c', case.filename]})
+        (scope / 'compile_commands.json').write_text(json.dumps(commands))
+        for case in CASES:
+            check_cli(env, scope, case, flags)
+        editor = Editor(env, scope)
+        try:
+            for case in CASES:
+                unit = scope / case.filename
+                editor.open(unit, case.source)
+                check_editor(editor, unit, case, 1)
+                editor.change(unit, '\n' + case.source, 2)
+                check_editor(editor, unit, case, 2, added_lines=1)
+        finally:
+            assert editor.finish() == 0
+    finally:
+        env.close()
+
+
+if __name__ == '__main__':
+    main(os.path.abspath(sys.argv[1]))

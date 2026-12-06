@@ -1074,6 +1074,16 @@ auto ItemAnalysis::member_using_declarator(const ast::DeclSema& c, EntityId ce, 
     if (sc->type && !types.is_dependent(*sc->type) && nominated(at) == Nominated::invalid) return false;
     return member_type(name, at);
   }
+  // [class.qual]/2: the identifier or template-name of the nested-name-specifier's last
+  // component. A declarator of the same name names the nominated class's constructors.
+  std::optional<NameId> last_component;
+  for (u32 j = 0, depth = 0; j < next; ++j) {
+    const Tk kind = ps_.kind(j);
+    if (kind == Tk::less) ++depth;
+    else if (kind == Tk::greater && depth) --depth;
+    else if (kind == Tk::greatergreater) depth = depth > 2 ? depth - 2 : 0;
+    else if (kind == Tk::identifier && depth == 0) last_component = ps_.name_of(ps_.tok(j));
+  }
   for (u32 j = 0; j < next; ++j) ps_.bump();
   const u32 at = ps_.pos();
   std::optional<NameId> name;
@@ -1123,19 +1133,43 @@ auto ItemAnalysis::member_using_declarator(const ast::DeclSema& c, EntityId ce, 
     p_->dependent_member_usings_[std::to_underlying(ce)].insert(*name);
     return true;
   };
+  // An inheriting constructor ([namespace.udecl]/3, [class.qual]/2): the declarator repeats the
+  // last component's name, as in `using B::B;` or `using base::base;` for a typedef-name.
+  const bool constructors = !conversion && last_component && *name == *last_component;
   if (sc->type && (types.is_dependent(*sc->type) || (conversion && types.is_dependent(*conversion)))) {
+    // Each specialization's analysis of the member names the base's constructors.
+    if (constructors) return true;
     return defer_dependent_using();
   }
   switch (nominated(at)) {
     case Nominated::invalid: return false;
-    case Nominated::deferred: return defer_dependent_using();
+    case Nominated::deferred: return constructors || defer_dependent_using();
     case Nominated::base: break;
   }
   const EntityId b = types.class_of(*sc->type);
-  // An inheriting constructor (#308) names the base's constructors.
-  if (*name == s_.world().entities.rec(b).name) {
-    s_.diag(at, Diag::not_supported, Tk::kw_using);
-    return false;
+  if (constructors || *name == s_.world().entities.rec(b).name) {
+    // It names a direct base ([namespace.udecl]/3).
+    const bool direct = std::ranges::contains(q_.defining_base_records(ce), b, &sema::BaseRec::cls) ||
+                        [&] {
+                          const auto own = p_->instantiating_bases_.find(ce);
+                          return own != p_->instantiating_bases_.end() &&
+                                 std::ranges::contains(own->second, b, &sema::BaseRec::cls);
+                        }();
+    if (!direct) {
+      s_.diag(at, Diag::using_not_base, *sc->type, types.class_type(ce));
+      return false;
+    }
+    // A repeat, in this member-declaration or another of the class, redeclares it (/10).
+    const bool elsewhere = std::ranges::any_of(p_->member_inheriting_ctors_, [&](const auto& entry) {
+      return entry.first.first != k_ && entry.first.second == std::to_underlying(ce) && std::ranges::contains(entry.second, b);
+    });
+    auto& bases = p_->member_inheriting_ctors_[{k_, std::to_underlying(ce)}];
+    if (elsewhere || std::ranges::contains(bases, b)) {
+      s_.diag(at, Diag::redeclared_member, *name);
+      return false;
+    }
+    bases.push_back(b);
+    return true;
   }
   if (!s_.require_complete(*sc->type, at)) return false;
   const auto found = s_.find_member(b, *name);
@@ -4288,10 +4322,10 @@ auto ItemAnalysis::friend_declaration() -> void {
   // [class.compare.default]: `friend bool operator==(C, C) = default;`, and `<=>` likewise.
   const bool defaulted_comparison = definition && name_token == Tk::kw_operator &&
                                     (name == "operator==" || name == "operator<=>") && p_->defaulted_body(k_);
+  const Tk body_start = it_->has_body() ? p_->region().tokens[it_->body_begin].kind : Tk::eof;
   if (!types.is_function(d.type) ||
       (definition ? !ordinary || !d.function || !ps_.at_end() || !it_->has_body() ||
-                      (p_->region().tokens[it_->body_begin].kind != Tk::l_brace && !deleted_operator &&
-                       !defaulted_comparison)
+                      (body_start != Tk::l_brace && body_start != Tk::kw_try && !deleted_operator && !defaulted_comparison)
                   : !ps_.is(Tk::semi))) {
     s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
     return bad();

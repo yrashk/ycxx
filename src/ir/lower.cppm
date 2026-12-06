@@ -146,6 +146,9 @@ export struct LowerConfig {
   // An empty one-byte class argument takes an integer register as any one-byte class does, as
   // GCC passes it (on arm64 Darwin, and on AArch64 Linux); Apple's Darwin convention omits it.
   bool passes_empty_argument = false;
+  // AAPCS64 as Linux has it passes an empty class of any size as the composite of its bytes,
+  // as Clang 23 does: two subobjects of one empty base take a register (#641).
+  bool passes_empty_records = false;
   // AAPCS64 as Linux has it, without Apple's deviations: a 16-byte-aligned argument starts at an
   // even-numbered register (C.8), and each stack argument takes an 8-byte slot (C.16).
   bool aapcs64_even_registers = false;
@@ -2173,18 +2176,20 @@ class Lowering {
   }
   // System V AMD64: a class result the caller provides memory for, whose address it passes
   // as the first INTEGER argument and the callee returns in RAX. A class not trivial for calls
-  // (Itanium C++ ABI §3.1.3.1), or one of more than two eightbytes (psABI §3.2.3, MEMORY).
+  // (Itanium C++ ABI §3.1.3.1), empty or not, or one of more than two eightbytes (psABI §3.2.3,
+  // MEMORY) unless it is NO_CLASS, as -fcompat=gcc keeps one of empty classes at any size.
   bool sysv_memory_result(QualType c) const {
     TypeLayout l = layout(c);
-    return l.kind == TypeKind::record && !l.empty && !l.copy_abi_unknown && !l.layout_uncertain &&
-           (l.sysv_stack_record || (!l.trivial_calls && !l.calls_abi_uncertain) || l.size > 16);
+    return l.kind == TypeKind::record && !l.copy_abi_unknown && !l.layout_uncertain &&
+           ((!l.trivial_calls && !l.calls_abi_uncertain) ||
+            (!l.empty && !l.sysv_empty_record && (l.sysv_stack_record || l.size > 16)));
   }
   // Apple's Darwin convention omits empty call-trivial arguments (#116). GCC transports the
   // one-byte empty argument. System V omits a NO_CLASS record in fixed direct calls (#641).
   bool omits_class_transport(const TypeLayout& l, bool result, bool fixed_direct = true) const {
     if (config_.sysv_amd64) return fixed_direct && l.sysv_empty_record;
     return l.kind == TypeKind::record && l.trivial_calls && l.empty &&
-           (result || !config_.passes_empty_argument || l.size != 1);
+           (result || !config_.passes_empty_argument || (l.size != 1 && !config_.passes_empty_records));
   }
   // An ABI-local class object. AAPCS64 rounds it up to permit full-word accesses.
   ValueId frame_object(const TypeLayout& l) {

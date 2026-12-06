@@ -11,12 +11,83 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from . import discover, incremental, kinds, main as driver, state, toolchain
-from .transcript import Transcript
+from . import discover, incremental, kinds, main as driver, openmp_oracles, state, toolchain
+from .transcript import Run, Transcript
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 FIXTURES = HERE / 'fixtures'
+
+
+class OpenMpExternalOracles(unittest.TestCase):
+    def test_rejections_and_observations_are_distinct_from_passes(self):
+        self.assertEqual(openmp_oracles.verdict(0, 'success', 'run'), 'pass')
+        self.assertEqual(openmp_oracles.verdict(1, 'ct-error', 'compile'), 'rejected')
+        self.assertEqual(openmp_oracles.verdict(0, 'ct-error', 'compile'), 'unexpected-accept')
+        self.assertEqual(openmp_oracles.verdict(1, 'success', 'link'), 'link-fail')
+        self.assertEqual(openmp_oracles.verdict(-11, 'ct-error', 'compile'), 'process-error')
+        self.assertEqual(openmp_oracles.verdict(None, 'success', 'run'), 'timeout')
+
+    def test_vv_host_logging_probe_stays_separate_from_device_tests(self):
+        host = Path('tests/5.1/env_var/test_omp_places_env_numa_domains.c')
+        device = host.with_name('device.c')
+        sources = [(host, 'host hash', 'int main() { OMPVV_TEST_OFFLOADING; }'),
+                   (device, 'device hash', 'int main() { OMPVV_TEST_AND_SET_OFFLOADING(flag); }'),
+                   (openmp_oracles.VV_LINKED_DEVICE_DRIVER, 'driver hash', 'int main() { OMPVV_TEST_OFFLOADING; }')]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(openmp_oracles, 'checked_sources',
+                                                                     return_value=sources):
+            root = Path(tmp)
+            disabled = {case.path: case.deferred for case in openmp_oracles.vv_cases(root)}
+            cases = openmp_oracles.vv_cases(root, include_host_probes=True)
+            enabled = {case.path: case.deferred for case in cases}
+            self.assertEqual(disabled, {host: 'host-with-offload-probe', device: 'device-lane',
+                                        openmp_oracles.VV_LINKED_DEVICE_DRIVER: 'device-lane'})
+            self.assertEqual(enabled, disabled | {host: ''})
+            self.assertEqual(openmp_oracles.environment(cases[0])['OMP_PLACES'], 'numa_domains')
+
+    def test_baseline_only_counts_unconditional_passes_from_the_same_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / 'baseline.json'
+            cases = [openmp_oracles.Example(Path(name), 'hash', 'C++', 'run', 'success', '6.1', (), False)
+                     for name in ('first.cpp', 'conditional.cpp')]
+            rows = [{'path': name, 'sha256': 'hash', 'compilers': {'ycxx': {'verdict': outcome}}}
+                    for name, outcome in (('first.cpp', 'pass'), ('conditional.cpp', 'conditional-pass'))]
+            baseline.write_text(json.dumps({'suite': 'arb', 'upstream_pin': 'pin', 'examples': rows}))
+            self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases), {'first.cpp'})
+            selected = openmp_oracles.select_cases(cases, ['conditional.cpp', 'conditional.cpp'])
+            self.assertEqual(selected, cases[1:])
+            self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, selected), set())
+            with self.assertRaisesRegex(ValueError, 'different ycxx compatibility mode'):
+                openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, compatibility='gcc')
+            with self.assertRaisesRegex(ValueError, 'unknown OpenMP case paths: missing.cpp'):
+                openmp_oracles.select_cases(cases, ['missing.cpp'])
+            with self.assertRaisesRegex(ValueError, 'different OpenMP example sources'):
+                openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases[:1])
+
+    def test_unspecified_example_preserves_source_bytes_and_records_build_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'example.c'
+            source.write_bytes(b'int main() { return 0; }\n')
+            report = root / 'report'
+            report.mkdir()
+            example = openmp_oracles.Example(Path(source.name), '', 'C', 'run', 'unspecified', '6.1', (), False)
+            compiler = toolchain.Compiler('gcc', 'g++')
+            commands = []
+
+            def command(phase, args, **kwargs):
+                commands.append(phase)
+                if phase == 'compile':
+                    adapted = Path(args[-3])
+                    self.assertEqual(adapted.suffix, '.cpp')
+                    self.assertEqual(adapted.read_bytes(), source.read_bytes())
+                return Run(0, '', '', 0)
+
+            with mock.patch.object(Transcript, 'run', side_effect=command):
+                result = openmp_oracles.run_example(example, root, compiler, 5, report, (), None)
+            self.assertEqual(commands, ['compile', 'link'])
+            self.assertEqual(result['verdict'], 'observed')
+            self.assertEqual(result['exit_status'], {'compile': 0, 'link': 0})
 
 
 class NamedRuntimeChecks(unittest.TestCase):
@@ -889,6 +960,29 @@ class DiagnosticInventory(unittest.TestCase):
             ('src/pp/pp.cppm', 3, 3, 'direct-error-buffer'),
             ('src/project_build/project.cppm', 1, 29, 'direct-error-buffer'),
             ('src/project_build/project.cppm', 2, 3, 'trace-event-error'),
+        ])
+
+
+    def test_tracks_worker_startup_in_scoped_sources(self):
+        scan = runpy.run_path(str(REPO / 'tools/diagnostics/inventory'))
+        sources = dict.fromkeys(scan['CATALOGS'], '')
+        sources['src/client/client.cppm'] = (
+            '  exec::start_worker([] {});\n'
+            '  std::jthread interactive([&] {});\n'
+            '  // std::thread follower([] {});\n'
+            '  auto example = "std::jthread misleading([] {})";\n'
+        )
+        sources['src/daemon/server.cppm'] = '  engine::Pool pool(options);\n'
+        sources['src/daemon/watch_linux.cppm'] = '    auto worker = std::thread{[&] {}};\n'
+        sources['src/parse/parser.cppm'] = '  std::thread outside([] {});\n'
+        sources['src/project_build/project.cppm'] = '  auto pool = std::make_unique<engine::Pool>(options);\n'
+        found = [row[:3] for row in scan['inventory'](sources) if row[3] == 'worker-startup']
+        self.assertEqual(found, [
+            ('src/client/client.cppm', 1, 3),
+            ('src/client/client.cppm', 2, 3),
+            ('src/daemon/server.cppm', 1, 3),
+            ('src/daemon/watch_linux.cppm', 1, 19),
+            ('src/project_build/project.cppm', 1, 15),
         ])
 
 

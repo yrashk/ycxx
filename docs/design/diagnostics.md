@@ -51,9 +51,10 @@ The default verification revision is `origin/main`. `--main` selects an exact ch
 In `tools/diagnostics/coverage.toml`, group anchors under a stable name for each distinct path.
 An anchor can lead to several paths when its branch or presentation depends on context. Anchor
 keys include the inventory's source path, line, column, and kind. Add an anchor to `reviewed`
-after recording all its distinct paths. Give each verification a regression file, an actual
-assertion from that file, the tested commit on `main`, and the surfaces it exercised. The audit
-checks that the assertion exists at both the proof commit and the target revision. Add a reason
+after recording all its distinct paths. Give each verification a regression file, actual
+assertions from that file, the tested commit on `main`, and the surfaces it exercised. Use
+`assertions` when a shared fixture and its executed checks both identify the route. The audit
+checks that every assertion exists at both the proof commit and the target revision. Add a reason
 under `route.inapplicable` when a surface cannot present that report. Classify an anchor with no
 user-facing path as `inapplicable` with a reason, such as a diagnostic catalog reference that
 only filters an already reported error.
@@ -142,5 +143,6 @@ required it. Synthetic references can still demand an instance and do not invent
 When collecting diagnostics for a body, use a representative source-backed path through the
 worklist. Keep the first four sites nearest the error and the outermost written call if more
 sites exist. This context belongs to the requesting group, even when it reused the body. Group
-diagnostic merging keys a report by the base diagnostic and specialization identity. If only one
-group found a path, keep it. If several did, use the first source-ordered path.
+diagnostic merging keys a report by the base diagnostic and specialization identity. A path that
+starts at a direct written call takes priority over a fallback naming only written ancestors.
+When several paths have the same priority, use the first in source order.

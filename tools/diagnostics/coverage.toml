@@ -12,6 +12,8 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime",
+    "src/project_build/publication.cppm:434:42 error-result",
+    "src/pipeline/executable.cppm:130:3 trace-error-callback",
 ]
 
 [[route]]
@@ -158,6 +160,24 @@ anchors = [
 ]
 inapplicable = { lsp = "The Pp query callback presents engine traces. LSP consumes placed translation-unit diagnostics." }
 
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert any(line.endswith('definitions.hpp:3:9: note: macro defined here') for line in detail), stream'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert f'definitions.hpp:{blank_lines + 1}:9: note: macro defined here' in detail, event'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''the Pp error origin shows the extra argument and definition in color'''
+surfaces = ["interactive"]
+
 [[route]]
 name = "trace.pp.lexical_error"
 anchors = [
@@ -167,6 +187,24 @@ anchors = [
     "src/pp/pp.cppm:735:7 direct-error-buffer",
 ]
 inapplicable = { lsp = "The Pp query callback presents engine traces. LSP consumes placed translation-unit diagnostics." }
+
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''and '2 | "skipped\n    | ^~~~~~~~' in e.get('errors', '') for e in events), events'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "fba89468b7ad5b68f09a0c096af62159b865df9d"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert '2 | "skipped' in detail and '| ^~~~~~~~' in detail, stream'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "fba89468b7ad5b68f09a0c096af62159b865df9d"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''the Pp error origin shows the unterminated string in color'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "trace.tu_front.errors"
@@ -192,6 +230,24 @@ inapplicable = { lsp = "The editor runs syntax checking, which stops before the 
 name = "trace.lower.errors"
 anchors = ["src/pipeline/back.cppm:792:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking, which stops before lowering." }
+
+[[route.verification]]
+commit = "a34374aa9fe9abf2c7b3b056799229b8cc0de3f2"
+regression = "tests/daemon/trace.py"
+assertion = '''the Lower stream error origin includes the complete ABI diagnostic'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3e0127407b6dbf786f86114d4a1bddb29248470c"
+regression = "tests/daemon/trace.py"
+assertion = '''kinds = ('Build', 'Tu', 'Lower')'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3e0127407b6dbf786f86114d4a1bddb29248470c"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''the selected Lower event presents one diagnostic'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "trace.optimization_unit.errors"
@@ -222,6 +278,72 @@ inapplicable = { lsp = "The editor runs syntax checking, which stops before code
 name = "trace.executable_link.errors"
 anchors = ["src/pipeline/executable.cppm:130:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking and requests no executable." }
+
+[[route.verification]]
+commit = "51e57ea69b1e85e14cdc8516dc77e47cfbbd4e9d"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"''',
+    '''assert duplicate in plain.stderr and 'second.o' in plain.stderr, plain''',
+    '''check_link_stream(invoke(*args, '--trace-engine=stream'), plain.stderr)''',
+    '''assert [row.lstrip() for row in rows[origin + 1:origin + 1 + len(expected_lines)]] == expected_lines, streamed''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"''',
+    '''assert link['errors'] == final['diagnostics'] == expected, (link, final, expected)''',
+    '''check_json(plain.stderr, *args, resident=True)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"''',
+    '''and any('\x1b[1;31m' in row and duplicate in row for row in pane)''',
+    '''and shows_duplicate(output), timeout=15)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "trace.executable_link.checked_policy_errors"
+anchors = ["src/pipeline/executable.cppm:130:3 trace-error-callback"]
+inapplicable = { lsp = "The editor runs syntax checking and requests no executable." }
+
+[[route.verification]]
+commit = "51e57ea69b1e85e14cdc8516dc77e47cfbbd4e9d"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''assert f"caller.o: verified effect bound '{symbol}' has no matching guarantee in provider.o" in plain.stderr, plain''',
+    '''check_link_stream(invoke(*inputs, '--trace-engine=stream'), plain.stderr)''',
+    '''assert [row.lstrip() for row in rows[origin + 1:origin + 1 + len(expected_lines)]] == expected_lines, streamed''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''assert f"caller.o: verified effect bound '{symbol}' has no matching guarantee in provider.o" in plain.stderr, plain''',
+    '''assert link['errors'] == plain.stderr, (link, plain)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "51e57ea69b1e85e14cdc8516dc77e47cfbbd4e9d"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''assert f"caller.o: verified effect bound '{symbol}' has no matching guarantee in provider.o" in plain.stderr, plain''',
+    '''and any('\x1b[1;31m' in row and 'outbound::publish(int)' in row''',
+    '''and 'has no matching guarantee in provider.o' in row for row in pane))''',
+    '''and shows_policy_mismatch(output), timeout=15)''',
+]
+surfaces = ["interactive"]
 
 [[route]]
 name = "driver.request_rejection.buffer"
@@ -271,7 +393,88 @@ anchors = ["src/project_build/project.cppm:2010:9 trace-event-error"]
 
 [[route]]
 name = "trace.project.output_publication_failure"
-anchors = ["src/project_build/project.cppm:2538:27 trace-event-error"]
+anchors = ["src/project_build/project.cppm:2538:27 trace-event-error", "src/project_build/publication.cppm:434:42 error-result"]
+inapplicable = { lsp = "The C++ editor request checks source without publishing project outputs." }
+
+[[route.verification]]
+commit = "11169f12c4569ba86f6fc15f2ec5a7b417be7f96"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''assert result.returncode == 1 and not result.stdout and result.stderr.startswith(expected), result.stderr''',
+    '''            check_publication_terminal(ycxx, scope, env, expected)''',
+    '''assert b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''',
+    '''assert expected in uncolored, uncolored''',
+    '''            check_publication_stream(ycxx, scope, env, expected)''',
+    '''if 'ProjectPublication(app) failed' in row and row.endswith('← error here')''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3ef7f7c1528df6e6b112bb26a643f3dad6b27c7e"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''assert event['key'] == 'app' and event['outcome'] == 'failed' and event['errors'] == expected, event''',
+    '''assert event['error_here'] and 'span' not in event, event''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3ef7f7c1528df6e6b112bb26a643f3dad6b27c7e"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''check_publication_tui(ycxx, scope, env, f"the executable destination '{destination}' is a directory",''',
+    '''and publication_is_visible(out), timeout=15)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.publication.runtime_asset_collision"
+anchors = ["src/project_build/publication.cppm:366:14 error-result"]
+inapplicable = { lsp = "The C++ editor request checks source without publishing project outputs." }
+
+[[route.verification]]
+commit = "11169f12c4569ba86f6fc15f2ec5a7b417be7f96"
+regression = "tests/daemon/project_runtime_assets.py"
+assertions = [
+    '''assert plain.returncode == 1 and not plain.stdout and plain.stderr.startswith(expected_failure), plain''',
+    '''check_publication_terminal(ycxx, scope, env, expected_failure)''',
+    '''check_publication_stream(ycxx, scope, env, expected_failure)''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3ef7f7c1528df6e6b112bb26a643f3dad6b27c7e"
+regression = "tests/daemon/project_runtime_assets.py"
+assertions = [
+    '''summary, events, _ = watch.build('reject claim on foreign file', succeeds=False)''',
+    '''assert event['errors'] == expected_failure, event''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3ef7f7c1528df6e6b112bb26a643f3dad6b27c7e"
+regression = "tests/daemon/project_runtime_assets.py"
+assertions = [
+    '''check_publication_tui(ycxx, scope, env,''',
+    '''collides with an unrelated entry''',
+    ''''choose a different output name'''',
+]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "11169f12c4569ba86f6fc15f2ec5a7b417be7f96"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''def check_publication_terminal(ycxx, scope, env, expected):''',
+    '''assert b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''',
+    '''assert expected in uncolored, uncolored''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "project.publication.staged_asset_inspection"
+anchors = ["src/project_build/publication.cppm:366:14 error-result"]
+inapplicable = { lsp = "The C++ editor request checks source without publishing project outputs." }
 
 [[route]]
 name = "trace.model.failed_child_summary"
@@ -558,6 +761,567 @@ assertion = '''assert f"while planning rule package '{PACKAGE}' required by rule
 surfaces = ["json"]
 
 [[route]]
+name = "compiler.workers.cold_pool"
+anchors = ["src/client/client.cppm:736:3 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
+inapplicable = { lsp = "This call is made by the compiler command, outside the resident editor server.", interactive = "A live trace terminal uses the separate CompilerWorkers pool inside the browser's builder." }
+
+[[route.verification]]
+commit = "0c29c2a343326c4c98438b884c5a8f0e8bb6164e"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert plain.stderr.startswith(headline) and help_text in plain.stderr, plain.stderr'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "0c29c2a343326c4c98438b884c5a8f0e8bb6164e"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert event['errors'] == answer['diagnostics'] == plain.stderr and answer['exit_status'] == 2, records'''
+surfaces = ["json"]
+
+
+[[route]]
+name = "compiler.workers.cold_pool.stream_trace"
+anchors = ["src/client/client.cppm:736:3 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
+inapplicable = { lsp = "The compiler's stream trace runs outside the editor server.", json = "JSON uses the separately verified trace serializer for this worker startup failure.", interactive = "The interactive trace uses a separate live pool." }
+
+[[route.verification]]
+commit = "9f59b61395945f1026802a050fc9ea42f1f4a1b0"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert 'CompilerWorkers failed' in header and 'error here' in header, streamed.stderr'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "compiler.workers.interactive_pool"
+anchors = ["src/client/client.cppm:550:5 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
+inapplicable = { lsp = "This call serves the compiler's interactive trace.", json = "The live browser creates this pool only when the trace uses an interactive terminal." }
+
+[[route.verification]]
+commit = "0c29c2a343326c4c98438b884c5a8f0e8bb6164e"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert terminal.read_until(displays_failure, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "9f59b61395945f1026802a050fc9ea42f1f4a1b0"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert restored_screen and b'cannot start the compiler pool' in final_report, final_report'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "compiler.workers.interactive_builder"
+anchors = ["src/client/client.cppm:521:3 worker-startup"]
+inapplicable = { lsp = "This thread builds for the compiler's interactive trace.", json = "Streaming JSON takes a separate compile path.", interactive = "The launch must succeed before the browser starts, so a launch failure is reported to the invoking terminal." }
+
+[[route.verification]]
+commit = "9f59b61395945f1026802a050fc9ea42f1f4a1b0"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert b'cannot start the interactive compiler thread' in browser.out and b'ycxx trace' not in browser.out, browser.out'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "client.watch.interactive_builder_startup"
+anchors = ["src/client/client.cppm:395:3 worker-startup"]
+inapplicable = { lsp = "The editor does not launch the command's interactive build watcher.", json = "The JSON watcher follows a separate path.", interactive = "A failed launch prevents the trace browser from starting." }
+
+[[route]]
+name = "client.resident.editor_bridge_startup"
+anchors = ["src/daemon/connect.cppm:233:3 worker-startup"]
+inapplicable = { json = "This is the editor transport and does not create a JSON engine trace.", interactive = "The editor transport does not launch the interactive browser." }
+
+[[route]]
+name = "daemon.request_thread_startup"
+anchors = ["src/daemon/server.cppm:229:7 worker-startup"]
+
+[[route]]
+name = "daemon.workers.resident_pool_startup"
+anchors = ["src/daemon/server.cppm:1104:15 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
+
+[[route]]
+name = "daemon.watch.linux_worker_startup"
+anchors = ["src/daemon/watch_linux.cppm:42:15 worker-startup"]
+
+[[route]]
+name = "project.action.deadline_monitor_startup"
+anchors = ["src/project_build/project.cppm:1969:5 worker-startup"]
+inapplicable = { lsp = "The monitor enforces deadlines for a project action; the C++ editor does not run this action." }
+
+[[route]]
+name = "policy.effect_budget.missing_callee_limit"
+anchors = ["src/pipeline/policies.cppm:2012:16 policy-finding"]
+
+[[route.verification]]
+commit = "22e2990fe6273b0b0a19ee85e7618268983ecae2"
+regression = "tests/unit/pipeline/policies_grades.py"
+assertion = '''assert f"{callee}:2:3: note: the called function's contract lists this effect without a per-call limit" in message, message'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "22e2990fe6273b0b0a19ee85e7618268983ecae2"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert f'uncapped.hpp:{header_line + blank_lines}:3: note:' in cold, cold'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "22e2990fe6273b0b0a19ee85e7618268983ecae2"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert finding['code'] == 'policy.effect_budget' and "'send' declares no limit" in finding['message'], finding'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''caller and callee contracts are shown in the budget trace'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.effect_budget.switch_control_flow"
+anchors = ["src/pipeline/policies.cppm:2019:14 policy-finding"]
+
+[[route.verification]]
+commit = "22e2990fe6273b0b0a19ee85e7618268983ecae2"
+regression = "tests/unit/pipeline/policies_grades.py"
+assertion = '''('switch', 'switch (n) { case 0: return send(n); } return 0;', 'selection with if and else'),'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''('switch', '  switch (n) { case 0: return send(n); }', 2, 'express the selection with if and else'),'''
+surfaces = ["json", "lsp"]
+
+[[route.verification]]
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''for source, headline, location, evidence, help_text, underline in (*arithmetic_cases, *budget_control_reports()):'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.effect_budget.goto_control_flow"
+anchors = ["src/pipeline/policies.cppm:2019:14 policy-finding"]
+
+[[route.verification]]
+commit = "22e2990fe6273b0b0a19ee85e7618268983ecae2"
+regression = "tests/unit/pipeline/policies_grades.py"
+assertion = '''('goto', 'if (n) goto done; send(n); done: return 0;', 'use conditionals, loops, or early returns'),'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''('goto', '  if (n) goto done;', 9, 'use conditionals, loops, or early returns'),'''
+surfaces = ["json", "lsp"]
+
+[[route.verification]]
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''for source, headline, location, evidence, help_text, underline in (*arithmetic_cases, *budget_control_reports()):'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.rule.generated.duplicate_field"
+anchors = ["src/project_build/plan.cppm:623:5 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''"invalid expansion for 'wire': duplicate field 'outputs'", 'first assignment of this field'''',
+    '''            [report] = summary['diagnostics']
+            check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)''',
+    '''assert report == event['errors'], (report, event)''',
+    '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output''',
+    '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.rule.generated.wrong_public_target"
+anchors = ["src/project_build/plan.cppm:627:5 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''"rule must emit a declaration named 'wire'", 'first declaration in the generated definition'''',
+    '''            [report] = summary['diagnostics']
+            check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)''',
+    '''assert report == event['errors'], (report, event)''',
+    '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output''',
+    '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.rule.generated.absent_public_target"
+anchors = ["src/project_build/plan.cppm:627:5 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''"rule must emit a declaration named 'wire'", None''',
+    '''            [report] = summary['diagnostics']
+            check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)''',
+    '''assert report == event['errors'], (report, event)''',
+    '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output''',
+    '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.rule.generated.unsupported_primitive"
+anchors = ["src/project_build/plan.cppm:637:7 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''"rule emitted unsupported primitive 'wrong.primitive'", 'the unsupported generated declaration is here'''',
+    '''            [report] = summary['diagnostics']
+            check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)''',
+    '''assert report == event['errors'], (report, event)''',
+    '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output''',
+    '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.rule.generated.nested_plugin_import"
+anchors = ["src/project_build/plan.cppm:624:33 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    ''''rule expansions cannot import plugins', 'this import appears in the generated definition'''',
+    '''            [report] = summary['diagnostics']
+            check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)''',
+    '''assert report == event['errors'], (report, event)''',
+    '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output''',
+    '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.rule.generated.private_target_without_public_action"
+anchors = ["src/project_build/plan.cppm:629:5 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    ''''only an action.generate expansion can have private declarations', 'the generated public declaration is here'''',
+    '''            [report] = summary['diagnostics']
+            check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)''',
+    '''assert report == event['errors'], (report, event)''',
+    '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output''',
+    '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.rule.generated.invalid_private_name"
+anchors = ["src/project_build/plan.cppm:644:9 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    ''''private rule declarations must be action.generate with local names', 'the invalid private declaration is here'''',
+    '''            [report] = summary['diagnostics']
+            check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)''',
+    '''assert report == event['errors'], (report, event)''',
+    '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output''',
+    '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.rule.generated.private_name_collision"
+anchors = ["src/project_build/plan.cppm:1026:9 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''"private action 'wire/private' conflicts with a workspace declaration", 'the conflicting generated declaration is here'''',
+    '''            [report] = summary['diagnostics']
+            check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)''',
+    '''assert report == event['errors'], (report, event)''',
+    '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output''',
+    '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.rule.generated.cached_parse_rejection"
+anchors = ["src/project_build/plan.cppm:623:5 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert cached['diagnostics'] == summary['diagnostics'], (cached, summary)'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.rule.generated.inspection"
+anchors = ["src/project_build/plan.cppm:623:5 build-manifest", "src/project_build/plan.cppm:624:33 build-manifest", "src/project_build/plan.cppm:627:5 build-manifest", "src/project_build/plan.cppm:629:5 build-manifest", "src/project_build/plan.cppm:637:7 build-manifest", "src/project_build/plan.cppm:644:9 build-manifest", "src/project_build/plan.cppm:1026:9 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol.", interactive = "The inspection command renders text or JSON directly." }
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''            [report] = summary['diagnostics']
+            check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)''',
+    '''assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown''',
+    '''assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown''',
+    '''for command in (['build', 'app'], ['show', 'app']):''',
+    '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output''',
+]
+surfaces = ["terminal", "json"]
+
+[[route]]
+name = "project.rule.generated.watch_parse_rejection"
+anchors = ["src/project_build/plan.cppm:623:5 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert failed['diagnostics'] == cached['diagnostics'] and str(settings) in paths, (failed, paths)'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.rule.generated.witness_parse_rejection"
+anchors = ["src/project_build/plan.cppm:623:5 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "afa6febdadd28e80f7581dad199998b7e1e3d585"
+regression = "tests/daemon/project_staged_witness.py"
+assertion = '''assert report == event['errors'] and "invalid expansion for 'observed': duplicate field 'export'" in report, report'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.rule.generated.planning_input_revalidation"
+anchors = ["src/project_build/plan.cppm:623:5 build-manifest", "src/project_build/plan.cppm:624:33 build-manifest", "src/project_build/plan.cppm:627:5 build-manifest", "src/project_build/plan.cppm:629:5 build-manifest", "src/project_build/plan.cppm:637:7 build-manifest", "src/project_build/plan.cppm:644:9 build-manifest", "src/project_build/plan.cppm:1026:9 build-manifest"]
+inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route]]
+name = "project.target.command_typo"
+anchors = ["src/project_build/plan.cppm:957:39 build-manifest"]
+inapplicable = { lsp = "The project client reports an argument to the build command." }
+
+[[route.verification]]
+commit = "276326ed525ddb0b91a75687509809b07c792696"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''missing = run_client(ycxx, scope, env, 'build', 'appp', '--trace-engine=json')''',
+    '''assert plan['outcome'] == 'failed' and 'span' not in plan, plan''',
+    '''assert reported.startswith("ycxx: error: unknown target 'appp'\n"), reported''',
+    '''assert built.returncode == 1 and not built.stdout and built.stderr.startswith(reported + 'Build failed'), built''',
+    '''check_inspection_and_preview('appp', reported)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "be9db6bd76430693af6f0c3fc1d11d3c659db30b"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''check_target_terminal('appp', reported)''',
+    '''assert all(code in styled for code in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), styled''',
+    '''assert diagnostic.rstrip() in plain, plain''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "1edda511158484147df272af2f8e6c9fb094d25b"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''check_target_trace('appp', reported)''',
+    '''' '.join(diagnostic.split()) in plain''',
+    '''any('\x1b[1;31m' in row and 'unknown target' in row for row in pane)''',
+    '''any('\x1b[1;32m' in row and 'help' in row for row in pane)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.target.authored_dependency_typo"
+anchors = ["src/project_build/plan.cppm:957:39 build-manifest"]
+inapplicable = { lsp = "The project client reports a dependency in the project manifest." }
+
+[[route.verification]]
+commit = "276326ed525ddb0b91a75687509809b07c792696"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''summary, events = traced_build(ycxx, scope, env, 'unknown authored dependency', succeeds=False)''',
+    ''''file': 'build.ycxx', 'line': 3, 'column': 13, 'end_line': 3, 'end_column': 21''',
+    '''assert cached['diagnostics'] == [reported] and not action_keys(events, 'RuleWorker'), (cached, events)''',
+    '''check_inspection_and_preview('app', reported)''',
+    '''assert preview.returncode == 1 and not preview.stdout and preview.stderr == diagnostic, preview''',
+    '''assert terminal.read_until(shows_dependency, timeout=15), plain_lines(terminal.last_frame())''',
+    '''and any('\x1b[1;32m' in row and "did you mean 'library'?" in row for row in pane)''',
+]
+surfaces = ["json", "interactive"]
+
+[[route.verification]]
+commit = "be9db6bd76430693af6f0c3fc1d11d3c659db30b"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''check_target_terminal('app', reported)''',
+    '''assert all(code in styled for code in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), styled''',
+    '''assert diagnostic.rstrip() in plain, plain''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "project.target.dependency_without_compatible_suggestion"
+anchors = ["src/project_build/plan.cppm:957:39 build-manifest"]
+inapplicable = { lsp = "The project client reports a dependency in the project manifest." }
+
+[[route.verification]]
+commit = "276326ed525ddb0b91a75687509809b07c792696"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''summary, _ = traced_build(ycxx, scope, env, 'non-library dependency suggestion', succeeds=False)''',
+    '''assert reported.endswith('help: refer to a declared library or add a library declaration for this dependency\n')''',
+    '''assert 'note:' not in reported and 'did you mean' not in reported, reported''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "1edda511158484147df272af2f8e6c9fb094d25b"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''check_target_terminal('app', reported, related=False)''',
+    '''assert b'\x1b[1;36mnote' not in styled, styled''',
+    '''assert diagnostic.rstrip() in plain, plain''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "1edda511158484147df272af2f8e6c9fb094d25b"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''check_target_trace('app', reported, '^~~~~', related=False)''',
+    '''' '.join(diagnostic.split()) in plain''',
+    '''any('\x1b[1;31m' in row and underline in row for row in pane)''',
+    '''for row in pane) == related)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.effect_signature"
+anchors = ["src/pipeline/policy_registry.cppm:643:7 policy-declaration"]
+
+[[route.verification]]
+commit = "ac853c6d50d8de139d6f150884cd225cb3ee5038"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertion = '''assert "'publish' has type 'Payload (int)'" in signature, signature'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = '''assert case.cause in message and case.note in message and f'help: {case.repair}' in message, diagnostic'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())'''
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = ''''policy.effect_signature', (5, 3, 1),'''
+surfaces = ["json", "lsp", "interactive"]
+
+[[route]]
+name = "policy.variant_owners.cv_qualified"
+anchors = ["src/pipeline/policy_registry.cppm:658:7 policy-declaration"]
+
+[[route.verification]]
+commit = "ac853c6d50d8de139d6f150884cd225cb3ee5038"
+regression = "tests/unit/pipeline/policies_variants.py"
+assertion = '''assert "note: alternative 'const Receipt' is cv-qualified" in qualified_owner, qualified_owner'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = '''assert case.cause in message and case.note in message and f'help: {case.repair}' in message, diagnostic'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())'''
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = ''''policy.variant_owners', (7, 1, 5),'''
+surfaces = ["json", "lsp", "interactive"]
+
+[[route]]
+name = "policy.effect_bound_conflict.other_differences_omitted"
+anchors = ["src/pipeline/policy_registry.cppm:638:9 policy-declaration"]
+
+[[route.verification]]
+commit = "ac853c6d50d8de139d6f150884cd225cb3ee5038"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertion = '''assert "allows no uses for effect 'file::Read' (2 other effect differences omitted)" in differences, differences'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = '''assert case.cause in message and case.note in message and f'help: {case.repair}' in message, diagnostic'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())'''
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = ''''policy.effect_bound_conflict', (11, 3, 1),'''
+surfaces = ["json", "lsp", "interactive"]
+
+[[route]]
 name = "policy.link.missing_coverage"
 anchors = ["src/pipeline/policy_objects.cppm:180:28 error-result", "src/pipeline/policy_objects.cppm:180:28 policy-object-metadata"]
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
@@ -606,10 +1370,22 @@ name = "policy.link.weak_definition"
 anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
 
+[[route.verification]]
+commit = "c68085e94ef86fcc1c0760c3e883b1f642dd2763"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"'{weak_object.name}' defines the symbol as weak",'''
+surfaces = ["terminal", "json", "interactive"]
+
 [[route]]
 name = "policy.link.additional_definitions_omitted"
 anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "c68085e94ef86fcc1c0760c3e883b1f642dd2763"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''"2 further definitions were found"),'''
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "policy.link.provider_without_guarantee"
@@ -648,6 +1424,12 @@ surfaces = ["terminal", "json", "interactive"]
 name = "policy.link.detached_guarantee"
 anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/policy_objects.cppm:200:7 policy-object-metadata"]
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "c68085e94ef86fcc1c0760c3e883b1f642dd2763"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"the guarantee in '{detached_object.name}' points at a different function location",'''
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "policy.package.runtime.capability_scope"

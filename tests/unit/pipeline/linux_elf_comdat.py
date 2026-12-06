@@ -107,7 +107,7 @@ def main():
 
         original = (scope / 'group-b.o').read_bytes()
         run([sys.executable, fixtures / 'change-group-signature.py', 'group-b.o', 'new-signature.o'])
-        duplicate = "duplicate symbol '_Z12select_groupv'"
+        duplicate = "duplicate symbol 'select_group()' (linker name '_Z12select_groupv')"
         try:
             assert link(*ordered, result=23, env=daemon) == first
             pid = daemon_pid()

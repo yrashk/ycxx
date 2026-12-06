@@ -85,6 +85,14 @@ enum class Diag : std::uint32_t {
   unexpected_identifier [[=message{Severity::error, "unexpected identifier '{0:n}'"}]],
   not_supported [[=message{Severity::error, "'{0:k}' is not supported yet"}]],
   not_supported_name [[=message{Severity::error, "'{0:n}' is not supported yet"}]],
+  openmp_directive [[=message{Severity::error, "this OpenMP directive is not supported yet"}]],
+  openmp_clause [[=message{Severity::error, "the experimental OpenMP loop requires schedule(static) and one integer reduction(+:variable)"}]],
+  openmp_loop [[=message{Severity::error, "expected a canonical OpenMP loop of the form 'for (int i = 0; i < bound; ++i)'"}]],
+  openmp_reduction [[=message{Severity::error, "the OpenMP reduction variable must be a mutable automatic 'int'"}]],
+  openmp_context [[=message{Severity::error, "experimental OpenMP regions require an ordinary non-constexpr free function"}]],
+  openmp_region [[=message{Severity::error, "this statement or expression is not supported inside an OpenMP structured block"}]],
+  openmp_parallel_body [[=message{Severity::error, "expected a compound statement after the OpenMP parallel directive"}]],
+  openmp_parallel_clause [[=message{Severity::error, "the experimental OpenMP parallel directive accepts only num_threads with one positive decimal int literal"}]],
   extended_float_not_supported [[=message{Severity::error, "extended floating-point types are not supported yet"}]],
   float_literal_out_of_range [[=message{Severity::warning, "floating-point literal overflows '{0:t}' and becomes infinity"}]],
   float_literal_underflow_gcc [[=message{Severity::warning, "floating-point literal is too small for '{0:t}' and rounds to zero", lex::Warning::overflow}]],
@@ -277,6 +285,7 @@ enum class Diag : std::uint32_t {
   continue_outside_loop [[=message{Severity::error, "'continue' outside a loop"}]],
   return_value_in_void [[=message{Severity::error, "a void function cannot return a value"}]],
   return_missing_value [[=message{Severity::error, "a non-void function must return a value"}]],
+  return_in_constructor_handler [[=message{Severity::error, "'return' is not allowed in a constructor's function-try-block handler"}]],
   redeclared_local [[=message{Severity::error, "redefinition of '{0:n}'"}]],
   case_outside_switch [[=message{Severity::error, "'{0:k}' label not in a switch statement"}]],
   duplicate_case [[=message{Severity::error, "duplicate case value"}]],
@@ -615,6 +624,7 @@ enum class Diag : std::uint32_t {
   instantiated_here [[=message{Severity::error, "instantiation of '{0:n}' required here"}]],
   instantiation_sites_omitted [[=message{Severity::error, "{0} intermediate instantiation sites omitted"}]],
   constant_failure_location [[=message{Severity::error, "constant evaluation failed here"}]],
+  constraint_integer_binding [[=message{Severity::error, "this specialization supplies {0:n} = {1:i}"}]],
 
   // [dcl.attr.unused]
   unused_label [[=message{Severity::warning, "unused label '{0:n}'", lex::Warning::unused_label}]],
@@ -633,6 +643,7 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
+    case Diag::constraints_not_satisfied: return {"constraint.unsatisfied", "temp.constr"};
     case Diag::float_literal_out_of_range: return {"literal.float_overflow", "lex.fcon"};
     case Diag::float_literal_underflow_gcc:
     case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};

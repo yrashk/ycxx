@@ -238,8 +238,7 @@ pipeline::Message compiler_worker_failure(unsigned count, std::error_code cause)
   return message;
 }
 
-std::expected<std::unique_ptr<engine::Pool>, pipeline::Message> compiler_workers() {
-  const compile::Threads config = compile::threads();
+std::expected<std::unique_ptr<engine::Pool>, pipeline::Message> compiler_workers(const compile::Threads& config) {
   try {
     return std::make_unique<engine::Pool>(config.count, config.chaos_seed);
   } catch (const std::system_error& error) {
@@ -341,9 +340,9 @@ int finish_json(const compile::Done& d) {
   return d.exit_status;
 }
 
-std::string project_action_text(const daemon::ProjectBuildDone& d, bool colors) {
+std::string project_execution_text(const daemon::ProjectBuildDone& d, bool colors) {
   std::string text;
-  if (d.action_diagnostic) pipeline::render_diagnostic(text, *d.action_diagnostic, "ycxx", true, false, colors);
+  if (d.execution_diagnostic) pipeline::render_diagnostic(text, *d.execution_diagnostic, "ycxx", true, false, colors);
   return text;
 }
 
@@ -425,7 +424,7 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::strin
   if (d.planning_diagnostic)
     pipeline::render_diagnostic(planning, *d.planning_diagnostic, "ycxx", true, false,
                                 mode != TraceMode::json && compile::diagnostic_terminal());
-  const auto action = project_action_text(d, mode != TraceMode::json && compile::diagnostic_terminal());
+  const auto execution = project_execution_text(d, mode != TraceMode::json && compile::diagnostic_terminal());
   if (mode == TraceMode::json) {
     std::string diagnostics;
     for (const std::string& message : d.diagnostics) {
@@ -436,9 +435,9 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::strin
       if (!diagnostics.empty()) diagnostics += ',';
       diagnostics += trace::json_string(planning);
     }
-    if (!action.empty()) {
+    if (!execution.empty()) {
       if (!diagnostics.empty()) diagnostics += ',';
-      diagnostics += trace::json_string(action);
+      diagnostics += trace::json_string(execution);
     }
     std::println(std::cerr, R"({{"status":{},"output":{},"actions_executed":{},"diagnostics":[{}]}})",
                  d.status, trace::json_string(d.output), d.actions_executed, diagnostics);
@@ -446,7 +445,7 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::strin
     for (const std::string& diagnostic : d.diagnostics)
       std::print(std::cerr, "{}{}", diagnostic, diagnostic.ends_with('\n') ? "" : "\n");
     if (!planning.empty()) std::cerr << planning;
-    if (!action.empty()) std::cerr << action;
+    if (!execution.empty()) std::cerr << execution;
     if (dry_run) std::print("{}", d.preview);
     else if (mode == TraceMode::off)
       std::println(std::cerr, "{}", project_summary(d, target, elapsed, compile::diagnostic_terminal(), previous));
@@ -775,11 +774,14 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       if (verbose) restart(std::format("running in-process: {}", d.error()));
       else restart("running in-process");
     }
-    auto workers = compiler_workers();
+    const compile::Threads t = compile::threads();
+    auto workers = compiler_workers(t);
     if (!workers) {
+      auto failed = compile::startup_failure(r, workers.error());
+      failed.err.insert(0, compile::render_worker_warnings(t, &r));
       std::lock_guard g(shared.m);
       shared.events.push_back(worker_failure_event(workers.error()));
-      shared.done = compile::startup_failure(r, workers.error());
+      shared.done = std::move(failed);
       shared.ended = true;
       return;
     }
@@ -795,6 +797,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
     }
     compile::Done d = compile::run(r, disk, session, {}, stopped, {}, &live);
     const auto engine_end_ns = live.now_ns();
+    d.err.insert(0, compile::render_worker_warnings(t, &r));
     auto publication = compile::write_outputs(d, r);
     std::lock_guard g(shared.m);
     shared.events.append_range(live.take());
@@ -963,7 +966,7 @@ int cxx(std::span<const std::string_view> args) {
   if (trace_mode == TraceMode::off) memory::disable();
 
   const bool diagnostic_terminal = compile::diagnostic_terminal();
-  if (auto query = compile::driver_query(argv, diagnostic_terminal))
+  if (auto query = compile::driver_query(argv, diagnostic_terminal, trace_mode == TraceMode::json))
     return query->exit_status != 0 && trace_mode == TraceMode::json ? finish_json(*query) : compile::finish(*query);
 
   if (watch && use == Use::off) {
@@ -982,6 +985,7 @@ int cxx(std::span<const std::string_view> args) {
 
   compile::Request r{std::move(argv), cwd_now(), compile::environment_now(), now_seconds()};
   r.color_diagnostics = diagnostic_terminal;
+  r.json_diagnostics = trace_mode == TraceMode::json;
   if (watch) {
     if (trace_mode != TraceMode::off)
       r.trace = trace_mode == TraceMode::stream ? compile::Trace::events : compile::Trace::values;
@@ -1039,13 +1043,15 @@ int cxx(std::span<const std::string_view> args) {
     if (verbose) report_verbose(std::format("ycxx: running in-process: {}", d.error()), trace_mode);
     if (traced) traced->restart("running in-process");
   }
-  auto workers = compiler_workers();
+  const compile::Threads t = compile::threads();
+  auto workers = compiler_workers(t);
   if (!workers) {
     if (traced) {
       const auto event = worker_failure_event(workers.error());
       traced->events(std::span(&event, 1));
     }
-    auto failed = compile::startup_failure(r, workers.error(), trace_mode == TraceMode::json);
+    auto failed = compile::startup_failure(r, workers.error());
+    failed.err.insert(0, compile::render_worker_warnings(t, &r));
     return finish(failed);
   }
   pp::DiskHost disk;
@@ -1057,6 +1063,7 @@ int cxx(std::span<const std::string_view> args) {
   const auto start = std::chrono::steady_clock::now();
   if (traced) collector.emplace([&](std::span<const trace::Event> batch) { traced->events(batch); }, r.trace == compile::Trace::values, start);
   compile::Done d = compile::run(r, disk, session, {}, stopped, {}, collector ? &*collector : nullptr);
+  d.err.insert(0, compile::render_worker_warnings(t, &r));
   if (collector) {
     collector->finish();
     traced->total(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()));
@@ -1159,7 +1166,7 @@ int build(std::span<const std::string_view> args) {
         }
         if (d->planning_diagnostic)
           pipeline::render_diagnostic(answer.text, *d->planning_diagnostic, "ycxx", true, false, false);
-        answer.text += project_action_text(*d, false);
+        answer.text += project_execution_text(*d, false);
         answer.text += project_summary(*d, request.target, elapsed, false, previous) + "\n";
         if (!d->output.empty()) answer.text += d->output;
       } else {
