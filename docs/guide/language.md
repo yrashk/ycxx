@@ -461,7 +461,9 @@ Lambdas in function bodies support:
 
 Closure types get Clang's names ([#1856](https://github.com/yrashk/ycxx/issues/1856)). An
 enclosing constant named for its value needs no capture, also when its initializer depends on a
-template parameter ([#1826](https://github.com/yrashk/ycxx/issues/1826)).
+template parameter ([#1826](https://github.com/yrashk/ycxx/issues/1826)). Under a capture-default
+it is still a constant, in generic lambdas and in templates
+([#2783](https://github.com/yrashk/ycxx/issues/2783)).
 
 ### Lambdas outside function bodies
 
