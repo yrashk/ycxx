@@ -66,7 +66,7 @@ struct DeclSpec {
   Tk class_key = Tk::eof;
   NameId class_name{};
   u32 class_at = 0;
-  bool defined_class = false;  // a class-specifier: a local class ([class.local])
+  bool defined_local_type = false;  // a local class or enumeration specifier
   bool ok = true;
 };
 
@@ -247,7 +247,7 @@ public:
     case Tk::kw__Float32: case Tk::kw__Float64:
     case Tk::kw___int128: case Tk::kw_typedef: case Tk::kw_struct: case Tk::kw_class: case Tk::kw_union: case Tk::kw_enum:
     case Tk::kw_thread_local: case Tk::kw_constinit: case Tk::kw_consteval: case Tk::kw_register:
-    case Tk::kw_mutable: case Tk::kw_typename: case Tk::kw_decltype: case Tk::kw_virtual:
+    case Tk::kw_mutable: case Tk::kw_typename: case Tk::kw_decltype: case Tk::kw_virtual: case Tk::kw___typeof:
       return true;
     default: return false;
     }
@@ -317,6 +317,25 @@ public:
   bool constrained_auto_ahead(u32 at = 0) const {
     return kind(at) == Tk::identifier && kind(at + 1) == Tk::kw_auto;
   }
+  // `C<args> auto` ([dcl.spec.auto.general]/2, [temp.param]/2): a concept's template-id followed
+  // by `auto`. Its token count, `auto` included.
+  std::optional<u32> constrained_auto_with_arguments_ahead(u32 at = 0) {
+    if (kind(at) != Tk::identifier || kind(at + 1) != Tk::less) return std::nullopt;
+    u32 j = at + 2;
+    int angle = 1, nested = 0;
+    for (; i_ + j < end_ && angle > 0; ++j) {
+      const Tk k = kind(j);
+      if (k == Tk::l_paren || k == Tk::l_square || k == Tk::l_brace) ++nested;
+      else if (k == Tk::r_paren || k == Tk::r_square || k == Tk::r_brace) {
+        if (nested-- == 0) return std::nullopt;
+      } else if (k == Tk::semi) return std::nullopt;
+      else if (nested == 0 && k == Tk::less) ++angle;
+      else if (nested == 0 && k == Tk::greater) --angle;
+      else if (nested == 0 && k == Tk::greatergreater) angle -= 2;
+    }
+    if (angle != 0 || kind(j) != Tk::kw_auto || !s_->concept_named(name_of(tok(at)))) return std::nullopt;
+    return j + 1 - at;
+  }
 
   // [dcl.type.pack.index]: `T...[I]` starts a pack-index-specifier naming a type
   // template parameter pack without recording an unexpanded use of `T`.
@@ -337,7 +356,7 @@ public:
     if (kind(next) == Tk::identifier && kind(next + 1) == Tk::ellipsis && kind(next + 2) == Tk::l_square)
       return pack_index_type_ahead(next).has_value();
     return starts_decl_specifier(kind(next)) || qualified_ahead(next) || transform_trait_ahead(next) ||
-           constrained_auto_ahead(next) ||
+           constrained_auto_ahead(next) || constrained_auto_with_arguments_ahead(next) ||
            (kind(next) == Tk::identifier && s_->class_name(name_of(tok(next))).has_value());
   }
 
@@ -398,9 +417,10 @@ public:
   // Whether a declaration starts here: a decl-specifier keyword, or a name that denotes a class
   // ([stmt.ambig]: what can be a declaration is one). In a `statement`, a member of a dependent
   // class names a type only after `typename` ([temp.res.general]/4-5); a namespace-scope or member
-  // declaration may imply it.
-  bool starts_declaration(bool statement = false) {
-    if (transform_trait_ahead() || constrained_auto_ahead()) return true;
+  // declaration may imply it. A `member` declaration declares no constructor of another class,
+  // so there `N::T(x);` declares x too (#1722).
+  bool starts_declaration(bool statement = false, bool member = false) {
+    if (transform_trait_ahead() || constrained_auto_ahead() || constrained_auto_with_arguments_ahead()) return true;
     // [stmt.ambig]: `int(x) + 1;`, `int(3);` and `void();` are expressions; `int(x);`, `int(x) = 1;`
     // and `int(*f)(int);` declare.
     if (is(Tk::kw_auto) && kind(1) == Tk::l_brace) return false;
@@ -446,7 +466,8 @@ public:
       auto context = statement ? PointerLookahead::statement : PointerLookahead::declaration;
       return (kind(q->second) != Tk::l_paren || member_pointer_star(q->second + 1) ||
               function_pointer_declarator_ahead(q->second, context) ||
-              (statement && grouped_declaration_ahead(q->second, statement))) &&
+              (statement && grouped_declaration_ahead(q->second, statement)) ||
+              (member && grouped_declaration_ahead(q->second, false))) &&
              kind(q->second) != Tk::period && kind(q->second) != Tk::l_brace;
     }
     u32 next = 1;  // the token after the type's name: after `X<…>` for a class template
@@ -473,6 +494,12 @@ public:
     if (kind(next + 1) == Tk::star || kind(next + 1) == Tk::amp || kind(next + 1) == Tk::ampamp ||
         member_pointer_star(next + 1))
       return after != Tk::period && after != Tk::arrow;
+    // In a block, `T(g)(h,2);` declares g. Another postfix operation after the
+    // second group, as in `T(x)(h,2).m`, keeps the expression interpretation.
+    if (statement && after == Tk::l_paren) {
+      const Tk tail = kind(past_parentheses(j + 1));
+      return (tail == Tk::semi || tail == Tk::comma) && grouped_declarator_ahead(next, j, true);
+    }
     return after != Tk::period && after != Tk::arrow && after != Tk::l_paren && after != Tk::l_square;
   }
 
@@ -767,22 +794,24 @@ public:
   // What an elaborated-type-specifier naming no declared class does: at namespace scope it
   // declares the class ([basic.scope.pdecl]); set by the owner where that applies.
   std::function<std::optional<QualType>(NameId, Tk, u32)> declare_class;
-  // A local class's class-specifier at region token `index` ([class.local]), which the splitter cut
-  // as an item of its own: whether there is one; then its type, none after an error, and the
-  // index past its `}`. Set by the owner of a block.
-  struct LocalClass {
+  // A local type's specifier at region token `index`, which the splitter cut as an item of its
+  // own: whether there is one, its type (none after an error), and the index past its `}`.
+  // Set by the owner of a block.
+  struct LocalType {
     std::optional<QualType> type;
     u32 end = 0;
   };
-  std::function<std::optional<LocalClass>(u32)> define_class;
+  std::function<std::optional<LocalType>(u32)> define_class, define_enum;
 
   // decl-specifier-seq ([dcl.spec.general]) with the simple-type-specifiers of [dcl.type.simple],
   // class names and elaborated-type-specifiers ([dcl.type.elab]), and the cv-qualifiers.
   DeclSpec decl_specifiers(bool in_type_id = false, std::optional<u32>* friend_at = nullptr,
                            bool allow_conversion_id = false, bool class_member = false,
-                           bool allow_constrained_auto = false) {
+                           bool allow_constrained_auto = false, bool before_lambda_front_attributes = false) {
     DeclSpec d;
     d.begin = pos();
+    // A parameter-declaration's own decl-specifier-seq, not one nested in it.
+    const bool parameter = std::exchange(parameter_specifiers_, false);
     // Only the outermost decl-specifier-seq a caller allows (not one inside it) can deduce.
     const bool deduced_ok = std::exchange(deduced_class_ok, false);
     int n_char = 0, n_short = 0, n_int = 0, n_long = 0, n_signed = 0, n_unsigned = 0, n_void = 0, n_bool = 0;
@@ -806,9 +835,15 @@ public:
       auto q = qualified_type(0, true, /*type_only=*/false, nullptr, &terminal_template_id);
       qualified_deduced_ok_ = saved_deduced;
       // In a block no constructor is declared, so `N::T(x);` has a grouped declarator ([stmt.ambig]).
-      if (q && (in_type_id || kind(q->second) != Tk::l_paren || function_pointer_declarator_ahead(q->second) ||
+      // Nor in a parameter, where `N::T(x)`, `N::T(&a)[2]` and `N::T(int)` declare a parameter of
+      // type `N::T`, a reference to an array of it or a function returning it ([dcl.ambig.res]).
+      // A member declaration declares only the constructors of its own class, without
+      // qualification, so there `N::T(x);` is a grouped declarator too; a friend can name another
+      // class's constructor (#1722).
+      if (q && (in_type_id || parameter || kind(q->second) != Tk::l_paren || function_pointer_declarator_ahead(q->second) ||
                 (in_params_ > 0 && function_pointer_declarator_ahead(q->second, PointerLookahead::abstract)) ||
-                (s_->in_function_body && in_params_ == 0 && grouped_declaration_ahead(q->second, true)))) {
+                (s_->in_function_body && in_params_ == 0 && grouped_declaration_ahead(q->second, true)) ||
+                (class_member && !(friend_at && *friend_at) && grouped_declaration_ahead(q->second, false)))) {
         cls = q->first;
         d.written_type_template_id = terminal_template_id;
         take_qualified(q->second);
@@ -822,6 +857,7 @@ public:
       return false;
     };
     for (;;) {
+      if (before_lambda_front_attributes && lambda_front_attributes_ahead()) break;
       // A standard attribute after a decl-specifier-seq appertains to its type ([dcl.spec.general]).
       const bool annotation_type_context = in_type_id || pos() != d.begin;
       if (skip_attributes(&d.attributes, attr_gnu, nullptr, annotation_type_context)) continue;
@@ -940,11 +976,58 @@ public:
         }
         continue;
       }
+      case Tk::kw___typeof: {
+        // GNU `__typeof(type-id)`, or `__typeof(e)`: the type of `e`, its cv-qualifiers kept,
+        // without a reference, as GCC and Clang have it (docs/EXTENSIONS.md, #2117).
+        if (any_type() || kind(1) != Tk::l_paren) {
+          s_->diag(pos(), Diag::not_supported, k);
+          d.ok = false;
+          goto done;
+        }
+        const u32 at = pos();
+        const u32 saved = i_;
+        bump();
+        bump();
+        const bool type = starts_type_id();
+        i_ = saved;
+        half_ = false;
+        if (type) {
+          bump();
+          bump();
+          cls = type_id();
+          if (!cls || !expect(Tk::r_paren)) {
+            d.ok = false;
+            goto done;
+          }
+          continue;
+        }
+        auto t = decltype_expression_type();
+        cls = t ? s_->trait_type(lex::TypeTrait::remove_reference_t, *t, at) : std::nullopt;
+        if (!cls) {
+          d.ok = false;
+          goto done;
+        }
+        continue;
+      }
       case Tk::kw_constexpr: once(d.is_constexpr, k); break;
       case Tk::kw_consteval: once(d.is_consteval, k); break;
       case Tk::kw_constinit: once(d.is_constinit, k); break;
       case Tk::kw_typedef: once(d.is_typedef, k); break;
       case Tk::kw_enum:
+        if (define_enum) {
+          const u32 at = pos();
+          if (auto local = define_enum(index())) {
+            seek(local->end);
+            d.defined_local_type = true;
+            if (!local->type || any_type()) {
+              if (local->type) s_->diag(at, Diag::conflicting_specifiers, k);
+              d.ok = false;
+              goto done;
+            }
+            cls = *local->type;
+            continue;
+          }
+        }
         if (qualified_ahead(1)) {
           const u32 at = pos();
           const auto diags = s_->diag_count();
@@ -1026,7 +1109,7 @@ public:
               goto done;
             }
             cls = *local->type;
-            d.defined_class = true;
+            d.defined_local_type = true;
             continue;
           }
         }
@@ -1147,6 +1230,25 @@ public:
               goto done;
             }
             cls = s_->types().placeholder(false, *concept_);
+            d.constrained_auto_at = at;
+            continue;
+          }
+          if (constrained_auto_with_arguments_ahead()) {
+            const u32 at = pos();
+            const NameId name = name_of(tok());
+            bump();
+            auto concept_ = s_->placeholder_concept(name, at);
+            auto args = template_argument_list();
+            if (!concept_ || !args || !expect(Tk::kw_auto)) {
+              d.ok = false;
+              goto done;
+            }
+            if (!allow_constrained_auto || (s_->templated() && !placeholder_params && !inventing())) {
+              s_->diag(at, Diag::constrained_auto_context);
+              d.ok = false;
+              goto done;
+            }
+            cls = s_->types().placeholder(false, *concept_, s_->ins().intern_seq(std::span<const ast::TemplateArg>(*args)));
             d.constrained_auto_at = at;
             continue;
           }
@@ -1346,6 +1448,28 @@ public:
   };
 
   enum class NamedExceptionSpec { ordinary, class_member, deferred_class_member, defaulted_assignment, member_template };
+
+  // The type of `this` in a member function declarator's trailing return type, after its
+  // cv-qualifier-seq ([expr.prim.this]/3, [class.mfct.non.static]/2): a non-static member's in its
+  // class (`member_object_class`), or a qualified declarator's that names a non-static member
+  // function of a complete class. None for an explicit object member function.
+  std::optional<QualType> declarator_object(const Level& l, const Suffix& suffix) {
+    if (suffix.explicit_object_at) return std::nullopt;
+    auto& types = s_->types();
+    std::optional<QualType> cls = member_object_class;
+    if (l.qualified) {
+      cls = std::nullopt;
+      if (!l.scope.type || !types.is_class(*l.scope.type)) return std::nullopt;
+      const sema::ClassRec* cr = s_->class_rec(types.class_of(*l.scope.type));
+      if (!cr || !std::ranges::any_of(cr->members, [&](const sema::MemberDeclRec& m) {
+            return m.name == l.name && m.is_function && !m.is_static;
+          }))
+        return std::nullopt;
+      cls = ast::without_cv(*l.scope.type);
+    }
+    if (!cls) return std::nullopt;
+    return types.pointer(types.add_cv(*cls, suffix.cv));
+  }
   enum class MemberArrayBounds { none, sizeof_type, nested_layout };
 
   // declarator, or abstract-declarator when `abstract` ([dcl.decl.general], [dcl.name]).
@@ -1781,8 +1905,20 @@ public:
   }
   std::string_view name_spelling() const { return r_->name(tok()); }
 
+  // [expr.prim.lambda.general]/3: attributes at the end of an ambiguous requires-clause
+  // belong to the lambda. Attributes followed by more of the conversion type stay in it.
+  bool lambda_front_attributes_ahead() {
+    if (!is(Tk::l_square) || kind(1) != Tk::l_square) return false;
+    const u32 after = past_attributes(0);
+    switch (kind(after)) {
+    case Tk::star: case Tk::amp: case Tk::ampamp: case Tk::kw_const: case Tk::kw_volatile:
+    case Tk::kw___restrict: case Tk::kw___restrict__: return false;
+    default: return !member_pointer_star(after);
+    }
+  }
+
   // Shared by a declarator and the ptr-operators of an unparenthesized new-type-id.
-  void pointer_operators(Level& l, bool& ok) {
+  void pointer_operators(Level& l, bool& ok, bool before_lambda_front_attributes = false) {
     for (;;) {
       u32 at = pos();
       Tk op = kind();
@@ -1802,7 +1938,8 @@ public:
         break;
       }
       bump();
-      if (op == Tk::star)  // appertains to the pointer type ([dcl.ptr], [dcl.mptr])
+      // Pointer attributes appertain to the pointer type ([dcl.ptr], [dcl.mptr]).
+      if (op == Tk::star && !(before_lambda_front_attributes && lambda_front_attributes_ahead()))
         skip_attributes(nullptr, attr_std | attr_gnu, nullptr, /*annotation_type_context=*/true);
       int cv = 0;
       std::optional<u32> restrict_at;
@@ -1832,15 +1969,18 @@ public:
     return kind(ahead) == Tk::kw_operator && (kind(ahead + 1) == Tk::kw_new || kind(ahead + 1) == Tk::kw_delete);
   }
 
-  bool conversion_id_ahead() const {
-    Tk next = kind(1);
-    return is(Tk::kw_operator) && (starts_decl_specifier(next) || next == Tk::identifier || next == Tk::coloncolon);
+  bool conversion_id_ahead(u32 ahead = 0) const {
+    Tk next = kind(ahead + 1);
+    return kind(ahead) == Tk::kw_operator &&
+           (starts_decl_specifier(next) || next == Tk::identifier || next == Tk::coloncolon);
   }
 
   // [class.conv.fct]: a type-specifier-seq followed by its ptr-operators. The
   // conversion function's own parameter list is outside the conversion-type-id.
-  std::optional<QualType> conversion_type_id() {
-    DeclSpec spec = decl_specifiers(/*in_type_id=*/true);
+  std::optional<QualType> conversion_type_id(bool before_lambda_front_attributes = false) {
+    DeclSpec spec = decl_specifiers(/*in_type_id=*/true, /*friend_at=*/nullptr, /*allow_conversion_id=*/false,
+                                   /*class_member=*/false, /*allow_constrained_auto=*/false,
+                                   before_lambda_front_attributes);
     if (!spec.ok) return std::nullopt;
     if (spec.is_static || spec.is_extern || spec.is_inline || spec.is_constexpr || spec.is_consteval ||
         spec.is_constinit || spec.is_typedef) {
@@ -1850,7 +1990,7 @@ public:
     Level target;
     Declarator d;
     d.begin = spec.begin;
-    pointer_operators(target, d.ok);
+    pointer_operators(target, d.ok, before_lambda_front_attributes);
     const Suffix* fn = nullptr;
     QualType type = build(target, spec.type, fn, d, true);
     if (!d.ok) return std::nullopt;
@@ -1921,7 +2061,10 @@ public:
       u32 next = 0;
       l.qualifier_at = pos();
       bool alias_failed = false;
-      auto sc = committed_nested_name(0, next, &alias_failed);
+      auto sc = [&] {
+        const sema::Sema::DeclaratorQualifierScope reading{*s_};
+        return committed_nested_name(0, next, &alias_failed);
+      }();
       if (!sc) {
         if (!alias_failed)
           s_->diag(pos(), Diag::not_a_namespace, is(Tk::identifier) ? name_of(tok()) : s_->no_name());
@@ -2031,7 +2174,13 @@ public:
             auto saved_parameters = std::exchange(written_function_parameters_,
                                                   written ? std::move(written_parameters) : std::map<u32, ast::VDepFnParam>{});
             const bool saved_writing = std::exchange(writing_trailing_return_, written);
+            const auto object = l.named && in_params_ == 0 ? declarator_object(l, suffix) : std::nullopt;
+            const auto saved_this = object ? std::exchange(s_->this_type, object) : s_->this_type;
+            const bool no_object = l.named && in_params_ == 0 && (static_member_declarator || suffix.explicit_object_at);
+            const bool saved_forbidden = std::exchange(s_->implicit_object_forbidden, s_->implicit_object_forbidden || no_object);
             suffix.trailing = type_id(/*placeholder_ok=*/true);
+            s_->implicit_object_forbidden = saved_forbidden;
+            s_->this_type = saved_this;
             writing_trailing_return_ = saved_writing;
             written_function_parameters_ = std::move(saved_parameters);
             suffix.trailing_tokens = std::pair(trailing_begin, index());
@@ -2078,7 +2227,13 @@ public:
           while (kind(offset) == Tk::l_paren) ++offset;
           if (kind(offset) == Tk::kw_sizeof) layout_argument_at_ = pos() + offset;
         }
+        // Any other bound in a declaration keeps its value-dependent operators, layout queries
+        // and qualified names as `VDep*` values, as a template argument does: they are part of
+        // the declared type ([temp.dep.constexpr], [temp.over.link]/5, #1191).
+        const auto saved_value_argument = in_template_value_argument_;
+        if (!array_member) in_template_value_argument_ = s_->unevaluated;
         Ex e = s_->promote(constant_expression());
+        in_template_value_argument_ = saved_value_argument;
         layout_argument_at_ = saved_layout;
         sema::Evaluated ev = sema::Evaluator(*s_, questions()).evaluate(e);
         auto v = ev.value;
@@ -2087,12 +2242,10 @@ public:
           // evaluates the bound there ([temp.inst]/3), so the pattern keeps any value-dependent
           // bound: a member constant, `sizeof...`, a conditional, arithmetic ([temp.dep.constexpr]).
           const bool saved_bound = std::exchange(replayed_member_array_bound_, array_member);
+          const bool saved_array_bound = std::exchange(reading_array_bound_, !array_member);
           s.dependent_bound = template_value(e, s_->types().canonical(e.type()));
+          reading_array_bound_ = saved_array_bound;
           replayed_member_array_bound_ = saved_bound;
-          if (s.dependent_bound && !array_member && s_->ins().values.is<ast::VDepOp>(*s.dependent_bound)) {
-            s_->diag(e.begin, Diag::not_supported, Tk::l_square);
-            s.dependent_bound.reset();
-          }
           ok = expect(Tk::r_square) && ok && s.dependent_bound.has_value();
           l.suffixes.push_back(std::move(s));
           continue;
@@ -2457,6 +2610,11 @@ public:
   bool packs_in_declarators_ = false;
   // An ordinary default of a consteval function is evaluated with that function's call.
   bool consteval_parameter_defaults = false;
+  // The class of a non-static member's declarator in its class's member-specification: `this`
+  // names its object in the declarator's trailing return type ([expr.prim.this]/3).
+  std::optional<QualType> member_object_class;
+  // A static member's declarator in its class's member-specification.
+  bool static_member_declarator = false;
 
   // Whether the `(` here begins a parameter-declaration-clause rather than an initializer
   // ([dcl.ambig.res]: what can be a declaration is one).
@@ -2474,6 +2632,8 @@ public:
       u32 after_type = first + 1;
       if (constrained_auto_ahead(first)) {
         ++after_type;
+      } else if (const auto constrained = constrained_auto_with_arguments_ahead(first)) {
+        after_type = first + *constrained;
       } else if (k == Tk::kw_typename && qualified_type_ahead(after_type)) {
         const bool saved_half = qualified_half_;
         auto q = qualified_type(after_type);
@@ -2519,6 +2679,14 @@ public:
       if (lex::is_literal(first_operand) || first_operand == Tk::kw_true || first_operand == Tk::kw_false ||
           first_operand == Tk::kw_nullptr || first_operand == Tk::plus || first_operand == Tk::minus)
         return false;
+      // Nor can `T(static_cast<U>(e))` or `T(sizeof x)`: no declarator begins with these keywords
+      // or with `!` ([dcl.decl.general], [dcl.ambig.res], #2598).
+      if (first_operand == Tk::kw_static_cast || first_operand == Tk::kw_const_cast ||
+          first_operand == Tk::kw_reinterpret_cast || first_operand == Tk::kw_dynamic_cast ||
+          first_operand == Tk::kw_sizeof || first_operand == Tk::kw_alignof || first_operand == Tk::kw_typeid ||
+          first_operand == Tk::kw_new || first_operand == Tk::kw_noexcept || first_operand == Tk::kw_this ||
+          first_operand == Tk::exclaim)
+        return false;
 
       // An additive operator after a name cannot complete a grouped declarator.
       // Skip only parentheses opened before the name, staying inside `T(...)`.
@@ -2532,6 +2700,7 @@ public:
       // A grouped argument such as `T(name)` leaves both readings open. A later argument
       // can settle the entire list, as in `Holder value(T(name), 2)`.
       const u32 after_group = past_parentheses(after_type);
+      if (kind(after_group) == Tk::star) return false;  // `T(name) * rhs` can only be an expression.
       if (k == Tk::kw_typename) {
         if (kind(after_group) == Tk::period || kind(after_group) == Tk::arrow) return false;
         // Parentheses around an abstract function declarator can enclose its whole parameter list.
@@ -2865,6 +3034,7 @@ public:
         explicit_object = true;
         s.explicit_object_at = at;
       }
+      parameter_specifiers_ = true;
       DeclSpec spec = decl_specifiers(false, nullptr, false, false, (placeholder_params && in_params_ == 1) || inventing());
       if (spec.is_static || spec.is_extern || spec.is_inline || spec.is_constexpr) {
         s_->diag(at, Diag::not_supported, Tk::kw_static);
@@ -3411,6 +3581,11 @@ public:
       // A placeholder parameter's default deduces its type as an argument does.
       QualType dt = t;
       if (p.placeholder != ast::Placeholder::none && e.ok()) dt = sema::Types::unqualified(s_->rvalue(e).type());
+      // A value that does not depend on the parameters, for a parameter whose type does
+      // (`enable_if_t<C<T>, int> = 0`, `T N = 0`), keeps its own type: it is converted once the
+      // earlier arguments give the parameter its type ([temp.param]/16, [temp.arg.nontype]/1).
+      else if (e.ok() && s_->types().is_dependent(t) && !s_->dependent(e) && !s_->types().is_class(e.type()))
+        dt = sema::Types::unqualified(s_->rvalue(e).type());
       auto v = s_->types().is(dt, Builtin::bool_) ? negated_template_variable(e) : std::nullopt;
       if (!v) v = template_value(e, dt);
       if (!v) {
@@ -3445,8 +3620,11 @@ public:
     }
     // A replay can bind the concept before reading this head. Its written clause still names
     // the concept parameter even when the normalized constraint already names its argument.
-    const bool dependent = concept_dependent_constraint(p.type_constraint) ||
-                           std::ranges::any_of(constraints, [&](ConstId value) { return concept_dependent_constraint(value); });
+    auto templates = s_->templates();
+    const bool dependent = templates.concept_dependent_constraint(p.type_constraint) ||
+                           std::ranges::any_of(constraints, [&](ConstId value) {
+                             return templates.concept_dependent_constraint(value);
+                           });
     if ((clause || !constraints.empty()) && (!dependent || s_->compatibility() != ast::Compatibility::clang)) {
       if (dependent) s_->diag(clause_at, Diag::concept_dependent_template_head);
       else s_->diag(clause_at, Diag::not_supported, Tk::kw_requires);  // [temp.arg.template]/3 (#271)
@@ -3481,16 +3659,6 @@ public:
     return p;
   }
 
-  bool concept_dependent_constraint(ConstId value) {
-    const auto& values = s_->ins().values;
-    if (values.is<ast::VConceptParameter>(value)) return true;
-    if (values.is<ast::VFoldConstraint>(value))
-      return concept_dependent_constraint(values.get<ast::VFoldConstraint>(value).operand);
-    if (values.is<ast::VConstraint>(value))
-      return std::ranges::any_of(s_->ins().seqs.elements(values.get<ast::VConstraint>(value).operands),
-                                 [&](ConstId operand) { return concept_dependent_constraint(operand); });
-    return false;
-  }
   // The last token of a template-name alone ([temp.arg.template]/1): a class or alias template
   // or a template template parameter, followed by the argument's end.
   std::optional<u32> template_name_end_ahead() {
@@ -3651,7 +3819,7 @@ public:
   // A placeholder is allowed only where `placeholder_ok` says (a trailing return type,
   // [dcl.spec.auto.general]/3): not in a template argument, a cast or an alias ([dcl.spec.auto.general]/6).
   std::optional<QualType> type_id(bool placeholder_ok = false, bool retain_alias_checks = false) {
-    const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none);
+    const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     TypeAliasCheckScope aliases{*this, retain_alias_checks, !type_alias_checks_ || type_alias_checks_->type_default};
     DeclSpec spec = decl_specifiers(/*in_type_id=*/true);
     if (!spec.ok) return std::nullopt;
@@ -3680,7 +3848,7 @@ public:
   // In a declaration's bool template argument or default, keep a chain of `!` over a dependent
   // bool variable template-id. Function bodies reparse the expression once its type and destination
   // are known, including when the destination is an integer parameter.
-  std::optional<sema::ConstId> negated_template_variable(Ex e) {
+  std::optional<sema::ConstId> negated_template_variable(Ex e, bool structural = true) {
     if (body || !s_->dependent(e)) return std::nullopt;
     std::size_t negations = 0;
     for (;;) {
@@ -3693,7 +3861,7 @@ public:
     if (negations == 0) return std::nullopt;
     auto literal = s_->as<ast::Literal>(e);
     if (!literal || !s_->types().is(literal->info.type, Builtin::bool_)) return std::nullopt;
-    return s_->templates().negated_variable_value(literal->value, negations);
+    return s_->templates().negated_variable_value(literal->value, negations, structural);
   }
 
   std::optional<sema::ConstId> conjunction_operand(Ex e) {
@@ -3736,16 +3904,20 @@ public:
       }
       return lit->value;
     }
-    // Value-dependent: in a body its value is known when the body is instantiated; in a declaration
-    // it is part of the template's signature, which needs the expression's `VDep*` form (#88).
+    // A declaration needs the dependent expression's `VDep*` form (#88). An expression in a body
+    // can usually wait for the body to be instantiated.
     if (s_->dependent(e)) {
       if (class_conversion) {
         s_->diag(e.begin, Diag::not_supported, Tk::kw_template);
         return std::nullopt;
       }
       constexpr u8 unavailable = sema::expr_flag::unrepresented_value | sema::expr_flag::deferred_decay_copy;
-      if (body && !(e.info.flags & unavailable))
+      if (body && !(e.info.flags & unavailable)) {
+        // A local lambda's template default is needed for deduction before its call operator
+        // is instantiated.
+        if (const auto formed = recorded_dependent_value(e)) return formed->value;
         return s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
+      }
       // Class bases, type requirements, namespace alias templates and the ordinary member
       // aliases of a class template replay with their arguments bound ([temp.alias]/2). A
       // dependent value whose expression has no representation can wait until replay,
@@ -3760,7 +3932,9 @@ public:
         if (!replayed_member_array_bound_)
           if (auto formed = recorded_dependent_value(e); formed && s_->ins().values.is<ast::VDepOp>(formed->value))
             if (const auto op = s_->ins().values.get<ast::VDepOp>(formed->value).op;
-                op == ast::DepOp::sizeof_type || op == ast::DepOp::alignof_type) {
+                op == ast::DepOp::sizeof_type || op == ast::DepOp::alignof_type || reading_array_bound_) {
+              // So is an alias's array bound: dependent arguments substitute its operators and
+              // the bound checks the value, concrete ones replay it (#1191).
               ++formed_layout_arguments_;
               return formed->value;
             }
@@ -3769,6 +3943,24 @@ public:
       }
       // An operator expression or a dependent qualified name keeps its `VDep*` form (#1748).
       if (auto formed = recorded_dependent_value(e)) return formed->value;
+      // An atomic constraint is identified by its tokens and parameter mapping, and is read again
+      // with its arguments bound when its satisfaction is checked ([temp.constr.atomic]/1-3):
+      // any value-dependent argument in it can wait until then. Its written form, which a
+      // symbol would carry, is then unknown.
+      if (s_->in_constraint_atom() && !s_->pattern_names_pack() && !is(Tk::ellipsis)) {
+        ++deferred_argument_checks_;
+        ++deferred_atom_arguments_;
+        return s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
+      }
+      // Any other form, such as a member call `value<T>.f()`, in an initializer that each
+      // specialization reads again, has its value there (#2133).
+      if (replayed_initializer_ && !s_->pattern_names_pack() && !is(Tk::ellipsis)) {
+        ++deferred_argument_checks_;
+        return s_->world().ins.intern_value(ast::VDepParam{sema::dependent_depth, 0});
+      }
+      // `!is_ref_v<Inner>` with `Inner` a decltype-dependent type: kept as `is_ref_v<Inner>` is
+      // (#2646). A class template's member declarations are read again with its arguments.
+      if (auto negated = negated_template_variable(e, /*structural=*/false)) return *negated;
       s_->diag(e.begin, Diag::not_supported, Tk::kw_template);
       return std::nullopt;
     }
@@ -3804,10 +3996,11 @@ public:
   }
 
   // A declaration's value-dependent template argument keeps its operators and dependent
-  // qualified names as `VDep*` values ([temp.dep.constexpr], [temp.over.link]/5, #1748): the
-  // argument as written, at the unevaluated depth where it begins. A body is reparsed instead.
+  // qualified names as `VDep*` values ([temp.dep.constexpr], [temp.over.link]/5, #1748).
+  // Keep a template parameter's default in a body too. Other body arguments are reparsed.
   bool recording_dependent_value() const {
-    return !body && in_template_value_argument_ && *in_template_value_argument_ == s_->unevaluated;
+    return (!body || in_value_template_default_) && in_template_value_argument_ &&
+           *in_template_value_argument_ == s_->unevaluated;
   }
   // The `VDep*` form recorded for `e` or, for a literal, its own value, with `e`'s type.
   std::optional<ast::TemplateArg> recorded_dependent_value(Ex e) {
@@ -3840,8 +4033,11 @@ public:
     const QualType type = s_->types().canonical(sema::Types::unqualified(e.type()));
     return ast::TemplateArg{ast::TemplateArgKind::value, type, literal->value};
   }
-  void record_dependent_operator(Ex result, ast::DepOp op, std::initializer_list<Ex> operands) {
-    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result)) return;
+  // `formed_operand`: an operand has a recorded form, as `(void)Ip` does in `((void)Ip, N)...`,
+  // although the comma's own value does not depend on it (#209).
+  void record_dependent_operator(Ex result, ast::DepOp op, std::initializer_list<Ex> operands,
+                                 bool formed_operand = false) {
+    if (!recording_dependent_value() || !result.ok() || (!formed_operand && !s_->dependent(result))) return;
     std::vector<ast::TemplateArg> args;
     for (Ex operand : operands) {
       auto a = dependent_operand(operand);
@@ -3865,6 +4061,13 @@ public:
     if (!s_->types().is_dependent(cls) || !templates_structural(cls)) return;
     dependent_values_.insert_or_assign(result.id, s_->ins().intern_value(ast::VDepMember{cls, n}));
   }
+  // An unqualified static member function of the current instantiation, called: `rank()` in a
+  // member's signature is `C::rank()` ([temp.dep.constexpr]/2, #2647).
+  void record_current_instantiation_callee(Ex callee, NameId n) {
+    if (!recording_dependent_value() || !callee.ok()) return;
+    if (const auto cls = s_->current_instantiation_static_callee(callee); cls && templates_structural(*cls))
+      dependent_values_.insert_or_assign(callee.id, s_->ins().intern_value(ast::VDepMember{*cls, n}));
+  }
   // A call through a dependent qualified name (`Q::f(args…)`, #1855), as an operator `VDepOp`
   // whose first operand is the callee.
   void record_dependent_call(Ex result, Ex callee, std::span<const Ex> args) {
@@ -3879,6 +4082,22 @@ public:
     }
     dependent_values_.insert_or_assign(
         result.id, s_->ins().intern_value(ast::VDepOp{ast::DepOp::op_call, s_->ins().intern_seq(std::span<const ast::TemplateArg>(operands))}));
+  }
+  // An explicit type conversion `T(args…)`, `T{args…}` ([expr.type.conv], #2392) or
+  // `static_cast<T>(e)`, as an operator `VDepOp` whose first operand is the type.
+  // A cast to `void` has no value to depend on, but an enclosing comma expression still needs its
+  // form (`((void)Ip, N)...`, #209): `void_operand` records it whenever its operand has one.
+  void record_dependent_construction(Ex result, QualType t, std::span<const Ex> args, ast::DepOp op,
+                                     bool void_operand = false) {
+    if (!recording_dependent_value() || !result.ok() || (!void_operand && !s_->dependent(result))) return;
+    std::vector<ast::TemplateArg> operands{ast::TemplateArg{ast::TemplateArgKind::type, s_->types().canonical(t), ConstId::none}};
+    for (Ex arg : args) {
+      auto a = dependent_operand(arg);
+      if (!a) return;
+      operands.push_back(*a);
+    }
+    dependent_values_.insert_or_assign(
+        result.id, s_->ins().intern_value(ast::VDepOp{op, s_->ins().intern_seq(std::span<const ast::TemplateArg>(operands))}));
   }
   static ast::DepOp dependent_operator(ast::UnaryOp op) {
     using enum ast::UnaryOp;
@@ -3919,7 +4138,7 @@ public:
     case B::logical_and: return ast::DepOp::op_and;
     case B::logical_or: return ast::DepOp::op_or;
     case B::arrow_star: return ast::DepOp::op_arrow_star;
-    case B::comma:
+    case B::comma: return ast::DepOp::op_comma;
     case B::dot_star: return std::nullopt;
     }
     std::unreachable();
@@ -3983,7 +4202,7 @@ public:
                                                                      VariableArgumentReplay* replay = nullptr,
                                                                      bool retain_decltype = false) {
     // Any nested template-id must supply canonical arguments to its enclosing argument.
-    const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none);
+    const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     if (took_closer) *took_closer = false;
     u32 begin = pos();
     u32 deferred = deferred_argument_checks_;
@@ -4026,6 +4245,11 @@ public:
         // once per element (#1819).
         if (!replay && s_->instantiating() && s_->expansion_at(arg_at) && unrepresented_type_expansion()) {
           if (!expanded_type_argument(args)) ok = false;
+          continue;
+        }
+        // A value pattern a body's definition recorded (`Js * 2...`): read once per element (#2648).
+        if (!replay && body && s_->instantiating() && s_->expansion_at(arg_at)) {
+          if (!expanded_value_argument(args)) ok = false;
           continue;
         }
         s_->begin_pattern();
@@ -4119,8 +4343,11 @@ public:
         }
       } while (accept(Tk::comma));
     }
-    if (ok)
-      if (auto xs = s_->expand_bound(args, expand_empty)) args = *xs;
+    if (ok) {
+      bool failed = false;
+      if (auto xs = s_->expand_bound(args, expand_empty, &failed, begin)) args = *xs;
+      else if (failed) ok = false;
+    }
     --angle_;
     // [temp.names]/4: `>>` closes this list and the enclosing one.
     if (is(Tk::greatergreater) && !half_) half_ = true;
@@ -4131,15 +4358,23 @@ public:
     return args;
   }
   // [temp.variadic]/5: a type pattern whose packs appear only in an expression its type does not
-  // keep (`decltype(get<I>(u))...`, `decltype(I)...`, #1819). In a function body, which each
-  // specialization reads again, the pattern is a dependent placeholder that names the first such
-  // pack; the expansion is recorded, and `expanded_type_argument` reads it per element.
+  // keep (`decltype(get<I>(u))...`, `decltype(I)...`, #1819; `decltype(s)...` of a function
+  // parameter pack `s`, #2576). In a function body, which each specialization reads again, the
+  // pattern is a dependent placeholder that names the first such pack, for a function parameter
+  // pack a template parameter pack its type expands; the expansion is recorded, and
+  // `expanded_type_argument` reads it per element.
+  // A value pattern in a body other than the bare pack (`Js * 2...`, #2648) has no value in the
+  // definition: its placeholder is the pack's own parameter, with the argument's type.
   std::optional<ast::TemplateArg> unrepresented_pattern(const ast::TemplateArg& a) {
-    if (!(body || replayed_member_alias_type) || a.kind != ast::TemplateArgKind::type) return std::nullopt;
-    for (const sema::PackRef& r : s_->pattern_packs())
-      if (r.fn == NameId{})
-        return s_->templates().type_arg(
-            s_->types().decltype_of_value(s_->ins().intern_value(ast::VDepParam{r.depth, r.index})));
+    const bool value = a.kind == ast::TemplateArgKind::value && body;
+    if (!value && (!(body || replayed_member_alias_type) || a.kind != ast::TemplateArgKind::type)) return std::nullopt;
+    for (const sema::PackRef& r : s_->pattern_packs()) {
+      const auto pack = r.fn == NameId{} ? std::optional(r) : s_->function_pack_template_pack(r.fn);
+      if (!pack) continue;
+      const auto param = s_->ins().intern_value(ast::VDepParam{pack->depth, pack->index});
+      if (value) return ast::TemplateArg{ast::TemplateArgKind::value, a.type, param};
+      return s_->templates().type_arg(s_->types().decltype_of_value(param));
+    }
     return std::nullopt;
   }
   // At an instantiation: whether the recorded expansion here is a type argument's.
@@ -4175,6 +4410,32 @@ public:
     }
     i_ = begin_ + e.end;
     return expect(Tk::ellipsis);
+  }
+  // A recorded value expansion: each element's value, converted to its parameter's type when the
+  // template is known. A pack an enclosing template binds leaves the expansion dependent, as the
+  // definition's placeholder.
+  bool expanded_value_argument(std::vector<ast::TemplateArg>& args) {
+    const u32 begin = pos();
+    const sema::Expansion e = *s_->expansion_at(begin);
+    bool unexpanded = false;
+    const auto values = expandable([&] { return template_argument_expression(true); }, nullptr, &unexpanded);
+    for (Ex v : values) {
+      if (!v.ok()) return false;
+      const QualType type = s_->types().canonical(sema::Types::unqualified(s_->rvalue(v).type()));
+      if (unexpanded) {
+        std::optional<sema::PackRef> pack;
+        for (const sema::PackRef& r : e.packs)
+          if ((pack = r.fn == NameId{} ? std::optional(r) : s_->function_pack_template_pack(r.fn))) break;
+        if (!pack) return false;
+        args.push_back(s_->templates().expansion_of(
+            {ast::TemplateArgKind::value, type, s_->ins().intern_value(ast::VDepParam{pack->depth, pack->index})}));
+        continue;
+      }
+      auto value = template_value(v, type);
+      if (!value) return false;
+      args.push_back({ast::TemplateArgKind::value, type, *value});
+    }
+    return true;
   }
   static bool ends_template_argument(Tk k) {
     return k == Tk::comma || k == Tk::greater || k == Tk::greatergreater || k == Tk::ellipsis;
@@ -4305,7 +4566,7 @@ public:
     const std::array counters{&deferred_argument_checks_, &deferred_immediate_calls_, &deferred_class_immediate_calls_,
                               &deferred_rank_checks_, &deferred_qualified_type_arguments_,
                               &deferred_alias_type_arguments_, &alias_constraint_failures_, &dependent_layout_arguments_,
-                              &formed_layout_arguments_};
+                              &deferred_atom_arguments_, &formed_layout_arguments_};
     std::array<u32, counters.size()> counts;
     std::ranges::transform(counters, counts.begin(), [](const u32* c) { return *c; });
     const std::size_t alias_checks = type_alias_checks_ ? type_alias_checks_->checks.size() : 0;
@@ -4341,9 +4602,11 @@ public:
   // `read` reads one. In a definition the expansion is recorded and is one dependent operand; in
   // an instantiation its pattern is read once for each element, with the packs it names bound
   // to that element (ast.md §6.4). `*unexpanded` is set when the expansion stays one dependent
-  // operand, so the number of operands is not known yet.
+  // operand, so the number of operands is not known yet. Init-capture packs put their
+  // ellipsis before the pattern instead of after it ([temp.variadic]/5).
   template <class F>
-  std::vector<Ex> expandable(F read, bool* written_expansion = nullptr, bool* unexpanded = nullptr) {
+  std::vector<Ex> expandable(F read, bool* written_expansion = nullptr, bool* unexpanded = nullptr,
+                             std::optional<u32> prefix_ellipsis = std::nullopt) {
     u32 begin = pos();
     if (const sema::Expansion* x = s_->expansion_at(begin)) {
       if (written_expansion) *written_expansion = true;
@@ -4353,7 +4616,7 @@ public:
       std::vector<Ex> out;
       if (!n && s_->diag_count() != before) {  // packs of different lengths, diagnosed: no operand
         i_ = begin_ + e.end;
-        expect(Tk::ellipsis);
+        if (!prefix_ellipsis) expect(Tk::ellipsis);
         out.push_back({NodeId::none, begin, pos()});
         return out;
       }
@@ -4363,7 +4626,7 @@ public:
         s_->begin_pattern();
         Ex p = read();
         s_->end_pattern(true, begin, e.end);
-        accept(Tk::ellipsis);
+        if (!prefix_ellipsis) accept(Tk::ellipsis);
         out.push_back(s_->dependent_node({p}, begin, pos()));
         return out;
       }
@@ -4376,17 +4639,18 @@ public:
         s_->end_element(e.packs);
       }
       i_ = begin_ + e.end;
-      expect(Tk::ellipsis);
+      if (!prefix_ellipsis) expect(Tk::ellipsis);
       return out;
     }
     s_->begin_pattern();
     Ex p = read();
-    if (is(Tk::ellipsis)) {
+    if (prefix_ellipsis || is(Tk::ellipsis)) {
       if (written_expansion) *written_expansion = true;
       if (unexpanded) *unexpanded = true;
       u32 end = pos();
-      bump();
-      if (s_->end_pattern(true, begin, end).empty()) s_->diag(end, Diag::expansion_without_pack);
+      if (!prefix_ellipsis) bump();
+      if (s_->end_pattern(true, begin, end).empty())
+        s_->diag(prefix_ellipsis.value_or(end), Diag::expansion_without_pack);
       return {s_->dependent_node({p}, begin, pos())};
     }
     s_->end_pattern(false, begin, 0);
@@ -4454,22 +4718,22 @@ public:
     return result;
   }
 
-  sema::ConstId constraint_expression(bool primaries, sema::ConstId* written = nullptr) {
-    sema::ConstId l = constraint_conjunction(primaries, written);
+  sema::ConstId constraint_expression(bool primaries, sema::ConstId* written = nullptr, bool lambda_head = false) {
+    sema::ConstId l = constraint_conjunction(primaries, written, lambda_head);
     while (is(Tk::pipepipe)) {
       bump();
       sema::ConstId rhs = sema::ConstId::none;
-      l = s_->templates().constraint_op(1, l, constraint_conjunction(primaries, written ? &rhs : nullptr));
+      l = s_->templates().constraint_op(1, l, constraint_conjunction(primaries, written ? &rhs : nullptr, lambda_head));
       if (written) *written = written_constraint_op(1, *written, rhs);
     }
     return l;
   }
-  sema::ConstId constraint_conjunction(bool primaries, sema::ConstId* written) {
-    sema::ConstId l = constraint_operand(primaries, written);
+  sema::ConstId constraint_conjunction(bool primaries, sema::ConstId* written, bool lambda_head) {
+    sema::ConstId l = constraint_operand(primaries, written, lambda_head);
     while (is(Tk::ampamp)) {
       bump();
       sema::ConstId rhs = sema::ConstId::none;
-      l = s_->templates().constraint_op(0, l, constraint_operand(primaries, written ? &rhs : nullptr));
+      l = s_->templates().constraint_op(0, l, constraint_operand(primaries, written ? &rhs : nullptr, lambda_head));
       if (written) *written = written_constraint_op(0, *written, rhs);
     }
     return l;
@@ -4541,6 +4805,20 @@ public:
         ast::VWrittenTrait{name, s_->ins().intern_seq(types), primary_gcc}));
   }
 
+  // A member named without an object in a member function's trailing return type is written as
+  // `(*this).name`, `dt de fpT <name>` ([expr.prim.id.general]/2, Itanium C++ ABI §5.1.6; #2181).
+  bool record_implicit_member(Ex result, NameId name) {
+    if (!writing_constraint_atom_ || !result.ok() || !s_->this_type) return false;
+    bool implicit = s_->as<ast::Member>(result).has_value();
+    if (const auto ref = s_->as<ast::DeclRef>(result))
+      implicit = s_->world().entities.rec(ref->entity).kind == sema::EntityKind::data_member;
+    if (!implicit) return false;
+    const std::array self{s_->ins().intern_value(ast::VWrittenThis{})};
+    const auto object = s_->ins().intern_value(ast::VWrittenOperator{u8(Tk::star), s_->ins().intern_seq(std::span<const ConstId>(self))});
+    written_operators_.insert_or_assign(result.id, s_->ins().intern_value(ast::VWrittenMember{
+        object, name, s_->ins().intern_seq(std::span<const ast::TemplateArg>{}), false, false}));
+    return true;
+  }
   void record_written_operator(Ex result, Tk token, std::span<const ConstId> operands) {
     if (!result.ok() || std::ranges::contains(operands, ConstId::none)) return;
     written_operators_.insert_or_assign(result.id, s_->ins().intern_value(
@@ -4585,7 +4863,7 @@ public:
     return primaries || token == Tk::ampamp || token == Tk::pipepipe || token == Tk::r_paren ||
            token == Tk::semi || i_ + ahead >= end_;
   }
-  sema::ConstId constraint_operand(bool primaries, sema::ConstId* written) {
+  sema::ConstId constraint_operand(bool primaries, sema::ConstId* written, bool lambda_head) {
     u32 back = i_;
     std::size_t n = s_->diag_count();
     // `( constraint-expression )`, when it is the whole operand.
@@ -4609,11 +4887,13 @@ public:
     const sema::Sema::ConstraintAtomScope atom{*s_};
     const bool saved = std::exchange(writing_constraint_atom_, written != nullptr);
     const bool saved_folds = std::exchange(normalizing_constraint_atom_, s_->compatibility() != ast::Compatibility::gcc);
-    Ex e = primaries ? primary_expression() : binary_expression(3);
+    const u32 deferred_arguments = deferred_atom_arguments_;
+    Ex e = primaries ? primary_expression(lambda_head) : binary_expression(3);
     if (written) {
       *written = written_atom(e);
       if (r_->tokens[begin_ + begin].kind == Tk::kw_requires &&
           !s_->ins().values.is<ast::VRequiresExpression>(*written)) *written = sema::ConstId::none;
+      if (deferred_arguments != deferred_atom_arguments_) *written = sema::ConstId::none;
     }
     writing_constraint_atom_ = saved;
     normalizing_constraint_atom_ = saved_folds;
@@ -4690,6 +4970,7 @@ public:
   bool defer_member_constraint_layout = false;
   bool normalizing_constraint_atom_ = false;
   bool writing_pack_index_ = false;
+  u32 deferred_atom_arguments_ = 0;  // value-dependent arguments an atom's satisfaction reads again
   std::map<NodeId, ConstId> written_operators_;
   std::map<NodeId, ConstId> dependent_values_;  // `recording_dependent_value`'s forms, by node
   bool templates_structural(QualType t) { return s_->templates().structural_operand(t); }
@@ -5289,7 +5570,18 @@ public:
     u32 begin = pos();
     if (const sema::Expansion* x = s_->expansion_at(begin)) {
       sema::Expansion e = *x;
+      const std::size_t before = s_->diag_count();
       auto n = s_->expansion_length(e, begin);
+      if (!n && !constraint && s_->diag_count() == before) {
+        // A pack not bound yet, as a generic lambda's own in its enclosing function's
+        // instantiation: the fold stays dependent, and its pattern is read, so that a lambda
+        // captures what it names ([expr.prim.lambda.capture]).
+        s_->begin_pattern();
+        (void)cast_expression();
+        s_->end_pattern(true, begin, e.end);
+        i_ = begin_ + e.end;
+        return std::nullopt;
+      }
       std::vector<Ex> out;
       if (!constraint) replayed_expression_fold = true;
       if (n)
@@ -5345,6 +5637,8 @@ public:
       Ex r = assignment_expression();
       Ex result = s_->binary(sema::Sema::BinOp::comma, e, r, at);
       if (writing_constraint_atom_) record_written_operator(result, Tk::comma, {written_atom(e), written_atom(r)});
+      record_dependent_operator(result, ast::DepOp::op_comma, {e, r},
+                                recorded_dependent_value(e).has_value() || recorded_dependent_value(r).has_value());
       e = result;
     }
     return e;
@@ -5376,6 +5670,14 @@ public:
     if (is(Tk::kw_throw)) {
       if (spans) spans->decomposable = false;
       return throw_expression();
+    }
+    if (is(Tk::kw_co_yield)) {  // [expr.yield]: #318's later slice (docs/design/coroutines.md)
+      const u32 begin = pos();
+      unsupported(begin);
+      bump();
+      if (is(Tk::l_brace)) braced_init_list();
+      else assignment_expression();
+      return {NodeId::none, begin, pos()};
     }
     Ex l = binary_expression(1, spans);
     if (is(Tk::question)) {
@@ -5432,6 +5734,14 @@ public:
   // A concept-id read as an evaluated template argument keeps a `VDepConcept` value while its
   // arguments are dependent ([temp.arg.nontype], [temp.dep.constexpr]/2).
   bool preserve_concept_value() const { return in_template_value_argument_ && !s_->unevaluated; }
+  // A class template member's declaration, read again for each specialization, where nothing else
+  // gives the argument a value: a concept-id over a `decltype` type keeps its value (#2653).
+  bool non_structural_concept_value() const {
+    return preserve_concept_value() && !body && !s_->template_scopes.empty() &&
+           s_->current_class != EntityId::none && !class_template_base &&
+           !in_type_requirement_ && !namespace_alias_type && !replayed_member_alias_type &&
+           !replayed_member_array_bound_ && !replayed_initializer_ && !s_->in_constraint_atom();
+  }
 
   // A conditional in a non-type template parameter's default whose condition is value-dependent
   // keeps a `VDepConditional` value, chosen when the default is used ([temp.param]/16, [expr.cond]).
@@ -5441,11 +5751,18 @@ public:
     return member_alias_type && in_template_value_argument_ && !s_->unevaluated;
   }
 
-  // A default's conditional whose condition is a recorded operator form (`!C<T>`, `N > 2`) and
-  // whose alternatives are integral or same-enumeration constants: a `VDepConditional` (#1779).
+  // A declaration's conditional whose condition is a recorded operator form (`!C<T>`, `N > 2`)
+  // and whose alternatives have one integral or enumeration type, or integral types: a
+  // `VDepConditional` (#1779). An alternative is a constant, a named variable or a recorded
+  // dependent form (`sizeof(T) * E` in `<span>`'s `as_bytes`, #209).
   void record_dependent_conditional(Ex result, Ex cond, Ex t, Ex f) {
-    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result) || !recorded_dependent_value(cond)) return;
-    if (s_->dependent(t) || s_->dependent(f)) return;
+    if (!recording_dependent_value() || !result.ok() || !s_->dependent(result) || !s_->dependent(cond)) return;
+    // A nested recorded conditional has its own type, though its node's type is dependent
+    // while its condition's is.
+    for (Ex* e : {&t, &f})
+      if (auto formed = recorded_dependent_value(*e); formed && s_->ins().values.is<ast::VDepConditional>(formed->value))
+        e->info.type = s_->ins().values.get<ast::VDepConditional>(formed->value).type;
+    if (s_->types().is_dependent(t.type()) || s_->types().is_dependent(f.type())) return;
     // The alternatives' type, or their common integral type ([expr.cond]/7).
     const QualType a = s_->types().canonical(sema::Types::unqualified(t.type()));
     const QualType b = s_->types().canonical(sema::Types::unqualified(f.type()));
@@ -5455,9 +5772,15 @@ public:
       type = s_->types().canonical(s_->integral_common_type(t, f));
     }
     if (!s_->types().is_integral(type) && !s_->types().is_enum(type)) return;
-    auto c = recorded_dependent_value(cond);
+    auto c = dependent_operand(cond);  // a recorded form, or a template parameter (`E ? E : 1`)
+    if (!c) return;
     auto x = dependent_operand(t), y = dependent_operand(f);
-    if (!x || !y || !s_->ins().values.is<ast::VInt>(x->value) || !s_->ins().values.is<ast::VInt>(y->value)) return;
+    const auto alternative = [&](Ex e, const std::optional<ast::TemplateArg>& operand) {
+      if (!operand) return false;
+      if (s_->dependent(e)) return true;  // its recorded form
+      return s_->ins().values.is<ast::VInt>(operand->value) || s_->ins().values.is<ast::VEntity>(operand->value);
+    };
+    if (!alternative(t, x) || !alternative(f, y)) return;
     const std::array operands{*c, *x, *y};
     dependent_values_.insert_or_assign(
         result.id, s_->ins().intern_value(ast::VDepConditional{type, s_->ins().intern_seq(std::span<const ast::TemplateArg>(operands))}));
@@ -5567,6 +5890,8 @@ public:
           Ex e = cast_expression();
           Ex r = s_->static_cast_to(e, *t, begin);
           if (writing_constraint_atom_) record_written_operator(r, Tk::l_paren, {written_type(*t), written_atom(e)});
+          // `(T)e` is `T(e)` ([expr.type.conv]/2), and the ABI spells both `cv` (§5.1.6).
+          record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_construct, s_->types().is_void(*t));
           return {r.id, begin, pos(), r.info};
         }
         s_->truncate_diags(n);
@@ -5603,7 +5928,9 @@ public:
     std::optional<QualType> type;
     std::optional<Ex> bound;
     bool literal_arithmetic_bound = false;
-    std::optional<Ex> placement;
+    // new-placement ([expr.new]/1): `( expression-list )`, the allocation function's arguments after
+    // the size.
+    std::vector<Ex> placement;
     bool excluded = false;
     if (is(Tk::l_paren)) {
       u32 past = i_ + past_parentheses(0);
@@ -5624,16 +5951,21 @@ public:
         }
       }
       if (!type) {
-        if (!is(Tk::r_paren)) {
-          int saved = std::exchange(angle_, 0);
-          placement = is(Tk::l_brace) ? s_->braced_argument(braced_init_list()) : assignment_expression();
-          angle_ = saved;
-        }
-        if (!placement || is(Tk::comma)) {
-          excluded = true;  // only one placement argument
+        if (is(Tk::r_paren)) {
+          excluded = true;  // an empty expression-list
           i_ = past;
-        } else if (!expect(Tk::r_paren) || !placement->ok()) {
-          return {NodeId::none, begin, pos()};
+        } else {
+          int saved = std::exchange(angle_, 0);
+          do {
+            // [temp.variadic]/5: an initializer-clause can be the pattern of a pack expansion.
+            auto part = expandable([&] {
+              return is(Tk::l_brace) ? s_->braced_argument(braced_init_list()) : assignment_expression();
+            });
+            placement.insert(placement.end(), part.begin(), part.end());
+          } while (accept(Tk::comma));
+          angle_ = saved;
+          if (!expect(Tk::r_paren) || std::ranges::any_of(placement, [](const Ex& e) { return !e.ok(); }))
+            return {NodeId::none, begin, pos()};
         }
         if (accept(Tk::l_paren)) {
           type = type_id(/*placeholder_ok=*/true);
@@ -5694,7 +6026,7 @@ public:
       angle_ = saved;
       if (!expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
     }
-    if (excluded || (placement && bound)) {
+    if (excluded) {
       s_->diag(begin, Diag::not_supported, Tk::kw_new);
       return {NodeId::none, begin, pos()};
     }
@@ -5711,18 +6043,19 @@ public:
       if (!t) return {NodeId::none, begin, pos()};
       type = s_->types().add_cv(*t, sema::Types::cv(*type));
     }
-    Ex result = bound ? s_->new_array(*type, *bound, literal_arithmetic_bound, args, braces.get(), begin, pos())
+    Ex result = bound ? s_->new_array(*type, *bound, literal_arithmetic_bound, args, braces.get(), begin, pos(), placement)
                       : s_->new_object(*type, args, braces.get(), begin, pos(), placement);
     if (writing_constraint_atom_ && result.ok()) record_written_new(result, *type, bound, placement, args, braces.get());
     return result;
   }
 
   void record_written_new(Ex result, QualType type, const std::optional<Ex>& bound,
-                          const std::optional<Ex>& placement, const std::optional<std::vector<Ex>>& args,
+                          std::span<const Ex> placement, const std::optional<std::vector<Ex>>& args,
                           const sema::Braced* braces) {
     const auto count = bound ? written_atom(*bound) : ConstId::none;
-    const auto place = placement ? written_atom(*placement) : ConstId::none;
-    if ((bound && count == ConstId::none) || (placement && place == ConstId::none)) return;
+    std::vector<ConstId> places;
+    for (const Ex& argument : placement) places.push_back(written_atom(argument));
+    if ((bound && count == ConstId::none) || std::ranges::contains(places, ConstId::none)) return;
     std::vector<ConstId> initializers;
     if (args)
       for (const auto& argument : *args) initializers.push_back(written_atom(argument));
@@ -5732,7 +6065,8 @@ public:
     if (std::ranges::contains(initializers, ConstId::none)) return;
     const bool global = r_->tokens[begin_ + result.begin].kind == Tk::coloncolon;
     written_operators_.insert_or_assign(result.id, s_->ins().intern_value(ast::VWrittenNew{
-        type, count, place, s_->ins().intern_seq(std::span<const ConstId>(initializers)),
+        type, count, s_->ins().intern_seq(std::span<const ConstId>(places)),
+        s_->ins().intern_seq(std::span<const ConstId>(initializers)),
         u8(braces ? 2 : args ? 1 : 0), global}));
   }
 
@@ -5882,7 +6216,11 @@ public:
       if (writing_constraint_atom_) record_written_operator(result, Tk::kw_noexcept, {written_atom(operand)});
       return result;
     }
-    case Tk::kw_co_await:
+    case Tk::kw_co_await: {  // [expr.await]: co_await cast-expression
+      bump();
+      Ex operand = cast_expression();
+      return s_->co_await_expr(operand, begin, pos());
+    }
     case Tk::caretcaret: {
       unsupported(begin);
       bump();
@@ -6079,22 +6417,19 @@ public:
           return {NodeId::none, e.begin, pos()};
         }
         std::optional<NameId> member_class;
-        // Recognize a direct invocation with one class qualifier ([expr.ref]).
-        if (qualifier == 2 && !keyword && kind(2) == Tk::identifier && kind(3) == Tk::l_paren) {
+        // Recognize a direct invocation with one class qualifier ([expr.ref]), of a member
+        // named by an identifier or an operator-function-id (`s.S::operator==(t)`).
+        if (qualifier == 2 && !keyword &&
+            ((kind(2) == Tk::identifier && kind(3) == Tk::l_paren) ||
+             (kind(2) == Tk::kw_operator && !punctuator_operator_suffix(3).empty()))) {
           member_class = name_of(tok());
           bump();
           bump();
         }
-        // `E.operator@`: a member named by an operator-function-id ([over.oper.general]).
-        if (is(Tk::kw_operator) && !keyword && !punctuator_operator_suffix(1).empty()) {
-          const u32 name_at = pos();
-          const auto n = expression_id(punctuator_operator_suffix(1));
-          if (!n) return {NodeId::none, e.begin, pos()};
-          e = s_->member(e, arrow, *n, pos(), at, name_at);
-          break;
-        }
+        // The identifier can also be an operator-function-id such as `operator()`.
+        const auto operator_suffix = is(Tk::kw_operator) ? punctuator_operator_suffix(1) : std::string_view{};
         // `E.operator T`: a member named by a conversion-function-id ([class.conv.fct]).
-        if (conversion_id_ahead() && !keyword && !member_class) {
+        if (operator_suffix.empty() && conversion_id_ahead() && !keyword && !member_class) {
           const u32 name_at = pos();
           bump();
           const auto target = conversion_type_id();
@@ -6102,7 +6437,7 @@ public:
           e = s_->conversion_member(e, arrow, *target, pos(), at, name_at);
           break;
         }
-        if (!is(Tk::identifier)) {
+        if (operator_suffix.empty() && !is(Tk::identifier)) {
           if (is(Tk::tilde) || is(Tk::coloncolon) || is(Tk::kw_operator))
             unsupported(pos());
           else
@@ -6110,13 +6445,14 @@ public:
           if (!at_end()) bump();
           return {NodeId::none, e.begin, pos()};
         }
-        u32 name_at = pos();
-        NameId n = name_of(tok());
-        bump();
+        const u32 name_at = pos();
+        const auto name = expression_id(operator_suffix);
+        if (!name) return {NodeId::none, e.begin, pos()};
+        const NameId n = *name;
         // A member template's explicit template arguments ([temp.arg.explicit]): after `template`,
         // or where the member found is a template ([temp.names]/3).
         std::optional<std::vector<ast::TemplateArg>> targs;
-        if (is(Tk::less) && (keyword || s_->names_member_template(e, arrow, n))) {
+        if (!member_class && is(Tk::less) && (keyword || s_->names_member_template(e, arrow, n))) {
           // `object.v<args>`: a static data member template's specialization ([expr.ref]).
           if (auto v = s_->object_variable_template(e, arrow, n)) {
             auto args = template_argument_list();
@@ -6126,6 +6462,14 @@ public:
           }
           targs = template_argument_list();
           if (!targs) return {NodeId::none, e.begin, pos()};
+        }
+        if (!operator_suffix.empty() && !targs) {
+          if (keyword) {
+            s_->diag(pos(), Diag::expected_token, Tk::less);
+            return {NodeId::none, e.begin, pos()};
+          }
+          e = s_->member(e, arrow, n, pos(), at, name_at, member_class);
+          break;
         }
         const Ex object = e;
         const auto written_object = writing_constraint_atom_ ? written_atom(object) : ConstId::none;
@@ -6267,7 +6611,7 @@ public:
   }
 
   // primary-expression ([expr.prim]).
-  Ex primary_expression() {
+  Ex primary_expression(bool before_lambda_front_attributes = false) {
     u32 begin = pos();
     switch (kind()) {
     case Tk::int_lit: {
@@ -6428,7 +6772,7 @@ public:
           }
           return result;
         }
-      if (qualified_ahead()) return qualified_id(begin);
+      if (qualified_ahead()) return qualified_id(begin, before_lambda_front_attributes);
       // `X<args>(…)` and `X<args>{…}` for a class template X ([expr.type.conv]).
       if (kind(1) == Tk::less && s_->names_type_template(n)) {
         auto t = class_template_type();
@@ -6458,7 +6802,7 @@ public:
           bump();
           return deduced_type_conversion(templ, begin);
         }
-      if (kind(1) == Tk::coloncolon) return qualified_id(begin);
+      if (kind(1) == Tk::coloncolon) return qualified_id(begin, before_lambda_front_attributes);
       bump();
       if (is(Tk::less))
         if (const auto* parameter = s_->template_param(n); parameter && parameter->concept_template) {
@@ -6473,7 +6817,11 @@ public:
           if (!args) return {NodeId::none, begin, pos()};
           return written_concept_expression(*c, *args, begin);
         }
-      if (is(Tk::less) && s_->is_template_name(n)) {
+      // A name that lookup finds nothing or only functions for is a template-name too: argument-
+      // dependent lookup finds the function template of `h<int>(n::S{})` ([temp.names]/3, P0846R0).
+      const bool template_name = is(Tk::less) && s_->is_template_name(n);
+      const bool adl_only = is(Tk::less) && !template_name && s_->adl_template_name(n);
+      if (template_name || adl_only) {
         // A template-id ([temp.names]): `f<args>`.
         VariableArgumentReplay replay{{}, template_argument_replay_ == TemplateArgumentReplay::variable_initializer};
         const bool replay_values = template_argument_replay_ != TemplateArgumentReplay::none && !s_->unevaluated &&
@@ -6490,14 +6838,16 @@ public:
         }
         // [temp.dep.expr]/3: a template-id with a dependent argument is type-dependent.
         if (std::ranges::any_of(*args, [&](const ast::TemplateArg& a) { return s_->dependent(a); })) {
-          if (in_template_value_argument_) {
+          if (in_template_value_argument_ && !adl_only) {
             const auto diags = s_->diag_count();
             if (auto v = s_->variable_template(n, begin))
               return s_->dependent_variable_template_id(*v, *args, begin, pos());
             if (s_->has_error_since(diags)) return {NodeId::none, begin, pos()};
             // A value-dependent concept-id ([temp.dep.constexpr]/2) keeps its value as the
             // argument, substituted when the template-id's own arguments are.
-            if (auto c = s_->concept_named(n)) return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value());
+            if (auto c = s_->concept_named(n))
+              return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value(),
+                                         non_structural_concept_value());
             if (is(Tk::l_paren) && kind(1) == Tk::r_paren) {
               Ex callee = s_->name_expr(n, begin, pos(), true);
               if (!callee.ok()) return callee;
@@ -6511,6 +6861,15 @@ public:
           if (is(Tk::l_paren)) record_written_callee(result, n, begin, /*template_id=*/true, *args);
           return result;
         }
+        if (adl_only) {
+          // The callee is the functions lookup found, or a `DepName`; the call adds what
+          // argument-dependent lookup finds ([basic.lookup.argdep]). Without a call, an
+          // undeclared name is reported.
+          Ex callee = s_->name_expr(n, begin, pos(), is(Tk::l_paren));
+          if (!callee.ok()) return callee;
+          if (is(Tk::l_paren)) record_written_callee(callee, n, begin, /*template_id=*/true, *args);
+          return s_->adl_template_id(callee, n, std::move(*args));
+        }
         if (writing_constraint_atom_ && is(Tk::l_paren)) {
           Ex result = s_->template_id(n, *args, begin, pos());
           record_written_callee(result, n, begin, /*template_id=*/true, *args);
@@ -6521,16 +6880,19 @@ public:
       const bool callee = is(Tk::l_paren);
       const bool immediate_default_call = callee && in_integral_template_default_ && !s_->unevaluated;
       Ex result = s_->name_expr(n, begin, pos(), callee, immediate_default_call);
+      if (record_implicit_member(result, n)) return result;
       if (callee) record_written_callee(result, n, begin, /*template_id=*/false);
+      if (callee) record_current_instantiation_callee(result, n);
       else record_current_instantiation_member(result, n);
       return result;
     }
     case Tk::coloncolon:
-      if (!allocation_operator_ahead(1)) return qualified_id(begin);
+      if (!allocation_operator_ahead(1)) return qualified_id(begin, before_lambda_front_attributes);
       bump();
       return allocation_function_id(begin);
     case Tk::kw_decltype:
-      if (kind(1) == Tk::l_paren && kind(past_parentheses(1)) == Tk::coloncolon) return qualified_id(begin);
+      if (kind(1) == Tk::l_paren && kind(past_parentheses(1)) == Tk::coloncolon)
+        return qualified_id(begin, before_lambda_front_attributes);
       s_->diag(begin, Diag::expected_expression);
       return {NodeId::none, begin, begin};
     case Tk::kw_this: bump(); return s_->this_expr(begin, pos());
@@ -6568,6 +6930,7 @@ public:
       else r = s_->static_cast_to(e, *t, begin, /*named_static_cast=*/true);
       if (writing_constraint_atom_ || (writing_pack_index_ && cast == Tk::kw_static_cast))
         record_written_operator(r, cast, {written_type(*t), written_atom(e)});
+      if (cast == Tk::kw_static_cast) record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_static_cast);
       return {r.id, begin, pos(), r.info};
     }
     case Tk::float_lit: {
@@ -6654,7 +7017,11 @@ public:
     const bool own_type = named && named->kind == ast::TemplateArgKind::value && s_->types().is_integral(named->type);
     const auto mode = s_->compatibility();
     const bool saved = std::exchange(writing_pack_index_, mode != ast::Compatibility::spec && !own_type);
+    // A value-dependent index keeps its operators and qualified names as a `VDep*` value, as a
+    // template argument does: it is part of the type ([temp.dep.constexpr], [temp.over.link]/5).
+    const auto saved_value_argument = std::exchange(in_template_value_argument_, s_->unevaluated);
     Ex written = constant_expression();
+    in_template_value_argument_ = saved_value_argument;
     const ConstId captured = writing_pack_index_ ? written_atom(written) : ConstId::none;
     writing_pack_index_ = saved;
     Ex ie = s_->promote(written);
@@ -6758,6 +7125,11 @@ public:
           operands.push_back(clause.designated || clause.list ? ConstId::none : written_atom(clause.expr));
         record_written_operator(r, Tk::l_brace, operands);
       }
+      if (!written_expansion && std::ranges::none_of(b->clauses, [](const auto& c) { return c.designated || c.list; })) {
+        std::vector<Ex> args;
+        for (const auto& clause : b->clauses) args.push_back(clause.expr);
+        record_dependent_construction(r, t, args, ast::DepOp::op_construct_list);
+      }
       return {r.id, begin, pos(), r.info};
     }
     if (!expect(Tk::l_paren)) return {NodeId::none, begin, pos()};
@@ -6775,9 +7147,11 @@ public:
       operands.push_back(written_type(t));
       for (Ex arg : args) operands.push_back(written_atom(arg));
     }
+    const std::vector<Ex> written = recording_dependent_value() ? args : std::vector<Ex>{};
     Ex r = lambda_result ? s_->lambda_result_cast(t, std::move(args), begin, pos())
                         : s_->functional_cast(t, std::move(args), begin, pos());
     if (writing_constraint_atom_) record_written_operator(r, Tk::l_paren, operands);
+    record_dependent_construction(r, t, written, ast::DepOp::op_construct);
     return {r.id, begin, pos(), r.info};
   }
 
@@ -6886,7 +7260,7 @@ public:
   }
 
   // A qualified-id ([expr.prim.id.qual]): `N::x`, `::x`, `C::m`, `E::e`, `N::C::f`.
-  Ex qualified_id(u32 begin) {
+  Ex qualified_id(u32 begin, bool before_lambda_front_attributes = false) {
     u32 next = 0;
     auto address = address_op_ && *address_op_ + 1 == begin ? address_op_ : std::nullopt;
     std::vector<TypeQualifier> type_qualifiers;
@@ -6905,8 +7279,10 @@ public:
     bool keyword = s && kind(next) == Tk::kw_template && kind(next + 1) == Tk::identifier;
     if (keyword) ++next;
     std::string_view suffix;
-    if (s && s->ns && kind(next) == Tk::kw_operator) suffix = punctuator_operator_suffix(next + 1);
-    if (!s || (suffix.empty() && !lookup_id_ahead(next))) {
+    if (s && kind(next) == Tk::kw_operator) suffix = punctuator_operator_suffix(next + 1);
+    const bool dependent_conversion = before_lambda_front_attributes && s && s->type && !keyword &&
+                                      conversion_id_ahead(next) && s_->types().is_dependent(*s->type);
+    if (!s || (suffix.empty() && !lookup_id_ahead(next) && !dependent_conversion)) {
       if (!decltype_qualifier_ahead()) {
         s_->diag(begin, Diag::not_a_namespace, is(Tk::identifier) ? name_of(tok()) : s_->no_name());
       } else {
@@ -6918,6 +7294,13 @@ public:
     }
     const NameId ambiguous_name = ambiguous_namespace ? name_of(tok(*ambiguous_namespace)) : s_->no_name();
     for (u32 j = 0; j < next; ++j) bump();
+    if (dependent_conversion) {
+      // The conversion-function-id is dependent. Constraint satisfaction
+      // replays this atom with the template arguments substituted.
+      bump();
+      if (!conversion_type_id(before_lambda_front_attributes)) return {NodeId::none, begin, pos()};
+      return s_->dependent_node({}, begin, pos(), std::nullopt, ast::ValueCategory::lvalue);
+    }
     u32 name_at = pos();
     bool operator_name = !suffix.empty() || literal_operator_ahead();
     auto name = expression_id(suffix);
@@ -7015,7 +7398,8 @@ public:
             const bool global = r_->tokens[begin_ + begin].kind == Tk::coloncolon;
             return written_concept_expression(*c, *args, begin, true, global);
           }
-          return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value());
+          return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value(),
+                                     non_structural_concept_value());
         }
       }
       // `N::v<args>`: a variable template of the namespace ([temp.names]/3).
@@ -7149,7 +7533,9 @@ public:
       return {NodeId::none, begin, pos()};
     }
     bump();
+    s_->enter_try_body();
     Ex body = compound_statement(/*barrier=*/true);
+    s_->leave_try_body();
     if (!expect(Tk::kw_catch)) return {NodeId::none, begin, pos()};
     std::vector<ast::Child> handlers;
     std::optional<u32> catch_all_at;
@@ -7195,7 +7581,9 @@ public:
         }
       }
       if (!expect(Tk::r_paren)) kind = ast::HandlerKind::invalid;
+      ++s_->handler_depth;  // [expr.await]/2: no await-expression in a handler
       Ex handler_body = compound_in_scope();
+      --s_->handler_depth;
       s_->pop_scope();
       if (kind == ast::HandlerKind::invalid) type = placeholder;
       Ex handler = s_->node(ast::Handler{kind, type, local, sema::Sema::at(handler_body, at)}, at, pos());
@@ -7207,7 +7595,8 @@ public:
   // lambda-expression ([expr.prim.lambda]): its introducer and declarator, read in the enclosing
   // context, then its compound-statement as the body of the closure's function call operator.
   Ex lambda_expression() {
-    const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none);
+    // A lambda in a replayed initializer is read again with it.
+    const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     DisableDependentDecayCopy disable{dependent_decay_copy_body};
     using K = sema::Sema::CaptureSpec::Kind;
     sema::Sema::LambdaSpec spec;
@@ -7252,14 +7641,16 @@ public:
         bump();
       } else {
         bool ref = accept(Tk::amp);
+        const u32 ellipsis_at = pos();
+        const bool init_pack = accept(Tk::ellipsis);
         if (!is(Tk::identifier)) {
-          s_->diag(pos(), is(Tk::ellipsis) ? Diag::not_supported : Diag::expected_unqualified_id, kind());
+          s_->diag(pos(), Diag::expected_unqualified_id, kind());
           return fail();
         }
         c.at = pos();
         c.name = name_of(tok());
         bump();
-        if (is(Tk::ellipsis) && (kind(1) == Tk::comma || kind(1) == Tk::r_square)) {
+        if (!init_pack && is(Tk::ellipsis) && (kind(1) == Tk::comma || kind(1) == Tk::r_square)) {
           // A pack capture `xs...` ([expr.prim.lambda.capture]/17): each element of the pack.
           bump();
           c.kind = ref ? K::ref : K::copy;
@@ -7268,20 +7659,26 @@ public:
           if (!accept(Tk::comma)) break;
           continue;
         }
-        if (is(Tk::ellipsis)) {  // an init-capture pack `...xs = e` (#350)
-          s_->diag(pos(), Diag::not_supported, Tk::ellipsis);
-          return fail();
-        }
         if (is(Tk::equal) || is(Tk::l_brace) || is(Tk::l_paren)) {
           // An init-capture: `x = e`, `x{e}`, `x(e)` ([expr.prim.lambda.capture]/6).
           c.kind = ref ? K::init_ref : K::init_copy;
-          if (accept(Tk::equal)) {
-            c.init = assignment_expression();
+          auto read = [&] { return accept(Tk::equal) ? assignment_expression() : single_auto_initializer(); };
+          if (init_pack) {
+            const auto before = s_->diag_count();
+            bool unexpanded = false;
+            auto elements = expandable(read, nullptr, &unexpanded, ellipsis_at);
+            if (s_->has_error_since(before)) return fail();
+            c.pack = true;
+            if (!unexpanded) c.init_elements = std::move(elements);
           } else {
-            c.init = single_auto_initializer();
+            c.init = read();
             if (!c.init.ok()) return fail();
           }
         } else {
+          if (init_pack) {
+            s_->diag(pos(), Diag::expected_token, Tk::equal);
+            return fail();
+          }
           c.kind = ref ? K::ref : K::copy;
           // [expr.prim.lambda.capture]/2: with `&` a simple capture is not by reference, with `=`
           // not by copy.
@@ -7323,11 +7720,12 @@ public:
         const auto at = pos();
         const auto before = s_->diag_count();
         const sema::Sema::LambdaConstraintScope context(*s_, {});
-        head_requires = constraint_expression(true, &spec.head_constraint.expression);
+        head_requires = constraint_expression(true, &spec.head_constraint.expression, /*lambda_head=*/true);
         spec.head_constraint.tokens = clause_fp(at, pos());
         if (s_->has_error_since(before)) return fail();
       }
     }
+    skip_attributes();
     // lambda-declarator ([expr.prim.lambda.general]): parameters, specifiers, trailing return type;
     // without parameters, it may still have specifiers (C++23).
     if (is(Tk::l_paren) || is(Tk::kw_mutable) || is(Tk::kw_constexpr) || is(Tk::kw_noexcept) || is(Tk::arrow) ||
@@ -7386,12 +7784,16 @@ public:
       }
       // The rest of the lambda-declarator is in the scope of the init-captures ([basic.scope.lambda])
       // and of the parameters ([basic.scope.param]).
+      const auto first_pack = s_->param_pack_count();
       auto declarator_scope = [&] {
         s_->push_scope();
-        for (const sema::Sema::CaptureSpec& c : spec.captures)
-          if (auto t = s_->init_capture_type(c)) s_->declare_local(c.name, *t, sema::local_flag::parameter, c.at, false);
+        for (const sema::Sema::CaptureSpec& c : spec.captures) s_->declare_init_capture_in_declarator(c);
         for (const sema::Sema::LambdaParam& p : spec.params)
           if (p.name != s_->no_name()) s_->declare_local(p.name, p.type, sema::local_flag::parameter, p.at, false);
+      };
+      auto end_declarator_scope = [&] {
+        s_->pop_scope();
+        s_->discard_param_packs(first_pack);
       };
       // The noexcept-specifier applies to the function call operator ([expr.prim.lambda.closure]/4).
       if (accept(Tk::kw_noexcept)) {
@@ -7402,7 +7804,7 @@ public:
           Ex e = constant_expression();
           angle_ = saved;
           if (!e.ok() || !expect(Tk::r_paren)) {
-            s_->pop_scope();
+            end_declarator_scope();
             return fail();
           }
           condition = e;
@@ -7419,14 +7821,14 @@ public:
         bool ok = true, dependent = false;
         spec.nonthrowing = noexcept_value(condition, ok, enclosing_pattern ? &dependent : nullptr);
         spec.noexcept_dependent = dependent;
-        if (condition) s_->pop_scope();
+        if (condition) end_declarator_scope();
         if (!ok) return fail();
       }
       skip_attributes();
       if (accept(Tk::arrow)) {
         declarator_scope();
         auto t = type_id(true);  // `-> auto&`: a placeholder the body deduces ([dcl.spec.auto.general]/3)
-        s_->pop_scope();
+        end_declarator_scope();
         if (!t) return fail();
         spec.trailing = *t;
       }
@@ -7553,7 +7955,7 @@ public:
         bump();
         bump();
         bump();
-        if (auto ns = namespace_spec()) s_->namespace_alias(alias, *ns);
+        if (auto ns = namespace_spec()) s_->namespace_alias(alias, *ns, begin + 1);
         expect(Tk::semi);
         return s_->node(ast::ExprStmt{}, begin, pos());
       }
@@ -7619,7 +8021,7 @@ public:
       return {NodeId::none, begin, pos()};
     case Tk::kw_try: return try_statement();
     case Tk::kw_asm: return asm_declaration();
-    case Tk::kw_co_return:
+    case Tk::kw_co_return: return co_return_statement();
     case Tk::kw_contract_assert:
     case Tk::kw_template:
       unsupported(begin);
@@ -8496,7 +8898,16 @@ public:
                spec.is_static ? Tk::kw_static : spec.is_extern ? Tk::kw_extern : spec.is_inline ? Tk::kw_inline
                : spec.is_typedef ? Tk::kw_typedef : spec.is_consteval ? Tk::kw_consteval : Tk::kw_constinit);
     }
-    Declarator d = declarator(spec.type, false);
+    // A structured binding declaration ([stmt.ranged]/1 for-range-declaration, [dcl.pre]/6).
+    std::optional<BindingNames> bindings;
+    Declarator d;
+    if (is(Tk::l_square) || ((is(Tk::amp) || is(Tk::ampamp)) && kind(1) == Tk::l_square)) {
+      bindings = binding_names(spec);
+      d.ok = bindings.has_value();
+      d.type = spec.type;
+    } else {
+      d = declarator(spec.type, false);
+    }
     if (!expect(Tk::colon) || !d.ok || !spec.ok) {
       skip_rest();
       s_->pop_scope();
@@ -8515,7 +8926,12 @@ public:
     // variable's type as written (dependent if a placeholder), in the guarded scope; an
     // instantiation expands the loop.
     auto finish_dependent = [&](bool ok) -> Ex {
-      s_->declare_local(d.name, types.has_placeholder(d.type) ? s_->builtin(Builtin::dependent) : d.type, 0, d.name_at);
+      if (bindings) {
+        for (auto [local, name_at] : declare_bindings(spec, *bindings))
+          s_->set_local_type(local, s_->builtin(Builtin::dependent));
+      } else {
+        s_->declare_local(d.name, types.has_placeholder(d.type) ? s_->builtin(Builtin::dependent) : d.type, 0, d.name_at);
+      }
       ++s_->loop_depth;
       Ex body = substatement();
       --s_->loop_depth;
@@ -8576,39 +8992,49 @@ public:
     // init-statement's names, neither is redeclared in the statement's outermost block
     // ([basic.scope.block]/2).
     Ex deref = s_->unary(ast::UnaryOp::deref, ref(bv->first), at, to, at);
-    if (spec.is_constexpr) d.type = types.add_cv(d.type, sema::Cv::const_);
-    u32 local = s_->declare_local(d.name, d.type, 0, d.name_at);
-    Ex init;
-    if (deref.ok() && types.has_placeholder(d.type)) {
-      if (auto t = s_->deduce_placeholder(d.type, deref, at)) {
-        d.type = *t;
-        s_->set_local_type(local, d.type);
-      } else {
-        deref = {};
-        s_->set_local_type(local, s_->builtin(Builtin::dependent));  // its uses say nothing more
+    Ex decl;
+    if (bindings) {
+      // `auto [names] = *__begin;`
+      auto names = declare_bindings(spec, *bindings);
+      const u32 decl_end = bindings->names.back().second + 1;
+      if (deref.ok()) decl = bind_structured(*bindings, names, deref, sema::Construction::copy, at, to, dbegin, decl_end);
+      else
+        for (auto [local, name_at] : names) s_->set_local_type(local, s_->builtin(Builtin::dependent));
+    } else {
+      if (spec.is_constexpr) d.type = types.add_cv(d.type, sema::Cv::const_);
+      u32 local = s_->declare_local(d.name, d.type, 0, d.name_at);
+      Ex init;
+      if (deref.ok() && types.has_placeholder(d.type)) {
+        if (auto t = s_->deduce_placeholder(d.type, deref, at)) {
+          d.type = *t;
+          s_->set_local_type(local, d.type);
+        } else {
+          deref = {};
+          s_->set_local_type(local, s_->builtin(Builtin::dependent));  // its uses say nothing more
+        }
       }
+      if (deref.ok()) init = types.is_reference(d.type) ? s_->bind_reference(deref, d.type, at, true) : s_->convert(deref, d.type, at);
+      if (!types.is_reference(d.type)) {
+        constant_local(local, d.type, spec.is_constexpr, init);
+      } else if (init.ok() && spec.is_constexpr) {
+        // A built-in dereference reads the non-constexpr iterator even for a reference.
+        // For a class iterator, check the direct call while full evaluation waits for #25.
+        if (types.is_pointer(s_->local(bv->first).type)) record_local_constant_initializer(local, dbegin, init, true);
+        else sema::Evaluator(*s_, questions()).check_constexpr_call(deref);
+      }
+      s_->check_destructor_access(d.type, d.name_at);
+      ast::EntityId dtor = types.is_reference(d.type) ? ast::EntityId::none : s_->destructor_of(d.type);
+      Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(init, dbegin), dtor}, dbegin, d.name_at + 1);
+      s_->set_local_decl(local, var.id);
+      if (init.ok() || dtor != ast::EntityId::none) s_->set_initialized(local);
+      ast::Child loop_var[] = {sema::Sema::at(var, dbegin)};
+      if (init.ok()) decl = s_->node(ast::DeclStmt{s_->builder().list(loop_var)}, dbegin, d.name_at + 1);
     }
-    if (deref.ok()) init = types.is_reference(d.type) ? s_->bind_reference(deref, d.type, at, true) : s_->convert(deref, d.type, at);
-    if (!types.is_reference(d.type)) {
-      constant_local(local, d.type, spec.is_constexpr, init);
-    } else if (init.ok() && spec.is_constexpr) {
-      // A built-in dereference reads the non-constexpr iterator even for a reference.
-      // For a class iterator, check the direct call while full evaluation waits for #25.
-      if (types.is_pointer(s_->local(bv->first).type)) record_local_constant_initializer(local, dbegin, init, true);
-      else sema::Evaluator(*s_, questions()).check_constexpr_call(deref);
-    }
-    s_->check_destructor_access(d.type, d.name_at);
-    ast::EntityId dtor = types.is_reference(d.type) ? ast::EntityId::none : s_->destructor_of(d.type);
-    Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(init, dbegin), dtor}, dbegin, d.name_at + 1);
-    s_->set_local_decl(local, var.id);
-    if (init.ok() || dtor != ast::EntityId::none) s_->set_initialized(local);
     ++s_->loop_depth;
     Ex body = substatement();
     --s_->loop_depth;
     s_->pop_scope();
-    if (!cond.ok() || !inc.ok() || !init.ok()) return {NodeId::none, begin, pos()};
-    ast::Child loop_var[] = {sema::Sema::at(var, dbegin)};
-    Ex decl = s_->node(ast::DeclStmt{s_->builder().list(loop_var)}, dbegin, d.name_at + 1);
+    if (!cond.ok() || !inc.ok() || !decl.ok()) return {NodeId::none, begin, pos()};
     ast::Child inner[] = {sema::Sema::at(decl, begin), sema::Sema::at(body, begin)};
     Ex block = s_->node(ast::Compound{s_->builder().list(std::span(inner, body.ok() ? 2 : 1))}, begin, pos());
     Ex loop = s_->node(ast::For{{}, sema::Sema::at(cond, begin), sema::Sema::at(inc, begin), sema::Sema::at(block, begin)}, begin, pos());
@@ -8618,8 +9044,20 @@ public:
 
   // [stmt.return]: the operand copy-initializes the result; a void function may return a void
   // expression.
+  // [stmt.return.coroutine]: `co_return expr-or-braced-init-list(opt);`.
+  Ex co_return_statement() {
+    u32 begin = pos();
+    bump();
+    std::optional<Ex> operand;
+    if (is(Tk::l_brace)) operand = s_->braced_argument(braced_init_list());
+    else if (!is(Tk::semi)) operand = expression();
+    if (!expect(Tk::semi)) skip_to_semi();
+    return s_->co_return_stmt(std::move(operand), begin, pos());
+  }
+
   Ex return_statement() {
     u32 begin = pos();
+    s_->note_return(begin);
     bump();
     QualType rt = s_->return_type();
     Ex value;
@@ -8669,7 +9107,7 @@ public:
         if (e.ok() && !s_->types().is_void(e.type()) && !s_->dependent(e)) s_->diag(begin, Diag::return_value_in_void);
         value = e;
       } else if (e.ok() && s_->check_destructor_access(rt, begin, Diag::return_unusable_destructor)) {
-        value = s_->init_explicit_return(e, rt);
+        value = s_->init_return(e, rt);
       }
     } else if (!s_->types().is_void(rt) && !s_->types().is_dependent(rt)) {
       s_->diag(begin, Diag::return_missing_value);
@@ -8685,6 +9123,11 @@ public:
   Ex variable_node(const DeclSpec& spec, u32 local, Ex init, ast::EntityId dtor, u32 dbegin) {
     record_local_constant_initializer(local, dbegin, init, spec.is_constexpr);
     if (!spec.is_static) return s_->node(ast::LocalVar{local, sema::Sema::at(init, dbegin), dtor}, dbegin, pos());
+    // [expr.await]/2: not in the initializer of a static or thread-local block variable.
+    if (s_->last_await_at != ~0u && s_->last_await_at >= dbegin && s_->last_await_at < pos()) {
+      s_->diag(s_->last_await_at, Diag::coroutine_static_init);
+      return {NodeId::none, dbegin, pos()};
+    }
     if (s_->types().is_reference(s_->local(local).type)) {
       s_->diag(dbegin, Diag::not_supported, Tk::kw_static);  // a static reference (#367)
       return {NodeId::none, dbegin, pos()};
@@ -8723,48 +9166,72 @@ public:
     return s_->node(ast::StaticVar{local, sema::Sema::at(init, dbegin), value, dtor, usable}, dbegin, pos());
   }
 
-  // A block-scope structured binding ([dcl.pre], [dcl.struct.bind]).
-  Ex structured_binding(const DeclSpec& spec, u32 begin) {
+  // A structured binding declaration's `ref-qualifier_opt [ identifier-list ]` ([dcl.pre]/6):
+  // the hidden variable's declared type and the names, not yet declared.
+  struct BindingNames {
+    QualType declared;
+    u32 at = 0;
+    std::vector<std::pair<NameId, u32>> names;  // name and token offset
+  };
+
+  // Checks the decl-specifiers and reads the ref-qualifier and names. Nullopt after a diagnosis;
+  // the caller recovers.
+  std::optional<BindingNames> binding_names(const DeclSpec& spec) {
     auto& types = s_->types();
-    QualType declared = spec.type;
-    u32 at = pos();
-    std::vector<std::pair<u32, u32>> names;  // local and token offset
-    auto fail = [&](bool recover = true) {
-      for (auto [local, name_at] : names) s_->set_local_type(local, s_->builtin(Builtin::dependent));
-      if (recover) skip_to_semi();
-      return Ex{NodeId::none, begin, pos()};
-    };
-    if (!spec.ok) return fail();
+    BindingNames b{spec.type, pos(), {}};
+    if (!spec.ok) return std::nullopt;
     if (spec.constrained_auto_at) {
       s_->diag(*spec.constrained_auto_at, Diag::constrained_auto_context);
-      return fail();
+      return std::nullopt;
     }
-    if (types.kind(declared) != sema::TypeKind::placeholder || types.rec(declared).decltype_auto) {
-      s_->diag(at, Diag::binding_requires_auto);
-      return fail();
+    if (types.kind(b.declared) != sema::TypeKind::placeholder || types.rec(b.declared).decltype_auto) {
+      s_->diag(b.at, Diag::binding_requires_auto);
+      return std::nullopt;
     }
     if (spec.is_static || spec.is_extern || spec.is_inline || spec.is_constexpr || spec.is_constinit ||
         spec.is_consteval || spec.is_typedef) {
-      s_->diag(at, Diag::not_supported, Tk::l_square);
-      return fail();
+      s_->diag(b.at, Diag::not_supported, Tk::l_square);
+      return std::nullopt;
     }
-    if (accept(Tk::amp)) declared = types.lvalue_ref(declared);
-    else if (accept(Tk::ampamp)) declared = types.rvalue_ref(declared);
+    if (accept(Tk::amp)) b.declared = types.lvalue_ref(b.declared);
+    else if (accept(Tk::ampamp)) b.declared = types.rvalue_ref(b.declared);
     bump();  // '['
     do {
       if (!is(Tk::identifier)) {
         s_->diag(pos(), Diag::expected_unqualified_id);
         if (is(Tk::r_square)) bump();
-        return fail();
+        return std::nullopt;
       }
-      u32 local = s_->declare_local(name_of(tok()), spec.type, ast::local_flag::structured_binding, pos());
-      names.emplace_back(local, pos());
+      b.names.emplace_back(name_of(tok()), pos());
       bump();
     } while (accept(Tk::comma));
-    if (!expect(Tk::r_square)) return fail();
+    if (!expect(Tk::r_square)) return std::nullopt;
+    return b;
+  }
 
+  // Declares the names of a structured binding, as locals and token offsets.
+  std::vector<std::pair<u32, u32>> declare_bindings(const DeclSpec& spec, const BindingNames& b) {
+    std::vector<std::pair<u32, u32>> names;
+    for (auto [name, name_at] : b.names)
+      names.emplace_back(s_->declare_local(name, spec.type, ast::local_flag::structured_binding, name_at), name_at);
+    return names;
+  }
+
+  // A block-scope structured binding ([dcl.pre], [dcl.struct.bind]).
+  Ex structured_binding(const DeclSpec& spec, u32 begin) {
+    auto b = binding_names(spec);
+    if (!b) {
+      skip_to_semi();
+      return {NodeId::none, begin, pos()};
+    }
     // The names already participate in lookup. Referring to any of them in the
     // initializer is ill-formed ([dcl.struct.bind]/5).
+    auto names = declare_bindings(spec, *b);
+    auto fail = [&] {
+      for (auto [local, name_at] : names) s_->set_local_type(local, s_->builtin(Builtin::dependent));
+      skip_to_semi();
+      return Ex{NodeId::none, begin, pos()};
+    };
     u32 init_at = pos();
     auto form = sema::Construction::copy;
     Ex source;
@@ -8777,67 +9244,107 @@ public:
       source = assignment_expression();
       if (!expect(brace ? Tk::r_brace : Tk::r_paren)) return fail();
     } else {
-      s_->diag(at, Diag::binding_requires_initializer);
+      s_->diag(b->at, Diag::binding_requires_initializer);
       return fail();
     }
     if (!source.ok()) return fail();
+    const u32 init_end = pos();
+    if (!expect(Tk::semi)) return fail();
+    return bind_structured(*b, names, source, form, init_at, init_end, begin, pos());
+  }
+
+  // Initializes the hidden variable of a structured binding from `source` and binds the names
+  // ([dcl.struct.bind]): to the elements of an array, to a tuple-like type's `get<i>` results,
+  // or to the data members of a class. A dependent initializer gives the names a dependent type;
+  // an instantiation binds them.
+  Ex bind_structured(const BindingNames& b, std::span<const std::pair<u32, u32>> names, Ex source,
+                     sema::Construction form, u32 init_at, u32 init_end, u32 begin, u32 end) {
+    auto& types = s_->types();
+    const QualType declared = b.declared;
+    const u32 at = b.at;
+    auto fail = [&] {
+      for (auto [local, name_at] : names) s_->set_local_type(local, s_->builtin(Builtin::dependent));
+      return Ex{NodeId::none, begin, end};
+    };
+    std::vector<ast::Child> vars;
+    auto append = [&](u32 local, const Ex& value, u32 from, u32 to, ast::EntityId dtor = ast::EntityId::none) {
+      Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(value, from), dtor}, from, to);
+      s_->set_local_decl(local, var.id);
+      s_->set_initialized(local);
+      vars.push_back(sema::Sema::at(var, begin));
+    };
+    if (s_->dependent(source) || types.is_dependent(source.type())) {
+      const QualType dependent = s_->builtin(Builtin::dependent);
+      append(s_->declare_local(s_->no_name(), dependent, 0, at, false), source, begin, end);
+      for (auto [local, name_at] : names) {
+        s_->set_local_type(local, dependent);
+        append(local, {}, name_at, name_at + 1);
+      }
+      return s_->node(ast::DeclStmt{s_->builder().list(vars)}, begin, end);
+    }
 
     QualType type;
     Ex init;
-    const sema::ClassRec* record = nullptr;
+    std::optional<sema::Sema::ClassBinding> binding;
     if (types.is_class(source.type())) {
-      auto binding = s_->class_binding(declared, source, names.size(), at);
+      binding = s_->class_binding(declared, source, names.size(), at);
       if (!binding) return fail();
-      std::tie(type, record) = *binding;
+      type = binding->type;
       const bool reference = types.is_reference(type);
       const bool braced = form == sema::Construction::direct_list;
       if (braced && (reference || !s_->is_aggregate(type))) {
-        sema::Braced list{init_at, pos(), {}};
+        sema::Braced list{init_at, init_end, {}};
         list.clauses.push_back({source, {}, {}, false, source.begin});
         init = s_->list_init(type, list, form, /*extend_reference=*/true);
       } else if (reference) {
         init = s_->bind_reference(source, type, source.begin, /*extend=*/true);
       } else {
         // For a same-type aggregate element, [dcl.init.list] uses direct-initialization.
-        init = s_->construct(type, {source}, init_at, pos(), braced ? sema::Construction::direct : form);
+        init = s_->construct(type, {source}, init_at, init_end, braced ? sema::Construction::direct : form);
       }
       if (!init.ok()) return fail();
     } else {
-      auto binding = s_->array_binding(declared, source, names.size(), at);
-      if (!binding) return fail();
-      std::tie(type, init) = *binding;
+      auto array = s_->array_binding(declared, source, names.size(), at);
+      if (!array) return fail();
+      std::tie(type, init) = *array;
     }
-    if (!expect(Tk::semi)) return fail();
 
     u32 hidden = s_->declare_local(s_->no_name(), type, 0, at, false);
-    std::vector<ast::Child> vars;
-    auto append = [&](u32 local, const Ex& value, u32 from, u32 end, ast::EntityId dtor = ast::EntityId::none) {
-      Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(value, from), dtor}, from, end);
-      s_->set_local_decl(local, var.id);
-      s_->set_initialized(local);
-      vars.push_back(sema::Sema::at(var, begin));
-    };
-    ast::EntityId dtor = record && !types.is_reference(type) ? s_->destructor_of(type) : ast::EntityId::none;
-    append(hidden, init, begin, pos(), dtor);
+    ast::EntityId dtor = binding && !types.is_reference(type) ? s_->destructor_of(type) : ast::EntityId::none;
+    append(hidden, init, begin, end, dtor);
     QualType index_type = s_->builtin(s_->world().target.ptrdiff_type);
     for (u64 i = 0; i < names.size(); ++i) {
       auto [local, name_at] = names[i];
-      u32 end = name_at + 1;
-      Ex object = s_->local_ref(hidden, name_at, end);
+      u32 name_end = name_at + 1;
+      if (binding && binding->tuple) {
+        // [dcl.struct.bind]/4: a variable of type Ui, `Ti&` for an lvalue initializer and
+        // `Ti&&` otherwise, names the bound object as an lvalue of type Ti.
+        auto element = s_->tuple_binding_element(hidden, types.referee(type), i, name_at, name_end);
+        if (!element) return fail();
+        const QualType slot = element->init.cat() == ast::ValueCategory::lvalue ? types.lvalue_ref(element->element)
+                                                                                 : types.rvalue_ref(element->element);
+        Ex value = s_->bind_reference(element->init, slot, name_at, /*extend=*/true);
+        if (!value.ok()) return fail();
+        if (types.is_reference(element->element)) s_->set_binding_type(local, element->element);
+        else s_->set_local_type(local, slot);
+        append(local, value, name_at, name_end);
+        continue;
+      }
+      Ex object = s_->local_ref(hidden, name_at, name_end);
       Ex element;
-      if (record) {
-        const auto& field = record->fields[i];
-        element = s_->member(object, false, field.name, end, name_at, name_at);
-        if (!element.ok()) return fail(false);
+      if (binding) {
+        const auto& field = binding->record->fields[i];
+        element = s_->member(object, false, field.name, name_end, name_at, name_at);
+        if (!element.ok()) return fail();
         s_->set_binding_type(local, types.is_reference(field.type) ? field.type : element.type());
       } else {
-        Ex index = s_->literal(index_type, s_->world().values.integer(index_type, i), ast::ValueCategory::prvalue, name_at, end);
-        element = s_->subscript(object, index, end, name_at);
+        Ex index = s_->literal(index_type, s_->world().values.integer(index_type, i), ast::ValueCategory::prvalue, name_at, name_end);
+        element = s_->subscript(object, index, name_end, name_at);
         s_->set_binding_type(local, element.type());
       }
-      append(local, element, name_at, end);
+      append(local, element, name_at, name_end);
     }
-    return s_->node(ast::DeclStmt{s_->builder().list(vars)}, begin, pos());
+    return s_->node(ast::DeclStmt{s_->builder().list(vars)}, begin, end);
   }
 
   // A directly named class whose spelling has no attributes, alias or computed type.
@@ -8896,8 +9403,19 @@ public:
       skip_to_semi();
       return {NodeId::none, begin, pos()};
     }
-    // A local class's definition may declare nothing else ([dcl.pre]/5).
-    if (spec.defined_class && spec.ok && accept(Tk::semi)) return s_->node(ast::ExprStmt{}, begin, pos());
+    // A local type definition may omit its declarators if it introduces a name ([dcl.pre]/5).
+    if (spec.defined_local_type && is(Tk::semi)) {
+      if (spec.ok && s_->types().is_enum(spec.type)) {
+        const auto* enumeration = s_->enum_rec(s_->types().enum_of(spec.type));
+        if (enumeration && enumeration->enumerators.empty()) {
+          s_->diag(pos(), Diag::expected_declarator);
+          spec.ok = false;
+        }
+      }
+      bump();
+      if (!spec.ok) return {NodeId::none, begin, pos()};
+      return s_->node(ast::ExprStmt{}, begin, pos());
+    }
     if (spec.is_typedef) {
       // Block-scope typedef-names ([dcl.typedef]).
       do {
@@ -9115,7 +9633,7 @@ public:
         s_->diag(d.name_at, Diag::deleted_constructor, d.type);
       } else if (s_->has_member_inits(d.type)) {
         init = s_->default_init(d.type, d.name_at, pos());
-        if (replay_defaults || s_->as<ast::DefaultInit>(init))
+        if (spec.is_constexpr || replay_defaults || s_->as<ast::DefaultInit>(init))
           constant_local(local, d.type, spec.is_constexpr, init, replay_defaults);
       } else if (spec.is_constexpr && s_->const_default_constructible(d.type)) {
         // Constant-initialized by its default-initialization ([dcl.constexpr], [expr.const.init]).
@@ -9324,8 +9842,8 @@ public:
     q_ = &q;
     s_->constant_of = [this](Ex e) { return sema::Evaluator(*s_, questions()).evaluate(e).value; };
     s_->evaluate_immediate = [this](Ex e) {
-      const sema::Evaluated v = sema::Evaluator(*s_, questions()).evaluate(e);
-      return sema::Sema::Evaluation{v.value, v.reason, v.constant, v.function_instantiation_failure};
+      const auto v = sema::Evaluator(*s_, questions()).evaluate_immediate(e);
+      return sema::Sema::Evaluation{v.value, v.reason, v.constant, v.function_instantiation_failure, v.failure_location};
     };
   }
   sema::Questions& questions() { return *q_; }
@@ -9339,6 +9857,7 @@ private:
   sema::Questions* q_ = nullptr;
   LangLinkage linkage_ = LangLinkage::cxx;
   int in_params_ = 0;
+  bool parameter_specifiers_ = false;  // the next decl_specifiers reads a parameter's (#1722)
   // A template argument may be in a type inside an unevaluated operand. Its own
   // nested unevaluated operands still do not require immediate invocation.
   std::optional<u32> in_template_value_argument_;  // unevaluated depth where the argument begins
@@ -9348,8 +9867,12 @@ private:
   bool in_type_requirement_ = false;
   std::optional<u32> layout_argument_at_;  // written operator at the start of a replayable argument
   u32 dependent_layout_arguments_ = 0;
-  u32 formed_layout_arguments_ = 0;  // replayed layout queries kept as their `VDepOp` form
+  u32 formed_layout_arguments_ = 0;  // replayed layout queries and bounds kept as their `VDepOp` form
+  bool reading_array_bound_ = false;  // a declarator's array bound, other than a member's
   TemplateArgumentReplay template_argument_replay_ = TemplateArgumentReplay::none;
+  // In a variable template's, static member template's or class template's static member's
+  // initializer, which each specialization reads again with its arguments bound.
+  bool replayed_initializer_ = false;
   bool in_template_id_lookahead_ = false;
   bool alias_constraints_enabled_ = true;
   bool record_nested_constraint_groups_ = false;
@@ -9365,12 +9888,31 @@ private:
   TypeAliasCheckScope* type_alias_checks_ = nullptr;
   bool half_ = false;           // the current `>>` has had its first `>` taken by a template-id
 public:
+  // An initializer that each specialization reads again, apart from the replay of its variable
+  // template-ids' arguments that `TemplateArgumentReplayScope` chooses.
+  struct ReplayedInitializerScope {
+    Parser& parser;
+    bool saved;
+    ReplayedInitializerScope(Parser& parser, bool replayed)
+        : parser(parser), saved(std::exchange(parser.replayed_initializer_, replayed)) {}
+    ~ReplayedInitializerScope() { parser.replayed_initializer_ = saved; }
+  };
+  // `nested` keeps whether the enclosing initializer is replayed: a template-id or type-id
+  // within it is read again with that initializer.
   struct TemplateArgumentReplayScope {
     Parser& parser;
     TemplateArgumentReplay saved;
-    TemplateArgumentReplayScope(Parser& parser, TemplateArgumentReplay mode)
-        : parser(parser), saved(std::exchange(parser.template_argument_replay_, mode)) {}
-    ~TemplateArgumentReplayScope() { parser.template_argument_replay_ = saved; }
+    bool saved_initializer;
+    TemplateArgumentReplayScope(Parser& parser, TemplateArgumentReplay mode, bool nested = false)
+        : parser(parser), saved(std::exchange(parser.template_argument_replay_, mode)),
+          saved_initializer(std::exchange(parser.replayed_initializer_,
+                                          nested ? parser.replayed_initializer_
+                                                 : mode == TemplateArgumentReplay::variable_initializer ||
+                                                       mode == TemplateArgumentReplay::static_initializer)) {}
+    ~TemplateArgumentReplayScope() {
+      parser.template_argument_replay_ = saved;
+      parser.replayed_initializer_ = saved_initializer;
+    }
   };
   bool body = false;  // the part is a function body, not a declaration part
   bool dependent_decay_copy_body = false;  // a function template's compound statement, before replay

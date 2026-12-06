@@ -8,12 +8,41 @@ export namespace ycxx::build {
 struct SourceLocation {
   std::size_t line = 1;
   std::size_t column = 1;  // one-based byte column
+  std::size_t offset = 0;
+};
+
+struct SourceRange {
+  SourceLocation location;
+  std::size_t first;
+  std::size_t end;
 };
 
 struct ManifestError {
   SourceLocation location;
   std::string message;
+  std::optional<std::string> assignment_field = std::nullopt;
 };
+
+struct ManifestParseEvidence {
+  ManifestError error;
+  std::string definition;
+};
+
+// A manifest location counts LF line breaks and byte columns. Map to the original bytes before
+// passing it to a renderer that also recognizes lone CR line breaks.
+std::optional<std::size_t> manifest_byte_offset(std::string_view bytes, SourceLocation at) {
+  if (at.line == 0 || at.column == 0) return std::nullopt;
+  std::size_t start = 0;
+  for (std::size_t line = 1; line < at.line; ++line) {
+    const auto lf = bytes.find('\n', start);
+    if (lf == std::string_view::npos) return std::nullopt;
+    start = lf + 1;
+  }
+  const auto lf = bytes.find('\n', start);
+  const auto end = lf == std::string_view::npos ? bytes.size() : lf;
+  if (at.column - 1 > end - start) return std::nullopt;
+  return start + at.column - 1;
+}
 
 struct Glob {
   std::string pattern;
@@ -58,6 +87,7 @@ struct Value {
   SourceLocation location;
   std::variant<std::string, List, Record, Glob, ArtifactRef, InputArg, OutputArg, CxxTool, ProbeRef, ValueRef,
                TargetTriple, HostTriple> data;
+  std::optional<SourceRange> field_name{};
 };
 
 struct TargetDecl {
@@ -160,7 +190,7 @@ class Parser {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
   }
 
-  SourceLocation location() const { return {line_, column_}; }
+  SourceLocation location() const { return {line_, column_, pos_}; }
   SourceLocation next_location() {
     skip_space();
     return location();
@@ -251,10 +281,14 @@ class Parser {
     std::set<std::string> fields;
     while (!consume('}')) {
       const auto at = location();
+      const auto first = pos_;
       std::string key = peek() == '"' ? string() : identifier();
+      const auto end = pos_;
       if (!fields.insert(key).second) fail(at, std::format("duplicate field '{}'", key));
-      expect('=');
-      result.emplace_back(std::move(key), value(depth + 1));
+      if (!consume('=')) throw ManifestError{location(), "expected '='", std::move(key)};
+      auto entry = value(depth + 1);
+      entry.field_name = SourceRange{at, first, end};
+      result.emplace_back(std::move(key), std::move(entry));
       consume(',');
     }
     return result;

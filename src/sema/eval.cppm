@@ -10,6 +10,7 @@ export module ycxx.sema:eval;
 
 import std;
 import ycxx.ast;
+import ycxx.engine;
 import ycxx.ir;
 import ycxx.irgen;
 import ycxx.interp;
@@ -179,6 +180,7 @@ struct Evaluated {
   // An `if consteval` took its consteval edge: the value holds only where the expression is
   // manifestly constant-evaluated ([expr.const]).
   bool observed_constant_context = false;
+  std::optional<engine::Loc> failure_location = std::nullopt;
 
   bool diagnosed_failure() const {
     return type_trait_failure || variable_instantiation_failure || function_instantiation_failure;
@@ -211,6 +213,9 @@ public:
 
   Evaluated evaluate(Ex e) { return evaluate(e, false); }
   Evaluated evaluate_reference_initializer(Ex e) { return evaluate(e, true); }
+  Evaluated evaluate_immediate(Ex e) {
+    return evaluate(e, false, {}, nullptr, EntityId::none, /*record_failure_location=*/true);
+  }
 
   void check_local_reference_initializer(Ex e, const Evaluated& result) {
     if (result.constant || result.dependent || result.diagnosed_failure()) return;
@@ -300,7 +305,7 @@ private:
   // ([expr.const]). The result for a reference initializer is a pointer to the bound object.
   Evaluated evaluate(Ex e, bool reference_initializer,
                      irgen::FunctionInput::InitializedFields initialized_fields = {}, ByteEvaluation* bytes = nullptr,
-                     EntityId constant_destructor = EntityId::none) {
+                     EntityId constant_destructor = EntityId::none, bool record_failure_location = false) {
     if (!e.ok()) return {};
     if (s_->dependent(e)) return {std::nullopt, reason_unsupported, false, true};
     if (!reference_initializer)
@@ -344,6 +349,16 @@ private:
     std::vector<std::optional<ConstId>> filtered_values;
     std::vector<u32> opaque_record_locals;
     std::vector<u32> discardable_reference_parameters;
+    // An object of unknown value is imported only for a local the expression names, a lambda's
+    // capture included ([expr.const]). A class template's member function can have parameters of
+    // the current instantiation, which has no object to import while the template is defined
+    // ([temp.dep.type]); `if constexpr (true)` there names none of them (#2564).
+    std::vector<bool> named(locals.size());
+    [&](this const auto& self, const ast::Red& node) -> void {
+      if (node.is<ast::LocalRef>())
+        if (const u32 local = node.get<ast::LocalRef>().local; local < named.size()) named[local] = true;
+      node.for_each_child(self);
+    }(ast::Red(in.ast, root.id, e.begin));
     for (std::size_t i = 0; i < locals.size(); ++i) {
       auto& l = locals[i];
       const bool parameter = (l.flags & local_flag::parameter) &&
@@ -358,7 +373,7 @@ private:
           const bool named_receiver = receiver == i && l.entity == EntityId::none && l.name != s_->no_name() &&
                                       !(l.flags & ast::local_flag::structured_binding) &&
                                       s_->as<ast::LocalVar>({l.decl}).has_value();
-          if ((parameter || named_receiver) &&
+          if ((parameter || named_receiver) && named[i] &&
               (importable_local_record(l.type, std::nullopt) ||
                (virtual_receiver && receiver == i && opaque_dynamic_record(l.type))))
             opaque_record_locals.push_back(static_cast<u32>(i));
@@ -366,7 +381,9 @@ private:
       } else if (parameter && s_->in_function_or_lambda_body() && l.name != s_->no_name() &&
                  s_->types().is_reference(l.type) && s_->types().is_class(s_->types().referee(l.type))) {
         discardable_reference_parameters.push_back(static_cast<u32>(i));
-        if (virtual_receiver && receiver == i && opaque_dynamic_record(s_->types().referee(l.type)))
+        // The reference binds an unspecified object whose dynamic type is constexpr-unknown
+        // ([expr.const]): its address and non-virtual member functions can be used, not its value.
+        if (named[i] && evaluation_record_layout(s_->types().referee(l.type)))
           opaque_record_locals.push_back(static_cast<u32>(i));
       }
       l.decl = NodeId::none;  // drafts of the enclosing frame
@@ -393,7 +410,7 @@ private:
     auto body = bytes ? irgen::constant_byte_capture_ir(in, input, facts, bytes->capture) : irgen::function_ir(in, input, facts);
     if (!body) return {};
     if (bytes) bytes->result.site = bytes->capture.site;
-    Host host{q_, this};
+    Host host{q_, this, record_failure_location};
     interp::Config config{
         .compatibility = q_->compatibility(),
         .enum_layout = [&facts](EntityId e) { return facts.constant_enum_layout(e); },
@@ -426,6 +443,8 @@ private:
           !f.stack.empty() && f.stack[0].function == EntityId::none)
         f.reason = interp::Reason::not_usable;
       result.reason = reason_arg(f);
+      if (!f.stack.empty() && !result.diagnosed_failure())
+        result.failure_location = host.failure_location(f.stack.front());
       return result;
     }
     if (out.values.empty() && s_->types().is_void(e.type())) return {std::nullopt, 0, true};
@@ -633,14 +652,16 @@ private:
     if (!types.is_class(type) || Types::is_volatile(type)) return std::nullopt;
     const EntityId entity = types.class_of(type);
     const ClassRec* record = s_->class_rec(entity);
-    // An aggregate, a closure type, whose captures its lambda-expression initializes
-    // ([expr.prim.lambda.capture]/15), or a class a constructor initializes ([class.ctor]): its
-    // fields are its value whatever their access.
+    // An aggregate, a class with no user-declared constructor, whose implicit default
+    // constructor runs its default member initializers ([class.default.ctor]/4), a closure type,
+    // whose captures its lambda-expression initializes ([expr.prim.lambda.capture]/15), or a class
+    // a constructor initializes ([class.ctor]): its fields are its value whatever their access, as
+    // in `std::formatter`'s private state (#2530). Only a polymorphic class has more.
     const bool aggregate = s_->is_aggregate(type);
     // An unnamed union with a nontrivially destructible variant has a deleted destructor: only an
     // enclosing class, which manages the variant's lifetime itself, holds one (#2135).
     const bool unnamed_union = record && record->union_ && s_->ins().names.spelling(s_->world().entities.rec(entity).name).empty();
-    if (!record || (!aggregate && !record->closure && (!record->user_ctors || record->polymorphic)) ||
+    if (!record || record->polymorphic ||
         (record->union_ && !aggregate) || record->dynamic || record->vbase_layout ||
         std::ranges::any_of(record->bases, &BaseRec::virtual_) || record->unapplied_layout ||
         q_->class_layout_uncertain(entity) ||
@@ -669,8 +690,7 @@ private:
     result.fields.reserve(fields);
     for (std::size_t i = 0; i < fields; ++i) {
       const FieldRec& field = record->fields[i];
-      if ((aggregate && record->access_of(field.entity) != ast::Access::public_) || field.bit_width || field.no_unique_address ||
-          !constant_record_field(field.type))
+      if (field.bit_width || field.no_unique_address || !constant_record_field(field.type))
         return std::nullopt;
       // Preserve the enum type in the field path. The interpreter decodes its underlying value.
       // A reference member holds its referent's address, read through a pointer ([expr.ref]).
@@ -826,14 +846,26 @@ private:
   struct Host {
     Questions* q;
     Evaluator* e;
+    bool record_failure_location;
     bool type_trait_failure = false;
     bool function_instantiation_failure = false;
+    std::map<EntityId, std::span<const ast::Loc>> locations{};
     interp::ready<interp::Callee> body(EntityId f) {
-      if (auto c = e->closure_callee(f)) return {*c};
-      bool diagnosed = false;
-      auto callee = q->function_ir(f, diagnosed);
-      function_instantiation_failure |= diagnosed;
-      return {callee};
+      auto callee = e->closure_callee(f);
+      if (!callee) {
+        bool diagnosed = false;
+        callee = q->function_ir(f, diagnosed);
+        function_instantiation_failure |= diagnosed;
+      }
+      if (record_failure_location && !callee->locations.empty()) locations.try_emplace(f, callee->locations);
+      return {*callee};
+    }
+    std::optional<engine::Loc> failure_location(interp::Site site) const {
+      const auto found = locations.find(site.function);
+      const u32 node = ir::raw(site.node);
+      if (found == locations.end() || node >= found->second.size()) return std::nullopt;
+      const ast::Loc loc = found->second[node];
+      return engine::Loc{std::to_underlying(loc.item), loc.offset};
     }
     interp::ready<std::optional<interp::GlobalVar>> global(EntityId v) {
       auto value = q->global(v);
@@ -920,6 +952,7 @@ private:
       }
       owned_.push_back(std::move(*ir));
       r.body = &owned_.back().body;
+      r.locations = owned_.back().debug.loc;
       return r;
     }
     return std::nullopt;

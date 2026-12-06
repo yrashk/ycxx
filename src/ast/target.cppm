@@ -109,6 +109,10 @@ struct Target {
   // Whether ycxx generates code for the target. A target without it is analysed (syntax checks,
   // preprocessing, the driver's queries) but not compiled to objects or linked (#1991).
   bool code_generation = true;
+  // Whether an unnamed bit-field's declared type raises the alignment of its record ([class.bit]),
+  // as on aarch64-linux-gnu. Elsewhere only one wider than its type does (`Placed::wide_bit_width`),
+  // except under -fcompat=gcc on arm64 Darwin (`unnamed_bit_field_placed`).
+  bool unnamed_bit_field_alignment = false;
 
   constexpr BuiltinLayout operator[](Builtin b) const { return layout[std::to_underlying(b)]; }
   constexpr bool has(Builtin b) const { return (*this)[b].size != 0; }
@@ -135,6 +139,26 @@ struct Target {
     return std::nullopt;
   }
 };
+
+// A coroutine frame's header ([dcl.fct.def.coroutine], #318), shared with GCC and Clang on every
+// target, as both behave as black boxes: the resume function's address in the first pointer,
+// the destroy function's in the second, each a `void(void*)` called with the frame's address;
+// the promise follows at the header's size rounded up to its alignment. A frame whose resume
+// pointer is null is suspended at its final suspend point (`coroutine_handle::done`).
+struct CoroutineFrameHeader {
+  std::uint64_t resume_offset = 0;
+  std::uint64_t destroy_offset = 0;
+  std::uint64_t size = 0;
+};
+constexpr CoroutineFrameHeader coroutine_frame_header(const Target& t) {
+  return {0, t.pointer_size, 2u * t.pointer_size};
+}
+// The promise's offset from the frame for a promise aligned to `alignment`, a power of two.
+constexpr std::uint64_t coroutine_promise_offset(const Target& t, std::uint64_t alignment) {
+  const std::uint64_t header = coroutine_frame_header(t).size;
+  if (alignment <= 1) return header;
+  return (header + alignment - 1) / alignment * alignment;
+}
 
 // Itanium C++ ABI §2.3: a data member pointer is a ptrdiff_t; on both supported
 // LP64 targets a member function pointer is a code pointer and a ptrdiff_t adjustment.
@@ -271,6 +295,17 @@ struct Placed {
   u8 wide_bit_width = 0;  // storage extent for a field wider than its declared type
   u8 wide_bit_alignment = 0;
   bool overflow = false;
+  // An unnamed bit-field ([class.bit]/2): not a member, so it gets no offset, but it takes its
+  // bits, or with width zero moves the next field to its type's next allocation unit.
+  bool unnamed_bit_field = false;
+  bool unnamed_alignment = false;  // its type's alignment counts for the record's (`Target`)
+  // A class with virtual bases (Itanium §2.4): `empties` and `nvsize` describe it as a base, whose
+  // virtual bases the most derived class places. As a complete object, a member or an array
+  // element, it also has its virtual bases' empty subobjects, and its data ends at
+  // `complete_dsize`, which a potentially-overlapping member keeps clear (#2542).
+  bool virtual_bases = false;
+  std::vector<EmptyPlacement> virtual_empties{};
+  std::uint64_t complete_dsize = 0;
 };
 
 constexpr u8 over_width_bit_field_alignment(const Target& target, Compatibility mode, u8 width) {
@@ -285,6 +320,18 @@ constexpr u8 over_width_bit_field_alignment(const Target& target, Compatibility 
   }
   return alignment;
 }
+// An unnamed bit-field of a type placed as `type` ([class.bit]/2), `width` bits wide (zero for
+// `T : 0`), or `wide` bits when that is more than its type has.
+constexpr Placed unnamed_bit_field_placed(Placed type, const Target& target, Compatibility mode, u8 width, u8 wide) {
+  type.bit_width = width;
+  type.wide_bit_width = wide;
+  if (wide) type.wide_bit_alignment = over_width_bit_field_alignment(target, mode, wide);
+  type.unnamed_bit_field = true;
+  // GCC 16 applies the AAPCS64 rule on arm64 Darwin too; Clang, Darwin's compiler, does not.
+  type.unnamed_alignment = target.unnamed_bit_field_alignment ||
+                           (mode == Compatibility::gcc && target.architecture == Architecture::aarch64);
+  return type;
+}
 // A scalar, pointer or reference member's.
 constexpr Placed scalar_placed(std::uint64_t size, std::uint64_t align) { return {size, align, size, align, false, {}}; }
 constexpr Placed array_placed(const Placed& e, std::uint64_t n,
@@ -296,9 +343,11 @@ constexpr Placed array_placed(const Placed& e, std::uint64_t n,
     return out;
   }
   out.size = out.nvsize = total;
-  if (n == 0 || e.empties.empty()) return out;
-  out.empties.reserve(e.empties.size());
-  for (EmptyPlacement ep : e.empties) {
+  if (n == 0 || (e.empties.empty() && e.virtual_empties.empty())) return out;
+  std::vector<EmptyPlacement> element = e.empties;
+  element.insert(element.end(), e.virtual_empties.begin(), e.virtual_empties.end());
+  out.empties.reserve(element.size());
+  for (EmptyPlacement ep : element) {
     if (n > 1) {
       const std::uint64_t span = (n - 1) * e.size;
       if (!checked_add_u64(ep.max_offset, span, ep.max_offset)) {
@@ -356,10 +405,17 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
   std::uint64_t dsize = size;
   std::uint64_t overlapping_extent = 0;
   std::vector<EmptyPlacement> empties;
-  auto conflicts = [&](const Placed& d, std::uint64_t at) {
-    for (const EmptyPlacement& ep : d.empties)
-      for (const EmptyPlacement& existing : empties)
-        if (ep.overlaps(existing, at)) return true;
+  // The empty subobjects `d` brings: a member's include its virtual bases'.
+  auto brought = [](const Placed& d, bool base) {
+    std::vector<std::span<const EmptyPlacement>> out{d.empties};
+    if (!base) out.push_back(d.virtual_empties);
+    return out;
+  };
+  auto conflicts = [&](const Placed& d, bool base, std::uint64_t at) {
+    for (std::span<const EmptyPlacement> list : brought(d, base))
+      for (const EmptyPlacement& ep : list)
+        for (const EmptyPlacement& existing : empties)
+          if (ep.overlaps(existing, at)) return true;
     return false;
   };
   auto place = [&](const Placed& d, bool base, std::uint64_t& placed_at) -> bool {
@@ -368,23 +424,26 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
     const bool overlapping = base || d.potentially_overlapping;
     const bool empty = overlapping && d.empty;
     std::uint64_t at = 0;
-    if (!empty || conflicts(d, 0)) {
+    if (!empty || conflicts(d, base, 0)) {
       if (!checked_align_up_u64(dsize, a, at) || at > max_bytes) return false;
-      while (conflicts(d, at)) {
+      while (conflicts(d, base, at)) {
         if (!checked_add_u64(at, a, at) || at > max_bytes) return false;
       }
     }
-    for (EmptyPlacement ep : d.empties) {
-      if (!checked_add_u64(ep.base, at, ep.base) || !checked_add_u64(ep.max_offset, at, ep.max_offset)) return false;
-      empties.push_back(std::move(ep));
-    }
+    for (std::span<const EmptyPlacement> list : brought(d, base))
+      for (EmptyPlacement ep : list) {
+        if (!checked_add_u64(ep.base, at, ep.base) || !checked_add_u64(ep.max_offset, at, ep.max_offset)) return false;
+        empties.push_back(std::move(ep));
+      }
     align = std::max(align, a);
     if (empty) {
       std::uint64_t end = 0;
       if (!checked_add_u64(at, d.size, end) || end > max_bytes) return false;
       size = std::max(size, end);
     } else {
-      std::uint64_t n = overlapping ? d.nvsize : d.size;
+      // A potentially-overlapping member of a class with virtual bases keeps them (#2542).
+      std::uint64_t n = base ? d.nvsize : !d.potentially_overlapping ? d.size
+                                         : d.virtual_bases ? d.complete_dsize : d.nvsize;
       std::uint64_t end = 0;
       if (!checked_add_u64(at, n, end) || end > max_bytes) return false;
       size = std::max(size, end);
@@ -407,10 +466,22 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
   u8 next_rem = 0;
   for (const Placed& f : fields) {
     if (f.overflow) return fail();
-    if (f.bit_width != 0) {
+    if (f.bit_width != 0 || f.unnamed_bit_field) {
       // Itanium §2.4 and the target C psABI: keep a bit-field in one aligned allocation unit of
       // its declared type. An ordinary member can start at the first whole byte after it.
       const auto field_alignment = f.wide_bit_width ? std::uint64_t(f.wide_bit_alignment) : f.align;
+      const bool aligns_record = !f.unnamed_bit_field || f.unnamed_alignment || f.wide_bit_width;
+      if (f.bit_width == 0) {  // `T : 0` starts a new allocation unit of T ([class.bit]/2)
+        if (next_rem != 0) {
+          if (!checked_add_u64(next_byte, 1, next_byte)) return fail();
+          next_rem = 0;
+        }
+        if (!checked_align_up_u64(next_byte, field_alignment, next_byte) || next_byte > max_bytes) return fail();
+        dsize = std::max(dsize, next_byte);
+        size = std::max(size, dsize);
+        if (aligns_record) align = std::max(align, field_alignment);
+        continue;
+      }
       const std::uint64_t unit_bit = (next_byte % field_alignment) * 8 + next_rem;
       if (f.wide_bit_width || unit_bit + f.bit_width > f.size * 8) {
         if (next_rem != 0) {
@@ -419,21 +490,24 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
         }
         if (!checked_align_up_u64(next_byte, field_alignment, next_byte) || next_byte > max_bytes) return fail();
       }
-      out.offsets.push_back(next_byte);
-      out.bit_fields.push_back({next_rem, f.bit_width});
+      if (!f.unnamed_bit_field) {
+        out.offsets.push_back(next_byte);
+        out.bit_fields.push_back({next_rem, f.bit_width});
+      }
       const std::uint64_t total_bits = std::uint64_t(next_rem) + (f.wide_bit_width ? f.wide_bit_width : f.bit_width);
       if (!checked_add_u64(next_byte, total_bits / 8, next_byte)) return fail();
       next_rem = u8(total_bits % 8);
       if (!checked_add_u64(next_byte, next_rem ? 1 : 0, dsize) || dsize > max_bytes) return fail();
       size = std::max(size, dsize);
-      align = std::max(align, field_alignment);
+      if (aligns_record) align = std::max(align, field_alignment);
       continue;
     }
     out.bit_fields.push_back({});
     if (union_) {
       if (f.size > max_bytes) return fail();
       out.offsets.push_back(0);
-      for (const EmptyPlacement& ep : f.empties) empties.push_back(ep);
+      for (std::span<const EmptyPlacement> list : brought(f, false))
+        for (const EmptyPlacement& ep : list) empties.push_back(ep);
       size = std::max(size, f.size);
       dsize = std::max(dsize, f.size);
       align = std::max(align, f.align);
@@ -446,18 +520,24 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
     next_rem = 0;
   }
   const bool empty = !polymorphic_root && std::ranges::all_of(bases, &Placed::empty) &&
-      std::ranges::all_of(fields, [](const Placed& field) { return field.potentially_overlapping && field.empty; });
+      std::ranges::all_of(fields, [](const Placed& field) {
+        // Itanium §1.1: a zero-width unnamed bit-field leaves a class empty.
+        return (field.potentially_overlapping && field.empty) || (field.unnamed_bit_field && field.bit_width == 0);
+      });
   std::uint64_t nvsize = size;
   const std::uint64_t nvalign = std::max(align, std::uint64_t(explicit_alignment));
   // Itanium §2.4: the virtual bases follow, in inheritance graph order, by the rules for bases.
-  // Their empty subobjects are not recorded for the class as a component (#310).
+  // Their empty subobjects belong to the class as a complete object only (#2542).
   const std::size_t nonvirtual_empties = empties.size();
   for (const Placed& b : virtual_bases) {
     std::uint64_t at = 0;
     if (!place(b, true, at)) return fail();
     out.virtual_base_offsets.push_back(at);
   }
+  std::vector<EmptyPlacement> virtual_empties(std::make_move_iterator(empties.begin() + std::ptrdiff_t(nonvirtual_empties)),
+                                              std::make_move_iterator(empties.end()));
   empties.resize(nonvirtual_empties);
+  const std::uint64_t complete_dsize = dsize;
   // Itanium §2.4 finalization preserves the extent of each complete member type.
   size = std::max(size, overlapping_extent);
   align = std::max(align, std::uint64_t(explicit_alignment));
@@ -471,6 +551,11 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
   if (empty) out.dsize = out.nvsize = 0;  // nothing a copy writes, nothing a member cannot share
   out.placed = {out.size, out.align, out.nvsize, virtual_bases.empty() ? out.align : nvalign, empty, std::move(empties)};
   if (empty) out.placed.empties.insert(out.placed.empties.begin(), EmptyPlacement{self, 0, 0, {}});
+  if (!virtual_bases.empty()) {
+    out.placed.virtual_bases = true;
+    out.placed.virtual_empties = std::move(virtual_empties);
+    out.placed.complete_dsize = complete_dsize;
+  }
   return out;
 }
 
@@ -641,6 +726,7 @@ inline constexpr Target aarch64_linux{
                          std::to_underlying(NativeOperation::gnu_atomic32) |
                          std::to_underlying(NativeOperation::gnu_atomic64),
     .little_endian_unsigned_integers = true,
+    .unnamed_bit_field_alignment = true,
 };
 
 constexpr const Target* target_for_triple(std::string_view triple) {

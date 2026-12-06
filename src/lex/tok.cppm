@@ -182,6 +182,8 @@ enum class Tk : u8 {
   // The GNU spellings of the extended binary32 and binary64 types (docs/EXTENSIONS.md).
   kw__Float32,
   kw__Float64,
+  // GNU `__typeof(e)` and `__typeof(type-id)`, also spelled `__typeof__` (docs/EXTENSIONS.md, #2117).
+  kw___typeof,
   // GNU declaration marker (docs/EXTENSIONS.md, #791). Keep it the last keyword.
   kw___extension__,
   embed,  // a phase-4 resource, unpacked when materializing parser tokens
@@ -268,7 +270,7 @@ constexpr std::optional<Tk> keyword(std::string_view s) {
   if (it != table.end() && it->first == s) return it->second;
   // GNU alternate spellings of standard keywords, which glibc's headers use (`static __inline`,
   // `__asm__ __volatile__`). Each is the keyword it names in every mode (docs/EXTENSIONS.md).
-  constexpr std::array<std::pair<std::string_view, Tk>, 10> gnu{{
+  constexpr std::array<std::pair<std::string_view, Tk>, 11> gnu{{
       {"__asm", Tk::kw_asm},
       {"__asm__", Tk::kw_asm},
       {"__const", Tk::kw_const},
@@ -277,6 +279,7 @@ constexpr std::optional<Tk> keyword(std::string_view s) {
       {"__inline__", Tk::kw_inline},
       {"__signed", Tk::kw_signed},
       {"__signed__", Tk::kw_signed},
+      {"__typeof__", Tk::kw___typeof},
       {"__volatile", Tk::kw_volatile},
       {"__volatile__", Tk::kw_volatile},
   }};

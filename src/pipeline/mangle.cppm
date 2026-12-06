@@ -204,6 +204,7 @@ std::optional<std::string_view> builtin_code(ast::Builtin b) {
     case float_: return "f";
     case double_: return "d";
     case long_double: return "e";
+    case float16: return "DF16_";  // §5.1.5.2 <builtin-type> DF <number> _
     case float32: return "DF32_";
     case float64: return "DF64_";
     default: return std::nullopt;
@@ -246,7 +247,15 @@ class Mangler {
     std::string inner;
     if (auto b = ast::builtin_of(in_, bare)) {
       auto code = builtin_code(*b);
-      if (!code) return std::unexpected("a parameter of an unsupported fundamental type");
+      if (!code) {
+        // The front end's placeholder for a type it left dependent, an overload set or a bound
+        // member function: a front-end gap that reaches the mangler, not a fundamental type
+        // without a code (#1893). Callers append "is not supported yet".
+        if (*b == ast::Builtin::dependent) return std::unexpected("a type the front end left dependent");
+        if (*b == ast::Builtin::overload_set || *b == ast::Builtin::bound_member)
+          return std::unexpected("the type of an unresolved overload set or bound member function");
+        return std::unexpected("a parameter of an unsupported fundamental type");
+      }
       inner = *code;
       if (cv == ast::Cv::none) return inner;  // builtin types are never substitution candidates
     }
@@ -293,6 +302,11 @@ class Mangler {
                    in_.values.get<ast::VDepParam>(a.bound).depth == 0) {
           auto i = in_.values.get<ast::VDepParam>(a.bound).index;
           dim = i == 0 ? "T_" : std::format("T{}_", i - 1);
+        } else if (a.bound != ast::ConstId::none && in_.values.is_dependent(a.bound)) {
+          // Any other value-dependent bound is its <expression> (§5.1.5.6, #1191).
+          auto x = expression(a.bound);
+          if (!x) return x;
+          dim = *x;
         } else if (a.bound != ast::ConstId::none) {
           return std::unexpected("an array of unknown or dependent bound");
         }
@@ -398,6 +412,12 @@ class Mangler {
           auto code = b ? builtin_code(*b) : std::nullopt;
           if (!code) return std::unexpected("a pack index of a type other than a fundamental integer");
           index = std::format("L{}{}E", *code, in_.values.get<ast::VInt>(x.index).bits.lo);
+        } else if (in_.values.is_dependent(x.index) && !in_.values.is<ast::VDepParam>(x.index)) {
+          // Any other value-dependent index, such as `J::value` or `idx<J>`, is its expression
+          // (`srT_5value`, `3idxIT_E`), as Clang and GCC write it.
+          auto e = expression(x.index);
+          if (!e) return e;
+          index = *e;
         } else {
           return std::unexpected("a pack index that is not a constant or a template parameter");
         }
@@ -948,18 +968,18 @@ class Mangler {
       // A non-type pack expansion: `sp` and its pattern, an <expression> (§5.1.6).
       if (in_.values.is<ast::VDepExpansion>(a.value)) {
         ast::ConstId pat = in_.values.get<ast::VDepExpansion>(a.value).pattern;
-        if (!in_.values.is<ast::VDepParam>(pat) || in_.values.get<ast::VDepParam>(pat).depth != 0)
+        if (!in_.values.is<ast::VDepParam>(pat) || in_.values.get<ast::VDepParam>(pat).depth != own_depth)
           return std::unexpected("a pack expansion that is not of a template parameter");
         auto i = in_.values.get<ast::VDepParam>(pat).index;
         return i == 0 ? std::string("XspT_E") : std::format("XspT{}_E", i - 1);
       }
       // `sizeof...(P)` of a template parameter pack: `sZ <template-param>` (§5.1.6).
-      if (in_.values.is<ast::VDepSizeofPack>(a.value) && in_.values.get<ast::VDepSizeofPack>(a.value).depth == 0) {
+      if (in_.values.is<ast::VDepSizeofPack>(a.value) && in_.values.get<ast::VDepSizeofPack>(a.value).depth == own_depth) {
         auto i = in_.values.get<ast::VDepSizeofPack>(a.value).index;
         return i == 0 ? std::string("XsZT_E") : std::format("XsZT{}_E", i - 1);
       }
       // A template parameter as an argument: an <expression>, `X T_ E` (§5.1.5.7, §5.1.6).
-      if (in_.values.is<ast::VDepParam>(a.value) && in_.values.get<ast::VDepParam>(a.value).depth == 0) {
+      if (in_.values.is<ast::VDepParam>(a.value) && in_.values.get<ast::VDepParam>(a.value).depth == own_depth) {
         auto i = in_.values.get<ast::VDepParam>(a.value).index;
         return i == 0 ? std::string("XT_E") : std::format("XT{}_E", i - 1);
       }
@@ -968,7 +988,9 @@ class Mangler {
           in_.values.is<ast::VDepConcept>(a.value) || in_.values.is<ast::VDepCall>(a.value) ||
           in_.values.is<ast::VDepMember>(a.value) || in_.values.is<ast::VDepPackIndex>(a.value) ||
           in_.values.is<ast::VDepConditional>(a.value)) {
+        const auto fold = std::exchange(gcc_fold_, a.value);
         auto e = expression(a.value);
+        gcc_fold_ = fold;
         if (!e) return e;
         return "X" + *e + "E";
       }
@@ -995,6 +1017,18 @@ class Mangler {
       }
       if (ast::is_pointer(in_, a.type) && ast::is_function(in_, ast::pointee_of(in_, a.type)))
         return function_pointer_argument(a);
+      // A null object pointer: `L <pointer type> 0 E`, as a null function pointer is. A
+      // `std::nullptr_t` argument is the `nullptr` literal, `LDnE`, which Clang writes `LDn0E`
+      // (§5.1.5.7, §5.1.6; `clang-nullptr-template-argument` in docs/compatibility.toml).
+      if (in_.values.is<ast::VNullptr>(a.value)) {
+        if (ast::is_pointer(in_, a.type)) {
+          auto t = type(a.type);
+          if (!t) return t;
+          return "L" + *t + "0E";
+        }
+        if (auto b = ast::builtin_of(in_, a.type); b && *b == ast::Builtin::nullptr_t)
+          return compatibility_ == ast::Compatibility::clang ? "LDn0E" : "LDnE";
+      }
       if (ast::is_pointer(in_, a.type) && in_.values.is<ast::VLvalue>(a.value))
         return object_pointer_argument(a, class_parameter_type && in_.same_type(a.type, *class_parameter_type));
       // A value of an enumeration type: `L <type> <value> E`, the type as any <type> is, the value
@@ -1086,10 +1120,10 @@ class Mangler {
       const auto allocation = in_.values.get<ast::VWrittenNew>(v);
       const bool array = allocation.bound != ast::ConstId::none;
       std::string out = std::string(allocation.global ? "gs" : "") + (array ? "na" : "nw");
-      if (allocation.placement != ast::ConstId::none) {
-        auto placement = expression(allocation.placement);
-        if (!placement) return placement;
-        out += *placement;
+      for (const auto placement : in_.seqs.elements(allocation.placement)) {
+        auto argument = expression(placement);
+        if (!argument) return argument;
+        out += *argument;
       }
       out += '_';
       auto allocated = allocation.allocated;
@@ -1348,6 +1382,8 @@ class Mangler {
       return result + "E";
     }
     if (in_.values.is<ast::VDepConditional>(v)) {  // `qu <expression> <expression> <expression>` (#1781)
+      if (compatibility_ == ast::Compatibility::gcc && v == gcc_fold_ && gcc_swaps_alternatives(v))
+        return gcc_swapped_conditional(v);
       std::string encoded = "qu";
       for (const ast::TemplateArg& operand : in_.seqs.elements(in_.values.get<ast::VDepConditional>(v).operands)) {
         auto e = expression(operand.value);
@@ -1384,13 +1420,26 @@ class Mangler {
       // An operator: its <operator-name> and its operands' <expression>s (§5.1.6).
       if (ast::is_operator(op.op)) {
         std::string encoded(ast::operator_mangling(op.op));
+        // `cv <type> <expression>`, `cv <type> _ <expression>* E`, `tl <type> <expression>* E` or
+        // `sc <type> <expression>`.
+        if (ast::is_type_conversion(op.op)) {
+          if (operands.empty() || operands.front().kind != ast::TemplateArgKind::type)
+            return std::unexpected("an explicit type conversion without its type");
+          auto t = type(operands.front().type);
+          if (!t) return t;
+          encoded += *t;
+          operands.erase(operands.begin());
+          if (op.op == ast::DepOp::op_construct && operands.size() != 1) encoded += '_';
+        }
         for (const ast::TemplateArg& operand : operands) {
           if (operand.kind != ast::TemplateArgKind::value) return std::unexpected("a type operand of an operator");
           auto e = expression(operand.value);
           if (!e) return e;
           encoded += *e;
         }
-        if (op.op == ast::DepOp::op_call) encoded += 'E';  // cl <expression>+ E
+        if (op.op == ast::DepOp::op_call || op.op == ast::DepOp::op_construct_list ||
+            (op.op == ast::DepOp::op_construct && operands.size() != 1))
+          encoded += 'E';  // cl <expression>+ E
         return encoded;
       }
       if (op.op == ast::DepOp::logical_not && operands.size() == 1) {
@@ -1402,6 +1451,112 @@ class Mangler {
       return std::unexpected("a dependent type-trait operation as a template argument");
     }
     return std::unexpected("a dependent operation as a template argument");
+  }
+
+  // GCC writes some dependent conditionals with the condition inverted and the alternatives
+  // swapped (docs/compatibility.toml `gcc-conditional-argument-inversion`, #209). As observed:
+  // the conditional is a whole template argument, or the false alternative of one it swaps
+  // (`gcc_fold_`); the true alternative names a variable, the false one is a compound
+  // expression, the condition is a comparison, `!`, `&&` or `||`, and no operand names a
+  // dependent member.
+  ast::ConstId gcc_fold_ = ast::ConstId::none;
+  std::optional<ast::VDepOp> operator_of(ast::ConstId v) const {
+    if (!in_.values.is<ast::VDepOp>(v)) return std::nullopt;
+    const ast::VDepOp op = in_.values.get<ast::VDepOp>(v);
+    return ast::is_operator(op.op) ? std::optional(op) : std::nullopt;
+  }
+  bool layout_query(ast::ConstId v) const {
+    if (!in_.values.is<ast::VDepOp>(v)) return false;
+    const auto op = in_.values.get<ast::VDepOp>(v).op;
+    return op == ast::DepOp::sizeof_type || op == ast::DepOp::alignof_type;
+  }
+  bool gcc_folds(ast::ConstId v) const {
+    if (in_.values.is<ast::VInt>(v) || in_.values.is<ast::VFloat>(v) || in_.values.is<ast::VEntity>(v) ||
+        in_.values.is<ast::VDepParam>(v) || layout_query(v))
+      return true;
+    const auto operands = [&](ast::SeqId<ast::TemplateArg> seq) {
+      return std::ranges::all_of(in_.seqs.elements(seq), [&](const ast::TemplateArg& a) {
+        return a.kind == ast::TemplateArgKind::value && gcc_folds(a.value);
+      });
+    };
+    if (const auto op = operator_of(v)) return op->op < ast::DepOp::op_assign && operands(op->operands);
+    if (in_.values.is<ast::VDepCall>(v)) return operands(in_.values.get<ast::VDepCall>(v).args);
+    if (in_.values.is<ast::VDepConditional>(v)) return operands(in_.values.get<ast::VDepConditional>(v).operands);
+    return false;
+  }
+  bool floating_operand(const ast::TemplateArg& a) const {
+    const ast::QualType t = in_.types.canon(ast::without_cv(in_.canonical(a.type)));
+    return in_.values.is<ast::VFloat>(a.value) ||
+           (in_.types.is<ast::TBuiltin>(t) && ast::is_floating(in_.types.get<ast::TBuiltin>(t).b));
+  }
+  // The comparison that inverts `op`'s, or none. GCC inverts `<` and its kin only on
+  // non-floating operands.
+  std::optional<ast::DepOp> inverted_comparison(const ast::VDepOp& op) const {
+    using D = ast::DepOp;
+    const bool floating = std::ranges::any_of(in_.seqs.elements(op.operands),
+                                              [&](const ast::TemplateArg& a) { return floating_operand(a); });
+    switch (op.op) {
+    case D::op_eq: return D::op_ne;
+    case D::op_ne: return D::op_eq;
+    case D::op_lt: return floating ? std::nullopt : std::optional(D::op_ge);
+    case D::op_ge: return floating ? std::nullopt : std::optional(D::op_lt);
+    case D::op_gt: return floating ? std::nullopt : std::optional(D::op_le);
+    case D::op_le: return floating ? std::nullopt : std::optional(D::op_gt);
+    default: return std::nullopt;
+    }
+  }
+  bool gcc_inverts(ast::ConstId cond) const {
+    const auto op = operator_of(cond);
+    if (!op) return false;
+    return op->op == ast::DepOp::op_not || op->op == ast::DepOp::op_and || op->op == ast::DepOp::op_or ||
+           inverted_comparison(*op).has_value();
+  }
+  bool gcc_swaps_alternatives(ast::ConstId v) const {
+    const auto operands = in_.seqs.elements(in_.values.get<ast::VDepConditional>(v).operands);
+    if (operands.size() != 3 || !gcc_folds(v) || !in_.values.is<ast::VEntity>(operands[1].value)) return false;
+    const ast::ConstId alternative = operands[2].value;
+    const bool compound = operator_of(alternative).has_value() || layout_query(alternative) || in_.values.is<ast::VDepCall>(alternative) ||
+                          (in_.values.is<ast::VDepConditional>(alternative) && gcc_swaps_alternatives(alternative));
+    return compound && gcc_inverts(operands[0].value);
+  }
+  // `!c`'s <expression>: a comparison inverted, `!` dropped, De Morgan's laws for `&&` and `||`.
+  std::expected<std::string, std::string> gcc_inverted(ast::ConstId cond, bool top) {
+    const auto op = operator_of(cond);
+    if (op && (op->op == ast::DepOp::op_and || op->op == ast::DepOp::op_or)) {
+      std::string encoded = op->op == ast::DepOp::op_and ? "oo" : "aa";
+      for (const ast::TemplateArg& operand : in_.seqs.elements(op->operands)) {
+        auto e = gcc_inverted(operand.value, /*top=*/false);
+        if (!e) return e;
+        encoded += *e;
+      }
+      return encoded;
+    }
+    if (op && op->op == ast::DepOp::op_not) return expression(in_.seqs.at(op->operands, 0).value);
+    if (auto inverse = op ? inverted_comparison(*op) : std::nullopt) {
+      std::string encoded(ast::operator_mangling(*inverse));
+      for (const ast::TemplateArg& operand : in_.seqs.elements(op->operands)) {
+        auto e = expression(operand.value);
+        if (!e) return e;
+        encoded += *e;
+      }
+      return encoded;
+    }
+    if (top) return std::unexpected("a condition GCC does not invert");
+    auto e = expression(cond);
+    if (!e) return e;
+    return "nt" + *e;
+  }
+  std::expected<std::string, std::string> gcc_swapped_conditional(ast::ConstId v) {
+    const auto operands = in_.seqs.elements(in_.values.get<ast::VDepConditional>(v).operands);
+    const auto fold = std::exchange(gcc_fold_, ast::ConstId::none);
+    auto cond = gcc_inverted(operands[0].value, /*top=*/true);
+    gcc_fold_ = operands[2].value;
+    auto f = cond ? expression(operands[2].value) : cond;
+    gcc_fold_ = ast::ConstId::none;
+    auto t = f ? expression(operands[1].value) : f;
+    gcc_fold_ = fold;
+    if (!t) return t;
+    return "qu" + *cond + *f + *t;
   }
 
   std::string unresolved_qualifier(ast::EntityId scope, bool qualified, bool global) {

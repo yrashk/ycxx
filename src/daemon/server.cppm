@@ -624,6 +624,10 @@ class Server {
         return;
       }
     }
+    if (r.dry_run && (r.watch || r.trace || r.probe_toolchain)) {
+      send(fd, Kind::project_build_done, ProjectBuildDone{1, {}, {"invalid dry-run options"}, 0});
+      return;
+    }
     auto& sess = session();
     auto mode = compile::Trace::off;
     if (r.trace) mode = r.trace_live ? compile::Trace::live : r.trace_values ? compile::Trace::values : compile::Trace::events;
@@ -661,9 +665,18 @@ class Server {
     auto tick = [&] {
       if (traced && !cancelled()) traced->pump(), traced->flush_client();
     };
-    auto report = build_->run(*cwd, r.target, r.tool_path, r.watch, r.probe_toolchain,
-                              refresh, cancelled, apply, publish, tick, traced ? traced->tracer() : nullptr,
-                              native_target);
+    std::function<void(build::BuildPhase)> progress;
+    auto phase = build::BuildPhase::checking;
+    if (r.progress) progress = [&](build::BuildPhase next) {
+      if (phase != next && !cancelled()) {
+        phase = next;
+        send(fd, Kind::project_build_progress, ProjectBuildProgress{phase});
+      }
+    };
+    auto report = r.dry_run ? build_->preview(*cwd, r.target, r.tool_path, refresh, publish, native_target)
+                           : build_->run(*cwd, r.target, r.tool_path, r.watch, r.probe_toolchain,
+                                         refresh, cancelled, apply, publish, tick, traced ? traced->tracer() : nullptr,
+                                         native_target, progress);
     if (watched && report.watch_stamp) watched->stamp = *report.watch_stamp;
     if (traced) {
       traced->finish();
@@ -671,7 +684,9 @@ class Server {
     }
     if (!cancelled()) send(fd, Kind::project_build_done, ProjectBuildDone{
         report.status, std::move(report.output), std::move(report.diagnostics), report.actions_executed,
-        started_at.value_or(0), std::move(watched)});
+        started_at.value_or(0), std::move(watched), std::move(report.planning_diagnostic),
+        std::move(report.action_diagnostic), report.queries_executed, report.outputs_published,
+        std::move(report.preview)});
   }
 
   void serve_compile(int fd, const compile::Request& r) {
@@ -932,10 +947,13 @@ class Server {
         stats_.validated += d.report.validated;
         stats_.last_executed = d.report.executed;
       }
-      const auto editor_path = [&](const std::string& name) {
+      const auto absolute_path = [&](const std::string& name) {
         auto path = std::filesystem::path(name);
         if (path.is_relative()) path = std::filesystem::path(c.request.cwd) / path;
-        const auto absolute = path.lexically_normal().generic_string<char>();
+        return path.lexically_normal().generic_string<char>();
+      };
+      const auto editor_path = [&](const std::string& name) {
+        const auto absolute = absolute_path(name);
         if (absolute == c.real || canonical(absolute) == c.real) return *c.path;
         return absolute;
       };
@@ -963,7 +981,17 @@ class Server {
           else x.message += "\nnote: " + note.text;
         }
         if (!m.help.empty()) x.message += "\nhelp: " + m.help;
-        if (m.insertion) x.message += "\nhelp: insert '" + m.insertion->text + "'";
+        if (const auto& edit = m.insertion) {
+          x.message += "\nhelp: insert '" + edit->text + "'";
+          const auto compiled = spelled.find(absolute_path(edit->file));
+          auto target = editor_path(edit->file);
+          const auto editor_buffer = open.find(target);
+          // The diagnosed spelling selects the buffer read by the engine. A remembered build
+          // command can select an unopened alias and read disk instead. The versioned edit is
+          // valid only if this compiler buffer and the proposed editor target have equal text.
+          if (compiled != spelled.end() && editor_buffer != open.end() && compiled->second == editor_buffer->second)
+            x.insertion = lsp::DiagnosticInsertion{std::move(target), edit->at.line, edit->utf16_column, edit->text};
+        }
         publish(std::move(x));
       }
       // Request-level failures that have no compiler diagnostic value.

@@ -239,7 +239,7 @@ with tempfile.TemporaryDirectory() as directory:
     denied = write("capability_denied.cpp", capability_source.replace("&checked_read, Twice", "&checked_read, Empty"))
     syntax(denied, error="effect bound of 'read_store' exceeds the caller's declared bound")
     syntax(write("capability_over_budget.cpp", capability_source.replace("&checked_read, Twice", "&checked_read, Once")),
-           error="exceeds its usage grade of 1")
+           error="contract allows at most 1 use of effect")
     syntax(write("capability_after_release.cpp", capability_source.replace(
         "  return value != 42;", "  int again = checked_read(authority);\n  return again != 42;")),
         error="affine resource 'authority' may already have been consumed")
@@ -385,7 +385,7 @@ with tempfile.TemporaryDirectory() as directory:
                  "contract<Empty>{}]] int checked")),
            error="effect bound of 'write' exceeds the caller's declared bound")
     syntax(write("direct_handler_twice.cpp", checked_handler_source.replace("result += inner.perform(n);",
-                 "result += inner.perform(n) + inner.perform(n);")), error="exceeds its usage grade of 1")
+                 "result += inner.perform(n) + inner.perform(n);")), error="contract allows at most 1 use of effect")
     syntax(write("direct_handler_escape.cpp", checked_handler_source.replace("int result = outer.perform(n);",
                  "auto& alias = outer; int result = outer.perform(n);")),
            error="a checked scoped handler cannot escape its local perform calls")
@@ -583,6 +583,14 @@ with tempfile.TemporaryDirectory() as directory:
                 subprocess.run([compiler, "ctl", "shutdown"], cwd=root, env=cache_env, capture_output=True, timeout=10)
 
     darwin = [*base, "--no-daemon", "--target=arm64-apple-darwin"]
+    explicit_archive = root / "explicit.a"
+    explicit_archive.write_bytes(b"!<arch>\n")
+    unavailable_output = root / "unsupported-checked-link"
+    mode_error = "checked policy verification is unavailable for explicit archive inputs"
+    unavailable = invoke([*darwin, *sources, explicit_archive, "-o", unavailable_output], error=mode_error)
+    assert unavailable.count(mode_error) == 1, unavailable
+    assert "checked links accept source files or ordinary objects" in unavailable and not unavailable_output.exists()
+
     verify_effect_tag_exports(darwin, "darwin", sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64"))
     verify_effect_tag_exports([*base, "--no-daemon", "--target=x86_64-linux-gnu", "-nostdlib"], "linux",
                               sys.platform.startswith("linux") and platform.machine() == "x86_64")
@@ -809,6 +817,8 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([executable], check=True, timeout=10)
         diagnostic = link(obj_entry, obj_trusted, obj_leaf, error="conflicts with a verified bound")
         assert obj_trusted.name in diagnostic and obj_leaf.name in diagnostic, diagnostic
+        diagnostic = link(obj_entry, obj_trusted, obj_stage, obj_leaf, error="conflicts with a verified bound")
+        assert f"'{obj_stage}' records a verified effect bound for the same symbol" in diagnostic, diagnostic
         other_trust = write("other_trust.cpp", """\
             #include "effects.hpp"
             int extra_read(int n) noexcept { return adapter(n); }

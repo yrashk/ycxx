@@ -5,7 +5,9 @@
 // - the target's macros, generated from `ast::Target` (the source of layout), and checked against
 //   Clang's for the same target by tests/own/pp/predefined-target.pp.cpp;
 // - a feature-test macro only for a feature ycxx implements (`feature_macros`, which a slice that
-//   completes a feature updates, as it updates the README's Status).
+//   completes a feature updates, as it updates the README's Status);
+// - `__cpp_exceptions`, which the draft's table does not list, where the flip rule of #2050 holds
+//   (`exceptions_macro`).
 // `__LINE__`, `__FILE__`, `__DATE__`, `__TIME__` and `__COUNTER__` are dynamic (:unit).
 export module ycxx.pp:predefined;
 
@@ -323,8 +325,16 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
 
 export namespace ycxx::pp {
 
+// `__cpp_exceptions` 199711L, as GCC and Clang define it, on a target whose header matrix and driver
+// suite pass at least as much with it as without, in a unit with exceptions (#2050): Linux. arm64
+// Darwin waits for its landing pads (#1930). Every -fcompat mode has the same value.
+bool exceptions_macro(const ast::Target& t, bool exceptions) {
+  return exceptions && t.operating_system == ast::OperatingSystem::linux_;
+}
+
 // The text of `<built-in>` for a language mode and target.
-std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast::Compatibility compatibility) {
+std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast::Compatibility compatibility,
+                            bool exceptions) {
   std::string s;
   auto def = [&](std::string_view name, auto value) { s += std::format("#define {} {}\n", name, value); };
   def("__ycxx__", 1);
@@ -376,6 +386,7 @@ std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast
   if (ast::supports_extended_float(Builtin::float64, compatibility) && t.has(Builtin::float64))
     def("__STDCPP_FLOAT64_T__", 1);
   for (const FeatureMacro& m : feature_macros) def(m.name, m.value);
+  if (exceptions_macro(t, exceptions)) def("__cpp_exceptions", "199711L");
   return s + target_macros(t, compatibility);
 }
 

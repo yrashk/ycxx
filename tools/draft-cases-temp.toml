@@ -18,16 +18,64 @@ fingerprint = "b75fac2079cd44f6"
 reason = "The hiding member causes a type error in the instantiated declaration."
 errors = [9]
 
+["temp.dep.type-5"]
+fingerprint = "f06053398864b2eb"
+reason = "Instantiate both member functions with calls, check the unambiguous base in a constant expression, and mark the error at the ambiguous access."
+replace = [
+  {from = "// finds A::m in the template definition context\n  int g()", to = "//! error: finds both A::m and B::m\n  constexpr int g()"},
+  {from = '''template int C<B>::f();         //! error: finds both A::m and B::m
+template int C<B>::g();         // OK, transformation to class member access syntax
+                                // does not occur in the template definition context; see''', to = '''static_assert(C<B>{{3}, {7}}.g() == 3);
+
+int ambiguous(C<B>& value) { return value.f(); }'''},
+]
+
+["temp.dep.general-1"]
+fingerprint = "49b737fbd163d450"
+reason = "Supply the dependent base, check the nested type, and run the increment through a dependent pointer."
+kind = 'run'
+prepend = '''
+template<class> struct B {
+  static constexpr int i = 2;
+  int j;
+};
+'''
+append = '''
+
+struct HasA { using A = int; };
+static_assert(__is_same(decltype(X<HasA>::pa), int*));
+
+int main() {
+  X<HasA> x{};
+  B<HasA> b{3};
+  x.f(&b);
+  return b.j == 4 ? 0 : 1;
+}
+'''
+
 ["temp.spec.general-3"]
 fingerprint = "3d997c4f27d4475c"
 reason = "Instantiation makes the static data member's declaration ill-formed."
 errors = [2]
+
+["temp.res.general-7"]
+fingerprint = "588acae71819bd8b"
+skip = 'ill-formed, no diagnostic required: the example illustrates optional diagnostics before template instantiation under [temp.res.general]/6.'
 
 ["temp.mem.func-1"]
 fingerprint = "3a567cb7d564c168"
 reason = "Declare the ordinary error-reporting function used by the example."
 prepend = "void error(const char*);\n"
 errors = [28]
+
+["temp.dep.candidate-2"]
+fingerprint = "72b89b83eac0ac41"
+reason = 'Build Std before M, whose dependent call finds swap in the instantiation context.'
+translation_units = [
+  { blocks = [1], module = 'Std' },
+  { blocks = [2], module = 'M' },
+]
+xfail = 'Named module compilation is unsupported (#319).'
 
 ["temp.mem.func-2"]
 fingerprint = "0c7daaa0e27bb602"
@@ -74,6 +122,34 @@ void use_explicit_alias() { f<Vec>(v); }
 '''
 errors = [11, 17]
 
+["temp.dep.candidate-1"]
+fingerprint = "7727b10bf20dca90"
+reason = 'Build both module interfaces with the draft headers and check lookup in the definition context.'
+translation_units = [
+  { blocks = [1], header = 'X.h' },
+  { blocks = [2], header = 'G.h' },
+  { blocks = [3], module = 'M1', replace = [
+    { from = '#include "X.h"', to = '#include "temp.dep.candidate-1.X.h"' },
+    { from = '#include "G.h"', to = '#include "temp.dep.candidate-1.G.h"' },
+  ] },
+  { blocks = [4], module = 'M2', replace = [
+    { from = '#include "X.h"', to = '#include "temp.dep.candidate-1.X.h"' },
+  ] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
+["temp.dep.candidate-3"]
+fingerprint = "e043567e3e152f5a"
+reason = 'Build F before its importer, which includes the operator declaration used during instantiation.'
+translation_units = [
+  { blocks = [1], header = 'X.h' },
+  { blocks = [2], module = 'F' },
+  { blocks = [3], module = 'M', replace = [
+    { from = '#include "X.h"', to = '#include "temp.dep.candidate-3.X.h"' },
+  ] },
+]
+xfail = 'Named module compilation is unsupported (#319).'
+
 ["temp.pre-1"]
 fingerprint = "09b9bdcfd08764b6"
 reason = "Define the matrix and imaginary literal and check all three static member templates."
@@ -113,17 +189,106 @@ reason = "Put the illustrative overload call in a function."
 replace = [{from = "\nf('a');", to = "\nvoid verify() {\nf('a');"}]
 append = "}\n"
 
+["temp.constr.atomic-3"]
+fingerprint = "1894024454e4e407"
+reason = "Require the diagnostic at the non-bool constraint and check that explicitly converting it to bool is accepted."
+prepend = "// XFAIL: clang Clang 23 accepts the call without checking the non-bool constraint #2246\n"
+errors = [9]
+append = '''
+
+template<typename T> requires (bool(S<T>{}))
+void control(T);
+void control(int);
+void check_bool_constraint() { control(0); }
+'''
+
+["temp.constr.order-1"]
+fingerprint = "9589fa332020798a"
+reason = "Check strict subsumption in both overload pairs and self-subsumption of the repeated normalized constraints."
+source = '''
+template<class T> concept A = requires(T t) { t.a(); };
+template<class T> concept B = requires(T t) { t.b(); };
+template<class T> concept Both = A<T> && B<T>;
+template<class T> concept Either = A<T> || B<T>;
+template<class T> concept Guard = requires(T t) { t.guard(); };
+
+struct HasA { void a(); };
+struct HasB { void b(); };
+struct HasBoth { void a(); void b(); };
+struct GuardedA { void a(); void guard(); };
+struct GuardedB { void b(); void guard(); };
+struct GuardedBoth { void a(); void b(); void guard(); };
+
+template<A T> constexpr int conjunction(T) { return 1; }
+template<Both T> constexpr int conjunction(T) { return 2; }
+
+template<Either T> constexpr int disjunction(T) { return 1; }
+template<A T> constexpr int disjunction(T) { return 2; }
+
+// The stricter overload must win while both are viable.
+static_assert(conjunction(HasBoth{}) == 2);
+static_assert(disjunction(HasBoth{}) == 2);
+static_assert(conjunction(HasA{}) == 1);
+static_assert(disjunction(HasB{}) == 1);
+
+// An unrelated guard makes the relation strict. The repeated constraint
+// must still match its own atoms in each branch of the normal form.
+template<Both T> constexpr int repeat_both(T) { return 1; }
+template<class T> requires (Both<T> && Guard<T>)
+constexpr int repeat_both(T) { return 2; }
+
+template<Either T> constexpr int repeat_either(T) { return 1; }
+template<class T> requires (Either<T> && Guard<T>)
+constexpr int repeat_either(T) { return 2; }
+
+static_assert(repeat_both(HasBoth{}) == 1);
+static_assert(repeat_both(GuardedBoth{}) == 2);
+static_assert(repeat_either(HasA{}) == 1);
+static_assert(repeat_either(GuardedA{}) == 2);
+static_assert(repeat_either(GuardedB{}) == 2);
+'''
+
 ["temp.constr.order-2"]
 fingerprint = "2da39d6686d0735e"
 reason = "Put the illustrative calls in a function."
 replace = [{from = "\nf(0);", to = "\nvoid verify() {\nf(0);"}]
 append = "}\n"
 
+["temp.constr.order-3"]
+fingerprint = "b1eb81c85c34f38b"
+reason = "Run the illustrative call and check the return value of the overload named by the pinned example."
+kind = "run"
+xfail = "The example expects overload 1, but the constraints do not share a subsuming atom and the call is ambiguous #2246."
+prepend = '''
+// XFAIL: clang Clang 23 diagnoses an ambiguous call #2246
+// XFAIL: gcc GCC 16 lacks concept template parameters #2246
+'''
+replace = [
+  {from = "f(S<A, int>{});                 // ok, select #1 because #2 is not eligible for subsumption", to = "int main() {\n  // The example selects #1 because #2 is not eligible for subsumption.\n  return f(S<A, int>{}) == 42 ? 0 : 1;\n}"},
+]
+
 ["temp.variadic-2"]
 fingerprint = "7602604bd3402707"
 reason = "Put the three pack-deduction calls in a function."
 replace = [{from = "\nf();", to = "\nvoid verify() {\nf();"}]
 append = "}\n"
+
+["temp.variadic-3"]
+fingerprint = "986e6977beb39b55"
+reason = "Provide bar, invoke the closure, and check zero and one captured arguments separately."
+kind = "run"
+prepend = '''
+int observed = -1;
+void bar() { observed = 0; }
+void bar(int value) { observed = value; }
+
+'''
+replace = [
+  {from = "\n    };", to = "\n    }();"},
+  {from = "\nfoo();", to = "\nint main() {\n    foo();"},
+  {from = "\nfoo(1);", to = "\n    if (observed != 0) return 1;\n    foo(1);"},
+]
+append = "    return observed != 1;\n}\n"
 
 ["temp.deduct.partial-1"]
 fingerprint = "e002cf0580d19a74"
@@ -148,10 +313,192 @@ fingerprint = "b3997cbcdcae8e5d"
 reason = "Forward-declare the array template and complex type used by references."
 prepend = "template<class> struct Array;\nstruct dcomplex;\n"
 
+["temp.variadic-6"]
+fingerprint = "27235b8c3c89bffe"
+reason = "Require the three pack diagnostics, instantiate the unexpanded-pack case, and check the valid zip and nested expansion."
+xfail = 'the zip requires a member class template (#340)'
+prepend = '''
+template<class... T> constexpr int f(const T*...) { return 0; }
+template<class... T> constexpr int f(T... values) { return (0 + ... + values); }
+template<class... T> constexpr int h(T... values) { return (0 + ... + values); }
+
+'''
+replace = [
+  { from = "    f(5 ...);                               // error: pattern does not contain any packs\n", to = '' },
+  { from = "    f(args);                                // error: pack ``args'' is not expanded", to = '    f(args);' },
+]
+append = '''
+
+static_assert(__is_same(T1, Tuple<Pair<short, unsigned short>, Pair<int, unsigned>>));
+
+template<class... Args>
+constexpr int valid_expansions(Args... args) {
+  f(const_cast<const Args*>(&args)...);
+  return f(h(args...) + args ...);
+}
+static_assert(valid_expansions(1, 2) == 9);
+
+void instantiate_pack() { g(1); }
+// A diagnostic for the packless pattern is required in this non-template context.
+void packless_pattern() { f(5 ...); }
+'''
+errors = [10, 22, 38]
+
+["temp.variadic-8"]
+fingerprint = "8300485bb881a7fe"
+reason = "Keep the explicit empty-pack instantiation and verify that x remains a variable of the instantiated class type."
+replace = [{ from = 'X<T...> x(values...);', to = "X<T...> x(values...);\n  static_assert(__is_same(decltype(x), X<T...>));" }]
+["temp.deduct.general-11"]
+fingerprint = "e40cbfa4c0379000"
+reason = "Use a distinguishable fallback to check that a nonclass qualifier discards the candidate, with a valid nested type as a control."
+prepend = '''
+template<class T> long f(...);
+struct HasB { using B = int; };
+'''
+replace = [{ from = 'int i = f<int>(0);', to = 'static_assert(__is_same(decltype(f<int>(0)), long));' }]
+append = 'static_assert(__is_same(decltype(f<HasB>(0)), int));'
+
+["temp.deduct.general-12"]
+fingerprint = "37c503d7ca290687"
+reason = "Check that each invalid member substitution discards its candidate and keep the draft's bare dependent template name."
+xfail = 'the bare dependent template argument name T::TT is rejected before substitution (#2337)'
+prepend = '''
+// XFAIL: gcc GCC 16 rejects the bare dependent template argument name T::TT at the declaration (#2337)
+// XFAIL: clang Clang 23 rejects the bare dependent template argument name T::TT at the declaration (#2337)
+template<class T> int f(...);
+template<class T> int g(...);
+template<class T> int h(...);
+
+struct HasMembers {
+  using Y = int;
+  static constexpr int N = 1;
+  template<class T> struct TT {};
+};
+'''
+replace = [
+  { from = 'f<A>(0);', to = 'static_assert(__is_same(decltype(f<A>(0)), int));' },
+  { from = 'f<B>(0);', to = 'static_assert(__is_same(decltype(f<B>(0)), int));' },
+  { from = 'g<C>(0);', to = 'static_assert(__is_same(decltype(g<C>(0)), int));' },
+  { from = 'h<D>(0);', to = 'static_assert(__is_same(decltype(h<D>(0)), int));' },
+]
+append = '''
+static_assert(__is_same(decltype(f<HasMembers>(0)), void));
+static_assert(__is_same(decltype(g<HasMembers>(0)), void));
+static_assert(__is_same(decltype(h<HasMembers>(0)), void));
+'''
+
+["temp.deduct.general-13"]
+fingerprint = "ff018303c6d4d772"
+reason = "Observe the fallback for a nonclass member-pointer owner and the original candidate for a class owner."
+prepend = '''
+template<class T> long f(...);
+struct Owner {};
+'''
+replace = [{ from = 'int i = f<int>(0);', to = 'static_assert(__is_same(decltype(f<int>(0)), long));' }]
+append = 'static_assert(__is_same(decltype(f<Owner>(0)), int));'
+
+["temp.deduct.general-14"]
+fingerprint = "ab73e820a6a7eda7"
+reason = "Observe the fallback for the nonstructural class and the original candidate for a public aggregate and an integer."
+prepend = '''
+template<class T> long f(...);
+struct Public { int m; };
+'''
+replace = [{ from = 'int i0 = f<X>(0);', to = 'static_assert(__is_same(decltype(f<X>(0)), long));' }]
+append = '''
+static_assert(__is_same(decltype(f<Public>(0)), int));
+static_assert(__is_same(decltype(f<int>(0)), int));
+'''
+
 ["temp.deduct.general-1"]
 fingerprint = "6084c7c8e8c951b7"
 reason = "Supply the declarations that the example's deduction calls refer to."
 prepend = "template<class> struct Array;\nstruct dcomplex;\ntemplate<class T> void sort(Array<T>&);\ntemplate<class U, class V> U convert(V);\n"
+
+["temp.deduct.general-2"]
+fingerprint = "20bd37ef7f450999"
+reason = "Substitute the written function type, check its adjusted pointer type, and invoke the callback."
+source = '''
+#include <type_traits>
+
+template<class T>
+constexpr int invoke(T callback) {
+  static_assert(std::is_same_v<decltype(callback), void (*)(int, int*)>);
+  int value = 0;
+  callback(7, &value);
+  return value;
+}
+
+constexpr void write(const int value, int data[5]) {
+  data[0] = value;
+}
+
+using Adjusted = int (*)(void (*)(int, int*));
+static_assert(std::is_same_v<decltype(&invoke<void(const int, int[5])>), Adjusted>);
+static_assert(invoke<void(const int, int[5])>(write) == 7);
+'''
+
+["temp.deduct.type-2"]
+fingerprint = "ffa8bd9d293d04d1"
+reason = "Check the three prose patterns independently, including explicit controls and deduction from the separate A<T> parameter."
+
+[["temp.deduct.type-2".parts]]
+source = '''
+template<class T>
+struct A {
+  template<class U> struct B {};
+};
+
+template<class U, class T>
+void select(typename A<T>::template B<U>);
+
+template<class T = int, class U>
+void default_outer(typename A<T>::template B<U>);
+
+void check(A<int>::B<long> value) {
+  select<long, int>(value);
+  select<long>(value);  //! error
+  default_outer<int, long>(value);
+  default_outer(value);  //! error
+}
+'''
+
+[["temp.deduct.type-2".parts]]
+source = '''
+template<int N>
+struct A {
+  template<class T> struct X {};
+};
+
+template<class T, int I, int J>
+void select(typename A<I + J>::template X<T>);
+
+template<int I = 1, int J = 2, class T>
+void default_numbers(typename A<I + J>::template X<T>);
+
+void check(A<3>::X<int> value) {
+  select<int, 1, 2>(value);
+  select<int>(value);  //! error
+  default_numbers<1, 2, int>(value);
+  default_numbers(value);  //! error
+}
+'''
+
+[["temp.deduct.type-2".parts]]
+source = '''
+#include <type_traits>
+
+template<class T>
+struct A {
+  using B = T;
+};
+
+template<class T>
+T select(typename A<T>::B, A<T>);
+
+static_assert(std::is_same_v<decltype(select(4L, A<int>{})), int>);
+static_assert(std::is_same_v<decltype(select(4, A<long>{})), long>);
+'''
 
 ["temp.type-1"]
 fingerprint = "79151b69303c6fe7"
@@ -183,3 +530,30 @@ int main() {
 units = [
   {blocks = [2], append = "extern int second;\ntemplate<class T> void f(T) { ++second; }\n"},
 ]
+
+["temp.over.link-2"]
+fingerprint = "3747bcefc67a5631"
+reason = "Supply A and call both specializations through function pointers with their distinct return types."
+kind = "run"
+prepend = "template<int> struct A { int value; };\n\n"
+replace = [
+  {from = "A<K+L> f(A<K>, A<L>);", to = "A<K+L> f(A<K>, A<L>) { return {11}; }"},
+  {from = "A<I-J> f(A<I>, A<J>);", to = "A<I-J> f(A<I>, A<J>) { return {22}; }"},
+]
+append = '''
+
+int main() {
+  A<7> (*add)(A<5>, A<2>) = &f<5, 2>;
+  A<3> (*subtract)(A<5>, A<2>) = &f<5, 2>;
+  return add({}, {}).value != 11 || subtract({}, {}).value != 22;
+}
+'''
+
+["temp.over.link-4"]
+fingerprint = "cf668383f37bb111"
+reason = "Define both members and instantiate the class so merging the written constraints would produce a duplicate definition."
+replace = [
+  {from = "f() requires C<42>;", to = "f() requires C<42> {}"},
+  {from = "f() requires true;", to = "f() requires true {}"},
+]
+append = "\nA<int> instance;\n"

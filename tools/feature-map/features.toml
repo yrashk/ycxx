@@ -632,7 +632,11 @@ clauses = ['class.copy.elision', 'dcl.init.general', 'stmt.return']
 std = 'C++17'
 ftm = '__cpp_guaranteed_copy_elision'
 status = 'done'
-note = 'Direct automatic class initialization from a nonthrowing conditional or comma expression uses the destination object and cleans up the selected temporaries in order (#740). Explicit class returns select a written move constructor from eligible named locals and parameters (#749).'
+note = 'Direct automatic class initialization from a nonthrowing conditional or comma expression uses the destination object and cleans up the selected temporaries in order (#740). Explicit and deduced class results returned by value select a written move constructor from eligible named locals and parameters (#749, #2359).'
+coverage_tests = [
+  'own/classes/implicit-move-return/deduced-class-result.run.cpp',
+  'own/classes/implicit-move-return/deduced-class-result.reject.cpp',
+]
 probe = '''
 struct N { int v; N(int x) : v(x) {} N(const N&) = delete; N(N&&) = delete; };
 N make() { return N(7); }
@@ -653,6 +657,7 @@ coverage_tests = [
   'own/static-locals/dtor-order.run.cpp',
   'own/static-locals/inline.run.cpp',
   'own/static-locals/mixed.run.cpp',
+  'own/static-locals/constexpr-static-address.run.cpp',
 ]
 probe = '''
 int calls = 0;
@@ -660,7 +665,7 @@ int init() { return ++calls; }
 int get() { static int v = init(); return v; }
 int main() { get(); return (get() == 1 && calls == 1) ? 0 : 1; }
 '''
-issues = [124, 372]
+issues = [124, 372, 374]
 note = "inline functions' statics are per unit; the guard is always called"
 
 [[feature]]
@@ -698,6 +703,13 @@ thread_local int t = 3;
 int main() { return t == 3 ? 0 : 1; }
 '''
 issues = [292, 73]
+coverage_tests = [
+  'own/thread-local/namespace-initialization.run.cpp',
+  'own/thread-local/block-initialization.run.cpp',
+  'own/thread-local/static-member.run.cpp',
+  'own/thread-local/extern-redeclaration.run.cpp',
+]
+note = 'Source declarations are rejected before thread storage is lowered. Cases cover namespace and block initialization, static data members, and extern redeclarations.'
 
 [[feature]]
 id = 'basic-new-delete'
@@ -728,8 +740,14 @@ clauses = ['basic.stc.dynamic.allocation', 'expr.new']
 std = 'C++17'
 ftm = '__cpp_aligned_new'
 detect = '\balign_val_t\b'
-status = 'missing'
-note = 'The usual aligned scalar signatures support explicit calls. This probe requires alignment-aware new expressions and storage.'
+status = 'partial'
+coverage_tests = [
+  'own/aligned-allocation/explicit-scalar.run.cpp',
+  'own/aligned-allocation/explicit-array.run.cpp',
+  'own/aligned-allocation/over-aligned-scalar.run.cpp',
+  'own/aligned-allocation/over-aligned-array.run.cpp',
+]
+note = 'Explicit aligned scalar and array allocation and deletion work through the global overloads. Over-aligned class storage and alignment-aware new expressions remain open.'
 probe = '''
 struct alignas(64) A { char c; };
 int main() { A* a = new A; bool ok = (reinterpret_cast<unsigned long>(a) % 64) == 0; delete a; return ok ? 0 : 1; }
@@ -761,6 +779,10 @@ std = 'C++20'
 ftm = '__cpp_impl_destroying_delete'
 detect = '\bdestroying_delete\b'
 status = 'missing'
+note = 'cases exercise class destroying delete selection, destructor ordering, sized deallocation, and explicitly global delete'
+coverage_tests = ['own/destroying-delete/selection.run.cpp',
+                  'own/destroying-delete/sized.run.cpp',
+                  'own/destroying-delete/qualified-global.run.cpp']
 issues = [293]
 
 # --- Expressions -----------------------------------------------------------------------------------
@@ -808,7 +830,15 @@ group = 'expr'
 clauses = ['expr.dynamic.cast', 'expr.typeid']
 std = 'C++98'
 detect = '\b(?:dynamic_cast|typeid)\b'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/rtti/dynamic-pointer-upcast.run.cpp',
+  'own/rtti/dynamic-reference-upcast.run.cpp',
+  'own/rtti/dynamic-reference-upcast.reject.cpp',
+  'own/rtti/runtime-downcast.run.cpp',
+  'own/rtti/polymorphic-typeid.run.cpp',
+]
+note = 'Pointer and reference upcasts work for accessible unambiguous nonvirtual bases. Linux x86-64 supports some borrowed-pointer RTTI profiles. Standalone runtime downcasts and polymorphic typeid remain unsupported.'
 probe = '''
 struct B { virtual ~B() {} }; struct D : B {};
 int main() { D d; B* b = &d; return dynamic_cast<D*>(b) == &d ? 0 : 1; }
@@ -911,7 +941,7 @@ std = 'C++23'
 ftm = '__cpp_multidimensional_subscript'
 detect = '\boperator\s*\[\s*\]\s*\([^()]*,'
 status = 'done'
-note = "A class object's `operator[]` takes the expression-list, with pack expansions, in templates, `noexcept` and `decltype` (#296). The built-in operator takes one index; `-fcompat=gcc` reads a top-level comma as a comma expression with a warning. Braced arguments of member calls are #1786; packs in constraint symbols are #1789."
+note = "A class object's `operator[]` takes the expression-list, with pack expansions, in templates, `noexcept` and `decltype` (#296). The built-in operator takes one index; `-fcompat=gcc` reads a top-level comma as a comma expression with a warning. A braced argument of a class's `operator[]` is ranked as for any member call (#1786); packs in constraint symbols are #1789."
 probe = '''
 struct M { int operator[](int i, int j) const { return i * 10 + j; } };
 int main() { M m; return m[1, 2] == 12 ? 0 : 1; }
@@ -954,14 +984,25 @@ status = 'partial'
 note = 'Closures can be called in declaration-scope static_assert conditions, non-template namespace function defaults and non-template member defaults written inside ordinary classes (#2201, #2210, #2236). Constant evaluation supports explicit copy captures of supported trivial records and captureless reads of enclosing constants in non-odr-uses (#1694, #1447). Other default contexts remain partial (#338).'
 issues = [338]
 coverage_tests = [
+  'own/lambda/sort-comparator.run.cpp',
+  'own/lambda/dependent-parameter-record-value.run.cpp',
+  'own/lambda/dependent-parameter-record-reference.reject.cpp',
+  'own/lambda/front-attributes.accept.cpp',
   'own/lambda/p2-capture-ref.run.cpp',
   'own/lambda/constexpr-record-copy-capture.accept.cpp',
+                  'own/lambda-capture-consteval/returned-closure.run.cpp',
+                  'draft/expr/expr.prim.lambda.closure-4.reject.cpp',
   'own/lambda-declarations/static-assert.accept.cpp',
   'own/lambda-declarations/static-assert.reject.cpp',
   'own/default-args/namespace-lambda.run.cpp',
   'own/default-args/namespace-lambda-capture.reject.cpp',
+  'draft/expr/expr.prim.lambda.capture-5.run.cpp',
   'own/default-args/member-lambda.run.cpp',
   'own/default-args/member-lambda-capture.reject.cpp',
+  'own/lambda/generic-parameter-forms.run.cpp',
+  'own/explicit-object/lambda-call.run.cpp',
+  'own/consteval/if-consteval-template-closure/captured-lambda-reference.run.cpp',
+  'own/lambda/block-using-enum.run.cpp',
 ]
 probe = '''
 int main() { int k = 2; int s = 0; [&] { ++s; }(); return ([k](int x) { return x + k; }(1) == 3 && s == 1) ? 0 : 1; }
@@ -1013,6 +1054,7 @@ coverage_tests = [
   'own/lambda/p3-constexpr-capture.run.cpp',
   'own/lambda/p3-constexpr-function-template.run.cpp',
   'own/lambda/p3-constexpr-not-constant.reject.cpp',
+  'own/lambda/constexpr-capture-chain.accept.cpp',
 ]
 note = 'not captures by reference in constant evaluation, nor consteval lambdas'
 issues = [262, 350]
@@ -1046,9 +1088,10 @@ status = 'partial'
 coverage_tests = [
   'own/lambda/p3-template-lambda.run.cpp',
   'own/lambda/p3-template-explicit-args.run.cpp',
+  'own/lambda/p3-dependent-template-defaults.run.cpp',
   'own/lambda/p3-review-requires.run.cpp',
 ]
-note = 'not yet explicit template arguments or requires-clauses'
+note = 'Explicit call operators and dependent template defaults are covered. Generic lambda requires-clauses remain a gap.'
 issues = [347, 350]
 probe = '''
 int main() { auto f = []<class T>(T x) { return sizeof(T) + x; }; return f(0) == sizeof(int) ? 0 : 1; }
@@ -1085,11 +1128,13 @@ ftm = '__cpp_init_captures'
 detect = '(?:^|[=(,{;:?!]|\breturn)\s*\[[^\[\]]*\.\.\.[^\[\]]*\]\s*[({<m]'
 status = 'partial'
 coverage_tests = [
+  'draft/expr/expr.prim.lambda.capture-13.run.cpp',
+  'draft/temp/temp.variadic-3.run.cpp',
   'own/lambda/p3-impl-packs.run.cpp',
   'own/lambda/p3-impl-pack-capture.reject.cpp',
   'own/feature-map/lambda-init-capture-pack.run.cpp',
 ]
-note = '`[xs...]`; not yet init-capture packs `[...ys = xs]`'
+note = 'Simple pack captures and init-capture packs by copy and reference, including empty expansions.'
 issues = [350]
 probe = '''
 template<class... T> int sum(T... t) { auto f = [...u = t] { return (0 + ... + u); }; return f(); }
@@ -1130,7 +1175,8 @@ int main() { int s = 0; for (int i = 0; i < 5; ++i) { if (i == 3) continue; s +=
 '''
 status = 'partial'
 issues = [477]
-note = 'jumps past vacuously initialized locals work for objects with trivial destruction'
+note = 'Jumps past vacuously initialized locals work for objects with trivial destruction. A grouped class declarator can take a parenthesized initializer in a block.'
+coverage_tests = ['own/stmt/grouped-parenthesized-initializer.run.cpp']
 
 [[feature]]
 id = 'stmt-range-for'
@@ -1199,8 +1245,9 @@ clauses = ['dcl', 'dcl.pre', 'dcl.spec', 'dcl.spec.general', 'dcl.stc', 'dcl.fct
 std = 'C++98'
 core = true
 status = 'done'
-issues = [179, 180, 222, 433, 449]
-note = 'includes grouped function-pointer declarations with qualified names and nested pointer parameters'
+coverage_tests = ['own/declarators/functional-cast-multiplication.run.cpp']
+issues = [179, 180, 222, 433, 449, 1881]
+note = 'Includes grouped function-pointer declarations with qualified names and nested pointer parameters, and multiplication after a functional cast in a direct initializer.'
 probe = '''
 typedef unsigned long ul; const volatile int cv = 1; char s[] = "ab";
 int main() { ul x = cv; int* const p = nullptr; return (x == 1 && sizeof s == 3 && !p) ? 0 : 1; }
@@ -1459,8 +1506,9 @@ std = 'C++20'
 ftm = '__cpp_using_enum'
 detect = '\busing\s+enum\b'
 status = 'partial'
-issues = [157]
-note = 'in class scope'
+coverage_tests = ['own/lambda/block-using-enum.run.cpp']
+issues = [157, 1744]
+note = 'Class-scope imports and block-scope enumerator lookup in generic lambda specializations are covered. Qualified block-scope type lookup remains partial.'
 probe = '''
 enum class E { a, b };
 struct S { using enum E; };
@@ -1491,6 +1539,8 @@ clauses = ['namespace.def']
 std = 'C++11'
 detect = '\binline\s+namespace\b'
 status = 'done'
+coverage_tests = ['own/namespaces/inline-using-directive-templates.run.cpp']
+issues = [2373]
 probe = '''
 namespace lib { inline namespace v1 { int f() { return 0; } } }
 int main() { return lib::f(); }
@@ -1752,7 +1802,11 @@ clauses = ['dcl.attr.indet', 'basic.indet']
 std = 'C++26'
 detect = '\[\[\s*indeterminate\s*\]\]'
 status = 'partial'
-note = 'the attribute is accepted; uninitialized automatic variables are not given an erroneous value'
+note = 'accepts the attribute on initialized automatic variables and parameters; placement, argument and first-declaration constraints are unchecked, and erroneous initialization is unimplemented'
+coverage_tests = ['own/indeterminate-attribute/automatic-and-parameter.run.cpp',
+                  'own/indeterminate-attribute/argument-clause.reject.cpp',
+                  'own/indeterminate-attribute/late-parameter.reject.cpp',
+                  'own/indeterminate-attribute/static-storage.reject.cpp']
 issues = [305]
 
 # --- Classes ---------------------------------------------------------------------------------------------
@@ -1884,6 +1938,12 @@ std = 'C++11'
 ftm = '__cpp_inheriting_constructors'
 detect = '''\busing\s+(?:typename\s+)?(?:[\w:]+::)?(\w+)(?:<[^;]*>)?::\1\s*;'''
 status = 'missing'
+coverage_tests = [
+  'own/inherited-constructors/initialization-order.run.cpp',
+  'own/inherited-constructors/hiding.run.cpp',
+  'own/inherited-constructors/access.reject.cpp',
+]
+note = 'The compiler rejects constructor using-declarations before selecting a base constructor or initializing the derived object.'
 probe = '''
 struct B { int v; B(int x) : v(x) {} }; struct D : B { using B::B; };
 int main() { D d(3); return d.v - 3; }
@@ -1971,8 +2031,13 @@ group = 'class'
 clauses = ['class.union']
 std = 'C++26'
 ftm = '__cpp_trivial_union'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/unions/named-trivial-default.run.cpp',
+  'own/unions/anonymous-trivial-default.accept.cpp',
+]
 issues = [203]
+note = 'Spec mode supports an implicit default constructor for a named union with no variant initializer, including when it is a class member. Anonymous union constructors and the C++26 destructor rules remain open.'
 
 [[feature]]
 id = 'class-local'
@@ -2030,6 +2095,11 @@ std = 'C++26'
 ftm = '__cpp_variadic_friend'
 detect = '\bfriend\s+[\w:<>]+\s*\.\.\.'
 status = 'missing'
+note = 'targeted cases cover expanded class access, independently sized friend packs, ignored non-class entries and rejection of an unlisted specialization'
+coverage_tests = ['own/variadic-friends/class-pack.run.cpp',
+                  'own/variadic-friends/independent-packs.run.cpp',
+                  'own/variadic-friends/mixed-and-empty.run.cpp',
+                  'own/variadic-friends/unlisted-specialization.reject.cpp']
 issues = [259]
 
 [[feature]]
@@ -2119,6 +2189,7 @@ coverage_tests = [
   'own/explicit-object/templates.run.cpp',
   'own/explicit-object/abbreviated.run.cpp',
   'own/explicit-object/mixed.run.cpp',
+  'own/explicit-object/lambda-call.run.cpp',
 ]
 note = 'Explicit object member functions and member function templates, by value and by reference, called with an object, through operators and through `&C::f`, with the Itanium `H` names. Lambdas, abbreviated templates and overload sets that mix them with implicit object or static members remain.'
 probe = '''
@@ -2276,14 +2347,25 @@ group = 'temp'
 clauses = ['temp.inst', 'temp.explicit']
 std = 'C++98'
 detect = '\btemplate\s+(?:class|struct)\s+[\w:]+\s*<|\bextern\s+template\b'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/explicit-instantiation/functions.run.cpp',
+  'own/explicit-instantiation/across-units.run.cpp',
+  'own/explicit-instantiation/functions.reject.cpp',
+  'own/explicit-instantiation/storage-class.reject.cpp',
+  'own/explicit-instantiation/function-definition.run.cpp',
+  'own/explicit-instantiation/class-definition.run.cpp',
+  'own/explicit-instantiation/extern-declaration.run.cpp',
+  'own/explicit-instantiation/static-member-definition.accept.cpp',
+]
+note = 'Explicit instantiation declarations and definitions of function template specializations and of member functions of class template specializations (#2394). Classes, variables and member templates (#315) remain. Cases check symbol emission for explicit definitions, separate translation units with extern template, and a static member whose initializer requires a complete type.'
 probe = '''
 template<class T> struct A { T f() { return T(); } };
 template struct A<int>;
 extern template struct A<long>;
 int main() { A<int> a; return a.f(); }
 '''
-issues = [315]
+issues = [315, 2394]
 
 [[feature]]
 id = 'temp-res'
@@ -2294,7 +2376,10 @@ std = 'C++98'
 core = true
 status = 'partial'
 issues = [263, 241, 209]
-coverage_tests = ['own/temp-local/namespace-qualified-template-name.reject.cpp']
+coverage_tests = [
+  'own/temp-local/namespace-qualified-template-name.reject.cpp',
+  'own/temp-local/class-template-parameter-name.reject.cpp',
+]
 probe = '''
 template<class T> struct H { using type = int; };
 template<class T> typename H<T>::type g(T) { return 0; }
@@ -2442,7 +2527,14 @@ group = 'temp'
 clauses = ['temp.param', 'temp.arg.template']
 std = 'C++26'
 ftm = '__cpp_template_parameters'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'draft/temp/temp.constr.concept-1.accept.cpp',
+  'draft/temp/temp.param-11.reject.cpp',
+  'own/templates/variable-ttp-argument.accept.cpp',
+  'own/templates/variable-ttp-default.accept.cpp',
+]
+note = 'Concept template parameters support the selected higher-order concept and constraint checks. Explicit and default variable template arguments remain open.'
 issues = [271]
 
 # --- Concepts --------------------------------------------------------------------------------------------------
@@ -2507,7 +2599,13 @@ name = 'Fold-expanded constraints'
 group = 'concepts'
 clauses = ['temp.constr.fold']
 std = 'C++26'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/concepts/fold-constraint-satisfaction.run.cpp',
+  'own/concepts/fold-constraint-subsumption.run.cpp',
+  'own/concepts/fold-constraint-different-operators.reject.cpp',
+]
+note = 'The selected cases cover boolean pack satisfaction and ordinary concept-fold subsumption. GCC compatibility differences are recorded in the compatibility ledger.'
 issues = [234]
 
 # --- Exceptions ---------------------------------------------------------------------------------------------
@@ -2554,7 +2652,9 @@ clauses = ['dcl.fct.def.coroutine', 'expr.await', 'expr.yield', 'stmt.return.cor
 std = 'C++20'
 ftm = '__cpp_impl_coroutine'
 detect = '\bco_(?:await|yield|return)\b'
-status = 'missing'
+status = 'partial'
+coverage_tests = ['own/coroutines/co-return.run.cpp', 'own/coroutines/co-await.run.cpp', 'own/coroutines/co-yield.run.cpp']
+note = 'Non-template coroutines with `co_await` and `co_return` compile, and their frames interoperate with GCC and Clang. Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates, and exceptions inside a coroutine (#318).'
 probe = '''
 #include <coroutine>
 struct T { struct promise_type { int v = 0; T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
@@ -2611,6 +2711,7 @@ id = 'const-constexpr'
 name = '`constexpr` functions and variables (with C++14 relaxations)'
 group = 'const'
 clauses = ['dcl.constexpr', 'expr.const', 'expr.const.general', 'expr.const.core', 'expr.const.const', 'expr.const.init', 'expr.const.defns']
+coverage_tests = ['draft/dcl/dcl.constexpr-1.reject.cpp', 'own/consteval/constructor-members/defined-reference-helper.accept.cpp']
 std = 'C++11'
 ftm = '__cpp_constexpr'
 detect = '\bconstexpr\b'
@@ -2682,7 +2783,14 @@ group = 'const'
 clauses = ['expr.const.core']
 std = 'C++20'
 ftm = '__cpp_constexpr_dynamic_alloc'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/consteval/scalar-allocation/scalar.run.cpp',
+  'own/consteval/scalar-allocation/invalid-lifetimes.reject.cpp',
+  'own/consteval/scalar-allocation/array.accept.cpp',
+  'own/consteval/scalar-allocation/class.accept.cpp',
+]
+note = 'Scalar new and delete work within a constant evaluation. Array and class allocation and library allocators remain open in #321.'
 probe = '''
 constexpr int f() { int* p = new int(3); int v = *p; delete p; return v; }
 static_assert(f() == 3);
@@ -2782,7 +2890,13 @@ clauses = ['expr.const.core', 'except.throw']
 std = 'C++26'
 ftm = '__cpp_constexpr_exceptions'
 status = 'missing'
+coverage_tests = [
+  'own/throw-expression/constexpr-caught-local.accept.cpp',
+  'own/throw-expression/constexpr-caught-by-caller.accept.cpp',
+  'own/throw-expression/uncaught-required.reject.cpp',
+]
 issues = [89]
+note = 'An escaping exception is rejected in a required constant expression. Handling an exception within the evaluation still requires lowering retained try blocks and implementing exception transfer and handling in the interpreter.'
 probe = '''
 constexpr int f() { try { throw 1; } catch (int e) { return e; } }
 static_assert(f() == 1);
@@ -2803,6 +2917,11 @@ struct Msg { constexpr unsigned long size() const { return 2; } constexpr const 
 static_assert(true, Msg{});
 int main() { return 0; }
 '''
+note = 'cases cover a dependent message, the unevaluated success path, the displayed character range, and rejection when the size is not constant'
+coverage_tests = ['own/static-assert-messages/dependent-message.accept.cpp',
+                  'own/static-assert-messages/unevaluated-message.accept.cpp',
+                  'own/static-assert-messages/character-range.reject.cpp',
+                  'own/static-assert-messages/nonconstant-size.reject.cpp']
 issues = [323]
 
 # --- Reflection and expansion statements -----------------------------------------------------------------------
@@ -2827,10 +2946,16 @@ issues = [324, 80]
 id = 'reflect-meta'
 name = '`std::meta` queries and `define_static_array`/`string`'
 group = 'reflect'
-clauses = ['meta.reflection']
+clauses = ['meta.reflection', 'meta.define.static']
 std = 'C++26'
 detect = '\bstd::meta::|\bmeta::\w+(?:_of)?\s*\(|\bdefine_static_(?:array|string|object)\b'
 status = 'missing'
+coverage_tests = [
+  'own/reflection/member-queries.accept.cpp',
+  'own/reflection/define-static-array.run.cpp',
+  'own/reflection/define-static-string.run.cpp',
+]
+note = 'Member queries require compiler support for reflection values. Static array and string materialization require support for promoting compile-time storage to static storage.'
 probe = '''
 #include <meta>
 struct S { int a, b; };
@@ -2847,6 +2972,11 @@ clauses = ['meta.reflection.define.aggregate']
 std = 'C++26'
 detect = '\bdefine_aggregate\b'
 status = 'missing'
+note = 'selected cases cover ordered public members, alignment and bit-fields, and rejection of complete targets and duplicate names'
+coverage_tests = ['own/define-aggregate/named-members.run.cpp',
+                  'own/define-aggregate/member-options.run.cpp',
+                  'own/define-aggregate/complete-class.reject.cpp',
+                  'own/define-aggregate/duplicate-names.reject.cpp']
 issues = [324, 80]
 
 [[feature]]
@@ -2873,6 +3003,13 @@ probe = '''
 int main() { int s = 0; template for (auto x : {1, 2, 3}) s += x; return s - 6; }
 '''
 issues = [325, 80]
+coverage_tests = [
+  'own/expansion-statements/enumerating.run.cpp',
+  'own/expansion-statements/iterating.run.cpp',
+  'own/expansion-statements/destructuring.run.cpp',
+  'own/expansion-statements/isolated-bodies.run.cpp',
+]
+note = 'Separate cases exercise enumerating, iterating and destructuring expansion statements, plus distinct static locals in the expanded bodies.'
 
 # --- Contracts -------------------------------------------------------------------------------------------------
 
@@ -2886,6 +3023,13 @@ ftm = '__cpp_contracts'
 detect = '\bcontract_assert\b|\)\s*(?:const\s*)?(?:noexcept\s*)?(?:pre|post)\s*\('
 status = 'missing'
 issues = [326]
+coverage_tests = [
+  'own/contracts/pre-postconditions.run.cpp',
+  'own/contracts/assertion-contextual-bool.run.cpp',
+  'own/contracts/constexpr-violation.reject.cpp',
+  'own/contracts/assertion-handler.run.cpp',
+]
+note = 'Cases cover function conditions, contextual predicates, rejection of a constant-evaluated violation, and metadata delivered to a replacement handler.'
 probe = '''
 int f(const int x) pre(x > 0) post(r : r > x) { contract_assert(x != 5); return x + 1; }
 int main() { return f(1) - 2; }
@@ -2993,7 +3137,7 @@ coverage_tests = [
   'own/builtins/offsetof-bit-field.reject.cpp',
   'own/builtins/builtin-clzll-constexpr.accept.cpp',
 ]
-note = '`__builtin_offsetof` and the `offsetof` macro of `<cstddef>` give the offsets of direct non-static data members of ordinary standard-layout classes. `__builtin_acosf` calls the C library float inverse cosine at run time (#1615). Compound member designators, the `<bit>` and `<limits>` built-ins such as `__builtin_popcount`, and the remaining numeric built-ins are tracked in #248.'
+note = '`__builtin_offsetof` and the `offsetof` macro of `<cstddef>` give the offsets of direct non-static data members of ordinary standard-layout classes. `__builtin_acosf` and the other `<math.h>` built-ins for `float`, `double` and `long double` call the C library at run time (#1615, #1625), and `__builtin_isinf`, `__builtin_fpclassify` and the `<math.h>` comparison built-ins classify and compare floating values (#1625). Compound member designators, the `<bit>` and `<limits>` built-ins such as `__builtin_popcount`, and the remaining numeric built-ins are tracked in #248.'
 
 [[feature]]
 id = 'lib-atomic'

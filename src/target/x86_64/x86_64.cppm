@@ -36,6 +36,10 @@ export struct UnwindCallSite {
   std::uint32_t end;          // first byte after the call
   std::uint32_t landing_pad;  // function-relative, or zero for a call without a pad
   bool cleanup_only = false;
+  // The pad leads to a try block's handlers (#2184, #2454): 1 + the index of its chain in
+  // `MachineCode::handler_chains`, whose action records any number of calls, direct or indirect,
+  // share with cleanups.
+  std::uint32_t chain = 0;
   bool operator==(const UnwindCallSite&) const = default;
 };
 
@@ -44,6 +48,10 @@ export struct MachineCode {
   std::vector<Reloc> relocs;
   std::vector<FrameRow> frame_rows;
   std::optional<std::vector<UnwindCallSite>> unwind_sites{};
+  // The L2 function's handler chains and type table (`l2::Function`): the LSDA's action records
+  // and the `type_info` objects its type table entries name, filter k at k - 1.
+  std::vector<std::vector<std::int32_t>> handler_chains{};
+  std::vector<ir::EntityId> type_table{};
   bool operator==(const MachineCode&) const = default;
 };
 
@@ -88,13 +96,28 @@ export struct EhFrameFields {
 };
 
 // Append one FDE and its CIE if absent. Offsets identify signed PC-relative relocation fields.
+// A frame with call sites (`code.unwind_sites`), or one an exception must not leave
+// (`terminating`), takes the personality and an LSDA.
 export std::expected<EhFrameFields, std::string> append_eh_frame(std::vector<std::uint8_t>& section,
-                                                                EhFrameCies& cies, const MachineCode& code);
+                                                                EhFrameCies& cies, const MachineCode& code,
+                                                                bool terminating = false);
+
+// The LSDA of a frame an exception must not leave: no call sites, so the personality calls
+// std::terminate for every call ([except.spec]/5, Itanium C++ ABI §8.3).
+export std::vector<std::uint8_t> terminating_lsda() {
+  return {0xff, 0xff, 0x01, 0x00};  // omit LPStart and types, ULEB128 sites, none
+}
 
 // Encode one hosted handler or cleanup LSDA from the final instruction and landing-pad offsets.
-// For an int handler the last four bytes are the relocation field for its type entry.
+// For an int handler the last four bytes are the relocation field for its type entry. With try
+// blocks' handler chains, the type table ends the LSDA: filter k's entry is the four bytes 4k
+// from its end, a PC-relative reference to a cell holding `type_table[k - 1]`'s address, or zero
+// for catch (...). A `terminates` frame (a noexcept function with try blocks, #2184) lists only
+// the calls with a landing pad, so the personality terminates an exception from any other
+// ([except.spec]/5).
 export std::expected<std::vector<std::uint8_t>, std::string> exception_lsda(const MachineCode& code,
-                                                                         bool catch_int = false);
+                                                                         bool catch_int = false,
+                                                                         bool terminates = false);
 
 namespace {
 
@@ -319,7 +342,7 @@ class Emitter {
       const auto call = l2::unwinding_call(body_, b);
       if (!call) return std::unexpected("an unwinding block needs a call");
       const BlockId landing = body_.succs_of(end)[1].target;
-      unwinds_to_.emplace(raw(*call), landing);
+      unwinds_to_.emplace(raw(*call), std::pair{landing, std::uint32_t(body_.imms_of(end)[0])});
       landing_blocks_[raw(landing)] = true;
       out_.unwind_sites.emplace();
     }
@@ -355,11 +378,14 @@ class Emitter {
       (*out_.unwind_sites)[*protected_call_].landing_pad =
           static_cast<std::uint32_t>(block_offsets_[raw(*landing_)]);
     }
-    for (const auto [site, landing] : protected_sites_) {
+    for (const auto& [site, landing] : protected_sites_) {
       auto& row = (*out_.unwind_sites)[site];
-      row.landing_pad = static_cast<std::uint32_t>(block_offsets_[raw(landing)]);
-      row.cleanup_only = true;
+      row.landing_pad = static_cast<std::uint32_t>(block_offsets_[raw(landing.first)]);
+      row.cleanup_only = landing.second == 0;
+      row.chain = landing.second;
     }
+    out_.handler_chains = body_.handler_chains;
+    out_.type_table = body_.type_table;
     return std::move(out_);
   }
 
@@ -375,9 +401,10 @@ class Emitter {
   Amd64ArgumentPlan incoming_;
   std::optional<BlockId> landing_;
   std::optional<std::size_t> protected_call_;
-  std::map<std::uint32_t, BlockId> unwinds_to_;  // a protected call's landing pad
+  // A protected call's landing pad, and its handler chain (`UnwindCallSite::chain`).
+  std::map<std::uint32_t, std::pair<BlockId, std::uint32_t>> unwinds_to_;
   std::vector<bool> landing_blocks_;
-  std::vector<std::pair<std::size_t, BlockId>> protected_sites_;  // unwind site, landing pad
+  std::vector<std::pair<std::size_t, std::pair<BlockId, std::uint32_t>>> protected_sites_;  // unwind site, its pad
 
   struct Branch {
     std::size_t at;
@@ -708,7 +735,8 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
   auto ops = body_.operands_of(n);
   auto imms = body_.imms_of(n);
   const auto& nd = body_.node(n);
-  if (op != Op::call && op != Op::call_ind && !is_invoke(op) && op != Op::ret && op != Op::br && op != Op::cond_br &&
+  if (op != Op::call && op != Op::call_ind && !is_invoke(op) && op != Op::ret && op != Op::tail_call_ind && op != Op::br &&
+      op != Op::cond_br &&
       ((nd.nres && x87(body_.result(n, nd.nres - 1))) || std::ranges::any_of(ops, [&](ValueId v) { return x87(v); })))
     return x87_node(n);
   auto two = [&](std::initializer_list<std::uint8_t> opcode) {
@@ -1059,8 +1087,26 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
       frame_row(FrameState::entry);
       e_.emit({0xc3});  // ret
       return {};
+    case Op::tail_call_ind:
+      // The callee in R11, which no argument uses (AMD64 psABI §3.2.3), and the argument in RDI;
+      // then this frame is released as `ret` releases it and control jumps to the callee, which
+      // returns to this function's caller.
+      read(ops[1], r11);
+      read(ops[2], rdi);
+      e_.emit({0xc9});  // leave
+      frame_row(FrameState::entry);
+      e_.emit({0x41, 0xff, 0xe3});  // jmp r11 (Intel SDM vol. 2: FF /4)
+      return {};
     case Op::compiler_memory_barrier:
       return {};
+    case Op::frame_address:
+    case Op::return_address:
+      // RBP points at the frame record: the caller's RBP, then the return address (System V
+      // AMD64 ABI §3.2.2). Each level follows a saved RBP.
+      e_.move(rax, rbp);
+      for (std::uint64_t level = 0; level < imms[0]; ++level) e_.load(rax, rax, 0, 8);
+      if (op == Op::return_address) e_.load(rax, rax, 8, 8);
+      break;
     case Op::int3:
       e_.emit({0xcc});  // INT3 (Intel SDM vol. 2)
       return {};
@@ -1317,7 +1363,7 @@ std::expected<MachineCode, std::string> compile_function(const l2::Function& bod
 }
 
 std::expected<EhFrameFields, std::string> append_eh_frame(std::vector<std::uint8_t>& section,
-                                                         EhFrameCies& cies, const MachineCode& code) {
+                                                         EhFrameCies& cies, const MachineCode& code, bool terminating) {
   // AMD64 psABI §§3.6.2, 4.2.4 and DWARF §6.4. The return address is at CFA-8.
   // RBP initially has the caller's value.
   constexpr std::uint8_t dwarf_rbp = 6, dwarf_rsp = 7, dwarf_ra = 16;
@@ -1357,7 +1403,7 @@ std::expected<EhFrameFields, std::string> append_eh_frame(std::vector<std::uint8
     previous = row.offset;
   }
 
-  const bool handler = code.unwind_sites.has_value();
+  const bool handler = code.unwind_sites.has_value() || terminating;
   auto& cie = handler ? cies.handler : cies.ordinary;
   constexpr std::size_t word = sizeof(std::uint32_t);
   const std::size_t cie_size = handler ? 32 : 24;  // length field included
@@ -1410,11 +1456,73 @@ void uleb128(std::vector<std::uint8_t>& bytes, std::size_t value) {
   } while (value != 0);
 }
 
+void sleb128(std::vector<std::uint8_t>& bytes, std::int64_t value) {
+  for (;;) {
+    const auto part = static_cast<std::uint8_t>(value & 0x7f);
+    value >>= 7;
+    const bool done = (value == 0 && !(part & 0x40)) || (value == -1 && (part & 0x40));
+    bytes.push_back(part | (done ? 0 : 0x80));
+    if (done) return;
+  }
+}
+
+// The LSDA of a function with try blocks (#2184, #2454; Itanium C++ ABI §2.5.3, the GCC
+// `.gcc_except_table` format): a row per call, whose action is its pad's handler chain, or none
+// when the pad only cleans up or there is no pad. Each chain is a run of action records, its
+// filters in order, each record's next field pointing at the record after it. The type table
+// follows, its entries last to first, so filter k is 4k bytes before its end. A `terminates`
+// frame lists only the calls with pads.
+std::expected<std::vector<std::uint8_t>, std::string> handler_lsda(const MachineCode& code, bool terminates) {
+  std::vector<std::uint8_t> actions;
+  std::vector<std::size_t> chain_at;  // each chain's first record, in `actions`
+  for (const auto& chain : code.handler_chains) {
+    if (chain.empty()) return std::unexpected("an empty handler chain");
+    chain_at.push_back(actions.size());
+    for (std::size_t i = 0; i < chain.size(); ++i) {
+      if (chain[i] < 0 || std::size_t(chain[i]) > code.type_table.size())
+        return std::unexpected("a handler filter names no type table entry");
+      sleb128(actions, chain[i]);
+      actions.push_back(i + 1 < chain.size() ? 1 : 0);  // the next record starts after this byte
+    }
+  }
+  std::vector<std::uint8_t> sites;
+  std::uint32_t previous_end = 0;
+  for (const UnwindCallSite& site : *code.unwind_sites) {
+    if (site.begin < previous_end || site.begin >= site.end || site.end > code.bytes.size())
+      return std::unexpected("an unwind call-site range is outside the function or out of order");
+    previous_end = site.end;
+    if (site.chain > chain_at.size()) return std::unexpected("a call site names no handler chain");
+    if (site.landing_pad == 0) {
+      if (site.chain || site.cleanup_only) return std::unexpected("a protected call site needs a landing pad");
+      if (terminates) continue;
+    } else if (site.landing_pad >= code.bytes.size() || (site.landing_pad >= site.begin && site.landing_pad < site.end)) {
+      return std::unexpected("invalid unwind landing pad");
+    }
+    uleb128(sites, site.begin);
+    uleb128(sites, site.end - site.begin);
+    uleb128(sites, site.landing_pad);
+    uleb128(sites, site.chain ? chain_at[site.chain - 1] + 1 : 0);
+  }
+  std::vector<std::uint8_t> tables{0x01};  // DW_EH_PE_uleb128 call-site encoding
+  uleb128(tables, sites.size());
+  tables.insert(tables.end(), sites.begin(), sites.end());
+  tables.insert(tables.end(), actions.begin(), actions.end());
+  tables.insert(tables.end(), 4 * code.type_table.size(), 0);  // relocated by the object writer
+  // Omit LPStart. A class entry points to an indirect cell; catch (...) alone needs none.
+  const bool cells = std::ranges::any_of(code.type_table, [](ir::EntityId e) { return e != ir::EntityId::none; });
+  std::vector<std::uint8_t> lsda{0xff, std::uint8_t(cells ? 0x9b : 0x1b)};
+  uleb128(lsda, tables.size());  // from the end of this offset to the end of the type table
+  lsda.insert(lsda.end(), tables.begin(), tables.end());
+  return lsda;
+}
+
 }  // namespace
 
-std::expected<std::vector<std::uint8_t>, std::string> exception_lsda(const MachineCode& code, bool catch_int) {
+std::expected<std::vector<std::uint8_t>, std::string> exception_lsda(const MachineCode& code, bool catch_int,
+                                                                     bool terminates) {
   if (!code.unwind_sites || code.bytes.empty() || !std::in_range<std::int32_t>(code.bytes.size()))
     return std::unexpected("missing or oversized hosted unwind machine code");
+  if (!code.handler_chains.empty()) return handler_lsda(code, terminates);
 
   std::vector<std::uint8_t> sites;
   std::uint32_t previous_end = 0;

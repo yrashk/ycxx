@@ -17,6 +17,11 @@ Compiler diagnostics include source ranges and related declarations or failed re
 available. The language server takes those locations from the same source snapshot as the
 compiler, including unsaved buffers.
 
+Editors that support versioned code actions can apply a quick fix when the compiler has a
+verified insertion. For example, select **Insert ';'** on a class missing its final semicolon.
+The editor applies the change to the document version that produced the diagnostic.
+[#2221](https://github.com/yrashk/ycxx/issues/2221)
+
 ## Check YCXX Policies
 
 Opt in with `-fcheck-policies` in a syntax check or a build, for any target: arm64 macOS, x86-64
@@ -24,10 +29,18 @@ Linux or AArch64 Linux. YCXX:
 
 - checks registered resource policies across branches and loops
 - ends shared borrows after their last reachable use
-- verifies declared effect bounds and usage grades across direct calls in checked sources and
+- verifies declared effects and per-call limits across direct calls in checked sources and
   explicit objects
+- shows the earlier use of a consumed resource and explains per-call effect limits, with the
+  contract and contributing calls where available. If a called function supplies no finite limit,
+  the diagnostic points to that declaration too.
 
 Applications can compose typed C++ declarations and reflection annotations.
+
+For a checked link, compile each explicit object with `-fcheck-policies` as well.
+If verification fails, the diagnostic names the object with missing or invalid evidence,
+or identifies the requiring object and the provider whose contract differs. Use the reported
+link mode when deciding whether to rebuild the objects or use a different link invocation.
 
 The standalone C++20 package provides these for GCC and Clang builds:
 

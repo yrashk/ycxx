@@ -23,6 +23,7 @@ export import ycxx.link;
 export import ycxx.link.elf;
 export import ycxx.link.elf.hosted;
 import :back;
+import :front;
 import :policies;
 import :policy_objects;
 
@@ -105,15 +106,8 @@ struct ProgramInputs {
   std::optional<HostedLinuxInputs> hosted_linux = std::nullopt;
 };
 
-EffectVerification effect_link_verification(const ProgramInputs& in) {
-  if (in.dynamic || in.shared_soname || in.dylib_install_name || !in.darwin_dylibs.empty() || in.hosted_linux)
-    return EffectVerification::unavailable;
-  if (const auto& archive = in.archive_link;
-      archive && (archive->target != obj::target::aarch64_macos ||
-                  std::ranges::contains(archive->operands, LinkOperand::Kind::archive, &LinkOperand::kind)))
-    return EffectVerification::unavailable;
-  return in.objects.empty() ? EffectVerification::complete_sources : EffectVerification::deferred_objects;
-}
+EffectVerification effect_link_verification(const ProgramInputs& in);
+Message unsupported_policy_link_diagnostic(const ProgramInputs& in);
 struct [[=engine::input{engine::Durability::low}]] ProgramIn {
   using Key = ProgramId;
   using Value = ProgramInputs;
@@ -122,6 +116,7 @@ struct [[=engine::input{engine::Durability::low}]] ProgramIn {
 struct Linked {
   std::vector<std::uint8_t> image;  // empty when there are errors
   std::vector<std::string> errors;
+  std::vector<Message> diagnostics{};
 };
 struct Link {
   using Key = ProgramId;
@@ -130,6 +125,7 @@ struct Link {
   static std::string errors(const Value& v) {  // for traces (#245)
     std::string out;
     for (const std::string& e : v.errors) out += e + "\n";
+    for (const Message& m : v.diagnostics) m.append_trace_error(out, nullptr);
     return out;
   }
 };
@@ -137,6 +133,34 @@ struct Link {
 }  // namespace ycxx::pipeline
 
 namespace ycxx::pipeline {
+
+namespace {
+
+std::string_view unsupported_policy_link_mode(const ProgramInputs& in) {
+  if (in.hosted_linux) return "hosted Linux links";
+  if (in.shared_soname || in.dylib_install_name) return "shared-library output";
+  if (in.dynamic || !in.darwin_dylibs.empty()) return "links with dynamic library inputs";
+  if (const auto& archive = in.archive_link) {
+    if (std::ranges::contains(archive->operands, LinkOperand::Kind::archive, &LinkOperand::kind))
+      return "explicit archive inputs";
+    if (archive->target != obj::target::aarch64_macos) return "archive links on this target";
+  }
+  return {};
+}
+
+}  // namespace
+
+EffectVerification effect_link_verification(const ProgramInputs& in) {
+  if (!unsupported_policy_link_mode(in).empty()) return EffectVerification::unavailable;
+  return in.objects.empty() ? EffectVerification::complete_sources : EffectVerification::deferred_objects;
+}
+
+Message unsupported_policy_link_diagnostic(const ProgramInputs& in) {
+  return {.offset = std::nullopt,
+          .text = std::format("checked policy verification is unavailable for {}", unsupported_policy_link_mode(in)),
+          .where = "ycxx", .notes = {{"checked links accept source files or ordinary objects in a supported link mode"}},
+          .code = "policy.link.unsupported_mode"};
+}
 
 // The first line a command prints, if it succeeds.
 std::optional<std::string> first_line_of(const char* command) {
@@ -658,7 +682,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   }
   const auto effects = effect_link_verification(in);
   if (in.check_policies && effects == EffectVerification::unavailable) {
-    out.errors.push_back("checked ownership links require explicit objects and source inputs");
+    out.diagnostics.push_back(unsupported_policy_link_diagnostic(in));
     co_return out;
   }
   const auto compile_keys = in.tus | std::views::transform([&](TuId tu) {
@@ -682,15 +706,16 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
     for (std::size_t i = 0; i < policies.size(); ++i) {
       const auto& policy = policies[i].get();
       if (!policy.messages.empty()) {
-        for (const auto& message : policy.messages) out.errors.push_back(message.text);
+        out.diagnostics.append_range(policy.messages);
         continue;
       }
       // Tag each source object before the archive operands put it in command-line order.
       auto& object = checked_sources.emplace_back(*tus[i].get().object);
       if (auto error = embed_policy_contracts(object, tus[i].get(), policy.contracts))
-        out.errors.push_back(std::format("{}: {}", object.name, *error));
+        out.diagnostics.push_back({.offset = std::nullopt, .text = std::format("{}: {}", object.name, *error),
+                                   .where = "ycxx", .code = "policy.link.object_contract"});
     }
-    if (!out.errors.empty()) co_return out;
+    if (!out.diagnostics.empty()) co_return out;
   }
   if (const auto& hosted = in.hosted_linux) {
     // ycxx's own objects enter the hosted linker as relocatable ELF, like every other operand.
@@ -751,8 +776,8 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   }
   if (in.check_policies) {
     // The Darwin selector retains the ordinary inputs as a prefix before runtime members.
-    out.errors = check_object_policies(objects, in.tus.size() + in.objects.size());
-    if (!out.errors.empty()) co_return out;
+    out.diagnostics = check_object_policies(objects, in.tus.size() + in.objects.size());
+    if (!out.diagnostics.empty()) co_return out;
   }
   if (in.shared_soname) {
     auto image = link::elf::link_shared(objects, *in.shared_soname);

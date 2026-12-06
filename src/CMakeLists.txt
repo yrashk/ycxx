@@ -12,6 +12,7 @@ add_subdirectory(ast)
 add_subdirectory(engine)
 add_subdirectory(trace)
 add_subdirectory(lex)
+add_subdirectory(diagnostics)
 add_subdirectory(proposals)
 add_subdirectory(pp)
 add_subdirectory(ir)
@@ -48,7 +49,18 @@ set_target_properties(ycxxc_pipeline PROPERTIES EXPORT_NAME compiler)
 add_library(ycxx::project_build ALIAS ycxxc_project_build)
 set_target_properties(ycxxc_project_build PROPERTIES EXPORT_NAME project_build)
 
-configure_file(version.cppm.in ${CMAKE_CURRENT_BINARY_DIR}/version.cppm @ONLY)
+# The version module, rewritten on every build when the git revision changes (#2455); written at
+# configure time too, so that it exists before the first build scans the modules.
+find_package(Git QUIET)
+set(_ycxx_version_script
+  -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/version.cppm.in -DOUT=${CMAKE_CURRENT_BINARY_DIR}/version.cppm
+  -DVERSION=${PROJECT_VERSION} -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -DGIT=${GIT_EXECUTABLE}
+  -P ${PROJECT_SOURCE_DIR}/cmake/ycxx-version.cmake)
+execute_process(COMMAND ${CMAKE_COMMAND} ${_ycxx_version_script} COMMAND_ERROR_IS_FATAL ANY)
+add_custom_target(ycxxc_version
+  COMMAND ${CMAKE_COMMAND} ${_ycxx_version_script}
+  BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/version.cppm
+  VERBATIM)
 
 add_library(ycxxc_lib ${YCXXC_COMPONENT_TYPE})
 target_sources(ycxxc_lib PUBLIC FILE_SET CXX_MODULES
@@ -60,6 +72,7 @@ target_sources(ycxxc_lib PUBLIC FILE_SET CXX_MODULES
     driver/rewrite.cppm
     client/client.cppm)
 target_link_libraries(ycxxc_lib PUBLIC ycxxc_options ycxxc_daemon ycxxc_obj)
+add_dependencies(ycxxc_lib ycxxc_version)
 
 add_executable(ycxxc main.cpp)
 set_target_properties(ycxxc PROPERTIES OUTPUT_NAME ycxx RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
