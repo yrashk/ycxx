@@ -8959,9 +8959,11 @@ public:
     u32 induction;
     std::optional<u32> reduction;
     std::span<const u32> control_inputs;
+    std::optional<u32> inner_induction = std::nullopt;
   };
   enum class OpenMpRegion { ordinary, single, sections, masked, task, combined_loop, concurrent_loop, unroll };
   NodeId openmp_value_operand(NodeId id);
+  ast::Child openmp_value_child(ast::Child expression);
   std::optional<u32> openmp_local_ref(NodeId id);
   bool openmp_control_inputs(NodeId id, std::vector<u32>& inputs);
   std::vector<u32> openmp_captures(NodeId root, u32 offset, std::optional<u32> first_local,
@@ -9020,13 +9022,16 @@ public:
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   bool openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
-  struct OpenMpTaskloopControl {
+  struct OpenMpCanonicalControl {
     u32 induction;
     std::vector<u32> inputs;
     ast::Child loop;
     ast::Child body;
   };
-  std::optional<OpenMpTaskloopControl> openmp_taskloop_control(NodeId root, Ex statement, u32 first_local);
+  std::optional<OpenMpCanonicalControl> openmp_canonical_control(NodeId root, u32 begin, u32 end,
+                                                                  bool allow_predeclared);
+  Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
+                           std::span<const std::string_view> lastprivate_names);
   Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop);
   Ex openmp_taskgroup_body(u32 begin, Ex body);
   Ex openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
