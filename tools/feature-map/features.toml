@@ -1011,6 +1011,8 @@ detect = '(?:^|[=(,{;:?!]|\breturn)\s*\[[^\[\]]*\]\s*\([^)]*\bauto\b'
 status = 'partial'
 coverage_tests = [
   'own/lambda/p3-generic-two-auto.run.cpp',
+  'own/lambda/generic-enclosing-pack-extent.run.cpp',
+  'own/lambda/generic-enclosing-pack-shadow.reject.cpp',
   'own/lambda/p3-generic-forwarding.run.cpp',
   'own/lambda/p3-generic-fnptr.run.cpp',
 ]
