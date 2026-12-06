@@ -3524,6 +3524,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and the resulting infinity or zero, and check each compatibility mode's warning controls.
   The `f32` and `f64` suffixes have their own types even when they share storage formats with
   `float` and `double`. Keep those names in preprocessor diagnostics too.
+- **A trace summary can repeat a preprocessing error from its child (#2708).** Check the
+  Pp event that owns the report and its excerpt in the text stream and interactive trace.
+  Verify related notes in the same event when the report has them.
+
+- **A worker may fail before it can produce a diagnostic (#2709).** Inventory thread and pool
+  construction even when the source contains no error result. Follow the exception through each
+  caller before recording where it becomes observable.
 
 - **The trace detail pane wraps a report independently of the full terminal width.** A budget
   headline crossed rows even in a 240-column terminal because the tree occupies most of the width.
@@ -3574,3 +3581,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: report an unknown command target with invocation context and instructions to list targets.
     Underline a written dependency name where its spelling survives rule lowering.
   - Learned on #2730.
+- **An engine cell can carry the same diagnostic as its error and its value.** Lowering can
+  attach the failed result to both fields in the trace.
+  - Do: render the identical text once in the error pane, where the source and help receive
+    diagnostic colors. Exercise error navigation against the actual terminal frame.
+  - Learned on #2742.
+
+- **CI can run the test driver from a shallow checkout.** The inventory scanner's regression
+  originally needed a historical commit that the ARM job's two-commit checkout lacked.
+  - Do: exercise scanner rules with self-contained input in unit tests. Use the pinned inventory
+    audit in a checkout that contains the baseline to verify the source anchors.
+  - Learned on #2709.
