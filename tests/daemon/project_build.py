@@ -382,23 +382,26 @@ def check_publication_escaped_path(ycxx):
         # Linux allows arbitrary non-NUL bytes in a path. All supported systems allow controls.
         trailing_byte = b'\xff' if sys.platform == 'linux' else b''
         scope = root / os.fsdecode(b'line\n-escape\x1b' + trailing_byte)
-        (scope / '.ycxx' / 'out' / 'app').mkdir(parents=True)
-        (scope / 'build.ycxx').write_text('cpp.executable "app" { sources = ["main.cpp"] }\n')
+        target = 'app\nnext'
+        (scope / '.ycxx' / 'out' / target).mkdir(parents=True)
+        (scope / 'build.ycxx').write_text('cpp.executable ' + json.dumps(target) + ' { sources = ["main.cpp"] }\n')
         (scope / 'main.cpp').write_text('int main() { return 0; }\n')
-        path = str(root / (r'line\u{a}-escape\u{1b}' + (r'\xff' if trailing_byte else '')) / '.ycxx' / 'out' / 'app')
-        expected = (f"ycxx build: error: cannot publish target 'app': the executable destination '{path}' is a directory\n"
+        escaped_target = r'app\u{a}next'
+        escaped_scope = root / (r'line\u{a}-escape\u{1b}' + (r'\xff' if trailing_byte else ''))
+        path = escaped_scope / '.ycxx' / 'out' / escaped_target
+        expected = (f"ycxx build: error: cannot publish target '{escaped_target}': the executable destination '{path}' is a directory\n"
                     "help: move the directory out of the executable destination, then run the build again\n")
         env = env_for(runtime)
         try:
-            plain = subprocess.run([ycxx, 'build', 'app'], cwd=scope, env=env, capture_output=True, timeout=30)
+            plain = subprocess.run([ycxx, 'build', target], cwd=scope, env=env, capture_output=True, timeout=30)
             assert plain.returncode == 1 and not plain.stdout and plain.stderr.startswith(expected.encode()), plain
 
-            traced = subprocess.run([ycxx, 'build', 'app', '--trace-engine=json'], cwd=scope, env=env,
+            traced = subprocess.run([ycxx, 'build', target, '--trace-engine=json'], cwd=scope, env=env,
                                     capture_output=True, timeout=30)
             assert traced.returncode == 1 and not traced.stdout, traced
             lines = traced.stderr.splitlines()
             [event] = [json.loads(line.decode()) for line in lines if b'"ProjectPublication"' in line]
-            assert event['error_here'] and event['errors'] == expected, event
+            assert event['key'] == escaped_target and event['error_here'] and event['errors'] == expected, event
             assert json.loads(lines[-1].decode())['diagnostics'] == [expected], traced
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
