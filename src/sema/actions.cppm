@@ -7587,8 +7587,20 @@ public:
   }
 
   bool function_indirection_convertible(QualType from, QualType to) {
-    return types().is_pointer(from) && types().is_pointer(to) &&
-           types().function_pointer_conversion(types().pointee(from), types().pointee(to));
+    if (!types().is_pointer(from) || !types().is_pointer(to)) return false;
+    const QualType fp = types().pointee(from), tp = types().pointee(to);
+    if (types().function_pointer_conversion(fp, tp)) return true;
+    // On WebAssembly, C and C++ functions share the identical BasicCABI calling convention.
+    if (w_->target.is_wasm() && types().is_function(fp) && types().is_function(tp)) {
+      auto sf = ins().types.get<ast::TFunction>(types().canonical(fp));
+      const auto tf = ins().types.get<ast::TFunction>(types().canonical(tp));
+      if (sf.linkage != tf.linkage) {
+        sf.linkage = tf.linkage;
+        const QualType adjusted = ins().intern_type(sf);
+        return adjusted == types().canonical(tp) || types().function_pointer_conversion(adjusted, tp);
+      }
+    }
+    return false;
   }
 
   // [expr.type]: the composite type of otherwise identical function pointers is the throwing one.
@@ -7614,7 +7626,7 @@ public:
     if (types().is_arithmetic(t) || types().is_pointer(t) || types().is(t, Builtin::nullptr_t) || is_unscoped_enum(t))
       return convert_node(e, ast::ConversionKind::boolean, builtin(Builtin::bool_));
     if (types().is_member_pointer(t)) {
-      if (w_->target.is_wasm() && types().is_function(types().rec(t).inner))
+      if (w_->target.is_wasm())
         return convert_node(e, ast::ConversionKind::boolean, builtin(Builtin::bool_));
       diag(at_, Diag::member_pointer_values);
     } else diag(at_, Diag::not_contextually_bool, t);

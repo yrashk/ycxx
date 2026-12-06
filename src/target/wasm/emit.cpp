@@ -1039,6 +1039,69 @@ struct Emitter {
         // Single-threaded Wasm: no-op.
         break;
 
+      case l2::Op::wasm_memory_size:
+        mc.uses_memory = true;
+        emit_u8(0x3F);  // memory.size
+        emit_u8(0x00);  // memory 0
+        emit_local_set(local_of(res[1]));
+        break;
+
+      case l2::Op::wasm_memory_grow:
+        mc.uses_memory = true;
+        emit_local_get(local_of(ops[1]));
+        emit_u8(0x40);  // memory.grow
+        emit_u8(0x00);  // memory 0
+        emit_local_set(local_of(res[1]));
+        break;
+
+      case l2::Op::wasm_memory_copy:
+        mc.uses_memory = true;
+        mc.uses_bulk_memory = true;
+        emit_local_get(local_of(ops[1]));  // dst
+        emit_local_get(local_of(ops[2]));  // src
+        emit_local_get(local_of(ops[3]));  // len
+        emit_u8(0xFC);
+        emit_u8(0x0A);  // memory.copy
+        emit_u8(0x00);  // dst memory 0
+        emit_u8(0x00);  // src memory 0
+        break;
+
+      case l2::Op::wasm_memory_fill:
+        mc.uses_memory = true;
+        mc.uses_bulk_memory = true;
+        emit_local_get(local_of(ops[1]));  // dst
+        emit_local_get(local_of(ops[2]));  // val (i32)
+        emit_local_get(local_of(ops[3]));  // len
+        emit_u8(0xFC);
+        emit_u8(0x0B);  // memory.fill
+        emit_u8(0x00);  // dst memory 0
+        break;
+
+      case l2::Op::wasm_fp_unary: {
+        const auto rt = f.type(res[0]);
+        const bool is_f64 = rt == l2::Type::f64;
+        emit_local_get(local_of(ops[0]));
+        switch (imms[0]) {
+          case 0: emit_u8(is_f64 ? 0x9F : 0x91); break;  // sqrt
+          case 1: emit_u8(is_f64 ? 0x9B : 0x8D); break;  // ceil
+          case 2: emit_u8(is_f64 ? 0x9C : 0x8E); break;  // floor
+          case 3: emit_u8(is_f64 ? 0x9D : 0x8F); break;  // trunc
+          case 4: emit_u8(is_f64 ? 0x9E : 0x90); break;  // nearest
+          default: fail("unknown wasm_fp_unary sub-op"); return;
+        }
+        emit_local_set(local_of(res[0]));
+        break;
+      }
+
+      case l2::Op::wasm_fp_copysign: {
+        const auto rt = f.type(res[0]);
+        emit_local_get(local_of(ops[0]));
+        emit_local_get(local_of(ops[1]));
+        emit_u8(rt == l2::Type::f64 ? 0xA6 : 0x98);  // f64.copysign / f32.copysign
+        emit_local_set(local_of(res[0]));
+        break;
+      }
+
       case l2::Op::call: {
         const auto target = static_cast<ir::EntityId>(static_cast<std::uint32_t>(imms[0]));
         const auto sext_mask = imms[1];

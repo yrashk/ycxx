@@ -283,13 +283,23 @@ struct Options {
   bool dependencies = false;  // `-MD`
   std::optional<std::string> dependency_path;  // `-MF`
   std::vector<std::string> dependency_targets;  // `-MT`, in command-line order
+  struct ArchiveInput {
+    std::string spec;
+    bool from_l_flag = false;
+  };
   std::vector<std::string> sources;  // translation units
   std::vector<std::string> objects;  // objects named on the command line
-  std::vector<std::string> archives;
+  std::vector<ArchiveInput> archives;
   std::vector<pipeline::LinkOperand> operands;
+  std::vector<std::string> library_dirs;  // -L directories for WebAssembly archive search
   std::vector<std::string> libraries;  // shared objects in command-line order
   std::vector<std::string> dylibs;  // explicit Mach-O dylib inputs in command-line order
   std::vector<std::string> undefined;  // names an archive link starts with as referenced
+  link::wasm::options wasm_link;
+  std::vector<std::string> allow_undefined_files;
+  std::string exec_model;
+  bool has_wasm_link_options = false;
+  bool has_library_search = false;
 };
 
 Options::Query query_option(std::string_view arg) {
@@ -316,10 +326,199 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   o.pp.target = pp::native_target;
   std::vector<std::string_view> other_inputs;
   std::string_view clang_bit_field_warning;
+  bool has_explicit_entry = false;
+  std::string pending_wl_flag;
   using Kind = pipeline::LinkOperand::Kind;
   const auto add_operand = [&](Kind kind, std::vector<std::string>& paths, std::string_view path) {
     o.operands.push_back({kind, paths.size()});
     paths.emplace_back(path);
+  };
+  const auto add_archive = [&](std::string_view spec, bool from_l_flag, Kind kind = Kind::archive) {
+    o.operands.push_back({kind, o.archives.size()});
+    o.archives.push_back({std::string(spec), from_l_flag});
+  };
+  const auto parse_u64_value = [](std::string_view v, std::string_view flag) -> std::expected<std::uint64_t, std::string> {
+    if (v.empty()) return std::unexpected(std::format("argument to '{}' is empty", flag));
+    int base = 10;
+    if (v.size() >= 2 && v[0] == '0' && (v[1] == 'x' || v[1] == 'X')) {
+      base = 16;
+      v.remove_prefix(2);
+    }
+    if (v.empty()) return std::unexpected(std::format("invalid numeric argument for '{}'", flag));
+    std::uint64_t val = 0;
+    auto [p, ec] = std::from_chars(v.data(), v.data() + v.size(), val, base);
+    if (ec != std::errc{} || p != v.data() + v.size())
+      return std::unexpected(std::format("invalid numeric argument for '{}'", flag));
+    return val;
+  };
+  const auto apply_wasm_value_flag = [&](std::string_view flag, std::string_view val) -> std::expected<void, std::string> {
+    if (val.empty()) return std::unexpected(std::format("argument to '{}' is empty", flag));
+    if (flag == "-L") {
+      o.library_dirs.emplace_back(val);
+      o.has_library_search = true;
+      return {};
+    }
+    if (flag == "-l") {
+      add_archive(val, true);
+      o.has_library_search = true;
+      return {};
+    }
+    o.has_wasm_link_options = true;
+    if (flag == "--entry" || flag == "-e") {
+      o.wasm_link.entry = std::string(val);
+      o.wasm_link.no_entry = false;
+      has_explicit_entry = true;
+      return {};
+    }
+    if (flag == "--export") {
+      o.wasm_link.exports.emplace_back(val);
+      return {};
+    }
+    if (flag == "--export-if-defined") {
+      o.wasm_link.export_if_defined.emplace_back(val);
+      return {};
+    }
+    if (flag == "--allow-undefined-symbol") {
+      o.wasm_link.allow_undefined_symbols.emplace_back(val);
+      return {};
+    }
+    if (flag == "--allow-undefined-file") {
+      o.allow_undefined_files.emplace_back(val);
+      return {};
+    }
+    if (flag == "-u" || flag == "--undefined") {
+      o.undefined.emplace_back(val);
+      return {};
+    }
+    if (flag == "-z") {
+      if (val.starts_with("stack-size=")) {
+        auto n = parse_u64_value(val.substr(11), "-z stack-size");
+        if (!n) return std::unexpected(n.error());
+        o.wasm_link.stack_size = *n;
+        return {};
+      }
+      return std::unexpected(std::format("unsupported '-z' linker option '{}'", val));
+    }
+    if (flag == "--global-base") {
+      auto n = parse_u64_value(val, flag);
+      if (!n) return std::unexpected(n.error());
+      o.wasm_link.global_base = *n;
+      return {};
+    }
+    if (flag == "--initial-memory") {
+      auto n = parse_u64_value(val, flag);
+      if (!n) return std::unexpected(n.error());
+      o.wasm_link.initial_memory = *n;
+      return {};
+    }
+    if (flag == "--max-memory") {
+      auto n = parse_u64_value(val, flag);
+      if (!n) return std::unexpected(n.error());
+      o.wasm_link.max_memory = *n;
+      return {};
+    }
+    return std::unexpected(std::format("unsupported linker option '{}'", flag));
+  };
+  // Returns true if `tok` was recognized as a Wasm/linker option (consuming a second token via `next` if needed).
+  const auto take_wasm_linker_token = [&](std::string_view tok, bool from_wl,
+                                          auto&& take_next) -> std::expected<bool, std::string> {
+    if (tok == "--no-entry") {
+      o.wasm_link.no_entry = true;
+      has_explicit_entry = true;
+      o.has_wasm_link_options = true;
+      return true;
+    }
+    if (tok == "--export-all") {
+      o.wasm_link.export_all = true;
+      o.has_wasm_link_options = true;
+      return true;
+    }
+    if (tok == "--export-dynamic" || (!from_wl && tok == "-rdynamic") || (from_wl && tok == "-E")) {
+      o.wasm_link.export_dynamic = true;
+      o.has_wasm_link_options = true;
+      return true;
+    }
+    if (tok == "--no-export-dynamic") {
+      o.wasm_link.export_dynamic = false;
+      o.has_wasm_link_options = true;
+      return true;
+    }
+    if (tok == "--export-memory" || tok == "--no-export-memory") {
+      o.wasm_link.export_memory = tok == "--export-memory";
+      o.has_wasm_link_options = true;
+      return true;
+    }
+    if (tok == "--export-table" || tok == "--no-export-table") {
+      o.wasm_link.export_table = tok == "--export-table";
+      o.has_wasm_link_options = true;
+      return true;
+    }
+    if (tok == "--growable-table") {
+      o.wasm_link.growable_table = true;
+      o.has_wasm_link_options = true;
+      return true;
+    }
+    if (tok == "--stack-first" || tok == "--no-stack-first") {
+      o.wasm_link.stack_first = tok == "--stack-first";
+      o.has_wasm_link_options = true;
+      return true;
+    }
+    if (tok == "--allow-undefined" || tok == "--import-undefined") {
+      o.wasm_link.allow_undefined = true;
+      o.has_wasm_link_options = true;
+      return true;
+    }
+    if (tok == "--gc-sections" || tok == "--no-gc-sections") {
+      o.wasm_link.gc_sections = tok == "--gc-sections";
+      o.has_wasm_link_options = true;
+      return true;
+    }
+    if (tok == "--check-features" || tok == "--no-check-features") {
+      o.wasm_link.check_features = tok == "--check-features";
+      o.has_wasm_link_options = true;
+      return true;
+    }
+    if (tok == "--strip-debug" || tok == "--no-strip-debug" || (from_wl && tok == "-S")) {
+      o.wasm_link.strip_debug = tok != "--no-strip-debug";
+      o.has_wasm_link_options = true;
+      return true;
+    }
+    // Single-letter attached or separated options: -L, -l, -e, -u, -z
+    for (std::string_view short_flag : {"-L", "-l", "-e", "-u", "-z"}) {
+      if (tok == short_flag) {
+        auto val = take_next(short_flag);
+        if (!val) return std::unexpected(val.error());
+        if (val->has_value()) {
+          if (auto r = apply_wasm_value_flag(short_flag, **val); !r) return std::unexpected(r.error());
+        }
+        return true;
+      }
+      if (tok.starts_with(short_flag)) {
+        std::string_view val = tok.substr(2);
+        if ((short_flag == "-e" || short_flag == "-u") && val.starts_with('=')) val.remove_prefix(1);
+        if (auto r = apply_wasm_value_flag(short_flag, val); !r) return std::unexpected(r.error());
+        return true;
+      }
+    }
+    // Long options accepting `--flag=value` or `--flag value`
+    for (std::string_view long_flag :
+         {"--entry", "--export", "--export-if-defined", "--allow-undefined-symbol", "--allow-undefined-file",
+          "--undefined", "--global-base", "--initial-memory", "--max-memory"}) {
+      if (tok == long_flag) {
+        auto val = take_next(long_flag);
+        if (!val) return std::unexpected(val.error());
+        if (val->has_value()) {
+          if (auto r = apply_wasm_value_flag(long_flag, **val); !r) return std::unexpected(r.error());
+        }
+        return true;
+      }
+      if (tok.starts_with(long_flag) && tok.size() > long_flag.size() && tok[long_flag.size()] == '=') {
+        if (auto r = apply_wasm_value_flag(long_flag, tok.substr(long_flag.size() + 1)); !r)
+          return std::unexpected(r.error());
+        return true;
+      }
+    }
+    return false;
   };
   for (std::size_t i = 0; i < args.size(); ++i) {
     std::string_view a = args[i];
@@ -365,6 +564,38 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
       const auto name = a.substr(prefix.size());
       if (name.contains(',')) return std::unexpected("the install-name option takes one name");
       o.install_name = name;
+    } else if (a == "-Wl," || a.starts_with("-Wl,")) {
+      std::string_view rest = a.substr(4);
+      if (rest.empty()) return std::unexpected("argument to '-Wl,' is empty");
+      std::vector<std::string_view> tokens;
+      while (true) {
+        const auto comma = rest.find(',');
+        const std::string_view part = comma == std::string_view::npos ? rest : rest.substr(0, comma);
+        if (part.empty()) return std::unexpected(std::format("empty linker argument in '{}'", a));
+        tokens.push_back(part);
+        if (comma == std::string_view::npos) break;
+        rest.remove_prefix(comma + 1);
+      }
+      for (std::size_t ti = 0; ti < tokens.size(); ++ti) {
+        if (!pending_wl_flag.empty()) {
+          const std::string flag = std::exchange(pending_wl_flag, {});
+          if (auto r = apply_wasm_value_flag(flag, tokens[ti]); !r) return std::unexpected(r.error());
+          continue;
+        }
+        auto handled = take_wasm_linker_token(
+            tokens[ti], true, [&](std::string_view flag) -> std::expected<std::optional<std::string_view>, std::string> {
+              if (ti + 1 < tokens.size()) return std::optional<std::string_view>(tokens[++ti]);
+              pending_wl_flag = std::string(flag);
+              return std::optional<std::string_view>(std::nullopt);
+            });
+        if (!handled) return std::unexpected(handled.error());
+        if (!*handled) return std::unexpected(std::format("unsupported linker option '{}'", tokens[ti]));
+      }
+    } else if (a.starts_with("-mexec-model=")) {
+      const std::string_view model = a.substr(13);
+      if (model != "command" && model != "reactor")
+        return std::unexpected(std::format("invalid value '{}' in '-mexec-model='", model));
+      o.exec_model = std::string(model);
     } else if (a == "--dynamic-linker" || a.starts_with("--dynamic-linker=")) {
       if (a == "--dynamic-linker" && (i + 1 == args.size() || args[i + 1].starts_with('-')))
         return std::unexpected("argument to '--dynamic-linker' is missing");
@@ -411,18 +642,36 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     else if (auto warning = warning_option(a)) {
       if (warning->flag == WarningFlag::bit_field_width && (warning->as_error || warning->enabled)) clang_bit_field_warning = a;
       o.warnings.select(*warning);
+    } else if (auto handled = take_wasm_linker_token(
+                   a, false, [&](std::string_view flag) -> std::expected<std::optional<std::string_view>, std::string> {
+                     if (i + 1 == args.size())
+                       return std::unexpected(std::format("argument to '{}' is missing", flag));
+                     return std::optional<std::string_view>(args[++i]);
+                   });
+               !handled || *handled) {
+      if (!handled) return std::unexpected(handled.error());
     }
     else if (a.starts_with("-") && a != "-") return std::unexpected(std::format("unsupported option '{}'", a));
     else if (a.ends_with(".o")) add_operand(Kind::object, o.objects, a);
-    else if (a.ends_with(".a")) add_operand(Kind::archive, o.archives, a);
+    else if (a.ends_with(".a")) add_archive(a, false);
     else if (is_source(a)) add_operand(Kind::source, o.sources, a);
     else other_inputs.push_back(a);
+  }
+  if (!pending_wl_flag.empty())
+    return std::unexpected(std::format("argument to '{}' is missing", pending_wl_flag));
+  if (!o.exec_model.empty() && !has_explicit_entry) {
+    o.wasm_link.entry = o.exec_model == "reactor" ? "_initialize" : "_start";
+    o.wasm_link.no_entry = false;
   }
   if (o.pp.compatibility == ast::Compatibility::gcc && !clang_bit_field_warning.empty())
     return std::unexpected(std::format("unsupported option '{}'", clang_bit_field_warning));
   o.warnings.compatibility(o.pp.compatibility);
   if (!o.pp.target)
     return std::unexpected("no default target for this build. Use '--target=x86_64-pc-linux-gnu' or '--target=arm64-apple-darwin'");
+  if ((o.has_wasm_link_options || !o.exec_model.empty()) && !o.pp.target->is_wasm())
+    return std::unexpected("WebAssembly linker options require a WebAssembly target");
+  if (o.has_library_search && !o.pp.target->is_wasm())
+    return std::unexpected("'-L'/'-l' library search is only supported for WebAssembly targets");
   if (o.query != Options::Query::none) return o;
   if (!o.pp.target->code_generation && (o.stop == Options::Stop::link || o.stop == Options::Stop::object))
     return std::unexpected(std::format("code generation for '{}' is not implemented yet; use '-fsyntax-only' or '-E', "
@@ -430,6 +679,11 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   const bool linux_link = o.pp.target == &ast::x86_64_linux && o.stop == Options::Stop::link;
   const bool darwin_link = o.pp.target == &ast::aarch64_darwin && o.stop == Options::Stop::link;
   const bool aarch64_linux_link = o.pp.target == &ast::aarch64_linux && o.stop == Options::Stop::link;
+  const bool wasm_link = o.pp.target->is_wasm() && o.stop == Options::Stop::link;
+  if (wasm_link && o.pp.target->operating_system == ast::OperatingSystem::wasi && !o.nostdlib)
+    return std::unexpected(std::format(
+        "hosted WASI linking for '{}' is not implemented yet; pass '-nostdlib' for freestanding linking "
+        "or '-c' to compile an object file", o.pp.target->triple));
   o.sysroot = o.pp.sysroot;
   if (o.dynamiclib && !darwin_link) return std::unexpected("'-dynamiclib' requires an arm64 Darwin link");
   o.shared = o.shared || o.dynamiclib;
@@ -472,12 +726,17 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   if (o.hosted_linux && o.interpreter)
     return std::unexpected("'--dynamic-linker' requires '-nostdlib'; a hosted Linux link uses the target loader");
   if (!o.archives.empty()) {
-    if (!linux_link && !darwin_link && !aarch64_linux_link)
+    if (!linux_link && !darwin_link && !aarch64_linux_link && !wasm_link)
       return std::unexpected("archive inputs require an executable link");
     if (!o.hosted_linux && (o.interpreter || !o.libraries.empty()))
       return std::unexpected("archive inputs cannot be combined with explicit Linux dynamic linking");
-    if (o.sources.empty() && o.objects.empty())
-      return std::unexpected("an archive link requires at least one source or ordinary object");
+    if (o.sources.empty() && o.objects.empty()) {
+      const bool wasm_archive_only_ok =
+          wasm_link && (!o.undefined.empty() || !o.wasm_link.exports.empty() ||
+                        !o.wasm_link.export_if_defined.empty() || !o.wasm_link.no_entry);
+      if (!wasm_archive_only_ok)
+        return std::unexpected("an archive link requires at least one source or ordinary object");
+    }
   }
   if (!o.libraries.empty() && !linux_link && !aarch64_linux_link)
     return std::unexpected("shared object inputs require a Linux executable link");
@@ -492,11 +751,12 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     return std::unexpected("unsupported option '-nostdlib'");
   if (o.pp.call_triviality == ast::CallTriviality::apple && !o.pp.target->apple_calls)
     return std::unexpected("invalid value in '-fclass-call-abi=apple'");
-  if (o.sources.empty() && o.objects.empty()) return std::unexpected("no input files");
+  if (o.sources.empty() && o.objects.empty() && !(wasm_link && !o.archives.empty()))
+    return std::unexpected("no input files");
   // An executable for arm64 macOS links libycxx's runtime after the operands (#842).
   if (darwin_link && !darwin_shared && !o.nostdlibxx) {
     for (const auto& archive : pipeline::darwin_runtime().archives)
-      add_operand(Kind::darwin_runtime_archive, o.archives, archive);
+      add_archive(archive, false, Kind::darwin_runtime_archive);
     o.undefined = pipeline::darwin_runtime().undefined;
   }
   if (o.output && o.stop == Options::Stop::object && o.sources.size() > 1)
@@ -923,8 +1183,12 @@ void checking_options(std::span<const std::string_view> args, bool std, std::vec
       ++i;
     } else if (args[i].starts_with("--target=")) {
       if (ast::target_for_triple(args[i].substr(9))) out.emplace_back(args[i]);
-    } else if (args[i] == "-o" || args[i] == "--dynamic-linker") {
-      ++i;
+    } else if (args[i] == "-o" || args[i] == "--dynamic-linker" || args[i] == "-L" || args[i] == "-l" ||
+               args[i] == "-e" || args[i] == "--entry" || args[i] == "--export" ||
+               args[i] == "--export-if-defined" || args[i] == "-u" || args[i] == "--undefined" || args[i] == "-z" ||
+               args[i] == "--global-base" || args[i] == "--initial-memory" || args[i] == "--max-memory" ||
+               args[i] == "--allow-undefined-symbol" || args[i] == "--allow-undefined-file") {
+      if (i + 1 < args.size()) ++i;
     } else if ((std && args[i].starts_with("-std=")) || args[i].starts_with("-ftemplate-depth=") ||
                args[i].starts_with("-fclass-call-abi=") || args[i].starts_with("-fcompat=") || args[i] == "-fcompat" ||
                warning_option(args[i]) || args[i] == "-w" || args[i] == "-Werror" || args[i] == "-Wno-error" ||
@@ -1090,7 +1354,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       for (const auto [kind, index] : opts->operands) {
         if (!ok) break;
         if (kind == Kind::source) hosted->operands.push_back({true, index});
-        else ok = add(kind == Kind::object ? opts->objects[index] : opts->archives[index], false, false, 0);
+        else ok = add(kind == Kind::object ? opts->objects[index] : opts->archives[index].spec, false, false, 0);
       }
       for (const auto& path : opts->libraries) ok = ok && add(path, false, false, 0);
       if (!opts->nostdlibxx)
@@ -1103,19 +1367,40 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       if (kind == Kind::source) continue;
       const bool configured_runtime = kind == Kind::darwin_runtime_archive;
       const bool archive_input = kind == Kind::archive || configured_runtime;
-      const auto& path = archive_input ? opts->archives[index] : opts->objects[index];
       if (archive_input) {
-        auto archive = read_archive(path, in_cwd(r, path), configured_runtime);
+        const auto& entry = opts->archives[index];
+        std::string display_path = entry.spec;
+        std::string open_path;
+        if (entry.from_l_flag) {
+          const std::string fname = entry.spec.starts_with(':') ? entry.spec.substr(1) : "lib" + entry.spec + ".a";
+          std::error_code ec;
+          for (const std::string& dir : opts->library_dirs) {
+            const auto cand = std::filesystem::path(in_cwd(r, dir)) / fname;
+            if (std::filesystem::is_regular_file(cand, ec)) {
+              display_path = cand.native();
+              open_path = cand.native();
+              break;
+            }
+          }
+          if (open_path.empty()) {
+            bad_input = std::format("cannot find '-l{}'", entry.spec);
+            break;
+          }
+        } else {
+          open_path = in_cwd(r, entry.spec);
+        }
+        auto archive = read_archive(display_path, open_path, configured_runtime);
         if (!archive) {
           bad_input = configured_runtime
                           ? std::format("cannot read libycxx's runtime '{}': rebuild ycxx, or link without it "
-                                        "using '-nostdlib++'", path)
-                          : std::format("cannot read '{}'", path);
+                                        "using '-nostdlib++'", display_path)
+                          : std::format("cannot read '{}'", display_path);
           break;
         }
         archives.push_back(std::move(*archive));
         continue;
       }
+      const auto& path = opts->objects[index];
       auto text = read_disk(in_cwd(r, path));
       if (!text) {
         bad_input = std::format("cannot read '{}'", path);
@@ -1131,7 +1416,34 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         bad_input = o.error();
         break;
       }
+      if (config.target->is_wasm() && o->arch != pipeline::object_target(*config.target)) {
+        bad_input = std::format("{}: object target '{}' does not match '--target={}'", path,
+                                o->arch == obj::target::wasm64 ? "wasm64" : "wasm32", config.target->triple);
+        break;
+      }
       objects.push_back(std::move(*o));
+    }
+    if (!bad_input && config.target->is_wasm()) {
+      for (const std::string& file_path : opts->allow_undefined_files) {
+        auto text = read_disk(in_cwd(r, file_path));
+        if (!text) {
+          bad_input = std::format("cannot read '{}'", file_path);
+          break;
+        }
+        std::string_view sv = *text;
+        while (!sv.empty()) {
+          const auto nl = sv.find('\n');
+          std::string_view line = nl == std::string_view::npos ? sv : sv.substr(0, nl);
+          if (const auto hash = line.find('#'); hash != std::string_view::npos) line = line.substr(0, hash);
+          while (!line.empty() && (line.front() == ' ' || line.front() == '\t' || line.front() == '\r'))
+            line.remove_prefix(1);
+          while (!line.empty() && (line.back() == ' ' || line.back() == '\t' || line.back() == '\r'))
+            line.remove_suffix(1);
+          if (!line.empty()) opts->wasm_link.allow_undefined_symbols.emplace_back(line);
+          if (nl == std::string_view::npos) break;
+          sv.remove_prefix(nl + 1);
+        }
+      }
     }
     std::optional<link::elf::dynamic_options> dynamic;
     if (!bad_input && opts->interpreter) {
@@ -1168,16 +1480,26 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         darwin_dylibs.push_back({path, std::move(*library), fingerprint128(bytes)});
       }
     }
+    std::vector<std::string> archive_undef = opts->undefined;
+    if (config.target->is_wasm()) {
+      opts->wasm_link.undefined = opts->undefined;
+      if (!opts->wasm_link.no_entry && !opts->wasm_link.entry.empty())
+        archive_undef.push_back(opts->wasm_link.entry);
+      archive_undef.append_range(opts->wasm_link.exports);
+      archive_undef.append_range(opts->wasm_link.export_if_defined);
+    }
     std::optional<pipeline::ArchiveLinkInputs> archive_link;
     if (!archives.empty() && !hosted)
       archive_link.emplace(pipeline::ArchiveLinkInputs{
           pipeline::object_target(*config.target), std::move(opts->operands),
-          std::move(archives), std::move(opts->undefined)});
+          std::move(archives), std::move(archive_undef)});
+    std::optional<link::wasm::options> wasm_options;
+    if (config.target->is_wasm()) wasm_options = std::move(opts->wasm_link);
     if (bad_input) key.until = pipeline::Until::object;
     else key.program = session.program(
         {key.units, std::move(objects), out.filename().native(), std::move(dynamic),
          std::move(archive_link), key.check_policies, std::move(opts->soname), key.optimization,
-         std::move(opts->install_name), std::move(darwin_dylibs), std::move(hosted)});
+         std::move(opts->install_name), std::move(darwin_dylibs), std::move(hosted), std::move(wasm_options)});
   }
   const pipeline::Until until = bad_input ? pipeline::Until::link : key.until;
   pipeline::RunStats rs;

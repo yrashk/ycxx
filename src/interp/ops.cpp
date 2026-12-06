@@ -431,7 +431,7 @@ struct Ops {
   static Flow alloc(M& m, Frame& f, N n) {
     QualType t = imm_type(f, n);
     auto storage = ir::Storage(imms(f, n)[1]);
-    auto init = ir::Init(imms(f, n)[2]);
+    auto init = ir::Init(imms(f, n)[2] & 0xffu);
     if (storage != ir::Storage::automatic && storage != ir::Storage::temporary) return m.unsupported(n);
     // Lay out the record independently of cv. The object below retains it for access checks.
     // On an array, the flag orders its flat elements' field initializations; on a record, its
@@ -663,8 +663,62 @@ struct Ops {
     m.begin_initialized(to);
     return Flow::next;
   }
-  static Flow bit_field_load(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow bit_field_store(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow bit_field_load(M& m, Frame& f, N n) {
+    const u32 field_idx = u32(imms(f, n)[0]);
+    const QualType t = m.result_type(f, n);
+    const u64 step = ir::encode({ir::Step::field, field_idx});
+    M::Place pl;
+    const M::Use use = has(f, n, ir::Flag::call_body) ? M::Use::callee_read : M::Use::read;
+    if (Flow fl = m.locate(m.operand(f, n, 1), std::span(&step, 1), t, use, has(f, n, ir::Flag::volatile_), pl);
+        fl != Flow::next)
+      return fl;
+    if (pl.ncells != 1) return m.unsupported(n);
+    Value value;
+    if (Flow fl = m.read_cell(t, pl.cell0, value); fl != Flow::next) return fl;
+    const auto* rec = m.objects_[pl.obj].record;
+    if (rec && field_idx < rec->fields.size() && rec->fields[field_idx].layout.bit_width != 0) {
+      const u8 bw = rec->fields[field_idx].layout.bit_width;
+      const auto& s = m.shape(t);
+      if (s.kind == M::Kind::integer) {
+        if (s.integer_type == ast::Builtin::bool_) value.bits = value.bits & 1u;
+        else if (bw < 64) value.bits = m.norm(value.bits, bw, s.is_signed);
+      }
+    }
+    return m.set(f, n, value);
+  }
+  static Flow bit_field_store(M& m, Frame& f, N n) {
+    const u32 field_idx = u32(imms(f, n)[0]);
+    Value v = m.operand(f, n, 2);
+    if (v.kind == VKind::none) return m.fail(Reason::ill_formed);
+    const Value rec_ptr = m.operand(f, n, 1);
+    const u64 step = ir::encode({ir::Step::field, field_idx});
+    // Determine the field's declared type from the enclosing record layout.
+    bool past = false;
+    auto resolved = m.resolve(rec_ptr, std::span(&step, 1), past);
+    if (!resolved || past) return m.unsupported(n);
+    const QualType t = resolved->type;
+    M::Place pl;
+    const M::Use use = has(f, n, ir::Flag::call_body) ? M::Use::callee_write :
+                       has(f, n, ir::Flag::ordered_subobjects) ? M::Use::initialize : M::Use::write;
+    if (Flow fl = m.locate(rec_ptr, std::span(&step, 1), t, use, has(f, n, ir::Flag::volatile_), pl);
+        fl != Flow::next)
+      return fl;
+    if (pl.ncells != 1) return m.unsupported(n);
+    const auto* rec = m.objects_[pl.obj].record;
+    if (rec && field_idx < rec->fields.size() && rec->fields[field_idx].layout.bit_width != 0) {
+      const u8 bw = rec->fields[field_idx].layout.bit_width;
+      const auto& s = m.shape(t);
+      if (s.kind == M::Kind::integer) {
+        if (s.integer_type == ast::Builtin::bool_) v.bits = v.bits & 1u;
+        else if (bw < 64) v.bits = m.norm(v.bits, bw, s.is_signed);
+      }
+    }
+    M::Cell& c = m.cells_[pl.cell0];
+    c.fill = M::Fill::value;
+    c.v = v;
+    if (use == M::Use::write) m.begin_initialized(pl);
+    return Flow::next;
+  }
   static Flow atomic__load(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow atomic__store(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow atomic__rmw(M& m, Frame&, N n) { return m.unsupported(n); }
@@ -795,6 +849,12 @@ struct Ops {
   static Flow va_end(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow asm_(M& m, Frame&, N n) { return constant(m) ? m.fail(Reason::asm_) : m.unsupported(n); }
   static Flow compiler_memory_barrier(M& m, Frame& f, N n) { return asm_(m, f, n); }
+  static Flow wasm_memory_size(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow wasm_memory_grow(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow wasm_memory_copy(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow wasm_memory_fill(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow wasm_fp_unary(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow wasm_fp_copysign(M& m, Frame&, N n) { return m.unsupported(n); }
 
   // ---------------------------------------------------------------- constant evaluation
 

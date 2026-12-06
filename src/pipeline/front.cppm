@@ -241,16 +241,22 @@ struct FunctionVisibility {
 // The attributes of the unit's symbols, from every declaration in it.
 void apply_symbol_attributes(TranslationUnit& tu, const std::set<EntityId>& hidden_declarations,
                              const std::set<EntityId>& inline_declarations, const std::set<EntityId>& weak_declarations,
-                             const std::map<EntityId, FunctionVisibility>& function_visibility, bool elf) {
+                             const std::map<EntityId, FunctionVisibility>& function_visibility,
+                             ast::ObjectFormat format) {
+  const bool elf = format == ast::ObjectFormat::elf;
+  const bool wasm = format == ast::ObjectFormat::wasm;
   if (!inline_declarations.empty())
     for (Variable& v : tu.variables) v.inline_definition = inline_declarations.contains(v.entity);
+  if (wasm && !weak_declarations.empty())
+    for (Variable& v : tu.variables)
+      v.explicit_weak = weak_declarations.contains(v.entity) && !inline_declarations.contains(v.entity);
   if (!inline_declarations.empty())
     for (Entity& e : tu.entities) e.inline_function = e.is_function && inline_declarations.contains(e.id);
   if (hidden_declarations.empty() && function_visibility.empty() && weak_declarations.empty()) return;
   using Visibility = ast::GnuVisibility;
   for (Entity& e : tu.entities) {
     const bool inline_entity = inline_declarations.contains(e.id);
-    e.weak_reference = elf && !e.is_function && !inline_entity && weak_declarations.contains(e.id);
+    e.weak_reference = !inline_entity && weak_declarations.contains(e.id) && ((elf && !e.is_function) || wasm);
     // An inline variable falls outside the ordinary data visibility profile.
     e.hidden = hidden_declarations.contains(e.id) && (e.is_function || !inline_entity);
     if (!e.is_function || inline_entity) continue;
@@ -398,6 +404,7 @@ struct UnitPart {
   std::set<EntityId> described_exception_classes;
   // A candidate C2/D2 alias and the layouts its eligibility depends on.
   std::vector<std::pair<EntityId, std::vector<EntityId>>> base_object_variant_layouts;
+  std::map<EntityId, std::uint32_t> constructor_priorities;
 };
 
 // The C++ runtime symbols the unit references, declared on first use.
@@ -2234,6 +2241,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     tu.entities.push_back({e, std::move(id), d.type, fn, r.lang, linkage, false, at, r.scope, special});
     Entity& emitted = tu.entities.back();
     emitted.explicit_object = fn && d.explicit_object;
+    emitted.non_static_member = world.target.is_wasm() && fn && (d.flags & sema::decl_flag::member) &&
+                                !(d.flags & sema::decl_flag::static_) && !d.explicit_object;
     if (fn) {
       const auto* owner = r.scope == EntityId::none ? nullptr : world.entities.find(r.scope);
       emitted.namespace_static = program.is_namespace(r.scope) &&
@@ -3376,8 +3385,25 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     if (!tu.virtual_base_emission) tu.virtual_base_emission = ast::Loc{f.item, f.body_offset};
     return false;
   });
+  for (Entity& e : tu.entities) {
+    const auto* sa = program.symbol_attrs(e.id);
+    if (!sa) continue;
+    e.used |= sa->used;
+    if (e.is_function) {
+      // Match Clang 23: ignore export_name on internal-linkage (static / anon-ns) functions.
+      if (e.linkage == ast::Linkage::external && !e.has_local_binding() && !sa->export_name.empty())
+        e.export_name = sa->export_name;
+      if (!sa->import_module.empty()) e.import_module = sa->import_module;
+      if (!sa->import_name.empty()) e.import_name = sa->import_name;
+      if (sa->constructor_priority) part.constructor_priorities[e.id] = *sa->constructor_priority;
+    }
+  }
+  for (Variable& v : tu.variables) {
+    if (const auto* sa = program.symbol_attrs(v.entity); sa && sa->var_align > v.align)
+      v.align = sa->var_align;
+  }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
-                          world.target.object_format == ast::ObjectFormat::elf);
+                          world.target.object_format);
   part.attributed_members = std::move(attributed_members);
   part.classes_with_unapplied_rtti_abi = std::move(classes_with_unapplied_rtti_abi);
   part.inline_declarations = std::move(inline_declarations);
@@ -3401,6 +3427,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
   std::set<EntityId> weak_declarations, attributed_members;
   std::set<EntityId> classes_with_unapplied_rtti_abi, described_exception_classes;
   std::map<EntityId, FunctionVisibility> function_visibility;
+  std::map<EntityId, std::uint32_t> constructor_priorities;
   std::vector<Dynamic> dynamic;
   std::set<EntityId> dynamic_variables;
   std::vector<DynamicClassEmission> dynamic_classes;
@@ -3426,16 +3453,27 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     for (Entity& e : p.tu.entities) {
       if (entities.insert(e.id).second) {
         tu.entities.push_back(std::move(e));
-      } else if (e.namespace_static || !e.asm_label.empty()) {
+      } else if (e.namespace_static || !e.asm_label.empty() || e.non_static_member || e.used ||
+                 !e.export_name.empty() || !e.import_module.empty() || !e.import_name.empty()) {
         // A group may read another declaration out of order. Compare written positions.
         auto& kept = *std::ranges::find(tu.entities, e.id, &Entity::id);
         kept.namespace_static |= e.namespace_static;
+        kept.non_static_member |= e.non_static_member;
+        kept.used |= e.used;
+        if (!e.export_name.empty() && kept.linkage == ast::Linkage::external && !kept.has_local_binding())
+          kept.export_name = std::move(e.export_name);
+        if (!e.import_module.empty()) kept.import_module = std::move(e.import_module);
+        if (!e.import_name.empty()) kept.import_name = std::move(e.import_name);
         if (!e.asm_label.empty() && (kept.asm_label.empty() ||
             (kept.asm_label_at && e.asm_label_at && label_order(*e.asm_label_at) > label_order(*kept.asm_label_at)))) {
           kept.asm_label = std::move(e.asm_label);
           kept.asm_label_at = e.asm_label_at;
         }
       }
+    }
+    for (const auto& [fn_id, prio] : p.constructor_priorities) {
+      auto [it, added] = constructor_priorities.try_emplace(fn_id, prio);
+      if (!added && prio != 65535u) it->second = prio;
     }
     for (FunctionDef& f : p.tu.functions)
       if (functions.insert(f.entity).second) tu.functions.push_back(std::move(f));
@@ -3578,6 +3616,22 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
   emit_adjusting_entries(tu, world, dynamic_classes, declare);
   emit_dynamic_tables(tu, world, dynamic_classes, plain_rtti, std::move(peer_primary_bases), inline_declarations,
                       described_exception_classes, declare);
+  // Emit __attribute__((constructor)) entries before C++ dynamic global initializers so
+  // same-priority (65535) constructors run before dynamic global init (matching Clang 23).
+  if (!constructor_priorities.empty()) {
+    const QualType vp = world.types.pointer(world.types.builtin(ast::Builtin::void_));
+    std::size_t ctor_n = 0;
+    for (const FunctionDef& f : tu.functions) {
+      const auto found = constructor_priorities.find(f.entity);
+      if (found == constructor_priorities.end()) continue;
+      const std::string slot_name = std::format("__ycxx_ctor_attr.{}.ptr", ctor_n++);
+      sema::EntityRec r{sema::EntityKind::variable, ins.names.intern(slot_name), vp,
+                        ast::LangLinkage::cxx, ast::Linkage::internal, {}, EntityId::none};
+      r.head = ast::seed("ycxx.pipeline.ctor_attr_slot");
+      const EntityId slot = world.entities.entity(std::move(r));
+      tu.init_functions.push_back({f.entity, slot, found->second});
+    }
+  }
   init_function(world, tu, dynamic, declare, runtime, source);
   auto unwind_provider = [&](EntityId callee) {
     return !defined.contains(callee) && !noexcept_declarations.contains(callee) && asm_label(callee).empty();
@@ -3617,7 +3671,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
       }
     }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
-                          world.target.object_format == ast::ObjectFormat::elf);
+                          world.target.object_format);
   vague_linkage(tu, inline_declarations);
   return tu;
 }

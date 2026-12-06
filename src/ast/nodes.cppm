@@ -53,7 +53,7 @@ struct Paren {
   [[=sequenced]] Child operand;
 };
 
-enum class UnaryOp : u8 { plus, minus, not_, compl_, deref, address_of, pre_inc, pre_dec, post_inc, post_dec };
+enum class UnaryOp : u8 { plus, minus, not_, compl_, deref, address_of, pre_inc, pre_dec, post_inc, post_dec, real_part, imag_part };
 
 struct Unary {
   ExprInfo info;
@@ -213,6 +213,10 @@ enum class BuiltinOp : u8 {
   // alignment; the rest are `size_t` literals, in threes, each a byte offset, a byte count and
   // the mask of the bits to clear in each byte.
   clear_padding,
+  // WebAssembly native linear-memory, bulk-memory, and IEEE-754 instructions.
+  wasm_memory_size, wasm_memory_grow, wasm_memory_copy, wasm_memory_fill,
+  wasm_fp_sqrt, wasm_fp_ceil, wasm_fp_floor, wasm_fp_trunc, wasm_fp_nearest, wasm_fp_copysign,
+  complex,
 };
 struct BuiltinCall {
   ExprInfo info;
@@ -271,6 +275,7 @@ enum class ConversionKind : u8 {
   base_to_derived,  // [expr.static.cast]: undo a direct base adjustment
   pointer_to_integral, integral_to_pointer,  // [expr.reinterpret.cast]
   reinterpret,  // [expr.reinterpret.cast]: the value or glvalue as another type, never constant
+  real_to_complex,  // C99 / GNU: real arithmetic value to `_Complex T` (`{val, 0}`)
 };
 
 // A conversion node of width zero beyond its operand (§3.3). `function` names a user-defined

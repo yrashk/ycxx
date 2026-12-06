@@ -507,6 +507,18 @@ public:
     if (it == asm_labels_.end()) return std::nullopt;
     return ast::Loc{id(it->second.item), it->second.offset};
   }
+  struct SymbolAttrs {
+    bool used = false;
+    std::optional<u32> constructor_priority{};
+    std::string export_name{};
+    std::string import_module{};
+    std::string import_name{};
+    u32 var_align = 0;
+  };
+  const SymbolAttrs* symbol_attrs(EntityId e) const {
+    auto it = symbol_attrs_.find(std::to_underlying(e));
+    return it == symbol_attrs_.end() ? nullptr : &it->second;
+  }
   // Whether class `c` is complete at `item` ([class.mem.general]): its definition is an earlier
   // item that does not enclose `item`.
   // A function body inside the class is a complete-class context ([class.mem.general]); past
@@ -2288,6 +2300,7 @@ private:
     std::string spelling;
   };
   std::map<u32, AsmLabel> asm_labels_;  // the last written label per entity
+  std::map<u32, SymbolAttrs> symbol_attrs_;  // sparse GNU/Clang symbol attributes (used, constructor, export/import)
   std::map<u32, ast::DeclSema> class_heads_;  // by class item: the class's record, for its members
   std::map<u32, lex::Tk> class_definition_keys_;  // by defining item: the parsed class-key
   std::map<u32, u32> class_templates_;        // by class template entity: its defining item
@@ -5431,7 +5444,8 @@ private:
   // it says.
   std::optional<u16> constructor_flags(u32 count, bool destructor, std::optional<u32>* virtual_at = nullptr,
                                        std::optional<u32>* explicit_at = nullptr,
-                                       parse::Parser::ExplicitSpec* explicit_spec = nullptr);
+                                       parse::Parser::ExplicitSpec* explicit_spec = nullptr,
+                                       DeclAttributes* attributes = nullptr);
 
   // A constructor's noexcept-specifier. In a template, a condition is kept as tokens in
   // `fs.noexcept_tokens` and evaluated for each specialization when it is needed
@@ -5632,7 +5646,7 @@ private:
   // A constructor or destructor declared in class `c` ([class.ctor], [class.dtor]), possibly
   // deleted ([dcl.fct.def.delete]).
   void special_member(const ast::DeclSema& c, bool ctor, u16 flags, std::optional<u32> virtual_at,
-                      parse::Parser::ExplicitSpec explicit_spec);
+                      parse::Parser::ExplicitSpec explicit_spec, const DeclAttributes& attributes = {});
 
   // Require directly spelled scalar types for the first native virtual definitions. Canonical
   // types erase attributes and mode changes carried by aliases.

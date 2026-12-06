@@ -239,6 +239,14 @@ export enum class Op : std::uint16_t {
   bitcast [[=pure({V}, {V})]],
   // Orders reads and writes through selection. Emits no instruction.
   compiler_memory_barrier [[=state({S}, {S})]],
+
+  // WebAssembly native linear-memory, bulk-memory, and IEEE-754 operations.
+  wasm_memory_size [[=state({S}, {S, V})]],
+  wasm_memory_grow [[=state({S, V}, {S, V})]],
+  wasm_memory_copy [[=state({S, V, V, V}, {S})]],
+  wasm_memory_fill [[=state({S, V, V, V}, {S})]],
+  wasm_fp_unary [[=pure({V}, {V}).imms({u32})]],
+  wasm_fp_copysign [[=pure({V, V}, {V})]],
 };
 
 export constexpr std::size_t op_count = std::meta::enumerators_of(^^Op).size();

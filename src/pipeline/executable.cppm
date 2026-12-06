@@ -46,7 +46,7 @@ struct DarwinDylibInput {
 // Linux uses the pipeline's startup with `main`, or a static executable can define `_start`.
 std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executable(
     std::span<const obj::object> objects, std::string identifier, const link::elf::dynamic_options* dynamic = nullptr,
-    std::span<const DarwinDylibInput> darwin_dylibs = {});
+    std::span<const DarwinDylibInput> darwin_dylibs = {}, const link::wasm::options* wasm_options = nullptr);
 
 // Writes bytes to `path`, replacing a regular file or a symbolic link, and makes a new file
 // executable when `executable` is set; an error message on failure.
@@ -104,10 +104,12 @@ struct ProgramInputs {
   std::optional<std::string> dylib_install_name = std::nullopt;
   std::vector<DarwinDylibInput> darwin_dylibs = {};
   std::optional<HostedLinuxInputs> hosted_linux = std::nullopt;
+  std::optional<link::wasm::options> wasm_options = std::nullopt;
 };
 
 EffectVerification effect_link_verification(const ProgramInputs& in) {
-  if (in.dynamic || in.shared_soname || in.dylib_install_name || !in.darwin_dylibs.empty() || in.hosted_linux)
+  if (in.dynamic || in.shared_soname || in.dylib_install_name || !in.darwin_dylibs.empty() || in.hosted_linux ||
+      in.wasm_options)
     return EffectVerification::unavailable;
   if (const auto& archive = in.archive_link;
       archive && (archive->target != obj::target::aarch64_macos ||
@@ -565,7 +567,9 @@ const std::optional<link::dylib>& libcxxabi() {
 
 std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executable(
     std::span<const obj::object> objects, std::string identifier, const link::elf::dynamic_options* dynamic,
-    std::span<const DarwinDylibInput> darwin_dylibs) {
+    std::span<const DarwinDylibInput> darwin_dylibs, const link::wasm::options* wasm_options) {
+  if (objects.empty() && wasm_options)
+    return std::unexpected(std::vector<link::error>{{"no WebAssembly input objects"}});
   const auto target = objects.empty() ? (dynamic ? obj::target::x86_64_linux : obj::target::aarch64_macos)
                                       : objects.front().arch;
   for (const auto& object : objects) {
@@ -593,7 +597,7 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
     if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require Linux objects"}});
     if (!darwin_dylibs.empty())
       return std::unexpected(std::vector<link::error>{{"Mach-O dylib inputs require an arm64 Darwin executable link"}});
-    return link::wasm::link(objects).transform_error(
+    return link::wasm::link(objects, wasm_options ? *wasm_options : link::wasm::options{}).transform_error(
         [](std::string message) { return std::vector<link::error>{{std::move(message)}}; });
   }
   if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require Linux objects"}});
@@ -757,6 +761,12 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
       co_return out;
     }
     objects = std::move(*selected);
+    if (obj::is_wasm(archive_link->target) && !objects.empty() && objects.front().arch != archive_link->target) {
+      out.errors.push_back(std::format("{}: archive object target '{}' does not match requested WebAssembly target",
+                                       objects.front().name,
+                                       objects.front().arch == obj::target::wasm64 ? "wasm64" : "wasm32"));
+      co_return out;
+    }
   } else {
     objects = std::move(checked_sources);
     objects.reserve(in.tus.size() + in.objects.size());
@@ -781,11 +791,14 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
     else for (const link::error& error : image.error()) out.errors.push_back(error.message);
     co_return out;
   }
-  if (auto selection = link::elf::select_comdat_groups(objects, in.dynamic.has_value()); !selection) {
-    out.errors.push_back(std::move(selection.error()));
-    co_return out;
+  if (!objects.empty() && obj::is_elf(objects.front().arch)) {
+    if (auto selection = link::elf::select_comdat_groups(objects, in.dynamic.has_value()); !selection) {
+      out.errors.push_back(std::move(selection.error()));
+      co_return out;
+    }
   }
-  auto image = link_executable(objects, in.identifier, in.dynamic ? &*in.dynamic : nullptr, in.darwin_dylibs);
+  auto image = link_executable(objects, in.identifier, in.dynamic ? &*in.dynamic : nullptr, in.darwin_dylibs,
+                               in.wasm_options ? &*in.wasm_options : nullptr);
   if (!image) {
     for (const link::error& e : image.error()) out.errors.push_back(e.message);
     co_return out;

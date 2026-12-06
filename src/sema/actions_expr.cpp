@@ -446,12 +446,12 @@ auto Sema::reinterpret_cast_to(Ex e, QualType to, u32 at_) -> Ex {
   if (identity && (types().is_integral(target) || types().is_enum(target) || types().is_pointer(target)))
     return gcc ? v : convert_node(v, ast::ConversionKind::reinterpret, target);
   unsigned pointer_bits = w_->target.pointer_size * 8;
-  if (object_pointer(from) && types().is_integral(target)) {
+  if ((object_pointer(from) || function_pointer(from)) && types().is_integral(target)) {
     unsigned bits = shape(w_->target, *types().builtin_of(target)).bits;
     if (bits >= pointer_bits) return convert_node(v, ast::ConversionKind::pointer_to_integral, target);
     return invalid(from);
   }
-  if (types().is_integral(from) && object_pointer(target) &&
+  if (types().is_integral(from) && (object_pointer(target) || function_pointer(target)) &&
       shape(w_->target, *types().builtin_of(from)).bits >= pointer_bits)
     return convert_node(v, ast::ConversionKind::integral_to_pointer, target);
   // /6, /7, /8: between object pointers, between function pointers, and (conditionally
@@ -944,6 +944,8 @@ auto Sema::bit_cast_representation(QualType type, u64 size, bool source) -> bool
     const QualType c = types().canonical(t);
     if (types().builtin_of(c) == Builtin::bool_) return w_->target[Builtin::bool_].size;
     if (types().is_pointer(c) && types().is_object(types().rec(c).inner)) return w_->target.pointer_size;
+    if (w_->target.is_wasm() && types().is_member_pointer(c))
+      return types().is_function(types().rec(c).inner) ? 2 * w_->target.pointer_size : w_->target.pointer_size;
     return 0;
   };
   if (!types().is_class(type))
@@ -1088,6 +1090,15 @@ auto Sema::place_of(QualType t, bool* overflow, bool ignore_size_limit) -> std::
   case TypeKind::member_pointer: {
     ast::BuiltinLayout l = ast::member_pointer_layout(w_->target, types().is_function(r.inner));
     return ast::scalar_placed(l.size, l.align);
+  }
+  case TypeKind::bit_int: {
+    ast::BuiltinLayout l = ast::bitint_layout(w_->target, r.bitint_width);
+    return ast::scalar_placed(l.size, l.align);
+  }
+  case TypeKind::complex: {
+    auto elem = place_of(r.inner, overflow, ignore_size_limit);
+    if (!elem) return std::nullopt;
+    return ast::scalar_placed(elem->size * 2, elem->align);
   }
   case TypeKind::enum_:
     return is_complete(t) && !deferred_enum_layout(t) ? place_of(underlying_of(t), overflow, ignore_size_limit) : std::nullopt;
@@ -2149,7 +2160,7 @@ auto Sema::unary(ast::UnaryOp op, Ex e, u32 begin, u32 end, u32 op_at) -> Ex {
     const u8 flags = type_dependent ? expr_flag::type_dependent : 0;
     return dependent_node({e}, begin, end, std::nullopt, ValueCategory::prvalue, flags);
   }
-  static constexpr std::string_view unary_spellings[] = {"+", "-", "!", "~", "*", "&", "++", "--", "", ""};
+  static constexpr std::string_view unary_spellings[] = {"+", "-", "!", "~", "*", "&", "++", "--", "", "", "", ""};
   if (std::string_view sp = unary_spellings[std::to_underlying(op)]; !sp.empty())
     if (auto o = overloaded(sp, {e}, begin, end, op_at)) return *o;
   // `+closure`: the built-in `+` of the pointer its conversion function gives ([over.built]/9).
@@ -2166,11 +2177,24 @@ auto Sema::unary(ast::UnaryOp op, Ex e, u32 begin, u32 end, u32 op_at) -> Ex {
     return node(ast::Unary{info, op, at(operand, begin)}, begin, end, info);
   };
   switch (op) {
+  case real_part:
+  case imag_part: {
+    if (types().is_complex(e.type())) {
+      const QualType elem = types().add_cv(types().complex_elem(e.type()), Types::cv(types().canonical(e.type())));
+      return make(e, e.glvalue() ? elem : Types::unqualified(elem), e.cat());
+    }
+    Ex o = rvalue(e);
+    if (!o.ok()) return {NodeId::none, begin, end};
+    if (types().is_arithmetic(o.type())) return make(o, o.type(), ValueCategory::prvalue);
+    diag(op_at, Diag::invalid_operand, e.type());
+    return {NodeId::none, begin, end};
+  }
   case plus:
   case minus:
   case compl_: {
     Ex o = promote(e);
     QualType t = o.type();
+    if ((op == plus || op == minus) && types().is_complex(t)) return make(o, t, ValueCategory::prvalue);
     bool ok = op == compl_ ? types().is_integral(t) : types().is_arithmetic(t) || (op == plus && types().is_pointer(t));
     if (!ok) {
       diag(op_at, Diag::invalid_operand, e.type());
@@ -2361,6 +2385,19 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
   }
   default: break;
   }
+  if (op == eq || op == ne) {
+    if (address_set(r) && !address_set(l)) {
+      Ex a0 = rvalue(l);
+      if (!a0.ok()) return {NodeId::none, begin, end};
+      r = overload_address(r, a0.type(), r.begin);
+      l = a0;
+    } else if (address_set(l) && !address_set(r)) {
+      Ex c0 = rvalue(r);
+      if (!c0.ok()) return {NodeId::none, begin, end};
+      l = overload_address(l, c0.type(), l.begin);
+      r = c0;
+    }
+  }
   Ex a = rvalue(l), c = rvalue(r);
   if (!a.ok() || !c.ok()) return {NodeId::none, begin, end};
   // [expr.arith.conv]: unscoped enumerations are promoted; a scoped one is compared only with
@@ -2384,6 +2421,30 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
     }
   }
   QualType ta = a.type(), tc = c.type();
+  if (types().is_complex(ta) || types().is_complex(tc)) {
+    if ((op == add || op == sub || op == mul || op == div || op == eq || op == ne) &&
+        (types().is_complex(ta) || types().is_arithmetic(ta)) &&
+        (types().is_complex(tc) || types().is_arithmetic(tc))) {
+      QualType ea = types().is_complex(ta) ? types().complex_elem(ta) : ta;
+      QualType ec = types().is_complex(tc) ? types().complex_elem(tc) : tc;
+      auto common_elem = ast::usual_arithmetic(ins(), w_->target, Types::unqualified(types().canonical(ea)),
+                                               Types::unqualified(types().canonical(ec)));
+      if (common_elem) {
+        QualType cty = types().complex(*common_elem);
+        if (!same_unqualified(ta, cty)) a = convert(a, cty, a.begin);
+        if (!same_unqualified(tc, cty)) c = convert(c, cty, c.begin);
+        if (!a.ok() || !c.ok()) return {NodeId::none, begin, end};
+        const ast::BinaryOp bk = op == add ? ast::BinaryOp::add
+                                 : op == sub ? ast::BinaryOp::sub
+                                 : op == mul ? ast::BinaryOp::mul
+                                 : op == div ? ast::BinaryOp::div
+                                 : op == eq  ? ast::BinaryOp::eq
+                                             : ast::BinaryOp::ne;
+        return bin(bk, a, c, (op == eq || op == ne) ? builtin(Builtin::bool_) : cty);
+      }
+    }
+    return invalid();
+  }
   bool arith = types().is_arithmetic(ta) && types().is_arithmetic(tc);
   bool integral = types().is_integral(ta) && types().is_integral(tc);
   auto arithmetic_bin = [&](ast::BinaryOp kind) {
@@ -2454,10 +2515,7 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
                       (same_unqualified(ta, tc) || types().is(tc, Builtin::nullptr_t) || is_null_pointer_constant(r))) ||
                      (types().is_member_pointer(tc) &&
                       (types().is(ta, Builtin::nullptr_t) || is_null_pointer_constant(l))))) {
-      const bool wasm_pmf_eq = w_->target.is_wasm() &&
-                               ((types().is_member_pointer(ta) && types().is_function(types().rec(ta).inner)) ||
-                                (types().is_member_pointer(tc) && types().is_function(types().rec(tc).inner)));
-      if (wasm_pmf_eq) {
+      if (w_->target.is_wasm()) {
         if (types().is_member_pointer(ta) && !same_unqualified(ta, tc))
           c = null_member_pointer_conversion(c, ta);
         else if (types().is_member_pointer(tc) && !same_unqualified(ta, tc))

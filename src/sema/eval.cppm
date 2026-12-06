@@ -678,14 +678,16 @@ private:
     result.fields.reserve(fields);
     for (std::size_t i = 0; i < fields; ++i) {
       const FieldRec& field = record->fields[i];
-      if ((aggregate && record->access_of(field.entity) != ast::Access::public_) || field.bit_width || field.no_unique_address ||
-          !constant_record_field(field.type))
+      const bool unsupported_bitfield =
+          field.bit_width && (record->union_ || field.entity == EntityId::none || field.bit_width > 64);
+      if ((aggregate && record->access_of(field.entity) != ast::Access::public_) || unsupported_bitfield ||
+          field.no_unique_address || !constant_record_field(field.type))
         return std::nullopt;
       // Preserve the enum type in the field path. The interpreter decodes its underlying value.
       // A reference member holds its referent's address, read through a pointer ([expr.ref]).
       const QualType access = types.is_reference(field.type) ? types.pointer(types.referee(field.type))
                                                               : s_->field_access_type(field, type);
-      result.fields.push_back({access, layout->offsets[i], field.mutable_});
+      result.fields.push_back({access, layout->offsets[i], field.mutable_, field.bit_width});
     }
     return result;
   }

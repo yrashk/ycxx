@@ -1144,6 +1144,7 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
   // floating-integral conversions are conversions ([over.ics.scs]).
   if (types().is_arithmetic(from) && types().is_arithmetic(to) && (types().is_floating(from) || types().is_floating(to)))
     return {true, types().is(from, Builtin::float_) && types().is(to, Builtin::double_) ? 1 : 2, 0};
+  if (types().is_complex(to) && types().is_arithmetic(from)) return {true, 2, 0};
   if (types().is_integral(from) && types().is_integral(to)) {
     bool promotion = builtin(sema::promoted(w_->target, *types().builtin_of(from))) == to && !types().is(from, *types().builtin_of(to));
     return {true, promotion ? 1 : 2, 0};
@@ -2545,17 +2546,62 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     QualType param = types().pointer(types().add_cv(builtin(Builtin::char_), Cv::const_));
     return builtin_value_call(ast::BuiltinOp::strlen, builtin(w_->target.size_type), param, args.front(), begin, end);
   }
-  if (b.function == ctz || b.function == ctzll || b.function == clzll || b.function == clz) {
+  if (b.function == ctz || b.function == ctzl || b.function == ctzll ||
+      b.function == clz || b.function == clzl || b.function == clzll ||
+      b.function == popcount || b.function == popcountl || b.function == popcountll) {
     if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return {NodeId::none, begin, end};
-    const bool wide = b.function == ctzll || b.function == clzll;
-    const QualType param = builtin(wide ? Builtin::unsigned_long_long : Builtin::unsigned_int);
-    const auto op = b.function == clz     ? ast::BuiltinOp::clz
+    const Builtin param_kind =
+        (b.function == ctzll || b.function == clzll || b.function == popcountll) ? Builtin::unsigned_long_long
+        : (b.function == ctzl || b.function == clzl || b.function == popcountl)  ? Builtin::unsigned_long
+                                                                                 : Builtin::unsigned_int;
+    const QualType param = builtin(param_kind);
+    const auto op = (b.function == popcount || b.function == popcountl || b.function == popcountll)
+                        ? ast::BuiltinOp::popcountg
+                    : b.function == clz   ? ast::BuiltinOp::clz
                     : b.function == clzll ? ast::BuiltinOp::clzll
+                    : b.function == clzl  ? (w_->target[Builtin::unsigned_long].size == 8 ? ast::BuiltinOp::clzll
+                                                                                          : ast::BuiltinOp::clz)
                                           : ast::BuiltinOp::ctz_gcc_zero;
     Ex operand = args.front();
     if (!dependent(operand) && types().is_class(operand.type()))
       operand = exact_conversion_call(operand, param, operand.begin, /*allow_explicit=*/false).value_or(operand);
     return builtin_value_call(op, builtin(Builtin::int_), param, operand, begin, end);
+  }
+  if (b.function == wasm_memory_size || b.function == wasm_memory_grow) {
+    const Ex invalid{NodeId::none, begin, end};
+    const bool grow = b.function == wasm_memory_grow;
+    if (!builtin_arity(grow ? 2 : 1, args.size(), begin)) return invalid;
+    if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+    const QualType size_ty = builtin(w_->target.size_type);
+    if (any_dependent(args)) return dependent_node(args, begin, end, size_ty);
+    const Ex mem_idx = convert(args[0], builtin(Builtin::int_), args[0].begin);
+    if (!mem_idx.ok()) return invalid;
+    std::vector<Child> children{at(mem_idx, begin)};
+    if (grow) {
+      const Ex delta = convert(args[1], size_ty, args[1].begin);
+      if (!delta.ok()) return invalid;
+      children.push_back(at(delta, begin));
+    }
+    const ExprInfo info{size_ty, ValueCategory::prvalue, 0};
+    const auto op = grow ? ast::BuiltinOp::wasm_memory_grow : ast::BuiltinOp::wasm_memory_size;
+    return node(ast::BuiltinCall{info, op, b_->list(children)}, begin, end, info);
+  }
+  if (b.function == complex) {
+    const Ex invalid{NodeId::none, begin, end};
+    if (!builtin_arity(2, args.size(), begin)) return invalid;
+    if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+    if (any_dependent(args)) return dependent_node(args, begin, end, builtin(Builtin::dependent));
+    const Ex r0 = rvalue(args[0]), r1 = rvalue(args[1]);
+    if (!r0.ok() || !r1.ok()) return invalid;
+    const QualType t0 = Types::unqualified(types().canonical(r0.type()));
+    const QualType t1 = Types::unqualified(types().canonical(r1.type()));
+    if (!types().is_standard_floating(t0) || t0 != t1) {
+      diag(r0.begin, Diag::invalid_operands, r0.type(), r1.type());
+      return invalid;
+    }
+    const QualType cty = types().complex(t0);
+    const ExprInfo info{cty, ValueCategory::prvalue, 0};
+    return node(ast::BuiltinCall{info, ast::BuiltinOp::complex, b_->list({at(r0, begin), at(r1, begin)})}, begin, end, info);
   }
   if (b.function == fp_isnan || b.function == fp_issignaling || b.function == fp_signbit) {
     // Type-generic: the operand keeps its own floating type, without promotion.
@@ -2700,8 +2746,61 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
   }
   if (b.function == operator_new || b.function == operator_delete)
     return builtin_allocation_call(b, std::move(args), begin, end, paren_at);
-  if (b.function == library)
-    return builtin_library_call(*library_function_named(lex::library_function_name(b)), std::move(args), begin, end);
+  if (b.function == library) {
+    const std::string_view lname = lex::library_function_name(b);
+    if (w_->target.is_wasm()) {
+      const Ex invalid{NodeId::none, begin, end};
+      if (lname == "memcpy" || lname == "memmove" || lname == "memset") {
+        if (!builtin_arity(3, args.size(), begin)) return invalid;
+        if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+        const QualType vp = types().pointer(builtin(Builtin::void_));
+        if (any_dependent(args)) return dependent_node(args, begin, end, vp);
+        const QualType cvp = types().pointer(types().add_cv(builtin(Builtin::void_), Cv::const_));
+        const QualType second_ty = lname == "memset" ? builtin(Builtin::int_) : cvp;
+        const QualType size_ty = builtin(w_->target.size_type);
+        const Ex a0 = convert(args[0], vp, args[0].begin);
+        const Ex a1 = convert(args[1], second_ty, args[1].begin);
+        const Ex a2 = convert(args[2], size_ty, args[2].begin);
+        if (!a0.ok() || !a1.ok() || !a2.ok()) return invalid;
+        const ExprInfo info{vp, ValueCategory::prvalue, 0};
+        const auto op = lname == "memset" ? ast::BuiltinOp::wasm_memory_fill : ast::BuiltinOp::wasm_memory_copy;
+        return node(ast::BuiltinCall{info, op, b_->list({at(a0, begin), at(a1, begin), at(a2, begin)})}, begin, end, info);
+      }
+      auto wasm_fp_op = [&](std::string_view n) -> std::optional<std::pair<ast::BuiltinOp, Builtin>> {
+        if (n == "sqrtf") return {{ast::BuiltinOp::wasm_fp_sqrt, Builtin::float_}};
+        if (n == "sqrt") return {{ast::BuiltinOp::wasm_fp_sqrt, Builtin::double_}};
+        if (n == "ceilf") return {{ast::BuiltinOp::wasm_fp_ceil, Builtin::float_}};
+        if (n == "ceil") return {{ast::BuiltinOp::wasm_fp_ceil, Builtin::double_}};
+        if (n == "floorf") return {{ast::BuiltinOp::wasm_fp_floor, Builtin::float_}};
+        if (n == "floor") return {{ast::BuiltinOp::wasm_fp_floor, Builtin::double_}};
+        if (n == "truncf") return {{ast::BuiltinOp::wasm_fp_trunc, Builtin::float_}};
+        if (n == "trunc") return {{ast::BuiltinOp::wasm_fp_trunc, Builtin::double_}};
+        if (n == "nearbyintf" || n == "rintf") return {{ast::BuiltinOp::wasm_fp_nearest, Builtin::float_}};
+        if (n == "nearbyint" || n == "rint") return {{ast::BuiltinOp::wasm_fp_nearest, Builtin::double_}};
+        if (n == "copysignf") return {{ast::BuiltinOp::wasm_fp_copysign, Builtin::float_}};
+        if (n == "copysign") return {{ast::BuiltinOp::wasm_fp_copysign, Builtin::double_}};
+        return std::nullopt;
+      };
+      if (auto fp = wasm_fp_op(lname)) {
+        const bool binary = fp->first == ast::BuiltinOp::wasm_fp_copysign;
+        if (!builtin_arity(binary ? 2 : 1, args.size(), begin)) return invalid;
+        if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+        const QualType fty = builtin(fp->second);
+        if (any_dependent(args)) return dependent_node(args, begin, end, fty);
+        const Ex a0 = convert(args[0], fty, args[0].begin);
+        if (!a0.ok()) return invalid;
+        std::vector<Child> children{at(a0, begin)};
+        if (binary) {
+          const Ex a1 = convert(args[1], fty, args[1].begin);
+          if (!a1.ok()) return invalid;
+          children.push_back(at(a1, begin));
+        }
+        const ExprInfo info{fty, ValueCategory::prvalue, 0};
+        return node(ast::BuiltinCall{info, fp->first, b_->list(children)}, begin, end, info);
+      }
+    }
+    return builtin_library_call(*library_function_named(lname), std::move(args), begin, end);
+  }
   if (b.function == add_overflow || b.function == mul_overflow) {
     const auto op = b.function == add_overflow ? ast::BuiltinOp::add_overflow : ast::BuiltinOp::mul_overflow;
     return builtin_overflow_call(op, args, begin, end);
@@ -2740,15 +2839,23 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case unreachable:
     case strlen:
     case ctz:
+    case ctzl:
     case ctzg:
     case clzg:
+    case popcount:
+    case popcountl:
+    case popcountll:
     case popcountg:
     case parityg:
     case ffsg:
     case clrsbg:
     case ctzll:
     case clzll:
+    case clzl:
     case clz:
+    case wasm_memory_size:
+    case wasm_memory_grow:
+    case complex:
     case fp_isnan:
     case fp_issignaling:
     case fp_signbit:
@@ -3590,6 +3697,17 @@ auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
         return e;
       }
     }
+  }
+  if (types().is_complex(target)) {
+    if (same_unqualified(from, target)) return e;
+    if (types().is_arithmetic(from)) {
+      const QualType elem = types().complex_elem(target);
+      Ex real_v = arithmetic_conversion(e, elem);
+      if (!real_v.ok()) return real_v;
+      return convert_node(real_v, ast::ConversionKind::real_to_complex, target);
+    }
+    diag(at_, Diag::no_conversion, from, to);
+    return {NodeId::none, e.begin, e.end};
   }
   if (types().is_arithmetic(from) && types().is_arithmetic(target)) return arithmetic_conversion(e, target);
   if (types().is(target, Builtin::bool_) && (types().is_pointer(from) || types().is(from, Builtin::nullptr_t))) {

@@ -630,6 +630,10 @@ std::expected<bool, std::string> take_option(std::span<const std::string_view> a
     cfg.freestanding = true;
     return true;
   }
+  if (a == "-fhosted") {
+    cfg.freestanding = false;
+    return true;
+  }
   if (a == "-fno-exceptions") {
     cfg.exceptions_enabled = false;
     return true;

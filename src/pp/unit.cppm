@@ -1397,13 +1397,14 @@ private:
     const auto mode = s_->config.compatibility;
     auto skip_line_text = [&](const PTok& first, bool header_probes = false) {
       rest_of_line(f, header_probes);
-      if (mode == ast::Compatibility::spec || f.lex_diags.empty()) return;
+      if (f.lex_diags.empty()) return;
+      if (mode == ast::Compatibility::spec && !f.system) return;
       const u32 next = f.pending.front().loc.offset;
       const auto unmatched = [&](const lex::LexDiagnostic& d) {
         return d.offset >= first.loc.offset && d.offset < next &&
                (d.kind == lex::LexDiag::unterminated_char || d.kind == lex::LexDiag::unterminated_string);
       };
-      if (mode == ast::Compatibility::clang) {
+      if (mode == ast::Compatibility::clang || f.system) {
         std::erase_if(f.lex_diags, unmatched);
       } else {
         for (auto& d : f.lex_diags)
@@ -2007,8 +2008,11 @@ private:
     def->fp = fingerprint(*def);
     std::shared_ptr<const MacroDef> old = lookup(def->name);
     // Clang treats redefinitions in system headers as warnings and hides them there.
-    const bool clang_system = f.system && s_->config.compatibility == ast::Compatibility::clang;
-    if (old && !old->same_as(*def) && !clang_system) report(f, *name, lex::LexDiag::macro_redefined);
+    // WASI sysroot headers (e.g. wasi/version.h) also redefine __wasip1__ with an empty body.
+    const bool suppress_system_redef =
+        f.system && (s_->config.compatibility == ast::Compatibility::clang ||
+                     (s_->config.target && s_->config.target->is_wasm()));
+    if (old && !old->same_as(*def) && !suppress_system_redef) report(f, *name, lex::LexDiag::macro_redefined);
     macros_.insert_or_assign(def->name, std::move(def));
     touch(name->tok.payload);
   }

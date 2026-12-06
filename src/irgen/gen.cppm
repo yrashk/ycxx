@@ -430,10 +430,12 @@ class Gen {
   // ------------------------------------------------------------------ objects and scopes
 
   Place begin_object(ast::QualType type, ir::Init init, ir::Storage storage = ir::Storage::automatic,
-                     ir::Flags flags = 0) {
+                     ir::Flags flags = 0, std::uint32_t align_override = 0) {
     ir::Ty r[] = {vty(facts_.pointer_to(type))};
+    std::uint64_t init_word = std::to_underlying(init);
+    if (align_override != 0) init_word |= (std::uint64_t(std::countr_zero(align_override)) + 1u) << 8;
     // The allocated object retains its declared cv even when an access changes the glvalue type.
-    std::uint64_t imms[] = {word(in_.canonical(type)), std::to_underlying(storage), std::to_underlying(init)};
+    std::uint64_t imms[] = {word(in_.canonical(type)), std::to_underlying(storage), init_word};
     ir::NodeId n = stateful(ir::Op::alloc, r, {}, imms, flags);
     return {b_.result(n, 1), type};
   }
@@ -560,12 +562,12 @@ class Gen {
       entry.push_back(vty(vtt_type()));
     }
     ast::QualType rt = facts_.return_type(fty);
-    if (cls(rt) == TypeClass::record || is_wasm_pmf(rt)) {
+    if (cls(rt) == TypeClass::record || is_wasm_mp(rt)) {
       entry.push_back(vty(facts_.pointer_to(rt)));
       result_param_ = uint32_t(entry.size() - 1);  // 1 + its index among the value parameters
     }
     for (const ast::ParamSema& p : params) {
-      if (cls(p.type) == TypeClass::record || is_wasm_pmf(p.type)) {
+      if (cls(p.type) == TypeClass::record || is_wasm_mp(p.type)) {
         entry.push_back(vty(facts_.pointer_to(p.type)));
         byval_params_ |= 1u << (entry.size() - 2);
       } else {
@@ -592,7 +594,7 @@ class Gen {
         slots_[i] = Place{b_.param(block_, i + first), facts_.referee(params[i].type)};
         continue;
       }
-      if (cls(params[i].type) == TypeClass::record || is_wasm_pmf(params[i].type)) {
+      if (cls(params[i].type) == TypeClass::record || is_wasm_mp(params[i].type)) {
         // The caller's object: it begins and ends its lifetime there (Itanium C++ ABI §3.1.2).
         slots_[i] = Place{b_.param(block_, i + first), params[i].type};
         continue;
@@ -1199,7 +1201,7 @@ class Gen {
         const At written = strip_parens(value);
         const bool selection = !F::evaluating_constants && !fn_.thunk &&
                                is<ast::Conditional>(written) && class_prvalue(info(written)) &&
-                               !is_wasm_pmf(info(written).type);
+                               !is_wasm_mp(info(written).type);
         const bool sequence = fn_.thunk && is<ast::OrderedBinary>(written) &&
                               get<ast::OrderedBinary>(written).op == ast::OrderedOp::comma;
         if (selection) {
@@ -1308,7 +1310,9 @@ class Gen {
           ordered = direct_aggregate && facts_.uses_local_scalar_array_layout(rec.type);
         }
       }
-      p = begin_object(rec.type, init, ir::Storage::automatic, ordered ? ir::bit(ir::Flag::ordered_subobjects) : 0);
+      const std::uint32_t align_override = ast::local_flag::decode_align(rec.flags);
+      p = begin_object(rec.type, init, ir::Storage::automatic, ordered ? ir::bit(ir::Flag::ordered_subobjects) : 0,
+                       align_override);
       if (ordered && cls(rec.type) == TypeClass::record) p.subobject_init = SubobjectInit::scalar_array_record;
     }
     debug_.vars.push_back({ir::LocalId(v.local), {last_node()}});
@@ -1339,7 +1343,7 @@ class Gen {
     e = strip_parens(e);
     return (is<ast::Conditional>(e) ||
             (is<ast::OrderedBinary>(e) && get<ast::OrderedBinary>(e).op == ast::OrderedOp::comma)) &&
-           class_prvalue(info(e)) && !is_wasm_pmf(info(e).type);
+           class_prvalue(info(e)) && !is_wasm_mp(info(e).type);
   }
 
   // Follow the value of a class selection so a discarded bit cast still has
@@ -1715,6 +1719,28 @@ class Gen {
       }
       auto [pv, av] = pmf_words(e);
       store_pmf(p, pv, av);
+      return;
+    }
+    if (is_wasm_pmd(p.type)) {
+      if (is<ast::DefaultInit>(e)) return;
+      if (is<ast::ValueInit>(e)) {
+        store_pmd(p, int_constant(pmf_adj_word_type(), -1));
+        return;
+      }
+      store_pmd(p, pmd_word(e));
+      return;
+    }
+    if (is_complex(p.type)) {
+      if (is<ast::DefaultInit>(e)) return;
+      if (is<ast::ValueInit>(e)) {
+        if (!zeroed) {
+          const ast::QualType elem = complex_elem(p.type);
+          store_complex(p, zero(elem), zero(elem));
+        }
+        return;
+      }
+      auto [re, im] = complex_parts(e);
+      store_complex(p, re, im);
       return;
     }
     if (is<ast::CtorCall>(e)) return call_constructor(p.ptr, e, zeroed);
@@ -2369,6 +2395,10 @@ class Gen {
     if (expr.category == ast::ValueCategory::prvalue) {
       if (is_wasm_pmf(expr.type)) {
         (void)pmf_words(a);
+      } else if (is_wasm_pmd(expr.type)) {
+        (void)pmd_word(a);
+      } else if (is_complex(expr.type)) {
+        (void)complex_parts(a);
       } else if (class_prvalue(expr) && has_bit_cast_result(written)) {
         materialize_value(written, written, expr.type, ast::EntityId::none, /*extended=*/0, /*select_class=*/true);
       } else {
@@ -2688,6 +2718,45 @@ class Gen {
           }
           return std::nullopt;
         }
+        case ast::BuiltinOp::wasm_memory_size: {
+          (void)rvalue(child(a, args[0]));
+          const ir::Ty result[] = {vty(t)};
+          return b_.result(stateful(ir::Op::wasm_memory_size, result, {}), 1);
+        }
+        case ast::BuiltinOp::wasm_memory_grow: {
+          (void)rvalue(child(a, args[0]));
+          const ValueId ops[] = {rvalue(child(a, args[1]))};
+          const ir::Ty result[] = {vty(t)};
+          return b_.result(stateful(ir::Op::wasm_memory_grow, result, ops), 1);
+        }
+        case ast::BuiltinOp::wasm_memory_copy: {
+          const ValueId dst = rvalue(child(a, args[0]));
+          const ValueId ops[] = {dst, rvalue(child(a, args[1])), rvalue(child(a, args[2]))};
+          stateful(ir::Op::wasm_memory_copy, {}, ops);
+          return dst;
+        }
+        case ast::BuiltinOp::wasm_memory_fill: {
+          const ValueId dst = rvalue(child(a, args[0]));
+          const ValueId ops[] = {dst, rvalue(child(a, args[1])), rvalue(child(a, args[2]))};
+          stateful(ir::Op::wasm_memory_fill, {}, ops);
+          return dst;
+        }
+        case ast::BuiltinOp::wasm_fp_sqrt:
+        case ast::BuiltinOp::wasm_fp_ceil:
+        case ast::BuiltinOp::wasm_fp_floor:
+        case ast::BuiltinOp::wasm_fp_trunc:
+        case ast::BuiltinOp::wasm_fp_nearest: {
+          const std::uint64_t sub =
+              b.op == ast::BuiltinOp::wasm_fp_sqrt    ? 0u
+              : b.op == ast::BuiltinOp::wasm_fp_ceil  ? 1u
+              : b.op == ast::BuiltinOp::wasm_fp_floor ? 2u
+              : b.op == ast::BuiltinOp::wasm_fp_trunc ? 3u
+                                                      : 4u;
+          return pure(ir::Op::wasm_fp_unary, t, {rvalue(child(a, args[0]))}, {sub});
+        }
+        case ast::BuiltinOp::wasm_fp_copysign:
+          return pure(ir::Op::wasm_fp_copysign, t, {rvalue(child(a, args[0])), rvalue(child(a, args[1]))});
+        case ast::BuiltinOp::complex:
         case ast::BuiltinOp::trap:
         case ast::BuiltinOp::unreachable: std::unreachable();
       }
@@ -3048,6 +3117,12 @@ class Gen {
       const auto owner = facts_.class_entity(from_type);
       for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
         add_object(subobject(from, ir::Step::field, i, *field), *field);
+    } else if (is_wasm_pmf(from_type)) {
+      auto [pv, av] = pmf_words(operand);
+      add_field(pmf_ptr_word_type(), pv);
+      add_field(pmf_adj_word_type(), av);
+    } else if (is_wasm_pmd(from_type)) {
+      add_field(pmf_adj_word_type(), pmd_word(operand));
     } else {
       ValueId value = is_lvalue(operand) ? load_glvalue(operand, from_type) : rvalue(operand);
       ast::QualType type = from_type;
@@ -3297,10 +3372,16 @@ class Gen {
       case ast::ConversionKind::pointer_to_integral: return pure(ir::Op::ptr_to_int, t, {rvalue(from)});
       case ast::ConversionKind::integral_to_pointer: return pure(ir::Op::int_to_ptr, t, {rvalue(from)});
       case ast::ConversionKind::reinterpret: return pure(ir::Op::ptr_reinterpret, t, {rvalue(from)}, {word(ty(t))});
+      case ast::ConversionKind::real_to_complex: unsupported(a, "as a scalar");
       case ast::ConversionKind::boolean:
         if (is_wasm_pmf(info(from).type)) {
           auto [pv, av] = pmf_words(from);
           return pmf_nonnull(pv, av);
+        }
+        if (is_wasm_pmd(info(from).type)) {
+          const ValueId off = pmd_word(from);
+          return pure(ir::Op::icmp, t, {off, int_constant(pmf_adj_word_type(), -1)},
+                      {std::to_underlying(ir::Pred::ne)});
         }
         return pure(ir::Op::tobool, t, {rvalue(from)});
       case ast::ConversionKind::array_to_pointer: {
@@ -3381,6 +3462,13 @@ class Gen {
     ast::QualType t = u.info.type;
     At o = child(a, u.operand);
     switch (u.op) {
+      case ast::UnaryOp::real_part:
+      case ast::UnaryOp::imag_part:
+        if (is_complex(info(o).type)) {
+          auto [re, im] = complex_parts(o);
+          return u.op == ast::UnaryOp::real_part ? re : im;
+        }
+        return u.op == ast::UnaryOp::real_part ? rvalue(o) : zero(t);
       case ast::UnaryOp::plus: return rvalue(o);
       case ast::UnaryOp::minus: {
         ValueId v = rvalue(o);
@@ -3469,6 +3557,23 @@ class Gen {
                                                        pure(ir::Op::and_, bt, {ptr_eq, adj_eq})});
       const ValueId eq_res = pure(ir::Op::or_, bt, {both_null, both_eq});
       return bn.op == ast::BinaryOp::eq ? eq_res : pure(ir::Op::xor_, bt, {eq_res, one});
+    }
+    if ((bn.op == ast::BinaryOp::eq || bn.op == ast::BinaryOp::ne) &&
+        (is_wasm_pmd(info(l).type) || is_wasm_pmd(info(r).type))) {
+      const ValueId a_off = pmd_word(l);
+      const ValueId b_off = pmd_word(r);
+      const ir::Pred p = bn.op == ast::BinaryOp::eq ? ir::Pred::eq : ir::Pred::ne;
+      return pure(ir::Op::icmp, bn.info.type, {a_off, b_off}, {std::to_underlying(p)});
+    }
+    if ((bn.op == ast::BinaryOp::eq || bn.op == ast::BinaryOp::ne) &&
+        (is_complex(info(l).type) || is_complex(info(r).type))) {
+      auto [ar, ai] = complex_parts(l);
+      auto [br, bi] = complex_parts(r);
+      const ast::QualType bt = bn.info.type;
+      const ValueId re_eq = pure(ir::Op::fcmp, bt, {ar, br}, {std::to_underlying(ir::Pred::eq)});
+      const ValueId im_eq = pure(ir::Op::fcmp, bt, {ai, bi}, {std::to_underlying(ir::Pred::eq)});
+      const ValueId eq_res = pure(ir::Op::and_, bt, {re_eq, im_eq});
+      return bn.op == ast::BinaryOp::eq ? eq_res : pure(ir::Op::xor_, bt, {eq_res, int_constant(bt, 1)});
     }
     ValueId x{}, y{};
     unsequenced(std::array{l, r}, [&](std::size_t i, At o) { (i ? y : x) = rvalue(o); });
@@ -4221,24 +4326,24 @@ class Gen {
       args.push_back(pass_argument(child(a, arg), args.size(), byval));
     return call_fn(c.function, result_type(c.info), args, ImplicitObject::member, false, byval, into ? 2 : 0);
   }
-  // A call whose result is a class object (or Wasm PMF) of its own, which a hidden argument names
+  // A call whose result is a class object (or Wasm member pointer) of its own, which a hidden argument names
   // ([stmt.return]); a call returning a reference to a class is a glvalue.
   bool class_prvalue(const ast::ExprInfo& i) {
-    return i.category == ast::ValueCategory::prvalue && (cls(i.type) == TypeClass::record || is_wasm_pmf(i.type));
+    return i.category == ast::ValueCategory::prvalue && (cls(i.type) == TypeClass::record || is_wasm_mp(i.type));
   }
   // An argument object for a parameter of class type, which sema marks ([expr.call]/7).
   bool argument_object(At x) {
     x = strip_parens(x);
     return is<ast::Materialize>(x) && get<ast::Materialize>(x).extended == 2;
   }
-  // Lower a single call argument, materializing by-value Wasm PMF / record arguments and setting `byval`.
+  // Lower a single call argument, materializing by-value Wasm member-pointer / record arguments and setting `byval`.
   ValueId pass_argument(At x, std::size_t index, uint32_t& byval) {
     if (argument_object(x)) {
       if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
       byval |= 1u << index;
       return argument(x);
     }
-    if ((is_wasm_pmf(info(x).type) || (facts_.target().is_wasm() && cls(info(x).type) == TypeClass::record)) &&
+    if ((is_wasm_mp(info(x).type) || (facts_.target().is_wasm() && cls(info(x).type) == TypeClass::record)) &&
         !is_lvalue(x)) {
       if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
       byval |= 1u << index;
@@ -4256,16 +4361,181 @@ class Gen {
   }
   enum class ImplicitObject { none, member, constructor_or_destructor };
 
-  // WebAssembly pointer-to-member-function helpers (`{ ptr: uintptr_t, adj: ptrdiff_t }` with
-  // virtual flag in `adj & 1` and `this` byte adjustment in `adj >> 1`).
+  // WebAssembly pointer-to-member helpers:
+  // - PMF: `{ ptr: uintptr_t, adj: ptrdiff_t }` with virtual flag in `adj & 1` and `this` adjust in `adj >> 1`.
+  // - PMD: `ptrdiff_t` byte offset with `-1` for null.
   bool is_member_fn_ptr(ast::QualType q) const {
     const ast::QualType c = in_.types.canon(q);
     return in_.types.is<ast::TMemberPtr>(c) &&
            in_.types.is<ast::TFunction>(in_.types.canon(in_.types.get<ast::TMemberPtr>(c).member));
   }
+  bool is_member_data_ptr(ast::QualType q) const {
+    const ast::QualType c = in_.types.canon(q);
+    return in_.types.is<ast::TMemberPtr>(c) &&
+           !in_.types.is<ast::TFunction>(in_.types.canon(in_.types.get<ast::TMemberPtr>(c).member));
+  }
+  bool is_complex(ast::QualType q) const { return in_.types.is<ast::TComplex>(in_.types.canon(q)); }
+  ast::QualType complex_elem(ast::QualType q) const { return in_.types.get<ast::TComplex>(in_.types.canon(q)).elem; }
   bool is_wasm_pmf(ast::QualType q) const { return facts_.target().is_wasm() && is_member_fn_ptr(q); }
+  bool is_wasm_pmd(ast::QualType q) const { return facts_.target().is_wasm() && is_member_data_ptr(q); }
+  bool is_wasm_mp(ast::QualType q) const { return is_wasm_pmf(q) || is_wasm_pmd(q) || is_complex(q); }
   ast::QualType pmf_ptr_word_type() const { return ast::builtin(facts_.interners(), facts_.target().size_type); }
   ast::QualType pmf_adj_word_type() const { return facts_.ptrdiff_type(); }
+
+  void store_complex(const Place& p, ValueId re_val, ValueId im_val) {
+    const ast::QualType elem = complex_elem(p.type);
+    const ast::QualType elem_ptr = facts_.pointer_to(elem);
+    const ValueId p0 = pure(ir::Op::ptr_cast, elem_ptr, {p.ptr}, {word(ty(elem_ptr))});
+    const ir::Flags fl = access_flags(p.type);
+    store({p0, elem}, re_val, fl);
+    const ValueId p1 = pure(ir::Op::ptr_add, elem_ptr, {p0, int_constant(pmf_adj_word_type(), 1)}, {word(ty(elem))});
+    store({p1, elem}, im_val, fl);
+  }
+  std::pair<ValueId, ValueId> load_complex(const Place& p) {
+    const ast::QualType elem = complex_elem(p.type);
+    const ast::QualType elem_ptr = facts_.pointer_to(elem);
+    const ValueId p0 = pure(ir::Op::ptr_cast, elem_ptr, {p.ptr}, {word(ty(elem_ptr))});
+    const ir::Flags fl = access_flags(p.type);
+    const ValueId re = load({p0, elem}, fl);
+    const ValueId p1 = pure(ir::Op::ptr_add, elem_ptr, {p0, int_constant(pmf_adj_word_type(), 1)}, {word(ty(elem))});
+    const ValueId im = load({p1, elem}, fl);
+    return {re, im};
+  }
+  std::pair<ValueId, ValueId> complex_parts(At e) {
+    if (is<ast::Paren>(e)) return complex_parts(child(e, get<ast::Paren>(e).operand));
+    if (is<ast::DefaultArg>(e)) return pinned([&] { return complex_parts(child(e, get<ast::DefaultArg>(e).arg)); });
+    if (is<ast::DefaultSourceContext>(e))
+      return with_default_source(e, [&](At arg) { return complex_parts(arg); });
+    const ast::QualType cty = info(e).type;
+    const ast::QualType elem = complex_elem(cty);
+    if (is<ast::BuiltinCall>(e) && get<ast::BuiltinCall>(e).op == ast::BuiltinOp::complex) {
+      const auto args = ast_.children(get<ast::BuiltinCall>(e).args);
+      return {rvalue(child(e, args[0])), rvalue(child(e, args[1]))};
+    }
+    if (is<ast::ImplicitConversion>(e)) {
+      const auto c = get<ast::ImplicitConversion>(e);
+      const At from = child(e, c.operand);
+      if (c.conversion == ast::ConversionKind::real_to_complex) return {rvalue(from), zero(elem)};
+      if (c.conversion == ast::ConversionKind::lvalue_to_rvalue) return load_complex(lvalue(from));
+      if (c.conversion == ast::ConversionKind::qualification) return complex_parts(from);
+    }
+    if (is<ast::Unary>(e)) {
+      const auto u = get<ast::Unary>(e);
+      auto [re, im] = complex_parts(child(e, u.operand));
+      if (u.op == ast::UnaryOp::minus) return {pure(ir::Op::fneg, elem, {re}), pure(ir::Op::fneg, elem, {im})};
+      return {re, im};
+    }
+    if (is<ast::Binary>(e)) {
+      const auto bn = get<ast::Binary>(e);
+      auto [ar, ai] = complex_parts(child(e, bn.lhs));
+      auto [br, bi] = complex_parts(child(e, bn.rhs));
+      switch (bn.op) {
+        case ast::BinaryOp::add:
+          return {pure(ir::Op::fadd, elem, {ar, br}), pure(ir::Op::fadd, elem, {ai, bi})};
+        case ast::BinaryOp::sub:
+          return {pure(ir::Op::fsub, elem, {ar, br}), pure(ir::Op::fsub, elem, {ai, bi})};
+        case ast::BinaryOp::mul: {
+          const ValueId ac = pure(ir::Op::fmul, elem, {ar, br});
+          const ValueId bd = pure(ir::Op::fmul, elem, {ai, bi});
+          const ValueId ad = pure(ir::Op::fmul, elem, {ar, bi});
+          const ValueId bc = pure(ir::Op::fmul, elem, {ai, br});
+          return {pure(ir::Op::fsub, elem, {ac, bd}), pure(ir::Op::fadd, elem, {ad, bc})};
+        }
+        case ast::BinaryOp::div: {
+          const ValueId cc = pure(ir::Op::fmul, elem, {br, br});
+          const ValueId dd = pure(ir::Op::fmul, elem, {bi, bi});
+          const ValueId denom = pure(ir::Op::fadd, elem, {cc, dd});
+          const ValueId ac = pure(ir::Op::fmul, elem, {ar, br});
+          const ValueId bd = pure(ir::Op::fmul, elem, {ai, bi});
+          const ValueId bc = pure(ir::Op::fmul, elem, {ai, br});
+          const ValueId ad = pure(ir::Op::fmul, elem, {ar, bi});
+          return {pure(ir::Op::fdiv, elem, {pure(ir::Op::fadd, elem, {ac, bd}), denom}),
+                  pure(ir::Op::fdiv, elem, {pure(ir::Op::fsub, elem, {bc, ad}), denom})};
+        }
+        default: break;
+      }
+    }
+    if (is<ast::ValueInit>(e) || is<ast::DefaultInit>(e)) return {zero(elem), zero(elem)};
+    if (is_lvalue(e)) return load_complex(lvalue(e));
+    if (is<ast::Call>(e) || member_call_expression(e)) {
+      Place tmp = materialize_value(e, e, cty);
+      return load_complex(tmp);
+    }
+    unsupported(e, "as a complex value");
+  }
+
+  void store_pmd(const Place& p, ValueId off_val) {
+    const ast::QualType adj_t = pmf_adj_word_type();
+    const ast::QualType slot_ptr_t = facts_.pointer_to(adj_t);
+    store({pure(ir::Op::ptr_cast, slot_ptr_t, {p.ptr}, {word(ty(slot_ptr_t))}), adj_t}, off_val, access_flags(p.type));
+  }
+  ValueId load_pmd(const Place& p) {
+    const ast::QualType adj_t = pmf_adj_word_type();
+    const ast::QualType slot_ptr_t = facts_.pointer_to(adj_t);
+    return load({pure(ir::Op::ptr_cast, slot_ptr_t, {p.ptr}, {word(ty(slot_ptr_t))}), adj_t}, access_flags(p.type));
+  }
+  ValueId pmd_word(At e) {
+    if (is<ast::Paren>(e)) return pmd_word(child(e, get<ast::Paren>(e).operand));
+    if (is<ast::DefaultArg>(e)) return pinned([&] { return pmd_word(child(e, get<ast::DefaultArg>(e).arg)); });
+    if (is<ast::DefaultSourceContext>(e))
+      return with_default_source(e, [&](At arg) { return pmd_word(arg); });
+    const ast::QualType adj_t = pmf_adj_word_type();
+    if (is<ast::OrderedBinary>(e)) {
+      const auto ob = get<ast::OrderedBinary>(e);
+      if (ob.op == ast::OrderedOp::comma) {
+        discard(child(e, ob.lhs));
+        return pmd_word(child(e, ob.rhs));
+      }
+    }
+    if (is<ast::Literal>(e)) {
+      const auto lit = get<ast::Literal>(e);
+      if (in_.values.is<ast::VMemberPtr>(lit.value)) {
+        const auto& mp = in_.values.get<ast::VMemberPtr>(lit.value);
+        if (mp.field == ast::VMemberPtr::null_field) return int_constant(adj_t, -1);
+        const auto t_mp = in_.types.get<ast::TMemberPtr>(in_.types.canon(lit.info.type));
+        const ast::QualType cls_ptr = facts_.pointer_to(t_mp.cls);
+        const ast::QualType field_ptr = facts_.pointer_to(t_mp.member);
+        const ValueId null_cls = constant(cls_ptr, facts_.null_constant(cls_ptr));
+        const std::uint64_t path[] = {1, ir::encode({ir::Step::field, mp.field})};
+        const ValueId field_addr = pure(ir::Op::ptr_member, field_ptr, {null_cls}, {word(ty(t_mp.member)), path[0], path[1]});
+        ValueId off = pure(ir::Op::ptr_to_int, adj_t, {field_addr});
+        if (mp.adjustment != 0) off = pure(ir::Op::add, adj_t, {off, int_constant(adj_t, mp.adjustment)});
+        return off;
+      }
+    }
+    if (is<ast::ValueInit>(e) || is<ast::DefaultInit>(e)) return int_constant(adj_t, -1);
+    if (is<ast::ImplicitConversion>(e)) {
+      const auto c = get<ast::ImplicitConversion>(e);
+      const At from = child(e, c.operand);
+      if (c.conversion == ast::ConversionKind::null_pointer) {
+        if (is_nullptr(info(from).type)) discard(from);
+        return int_constant(adj_t, -1);
+      }
+      if (c.conversion == ast::ConversionKind::lvalue_to_rvalue) return load_pmd(lvalue(from));
+      if (c.conversion == ast::ConversionKind::qualification) return pmd_word(from);
+      if (c.conversion == ast::ConversionKind::base_to_derived) {
+        const ValueId v = pmd_word(from);
+        const auto dst_mp = in_.types.get<ast::TMemberPtr>(in_.types.canon(c.info.type));
+        const auto src_mp = in_.types.get<ast::TMemberPtr>(in_.types.canon(info(from).type));
+        const ast::QualType dst_ptr = facts_.pointer_to(dst_mp.cls);
+        const ast::QualType src_ptr = facts_.pointer_to(src_mp.cls);
+        const ValueId null_dst = constant(dst_ptr, facts_.null_constant(dst_ptr));
+        const std::uint64_t path[] = {1, ir::encode({ir::Step::base, std::to_underlying(c.function)})};
+        const ValueId base_addr = pure(ir::Op::ptr_member, src_ptr, {null_dst}, {word(ty(src_mp.cls)), path[0], path[1]});
+        const ValueId delta = pure(ir::Op::ptr_to_int, adj_t, {base_addr});
+        const ValueId added = pure(ir::Op::add, adj_t, {v, delta});
+        const ValueId nonnull = pure(ir::Op::icmp, facts_.bool_type(), {v, int_constant(adj_t, -1)},
+                                     {std::to_underlying(ir::Pred::ne)});
+        return pure(ir::Op::select, adj_t, {nonnull, added, v});
+      }
+    }
+    if (is_lvalue(e)) return load_pmd(lvalue(e));
+    if (is<ast::Call>(e) || member_call_expression(e)) {
+      Place tmp = materialize_value(e, e, info(e).type);
+      return load_pmd(tmp);
+    }
+    unsupported(e, "as a pointer-to-data-member value");
+  }
 
   void store_pmf(const Place& p, ValueId ptr_val, ValueId adj_val) {
     const ast::QualType ptr_t = pmf_ptr_word_type(), adj_t = pmf_adj_word_type();
@@ -4617,6 +4887,15 @@ class Gen {
       auto u = get<ast::Unary>(a);
       At o = child(a, u.operand);
       if (u.op == ast::UnaryOp::deref) return {rvalue(o), t};
+      if ((u.op == ast::UnaryOp::real_part || u.op == ast::UnaryOp::imag_part) && is_complex(info(o).type)) {
+        Place p = lvalue(o);
+        const ast::QualType elem = complex_elem(p.type);
+        const ast::QualType elem_ptr = facts_.pointer_to(elem);
+        ValueId slot = pure(ir::Op::ptr_cast, elem_ptr, {p.ptr}, {word(ty(elem_ptr))});
+        if (u.op == ast::UnaryOp::imag_part)
+          slot = pure(ir::Op::ptr_add, elem_ptr, {slot, int_constant(pmf_adj_word_type(), 1)}, {word(ty(elem))});
+        return {slot, t};
+      }
       if (u.op == ast::UnaryOp::pre_inc || u.op == ast::UnaryOp::pre_dec) {
         Place p = lvalue(o);
         store(p, step(p.type, load(p), u.op == ast::UnaryOp::pre_inc, info(o).bit_width));
@@ -4658,8 +4937,20 @@ class Gen {
         discard(child(a, o.lhs));
         return lvalue(child(a, o.rhs));
       }
-      if (o.op == ast::OrderedOp::dot_star || o.op == ast::OrderedOp::arrow_star)
+      if (o.op == ast::OrderedOp::dot_star || o.op == ast::OrderedOp::arrow_star) {
+        const At lhs_e = child(a, o.lhs), rhs_e = child(a, o.rhs);
+        if (is_wasm_pmd(info(rhs_e).type)) {
+          const ValueId base_ptr = o.op == ast::OrderedOp::arrow_star ? rvalue(lhs_e) : address(lhs_e);
+          const ValueId off = pmd_word(rhs_e);
+          const ast::QualType byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+          const ast::QualType bytes_t = facts_.pointer_to(byte);
+          const ValueId raw = pure(ir::Op::ptr_cast, bytes_t, {base_ptr}, {word(ty(bytes_t))});
+          const ValueId shifted = pure(ir::Op::ptr_add, bytes_t, {raw, off}, {word(ty(byte))});
+          const ast::QualType res_ptr = facts_.pointer_to(o.info.type);
+          return {pure(ir::Op::ptr_cast, res_ptr, {shifted}, {word(ty(res_ptr))}), o.info.type};
+        }
         unsupported(a, "with a pointer-to-member value");
+      }
     }
     unsupported(a, "as a glvalue");
   }
@@ -4675,6 +4966,18 @@ class Gen {
       auto [pv, av] = pmf_words(child(a, s.rhs));
       Place p = lvalue(child(a, s.lhs));
       store_pmf(p, pv, av);
+      return p;
+    }
+    if (is_wasm_pmd(s.info.type) && s.op == ast::AssignOp::assign) {
+      const ValueId off = pmd_word(child(a, s.rhs));
+      Place p = lvalue(child(a, s.lhs));
+      store_pmd(p, off);
+      return p;
+    }
+    if (is_complex(s.info.type) && s.op == ast::AssignOp::assign) {
+      auto [re, im] = complex_parts(child(a, s.rhs));
+      Place p = lvalue(child(a, s.lhs));
+      store_complex(p, re, im);
       return p;
     }
     ValueId v = rvalue(child(a, s.rhs));

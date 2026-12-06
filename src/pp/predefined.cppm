@@ -225,6 +225,11 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
                                    "__wasm_mutable_globals__", "__wasm_nontrapping_fptoint__",
                                    "__wasm_reference_types__", "__wasm_sign_ext__"})
       def(macro, 1);
+    def("__FLOAT128__", 1);
+    def("__BITINT_MAXWIDTH__", 128);
+    for (std::string_view macro : {"__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2",
+                                   "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8"})
+      def(macro, 1);
   }
   if (t.pointer_size == 4 && t[Builtin::int_].size == 4 && t[Builtin::long_].size == 4) {
     def("_ILP32", 1);

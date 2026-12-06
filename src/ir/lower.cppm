@@ -34,7 +34,7 @@ namespace ycxx::ir {
 
 // What `lower` needs from the `layout` query (AST design Part D) until types and constants (#33)
 // provide it. Each answer is a pure function of its key.
-export enum class TypeKind : std::uint8_t { void_, boolean, integer, pointer, array, record, function, other, floating, member_pointer };
+export enum class TypeKind : std::uint8_t { void_, boolean, integer, pointer, array, record, function, other, floating, member_pointer, complex };
 
 export struct TypeLayout {
   TypeKind kind = TypeKind::other;
@@ -475,6 +475,7 @@ class Lowering {
       case TypeKind::boolean: return T::i1;
       case TypeKind::pointer: return T::ptr;
       case TypeKind::member_pointer: return std::unexpected("pointer-to-member values are not supported yet");
+      case TypeKind::complex: return std::unexpected("complex values are passed indirectly");
       case TypeKind::integer:
         if (auto i = l2::int_of_bits(l.size * 8); i && *i != T::i1) return *i;
         return std::unexpected(std::format("T{}: no integer type of {} bytes", raw(t), l.size));
@@ -1483,11 +1484,14 @@ class Lowering {
           return fail(std::format("{} storage is not in the α subset", ir::name_of(storage)));
         TypeLayout l = layout(QualType(std::uint32_t(imms[0])));
         if (l.unusable_class_alignment) return fail(alignment_error);
-        if (Init(imms[2]) != Init::indeterminate && l.contains_member_pointer)
+        const Init init_kind = Init(imms[2] & 0xffu);
+        const std::uint64_t align_enc = (imms[2] >> 8) & 0x3fu;
+        const std::uint64_t eff_align = align_enc ? std::max<std::uint64_t>(l.align, std::uint64_t{1} << (align_enc - 1u)) : l.align;
+        if (init_kind != Init::indeterminate && l.contains_member_pointer && !config_.wasm_abi)
           return fail("zero-initializing a pointer-to-member object is not supported yet");
-        ValueId p = emit1(Op2::alloca, T::ptr, {}, {l.size, l.align, raw(n)});
+        ValueId p = emit1(Op2::alloca, T::ptr, {}, {l.size, eff_align, raw(n)});
         ValueId s = in(n, 0);
-        if (Init(imms[2]) != Init::indeterminate) s = zero(s, p, l, imms[0]);
+        if (init_kind != Init::indeterminate) s = zero(s, p, l, imms[0]);
         out(n, 0, s);
         out(n, 1, p);
         return {};
@@ -1976,6 +1980,40 @@ class Lowering {
       case Op::compiler_memory_barrier:
         out(n, 0, emit1(Op2::compiler_memory_barrier, T::state, {in(n, 0)}));
         return {};
+      case Op::wasm_memory_size: {
+        const T res[] = {T::state, l2::ptr_int(config_.pointer_bytes)};
+        const ValueId args[] = {in(n, 0)};
+        const NodeId m = b_.emit(Op2::wasm_memory_size, res, args, {}, 0, {}, origin());
+        out(n, 0, b_.peek().result(m, 0));
+        out(n, 1, b_.peek().result(m, 1));
+        return {};
+      }
+      case Op::wasm_memory_grow: {
+        const T res[] = {T::state, l2::ptr_int(config_.pointer_bytes)};
+        const ValueId args[] = {in(n, 0), in(n, 1)};
+        const NodeId m = b_.emit(Op2::wasm_memory_grow, res, args, {}, 0, {}, origin());
+        out(n, 0, b_.peek().result(m, 0));
+        out(n, 1, b_.peek().result(m, 1));
+        return {};
+      }
+      case Op::wasm_memory_copy:
+        out(n, 0, emit1(Op2::wasm_memory_copy, T::state, {in(n, 0), in(n, 1), in(n, 2), in(n, 3)}));
+        return {};
+      case Op::wasm_memory_fill:
+        out(n, 0, emit1(Op2::wasm_memory_fill, T::state, {in(n, 0), in(n, 1), in(n, 2), in(n, 3)}));
+        return {};
+      case Op::wasm_fp_unary: {
+        auto rt = result_type();
+        if (!rt) return fail(rt.error());
+        out(n, 0, emit1(Op2::wasm_fp_unary, *rt, {in(n, 0)}, {imms[0]}));
+        return {};
+      }
+      case Op::wasm_fp_copysign: {
+        auto rt = result_type();
+        if (!rt) return fail(rt.error());
+        out(n, 0, emit1(Op2::wasm_fp_copysign, *rt, {in(n, 0), in(n, 1)}));
+        return {};
+      }
       case Op::asm_: {
         const ConstId text{std::uint32_t(imms[0])};
         if constexpr (requires { layout_.breakpoint_statement_asm(text); }) {
@@ -2076,7 +2114,12 @@ class Lowering {
                            bool for_param = false) const {
     TypeLayout l = layout(c);
     if (config_.wasm_abi) {
-      if (l.kind == TypeKind::member_pointer) return {};
+      if (l.kind == TypeKind::member_pointer) {
+        if (l.size == config_.pointer_bytes)
+          return {1, l2::ptr_int(config_.pointer_bytes), l.size, 0, 0, config_.pointer_bytes};
+        return {};
+      }
+      if (l.kind == TypeKind::complex) return {};
       if (l.kind != TypeKind::record || !l.trivial_calls || l.wasm_empty || l.wasm_singleton == T::state) return {};
       if (l.wasm_singleton == T::i128 || l.wasm_singleton == T::f128)
         return for_param ? ClassPieces{2, T::i64, 16, 0, 0, config_.pointer_bytes} : ClassPieces{};
@@ -2119,7 +2162,8 @@ class Lowering {
   // return via a prepended sret pointer parameter and void Wasm result.
   bool wasm_memory_result(QualType c) const {
     TypeLayout l = layout(c);
-    if (l.kind == TypeKind::member_pointer) return true;
+    if (l.kind == TypeKind::member_pointer) return l.size > config_.pointer_bytes;
+    if (l.kind == TypeKind::complex) return true;
     return l.kind == TypeKind::record && !l.wasm_empty && !l.copy_abi_unknown && !l.layout_uncertain &&
            (!l.trivial_calls || l.wasm_singleton == T::state || l.wasm_singleton == T::i128 ||
             l.wasm_singleton == T::f128);

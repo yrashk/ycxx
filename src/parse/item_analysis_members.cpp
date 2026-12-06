@@ -722,12 +722,12 @@ auto ItemAnalysis::namespace_head_ok() -> bool {
   return true;
 }
 
-auto ItemAnalysis::constructor_flags(u32 count, bool destructor, std::optional<u32>* virtual_at, std::optional<u32>* explicit_at, parse::Parser::ExplicitSpec* explicit_spec) -> std::optional<u16> {
+auto ItemAnalysis::constructor_flags(u32 count, bool destructor, std::optional<u32>* virtual_at, std::optional<u32>* explicit_at, parse::Parser::ExplicitSpec* explicit_spec, DeclAttributes* attributes) -> std::optional<u16> {
   using namespace sema::decl_flag;
   u16 flags = 0;
   u32 end = ps_.pos() + count;
   while (ps_.pos() < end) {
-    if (ps_.skip_attributes()) continue;
+    if (ps_.skip_attributes(attributes, Parser::attr_std | Parser::attr_gnu)) continue;
     Tk kind = ps_.kind();
     if (kind == Tk::kw_consteval || kind == Tk::kw_constexpr) {
       // [dcl.spec]/2: at most one of them.
@@ -791,7 +791,7 @@ auto ItemAnalysis::constructor_flags(u32 count, bool destructor, std::optional<u
   return flags;
 }
 
-auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, std::optional<u32> virtual_at, parse::Parser::ExplicitSpec explicit_spec) -> void {
+auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, std::optional<u32> virtual_at, parse::Parser::ExplicitSpec explicit_spec, const DeclAttributes& attributes) -> void {
   sema::Types& types = s_.types();
   u32 name_at = ps_.pos();
   if (!ctor) ps_.bump();
@@ -993,6 +993,18 @@ auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, 
   p_->declared(sem, k_);
   declarators_.push_back(s_.node(ast::Declarator{u32(decls_.size()), {}, ConstId::none}, name_at, ps_.pos()));
   decls_.push_back(sem);
+  if (sem.entity != EntityId::none && !member_template_ &&
+      (attributes.used || attributes.constructor_priority || !attributes.export_name.empty() ||
+       !attributes.import_module.empty() || !attributes.import_name.empty())) {
+    auto& sa = p_->symbol_attrs_[std::to_underlying(sem.entity)];
+    sa.used |= attributes.used;
+    if (attributes.constructor_priority &&
+        (!sa.constructor_priority || *attributes.constructor_priority != 65535u))
+      sa.constructor_priority = attributes.constructor_priority;
+    if (!attributes.export_name.empty()) sa.export_name = attributes.export_name;
+    if (!attributes.import_module.empty()) sa.import_module = attributes.import_module;
+    if (!attributes.import_name.empty()) sa.import_name = attributes.import_name;
+  }
   if (it_->kind != ItemKind::function && !ps_.expect(Tk::semi)) bad();
 }
 
@@ -1751,6 +1763,22 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   p_->declared(sem, k_);
   declarators_.push_back(s_.node(ast::Declarator{u32(decls_.size()), sema::Sema::at(init, d.begin), value}, d.begin, ps_.pos()));
   decls_.push_back(sem);
+  if (sem.entity != EntityId::none && !member_template_) {
+    DeclAttributes combined = spec.attributes;
+    combined.merge(d.attributes);
+    if (combined.used || combined.alignas_bytes != 0 || combined.constructor_priority || !combined.export_name.empty() ||
+        !combined.import_module.empty() || !combined.import_name.empty()) {
+      auto& sa = p_->symbol_attrs_[std::to_underlying(sem.entity)];
+      sa.used |= combined.used;
+      if (combined.alignas_bytes > sa.var_align) sa.var_align = combined.alignas_bytes;
+      if (combined.constructor_priority &&
+          (!sa.constructor_priority || *combined.constructor_priority != 65535u))
+        sa.constructor_priority = combined.constructor_priority;
+      if (!combined.export_name.empty()) sa.export_name = combined.export_name;
+      if (!combined.import_module.empty()) sa.import_module = combined.import_module;
+      if (!combined.import_name.empty()) sa.import_name = combined.import_name;
+    }
+  }
   return true;
 }
 
@@ -2509,21 +2537,29 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     return false;
   }
   if (fn && p_->world().ins.names.spelling(d.name) == "main") check_main(spec, sem, d, lang);
-  const auto visibility = std::max(spec.attributes.visibility, d.attributes.visibility);
+  DeclAttributes combined_attrs = spec.attributes;
+  combined_attrs.merge(d.attributes);
+  const auto visibility = combined_attrs.visibility;
   const bool ordinary_external = !template_ && !explicit_ && !ordinary_friend &&
                                  sem.linkage == ast::Linkage::external && (!d.qualified || d.scope.ns);
   if (ordinary_external && visibility == ast::GnuVisibility::hidden &&
       (fn || (!var_ && !(sem.flags & sema::decl_flag::inline_))))
     sem.hidden_visibility = true;
   if (ordinary_external && !(sem.flags & (sema::decl_flag::inline_ | sema::decl_flag::member))) {
+    const bool wasm_target = p_->world().target.object_format == ast::ObjectFormat::wasm;
     const bool object_reference = !fn && !var_ && !definition && !reference &&
-                                  p_->world().target.triple == ast::x86_64_linux.triple;
-    if ((fn || object_reference) && (spec.attributes.weak || d.attributes.weak)) sem.explicit_weak = true;
+                                  (p_->world().target.triple == ast::x86_64_linux.triple || wasm_target);
+    const bool wasm_weak_object = wasm_target && !fn && !var_ && !reference;
+    if ((fn || object_reference || wasm_weak_object) && combined_attrs.weak) sem.explicit_weak = true;
     if (fn) {
       sem.explicit_default_visibility = visibility == ast::GnuVisibility::default_;
       // A qualified definition uses the namespace facts from its resolved declaration.
       if (!d.qualified) sem.namespace_visibility = p_->namespace_visibility_[k_];
     }
+  }
+  if (!fn && !template_ && !pattern && !combined_attrs.export_name.empty()) {
+    s_.diag(d.name_at, Diag::attributes_not_allowed);
+    return false;
   }
 
   // The initializer ([dcl.init]); the name is in scope from the end of its declarator.
@@ -2820,6 +2856,23 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     auto& label = p_->asm_labels_[std::to_underlying(sem.entity)];
     if (label.spelling.empty() || std::pair{k_, d.name_at} > std::pair{label.item, label.offset})
       label = {k_, d.name_at, d.asm_label};
+  }
+  if (sem.entity != EntityId::none && !template_ && !pattern) {
+    if (combined_attrs.used || combined_attrs.alignas_bytes != 0 ||
+        (fn && (combined_attrs.constructor_priority || !combined_attrs.export_name.empty() ||
+                !combined_attrs.import_module.empty() || !combined_attrs.import_name.empty()))) {
+      auto& sa = p_->symbol_attrs_[std::to_underlying(sem.entity)];
+      sa.used |= combined_attrs.used;
+      if (combined_attrs.alignas_bytes > sa.var_align) sa.var_align = combined_attrs.alignas_bytes;
+      if (fn) {
+        if (combined_attrs.constructor_priority &&
+            (!sa.constructor_priority || *combined_attrs.constructor_priority != 65535u))
+          sa.constructor_priority = combined_attrs.constructor_priority;
+        if (!combined_attrs.export_name.empty()) sa.export_name = combined_attrs.export_name;
+        if (!combined_attrs.import_module.empty()) sa.import_module = combined_attrs.import_module;
+        if (!combined_attrs.import_name.empty()) sa.import_name = combined_attrs.import_name;
+      }
+    }
   }
   return true;
 }
