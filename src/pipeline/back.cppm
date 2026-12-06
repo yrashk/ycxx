@@ -217,6 +217,7 @@ struct FunctionDef {
   std::vector<QualType> handler_classes{};
   EntityId terminate = EntityId::none;
   EntityId openmp_runtime = EntityId::none;
+  EntityId openmp_parallel_runtime = EntityId::none;
 };
 
 // A variable definition at namespace scope with its constant initializer, or `ConstId::none` for
@@ -1750,6 +1751,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   input.exceptions_enabled = !config || config->exceptions_enabled;
   input.this_type = d.this_type;
   input.openmp_runtime = d.openmp_runtime;
+  input.openmp_parallel_runtime = d.openmp_parallel_runtime;
   input.destructor_table = d.destructor_table;
   input.constructor_table = d.constructor_table;
   input.secondary_vptrs = d.secondary_vptrs;
