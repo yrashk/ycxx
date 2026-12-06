@@ -4267,3 +4267,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   A nested task can be the only statement using a firstprivate item, so include its
   implicit captures when finding copies to initialize.
   - Learned on #2901.
+
+- **Serialized parallel regions can differ in task inquiry behavior.** Probe from an
+  explicit task on the initial thread, in an inactive team, and in an active team. A
+  runtime compatibility inquiry must leave task ownership and lifetime unchanged.
+  - Learned on #2902.
