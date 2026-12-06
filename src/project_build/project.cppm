@@ -1190,9 +1190,10 @@ ProjectWatchState watch_rules(const fs::path& cwd, std::string_view target, cons
                               const RuleSnapshot& snapshot, std::string_view native_triple,
                               const ProjectWatchState* observed = nullptr);
 
-using RunRuleAction = std::function<std::expected<std::vector<NamedArtifact>, std::string>(
+using RuleActionFailure = std::variant<std::string, pipeline::Message>;
+using RunRuleAction = std::function<std::expected<std::vector<NamedArtifact>, RuleActionFailure>(
     std::string_view, std::string_view, const Action&, std::span<const ActionInput>, Fp128,
-    std::function_ref<bool()>)>;
+    std::function_ref<bool()>, std::optional<Fp128>)>;
 using RunRulePackage = std::function<std::expected<RulePackageBuild, std::string>(
     const RulePackageRef&, const RulePackagePlan&, Fp128, std::function_ref<bool()>)>;
 using RunRuleWitness = std::function<std::expected<WitnessEvidence, std::string>(
@@ -1290,9 +1291,9 @@ ProducerClosure producer_closure(const ProjectPlan& plan, const Inputs& requeste
   return closure;
 }
 
-std::expected<StagedProducers, std::string> stage_producers(
+std::expected<StagedProducers, RuleActionFailure> stage_producers(
     const ProjectPlan& plan, std::span<const std::size_t> needed, std::span<const Artifact> host_images,
-    const RunRuleAction& run, std::function_ref<bool(std::size_t, Fp128)> current) {
+    const RunRuleAction& run, std::function_ref<bool(std::size_t, Fp128)> current, std::optional<Fp128> manifest) {
   const auto count = plan.generators.size();
   StagedProducers staged{std::vector<ActionOutputs>(count), std::vector<Fp128>(count)};
   const auto output_at = [&](std::size_t i) { return staged.output_at(i); };
@@ -1301,7 +1302,8 @@ std::expected<StagedProducers, std::string> stage_producers(
     auto inputs = producer.inputs;
     (void)append_generator_inputs(producer, output_at, host_images, inputs);
     const auto key = action_key(producer, inputs);
-    auto result = run("ExternalAction", producer.name, producer.action, inputs, key, [&] { return current(i, key); });
+    auto result = run("ExternalAction", producer.name, producer.action, inputs, key,
+                      [&] { return current(i, key); }, manifest);
     if (!result) return std::unexpected(std::move(result.error()));
     staged.outputs[i] = std::move(*result);
     staged.keys[i] = key;
@@ -1351,16 +1353,17 @@ std::optional<HostInputs> resolve_host_inputs(const fs::path& cwd, const Project
   return HostInputs{std::move(overlay), std::move(archives)};
 }
 
-std::expected<std::vector<HostInputs>, std::string> stage_host_inputs(
+std::expected<std::vector<HostInputs>, RuleActionFailure> stage_host_inputs(
     const fs::path& cwd, const ProjectPlan& plan, std::span<const std::size_t> needed, const ast::Target* host_target,
     const RunRuleAction& run, std::function_ref<bool(std::size_t, Fp128)> current_action,
-    std::function_ref<bool()> current_recipe, std::function_ref<std::unexpected<std::string>()> changed) {
+    std::function_ref<bool()> current_recipe, std::function_ref<std::unexpected<std::string>()> changed,
+    std::optional<Fp128> manifest) {
   std::vector<HostInputs> inputs(needed.size());
   const auto closure = host_input_closure(plan, needed);
   if (closure.generators.empty()) return inputs;
   if (!closure.hosts.empty()) return std::unexpected("generated host inputs require host-independent producers");
   if (!current_recipe()) return changed();
-  auto staged = stage_producers(plan, closure.generators, {}, run, current_action);
+  auto staged = stage_producers(plan, closure.generators, {}, run, current_action, manifest);
   if (!staged) return std::unexpected(std::move(staged.error()));
   if (!current_recipe()) return changed();
 
@@ -1411,6 +1414,7 @@ struct HostProducerStage {
   const RunRuleAction& run;
   const BuildHostTools& build;
   FindActionReceipt receipt;
+  std::optional<Fp128> manifest;
   std::shared_ptr<const BuiltHostTools> hosts = {};
   std::optional<std::vector<HostInputs>> inputs = std::nullopt;
 
@@ -1423,13 +1427,13 @@ struct HostProducerStage {
     return {};
   }
 
-  std::expected<StagedProducers, std::string> stage(
+  std::expected<StagedProducers, RuleActionFailure> stage(
       std::function_ref<bool()> current_recipe,
       std::function_ref<void(const std::vector<HostFileObservation>&)> observe,
       std::function_ref<std::unexpected<std::string>()> changed) {
     if (!inputs) {
       auto staged = stage_host_inputs(cwd, plan, closure.hosts, pp::native_target, run,
-          [&](std::size_t, Fp128) { return current_recipe(); }, current_recipe, changed);
+          [&](std::size_t, Fp128) { return current_recipe(); }, current_recipe, changed, manifest);
       if (!staged) return std::unexpected(std::move(staged.error()));
       inputs = std::move(*staged);
     }
@@ -1455,7 +1459,7 @@ struct HostProducerStage {
         if (!plan.generators[index].host_dependent) return current_recipe();
         if (!refresh() || !hosts->error.empty()) return false;
         return same_images() || current_producer_key(plan, closure, index, images(), receipt) == key;
-      });
+      }, manifest);
       if (!staged) return std::unexpected(std::move(staged.error()));
       if (!refresh()) return changed();
       if (same_images()) return staged;
@@ -1470,7 +1474,7 @@ bool agree_on_shared_host_files(const BuiltHostTools& first, const BuiltHostTool
   });
 }
 
-std::expected<std::string, std::string> invoke_rule_worker(
+std::expected<std::string, RuleActionFailure> invoke_rule_worker(
     const RunRuleAction& run, const RuleToolchain& toolchain, std::string_view kind, std::string_view label,
     const Artifact& library, RuleInvocation invocation, std::function_ref<bool()> current) {
   const auto request = lsp::dump(lsp::to_json(invocation.request));
@@ -1484,13 +1488,13 @@ std::expected<std::string, std::string> invoke_rule_worker(
   inputs.push_back({"library", "package/rules.so", library});
   inputs.push_back({"request", "request.json", text_artifact(request)});
   const auto key = fingerprint(std::tie(worker, inputs, toolchain.executable_build));
-  auto result = run(kind, label, worker, inputs, key, current);
+  auto result = run(kind, label, worker, inputs, key, current, std::nullopt);
   if (!result) return std::unexpected(std::move(result.error()));
   const auto& bytes = result->front().contents.bytes;
   return std::string(bytes.begin(), bytes.end());
 }
 
-std::expected<void, std::string> prepare_project(
+std::expected<void, RuleActionFailure> prepare_project(
     const fs::path& cwd, std::string_view target, const RuleToolchain& toolchain,
     const RunRuleAction& run, const RunRulePackage& run_package, const RunRuleWitness& run_witness,
     const BuildHostTools& build_host_tools, FindActionReceipt receipt,
@@ -1596,8 +1600,8 @@ std::expected<void, std::string> prepare_project(
       pending.insert_or_assign(demand.target, files);
       prepared.attempt_watch = watch_rules(cwd, target, toolchain, prepared.rules, native_triple).stamp;
     };
-    std::optional<std::string> staging_error;
-    const auto staging_failure = [&](std::string diagnostic) {
+    std::optional<RuleActionFailure> staging_error;
+    const auto staging_failure = [&](RuleActionFailure diagnostic) {
       auto error = std::exchange(staging_error, std::nullopt);
       if (!error) return std::unexpected(std::move(diagnostic));
       // A guard rejected admission because a producer actually failed. Do not
@@ -1615,10 +1619,11 @@ std::expected<void, std::string> prepare_project(
     if (planning_plan) {
       auto closure = producer_closure(planning_plan->producers, planning_plan->inputs);
       if (!closure.hosts.empty())
-        planning_producers.emplace(cwd, planning_plan->producers, std::move(closure), run, build_host_tools, receipt);
+        planning_producers.emplace(cwd, planning_plan->producers, std::move(closure), run, build_host_tools, receipt,
+                                   prepared.manifest);
       auto staged = planning_producers ? stage_planning()
           : stage_producers(planning_plan->producers, closure.generators, {}, run,
-                            [&](std::size_t, Fp128) { return current_invocation(); });
+                            [&](std::size_t, Fp128) { return current_invocation(); }, prepared.manifest);
       if (!staged) return std::unexpected(std::move(staged.error()));
       for (const auto& input : planning_plan->inputs) {
         const auto& selected = staged->outputs[input.producer][input.output].contents;
@@ -1690,7 +1695,7 @@ std::expected<void, std::string> prepare_project(
       witness_key = witness_stamp(plan);
       HostProducerStage witness_producers{cwd, plan.producers,
           producer_closure(plan.producers, plan.witness.artifact_inputs, plan.witness.host_inputs),
-          run, build_host_tools, receipt};
+          run, build_host_tools, receipt, prepared.manifest};
       const auto current_witness_recipe = [&] {
         if (!current_invocation()) return false;
         const auto current = plan_rule_witness(cwd, expansion, prepared.rules.expansions, native_triple);
@@ -1705,7 +1710,7 @@ std::expected<void, std::string> prepare_project(
         return !planning_producers || !witness_producers.hosts ||
                agree_on_shared_host_files(*planning_producers->hosts, *witness_producers.hosts);
       };
-      const auto stage_witness = [&]() -> std::expected<StagedProducers, std::string> {
+      const auto stage_witness = [&]() -> std::expected<StagedProducers, RuleActionFailure> {
         if (planning_producers && !current_planning()) return staging_failure(changed_witness().error());
         const auto current_staging_recipe = [&] {
           // The producer guard can invalidate an obsolete expansion while the
@@ -2363,8 +2368,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   };
   const RunRuleAction run_rule = [&](std::string_view kind, std::string_view label, const Action& action,
                                    std::span<const ActionInput> inputs, Fp128 id,
-                                   std::function_ref<bool()> still_current)
-      -> std::expected<std::vector<NamedArtifact>, std::string> {
+                                   std::function_ref<bool()> still_current, std::optional<Fp128> manifest)
+      -> std::expected<std::vector<NamedArtifact>, RuleActionFailure> {
     auto known = session_.run<RuleActionResult>(id, poll, nullptr, tracer);
     if (!known || cancelled()) return std::unexpected("build cancelled");
     if (*known) return std::move(**known);
@@ -2372,14 +2377,17 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       superseded = true;
       return std::unexpected(std::format("{} '{}' changed before execution", kind, label));
     }
-    auto result = run_action(kind, label, action, inputs);
+    auto result = run_action(kind, label, action, inputs, manifest);
     if (!still_current()) {
       superseded = true;
       return std::unexpected(std::format("{} '{}' changed during execution", kind, label));
     }
-    if (result.exit_status != 0)
+    if (result.exit_status != 0) {
+      if (kind == "ExternalAction" && result.required_output)
+        return std::unexpected(action_failure(cwd, target, kind, label, action, result, manifest));
       return std::unexpected(std::format("{} '{}': {}", kind, label,
           result.err.empty() ? std::format("exit status {}", result.exit_status) : result.err));
+    }
     if (!result.err.empty()) {
       report.tool_stderr_entries.push_back(report.diagnostics.size());
       report.diagnostics.push_back(std::move(result.err));
@@ -2464,7 +2472,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       const auto& candidate = plan.candidates[index];
       const auto label = std::format("{} via {}", package.target, candidate.action.tool);
       const auto attempt = fingerprint(std::tie(candidate, plan.inputs));
-      auto compiled = run_rule("RulePackage", label, candidate.action, plan.inputs, attempt, still_current);
+      auto compiled = run_rule("RulePackage", label, candidate.action, plan.inputs, attempt, still_current, std::nullopt);
       if (compiled) {
         if (!still_current()) {
           superseded = true;
@@ -2474,9 +2482,11 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         apply([&](engine::Db& db) { db.set<RulePackageReceipt>(id, selected); });
         return selected;
       }
-      if (cancelled() || superseded) return std::unexpected(compiled.error());
+      // Only staged generators produce structured output-collection failures here.
+      const auto& failure = std::get<std::string>(compiled.error());
+      if (cancelled() || superseded) return std::unexpected(failure);
       if (!errors.empty()) errors += '\n';
-      errors += compiled.error();
+      errors += failure;
     }
     return std::unexpected(std::move(errors));
   };
@@ -2710,9 +2720,14 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       watch_snapshots_.insert_or_assign(WatchKey{cwd, target, tool_path, native_triple}, std::move(snapshot));
     }
     if (!prepared) {
+      if (auto* action = std::get_if<pipeline::Message>(&prepared.error())) {
+        report.status = 1;
+        report.execution_diagnostic = std::move(*action);
+        return report;
+      }
       const bool plan_rejected = syntax || planning_error;
       auto message = planning_message(planning_diagnostic, syntax, planning_error);
-      if (!message) return fail(prepared.error());
+      if (!message) return fail(std::move(std::get<std::string>(prepared.error())));
       if (tracer) {
         engine::TraceEvent event;
         event.id = session_.db().reserve_trace_id();
@@ -2761,10 +2776,15 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       auto inputs = stage_host_inputs(cwd, plan, needed, host_target, run_rule, current_host_input_action, current_recipe, [&] {
         superseded = true;
         return std::unexpected(std::string("generated host inputs changed during preparation"));
-      });
+      }, planned.manifest);
       if (!inputs) {
         if (superseded) continue;
-        return fail(std::move(inputs.error()));
+        if (auto* action = std::get_if<pipeline::Message>(&inputs.error())) {
+          report.status = 1;
+          report.execution_diagnostic = std::move(*action);
+          return report;
+        }
+        return fail(std::move(std::get<std::string>(inputs.error())));
       }
       std::vector<pipeline::RequestId> host_requests;
       for (const auto& [executable, staged] : std::views::zip(plan.host_executables, *inputs)) {
