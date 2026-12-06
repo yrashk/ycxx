@@ -28,7 +28,7 @@ basic.scope.scope-3	basic.scope.scope	6	source/basic.tex:1202	reject
 basic.scope.scope-4	basic.scope.scope	7	source/basic.tex:1240	accept	
 basic.scope.pdecl-1	basic.scope.pdecl	1	source/basic.tex:1273	accept	Place the compound statement in a function for syntax checking. The draft describes undefined behavior, so the test does not execute it.
 basic.scope.pdecl-2	basic.scope.pdecl	2	source/basic.tex:1288	accept	Place the declarations in block scope and check the array bound given in the draft.
-basic.scope.pdecl-3	basic.scope.pdecl	5	source/basic.tex:1316	accept	Put the enum in a nested block and check that its initializer finds the outer x.
+basic.scope.pdecl-3	basic.scope.pdecl	5	source/basic.tex:1316	accept	Check the initialized enumerator and the restored outer variable in nested block scope.
 basic.scope.pdecl-4	basic.scope.pdecl	6	source/basic.tex:1331	accept	
 basic.scope.pdecl-5	basic.scope.pdecl	12	source/basic.tex:1370	accept	
 basic.scope.block-1	basic.scope.block	1	source/basic.tex:1443	run	Run the statements in a function and check the values produced with the two scopes of i.
@@ -118,7 +118,7 @@ expr.prim.id.unqual-2	expr.prim.id.unqual	8	source/expressions.tex:1733	reject
 expr.prim.id.qual-1	expr.prim.id.qual	2	source/expressions.tex:1920	reject	
 expr.prim.id.dtor-1	expr.prim.id.dtor	3	source/expressions.tex:2122	reject	
 expr.prim.lambda.general-1	expr.prim.lambda.general	1	source/expressions.tex:2180	accept	
-expr.prim.lambda.general-2	expr.prim.lambda.general	3	source/expressions.tex:2210	accept	
+expr.prim.lambda.general-2	expr.prim.lambda.general	3	source/expressions.tex:2210	accept	Terminate the declaration so the syntax test reaches the lambda front-attribute disambiguation.
 expr.prim.lambda.general-3	expr.prim.lambda.general	5	source/expressions.tex:2245	reject	Provide the block scope assumed by the capture-default and check both valid return types.
 expr.prim.lambda.general-4	expr.prim.lambda.general	6	source/expressions.tex:2259	accept	Place the three original declarations in block scope to check how the lambdas become generic.
 expr.prim.lambda.closure-1	expr.prim.lambda.closure	5	source/expressions.tex:2329	run	Run the two standalone calls in main and check both printer calls and the recursive factorial result.
@@ -157,7 +157,7 @@ expr.prim.splice-1	expr.prim.splice	1	source/expressions.tex:3622	reject
 expr.call-1	expr.call	5	source/expressions.tex:3957	skip	Requires contracts on virtual functions and a reflection splice. GCC rejects virtual contracts and Clang lacks the syntax used by the example.
 expr.call-2	expr.call	7	source/expressions.tex:4017	reject	
 expr.call-3	expr.call	7	source/expressions.tex:4052	run	Exercise the prose’s access checks at the call site and verify that the callee’s function-try-block handles neither parameter construction nor destruction.
-expr.call-4	expr.call	8	source/expressions.tex:4090	accept	
+expr.call-4	expr.call	8	source/expressions.tex:4090	run	Run the chained string replacements and check the original assertion as the exit status.
 expr.call-5	expr.call	8	source/expressions.tex:4106	accept	
 expr.type.conv-1	expr.type.conv	1	source/expressions.tex:4285	accept	
 expr.ref-1	expr.ref	8	source/expressions.tex:4481	accept	
@@ -231,7 +231,7 @@ stmt.contract.assert-1	stmt.contract.assert	3	source/statements.tex:1268	accept
 stmt.dcl-1	stmt.dcl	2	source/statements.tex:1327	reject	Declare the example's non-trivial class. GCC diagnoses the destination label of the same invalid jump.
 stmt.dcl-2	stmt.dcl	3	source/statements.tex:1369	accept	
 stmt.ambig-1	stmt.ambig	2	source/statements.tex:1408	reject	Supply the type and operators, and mark the pointer initialization that the draft prose says is ill-formed.
-stmt.ambig-2	stmt.ambig	2	source/statements.tex:1429	accept	
+stmt.ambig-2	stmt.ambig	2	source/statements.tex:1429	accept	Put the statements in a block, keep h visible, and verify each declaration by its type.
 stmt.ambig-3	stmt.ambig	3	source/statements.tex:1461	skip	ill-formed, no diagnostic required: a lookup in a template argument binds to part of the declaration being parsed
 stmt.ambig-4	stmt.ambig	4	source/statements.tex:1486	accept	
 dcl.pre-1	dcl.pre	4	source/declarations.tex:169	accept	
@@ -251,7 +251,7 @@ dcl.typedef-2	dcl.typedef	2	source/declarations.tex:797	reject
 dcl.typedef-3	dcl.typedef	3	source/declarations.tex:825	reject	
 dcl.typedef-4	dcl.typedef	4	source/declarations.tex:852	accept	
 dcl.typedef-5	dcl.typedef	5	source/declarations.tex:871	reject	
-dcl.constexpr-1	dcl.constexpr	1	source/declarations.tex:911	reject	
+dcl.constexpr-1	dcl.constexpr	1	source/declarations.tex:911	reject	Give constructor checks a valid class and test the invalid class specifier on its own declaration.
 dcl.constexpr-2	dcl.constexpr	3	source/declarations.tex:958	reject	Force the uninitialized read in constant evaluation and check the valid constexpr calls. GCC diagnoses the read and ycxx and Clang diagnose the required initializer.
 dcl.constexpr-3	dcl.constexpr	5	source/declarations.tex:1016	reject	
 dcl.constexpr-4	dcl.constexpr	6	source/declarations.tex:1036	reject	
@@ -592,7 +592,7 @@ over.match.best.general-1	over.match.best.general	2	source/overloading.tex:1888	
 over.match.best.general-2	over.match.best.general	2	source/overloading.tex:1907	accept	
 over.match.best.general-3	over.match.best.general	2	source/overloading.tex:1947	accept	
 over.match.best.general-4	over.match.best.general	2	source/overloading.tex:1968	accept	
-over.match.best.general-5	over.match.best.general	2	source/overloading.tex:1989	accept	
+over.match.best.general-5	over.match.best.general	2	source/overloading.tex:1989	run	Supply the comparison category and check that the written operator< wins over the rewritten candidate.
 over.match.best.general-6	over.match.best.general	2	source/overloading.tex:2005	accept	
 over.match.best.general-7	over.match.best.general	2	source/overloading.tex:2040	run	Check the deduced types and run the selected constructors with distinct observable results.
 over.match.best.general-8	over.match.best.general	3	source/overloading.tex:2108	reject	
@@ -751,7 +751,7 @@ temp.local-3	temp.local	4	source/templates.tex:5325	reject
 temp.local-4	temp.local	5	source/templates.tex:5341	reject	
 temp.local-5	temp.local	6	source/templates.tex:5358	reject	
 temp.local-6	temp.local	7	source/templates.tex:5383	accept	
-temp.dep.general-1	temp.dep.general	3	source/templates.tex:5475	accept	
+temp.dep.general-1	temp.dep.general	3	source/templates.tex:5475	run	Supply the dependent base, check the nested type, and run the increment through a dependent pointer.
 temp.dep.type-1	temp.dep.type	2	source/templates.tex:5551	accept	
 temp.dep.type-2	temp.dep.type	3	source/templates.tex:5595	accept	
 temp.dep.type-3	temp.dep.type	4	source/templates.tex:5624	accept	
@@ -762,9 +762,9 @@ temp.dep.expr-1	temp.dep.expr	3	source/templates.tex:5842	accept
 temp.dep.splice-1	temp.dep.splice	2	source/templates.tex:6136	accept	
 temp.dep.splice-2	temp.dep.splice	3	source/templates.tex:6155	reject	
 temp.dep.namespace-1	temp.dep.namespace	2	source/templates.tex:6182	accept	
-temp.dep.candidate-1	temp.dep.candidate	2	source/templates.tex:6348	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
-temp.dep.candidate-2	temp.dep.candidate	3	source/templates.tex:6384	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
-temp.dep.candidate-3	temp.dep.candidate	4	source/templates.tex:6409	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+temp.dep.candidate-1	temp.dep.candidate	2	source/templates.tex:6348	accept	Build both module interfaces with the draft headers and check lookup in the definition context.
+temp.dep.candidate-2	temp.dep.candidate	3	source/templates.tex:6384	accept	Build Std before M, whose dependent call finds swap in the instantiation context.
+temp.dep.candidate-3	temp.dep.candidate	4	source/templates.tex:6409	accept	Build F before its importer, which includes the operator declaration used during instantiation.
 temp.dep.candidate-4	temp.dep.candidate	5	source/templates.tex:6436	skip	8 translation unit(s) (codeblocktu): needs a multi-unit test
 temp.spec.general-1	temp.spec.general	3	source/templates.tex:6548	accept	
 temp.spec.general-2	temp.spec.general	7	source/templates.tex:6610	accept	

@@ -1,3 +1,12 @@
+['expr.call-4']
+fingerprint = "767c5b4db98f0ce8"
+reason = 'Run the chained string replacements and check the original assertion as the exit status.'
+kind = 'run'
+replace = [
+    { from = 'void f() {', to = 'int main() {' },
+    { from = 'assert(s == "I have heard it works only if you believe in it");', to = 'return s == "I have heard it works only if you believe in it" ? 0 : 1;' },
+]
+
 ['conv.lval-2']
 fingerprint = "3d2b2a9a0c60d587"
 reason = 'Include the declaration of memcpy. Check syntax only because the draft illustrates undefined behavior.'
@@ -123,6 +132,11 @@ int main() {
          observed[2] != 41 || observed[3] != 42;
 }
 '''
+
+['expr.prim.lambda.general-2']
+fingerprint = "ef821c6ff6067909"
+reason = 'Terminate the declaration so the syntax test reaches the lambda front-attribute disambiguation.'
+append = ';'
 
 ['expr.prim.req.compound-1']
 fingerprint = "03e1725285de9a0d"
