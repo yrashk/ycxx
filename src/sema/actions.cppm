@@ -8796,6 +8796,11 @@ public:
     auto it = braced_args_.find(std::to_underlying(e.id));
     return it == braced_args_.end() ? nullptr : it->second.get();
   }
+  std::unique_ptr<Braced> take_braced_list(const Ex& e) {
+    auto entry = braced_args_.extract(std::to_underlying(e.id));
+    if (entry.empty()) return {};
+    return std::move(entry.mapped());
+  }
   bool is_braced(const Ex& e) const { return braced_list(e) != nullptr; }
   // [temp.deduct.call]/1: whether a braced list argument of a call of function template `d`
   // deduces an array parameter's bound and element, which is not supported yet (#231).
