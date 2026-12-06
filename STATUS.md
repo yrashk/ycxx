@@ -7018,7 +7018,15 @@ static argument tracked in #1301 and #209.
   `Sema::converting_constructor_ics` and `convert` initialize the target by trial and otherwise
   call the conversion function, so `basic_string_view<C, T>(str)` and string `==` work
   (`tests/own/conversion-direct-init/`, `tests/own/headers/string-compare.run.cpp`).
-- Not yet: explicit conversion function templates (#1723); conversion functions of base
+- **Explicit-specifiers** (#1723): `explicit` and `explicit(constant-expression)` on conversion
+  functions and conversion function templates ([dcl.fct.spec]/3). A condition is decided where
+  it is known. That is at the declaration, at a class template's instantiation, or, when it names
+  the conversion function template's own parameters, after deduction in `select_conversion`. In
+  that last case a failed substitution removes the candidate. An explicit candidate serves
+  direct-initialization to a non-class type and contextual conversion to `bool` only
+  (`tests/own/explicit-conversions/explicit-specifier.*`).
+- Not yet: explicit conversion functions to a class type in direct-initialization
+  ([over.match.copy]/1.2, #2824); conversion functions of base
   classes, reference binding to a conversion function's result, and one candidate set for
   converting constructors and conversion functions (#1724); operator
   contexts (#339); the type traits (#1717). Contextual conversions to `bool` landed in #1761.

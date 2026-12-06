@@ -3799,8 +3799,8 @@ auto ItemAnalysis::member_declaration() -> void {
     alignment = read_alignment(annotations, /*field=*/true);
     if (!alignment) return bad();
   }
-  const bool bare_explicit = ps_.is(Tk::kw_explicit) && ps_.kind(1) != Tk::l_paren;
-  if (!bare_explicit && !ps_.conversion_id_ahead() &&
+  const bool leading_explicit = ps_.is(Tk::kw_explicit);  // an explicit-specifier, read below ([dcl.fct.spec])
+  if (!leading_explicit && !ps_.conversion_id_ahead() &&
       !Parser::starts_decl_specifier(ps_.kind()) && !ps_.starts_declaration(/*statement=*/false, /*member=*/true)) {
     s_.diag(ps_.pos(), lex::is_keyword(ps_.kind()) || ps_.is(Tk::l_square) || ps_.is(Tk::coloncolon) || ps_.is(Tk::tilde)
                            ? Diag::not_supported
@@ -3849,7 +3849,10 @@ auto ItemAnalysis::member_declaration() -> void {
   }
   DeclSpec spec = [&] {
     const Parser::GccSignatureScope spelling{ps_, member_template_};
-    return ps_.decl_specifiers(/*in_type_id=*/false, nullptr, /*allow_conversion_id=*/true, /*class_member=*/true);
+    const bool atoms = std::exchange(ps_.explicit_atom_wanted, member_template_);
+    DeclSpec result = ps_.decl_specifiers(/*in_type_id=*/false, nullptr, /*allow_conversion_id=*/true, /*class_member=*/true);
+    ps_.explicit_atom_wanted = atoms;
+    return result;
   }();
   spec.annotations = std::move(annotations);
   ps_.declare_class = std::move(declare_class);
@@ -3913,15 +3916,9 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
   if (!inst_) p_->unnamed_bit_fields_.erase(k_);
   do {
     const bool conversion = ps_.conversion_id_ahead();
-    if (spec.explicit_at) {
-      if (!conversion) {
-        s_.diag(*spec.explicit_at, Diag::explicit_placement);
-        return bad();
-      }
-      if (member_template_) {  // explicit conversion function templates (#1723)
-        s_.diag(*spec.explicit_at, Diag::not_supported, Tk::kw_explicit);
-        return bad();
-      }
+    if (spec.explicit_at && !conversion) {
+      s_.diag(*spec.explicit_at, Diag::explicit_placement);
+      return bad();
     }
     if (conversion && spec.has_type) {
       s_.diag(spec.begin, Diag::conversion_decl_type);

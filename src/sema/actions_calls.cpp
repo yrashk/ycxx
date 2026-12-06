@@ -4415,7 +4415,8 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct,
   std::vector<Viable> viable;
   Templates t = templates_for_use(at_);
   for (const auto& [m, owner, ambiguous_lookup] : members) {
-    if (m->is_explicit && (!direct || class_target)) continue;
+    bool is_explicit = m->is_explicit;
+    if (is_explicit && (!direct || class_target)) continue;
     QualType type = m->type;
     std::vector<TemplateArg> args;
     const ast::DeclSema* pattern = nullptr;
@@ -4430,6 +4431,14 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct,
         auto nf = t.substitute_for_satisfaction(td.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, *targs));
         auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
         if (sat && !*sat) continue;
+      }
+      // A value-dependent explicit-specifier is substituted after deduction ([dcl.fct.spec]/3,
+      // [temp.deduct.general]/5); a failed substitution is a deduction failure.
+      if (td.explicit_condition != ConstId::none) {
+        auto value = explicit_specialization(td, *targs);
+        if (!value) continue;
+        is_explicit = *value;
+        if (is_explicit && (!direct || class_target)) continue;
       }
       auto st = t.specialization_type(td, *targs);
       if (!st) continue;
@@ -4466,7 +4475,7 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct,
     if (!second.viable) continue;
     // [over.match.conv]/1.1: an explicit one yields the target type, up to a qualification
     // conversion (an exact-match standard conversion sequence).
-    if (m->is_explicit && second.rank != 0) continue;
+    if (is_explicit && second.rank != 0) continue;
     viable.push_back({m, owner, ambiguous_lookup, std::move(args), pattern, type, object, second});
   }
   if (viable.empty()) return std::nullopt;

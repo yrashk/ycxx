@@ -1502,7 +1502,10 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
   sem.linkage = ast::Linkage::external;
   sem.is_virtual = is_virtual;
   sem.is_final = is_final;
-  sem.is_explicit = spec.explicit_at.has_value();
+  // A value-dependent condition is decided per specialization: a member template's after
+  // deduction (`explicit_condition`), an enclosing class template's when the member is instantiated.
+  sem.is_explicit = spec.explicit_at && spec.explicit_value.value_or(false);
+  sem.explicit_condition = spec.explicit_atom;
   sem.explicit_object = explicit_object;
   u16 flags = sema::decl_flag::member;
   if (no_object) flags |= sema::decl_flag::static_;
