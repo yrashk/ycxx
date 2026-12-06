@@ -3224,6 +3224,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
   - Learned on #2443.
 
+- **Place cross-unit policy notes from their own source snapshots.** A conflicting registry
+  declaration can come from an unchanged semantic result even after its source lines move.
+  - Do: keep the declaring unit and token with each note. Resolve the locations when placing
+    the diagnostic, and check that a line-only edit moves the note in resident CLI and trace output.
+  - Learned on #2495.
+
 - **A source census can miss strings that become compiler input.** The P2688R6 lowerer emits
   directives and assertions as string literals. It can also report issues directly through
   `ycxx rewrite`, and the installed support header has its own assertions.
