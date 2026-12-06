@@ -39,8 +39,8 @@ threads and also links with `-nostdlib++`.
    associated statement. Sema checks the canonical loop shape before producing a typed OpenMP
    node. Initially accept `parallel for` with explicit `schedule(static)`
    and one `reduction(+:name)`. The loop declares an `int` initialized to zero, uses `i < bound`
-   with an invariant `int` bound, and increments by one. Sema binds the reduction list item in
-   the enclosing scope and validates its type as an ordinary non-volatile local `int`. Use
+   with an invariant local `int` or an `int` literal, and increments by one. Sema binds the
+   reduction list item in the enclosing scope and checks for a mutable non-volatile local `int`. Use
    resolved local identities to distinguish the private induction variable, the private
    reduction copy and shared enclosing objects. Diagnose unsupported constructs or placement
    in the enabled mode, including recognized OpenMP attribute spellings, at the directive or
