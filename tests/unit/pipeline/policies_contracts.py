@@ -87,7 +87,9 @@ with tempfile.TemporaryDirectory() as directory:
     assert "an affine value may be dropped unused or consumed at most once" in conflict, conflict
     assert "help: activate only one ownership mode" in conflict, conflict
     lowered = syntax(conflicting_mode, error="conflicting ownership policies", options=("-fproposal=p2688r6",))
-    assert "before leaving scope (at " in lowered and "resource.hpp:10:1)" in lowered, lowered
+    assert any(line.startswith("note: a linear owner must be consumed or transfer its obligation before leaving scope (")
+               and line.endswith("resource.hpp:10:1)") and " (at " not in line
+               for line in lowered.splitlines()), lowered
     syntax(write("bad_signature.cpp", """\
         #include "resource.hpp"
         using Invalid = checkout::own::use_policy<checkout::Resource,
