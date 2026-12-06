@@ -1311,6 +1311,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Check a partially authorized request and an empty request across portable compilers and YCXX.
   - Learned on #2546.
 
+- **A watch request and its child can display the same report through different paths.** The
+  request pane combines build diagnostics, tool output, a status line, and watched files.
+  - Do: keep diagnostics separate from tool output and apply their colors after wrapping.
+    Redraw for a diagnostic or watch list that arrives after the engine has finished.
+    Keep the owning child navigable and verify both presentations after a live edit.
+  - Learned on #2805.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
@@ -3790,3 +3797,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
   Compare cold and resident artifacts to catch missing call dependencies in the outline.
   - Learned on #2757.
+
+- **Inspect macro expansions before attributing an oracle failure to the feature under test.**
+  The OpenMP firstprivate example reached a glibc assertion that uses the GNU expression marker.
+  A one-line assertion reproduced the same parser failure without OpenMP. Keep assertions active
+  in the resulting libc fixture.
+  - Learned on #1913.
