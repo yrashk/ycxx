@@ -3250,6 +3250,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
 
+- **A compiler can fail before its first query starts.** Starting the worker pool can throw
+  before there is an engine result to render.
+  - Do: report the requested worker count and host failure through the compiler diagnostic.
+    Emit a failed trace event for the startup step, and test color and JSON with a process-local limit.
+  - Learned on #2624.
+
 - **A single function lookup finds is a plain `DeclRef`, and explicit template arguments on it are
   dropped.** `explicit_template_args` records arguments only on an overload set or a `DepName`.
   So `g<long>(n::S{})`, with one non-template `g` visible, lost `<long>` before ADL added the
@@ -3344,9 +3350,3 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: name the selected alternative and both obligations. Test throwing construction,
     throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
   - Learned on #2546.
-
-- **A compiler can fail before its first query starts.** Starting the worker pool can throw
-  before there is an engine result to render.
-  - Do: report the requested worker count and host failure through the compiler diagnostic.
-    Emit a failed trace event for the startup step, and test color and JSON with a process-local limit.
-  - Learned on #2624.
