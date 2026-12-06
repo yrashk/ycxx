@@ -43,8 +43,9 @@ unresolved weak symbol contains zero. [#979](https://github.com/yrashk/ycxx/issu
   [#484](https://github.com/yrashk/ycxx/issues/484)
 - For mixed Linux objects, the pinned libycxx `<cstddef>` byte operator uses the same Itanium
   linkage name in ycxx, GCC and Clang. [#64](https://github.com/yrashk/ycxx/issues/64)
-- A duplicate-symbol report identifies both defining objects or archive members. Check for a
-  repeated link input or for a non-inline function defined in both translation units.
+- A duplicate-symbol report identifies both defining objects or archive members, including
+  freestanding ELF links with `-nostdlib`. Check for a repeated link input or for a non-inline
+  function defined in both translation units.
   [C++ one-definition rule](https://eel.is/c++draft/basic.def.odr)
 - Namespace-scope objects with destructors, and block-scope statics, work in freestanding
   (`-nostdlib`) x86-64 and AArch64 Linux executables. The startup supplies `__cxa_atexit`, a
