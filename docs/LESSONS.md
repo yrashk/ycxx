@@ -2175,6 +2175,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     rebuild it: a generic lambda's specialization (`open_generic`, `GenericClosure`) and the
     pattern analysed again for each template instantiation. Test each through a call, not just a
     definition.
+  - Review found the first fix matching fields to the enclosing constants by name. An
+    init-capture `[i = 5]` then read the enclosing `constexpr i`, which compiled to the wrong value
+    with no error. Do: carry such state by field index from the definition (`GenericClosure`,
+    `ClosureDef`), never rebuild it by name, and test an init-capture that shadows the constant.
   - Learned on #2783.
 
 ## Evidence and tests

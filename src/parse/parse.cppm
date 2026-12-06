@@ -12181,6 +12181,10 @@ sema::GenericResult Program::generic_instance(EntityId spec, const sema::Generic
       x.consts = w_->ins.seqs.elements(c.consts);
       x.captures = w_->ins.seqs.elements(c.captures);
       x.pack_extents = w_->ins.seqs.elements(c.pack_extents);
+      const std::vector<u32> const_fields = w_->ins.seqs.elements(c.const_fields);
+      const std::vector<ConstId> const_field_values = w_->ins.seqs.elements(c.const_field_values);
+      for (std::size_t i = 0; i < const_fields.size() && i < const_field_values.size(); ++i)
+        x.const_fields.push_back({const_fields[i], const_field_values[i]});
       for (const ast::ExpansionRec& e : w_->ins.seqs.elements(body->expansions)) {
         if (e.begin < c.body_begin || e.begin >= c.end) continue;
         sema::Expansion xe{e.begin, e.end, {}};

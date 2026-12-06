@@ -88,6 +88,9 @@ struct GenericClosure {
   std::optional<Part> part{};
   std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs{};  // field keys, by pack name
   std::vector<ast::PackExtentRec> pack_extents{};
+  // The closure's fields that capture constants, with the constants' values
+  // (`LambdaFrame::const_fields`): its specializations read them as those values.
+  std::vector<std::pair<u32, ConstId>> const_fields{};
 };
 
 // The enclosing function's template arguments and entity where a generic lambda is defined, for

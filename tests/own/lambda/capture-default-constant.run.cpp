@@ -1,6 +1,7 @@
 // CHECKS: generic-template-argument generic-array-bound generic-constexpr-init
 // CHECKS: template-body-dependent template-body-generic nested-generic thread-attributes
-// CHECKS: simd-chunk
+// CHECKS: simd-chunk init-capture-shadows init-capture-with-default init-capture-mutable
+// CHECKS: init-capture-in-template
 #include "../coverage-checks.h"
 // #2783: in a lambda with a capture-default, naming an enclosing constant to read its value is no
 // odr-use, so the id-expression is still a constant ([basic.def.odr]/5,
@@ -74,7 +75,30 @@ template <int Size, int W> int chunk() {
   }(Seq<0, 1>{});
 }
 
-using Coverage = ycxx_test::Checks<8>;
+// An init-capture named as an enclosing constant is its own variable ([expr.prim.lambda.capture]/6):
+// a generic lambda's specializations read the capture, not the constant.
+int init_capture_shadows() {
+  constexpr int i = 2;
+  return [i = 5](auto) { return i; }(1);
+}
+int init_capture_with_default() {
+  int x = 7;
+  constexpr int i = 2;
+  return [&, i = x](auto) { return i; }(1);
+}
+int init_capture_mutable() {
+  constexpr int i = 2;
+  return [i = 5](auto) mutable {
+    i += 1;
+    return i;
+  }(1);
+}
+template <class T> int init_capture_in_template() {
+  constexpr int i = sizeof(T);
+  return [i = 19](auto) { return i; }(1);
+}
+
+using Coverage = ycxx_test::Checks<12>;
 
 static int exercise(Coverage& checks) {
   checks.fail_if("generic-template-argument", generic_template_argument() != 2);
@@ -85,6 +109,10 @@ static int exercise(Coverage& checks) {
   checks.fail_if("nested-generic", nested_generic() != 6);
   checks.fail_if("thread-attributes", !distinct<int, char, long>());
   checks.fail_if("simd-chunk", chunk<8, 4>() != 22 || chunk<9, 4>() != 121);
+  checks.fail_if("init-capture-shadows", init_capture_shadows() != 5);
+  checks.fail_if("init-capture-with-default", init_capture_with_default() != 7);
+  checks.fail_if("init-capture-mutable", init_capture_mutable() != 6);
+  checks.fail_if("init-capture-in-template", init_capture_in_template<int>() != 19);
   return 0;
 }
 
