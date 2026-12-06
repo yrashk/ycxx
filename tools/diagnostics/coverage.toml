@@ -24,6 +24,7 @@ reviewed = [
     "src/pipeline/executable.cppm:130:3 trace-error-callback",
     "src/trace/model.cppm:410:1 trace-json-encoder",
     "src/trace/model.cppm:730:9 trace-event-error",
+    "src/project_build/plan.cppm:1482:7 build-manifest",
 ]
 
 [[route]]
@@ -736,6 +737,65 @@ assertions = [
     '''f'\x1b[1;31m{line}\x1b[0m' in row''',
 ]
 surfaces = ["interactive"]
+
+[[route]]
+name = "project.plan.authored_library_cycle"
+anchors = ["src/project_build/plan.cppm:1482:7 build-manifest"]
+inapplicable = { lsp = "The editor does not resolve the build manifest's library dependencies." }
+
+[[route.verification]]
+commit = "a0ca45d65a104c08249393a0c2641b9116ad4deb"
+regression = "tests/daemon/project_library_cycle.py"
+assertions = [
+    '''            check_cycle(ycxx, scope, env)''',
+    '''assert str(scope / 'build.ycxx') in watched, watched''',
+    '''assert (plan['kind'], plan['outcome'], plan['errors']) == ('ProjectPlan', 'failed', REPORT), plan''',
+    ''''column': 13, 'end_line': 11, 'end_column': 19''',
+    '''assert result.returncode == 1 and not result.stdout and result.stderr == REPORT, result''',
+    '''json.loads(shown.stderr) == {'error': REPORT}''',
+    '''('31', HEADLINE), ('31', '     |             ^~~~~~')''',
+    '''('36', NOTE), ('36', '    |             ^~~~~~~'), ('32', HELP)''',
+    '''assert browser.read_until(selected_plan, timeout=15), plain_lines(browser.last_frame())''',
+    '''assert not repaired['diagnostics'] and output.read_bytes() == published, repaired''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.plan.generated_library_cycle"
+anchors = ["src/project_build/plan.cppm:1482:7 build-manifest"]
+inapplicable = { lsp = "The editor does not run rule packages or plan the build's library dependencies." }
+
+[[route.verification]]
+commit = "a0ca45d65a104c08249393a0c2641b9116ad4deb"
+regression = "tests/daemon/project_library_cycle.py"
+assertions = [
+    '''            check_generated_edge(ycxx, scope, env, compiler)''',
+    '''error: the rule output for 'right' depends on 'left',''',
+    '''assert summary['diagnostics'] == [report] and plan['errors'] == report, (summary, plan)''',
+    '''and 'span' not in plan, plan''',
+    '''assert ('right' in action_keys(events, 'RuleWorker')) == executes, (case, events)''',
+    '''check_terminal_and_trace(ycxx, scope, env, report, (''',
+    '''('31', headline), ('36', note), ('36', note_caret), ('32', help_line)''',
+    '''assert browser.read_until(selected_plan, timeout=15), plain_lines(browser.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.plan.host_library_cycle"
+anchors = ["src/project_build/plan.cppm:1482:7 build-manifest"]
+inapplicable = { lsp = "The editor does not plan native host tools or their library graphs." }
+
+[[route.verification]]
+commit = "a0ca45d65a104c08249393a0c2641b9116ad4deb"
+regression = "tests/daemon/project_host_cxx_libraries.py"
+assertions = [
+    '''check_cycle(ycxx, root / 'cycle', root / 'cycle-runs', env, other)''',
+    """assert "note: while planning host executable 'scanner'" in report, report""",
+    '''assert origin['kind'] == 'ProjectPlan' and origin['outcome'] == 'failed' and origin['errors'] == report, origin''',
+    '''assert [style for style, _ in colored] == ['31', '36', '36', '32'], report''',
+    '''check_terminal_and_trace(ycxx, scope, env, report, colored, *target_args(other))''',
+]
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "trace.function_gen.errors"
