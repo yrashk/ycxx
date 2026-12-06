@@ -1,3 +1,6 @@
+// CHECKS: fitting-argument non-fitting-argument constrained-nonstatic-overload
+// CHECKS: fallback-nonstatic-overload
+#include "../coverage-checks.h"
 // #340: a class's static data member template in the requires-clauses of its own member function
 // templates selects between overloads ([temp.mem], [temp.constr.constr], [over.match.best]).
 // EXIT: 0
@@ -13,7 +16,11 @@ struct Plain {
 };
 int main() {
   Plain p;
-  int r = Box<int>::put('a') + Box<char>::put(1L) + p.get('a') + p.get(1);
-  // 1 + 2 + 10 + 20
-  return r == 33 ? 0 : 1;
+  ycxx_test::Checks<4> checks;
+  checks.check("fitting-argument", Box<int>::put('a') == 1);
+  checks.check("non-fitting-argument", Box<char>::put(1L) == 2);
+  checks.check("constrained-nonstatic-overload", p.get('a') == 10);
+  checks.check("fallback-nonstatic-overload", p.get(1) == 20);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }

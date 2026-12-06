@@ -1,3 +1,5 @@
+// CHECKS: s-origin l-origin t-origin
+#include "../coverage-checks.h"
 // #1417 [class.mem.general], [dcl.decl.general], [class.base.init], [over.match.ctor],
 // [over.match.viable]: constructors with trailing requires-clauses, a ctor-initializer and a
 // compound-statement body; only the satisfied constructor initializes the object.
@@ -12,12 +14,21 @@ struct Cell {
   Cell(int a, int b) requires Small<T> : origin(3), extra(a - b) {}
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   Cell<char> s(5);
   Cell<long long> l(5);
   Cell<short> t(9, 4);
-  if (s.origin != 1 || s.extra != 15) return 1;
-  if (l.origin != 2 || l.extra != 10) return 2;
-  if (t.origin != 3 || t.extra != 5) return 3;
+  checks.fail_if("s-origin", (s.origin != 1 || s.extra != 15) ? true : false);
+  checks.fail_if("l-origin", (l.origin != 2 || l.extra != 10) ? true : false);
+  checks.fail_if("t-origin", (t.origin != 3 || t.extra != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

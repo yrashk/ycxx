@@ -1,3 +1,5 @@
+// CHECKS: call-11 call-21
+#include "../coverage-checks.h"
 // [temp.dep], [over.ics.list] (#231)
 // EXIT: 0
 int choose(int value) { return 10 + value; }
@@ -8,8 +10,17 @@ int call(T value) {
     return choose({value});
 }
 
-int main() {
-    if (call(1) != 11) return 1;
-    if (call(1L) != 21) return 2;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+    checks.fail_if("call-11", (call(1) != 11) ? true : false);
+    checks.fail_if("call-21", (call(1L) != 21) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

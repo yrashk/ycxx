@@ -1,3 +1,6 @@
+// CHECKS: x-value-wide x-value-wide-2 x-value-wide-3 x-value-53 y-value unsigned-opaque a-value
+// CHECKS: t-v sum double-wide float-wide u128 i128
+#include "../coverage-checks.h"
 // #1172 slice 4: native 128-bit arithmetic agrees with constant evaluation. Each operation runs
 // over every pair of operands twice, in a constant expression and natively on values read through
 // a volatile object, and the digests of the results must be equal; main returns 1 plus the
@@ -125,39 +128,48 @@ struct S {
   char d;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<13>;
+
+static int exercise(Coverage& checks) {
   if (int e = compare<0>()) return e;
   // Increments and compound assignments, carrying between the halves.
   u128 x = opaque(wide(0, 0xffffffffffffffff));
-  if (++x != wide(1, 0)) return 160;
-  if (x-- != wide(1, 0) || x != wide(0, 0xffffffffffffffff)) return 161;
+  checks.fail_if("x-value-wide", (++x != wide(1, 0)) ? true : false);
+  checks.fail_if("x-value-wide-2", (x-- != wide(1, 0) || x != wide(0, 0xffffffffffffffff)) ? true : false);
   x += opaque(1);
   x *= opaque(wide(1, 0)) + 3;
-  if (x != wide(3, 0)) return 162;  // 2^64 * (2^64 + 3), reduced
+  checks.fail_if("x-value-wide-3", (x != wide(3, 0)) ? true : false);  // 2^64 * (2^64 + 3), reduced
   x >>= opaque(60);
   x |= 5;
-  if (x != 53) return 153;
+  checks.fail_if("x-value-53", (x != 53) ? true : false);
   i128 y = -(i128)opaque(12345678901234567890u);
   y /= 1000;
   y -= 1;
-  if (y != -(i128)12345678901234567 - 1) return 154;
-  if ((unsigned long)(opaque(wide(7, 9)) >> 64) != 7) return 155;
+  checks.fail_if("y-value", (y != -(i128)12345678901234567 - 1) ? true : false);
+  checks.fail_if("unsigned-opaque", ((unsigned long)(opaque(wide(7, 9)) >> 64) != 7) ? true : false);
   // A pointer offset of 128-bit type and a 128-bit object's members in memory.
   int a[4] = {1, 2, 3, 4};
-  if (*(a + (i128)opaque(2)) != 3 || a[opaque(3)] != 4) return 156;
+  checks.fail_if("a-value", (*(a + (i128)opaque(2)) != 3 || a[opaque(3)] != 4) ? true : false);
   S s{1, opaque(wide(8, 9)), 2};
   S t = s;
-  if (t.v != wide(8, 9) || t.c != 1 || t.d != 2 || alignof(S) != 16 || sizeof(S) != 48) return 157;
+  checks.fail_if("t-v", (t.v != wide(8, 9) || t.c != 1 || t.d != 2 || alignof(S) != 16 || sizeof(S) != 48) ? true : false);
   u128 arr[3] = {opaque(1), opaque(wide(2, 2)), 3};
   u128 sum = 0;
   for (u128 v : arr) sum += v;
-  if (sum != wide(2, 6)) return 158;
+  checks.fail_if("sum", (sum != wide(2, 6)) ? true : false);
   // Unsigned values at or above 2^127, and the conversions of each floating type.
-  if ((double)opaque(wide(0x8000000000000000, 0)) != 170141183460469231731687303715884105728.0) return 159;
-  if ((float)opaque(wide(0x8000000000000000, 0)) != 170141183460469231731687303715884105728.0f) return 160;
+  checks.fail_if("double-wide", ((double)opaque(wide(0x8000000000000000, 0)) != 170141183460469231731687303715884105728.0) ? true : false);
+  checks.fail_if("float-wide", ((float)opaque(wide(0x8000000000000000, 0)) != 170141183460469231731687303715884105728.0f) ? true : false);
   volatile double d = 300000000000000000000000000000000000000.0;
-  if ((u128)d != wide(0xe1b1e5f90f944d6e, 0x1c00000000000000) && (double)(u128)d != d) return 161;
+  checks.fail_if("u128", ((u128)d != wide(0xe1b1e5f90f944d6e, 0x1c00000000000000) && (double)(u128)d != d) ? true : false);
   volatile float f = -18446744073709551616.0f;
-  if ((i128)f != -(i128)wide(1, 0) || (float)(i128)f != f) return 162;
+  checks.fail_if("i128", ((i128)f != -(i128)wide(1, 0) || (float)(i128)f != f) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: q-value use-9 use-31 q-value-9
+#include "../coverage-checks.h"
 // #1178, [class.friend], [class.virtual]: hidden friends of an abstract class that call virtual
 // functions, applied through references and to objects with constructors and destructors.
 // EXIT: 0
@@ -24,11 +26,23 @@ struct Line : Shape {
 };
 int use(Shape& s) noexcept { return *(++s *= 2); }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
     Square q;
     Line l;
-    if (!!q || !l) return 1;
-    if (use(q) != 9) return 2;
-    if (use(l) != 31) return 3;
-    return *q == 9 && *l == 31 ? 0 : 4;
+    if (checks.fail_if("q-value", (!!q || !l) ? true : false))
+      return 1;
+    checks.fail_if("use-9", (use(q) != 9) ? true : false);
+    checks.fail_if("use-31", (use(l) != 31) ? true : false);
+    const int final_status = *q == 9 && *l == 31 ? 0 : 4;
+    checks.check("q-value-9", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

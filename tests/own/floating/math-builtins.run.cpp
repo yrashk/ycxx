@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: infinite-results finite-results unordered-comparison
 // [basic.fundamental]: __builtin_fabs, __builtin_inf, __builtin_huge_val and __builtin_nan used
 // at run time: their values, printed, and a NaN's behavior in comparisons.
 // STDOUT: inf -inf inf

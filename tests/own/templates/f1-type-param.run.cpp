@@ -1,3 +1,6 @@
+// CHECKS: larger-7 larger-negative-2 larger-z larger-100000-l larger-true clamp-to-10 clamp-to-0
+// CHECKS: clamp-to-f clamp-to-4 same-3u same-x
+#include "../coverage-checks.h"
 // ζ f1 (#88): function templates at namespace scope with one type parameter, declared with
 // `class` and with `typename`, deduced from a call and used with int, char, long and bool
 // ([temp.pre], [temp.param], [temp.deduct.call]).
@@ -18,17 +21,26 @@ T clamp_to(T v, T lo, T hi) {
 template<class T>
 bool same(T a, T b) { return a == b; }
 
-int main() {
-  if (larger(3, 7) != 7) return 1;
-  if (larger(-2, -9) != -2) return 2;
-  if (larger('a', 'z') != 'z') return 3;
-  if (larger(100000L, 99999L) != 100000L) return 4;
-  if (larger(false, true) != true) return 5;
-  if (clamp_to(15, 0, 10) != 10) return 6;
-  if (clamp_to(-5, 0, 10) != 0) return 7;
-  if (clamp_to('m', 'a', 'f') != 'f') return 8;
-  if (clamp_to(4, 0, 10) != 4) return 9;
-  if (!same(3u, 3u)) return 10;
-  if (same('x', 'y')) return 11;
+using Coverage = ycxx_test::Checks<11>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("larger-7", (larger(3, 7) != 7) ? true : false);
+  checks.fail_if("larger-negative-2", (larger(-2, -9) != -2) ? true : false);
+  checks.fail_if("larger-z", (larger('a', 'z') != 'z') ? true : false);
+  checks.fail_if("larger-100000-l", (larger(100000L, 99999L) != 100000L) ? true : false);
+  checks.fail_if("larger-true", (larger(false, true) != true) ? true : false);
+  checks.fail_if("clamp-to-10", (clamp_to(15, 0, 10) != 10) ? true : false);
+  checks.fail_if("clamp-to-0", (clamp_to(-5, 0, 10) != 0) ? true : false);
+  checks.fail_if("clamp-to-f", (clamp_to('m', 'a', 'f') != 'f') ? true : false);
+  checks.fail_if("clamp-to-4", (clamp_to(4, 0, 10) != 4) ? true : false);
+  checks.fail_if("same-3u", (!same(3u, 3u)) ? true : false);
+  checks.fail_if("same-x", (same('x', 'y')) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

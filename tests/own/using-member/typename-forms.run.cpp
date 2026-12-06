@@ -1,3 +1,5 @@
+// CHECKS: t y-value data assert z-value
+#include "../coverage-checks.h"
 // `using typename` declarators at namespace scope and as members, in lists with other
 // using-declarators, each followed by another kind of member-declaration, which the item
 // splitter must still find ([namespace.udecl], [temp.res.general]/4). (#1425)
@@ -55,17 +57,26 @@ struct Plain : B {  // the same in an ordinary class, then a member function
   using typename B::X, B::s;
   X g() const { return s; }
 };
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   int bad = 0;
   S s;
   T t = s.v;
-  if (t != 1) bad |= 1;
+  if (checks.fail_if("t", bool(t != 1))) bad |= 1;
   List<B>::Y y = List<B>{}.f();
-  if (y != 2) bad |= 2;
-  if (Data<B>{}.d != 5 || Nested<B>::In{}.y != 6 || Access<B>::get() != 7) bad |= 4;
-  if (Assert<B>::e != 3 || Template<B>::twice(5) != 10 || befriended(Template<B>{}) != 8) bad |= 8;
+  if (checks.fail_if("y-value", bool(y != 2))) bad |= 2;
+  if (checks.fail_if("data", bool(Data<B>{}.d != 5 || Nested<B>::In{}.y != 6 || Access<B>::get() != 7))) bad |= 4;
+  if (checks.fail_if("assert", bool(Assert<B>::e != 3 || Template<B>::twice(5) != 10 || befriended(Template<B>{}) != 8))) bad |= 8;
   Enum<B>::Z z = Enum<B>::local;
   Last<B>::X x = 10;
-  if (z != 9 || x != 10 || Plain{}.g() != 4) bad |= 16;
+  if (checks.fail_if("z-value", bool(z != 9 || x != 10 || Plain{}.g() != 4))) bad |= 16;
   return bad;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

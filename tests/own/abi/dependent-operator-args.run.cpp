@@ -1,3 +1,5 @@
+// CHECKS: a-result neg addr add linear member peer
+#include "../coverage-checks.h"
 // #1748: function templates whose signatures hold an operator on value-dependent operands,
 // mangled `X <expression> E` with the operator's <operator-name> (Itanium C++ ABI §5.1.6): a
 // dependent qualified name is `sr <type> <name>`, and a named variable `L_Z <encoding> E`. The
@@ -35,12 +37,23 @@ template <class U> struct outer {
 
 int peer();
 
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("a-result", (a(C{}).value + b(C{}).value + c<2>().value != 9) ? true : false);
+  checks.fail_if("neg", (neg(C{}).value != -3 || bits(C{}).value != ~3 || no(C{}).value) ? true : false);
+  checks.fail_if("addr", (addr(C{}).value != &C::value || deref(P{}).value != 3) ? true : false);
+  checks.fail_if("add", (add(C{}, D{}).value != 7 || !less(C{}, D{}).value || !both(C{}, D{}).value) ? true : false);
+  checks.fail_if("linear", (linear<5>().value != 11) ? true : false);
+  checks.fail_if("member", (member(C{}).value != 7 || global(C{}).value != 8 || outer<D>::sum(C{}).value != 7) ? true : false);
+  const int final_status = peer();
+  checks.check("peer", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (a(C{}).value + b(C{}).value + c<2>().value != 9) return 1;
-  if (neg(C{}).value != -3 || bits(C{}).value != ~3 || no(C{}).value) return 2;
-  if (addr(C{}).value != &C::value || deref(P{}).value != 3) return 3;
-  if (add(C{}, D{}).value != 7 || !less(C{}, D{}).value || !both(C{}, D{}).value) return 4;
-  if (linear<5>().value != 11) return 5;
-  if (member(C{}).value != 7 || global(C{}).value != 8 || outer<D>::sum(C{}).value != 7) return 6;
-  return peer();
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

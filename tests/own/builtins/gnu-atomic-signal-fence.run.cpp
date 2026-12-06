@@ -1,3 +1,5 @@
+// CHECKS: flag value guarded
+#include "../coverage-checks.h"
 // GNU __atomic_signal_fence with each memory order, written and computed ([atomics.fences]/7;
 // docs/EXTENSIONS.md). It orders the thread's memory accesses against a signal handler on the
 // same thread and needs no instruction. libycxx's atomic_signal_fence calls it (`atomic.hpp`).
@@ -21,7 +23,9 @@ constexpr int guarded(int x) {
 }
 static_assert(guarded(1) == 2);
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   __atomic_signal_fence(__ATOMIC_RELAXED);
   __atomic_signal_fence(__ATOMIC_CONSUME);
   __atomic_signal_fence(__ATOMIC_ACQUIRE);
@@ -31,5 +35,15 @@ int main() {
   int order = __ATOMIC_SEQ_CST;
   publish(order);
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
-  return flag == 1 && value == 42 && guarded(2) == 3 ? 0 : 1;
+  checks.check("flag", bool(flag == 1));
+  checks.check("value", bool(value == 42));
+  checks.check("guarded", bool(guarded(2) == 3));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

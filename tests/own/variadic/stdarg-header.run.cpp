@@ -1,3 +1,5 @@
+// CHECKS: count twice
+#include "../coverage-checks.h"
 // [cstdarg.syn], [support.c.headers.general]: the C header <stdarg.h> supplies va_list and the
 // va_start, va_arg, va_copy and va_end macros on every target (#676). The macOS SDK leaves the
 // header to the compiler, and its <stdio.h> and <wchar.h> include it.
@@ -29,8 +31,17 @@ static double twice(int n, ...) {
 
 static_assert(__is_same(va_list, __builtin_va_list));
 
-int main() {
-  if (count(3, 4, 5, 6) != 15) return 1;
-  if (twice(2, 0.5, 1.25) != 5.25) return 2;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("count", (count(3, 4, 5, 6) != 15) ? true : false);
+  checks.fail_if("twice", (twice(2, 0.5, 1.25) != 5.25) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

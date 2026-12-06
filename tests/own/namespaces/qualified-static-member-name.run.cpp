@@ -1,3 +1,5 @@
+// CHECKS: n-f n-o-less-v n-inner-p-w q-z
+#include "../coverage-checks.h"
 // A qualified definition binds its name in its target scope, not where it appears
 // ([dcl.meaning.general]): `O::less` declares nothing in `n`, so `less<>` names the class
 // template (#1817).
@@ -24,10 +26,19 @@ int w() { return 5; }
 struct Q { static int z; };
 int Q::z = 6;
 template <class T> struct z { int v = 7; };
-int main() {
-  if (n::f(1) != 0 || n::g() != 0) return 1;
-  if (n::O::less.v != 1 || n::O::count != 2) return 2;
-  if (n::inner::P::w != 4 || n::w() != 5) return 3;
-  if (Q::z != 6 || z<int>{}.v != 7) return 4;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("n-f", (n::f(1) != 0 || n::g() != 0) ? true : false);
+  checks.fail_if("n-o-less-v", (n::O::less.v != 1 || n::O::count != 2) ? true : false);
+  checks.fail_if("n-inner-p-w", (n::inner::P::w != 4 || n::w() != 5) ? true : false);
+  checks.fail_if("q-z", (Q::z != 6 || z<int>{}.v != 7) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

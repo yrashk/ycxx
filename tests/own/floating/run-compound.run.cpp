@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: scalar-compound-assignment integer-mixed-assignment floating-mixed-assignment
 // [expr.assign]/7, [conv.fpint]: compound assignment with an integer left operand and a floating
 // right one computes in the floating type and truncates back; with a float left operand and a
 // double right one it computes in double and converts to float.

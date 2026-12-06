@@ -25,3 +25,4 @@ tests/own/builtins/trivially-copyable-replay-complete-unproved-member-variable.r
 tests/unit/pipeline/aarch64_linux/refused.cpp #400 It checked the refusal of namespace-scope destruction on AArch64 Linux, which now works; unit.aarch64_linux runs linux_exit_runtime/order.cpp in its place.
 tests/unit/pipeline/aarch64_linux/unwind_refused.cpp #1932 It checked the refusal of a call with a constructor's local pending, which landing pads now destroy; it became unwind_constructor.cpp, whose frame unit.aarch64_linux checks.
 tests/own/classes/defaulted-special-members/implicit-move.reject.cpp #244 It checked that ycxx refused an implicit move it could not define yet; the move is now defined, and implicit-move.run.cpp beside it passes.
+tests/own/coroutines/co-return.run.cpp #2712 Its initial promise, return value and final suspension checks now run and report separately in co-await.run.cpp, which also tests the await lifecycle.

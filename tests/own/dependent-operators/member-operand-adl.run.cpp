@@ -1,3 +1,5 @@
+// CHECKS: n-same n-differ n-same-got
+#include "../coverage-checks.h"
 // [temp.dep.expr]/3, /5: `t.value` and `t.get()` are type-dependent when `t`'s type is, so an
 // operator applied to them is a dependent call, and its instantiation adds argument-dependent
 // lookup at the point of instantiation ([temp.dep.candidate]). It finds the hidden friend of a
@@ -46,11 +48,20 @@ static_assert(n::comparable<s::box<Free>>());
 static_assert(n::comparable<s::box<int>>());
 static_assert(!n::comparable<s::box<None>>());
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   s::box<Friend> f1{{1}}, f2{{1}}, f3{{2}};
   s::box<Free> g1{{3}}, g2{{4}};
-  if (!n::same(f1, f2) || n::same(f1, f3)) return 1;
-  if (!n::differ(&g1, &g2) || n::differ(&g1, &g1)) return 2;
-  if (!n::same_got(f1, f2) || n::same_got(g1, g2)) return 3;
+  checks.fail_if("n-same", (!n::same(f1, f2) || n::same(f1, f3)) ? true : false);
+  checks.fail_if("n-differ", (!n::differ(&g1, &g2) || n::differ(&g1, &g1)) ? true : false);
+  checks.fail_if("n-same-got", (!n::same_got(f1, f2) || n::same_got(g1, g2)) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

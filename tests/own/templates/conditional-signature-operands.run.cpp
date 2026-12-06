@@ -1,3 +1,5 @@
+// CHECKS: as-bytes at-least tenth operand
+#include "../coverage-checks.h"
 // [temp.arg.nontype], [expr.cond], [temp.deduct.general]/7: a value-dependent conditional template
 // argument in a function template's signature whose alternatives are themselves dependent: a
 // template parameter, a named variable, `sizeof(T)` and arithmetic on them. Substitution chooses
@@ -46,10 +48,19 @@ static_assert(decltype(operand(sp<int, 1>{}))::extent == 0);
 static_assert(decltype(scaled(sp<int, 7>{}))::extent == 14);
 static_assert(decltype(scaled(sp<int, 2>{}))::extent == 8);
 
-int main() {
-  if (as_bytes(sp<int, 3>{}).extent != 12 || as_bytes(sp<short, dynamic_extent>{}).extent != dynamic_extent) return 1;
-  if (at_least(sp<int, 5>{}).extent != 5 || at_least(sp<char, 0>{}).extent != 2) return 2;
-  if (tenth(sp<int, 0>{}).extent != 0 || mixed(sp<int, 9>{}).extent != 13) return 3;
-  if (operand(sp<char, 2>{}).extent != 2 || scaled(sp<char, 5>{}).extent != 10) return 4;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("as-bytes", (as_bytes(sp<int, 3>{}).extent != 12 || as_bytes(sp<short, dynamic_extent>{}).extent != dynamic_extent) ? true : false);
+  checks.fail_if("at-least", (at_least(sp<int, 5>{}).extent != 5 || at_least(sp<char, 0>{}).extent != 2) ? true : false);
+  checks.fail_if("tenth", (tenth(sp<int, 0>{}).extent != 0 || mixed(sp<int, 9>{}).extent != 13) ? true : false);
+  checks.fail_if("operand", (operand(sp<char, 2>{}).extent != 2 || scaled(sp<char, 5>{}).extent != 10) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: t-value f-value z-is-z z-is-a r-total e-total o-at n-at
+#include "../coverage-checks.h"
 // ζ c2 (#88): non-type template parameters of several integral types (bool, char, unsigned,
 // long), alone and mixed with a type parameter in either order, read inside member functions
 // ([temp.param], [temp.arg.nontype], [temp.class]).
@@ -28,21 +30,30 @@ struct Offset {
   T at() const { return base + K; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   Flag<true> t{};
   Flag<false> f{};
-  if (t.value() != 1) return 1;
-  if (f.value() != 2) return 2;
+  checks.fail_if("t-value", (t.value() != 1) ? true : false);
+  checks.fail_if("f-value", (f.value() != 2) ? true : false);
   Letter<'z'> z{};
-  if (!z.is('z')) return 3;
-  if (z.is('a')) return 4;
+  checks.fail_if("z-is-z", (!z.is('z')) ? true : false);
+  checks.fail_if("z-is-a", (z.is('a')) ? true : false);
   Repeat<3u, int> r{4};
-  if (r.total() != 12) return 5;
+  checks.fail_if("r-total", (r.total() != 12) ? true : false);
   Repeat<0u, long> e{9L};
-  if (e.total() != 0L) return 6;
+  checks.fail_if("e-total", (e.total() != 0L) ? true : false);
   Offset<int, -4L> o{10};
-  if (o.at() != 6) return 7;
+  checks.fail_if("o-at", (o.at() != 6) ? true : false);
   Offset<char, 1L> n{'a'};
-  if (n.at() != 'b') return 8;
+  checks.fail_if("n-at", (n.at() != 'b') ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

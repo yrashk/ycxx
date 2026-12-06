@@ -1,3 +1,5 @@
+// CHECKS: base-x tagged-x braced-value
+#include "../../coverage-checks.h"
 // [expr.const], [dcl.init.aggr], [class.base.init], [dcl.init.ref]: constants of classes with
 // bases, class and array members and reference members, computed by constant evaluation and
 // read at run time (#1140, #2033).
@@ -34,10 +36,19 @@ constexpr Ref make_ref() { return Ref{answer, 4}; }
 constexpr Ref returned = make_ref();
 static_assert(&braced.value == &answer && returned.x == 4);
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   const Base& base = levels;
-  if (base.x != 5 || levels.pairs[0].a != 4 || levels.pairs[1].b != 5 || levels.z != 6) return 1;
-  if (tagged.x != 7 || tagged.y != 8 || tagged.pair.b != 8) return 2;
-  if (&braced.value != &answer || braced.value + braced.x != 45 || &returned.value != &answer) return 3;
+  checks.fail_if("base-x", (base.x != 5 || levels.pairs[0].a != 4 || levels.pairs[1].b != 5 || levels.z != 6) ? true : false);
+  checks.fail_if("tagged-x", (tagged.x != 7 || tagged.y != 8 || tagged.pair.b != 8) ? true : false);
+  checks.fail_if("braced-value", (&braced.value != &answer || braced.value + braced.x != 45 || &returned.value != &answer) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

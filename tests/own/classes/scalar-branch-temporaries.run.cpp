@@ -1,3 +1,5 @@
+// CHECKS: check-true check-false
+#include "../coverage-checks.h"
 // [class.temporary], [intro.execution] Both markers outlive the call that receives them.
 // The later marker's destructor can still read the intervening scalar argument temporary.
 // EXIT: 0
@@ -25,4 +27,15 @@ bool check(bool first) {
   return value == (first ? 17 : 41) && order == 21 && observed == value;
 }
 
-int main() { return check(true) && check(false) ? 0 : 1; }
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) { checks.check("check-true", bool(check(true)));
+  checks.check("check-false", bool(check(false)));
+  return 0; }
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
+}

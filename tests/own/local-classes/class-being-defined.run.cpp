@@ -1,3 +1,5 @@
+// CHECKS: plan-3 plan-12
+#include "../coverage-checks.h"
 // #117: the shape of libycxx's tuple_cat plan: a local class in a lambda that initializes a static
 // constexpr data member of a class template names a nested class and a static member declared
 // before it in the class being defined ([class.local], [basic.scope.class], [expr.prim.lambda]).
@@ -20,8 +22,17 @@ template <int N> struct Plan {
   }
 };
 
-int main() {
-  if (Plan<4>::first.index != 3 || Plan<4>::last() != 3) return 1;
-  if (Plan<7>::first.doubled() != 12) return 2;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("plan-3", (Plan<4>::first.index != 3 || Plan<4>::last() != 3) ? true : false);
+  checks.fail_if("plan-12", (Plan<7>::first.doubled() != 12) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

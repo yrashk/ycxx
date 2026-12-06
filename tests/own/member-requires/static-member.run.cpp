@@ -1,3 +1,5 @@
+// CHECKS: meta-10 meta-20 meta-30 m-id
+#include "../coverage-checks.h"
 // #1417 [class.mem.general], [over.match.viable], [over.match.best.general]: a static member
 // function may carry a trailing requires-clause; calls through the class name and through an
 // object both consider only satisfied candidates and prefer the more constrained one.
@@ -11,11 +13,20 @@ struct Meta {
   static int id() requires HasSize4AndSigned<T> { return 30; }
 };
 
-int main() {
-  if (Meta<char>::id() != 10) return 1;
-  if (Meta<unsigned>::id() != 20) return 2;
-  if (Meta<int>::id() != 30) return 3;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("meta-10", (Meta<char>::id() != 10) ? true : false);
+  checks.fail_if("meta-20", (Meta<unsigned>::id() != 20) ? true : false);
+  checks.fail_if("meta-30", (Meta<int>::id() != 30) ? true : false);
   Meta<int> m;
-  if (m.id() != 30) return 4;
+  checks.fail_if("m-id", (m.id() != 30) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

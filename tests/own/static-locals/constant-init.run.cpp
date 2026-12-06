@@ -1,3 +1,5 @@
+// CHECKS: sum bump-10 bump-11 bump-11-2 bump-bump bump-12 point-3 point-point
+#include "../coverage-checks.h"
 // ι (#291): static block variables with constant initializers are constant-initialized as part
 // of static initialization ([basic.start.static]/2, /3), so they hold their values even when
 // control has never passed through their declarations. A goto may jump past a static block
@@ -36,15 +38,24 @@ const P* point() {
   return &p;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   // The declarations in sum() are never reached; the values are already there.
-  if (sum(true) != 1 + 2 + 3 + 42 + 42) return 1;
-  if (*bump(true) != 10) return 2;
-  if (*bump(false) != 11) return 3;
-  if (*bump(true) != 11) return 4;
-  if (bump(true) != bump(true)) return 5;
-  if (*bump(false) != 12) return 6;
-  if (point()->x != 3 || point()->y != 4) return 7;
-  if (point() != point()) return 8;
+  checks.fail_if("sum", (sum(true) != 1 + 2 + 3 + 42 + 42) ? true : false);
+  checks.fail_if("bump-10", (*bump(true) != 10) ? true : false);
+  checks.fail_if("bump-11", (*bump(false) != 11) ? true : false);
+  checks.fail_if("bump-11-2", (*bump(true) != 11) ? true : false);
+  checks.fail_if("bump-bump", (bump(true) != bump(true)) ? true : false);
+  checks.fail_if("bump-12", (*bump(false) != 12) ? true : false);
+  checks.fail_if("point-3", (point()->x != 3 || point()->y != 4) ? true : false);
+  checks.fail_if("point-point", (point() != point()) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

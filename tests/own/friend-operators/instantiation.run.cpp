@@ -1,3 +1,5 @@
+// CHECKS: inv-later set-3u inv-negative-6 set-13 inc b-value
+#include "../coverage-checks.h"
 // #1178: dependent operands find hidden friends at instantiation ([temp.dep.candidate]).
 // EXIT: 0
 template <class T> constexpr T inv(T x) { return ~x; }
@@ -17,16 +19,23 @@ template <class T> struct Box {
   template <class U> friend constexpr Box& operator+=(Box& b, U u) { b.v += u; return b; }
 };
 static_assert(can_or<Later::E, Later::E> && !can_or<Later::E, int> && !can_or<Later, int>);
-constexpr int run() {
-  if (inv(Later::a) != Later::b) return 1;
+using Coverage = ycxx_test::Checks<6>;
+
+constexpr int run(Coverage* checks = nullptr) {
+  if (Coverage::fail_if(checks, "inv-later", bool(inv(Later::a) != Later::b)) && !checks) return 1;
   Later::E e = Later::a;
-  if (set(e, Later::b) != 3u) return 2;
+  if (Coverage::fail_if(checks, "set-3u", bool(set(e, Later::b) != 3u)) && !checks) return 2;
   Box<int> b{5};
-  if (inv(b).v != -6) return 3;
-  if (set(b, Box<int>{8}).v != 13) return 4;
-  if (inc(b).v != 14) return 5;
-  if ((b += 2).v != 16) return 6;
+  if (Coverage::fail_if(checks, "inv-negative-6", bool(inv(b).v != -6)) && !checks) return 3;
+  if (Coverage::fail_if(checks, "set-13", bool(set(b, Box<int>{8}).v != 13)) && !checks) return 4;
+  if (Coverage::fail_if(checks, "inc", bool(inc(b).v != 14)) && !checks) return 5;
+  if (Coverage::fail_if(checks, "b-value", bool((b += 2).v != 16)) && !checks) return 6;
   return 0;
 }
 static_assert(run() == 0);
-int main() { return run(); }
+int main() {
+  Coverage checks;
+  const int status = run(&checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
+}

@@ -1,3 +1,5 @@
+// CHECKS: inner-binding earlier-binding initializer-order
+#include "../coverage-checks.h"
 // [basic.scope.scope] Each automatic declaration runs its initializer.
 int trace;
 
@@ -6,14 +8,24 @@ int record(int digit) {
     return digit;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
     int _ = record(2);
     int first = _;
     auto _ = record(3);
     {
         int _ = record(4);
-        if (_ != 4)
-            return 1;
+        checks.check("inner-binding", _ == 4);
     }
-    return first == 2 && trace == 234 ? 0 : 2;
+    checks.check("earlier-binding", first == 2);
+    checks.check("initializer-order", trace == 234);
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

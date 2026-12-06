@@ -1,3 +1,5 @@
+// CHECKS: p-x-4 q-x add b-a-0 fill p-x-0
+#include "../coverage-checks.h"
 // δ s1 stretch (#86): struct return values by value, returning a braced list, member access on
 // a returned prvalue, nested calls ([stmt.return], [expr.call], [expr.ref]).
 // EXIT: 0
@@ -13,16 +15,25 @@ Big fill(long start) {
   return b;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   Vec p = add({1, 2}, {3, 4});
-  if (p.x != 4 || p.y != 6) return 1;
+  checks.fail_if("p-x-4", (p.x != 4 || p.y != 6) ? true : false);
   Vec q = scale(add(p, p), 3);
-  if (q.x != 24 || q.y != 36) return 2;
-  if (add(q, p).y != 42) return 3;
+  checks.fail_if("q-x", (q.x != 24 || q.y != 36) ? true : false);
+  checks.fail_if("add", (add(q, p).y != 42) ? true : false);
   Big b = fill(10);
-  if (b.a[0] != 10 || b.a[5] != 15) return 4;
-  if (fill(100).a[3] != 103) return 5;
+  checks.fail_if("b-a-0", (b.a[0] != 10 || b.a[5] != 15) ? true : false);
+  checks.fail_if("fill", (fill(100).a[3] != 103) ? true : false);
   p = add(p, {-4, -6});
-  if (p.x != 0 || p.y != 0) return 6;
+  checks.fail_if("p-x-0", (p.x != 0 || p.y != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

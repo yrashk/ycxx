@@ -1,3 +1,5 @@
+// CHECKS: draw-2 draw-12 key-9 key-true key-3
+#include "../coverage-checks.h"
 // A constexpr local of a function template whose initializer is value-dependent, or whose type is
 // dependent, named in a lambda that does not capture it: the use is no odr-use, so it needs no
 // capture, and its value is known in each instantiation ([basic.def.odr]/5,
@@ -32,13 +34,22 @@ typename make_unsigned<T>::type key(T x) {
   return k(x);
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   int i = 1;
   long long l = 2;
-  if (draw(i) != 2) return 1;
-  if (draw(l) != 12) return 2;
-  if (key<false>(1) != 9) return 3;
-  if (key<true>(1) != ~9u) return 4;
-  if (key<false>(static_cast<signed char>(2)) != 3) return 5;
+  checks.fail_if("draw-2", (draw(i) != 2) ? true : false);
+  checks.fail_if("draw-12", (draw(l) != 12) ? true : false);
+  checks.fail_if("key-9", (key<false>(1) != 9) ? true : false);
+  checks.fail_if("key-true", (key<true>(1) != ~9u) ? true : false);
+  checks.fail_if("key-3", (key<false>(static_cast<signed char>(2)) != 3) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

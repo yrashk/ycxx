@@ -1,3 +1,5 @@
+// CHECKS: d-f d-g d-h static-cast d-i d-j
+#include "../coverage-checks.h"
 // Hiding by a derived member needs the same name, parameter-type-list, cv-qualification and
 // ref-qualifier ([namespace.udecl]/11, [basic.scope.scope] "corresponding"); otherwise the base's
 // function stays a candidate, with an implicit object parameter of the derived class
@@ -22,15 +24,24 @@ struct D : B {
   using B::j;
   int j() const { return 16; }       // corresponds: hides B::j() const
 };
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   D d;
   const D& c = d;
   int bad = 0;
-  if (d.f() != 1 || c.f() != 11) bad |= 1;
-  if (d.g() != 12 || c.g() != 2) bad |= 2;
-  if (d.h() != 3) bad |= 4;
-  if (static_cast<D&&>(d).h() != 14) bad |= 8;
-  if (d.i(0) != 5 || c.i(0) != 15) bad |= 16;
-  if (d.j() != 16 || c.j() != 16) bad |= 32;
+  if (checks.fail_if("d-f", bool(d.f() != 1 || c.f() != 11))) bad |= 1;
+  if (checks.fail_if("d-g", bool(d.g() != 12 || c.g() != 2))) bad |= 2;
+  if (checks.fail_if("d-h", bool(d.h() != 3))) bad |= 4;
+  if (checks.fail_if("static-cast", bool(static_cast<D&&>(d).h() != 14))) bad |= 8;
+  if (checks.fail_if("d-i", bool(d.i(0) != 5 || c.i(0) != 15))) bad |= 16;
+  if (checks.fail_if("d-j", bool(d.j() != 16 || c.j() != 16))) bad |= 32;
   return bad;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

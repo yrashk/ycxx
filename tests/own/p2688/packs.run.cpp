@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: pack-patterns exact-and-typed-patterns
 // P2688R6 §6.6.1: arity-inferred packs in decomposition patterns, structured-binding packs, and
 // fixed expansions of enclosing packs.
 // FLAGS: -fproposal=p2688r6

@@ -1,3 +1,5 @@
+// CHECKS: at pick a by-member last peer
+#include "../coverage-checks.h"
 // #297: function templates whose signatures hold pack-index-specifiers, mangled `Dy <type>
 // <expression>` (Itanium C++ ABI §5.1.5) and a substitution candidate. The Clang peer only
 // declares `at`, `pick`, `A<1>::f`, `by_member`, `by_variable` and `last`, where Clang and GCC
@@ -22,12 +24,23 @@ template<char I> struct C { template<class... U> static U...[(I)] f(U... u) { re
 
 int peer();
 
-int main() {
-  if (at<1>(1.5, 2) != 7 || at<0>(3, 'c') != 7) return 1;
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("at", (at<1>(1.5, 2) != 7 || at<0>(3, 'c') != 7) ? true : false);
   int x = 4;
-  if (pick<0, int, char>(4, &x, 1, 'a') != 5) return 2;
-  if (A<1>::f(1, 'c') != 9 || B<true>::f(1, 'c') != 10 || C<1>::f(1, 'c') != 11) return 3;
-  if (by_member(ic<1>{}, list<char, long>{}) != 12 || by_variable('a', list<short, int>{}) != 13) return 4;
-  if (last(list<char, int>{}) != 14) return 5;
-  return peer();
+  checks.fail_if("pick", (pick<0, int, char>(4, &x, 1, 'a') != 5) ? true : false);
+  checks.fail_if("a", (A<1>::f(1, 'c') != 9 || B<true>::f(1, 'c') != 10 || C<1>::f(1, 'c') != 11) ? true : false);
+  checks.fail_if("by-member", (by_member(ic<1>{}, list<char, long>{}) != 12 || by_variable('a', list<short, int>{}) != 13) ? true : false);
+  checks.fail_if("last", (last(list<char, int>{}) != 14) ? true : false);
+  const int final_status = peer();
+  checks.check("peer", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

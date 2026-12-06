@@ -1,3 +1,5 @@
+// CHECKS: ri twice scaled
+#include "../coverage-checks.h"
 // θ step 2 (#280), spec-only: a lambda in a function template: each specialization has its own closure
 // type, and the lambda can use the template parameters ([expr.prim.lambda.closure], [temp.spec],
 // [temp.dep]).
@@ -17,7 +19,9 @@ template<int N> int scaled(int x) {
   return [x] { return x * N; }();
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   auto i = make(3);
   auto l = make(3L);
   static_assert(!same<decltype(i), decltype(l)>::value);
@@ -25,8 +29,15 @@ int main() {
   auto rl = l(4);
   static_assert(same<decltype(ri), int>::value);
   static_assert(same<decltype(rl), long>::value);
-  if (ri != 7 || rl != 7) return 1;
-  if (twice(21) != 42 || twice(2L) != 4L) return 2;
-  if (scaled<3>(5) != 15 || scaled<4>(5) != 20) return 3;
+  checks.fail_if("ri", (ri != 7 || rl != 7) ? true : false);
+  checks.fail_if("twice", (twice(21) != 42 || twice(2L) != 4L) ? true : false);
+  checks.fail_if("scaled", (scaled<3>(5) != 15 || scaled<4>(5) != 20) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
