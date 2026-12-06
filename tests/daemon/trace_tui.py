@@ -380,11 +380,13 @@ def main(ycxx):
     t.send(b'x')
 
     def unreadable_link_input_is_visible(out):
-        frame = Tui.frame_of(out)
-        return (any('LinkInputs' in line for line in frame)
-                and any('\x1b[1;31m' in line and "cannot read object file 'unreadable.o'" in line for line in frame)
-                and any('\x1b[1;36m' in line and "this invocation links to 'link-app'" in line for line in frame)
-                and any('\x1b[1;32m' in line and 'build the file before linking' in line for line in frame))
+        pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+        fragments = (('31', "cannot read object file 'unreadable.o'"),
+                     ('36', "this invocation links to 'link-app'"),
+                     ('32', 'build the file before linking'))
+        return (any(line.strip() == 'LinkInputs' for line in plain_lines(pane))
+                and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(fragment), line) for line in pane)
+                        for color, fragment in fragments))
 
     check(t.read_until(unreadable_link_input_is_visible, timeout=15),
           f'error navigation shows the link input, invocation and repair in color: {plain_lines(t.last_frame())}')
