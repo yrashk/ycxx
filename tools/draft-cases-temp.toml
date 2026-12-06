@@ -565,3 +565,8 @@ replace = [
   {from = "f() requires true;", to = "f() requires true {}"},
 ]
 append = "\nA<int> instance;\n"
+
+["temp.inst-9"]
+fingerprint = "4fd59f07cfa13dd7"
+reason = "Check the diagnostic in the default argument that the final call instantiates."
+errors = [1]

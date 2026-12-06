@@ -186,7 +186,7 @@ expr.reflect-2	expr.reflect	5	source/expressions.tex:6971	reject
 expr.reflect-3	expr.reflect	5	source/expressions.tex:7033	reject	
 expr.reflect-4	expr.reflect	7	source/expressions.tex:7118	reject	
 expr.cast-1	expr.cast	4	source/expressions.tex:7213	reject	
-expr.mptr.oper-1	expr.mptr.oper	6	source/expressions.tex:7329	accept	
+expr.mptr.oper-1	expr.mptr.oper	6	source/expressions.tex:7329	run	Supply a receiver and a pointer to its member function, then check which object the call updates.
 expr.add-1	expr.add	6	source/expressions.tex:7511	accept	
 expr.rel-1	expr.rel	1	source/expressions.tex:7699	accept	Instantiate the prose’s chained comparison with values that distinguish left association from conjunction. Suppress the warning about the intentional chaining.
 expr.eq-1	expr.eq	5	source/expressions.tex:7887	accept	
@@ -288,7 +288,7 @@ dcl.ref-1	dcl.ref	1	source/declarations.tex:3211	reject
 dcl.ref-2	dcl.ref	3	source/declarations.tex:3242	accept	Give both statements that illustrate reference effects a function scope.
 dcl.ref-3	dcl.ref	6	source/declarations.tex:3347	accept	
 dcl.ref-4	dcl.ref	7	source/declarations.tex:3373	accept	
-dcl.mptr-1	dcl.mptr	3	source/declarations.tex:3435	skip	fragment: both oracles report errors an incomplete example produces (line 14: unknown type name 'obj')
+dcl.mptr-1	dcl.mptr	3	source/declarations.tex:3435	run	Keep the four member-pointer declarations and verify the member assignment and call.
 dcl.array-1	dcl.array	4	source/declarations.tex:3565	accept	
 dcl.array-2	dcl.array	5	source/declarations.tex:3579	accept	
 dcl.array-3	dcl.array	8	source/declarations.tex:3621	reject	
@@ -473,7 +473,7 @@ class.copy.assign-1	class.copy.assign	1	source/classes.tex:1742	reject
 class.copy.assign-2	class.copy.assign	4	source/classes.tex:1829	accept	Compile the copy-only definition and the explicitly defaulted move-assignment alternative independently.
 class.copy.assign-3	class.copy.assign	12	source/classes.tex:1975	accept	
 class.dtor-1	class.dtor	16	source/classes.tex:2276	accept	
-class.dtor-2	class.dtor	17	source/classes.tex:2317	accept	
+class.dtor-2	class.dtor	17	source/classes.tex:2317	accept	Use the example's placement allocation function. Supply <cstddef> for std::size_t.
 class.dtor-3	class.dtor	18	source/classes.tex:2340	skip	Leaving the block after explicitly destroying the automatic object invokes its destructor again, with undefined behavior and no required diagnostic or runtime result.
 class.conv.general-1	class.conv.general	4	source/classes.tex:2396	reject	
 class.conv.ctor-1	class.conv.ctor	1	source/classes.tex:2420	accept	
@@ -777,7 +777,7 @@ temp.inst-5	temp.inst	6	source/templates.tex:6807	accept
 temp.inst-6	temp.inst	8	source/templates.tex:6856	reject	
 temp.inst-7	temp.inst	9	source/templates.tex:6878	reject	
 temp.inst-8	temp.inst	10	source/templates.tex:6896	accept	
-temp.inst-9	temp.inst	15	source/templates.tex:6987	skip	fragment: both oracles report errors an incomplete example produces (line 1: use of undeclared identifier 'ydef')
+temp.inst-9	temp.inst	15	source/templates.tex:6987	reject	Check the diagnostic in the default argument that the final call instantiates.
 temp.inst-10	temp.inst	18	source/templates.tex:7025	accept	
 temp.inst-11	temp.inst	19	source/templates.tex:7050	reject	
 temp.inst-12	temp.inst	19	source/templates.tex:7069	skip	ill-formed, no diagnostic required: no verdict to test
