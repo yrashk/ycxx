@@ -4046,6 +4046,7 @@ public:
     std::vector<std::pair<NameId, u32>> init_captures;  // their names and fields
     std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs;  // their names and field keys
     std::map<u32, ConstId> const_fields;  // the fields of captured constants, with their values
+    std::set<u32> dependent_fields;       // the fields of captured value-dependent constants
     std::optional<u32> this_field;
     bool star_this = false;
     std::vector<ast::TemplateParamSema> head;  // a generic lambda's
@@ -4116,7 +4117,9 @@ public:
     QualType t = ref ? types().referee(fd.type) : fr.mutable_ ? fd.type : types().add_cv(fd.type, Cv::const_);
     ExprInfo ti{fr.this_type, ValueCategory::prvalue, 0};
     Ex self = node(ast::This{ti}, begin, begin, ti);
-    ExprInfo info{t, ValueCategory::lvalue, 0};
+    // A value-dependent constant's capture is value-dependent too, as the constant is where it is
+    // declared (`source_expr`, [temp.dep.constexpr]/2).
+    ExprInfo info{t, ValueCategory::lvalue, fr.dependent_fields.contains(field) ? expr_flag::dependent : u8(0)};
     Ex m = node(ast::Member{info, fd.entity, field, 1, ref ? 1u : 0u, at(self, begin)}, begin, end, info);
     // A captured constant read as a value is its value ([expr.const]: not an odr-use, #355).
     if (auto c = fr.const_fields.find(field); c != fr.const_fields.end()) const_captures_[std::to_underlying(m.id)] = c->second;

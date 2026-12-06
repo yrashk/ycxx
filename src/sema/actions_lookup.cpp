@@ -4116,9 +4116,14 @@ auto Sema::add_capture(LambdaFrame& f, u32 ctx, u32 key, NameId name, bool by_re
   u32 field = u32(f.fields.size());
   EntityId e = w_->entities.entity({EntityKind::data_member, name, t, LangLinkage::cxx, ast::Linkage::none, {}, f.closure});
   f.fields.push_back({name, t, e, ConstId::none, false});
+  if (src.ok() && (src.info.flags & expr_flag::dependent)) f.dependent_fields.insert(field);
   if (!(key & capture_bit)) {
     const std::vector<std::optional<ConstId>>& values = ctx == lambdas_.size() ? local_values_ : lambdas_[ctx].outer_values;
     if (key < values.size() && values[key] && types().is_scalar(ent)) f.const_fields[field] = *values[key];
+  } else if (ctx > 0) {
+    // A capture of an enclosing lambda's capture of a constant: the constant's value too.
+    const auto& outer = lambdas_[ctx - 1].const_fields;
+    if (auto c = outer.find(key & ~capture_bit); c != outer.end() && types().is_scalar(ent)) f.const_fields[field] = c->second;
   }
   // An array is copied element by element ([expr.prim.lambda.capture]/15): its member from the
   // array's value, as a class object is copied.
@@ -4452,8 +4457,12 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
         if (p->second & capture_bit) {
           const u32 field = p->second & ~capture_bit;
           if (ctx > 0 && field < lambdas_[ctx - 1].fields.size()) {
-            consts.push_back({p->first, lambdas_[ctx - 1].fields[field].type, EntityId::none, NodeId::none, 0});
-            values.push_back(ConstId::none);
+            // An enclosing lambda's copy of a constant stands for the constant's value.
+            const LambdaFrame& owner = lambdas_[ctx - 1];
+            const QualType type = owner.fields[field].type;
+            const auto value = owner.const_fields.find(field);
+            consts.push_back({p->first, type, EntityId::none, NodeId::none, 0});
+            values.push_back(value == owner.const_fields.end() || types().is_reference(type) ? ConstId::none : value->second);
             const_depths.push_back(d);
           }
           continue;
