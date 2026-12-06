@@ -1,5 +1,8 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
-reviewed = ["src/lex/literal.cppm:547:13 catalog-use"]
+reviewed = [
+    "src/lex/literal.cppm:547:13 catalog-use",
+    "src/pipeline/policies.cppm:1099:45 policy-analysis-event",
+]
 
 [[route]]
 name = "lex.multichar"
@@ -315,4 +318,102 @@ surfaces = ["lsp"]
 commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
 regression = "tests/daemon/trace_tui.py"
 assertion = '''(POLICY_BUDGET_LOOP, 'cannot establish a finite usage bound', 'budget.cpp:7:19','''
+surfaces = ["interactive"]
+
+# The interactive trace iterates the same fixtures identified in the other surfaces.
+
+[[route]]
+name = "policy.ownership.control_flow.switch"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('switch', "a 'switch' statement","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.goto"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('goto', "a 'goto' jump","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.label"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('done', 'a statement label',"""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.try"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('try', "a 'try' block","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.if_consteval"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('if consteval', "an 'if consteval' statement","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.if_not_consteval"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('if !consteval', "an 'if !consteval' statement","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
 surfaces = ["interactive"]
