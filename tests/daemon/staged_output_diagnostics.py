@@ -1,11 +1,12 @@
-"""A planning-input generator keeps its structured output failure through the build result."""
+"""A staged generator keeps its structured output failure through the build result."""
 
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
-from project_build import action_keys, check_wire_output_terminal, env_for, run_client, traced_build
+from project_build import action_keys, check_program, check_wire_output_terminal, env_for, run_client, traced_build
 from project_build_watch import Watch, replace_source
 from runtime_dir import runtime_root
 
@@ -14,6 +15,7 @@ WRITE_SOURCE = '''printf 'int selected_score() { return 17; }\\n' > "$1" || exit
 '''
 WRITE_NOTE = '''printf 'selected\\n' > "$2"'''
 OUTPUTS = '    outputs = { source = "selected.cc" note = "target.txt" }'
+HOST_HEADERS = Path(__file__).resolve().parents[2] / 'examples/project-build/host-generated-headers'
 
 
 def definition(last_command):
@@ -89,15 +91,44 @@ def check_staged_output_failures(ycxx, scope, env):
         watch.close()
 
 
+def check_missing_host_output(ycxx, scope, env):
+    shutil.copytree(HOST_HEADERS, scope, ignore=shutil.ignore_patterns('.ycxx'))
+    executable = scope / '.ycxx/out/app'
+    writable = 'generate-scanner-header.sh'
+    original = (scope / writable).read_text()
+    traced_build(ycxx, scope, env, 'publish with the generated header for the host tool')
+    check_program(executable, 17)
+    installed = executable.read_bytes()
+    replace_source(scope, writable, '#!/bin/sh\n:\n')
+    try:
+        summary, events = traced_build(ycxx, scope, env, 'header for the host tool was not generated', succeeds=False)
+        [origin] = [event for event in events if event.get('kind') == 'ExternalAction' and event.get('error_here')]
+        [report] = summary['diagnostics']
+        assert origin['key'] == 'scanner_config' and origin['errors'] == report and origin['span']['line'] == 5, (summary, origin)
+        assert "generator 'scanner_config' did not produce required output 'header' (\"scanner_config.hh\")" in report, report
+        assert 'help: make the tool write to "outputs/scanner_config.hh" before returning successfully' in report, report
+        assert not action_keys(events, 'ProjectPlan', 'failed') and not action_keys(events, 'Link'), events
+        assert executable.read_bytes() == installed
+        check_wire_output_terminal(ycxx, scope, env, report, generator='scanner_config')
+    finally:
+        replace_source(scope, writable, original)
+    _, events = traced_build(ycxx, scope, env, 'repair the host tool header generator')
+    assert not action_keys(events, 'ExternalAction') and executable.read_bytes() == installed, events
+    check_program(executable, 17)
+
+
 if __name__ == '__main__':
     ycxx = Path(sys.argv[1]).resolve()
     with (
         tempfile.TemporaryDirectory(prefix='ycxx-staged-output-diagnostics-') as workspace,
         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime,
     ):
-        scope = Path(workspace).resolve()
+        root = Path(workspace).resolve()
+        scope = root / 'planning'
+        scope.mkdir()
         env = env_for(runtime)
         try:
             check_staged_output_failures(ycxx, scope, env)
+            check_missing_host_output(ycxx, root / 'host', env)
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
