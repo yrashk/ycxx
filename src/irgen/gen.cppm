@@ -2368,7 +2368,7 @@ class Gen {
                               slots_[loop.reduction]->ptr};
       call_fn(fn_.openmp_runtime, integer, args, ImplicitObject::none, true);
     } else {
-      openmp_launch(a, environment, directive.worker, 0);
+      openmp_launch(a, environment, directive.worker, directive.threads);
     }
     pop_scope();
   }

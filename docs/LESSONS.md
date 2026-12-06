@@ -2475,6 +2475,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     scalar-handler rejection checks in sync when the diagnostic names the supported forms.
   - Learned on #2555.
 
+- **Anonymous union names need the same backing object.** An unqualified block name and a
+  qualified namespace name each designate a member of the unnamed union object. Giving variant
+  names separate storage would make an ordinary assignment and read pass, while breaking their
+  required address identity.
+  - Do: compare the addresses of two differently typed variants and verify that an inner union
+    shadows the outer name while using its own storage.
+  - Learned on #1755.
+
 - **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
   offset check. Test a request above and below the element type’s natural alignment, and
   check the buffer’s size and offset as well as the enclosing type’s alignment. Verify that
@@ -3671,6 +3679,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     The detail pane can wrap a demangled function name and the cause across lines. Check the
     full cause across those lines and check the red label on the line naming the input object.
   - Learned on #2717.
+
+- **A runtime budget's minimum is part of the type constraint.** Verify the stated maximum
+  in the compiler report for a directly named invalid budget. The generic type requirement
+  should evaluate cleanly, and an empty static effect set remains available.
+  - Learned on #2546.
 
 - **A standalone policy guard has its own reporting surface.** Run the consuming program to
   check its diagnostics. The compiler's editor or trace tests exercise a different phase.
