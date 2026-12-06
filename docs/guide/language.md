@@ -57,6 +57,7 @@ call ordinary free functions, including definitions in separately compiled objec
 or active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and `OMP_MAX_ACTIVE_LEVELS`.
 The same mode supports combined `parallel for` with static scheduling and an optional integer
 addition reduction. A positive decimal chunk size selects cyclic distribution of chunks.
+An invariant upper bound can use integer addition, subtraction, and parentheses, as in `i < n - 1`.
 Specify automatic `int`, `float`, or `double` variables in a `private` list on `parallel`, `for`,
 or `parallel for` to give each implicit task its own storage during the construct.
 Use `reduction(+:sum)` on a standalone `for` to add the team's partial sums to an enclosing
