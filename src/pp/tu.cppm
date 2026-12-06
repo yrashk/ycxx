@@ -401,7 +401,10 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     switch (tok.kind) {
     case Tk::identifier: {
       std::string_view name = s.spellings.name(tok.payload);
-      if (auto k = lex::keyword(name)) tok = Tok{*k, tok.flags, 0};
+      const auto keyword = lex::keyword(name);
+      const bool unavailable_float_type = s.config.compatibility == ast::Compatibility::clang &&
+                                          (keyword == Tk::kw__Float32 || keyword == Tk::kw__Float64);
+      if (keyword && !unavailable_float_type) tok = Tok{*keyword, tok.flags, 0};
       else tok.payload = tables.name(name);
       // `throw ( )` is C++17's empty dynamic exception specification, `noexcept(true)`
       // ([diff.cpp17.except]), which GNU headers still write (glibc's <math.h>) and GCC and Clang
