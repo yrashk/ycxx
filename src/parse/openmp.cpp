@@ -1075,10 +1075,15 @@ bool Parser::openmp_unroll_budget(const ast::Red& node, u32 copies) {
   return good;
 }
 
-Ex Parser::openmp_statement() {
+Ex Parser::openmp_statement(bool immediate_substatement) {
   const u32 begin = pos();
   const auto& directive = r_->openmp_directives[tok().payload];
   bump();
+  constexpr std::string_view standalones[] = {"barrier", "flush", "taskwait", "taskyield"};
+  if (immediate_substatement && !directive.empty() && std::ranges::contains(standalones, directive.front().spelling)) {
+    s_->diag(begin, Diag::openmp_standalone_substatement);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
   // An intervening OpenMP construct changes the default of a closely nested loop.
   const bool closely_nested_in_parallel = std::exchange(openmp_loop_defaults_to_parallel_, false);
   struct RestoreLoopBinding {

@@ -8024,16 +8024,16 @@ public:
     if (is(Tk::l_brace)) return compound_statement(barrier);
     s_->push_scope();
     if (barrier) s_->jump_barrier();
-    Ex s = statement();
+    Ex s = statement(false, false, /*immediate_substatement=*/true);
     s_->pop_scope();
     return s;
   }
 
-  Ex statement(bool prefix_attributes = false, bool maybe_unused = false) {
+  Ex statement(bool prefix_attributes = false, bool maybe_unused = false, bool immediate_substatement = false) {
     deep_enough();  // blocks and the statements they hold nest through here
     u32 begin = pos();
     switch (kind()) {
-    case Tk::omp_directive: return openmp_statement();
+    case Tk::omp_directive: return openmp_statement(immediate_substatement);
     case Tk::l_brace: return compound_statement();
     case Tk::semi: bump(); return s_->node(ast::ExprStmt{}, begin, pos());
     case Tk::kw_if: return if_statement();
@@ -8146,7 +8146,7 @@ public:
       // attributes (docs/EXTENSIONS.md).
       DeclAttributes attributes;
       skip_attributes(&attributes);
-      return statement(/*prefix_attributes=*/true, attributes.maybe_unused);
+      return statement(/*prefix_attributes=*/true, attributes.maybe_unused, immediate_substatement);
     }
     if (is(Tk::identifier) && kind(1) == Tk::colon) {
       // [stmt.label]: an identifier label.
@@ -8180,7 +8180,7 @@ public:
 
   // The statement a label labels ([stmt.label]); none when the label ends a compound statement
   // (C++23).
-  Ex labeled_statement() { return is(Tk::r_brace) ? Ex{} : statement(); }
+  Ex labeled_statement() { return is(Tk::r_brace) ? Ex{} : statement(false, false, /*immediate_substatement=*/true); }
 
   // `case constant-expression :` and `default :` ([stmt.label], [stmt.switch]). The value is a
   // converted constant expression of the condition's promoted type ([stmt.switch]/2).
@@ -8988,7 +8988,7 @@ public:
   bool openmp_task_value_type(QualType type) const;
   Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals, bool concurrent);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
-  Ex openmp_statement();
+  Ex openmp_statement(bool immediate_substatement);
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   bool openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);

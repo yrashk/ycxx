@@ -93,6 +93,7 @@ enum class Diag : std::uint32_t {
   not_supported [[=message{Severity::error, "'{0:k}' is not supported yet"}]],
   not_supported_name [[=message{Severity::error, "'{0:n}' is not supported yet"}]],
   openmp_directive [[=message{Severity::error, "this OpenMP directive is not supported yet"}]],
+  openmp_standalone_substatement [[=message{Severity::error, "a standalone OpenMP directive cannot be an immediate substatement"}]],
   openmp_clause [[=message{Severity::error, "expected OpenMP static scheduling, data sharing, num_threads, or integer reduction(+:variable)"}]],
   openmp_loop [[=message{Severity::error, "expected an OpenMP int loop with invariant start and bound, '<', '<=' or '!=', and unit increment"}]],
   openmp_reduction_num_threads [[=message{Severity::error, "num_threads is not supported yet with an OpenMP reduction"}]],

@@ -4178,6 +4178,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   because native ordering can otherwise let the publication test pass.
   - Learned on #2828.
 
+- **Validate the placement of OpenMP standalone directives independently of their clauses.**
+  A successful named flush lookup can expose an invalid immediate substatement that earlier
+  diagnostics hid. Check selections, iterations and labels, and keep braced controls and the
+  unchanged ARB negative example in the oracle lane.
+  - Learned on #2866.
+
 - **A taskwait joins direct children and a team barrier drains every bound task.**
   A completed task can still have descendants. Keep its ancestry available to the tied
   scheduler until those descendants complete, and retain the parent's task controls
