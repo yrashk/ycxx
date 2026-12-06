@@ -1413,6 +1413,100 @@ def policy_capability_rights(env):
     assert b'this specialization supplies Required = 0' in colored, colored
 
 
+def policy_capability_constraint_cases(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header = POLICIES_INCLUDE / 'ycxx' / 'capabilities.hpp'
+    declarations = header.read_text().splitlines()
+    prefix = '#include <ycxx/capabilities.hpp>\nnamespace caps = ycxx::capabilities;\n'
+    cases = (
+        ('empty-rights.cpp', 'require', 'reader.require<0>(1)', 'reader.require<1>(1)',
+         'struct Store;\nvoid use(const caps::token<Store, 1>& reader) {\n  reader.require<0>(1);\n}\n',
+         'Required != 0', ('Required = 0',)),
+        ('consumer-grants.cpp', 'publish', 'publish<2>()', 'publish<1>()',
+         'template<caps::rights_mask Required> requires caps::grants<1, Required>\n'
+         'void publish() {}\nvoid use() { publish<2>(); }\n',
+         'detail::missing_requested_rights(Granted, Required) == 0', ('Granted = 1', 'Required = 2')),
+    )
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
+    cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, name]} for name, *_ in cases
+    ]))
+
+    for name, function, call, repaired, body, requirement, values in cases:
+        unit = scope / name
+        source = prefix + body
+        unit.write_text(source)
+        options = [*flags, name]
+        [line] = [line for line, text in enumerate(declarations) if requirement in text]
+        column = declarations[line].index(requirement)
+        headline = f"no matching function for call to '{function}'"
+        note = 'this constraint evaluated to false'
+        bindings = ['this specialization supplies ' + value for value in values]
+
+        status, stdout, report = env.cxx(options, scope, env.daemon)
+        assert status == 1 and not stdout and headline.encode() in report, report
+        assert f'{header}:{line + 1}:{column + 1}: note: {note}'.encode() in report, report
+        assert report.count(b'this specialization supplies ') == len(bindings), report
+        assert all(report.count(binding.encode()) == 1 for binding in bindings), report
+        status, colored = terminal(env, options)
+        assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
+
+        for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+            status, stdout, encoded = env.cxx(['--trace-engine=json', *options], scope, execution)
+            records = [json.loads(row) for row in encoded.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == final['exit_status'] == 1 and not stdout, final
+            assert origin['kind'] == kind and origin['outcome'] == outcome, origin
+            assert origin['errors'] == final['diagnostics'] == report.decode(), final
+
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(52, 380),
+                    command=['cxx', '--trace-engine=interactive', *options])
+
+        def selected_constraint(out):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+            cyan = ''.join(match.group(1) if (match := cyan_span.match(row)) else '\n' for row in pane)
+            return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                    and any('\x1b[1;31m' in row and headline in row for row in pane)
+                    and all('note: ' + message in cyan for message in [note, *bindings])
+                    and any(requirement in row for row in plain_lines(pane)))
+
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(selected_constraint, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+        editor = Editor(env, scope)
+        try:
+            editor.open(unit, source)
+            message = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                                  m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1, headline)
+            [diagnostic] = message['params']['diagnostics']
+            assert diagnostic['code'] == 'overload.no_viable' and headline in diagnostic['message'], diagnostic
+            [call_site] = [i for i, text in enumerate(source.splitlines()) if call in text]
+            start = source.splitlines()[call_site].index(call)
+            assert diagnostic['range'] == {'start': {'line': call_site, 'character': start},
+                                           'end': {'line': call_site, 'character': start + len(call)}}, diagnostic
+            evidence = [item for item in diagnostic['relatedInformation'] if item['message'] in (note, *bindings)]
+            assert sorted(item['message'] for item in evidence) == sorted([note, *bindings]), diagnostic
+            expected_location = {'uri': header.as_uri(), 'range': {'start': {'line': line, 'character': column},
+                                  'end': {'line': line, 'character': column + len(requirement)}}}
+            assert all(item['location'] == expected_location for item in evidence), evidence
+            editor.change(unit, source.replace(call, repaired), 2)
+            assert editor.diagnostics(unit, 2, 'the supplied right is granted') == []
+        finally:
+            assert editor.finish() == 0
+
+
 def primary_once_warning(env):
     from trace_tui import Tui, plain_lines
 
@@ -1548,6 +1642,7 @@ def main():
             policy_runtime_budget_constraint(env)
             primary_once_warning(env)
             policy_capability_rights(env)
+            policy_capability_constraint_cases(env)
     finally:
         env.close()
 
