@@ -180,22 +180,43 @@ def check_watch(scope, watch):
 
 def check_plain_watch(ycxx, scope, env):
     watch = Watch(ycxx, scope, env, json_trace=False)
+
+    def next_message():
+        while (line := watch.lines.get(timeout=25)).startswith('Watching '):
+            pass
+        return line
+
+    def failure_report():
+        lines = [next_message()]
+        while not lines[-1].startswith('Build failed · app ('):
+            lines.append(watch.lines.get(timeout=10))
+        failure = lines.pop()
+        assert 'previous executable available at' in failure, failure
+        return ''.join(lines)
+
     try:
         first = watch.lines.get(timeout=25)
         idle = watch.lines.get(timeout=10)
         assert first.startswith('app is up to date (') and idle.startswith('Watching '), (first, idle)
         assert ' files | Ctrl-C to stop' in idle and '\x1b' not in first + idle, (first, idle)
+
+        manifest = (scope / 'build.ycxx').read_text(encoding='utf-8')
+        field = '    deps = ["core"]'
+        replace_source(scope, 'build.ycxx', manifest.replace(field, field + '\n    deps = []'))
+        diagnostic = failure_report()
+        assert "error: duplicate field 'deps'" in diagnostic and '\x1b' not in diagnostic, diagnostic
+        assert 'note: first assignment' in diagnostic and 'help: keep one assignment' in diagnostic, diagnostic
+        assert 'deps = []' in diagnostic and 'deps = ["core"]' in diagnostic, diagnostic
+        replace_source(scope, 'build.ycxx', manifest)
+        rebuilt = next_message()
+        assert rebuilt.startswith(('app is up to date (', 'Built app (')), rebuilt
+
         replace_source(scope, 'schema.txt', 'rejected\n')
         # The failed action's diagnostic spans several lines; the generator's stderr is a note.
-        lines = [watch.lines.get(timeout=25)]
-        while not lines[-1].startswith('Build failed · app ('):
-            lines.append(watch.lines.get(timeout=10))
-        failure = lines.pop()
-        diagnostic = '\n'.join(lines)
+        diagnostic = failure_report()
         assert 'schema rejected' in diagnostic, diagnostic
-        assert failure.startswith('Build failed · app (') and 'previous executable available at' in failure, failure
         replace_source(scope, 'schema.txt', '17\n')
-        rebuilt = watch.lines.get(timeout=25)
+        rebuilt = next_message()
         assert rebuilt.startswith(('app is up to date (', 'Built app (')), rebuilt
     finally:
         watch.close()
