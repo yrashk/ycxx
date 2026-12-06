@@ -19,7 +19,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 
 | Paragraph | Evidence or tracking issue | Coverage to verify |
 | --- | --- | --- |
-| 1 | `module.unit-1`, project named directive discovery | Check module classification and reserved module names, including the libycxx standard library modules. |
+| 1 | `module.unit-1`, project named directive discovery, #2966 | Check module classification and reserved module names, including the libycxx standard library modules. Attribute appertainment has a verified native gap in #2966. |
 | 2 | `module.unit-1`, project provider conflict reporting | Exactly one primary interface, including zero and duplicate cases with correct diagnostic policy. |
 | 3 | `module.unit-1`, `module.import-1` | Unique partitions, direct or indirect export of every interface partition, partition identity and outside access. |
 | 4 | `module.unit-1` passed in cold and resident native runs on #2892 and with both pinned peers | Verify on main after the source dependency work lands. |
@@ -45,7 +45,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 
 | Paragraph | Evidence or tracking issue | Coverage to verify |
 | --- | --- | --- |
-| 1 | #2844 parser checks, `daemon.module_private_fragment` on #2895 | The focused case checks independent public and private import sequences. Spec mode accepts a private import after a public declaration; pinned Clang rejects it. Attribute appertainment still needs targeted coverage. |
+| 1 | #2844 parser checks, `daemon.module_private_fragment` on #2895, #2966 | The focused case checks independent public and private import sequences. Spec mode accepts a private import after a public declaration and pinned Clang rejects it. #2966 tracks the unvalidated import attributes and the GCC and Clang verdicts. |
 | 2 | `basic.lookup.general-1` linked and returned the expected result in cold and resident runs on #2892 and with both pinned peers | Test further declaration kinds in #2893 and the distinction between name lookup and reachability in #2894. |
 | 3 | `module.unit-1`, `daemon.module_import_sets` on #2892, `daemon.header_unit_declarations` on #2937 | The header's ordinary named import uses the configured provider, including after replacement in a resident project. Check the source loader on main and extend these cases to persistent interfaces in #2878. |
 | 4 | `module.unit-2`, `module.import-1` | Test same-module partition resolution, declaration ordering and outside rejection. |
