@@ -1,4 +1,6 @@
 // Checked policy contracts in ordinary ELF and Mach-O objects.
+module;
+#include <cxxabi.h>
 module ycxx.pipeline:policy_objects;
 
 import std;
@@ -35,6 +37,19 @@ std::string_view description(PolicyContractKind kind) {
   if (kind == PolicyContractKind::observation) return "verified observation";
   if (kind == PolicyContractKind::effect) return "verified effect bound";
   return "trusted effect bound";
+}
+
+std::string display_contract_symbol(std::string_view symbol, obj::target target) {
+  auto mangled = symbol;
+  if (!obj::is_elf(target) && mangled.starts_with("__Z")) mangled.remove_prefix(1);
+  if (mangled.starts_with("_Z") && !mangled.contains('\0')) {
+    // The host C++ ABI supplies the Itanium decoder, including for cross-target links.
+    const std::string name(mangled);
+    std::unique_ptr<char, decltype(&std::free)> decoded(
+        abi::__cxa_demangle(name.c_str(), nullptr, nullptr, nullptr), &std::free);
+    if (decoded) return std::format("{:?}", std::string_view(decoded.get()));
+  }
+  return std::format("{:?}", symbol);
 }
 
 bool text_symbol(const obj::object& object, const obj::symbol& symbol) {
@@ -86,8 +101,8 @@ std::optional<std::string> embed_policy_contracts(obj::object& object, const TuV
       return std::format("a local function with a {} must be defined in its object", kind);
     }
     if (contract.unstable_effect_tag)
-      return std::format("cannot export a {} for '{}': effect tag '{}' has no stable cross-object identity",
-                         kind, target->second->name, *contract.unstable_effect_tag);
+      return std::format("cannot export a {} for {}: effect tag '{}' has no stable cross-object identity",
+                         kind, display_contract_symbol(target->second->name, object.arch), *contract.unstable_effect_tag);
     const auto record = std::ranges::find_if(record_kinds, [&](const RecordKind& record) {
       return record.contract == contract.kind && record.provides == contract.provides;
     });
@@ -183,7 +198,7 @@ std::vector<Message> check_object_policies(std::span<const obj::object> objects,
         const auto [prior, fresh] = trusted_effects.try_emplace(record.name, record);
         if (!fresh && prior->second.digest != record.digest)
           errors.push_back(object_policy_error(object.name, "policy.link.trusted_bound_conflict",
-              std::format("conflicting trusted effect bound for '{}'", record.name),
+              std::format("conflicting trusted effect bound for {}", display_contract_symbol(record.name, object.arch)),
               {{std::format("'{}' records a different trusted bound", objects[prior->second.object].name)}},
               "use the same trusted effect bound in both objects and rebuild them"));
         continue;
@@ -191,8 +206,8 @@ std::vector<Message> check_object_policies(std::span<const obj::object> objects,
       if (record.kind == PolicyContractKind::effect) verified_effects.try_emplace(record.name, record);
       if (kind->provides) {
         if (!guarantees.try_emplace(std::tuple{record.kind, i, record.name}, record).second)
-          malformed(std::format("the object records more than one {} guarantee for '{}'",
-                                description(record.kind), record.name));
+          malformed(std::format("the object records more than one {} guarantee for {}",
+                                description(record.kind), display_contract_symbol(record.name, object.arch)));
       } else requirements.push_back(record);
     }
     if (has_legacy_effect)
@@ -215,7 +230,8 @@ std::vector<Message> check_object_policies(std::span<const obj::object> objects,
   for (const auto& [name, trusted] : trusted_effects) {
     if (const auto verified = verified_effects.find(name); verified != verified_effects.end())
       errors.push_back(object_policy_error(objects[trusted.object].name, "policy.link.trusted_verified_conflict",
-          std::format("trusted effect bound for '{}' conflicts with a verified bound", name),
+          std::format("trusted effect bound for {} conflicts with a verified bound",
+                      display_contract_symbol(name, objects[trusted.object].arch)),
           {{std::format("'{}' records a verified effect bound for the same symbol", objects[verified->second.object].name)}},
           "make the caller require the verified bound and rebuild the caller"));
   }
@@ -234,7 +250,8 @@ std::vector<Message> check_object_policies(std::span<const obj::object> objects,
           notes.push_back({std::format("{} further definitions were found", it->second.size() - notes.size())});
       }
       errors.push_back(object_policy_error(objects[call.object].name, "policy.link.definition",
-          std::format("{} '{}' requires one strong definition", kind, call.name),
+          std::format("{} {} requires one strong definition", kind,
+                      display_contract_symbol(call.name, objects[call.object].arch)),
           std::move(notes), "link exactly one object that provides a strong definition with a matching checked contract"));
       continue;
     }
@@ -242,7 +259,8 @@ std::vector<Message> check_object_policies(std::span<const obj::object> objects,
     const auto proof = guarantees.find({call.kind, owner, call.name});
     const auto& provider = objects[owner].name;
     const auto headline = [&] {
-      return std::format("{} '{}' has no matching guarantee in {}", kind, call.name, provider);
+      return std::format("{} {} has no matching guarantee in {}", kind,
+                         display_contract_symbol(call.name, objects[call.object].arch), provider);
     };
     if (proof == guarantees.end())
       errors.push_back(object_policy_error(objects[call.object].name, "policy.link.missing_guarantee", headline(),
