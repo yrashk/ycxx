@@ -1190,7 +1190,9 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
                      word(")") && word(",");
       }
       if (clauses_ok && next < directive.size()) {
-        const auto operation = std::ranges::find(openmp_integral_reductions, directive[next].spelling,
+        const auto& token = directive[next];
+        const auto identifier = token.kind == Tk::identifier ? std::string_view(token.spelling) : lex::spelling(token.kind);
+        const auto operation = std::ranges::find(openmp_integral_reductions, identifier,
                                                   &OpenMpIntegralReduction::spelling);
         if (operation != std::end(openmp_integral_reductions) && (!combined || operation->spelling == "+")) {
           reduction_operator = operation;
