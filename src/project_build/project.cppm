@@ -47,8 +47,7 @@ struct ProjectReport {
 std::expected<PlanInspection, std::string> inspect_built_project(
     const std::filesystem::path& cwd, std::string_view target, const RuleToolchain& toolchain,
     std::optional<ManifestParseEvidence>& syntax, std::optional<pipeline::Message>& expansion_error,
-    const ast::Target* selected_target = nullptr,
-    bool dependencies_only = false);
+    const ast::Target* selected_target = nullptr, bool dependencies_only = false);
 
 class Coordinator {
  public:

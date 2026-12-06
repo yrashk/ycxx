@@ -3017,6 +3017,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   snapshot and related ranges through build and watch as well as inspection. Compare the
   diagnostic text inside each command's output format, and test that repair resumes the build.
 
+- **Rule expansion failures need both sides of the invocation (#2617).** Point to the rule call
+  in the workspace and label the offending output using the exact generated text. Reuse the failed
+  plan report when replaying a saved expansion and test that watch preserves the earlier executable.
+
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call

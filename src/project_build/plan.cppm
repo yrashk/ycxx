@@ -1908,8 +1908,8 @@ std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::s
   if (ec) return std::unexpected(std::format("cannot resolve workspace directory: {}", ec.message()));
   std::string snapshot;
   try {
-    const auto manifest =
-        read_workspace_manifest(root, watch, inspection, definition, (diagnostic || expansion_error) ? &snapshot : nullptr, syntax);
+    const auto manifest = read_workspace_manifest(root, watch, inspection, definition,
+                                                  (diagnostic || expansion_error) ? &snapshot : nullptr, syntax);
     return Planner(root, manifest, watch, inspection, expansions, native_triple).run(target);
   } catch (PlanningError& error) {
     capture_expansion(expansion_error, error, snapshot);
@@ -2094,7 +2094,8 @@ std::expected<RuleInputPlan, std::string> plan_rule_inputs(
   std::string snapshot;
   try {
     auto* watch = paths ? &observed : nullptr;
-    const auto manifest = read_workspace_manifest(root, watch, nullptr, nullptr, (diagnostic || expansion_error) ? &snapshot : nullptr);
+    const auto manifest = read_workspace_manifest(root, watch, nullptr, nullptr,
+                                                  (diagnostic || expansion_error) ? &snapshot : nullptr);
     result = Planner(root, manifest, watch, nullptr, expansions, native_triple).planning_inputs(demand);
   } catch (PlanningError& error) {
     capture_expansion(expansion_error, error, snapshot);
@@ -2124,7 +2125,8 @@ std::expected<std::variant<RuleWitnessPlan, RuleDemand>, std::string> plan_rule_
   std::string snapshot;
   try {
     auto* watch = paths ? &observed : nullptr;
-    const auto manifest = read_workspace_manifest(root, watch, nullptr, nullptr, (diagnostic || expansion_error) ? &snapshot : nullptr);
+    const auto manifest = read_workspace_manifest(root, watch, nullptr, nullptr,
+                                                  (diagnostic || expansion_error) ? &snapshot : nullptr);
     result = PlanResult(Planner(root, manifest, watch, nullptr, expansions, native_triple).witness(expansion));
   } catch (PlanningError& error) {
     capture_expansion(expansion_error, error, snapshot);

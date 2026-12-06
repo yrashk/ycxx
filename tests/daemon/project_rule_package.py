@@ -381,8 +381,11 @@ def check_rejected_expansions(ycxx, scope, env, executable):
     cached, events = traced_build(ycxx, scope, env, 'cached duplicate-output', succeeds=False)
     assert not event_keys(events, 'RuleWorker'), events
     assert cached['diagnostics'] == summary['diagnostics'], (cached, summary)
+    report = cached['diagnostics'][0]
+    built = run_client(ycxx, scope, env, 'build', 'app')
+    assert built.returncode == 1 and not built.stdout and built.stderr.startswith(report + 'Build failed · app ('), built
     shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
-    assert shown.returncode == 1 and not shown.stdout and shown.stderr == cached['diagnostics'][0], shown
+    assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
     terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 200),
                    command=['build', 'app', '--trace-engine=interactive'])
 
