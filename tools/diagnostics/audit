@@ -44,6 +44,8 @@ def covered_surfaces(route, main, proofs, sources):
     name = route["name"]
     for entry in route.get("verification", []):
         commit, regression, surfaces = (entry[key] for key in ("commit", "regression", "surfaces"))
+        if "assertion" in entry and "assertions" in entry:
+            raise ValueError(f"{name} must use one of assertion or assertions")
         assertions = entry.get("assertions", [entry.get("assertion")])
         if not immutable_commit(commit):
             raise ValueError(f"{name} needs a full commit ID for {regression}")
