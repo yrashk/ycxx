@@ -3645,3 +3645,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: wait for the trace to open, navigate to the error origin and check the rule failure,
     its source evidence and the repair in the detail pane.
   - Learned on #2733.
+
+- **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
+  paths can carry those bytes even if an invalid source span is omitted.
+  - Do: test the whole JSON Lines stream with a strict UTF-8 decoder. Preserve valid text and
+    show invalid bytes with visible hex escapes at the serialization boundary.
+  - Learned on #2777.

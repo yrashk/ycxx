@@ -3,6 +3,9 @@
 `ycxx cxx --trace-engine=json` writes the trace on stderr, and `ycxx ctl trace --json` writes it on
 stdout (#245). Every line is one JSON object. Its keys say what it is. Fields may be added; tools
 should ignore keys they do not know.
+Strings preserve valid UTF-8. Bytes outside UTF-8 appear as visible hex escapes such as
+\`\xff\` in the decoded string, so a filename or tool message cannot break the JSON Lines stream.
+Source spans with non-UTF-8 paths are omitted. [RFC 8259 §8.1](https://www.rfc-editor.org/rfc/rfc8259#section-8.1)
 
 Times, workers and memory are measurements of one run on one host. They differ between runs and
 never enter a value, a fingerprint or a comparison of builds (#274).

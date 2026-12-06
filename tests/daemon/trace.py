@@ -81,8 +81,30 @@ def worker_settings(ycxx):
         world.close()
 
 
+def json_trace_with_non_utf8_path(ycxx):
+    if sys.platform != 'linux':
+        return  # Exercise a filesystem that permits raw bytes in filenames.
+    world = Env(ycxx)
+    try:
+        filename = os.fsdecode(b'source-\xff.cpp')
+        escaped = r'source-\xff.cpp'
+        (world.scope / filename).write_text('int read() { return missing; }\n')
+        flags = ['--trace-engine=json', '--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', filename]
+        for execution in (world.cold, world.daemon):
+            status, stdout, stderr = world.cxx(flags, world.scope, execution)
+            assert status == 1 and not stdout, (status, stdout, stderr)
+            records = [json.loads(line) for line in stderr.decode('utf-8').splitlines()]
+            files = [record['key'] for record in records if record.get('kind') == 'FileContent']
+            assert any(key.endswith(escaped) for key in files), files
+            [summary] = [record for record in records if 'exit_status' in record]
+            assert escaped in summary['diagnostics'] and "undeclared" in summary['diagnostics'], summary
+    finally:
+        world.close()
+
+
 def main(ycxx):
     worker_settings(ycxx)
+    json_trace_with_non_utf8_path(ycxx)
     runtime = tempfile.mkdtemp(prefix='yt', dir=runtime_root('yt'))
     os.chmod(runtime, 0o700)
     scope = Path(tempfile.mkdtemp(prefix='ycxx-trace-'))
