@@ -1066,15 +1066,22 @@ void implicit_runtime_policies() {
   explicit_archive.archive_link->operands[2].kind = Kind::archive;
   const auto explicit_id = s.program(std::move(explicit_archive));
   check(implicit != explicit_id, "program identity distinguishes explicit and driver runtime archives");
-  check(s.get<pl::Link>(explicit_id).errors ==
-        std::vector<std::string>{"checked ownership links require explicit objects and source inputs"},
+  const auto explicit_error = pl::Link::errors(s.get<pl::Link>(explicit_id));
+  check(explicit_error.contains("checked policy verification is unavailable for explicit archive inputs"),
         "the same archive bytes supplied explicitly are rejected");
 
   auto missing_coverage = automatic;
   missing_coverage.objects[0] = *unchecked;
-  check(s.get<pl::Link>(s.program(std::move(missing_coverage))).errors ==
-        std::vector<std::string>{"peer.o: missing checked policy coverage"},
-        "ordinary object coverage remains mandatory");
+  const auto coverage_error = pl::Link::errors(s.get<pl::Link>(s.program(missing_coverage)));
+  check(coverage_error.contains("peer.o: missing checked policy coverage") &&
+        coverage_error.contains("help: recompile this object from source with -fcheck-policies"),
+        "ordinary object coverage remains mandatory and the trace explains how to supply it");
+  auto& malformed = missing_coverage.objects[0];
+  malformed.symbols.push_back({"__ycxx_policy.1.checked.invalid", obj::binding::local, 0, 0});
+  const auto malformed_error = pl::Link::errors(s.get<pl::Link>(s.program(std::move(missing_coverage))));
+  check(malformed_error.contains("peer.o: invalid policy contract metadata") &&
+        malformed_error.contains("encode a valid record count"),
+        "a malformed record reports its specific cause");
 
   auto forged_member = *member;
   auto& caller = automatic.objects.front();
@@ -1095,8 +1102,10 @@ void implicit_runtime_policies() {
   attach(forged_member, "_runtime_helper", "have");
   automatic.archive_link->archives[0] = runtime_archive(forged_member);
   const auto denied = s.get<pl::Link>(s.program(std::move(automatic)));
-  check(denied.image.empty() && denied.errors == std::vector<std::string>{
-        "peer.o: verified effect bound '_runtime_helper' has no matching guarantee in runtime.a(runtime.o)"},
+  const auto denied_error = pl::Link::errors(denied);
+  check(denied.image.empty() && denied_error.contains(
+        "peer.o: verified effect bound '_runtime_helper' has no matching guarantee in runtime.a(runtime.o)") &&
+        denied_error.contains("'runtime.a(runtime.o)' defines the symbol without a guarantee of the required kind"),
         "the selected runtime member resolves the name and supplies no guarantee");
 }
 

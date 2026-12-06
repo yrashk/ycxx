@@ -74,6 +74,7 @@ struct TypeRec {
   Cv fn_cv = Cv::none;               // a member function type's cv-qualifier-seq
   ast::RefQual fn_ref = ast::RefQual::none;
   bool fn_noexcept = false;
+  ConstId fn_noexcept_parameter = ConstId::none;
   bool rvalue_ref = false;           // a reference's kind; `inner` is what it refers to
   ConstId bound_value = ConstId::none;  // an array's bound or a pack index, possibly dependent
   ConstId written_index = ConstId::none;  // an index whose written expression affects type identity
@@ -121,9 +122,10 @@ public:
   }
   // The parameters are adjusted by #33's `function_type` ([dcl.fct]).
   QualType function(QualType ret, std::span<const QualType> params, bool variadic, LangLinkage linkage,
-                    Cv cv = Cv::none, ast::RefQual ref = ast::RefQual::none, bool nonthrowing = false) {
-    return ast::function_type(*ins_, ret, params,
-                              {.variadic = variadic, .cv = cv, .ref = ref, .noexcept_ = nonthrowing, .linkage = linkage});
+                    Cv cv = Cv::none, ast::RefQual ref = ast::RefQual::none, bool nonthrowing = false,
+                    ConstId noexcept_parameter = ConstId::none) {
+    return ast::function_type(*ins_, ret, params, {.variadic = variadic, .cv = cv, .ref = ref, .noexcept_ = nonthrowing,
+                                                 .linkage = linkage, .noexcept_parameter = noexcept_parameter});
   }
   QualType class_type(EntityId c) { return ins_->intern_type(ast::TClass{c}); }
   QualType enum_type(EntityId e) { return ins_->intern_type(ast::TEnum{e}); }
@@ -133,7 +135,9 @@ public:
   bool function_pointer_conversion(QualType from, QualType to) {
     from = canonical(from);
     to = canonical(to);
-    if (!is_function(from) || !is_function(to) || !rec(from).fn_noexcept || rec(to).fn_noexcept) return false;
+    if (!is_function(from) || !is_function(to) || !rec(from).fn_noexcept) return false;
+    const auto target_type = rec(to);
+    if (target_type.fn_noexcept || target_type.fn_noexcept_parameter != ConstId::none) return false;
     auto source = ins_->types.get<ast::TFunction>(from);
     const auto target = ins_->types.get<ast::TFunction>(to);
     source.noexcept_ = target.noexcept_;
@@ -251,6 +255,7 @@ public:
       r.fn_ref = f.ref;
       r.fn_noexcept = f.noexcept_ != ConstId::none && ins_->values.is<ast::VInt>(f.noexcept_) &&
                       ast::int_bits(*ins_, f.noexcept_).lo != 0;
+      if (ins_->values.is<ast::VDepParam>(f.noexcept_)) r.fn_noexcept_parameter = f.noexcept_;
     } else if (t.is<ast::TClass>(c)) {
       r.kind = TypeKind::class_;
       r.entity = t.get<ast::TClass>(c).entity;
@@ -342,7 +347,8 @@ public:
     case TypeKind::reference: return is_dependent(r.inner);
     case TypeKind::member_pointer: return is_dependent(r.member_owner) || is_dependent(r.inner);
     case TypeKind::function:
-      return is_dependent(r.inner) || std::ranges::any_of(r.params, [&](QualType p) { return is_dependent(p); });
+      return r.fn_noexcept_parameter != ConstId::none || is_dependent(r.inner) ||
+             std::ranges::any_of(r.params, [&](QualType p) { return is_dependent(p); });
     case TypeKind::class_: return class_dependent && class_dependent(r.entity);
     default: return false;
     }
@@ -745,6 +751,8 @@ public:
     // A closure's `head` includes its signature and ordinal in its scope (docs/design/closures.md).
     // A compiler-owned class uses `head` to distinguish it from declarations of the same name.
     if (r.kind == EntityKind::class_) f = ast::mix(f, r.head);
+    // Local enumeration definitions carry their ordinal within the function.
+    if (r.kind == EntityKind::enum_ && r.head != Fp128{}) f = ast::mix(f, r.head);
     if (r.unnamed_type_ordinal)
       f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.unnamed-type-in-class")), *r.unnamed_type_ordinal);
     if (r.typedef_class_name) f = ast::mix(f, ast::seed("ycxx.sema.typedef-class-name"));

@@ -1,5 +1,8 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
-reviewed = ["src/lex/literal.cppm:547:13 catalog-use"]
+reviewed = [
+    "src/lex/literal.cppm:547:13 catalog-use",
+    "src/pipeline/policies.cppm:1099:45 policy-analysis-event",
+]
 
 [[route]]
 name = "lex.multichar"
@@ -23,6 +26,12 @@ regression = "tests/daemon/trace_tui.py"
 assertion = '''error-origin navigation shows the promoted warning in color'''
 surfaces = ["interactive"]
 
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert warning['code'] == 'lex.multichar' and warning['severity'] == severity, warning'''
+surfaces = ["lsp"]
+
 [[route]]
 name = "parser.missing_class_semicolon"
 anchors = ["src/parse/parser.cppm:185:47 catalog-use"]
@@ -38,6 +47,50 @@ commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
 regression = "tests/daemon/diagnostics.py"
 assertion = '''assert edit == {'range': {'start': at, 'end': at}, 'newText': ';'}, edit'''
 surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert build['outcome'] == outcome and build['errors'] == before, build'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/trace_tui.py"
+assertion = """f'{name} shows the colored class diagnostic and any available repair: {plain_lines(t.last_frame())}'"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "parser.missing_class_semicolon.macro_invocation"
+anchors = ["src/parse/parser.cppm:185:47 catalog-use"]
+
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert b'help: insert' not in macro and b'[dcl.pre]' in macro, macro'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert macro['code'] == 'syntax.missing_class_semicolon' and macro['message'] == "expected ';'", macro'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert build['outcome'] == outcome and build['errors'] == before, build'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''has_expected_help = all('help: insert' not in line for line in plain_lines(pane))'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "parser.missing_class_semicolon.proposal_source"
+anchors = ["src/parse/parser.cppm:185:47 catalog-use"]
 
 [[route]]
 name = "pp.macro_arity.extra_argument"
@@ -56,10 +109,16 @@ assertion = '''assert error['range'] == {'''
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
 regression = "tests/daemon/macro_diagnostics.py"
-assertion = '''assert any(e.get('kind') == 'TuFront' and 'macro defined here' in e.get('errors', '') for e in events)'''
+assertion = '''assert any(e.get('kind') == 'TuFront' and 'macro defined here' in e.get('errors', '')'''
 surfaces = ["json"]
+
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''the Pp error origin shows the extra argument and definition in color'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "pp.macro_arity.empty_extra_argument"
@@ -78,3 +137,412 @@ surfaces = ["terminal"]
 [[route]]
 name = "pp.macro_arity.fixed_missing_argument"
 anchors = ["src/pp/unit.cppm:721:31 catalog-use"]
+
+[[route]]
+name = "trace.pp.arity_error"
+anchors = [
+    "src/pp/pp.cppm:250:3 trace-error-callback",
+    "src/pp/pp.cppm:731:9 direct-error-buffer",
+    "src/pp/pp.cppm:734:7 direct-error-buffer",
+    "src/pp/pp.cppm:735:7 direct-error-buffer",
+]
+inapplicable = { lsp = "The Pp query callback presents engine traces. LSP consumes placed translation-unit diagnostics." }
+
+[[route]]
+name = "trace.pp.lexical_error"
+anchors = [
+    "src/pp/pp.cppm:250:3 trace-error-callback",
+    "src/pp/pp.cppm:731:9 direct-error-buffer",
+    "src/pp/pp.cppm:734:7 direct-error-buffer",
+    "src/pp/pp.cppm:735:7 direct-error-buffer",
+]
+inapplicable = { lsp = "The Pp query callback presents engine traces. LSP consumes placed translation-unit diagnostics." }
+
+[[route]]
+name = "trace.tu_front.errors"
+anchors = ["src/pipeline/front.cppm:170:3 trace-error-callback", "src/pipeline/front.cppm:171:3 trace-error-callback"]
+inapplicable = { lsp = "The editor consumes the placed diagnostic records without invoking the trace renderer." }
+
+[[route]]
+name = "trace.build.errors"
+anchors = ["src/pipeline/session.cppm:88:3 trace-error-callback", "src/pipeline/session.cppm:89:3 trace-error-callback"]
+inapplicable = { lsp = "The editor consumes the placed diagnostic records without invoking the trace renderer." }
+
+[[route]]
+name = "trace.function_gen.errors"
+anchors = ["src/pipeline/back.cppm:751:3 trace-error-callback"]
+inapplicable = { lsp = "The editor runs syntax checking, which stops before function IR generation." }
+
+[[route]]
+name = "trace.function_ir.errors"
+anchors = ["src/pipeline/back.cppm:768:3 trace-error-callback"]
+inapplicable = { lsp = "The editor runs syntax checking, which stops before the IR projection." }
+
+[[route]]
+name = "trace.lower.errors"
+anchors = ["src/pipeline/back.cppm:792:3 trace-error-callback"]
+inapplicable = { lsp = "The editor runs syntax checking, which stops before lowering." }
+
+[[route]]
+name = "trace.optimization_unit.errors"
+anchors = ["src/pipeline/back.cppm:806:3 trace-error-callback"]
+inapplicable = { lsp = "The editor runs syntax checking, which stops before constructing the optimization unit." }
+
+[[route]]
+name = "trace.optimized.errors"
+anchors = ["src/pipeline/back.cppm:839:3 trace-error-callback"]
+inapplicable = { lsp = "The editor runs syntax checking, which stops before code generation." }
+
+[[route]]
+name = "trace.codegen.errors"
+anchors = ["src/pipeline/back.cppm:860:3 trace-error-callback"]
+inapplicable = { lsp = "The editor runs syntax checking, which stops before code generation." }
+
+[[route]]
+name = "trace.tu.errors"
+anchors = ["src/pipeline/back.cppm:897:3 trace-error-callback"]
+inapplicable = { lsp = "The editor runs syntax checking and requests no object file." }
+
+[[route]]
+name = "trace.division_fusion_validation.errors"
+anchors = ["src/pipeline/back.cppm:2357:3 trace-error-callback"]
+inapplicable = { lsp = "The editor runs syntax checking, which stops before code optimization." }
+
+[[route]]
+name = "trace.executable_link.errors"
+anchors = ["src/pipeline/executable.cppm:130:3 trace-error-callback"]
+inapplicable = { lsp = "The editor runs syntax checking and requests no executable." }
+
+[[route]]
+name = "driver.request_rejection.buffer"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+
+[[route]]
+name = "driver.freestanding_link.buffer"
+anchors = ["src/client/compile.cppm:1242:47 direct-error-buffer"]
+
+[[route]]
+name = "driver.interactive_retry.note"
+anchors = ["src/client/client.cppm:517:5 queued-client-note"]
+inapplicable = { lsp = "The branch is part of the interactive browser's retry loop.", json = "The interactive browser owns this retry loop." }
+
+[[route]]
+name = "driver.interactive_required_daemon.failure"
+anchors = ["src/client/client.cppm:538:11 queued-client-note"]
+inapplicable = { lsp = "The branch is part of the interactive browser's daemon requests.", json = "The JSON trace has a separate daemon failure route." }
+
+[[route]]
+name = "project.action.output_read.failure"
+anchors = ["src/project_build/action/action.cppm:356:61 direct-error-buffer", "src/project_build/action/action.cppm:357:7 direct-error-buffer"]
+
+[[route]]
+name = "project.rule_witness.timeout"
+anchors = ["src/project_build/project.cppm:1994:7 direct-error-buffer"]
+
+[[route]]
+name = "project.compiler_capability_probe.timeout"
+anchors = ["src/project_build/project.cppm:1994:7 direct-error-buffer"]
+
+[[route]]
+name = "project.action.failure_buffer"
+anchors = ["src/project_build/action/action.cppm:92:40 direct-error-buffer"]
+
+[[route]]
+name = "project.compiler_probe.staging_failure"
+anchors = ["src/project_build/toolchain_matrix.cppm:163:44 direct-error-buffer"]
+
+[[route]]
+name = "trace.project.action_failure"
+anchors = ["src/project_build/project.cppm:2010:9 trace-event-error"]
+
+[[route]]
+name = "trace.project.bounded_action_failure"
+anchors = ["src/project_build/project.cppm:2010:9 trace-event-error"]
+
+[[route]]
+name = "trace.project.output_publication_failure"
+anchors = ["src/project_build/project.cppm:2538:27 trace-event-error"]
+
+[[route]]
+name = "trace.model.failed_child_summary"
+anchors = ["src/trace/model.cppm:730:9 trace-event-error"]
+
+[[inapplicable]]
+anchors = ["src/parse/parse.cppm:11882:5 diagnostic-stream", "src/parse/parse.cppm:11897:5 diagnostic-stream"]
+reason = "The parse::check_file helper has no in-tree caller and is not invoked by the installed ycxx command."
+
+[[inapplicable]]
+anchors = ["src/engine/engine.cppm:2809:7 trace-event-error", "src/trace/trace.cppm:33:3 trace-event-error"]
+reason = "These assignments forward existing error text from a query or engine event. The emitting callbacks and distinct presentation paths have separate anchors."
+
+[[route]]
+name = "policy.effect_budget.excess"
+anchors = ["src/pipeline/policies.cppm:2022:14 policy-finding"]
+
+# Identify each fixture separately in the shared terminal/JSON and interactive test loops.
+[[route.verification]]
+commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''(POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10','''
+surfaces = ["terminal", "json"]
+
+[[route.verification]]
+commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert 'at most 1 use' in diagnostic['message'] and 'up to 2 times' in diagnostic['message'], diagnostic'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''(POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10','''
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.effect_budget.unbounded"
+anchors = ["src/pipeline/policies.cppm:2022:14 policy-finding"]
+
+[[route.verification]]
+commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''(POLICY_BUDGET_LOOP, 'cannot establish a finite usage bound', 'budget.cpp:7:19','''
+surfaces = ["terminal", "json"]
+
+[[route.verification]]
+commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert 'cannot establish a finite usage bound' in unbounded['message'], unbounded'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "6c9e8dfb5f00c204817a5de51d6f228aab5311b0"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''(POLICY_BUDGET_LOOP, 'cannot establish a finite usage bound', 'budget.cpp:7:19','''
+surfaces = ["interactive"]
+
+# The interactive trace iterates the same fixtures identified in the other surfaces.
+
+[[route]]
+name = "policy.ownership.control_flow.switch"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('switch', "a 'switch' statement","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.goto"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('goto', "a 'goto' jump","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.label"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('done', 'a statement label',"""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.try"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('try', "a 'try' block","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.if_consteval"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('if consteval', "an 'if consteval' statement","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.control_flow.if_not_consteval"
+anchors = ["src/pipeline/policies.cppm:1099:45 policy-analysis-event"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/diagnostics.py"
+assertion = """('if !consteval', "an 'if !consteval' statement","""
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
+regression = "tests/daemon/trace_tui.py"
+assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.manifest.authored.build.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "Workspace manifests use project commands and are outside the compiler's C++ editor diagnostic protocol." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''check_views(expected)'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''summary, events = traced_build(ycxx, scope, env, 'duplicate manifest field', succeeds=False)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''assert terminal.read_until(displays_notes, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.manifest.authored.watch.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "The build watcher is a project command and does not send compiler diagnostics to editor clients." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build_watch.py"
+assertion = '''assert ("error: duplicate field 'deps'" in diagnostic and 'note: first assignment' in diagnostic'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.manifest.authored.inspection.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest", "src/project_build/inspection.cppm:243:12 error-result"]
+inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''check_views(expected)'''
+surfaces = ["terminal", "json"]
+
+[[route]]
+name = "project.manifest.authored.build.string_control_character"
+anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''assert 'error: control character in string' in event['errors'], event'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.manifest.authored.build.bad_name"
+anchors = ["src/project_build/manifest.cppm:213:26 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''check_views(expected_point)'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "project.manifest.authored.build.missing_assignment_delimiter"
+anchors = ["src/project_build/manifest.cppm:205:22 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''check_views(assignment)'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''assert "expected '='" in summary['diagnostics'][0], summary'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.manifest.workspace_package.build.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
+inapplicable = { lsp = "Planning an imported rule package is a project build operation outside the compiler's C++ editor protocol." }
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert built.returncode == 1 and built.stderr.startswith(duplicate + 'Build failed · app ('), built'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert direct_plan['outcome'] == 'failed' and direct_plan['span'] == event['span'], direct_plan'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert terminal.read_until(displays_package_error, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.manifest.workspace_package.watch.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
+inapplicable = { lsp = "This watch request observes the project build definition outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert summary['diagnostics'] == [refreshed], (summary, events)'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.manifest.capability_package.watch.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
+inapplicable = { lsp = "This watch request observes the package that provides project build probes." }
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_capability_header.py"
+assertion = '''assert f"while planning rule package '{PACKAGE}' required by rule 'profile'" in failure['errors'], failure'''
+surfaces = ["json"]

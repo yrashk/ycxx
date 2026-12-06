@@ -397,6 +397,21 @@ probe = 'inline int (*provider())(int) { return [](auto n) requires Integral<dec
 evidence = ["GCC 16.2 primary symbols and upstream Clang 23.1.6 ELF and Mach-O symbols for explicit, invented and trailing lambda constraints"]
 
 [[divergence]]
+id = "lambda-front-attribute-after-conversion-constraint"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[expr.prim.lambda.general]/3, #2248, #350"
+prior = "A dependent conversion-function-id was rejected at its qualifier."
+spec = "Parse trailing attributes as the lambda's front attributes when they can also end its template-head requires-clause."
+gcc = "Same as spec for the scalar conversion target in the probe."
+clang = "Same as spec in ycxx."
+gcc_observed = "Accepts the probe. With an int* conversion target, GCC warns that nodiscard applies only to functions, classes or enumerations."
+clang_observed = "Rejects the probe and the int* variant because nodiscard cannot apply to a type. Both oracles accept the draft's unknown attribute."
+limits = "This tracks attribute placement in the declarator. Attribute effects and the Clang rejection are outside this syntax slice."
+probe = 'auto f = []<class T> requires T::operator int [[nodiscard]] (T) {};'
+evidence = ["tests/draft/expr/expr.prim.lambda.general-2.accept.cpp", "tests/own/lambda/front-attributes.accept.cpp"]
+
+[[divergence]]
 id = "constexpr-memory-builtin-range"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -948,9 +963,9 @@ prior = "Reject every member class template definition outside its class as unsu
 spec = "Reject a definition outside the class whose template-head is not equivalent to the member class template's declaration in the class: it names no declared member."
 gcc = "Same as spec, under the shared policy: the definition violates a diagnosable rule."
 clang = "Same as spec."
-gcc_observed = "GCC 16.2 accepts `struct A { template<class T> struct M; }; template<int N> struct A::M {};` without a diagnostic, and rejects a later `A::M<1>` against the declared head."
+gcc_observed = "GCC 16.2 accepts `struct A { template<class T> struct M; }; template<int N> struct A::M {};` without a diagnostic, and rejects a later `A::M<1>` against the declared head. It also accepts `template<int P> struct B { template<class T> struct M; }; template<int P> template<int N> struct B<P>::M {};`."
 probe = 'struct A { template <class T> struct M; }; template <int N> struct A::M {};'
-evidence = ["tests/own/templates/member-class-template-outside.reject.cpp"]
+evidence = ["tests/own/templates/member-class-template-outside.reject.cpp", "tests/own/templates/member-class-template-of-template-outside.reject.cpp"]
 
 [[divergence]]
 id = "member-class-template-default-repeated"
@@ -1282,6 +1297,19 @@ gcc_observed = "GCC 16.2.0 on x86-64 Linux reports false for both disputed conve
 clang_observed = "Clang 23.1.6 on x86-64 Linux and arm64 Darwin reports true for the same queries."
 limits = "The two peers both accept the direct-binding controls int* to const int* const&& and int** to const int* const* const&&. The probes also cover a named pointer xvalue, a prvalue control, and a multilevel conversion with insufficient qualification."
 evidence = ["tests/own/builtins/pointer_reference_related_temporary.accept.cpp", "tests/own/builtins/pointer_reference_convertibility.accept.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "reference-conversion-function-ranking"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
+reference = "[dcl.init.ref]/5.1.2, /5.3.2, [over.match.ref], [over.ics.rank]/3.2.6, [over.ics.rank] example 7, #2352"
+prior = "A reference bound from a class through a conversion function bound to a temporary copy of the function's result, so the candidates were never ranked by their reference binding."
+spec = "[over.match.ref] candidates are ranked by the binding of their results: `const Z& r1 = A();` uses `operator const Z&()` over `operator Z&()`, and `const Z&& r2 = B();` uses `operator const Z&&()` over `operator Z()`, as the draft example says."
+gcc = "Same as spec. GCC 16.2 reports the A case ambiguous."
+clang = "Same as spec. Clang 23 reports both cases ambiguous."
+limits = "The draft example's verdicts are generated in tests/draft/DISAGREEMENTS.md. Both oracles agree with ycxx when a single candidate yields a reference-compatible lvalue."
+probe = 'struct Z {}; struct A { operator Z&(); operator const Z&(); }; const Z& r1 = A();'
+evidence = ["tests/draft/over/over.ics.rank-7.accept.cpp", "tests/own/reference-binding/conversion-function-lvalue.run.cpp"]
 
 [[divergence]]
 id = "embed-offset-parameter"
@@ -1634,6 +1662,23 @@ limits = "Copies of records the interpreter lays out: a gcc-mode rule needs the 
 evidence = ["tests/own/consteval/record-subobjects/copy-mutable.reject.cpp"]
 
 [[divergence]]
+id = "indeterminate-attribute-constraints"
+status = "recorded"
+mode_status = { spec = "pending", gcc = "pending", clang = "pending" }
+reference = "[dcl.attr.indet]/1-2, #305, #2317"
+prior = "The recognized spelling had no placement, argument or first-declaration checks."
+spec = "The attribute permits automatic block variables and parameters of the first function declaration. An argument clause is ill-formed."
+gcc = "Pending emulation of GCC's attribute constraints and diagnostic severity."
+clang = "Pending emulation of Clang's warning for an unrecognized attribute."
+gcc_observed = "GCC 16.2 accepts the valid declarations, rejects the empty argument clause and late parameter attribute, and warns on static storage."
+clang_observed = "Clang 23.1.6 reports an unknown attribute warning and accepts all four programs."
+limits = "These tests initialize their objects. Erroneous automatic storage and the attribute's indeterminate initialization effect remain tracked in #305."
+evidence = ["tests/own/indeterminate-attribute/automatic-and-parameter.run.cpp",
+            "tests/own/indeterminate-attribute/argument-clause.reject.cpp",
+            "tests/own/indeterminate-attribute/late-parameter.reject.cpp",
+            "tests/own/indeterminate-attribute/static-storage.reject.cpp"]
+
+[[divergence]]
 id = "trivial-copy-erroneous-member"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
@@ -1646,6 +1691,21 @@ gcc_observed = "GCC 16.2 accepts the copy and a later read of the members that w
 clang_observed = "Clang 18.1.3 rejects the copy ('subobject is not initialized'). Clang 23 was not available for this observation."
 limits = "A gcc-mode rule needs the copied erroneous value to stay unreadable in the copy."
 evidence = ["tests/own/consteval/record-subobjects/copy-erroneous.reject.cpp"]
+
+[[divergence]]
+id = "static-assert-unevaluated-message"
+status = "recorded"
+mode_status = { spec = "pending", gcc = "pending", clang = "pending" }
+reference = "[dcl.pre], P2741, #323, #2326"
+prior = "The parser requires an unevaluated string literal for the second argument."
+spec = "A successful static assertion requires the message interface, while the message operand is unevaluated."
+gcc = "Pending support for user-generated messages and the unevaluated success path."
+clang = "Pending support for user-generated messages and Clang's diagnostic on the non-constant operand."
+gcc_observed = "GCC 16.2 accepts a successful assertion with a non-constexpr message function and non-constexpr size and data members."
+clang_observed = "Clang 23.1.6 diagnoses the non-constant message even when the assertion is true, under -Winvalid-static-assert-message."
+limits = "Both peers render the range selected by data and size on the failing assertion. This observation concerns the successful assertion only."
+evidence = ["tests/own/static-assert-messages/unevaluated-message.accept.cpp",
+            "tests/own/static-assert-messages/character-range.reject.cpp"]
 
 [[divergence]]
 id = "later-element-read"
@@ -1680,10 +1740,10 @@ evidence = ["tests/daemon/compatibility.py", "tests/daemon/empty_union/union-wri
 [[divergence]]
 id = "trivial-union-special-members"
 status = "partial"
-mode_status = { spec = "pending", gcc = "supported", clang = "supported" }
+mode_status = { spec = "partial", gcc = "supported", clang = "supported" }
 reference = "[class.default.ctor]/2–3, [class.dtor]/7–8, [class.union.anon], P3074, #203, #2135"
 prior = "Reject an anonymous union whose variant member has a nontrivial constructor or destructor."
-spec = "Same as gcc. The pinned draft's trivial union default constructor and destructor (P3074) are #203."
+spec = "A variant with no default member initializer does not delete the default constructor of a named union or of its enclosing class. Anonymous union constructors and the P3074 destructor rules remain in #203."
 gcc = "A variant member with a nontrivial, deleted or missing default constructor deletes the implicit default constructor of its union when no variant member has a default member initializer, and that of a class with a member of that union type. A nontrivial variant destructor deletes an anonymous union's destructor, and with it the destructor of an enclosing class that does not write one. A written constructor or destructor of the enclosing class leaves the anonymous union member alone."
 clang = "Same as gcc."
 spec_observed = "The pinned draft gives such a union a trivial default constructor and a trivial destructor, so default-initializing and destroying the union or its enclosing class is valid and does nothing to the variant member."
@@ -1691,7 +1751,7 @@ gcc_observed = "GCC 16.2 reports the deleted default constructor and destructor 
 clang_observed = "Clang 23 reports the implicitly deleted default constructor or destructor."
 probe = 'struct T { T() {} ~T() {} }; struct S { union { T t; }; }; void f() { S s; }'
 limits = "A default member initializer on a nontrivial variant member of an anonymous union is #203."
-evidence = ["tests/own/unions/anonymous-nontrivial-deleted.reject.cpp", "tests/own/unions/nontrivial-default-deleted.reject.cpp", "tests/own/unions/anonymous-nontrivial.run.cpp"]
+evidence = ["tests/own/unions/named-trivial-default.run.cpp", "tests/own/unions/anonymous-trivial-default.accept.cpp", "tests/own/unions/anonymous-nontrivial-deleted.reject.cpp", "tests/own/unions/nontrivial-default-deleted.reject.cpp", "tests/own/unions/anonymous-nontrivial.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "class-head-alignment"
@@ -2144,6 +2204,18 @@ clang = "Accept the tested default on a named or abstract function pointer in an
 evidence = ["tests/own/block-try-catch/named-function-pointer-default.reject.cpp", "tests/own/block-try-catch/abstract-function-pointer-default.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 exception-declaration probes"]
 
 [[divergence]]
+id = "explicit-class-specialization-member-default"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.fct.default]/6, [temp.expl.spec], #354"
+prior = "Accept a written default on the definition without supplying it to later calls."
+spec = "Allow an out-of-class definition to add a default to a member of an explicitly specialized class. Make it visible to later calls."
+gcc = "Reject the added default on the definition as GCC 16.2 does."
+clang = "Same as spec."
+probe = 'template<class T> struct Scale; template<> struct Scale<int> { static constexpr int value(int); }; constexpr int Scale<int>::value(int n = 4) { return n * 2; } static_assert(Scale<int>::value() == 8);'
+evidence = ["tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 explicit class specialization probes"]
+
+[[divergence]]
 id = "class-template-default-uses-later-default"
 status = "recorded"
 mode_status = { spec = "unverified", gcc = "pending", clang = "supported" }
@@ -2324,6 +2396,21 @@ probe = 'template <class T> using L = decltype([] {}); template <class A, class 
 evidence = ["tests/own/lambda-unevaluated/alias-template.run.cpp", "GCC 16.2 accepts the probe, Clang 23.1.5 rejects it"]
 
 [[divergence]]
+id = "gnu-atomic-pointer-bitwise"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "GNU __atomic builtins (https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html), #2630"
+prior = "Every GNU atomic on a pointer object was rejected."
+spec = "Accept load, store, exchange, compare-exchange and the add and subtract forms on a pointer object, with an integer offset counted in bytes. Reject the AND, OR and XOR forms on a pointer object and a pointer offset."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts the AND, OR and XOR forms on a pointer object and a pointer as the add offset. It does not convert a function to a pointer for the value of __atomic_exchange_n, which ycxx and Clang do."
+clang_observed = "Clang 23 rejects the AND, OR and XOR forms on a pointer object (address argument to atomic operation must be a pointer to integer) and a pointer offset."
+limits = "The gcc mode does not yet accept the bitwise forms or a pointer offset on a pointer object, and it still converts a function for the value of __atomic_exchange_n, which GCC rejects (#328)."
+probe = 'int* p; void f() { __atomic_fetch_and(&p, 1, 0); __atomic_fetch_add(&p, p, 0); }'
+evidence = ["GCC 16.2.0 and upstream Clang 23.1.6 Linux x86-64 strict C++26 syntax probes", "tests/own/builtins/gnu-atomics-pointer-bitwise.reject.cpp", "tests/own/builtins/gnu-atomics-pointer.run.cpp"]
+
+[[divergence]]
 id = "gnu-checked-overflow-result-type"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
@@ -2332,9 +2419,24 @@ prior = "Require matching signed target-intmax_t operands and result."
 spec = "Reject boolean and enumerated result pointers for these builtins, following the documented GNU operand rules."
 gcc = "Same as spec."
 clang = "Accept bool* and pointers to an enum with an unsigned char underlying type in the tested add and multiply calls."
-limits = "ycxx rejects the two tested result pointer types in every mode. The unsigned slice accepts standard unsigned integer operands and a writable standard unsigned integer result up to 64 bits."
+limits = "ycxx rejects the two tested result pointer types in every mode. It accepts integral and unscoped enumeration operands and a pointer to a writable integer result, other than bool, up to 64 bits (#2597)."
 probe = 'enum E : unsigned char { zero = 0 }; bool f(bool* b, E* e) { return __builtin_add_overflow(1u, 2u, b) || __builtin_add_overflow(1u, 2u, e) || __builtin_mul_overflow(1u, 2u, b) || __builtin_mul_overflow(1u, 2u, e); }'
 evidence = ["GCC 16.2.0 Linux x86-64 and upstream Clang 23.1.6 Linux x86-64 and arm64 Darwin strict C++26 syntax probes for both operations and both result types", "docs/EXTENSIONS.md"]
+
+[[divergence]]
+id = "gnu-checked-overflow-scoped-enum-operand"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "GNU Integer Overflow Builtins (https://gcc.gnu.org/onlinedocs/gcc/Integer-Overflow-Builtins.html), [basic.fundamental], [dcl.enum], #2597, #1640"
+prior = "Every operand other than a matching signed target-intmax_t or a standard unsigned integer was rejected."
+spec = "Reject a scoped enumeration operand: the builtins take operands of integral type, and a scoped enumeration is not one. Unscoped enumerations are accepted, as both oracles do."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts a scoped enumeration operand of __builtin_add_overflow, __builtin_sub_overflow and __builtin_mul_overflow."
+clang_observed = "Clang 23 rejects it: operand argument to overflow builtin must be an integer type."
+limits = "The gcc mode does not yet accept the scoped operand (#1640)."
+probe = 'enum class S { a }; bool f(S s, int* r) { return __builtin_sub_overflow(s, 1, r); }'
+evidence = ["GCC 16.2.0 and upstream Clang 23.1.6 Linux x86-64 strict C++26 syntax probes", "tests/own/builtins/checked-overflow-scoped-enum.reject.cpp"]
 
 [[divergence]]
 id = "gnu-atomic-lock-free-zero-size"
@@ -3111,6 +3213,65 @@ clang_observed = "Clang 23.1.6 answers 1 for every `__builtin_coro_*` it was ask
 evidence = ["tests/own/coroutines/builtin-arguments.reject.cpp", "tests/own/coroutines/promise-alignment.reject.cpp", "tests/own/coroutines/handle-peer.run.cpp", "tests/own/coroutines/handle-peer-wide.run.cpp", "tests/own/coroutines/promise-offsets.run.cpp"]
 
 [[divergence]]
+id = "coroutine-aggregate-promise"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "[dcl.fct.def.coroutine]/5, #318"
+prior = "Coroutines were not supported."
+spec = "The promise is constructed from the parameter copies when overload resolution finds a viable constructor; otherwise it is default-initialized. An aggregate promise is default-initialized."
+gcc = "An aggregate promise without a user-provided constructor is initialized from the parameter copies with parentheses when that is valid, otherwise default-initialized."
+clang = "Same as gcc."
+limits = "ycxx's parenthesized aggregate initialization takes only classes whose members are public arithmetic fields (#301), so in gcc and clang modes a promise with any other member is still default-initialized."
+gcc_observed = "GCC 16.2 initializes an aggregate promise's members from the coroutine's arguments: a promise with an int member read 3 after counter(3), and it accepts a promise with a reference member that the arguments initialize."
+clang_observed = "Clang 23.1.6 does the same as GCC."
+example = '''
+struct Count { Count(int); };
+struct T { struct promise_type { Count c; T get_return_object(); std::suspend_never initial_suspend() noexcept;
+  std::suspend_never final_suspend() noexcept; void return_void(); void unhandled_exception(); }; };
+T f(int n) { co_return; }  // error: c has no default constructor; GCC and Clang initialize it from n
+'''
+evidence = ["tests/own/coroutines/aggregate-promise.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "coroutine-await-static-init"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.await]/2, #318"
+prior = "Coroutines were not supported."
+spec = "An await-expression in the initializer of a static or thread-local block variable is diagnosed."
+gcc = "Same as spec, a shared policy."
+clang = "Same as spec, a shared policy."
+gcc_observed = "GCC 16.2 accepts `static int i = co_await a;` and `thread_local int i = co_await a;` in a coroutine."
+clang_observed = "Clang 23.1.6 accepts both."
+evidence = ["tests/own/coroutines/static-init.reject.cpp"]
+
+[[divergence]]
+id = "coroutine-final-suspend-call"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.fct.def.coroutine]/15, #318"
+prior = "Coroutines were not supported."
+spec = "Every part of `co_await promise.final_suspend()` is checked for being potentially-throwing: the call to final_suspend(), the awaiter's await_ready, await_suspend and await_resume, and the awaiter's destructor."
+gcc = "Same as spec, a shared policy."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 rejects a potentially-throwing await_ready, await_suspend, await_resume or awaiter destructor, but accepts a final_suspend() that is not noexcept. It reports the first such coroutine of a file only, at the member's declaration."
+clang_observed = "Clang 23.1.6 rejects all five."
+evidence = ["tests/own/coroutines/final-awaiter.reject.cpp", "tests/own/coroutines/final-suspend-call.reject.cpp"]
+
+[[divergence]]
+id = "coroutine-symmetric-transfer-tail-call"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.await]/5.1, #318"
+prior = "Coroutines were not supported."
+spec = "When await_suspend returns a coroutine_handle, its coroutine is resumed by a guaranteed tail call at every optimization level, so a chain of symmetric transfers runs in constant stack. The draft does not require it but intends unbounded chains to work."
+gcc = "Same as spec, a shared policy."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 makes the transfer a tail call from -O2 only: a chain of a million transfers overflows an 8 MiB stack at -O0 and -O1 and runs at -O2."
+clang_observed = "Clang 23 runs the million-link chain at -O0 and -O2."
+evidence = ["tests/own/coroutines/transfer-chain.run.cpp", "tests/own/coroutines/interop.run.cpp"]
+
+[[divergence]]
 id = "gnu-empty-throw-specification"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -3210,9 +3371,22 @@ reference = "GNU __builtin_return_address and __builtin_frame_address, docs/EXTE
 prior = "Both names were undeclared identifiers, so <stacktrace> failed at stacktrace.hpp's __builtin_return_address(0)."
 spec = "An extension in every mode: the level initializes an unsigned int parameter, a floating or unscoped enumeration constant included, and must then be a constant expression from 0 to 65535. A larger one, -1 converted included, is refused, as each level is a load in the code. Level 0 is the calling function's frame record or the return address it saves, and level n follows n saved frame pointers. Neither call is a constant expression."
 gcc = "Same as spec."
-gcc_observed = "GCC 16.2 on x86-64 Linux accepts any unsigned int level, -1 and 65536 included, refuses a non-constant level ('invalid argument') only when it generates code, not with -fsyntax-only, and warns for a nonzero level with -Wframe-address (in -Wall). It converts a floating level, and at -O2 it takes a function returning __builtin_return_address(0) for a const function and merges two direct calls of it."
+gcc_observed = "GCC 16.2 on x86-64 Linux accepts any unsigned int level, -1 and 65536 included, refuses a non-constant level ('invalid argument') only when it generates code, not with -fsyntax-only, and warns for a nonzero level with -Wframe-address (in -Wall). On darwin-arm64 (Homebrew GCC 16.2) a callee's level 1 differs from its caller's level 0 (#2661). It converts a floating level, and at -O2 it takes a function returning __builtin_return_address(0) for a const function and merges two direct calls of it."
 clang = "Same as spec."
 clang_observed = "Clang 23 on x86-64 Linux refuses a level outside [0, 65535] and a non-constant one, converts a floating level, and warns for a nonzero level by default. GCC 16.2 and Clang 23 agree at -O0, -O2 and -O2 -fomit-frame-pointer that level 0's frame record holds the caller's frame address and the return address, and that a callee's level 1 is its caller's level 0."
 limits = "GCC mode refuses a level above 65535, which GCC accepts, and refuses a variable level in a syntax-only check, which GCC refuses only when it generates code. ycxx gives no -Wframe-address warning yet (#2625)."
 probe = 'void* f() { return __builtin_return_address(65536); }'
-evidence = ["tests/own/builtins/frame-address.run.cpp", "tests/own/builtins/frame-address-level.reject.cpp", "tests/own/builtins/frame-address-range.reject.cpp", "tests/own/builtins/frame-address-variable.reject.cpp", "tests/own/builtins/frame-address-convert.accept.cpp"]
+evidence = ["tests/own/builtins/frame-address.run.cpp", "tests/own/builtins/frame-address-level-one.run.cpp", "tests/own/builtins/frame-address-level.reject.cpp", "tests/own/builtins/frame-address-range.reject.cpp", "tests/own/builtins/frame-address-variable.reject.cpp", "tests/own/builtins/frame-address-convert.accept.cpp"]
+
+[[divergence]]
+id = "qualified-friend-template-adl"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[basic.lookup.argdep]/4, #1765"
+prior = "Reject the qualified friend template at its declaration."
+spec = "Find the qualified friend template through the associated class."
+gcc = "Same as spec."
+clang = "Use associated-namespace lookup for the qualified friend template."
+clang_observed = "Clang 23.1.6 requires the qualified call when only the friending class is associated."
+probe = 'class A; namespace N { template<class T> int f(A, T); } class A { template<class T> friend int N::f(A, T); }; int g() { return f(A{}, 0); }'
+evidence = ["tests/own/template-friends/friend-template-qualified-adl.run.cpp", "tests/daemon/compatibility.py"]

@@ -20,7 +20,8 @@ class budget {
 
   void spend() noexcept {
 #if YCXX_POLICIES_RUNTIME_CHECKS
-    if (remaining_ == 0) ownership::detail::ownership_violation();
+    if (remaining_ == 0)
+      ownership::detail::ownership_violation(ownership::detail::guard_violation::budget_exhausted, Maximum);
     --remaining_;
 #endif
   }

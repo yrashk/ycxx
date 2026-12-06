@@ -17,18 +17,11 @@ import ycxx.items;
 import ycxx.sema;
 import ycxx.parse;
 import :back;
+import :diagnostic;
 import :lines;
 import :policy_registry;
 
 export namespace ycxx::pipeline {
-
-using diagnostics::DiagnosticInsertion;
-using diagnostics::DiagnosticNote;
-using diagnostics::Message;
-using diagnostics::describe_lexical_diagnostic;
-using diagnostics::render_diagnostic;
-
-Message unreadable_source_diagnostic(std::string_view path);
 
 // A function body of the unit, for an editor's position requests (#170): its item, the
 // declaration part's length (the body tree's item-relative offset) and its tree.
@@ -487,6 +480,10 @@ struct Runtime {
     return {declared("__cxa_begin_catch", world.types.function(p, std::span(&p, 1), false, lang), true),
             declared("__cxa_end_catch", world.types.function(v, {}, false, lang), true),
             resume()};
+  }
+  EntityId caught_object() {
+    const QualType p = vp();
+    return declared("__cxa_get_exception_ptr", world.types.function(p, std::span(&p, 1), false, ast::LangLinkage::c), true);
   }
   EntityId resume() {
     const QualType p = vp(), v = world.types.builtin(sema::Builtin::void_);
@@ -1641,9 +1638,9 @@ bool certify_throws(ast::Interners& ins, TranslationUnit& tu, const FunctionDef&
   return throws;
 }
 
-// The class a handler of reference-to-class type names, or none ([except.handle]/3).
+// The class a handler names directly or by reference, or none ([except.handle]/3).
 EntityId handler_class(const sema::Types& types, const ast::Handler& handler) {
-  if (handler.kind != ast::HandlerKind::typed || !types.is_reference(handler.type)) return EntityId::none;
+  if (handler.kind != ast::HandlerKind::typed) return EntityId::none;
   const QualType object = types.referee(handler.type);
   return types.is_class(object) ? types.class_of(object) : EntityId::none;
 }
@@ -1657,10 +1654,13 @@ void certify_handlers(sema::World& world, TranslationUnit& tu, FunctionDef& f, R
                       const std::set<EntityId>& described_exception_classes) {
   auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
     if (node.is<ast::Handler>()) {
-      const EntityId cls = handler_class(world.types, node.get<ast::Handler>());
+      const auto handler = node.get<ast::Handler>();
+      const EntityId cls = handler_class(world.types, handler);
       if (cls != EntityId::none && described_exception_classes.contains(cls) && !uncertain_layouts.contains(cls)) {
         runtime.class_handler(tu, cls, ast::Loc{f.item, node.offset()});
         f.handler_classes.push_back(world.types.class_type(cls));
+        if (handler.parameter.id != ast::NodeId::none && tu.catch_runtime->object == EntityId::none)
+          tu.catch_runtime->object = runtime.caught_object();
       }
     }
     node.for_each_child(visit);
@@ -2730,7 +2730,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   }
   // The variable template specializations instantiated ([temp.inst]/7), with their constants.
   for (const parse::Program::VarInstance& v : program.variable_instances()) {
-    if (!v.cell.diags.empty() || !program.emits_instance(v.spec)) continue;
+    if (!sema::no_errors(v.cell.diags) || !program.emits_instance(v.spec)) continue;
     const ast::ItemSema& is = v.cell.value;
     closures_of(is.closures, program.id(v.item), 0, true);
     for (std::size_t i = 0; i < ins.seqs.size(is.decls); ++i) {
@@ -2763,7 +2763,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       closures_of(initializer.closures, program.id(initializer.item), 0, true);
   for (const auto& part : program.replayed_closures()) closures_of(part.closures, program.id(part.item), 0, true);
   for (const parse::Program::MemberInstance& m : program.member_instances()) {
-    if (!m.cell->diags.empty() || world.types.is_dependent(world.types.class_type(m.spec))) continue;
+    if (!sema::no_errors(m.cell->diags) || world.types.is_dependent(world.types.class_type(m.spec))) continue;
     const ast::ItemSema& is = m.cell->value;
     closures_of(is.closures, program.id(m.item), 0, true);
     if (is.tree == ast::NodeId::none || !ins.ast.is<ast::DeclGroup>(is.tree)) continue;
@@ -3524,14 +3524,17 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
   // exceptional obligations, when a call unwinds (#1929, #1932). irgen decides whether a function
   // needs landing pads, and whether its unwind information can cover every obligation; a
   // noexcept function's exception terminates in its frame instead ([except.spec]), while one
-  // written `noexcept(false)` unwinds as any other.
-  if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple)
+  // written `noexcept(false)` unwinds as any other. arm64 Darwin has the local cleanups' landing
+  // pads too; its throw-expressions and handlers wait for them (#1930).
+  const bool linux_target = world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple;
+  if (linux_target || world.target.triple == ast::aarch64_darwin.triple)
     for (FunctionDef& f : tu.functions) {
       f.unwind_cleanups = f.unwind == UnwindEligibility::none && f.constructor_cleanup == EntityId::none &&
                           f.cleanup_call == ast::NodeId::none && !f.hosted_catch &&
                           f.unwind_through_constructor == EntityId::none;
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
       if (f.unwind_cleanups && !f.guards.empty()) f.guard_abort = runtime.abort();
+      if (!linux_target) continue;
       // Its throw-expressions unwind to its landing pads (#2162).
       if (f.unwind_cleanups)
         f.unwind_throws = certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi,

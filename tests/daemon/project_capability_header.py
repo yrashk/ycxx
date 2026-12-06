@@ -270,6 +270,17 @@ def check_header(ycxx, scope, env, compiler):
         watch.build('recover after invalid capability rule')
         check_program(executable, 17)
 
+        valid_package = (scope / PACKAGE_MANIFEST).read_text(encoding='utf-8')
+        malformed_package = valid_package.replace('    outputs =', '    outputs = {}\n    outputs =')
+        replace_source(scope, PACKAGE_MANIFEST, malformed_package)
+        summary, events, watched = watch.build('reject duplicate field in capability package', succeeds=False)
+        check_rejected(summary, events, f"{PACKAGE_MANIFEST}:10:5: error: duplicate field 'outputs'",
+                       executable, previous)
+        [failure] = [event for event in events if event.get('kind') == 'ProjectPlan']
+        assert failure['outcome'] == 'failed' and failure['span']['file'] == PACKAGE_MANIFEST, failure
+        assert f"while planning rule package '{PACKAGE}' required by rule 'profile'" in failure['errors'], failure
+        assert 'first assignment of this field' in failure['errors'] and str(scope / PACKAGE_MANIFEST) in watched, failure
+
         replace_source(scope, PACKAGE_MANIFEST, package_definition(wrapper))
         _, events, _ = watch.build('watch changed support after recovery')
         # Returning to a previously seen profile can reuse both probes and the

@@ -215,7 +215,7 @@ private:
   enum class Life : u8 { before, alive, after };
   // `constant`: a global's initial value, the ConstId in `v.bits`, decoded when first read.
   enum class Fill : u8 { indeterminate, erroneous, value, constant };
-  enum class Origin : u8 { automatic, global, literal };
+  enum class Origin : u8 { automatic, dynamic, global, literal };
   enum class Use : u8 { read, callee_read, write, callee_write, initialize, lifetime, gcc_member_receiver };
   enum class Kind : u8 { integer, pointer, array, function, floating, other };
 

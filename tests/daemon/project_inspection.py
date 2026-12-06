@@ -5,6 +5,7 @@ import html
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -663,6 +664,55 @@ def check_catalog_manifest_encoding(ycxx, scope, env):
             check_catalog_rejection(ycxx, scope, env, 'invalid UTF-8', format_=format_, line=line)
 
 
+def check_manifest_diagnostics(ycxx, scope, env):
+    scope.mkdir()
+    (scope / 'main.cc').write_text('int main() { return 0; }\n', encoding='utf-8')
+    manifest = scope / 'build.ycxx'
+    # The manifest parser treats a lone CR as whitespace. The displayed line still advances.
+    malformed = 'cpp.executable "app" {\r    sources ["main.cc"]\r\n}\n'
+    manifest.write_bytes(malformed.encode('utf-8'))
+    before = scope_state(scope)
+    text = run_client(ycxx, scope, env, 'show', 'app')
+    assert text.returncode == 1 and not text.stdout, text
+    assert 'build.ycxx:2:13: error: expected \'=\' after field "sources"' in text.stderr, text.stderr
+    assert '  2 |     sources ["main.cc"]\n    |             ^' in text.stderr, text.stderr
+    for target in ('app', '--targets'):
+        result = run_client(ycxx, scope, env, 'show', target, '--format=json')
+        assert result.returncode == 1 and not result.stdout, result
+        assert json.loads(result.stderr) == {'error': text.stderr}, result
+    raw = subprocess.run([ycxx, 'show', 'app', '--format=source'], cwd=scope, env=env,
+                         capture_output=True, timeout=20)
+    assert raw.returncode == 0 and raw.stdout == malformed.encode('utf-8') and not raw.stderr, raw
+    assert scope_state(scope) == before, 'inspection or its help modified the workspace'
+
+    match = re.search(r"help: insert '([^']*)' at build\.ycxx:(\d+):(\d+)", text.stderr)
+    assert match, text.stderr
+    insertion, line, column = match.groups()
+    lines = malformed.splitlines(keepends=True)
+    offset = sum(len(part) for part in lines[:int(line) - 1]) + int(column) - 1
+    manifest.write_bytes((malformed[:offset] + insertion + malformed[offset:]).encode('utf-8'))
+    for target in ('app', '--targets'):
+        repaired = run_client(ycxx, scope, env, 'show', target, '--format=json')
+        assert repaired.returncode == 0 and json.loads(repaired.stdout) and not repaired.stderr, repaired
+
+    missing_target = run_client(ycxx, scope, env, 'show', 'absent', '--format=json')
+    assert missing_target.returncode == 1 and 'unknown target \'absent\'' in json.loads(missing_target.stderr)['error']
+    raw_target = subprocess.run([os.fsencode(ycxx), b'show', b'bad-\xff', b'--format=json'], cwd=scope, env=env,
+                                capture_output=True, timeout=20)
+    assert raw_target.returncode == 1 and not raw_target.stdout, raw_target
+    assert r"unknown target 'bad-\xff'" in json.loads(raw_target.stderr)['error'], raw_target.stderr
+    snapshot = scope / 'bad-snapshot.json'
+    snapshot.write_text('{broken', encoding='utf-8')
+    comparison = run_client(ycxx, scope, env, 'show', 'app', '--against', snapshot.name, '--format=json')
+    assert comparison.returncode == 1 and snapshot.name in json.loads(comparison.stderr)['error'], comparison
+
+    manifest.write_text('cpp.executable "app" { sources }\n', encoding='utf-8')
+    no_value = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+    assert no_value.returncode == 1, no_value
+    error = json.loads(no_value.stderr)['error']
+    assert 'expected \'=\' after field "sources"' in error and 'help: insert' not in error, error
+
+
 def check_unresolved(ycxx, scope, definition):
     assert show(ycxx, scope, '--format=source') == definition.encode('utf-8')
     plan = show_json(ycxx, scope)
@@ -807,6 +857,7 @@ def main():
         check_catalog_scopes(ycxx, scope / 'catalog-nesting', env)
         check_catalog_manifest_paths(ycxx, scope / 'catalog-paths', env)
         check_catalog_manifest_encoding(ycxx, scope / 'catalog-encoding', env)
+        check_manifest_diagnostics(ycxx, scope / 'manifest-diagnostics', env)
         graph_script = check_unresolved(ycxx, scope, definition)
         (scope / '.ycxx').mkdir()
         try:
