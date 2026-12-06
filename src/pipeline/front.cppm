@@ -257,8 +257,7 @@ void apply_symbol_attributes(TranslationUnit& tu, const std::set<EntityId>& hidd
   for (Entity& e : tu.entities) {
     const bool inline_entity = inline_declarations.contains(e.id);
     e.weak_reference = !inline_entity && weak_declarations.contains(e.id) && ((elf && !e.is_function) || wasm);
-    // An inline variable falls outside the ordinary data visibility profile.
-    e.hidden = hidden_declarations.contains(e.id) && (e.is_function || !inline_entity);
+    e.hidden = hidden_declarations.contains(e.id);
     if (!e.is_function || inline_entity) continue;
     const auto found = function_visibility.find(e.id);
     if (found == function_visibility.end()) continue;

@@ -3609,6 +3609,10 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       return bad();
     }
     const bool function = types.is_function(d.type);
+    if (!function && (!spec.attributes.export_name.empty() || !d.attributes.export_name.empty())) {
+      s_.diag(d.name_at, Diag::attributes_not_allowed);
+      return bad();
+    }
     if (alignment && (function || ps_.is(Tk::colon))) {
       s_.diag(alignment->at, Diag::attributes_not_allowed);
       return bad();

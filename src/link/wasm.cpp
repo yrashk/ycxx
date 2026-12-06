@@ -1979,6 +1979,14 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
       if (auto r = mark_global(*cgid); !r) return std::unexpected(std::move(r.error()));
     }
   }
+  if (opts.export_dynamic) {
+    for (std::uint32_t gid = 0; gid < global_syms.size(); ++gid) {
+      const auto& gs = global_syms[gid];
+      if (!gs.hidden && gs.state >= sym_state::defined_common) {
+        if (auto r = mark_global(gid); !r) return std::unexpected(std::move(r.error()));
+      }
+    }
+  }
   for (std::uint32_t oi = 0; oi < inputs.size(); ++oi) {
     const input_object& in = inputs[oi];
     const ow::module& m = *in.mod;
@@ -2006,7 +2014,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
   }
   if (!opts.gc_sections) {
     for (std::uint32_t gid = 0; gid < global_syms.size(); ++gid) {
-      if (global_syms[gid].state == sym_state::defined_common) {
+      if (global_syms[gid].state >= sym_state::defined_common) {
         if (auto r = mark_global(gid); !r) return std::unexpected(std::move(r.error()));
       }
     }

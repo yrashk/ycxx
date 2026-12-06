@@ -637,7 +637,9 @@ class Gen {
         continue;
       }
       if (cls(t) == TypeClass::array || facts_.is_reference(t) ||
-          in_.types.is<ast::TMemberPtr>(in_.types.canon(t)))
+          in_.types.is<ast::TMemberPtr>(in_.types.canon(t)) ||
+          in_.types.is<ast::TBitInt>(in_.types.canon(t)) ||
+          in_.types.is<ast::TComplex>(in_.types.canon(t)))
         continue;
       // An enclosing automatic nullptr_t can be converted without reading its object (CWG 2907).
       // Give that synthetic object ordinary automatic storage's initial fill ([basic.indet]).
@@ -1845,8 +1847,8 @@ class Gen {
         return;
       }
       if (p.subobject_init == SubobjectInit::scalar) {
-        if (value && !zeroed) store_initializer(p, zero(p.type));
-        else begin_lifetime(p);
+        if (value && (!zeroed || p.bit_field)) store_initializer(p, zero(p.type));
+        else if (!p.bit_field) begin_lifetime(p);
         return;
       }
       if (!value) return;
@@ -1856,8 +1858,11 @@ class Gen {
         if (p.subobject_init == SubobjectInit::flat_record) {
           const auto owner = facts_.class_entity(p.type);
           for (uint32_t i = 0; auto type = facts_.field_type(owner, i); ++i)
-            if (cls(*type) == TypeClass::bool_ || cls(*type) == TypeClass::integer)
-              begin_lifetime(subobject(p, ir::Step::field, i, *type));
+            if (cls(*type) == TypeClass::bool_ || cls(*type) == TypeClass::integer) {
+              const Place field = subobject(p, ir::Step::field, i, *type);
+              if (field.bit_field) store_initializer(field, zero(*type));
+              else begin_lifetime(field);
+            }
         }
         return;
       }

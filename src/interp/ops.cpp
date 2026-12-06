@@ -697,11 +697,12 @@ struct Ops {
     if (rec_ptr.kind == VKind::null) return m.fail(Reason::null_access);
     if (rec_ptr.kind != VKind::object)
       return m.fail(rec_ptr.kind == VKind::function ? Reason::access_type : Reason::ill_formed);
+    if (!m.objects_[rec_ptr.ref].storage) return m.fail(Reason::storage_ended);
     const u64 step = ir::encode({ir::Step::field, field_idx});
     // Determine the field's declared type from the enclosing record layout.
     bool past = false;
     auto resolved = m.resolve(rec_ptr, std::span(&step, 1), past);
-    if (!resolved || past) return m.unsupported(n);
+    if (!resolved || past) return m.fail(Reason::past_end_access);
     const QualType t = resolved->type;
     M::Place pl;
     const M::Use use = has(f, n, ir::Flag::call_body) ? M::Use::callee_write :
@@ -710,6 +711,9 @@ struct Ops {
         fl != Flow::next)
       return fl;
     if (pl.ncells != 1) return m.unsupported(n);
+    if (use == M::Use::initialize &&
+        (!m.objects_[pl.obj].orders_subobject_initialization() || !m.pending_subobject(pl)))
+      return m.unsupported(n);
     bool parent_past = false;
     auto parent = m.resolve(rec_ptr, {}, parent_past);
     const auto* rec = (parent && !parent_past) ? parent->record : nullptr;
@@ -724,7 +728,12 @@ struct Ops {
     M::Cell& c = m.cells_[pl.cell0];
     c.fill = M::Fill::value;
     c.v = v;
-    if (use == M::Use::write || use == M::Use::initialize) m.begin_initialized(pl);
+    if (use == M::Use::initialize) {
+      ++m.objects_[pl.obj].initialized_subobjects;
+      m.set_lifetime(pl, false, M::Life::alive);
+    } else if (use == M::Use::write) {
+      m.begin_initialized(pl);
+    }
     return Flow::next;
   }
   static Flow atomic__load(M& m, Frame&, N n) { return m.unsupported(n); }

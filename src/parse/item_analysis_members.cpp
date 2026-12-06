@@ -1614,8 +1614,10 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
       s_.diag(d.name_at, Diag::attributes_not_allowed);
       return false;
     }
-    if (!member_template_ && combined_static_attrs.visibility == ast::GnuVisibility::hidden && !spec.is_inline)
+    if (!member_template_ && combined_static_attrs.visibility == ast::GnuVisibility::hidden)
       sem.hidden_visibility = true;
+    else if (!member_template_ && combined_static_attrs.visibility == ast::GnuVisibility::default_)
+      sem.explicit_default_visibility = true;
     sem.flags = flags;
     if (sem.entity != EntityId::none && !member_template_ &&
         (combined_static_attrs.used || combined_static_attrs.alignas_bytes != 0)) {
@@ -2562,9 +2564,12 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   const auto visibility = combined_attrs.visibility;
   const bool ordinary_external = !template_ && !explicit_ && !ordinary_friend &&
                                  sem.linkage == ast::Linkage::external && (!d.qualified || d.scope.ns);
-  if (ordinary_external && visibility == ast::GnuVisibility::hidden &&
-      (fn || (!var_ && !(sem.flags & sema::decl_flag::inline_))))
+  const bool class_member_def = !template_ && !explicit_ && !ordinary_friend &&
+                                sem.linkage == ast::Linkage::external && d.qualified && !d.scope.ns;
+  if ((ordinary_external || class_member_def) && visibility == ast::GnuVisibility::hidden && (fn || !var_))
     sem.hidden_visibility = true;
+  if (class_member_def && visibility == ast::GnuVisibility::default_)
+    sem.explicit_default_visibility = true;
   if (ordinary_external && !(sem.flags & (sema::decl_flag::inline_ | sema::decl_flag::member))) {
     const bool wasm_target = p_->world().target.object_format == ast::ObjectFormat::wasm;
     const bool object_reference = !fn && !var_ && !definition && !reference &&

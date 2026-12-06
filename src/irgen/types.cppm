@@ -58,7 +58,7 @@ class TypeFacts {
   TypeClass classify(ast::QualType q) const {
     if (is_reference(q)) return TypeClass::pointer;
     ast::QualType c = in_->types.canon(q);
-    if (in_->types.is<ast::TEnum>(c)) return TypeClass::integer;
+    if (in_->types.is<ast::TEnum>(c) || in_->types.is<ast::TBitInt>(c)) return TypeClass::integer;
     if (auto b = ast::builtin_of(*in_, c)) {
       if (*b == ast::Builtin::void_) return TypeClass::void_;
       if (*b == ast::Builtin::bool_) return TypeClass::bool_;
@@ -76,6 +76,10 @@ class TypeFacts {
   IntRep integer(ast::QualType q) const {
     ast::QualType c = in_->types.canon(q);
     if (in_->types.is<ast::TEnum>(c)) return integer(enum_underlying(in_->types.get<ast::TEnum>(c).entity));
+    if (in_->types.is<ast::TBitInt>(c)) {
+      auto bi = in_->types.get<ast::TBitInt>(c);
+      return {bi.is_signed != 0, bi.width};
+    }
     ast::Builtin b = *ast::builtin_of(*in_, q);
     return {ast::is_signed(*target_, b), ast::width_of(*target_, b)};
   }
