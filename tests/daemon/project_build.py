@@ -413,6 +413,14 @@ def check_manifest_syntax_diagnostic(ycxx):
             expected_point = 'build.ycxx:3:1: error: expected a name\n  3 | @\n    | ^\n'
             check_views(expected_point)
 
+            manifest.write_bytes(b'a "oops\r\n')
+            summary, events = traced_build(ycxx, scope, env, 'CRLF inside a quoted name', succeeds=False)
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert 'error: control character in string' in event['errors'], event
+            assert event['span'] == {'file': 'build.ycxx', 'line': 1, 'column': 8,
+                                     'end_line': 2, 'end_column': 1}, event
+            assert summary['diagnostics'] == [event['errors']], summary
+
             manifest.write_text('cpp.executable "app" {\n    sources ["main.cpp"]\n}\n')
             assignment = ('build.ycxx:2:13: error: expected \'=\' after field "sources"\n'
                           '  2 |     sources ["main.cpp"]\n'

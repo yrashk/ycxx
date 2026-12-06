@@ -1781,12 +1781,17 @@ struct ManifestDiagnosticSource {
     const auto first = lines.line_column(static_cast<std::uint32_t>(written.first));
     auto end_byte = written.end;
     if (written.first < end_byte && end_byte < definition.size()) {
-      // A parser that works in bytes can reject a character after its first byte.
-      auto lead = end_byte;
-      while (lead > written.first && (static_cast<unsigned char>(definition[lead]) & 0xc0) == 0x80) --lead;
-      if (lead != end_byte)
-        if (const auto character = lex::unicode::decode_utf8(definition.substr(lead)))
-          end_byte = std::max(end_byte, lead + character->length);
+      if (definition[end_byte - 1] == '\r' && definition[end_byte] == '\n') {
+        // The visible line has no position between the two bytes of a CRLF newline.
+        ++end_byte;
+      } else {
+        // A parser that works in bytes can reject a character after its first byte.
+        auto lead = end_byte;
+        while (lead > written.first && (static_cast<unsigned char>(definition[lead]) & 0xc0) == 0x80) --lead;
+        if (lead != end_byte)
+          if (const auto character = lex::unicode::decode_utf8(definition.substr(lead)))
+            end_byte = std::max(end_byte, lead + character->length);
+      }
     }
     const auto end = lines.line_column(static_cast<std::uint32_t>(end_byte));
     const auto line_begin = lines.start_of(first.line);
