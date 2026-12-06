@@ -25,6 +25,14 @@ int read(Other other) {
 int Record::* computed_zero = 0 + 0; //! error
 int Record::* bool_zero = false; //! error
 
+struct InaccessibleBase : private Record {};
+using InaccessibleAddress = decltype(&InaccessibleBase::field); //! error
+class HiddenUsing : public Record { using Record::field; };
+using HiddenAddress = decltype(&HiddenUsing::field); //! error
+struct OtherBase { int field; };
+struct AmbiguousBase : Record, OtherBase {};
+using AmbiguousAddress = decltype(&AmbiguousBase::field); //! error
+
 struct Base { protected: int field; };
 struct Derived : Base {
   int Base::* address() { return &Base::field; } //! error

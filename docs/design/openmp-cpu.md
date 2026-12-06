@@ -1,0 +1,167 @@
+# OpenMP 6.1 on the CPU
+
+Design issue [#2721](https://github.com/yrashk/ycxx/issues/2721). The baseline is the November
+2026 [OpenMP 6.1 specification](https://www.openmp.org/spec-html/6.1/openmp.html). The
+[first CPU implementation](https://github.com/yrashk/ycxx/issues/2722) targets hosted x86-64
+Linux and supports ordinary non-template free functions. [CPU coverage](openmp-host-coverage.md)
+and host parity are tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723) and
+[#659](https://github.com/yrashk/ycxx/issues/659). Device compilation and mapping are the
+[offload design](https://github.com/yrashk/ycxx/issues/2724).
+
+On a native x86-64 Linux build, enable the CPU slice when compiling OpenMP source and
+when linking the executable. For example, `ycxx cxx -fopenmp=experimental sum.cpp -o sum`
+builds a hosted program, and `OMP_NUM_THREADS=4 ./sum` requests a four-thread team. The
+driver selects `libycxx-openmp.a` from the target runtime files. The archive uses POSIX
+threads and also links with `-nostdlib++`.
+
+## Mode and front end
+
+1. Use `-fopenmp=experimental` to select the partial CPU implementation. The default mode uses
+   ordinary C++ pragma and attribute handling. `-fno-openmp` restores the default. The option
+   flows through `pp::Config`, its fingerprint, source serialization, the daemon and the options
+   forwarded by the client's syntax checks. Reserve `-fopenmp` and the `_OPENMP` macro for the
+   advertised support level. Section 5.3 assigns `_OPENMP=202611` to an implementation that
+   supports the November 2026 specification. The experimental mode leaves it undefined.
+   [Conditional compilation](https://www.openmp.org/spec-html/6.1/openmpse23.html)
+2. Normalize `#pragma omp` and `_Pragma("omp …")` at their encounter in preprocessing. Expand
+   the directive specification against the current macro table and record those lookups through
+   the regular preprocessing dependencies. Retain the directive's location and the source or
+   expansion locations of its operands. `-E` renders the expanded directive as a pragma.
+   [Directive format](https://www.openmp.org/spec-html/6.1/openmpse21.html)
+3. Carry a dedicated directive token with its payload to the parser when the mode is enabled.
+   Its hash covers the kinds and spellings of the expanded tokens. Its placement in the body
+   token stream determines the associated statement. The item splitter counts it as one token
+   and treats the contents of the directive as opaque. The enclosing item's body identity
+   therefore changes on an effective clause edit even when every ordinary C++ token is equal.
+   Source locations follow the existing diagnostic and debug maps independently of code identity.
+   [Item identity](ast.md) · [Per-function queries](../../src/pipeline/back.cppm)
+4. Parse the directive at statement entry, reusing the existing C++ `for` parser for the
+   associated statement. Sema checks the canonical loop shape before producing a typed OpenMP
+   node. Initially accept `parallel for` with explicit `schedule(static)`
+   and one `reduction(+:name)`. The loop declares an `int` initialized to zero, uses `i < bound`
+   with an invariant local `int` or an `int` literal, and increments by one. Sema binds the
+   reduction list item in the enclosing scope and checks for a mutable non-volatile local `int`. Use
+   resolved local identities to distinguish the private induction variable, the private
+   reduction copy and shared enclosing objects. Diagnose unsupported constructs or placement
+   in the enabled mode, including recognized OpenMP attribute spellings, at the directive or
+   clause. Check the structured-block restrictions, including early exits and jumps that escape
+   the region. Diagnose direct writes to the induction variable or loop bound. Require calls in
+   the slice to have a non-throwing exception specification and reject bodies requiring exception
+   or nontrivial lifetime handling.
+   [Canonical loop form](https://www.openmp.org/spec-html/6.1/openmpsu48.html) ·
+   [Compound names and clauses](https://www.openmp.org/spec-html/6.1/openmpse158.html) ·
+   [Clause association](https://www.openmp.org/spec-html/6.1/openmpse159.html)
+
+## Worker and runtime
+
+1. Outline from the analyzed body. Sema records the shared references, reduction copy and loop
+   inputs. The frontend builds a typed environment and an internal worker definition with its
+   own locals. Shared enclosing variables use their original storage through that environment.
+   Keep the generated worker in the ordinary `FunctionDef` path used by generated lambda
+   members. Its identity is the enclosing entity plus the OpenMP construct ordinal and worker
+   kind. The definition includes its typed body, captures and layout dependencies. Each worker
+   goes through the normal per-function backend queries. Keep the enclosing item's locations
+   for errors and debug information in the worker.
+   [Closure emission](closures.md) · [Per-function queries](../../src/pipeline/back.cppm)
+2. The host computes the nonnegative trip count from the invariant bound. For a team with
+   `p` threads and `n` iterations, thread `r` starts at `r * (n / p) + min(r, n % p)` and
+   executes `n / p + (r < n % p)` iterations. Use widened integer arithmetic for the bounds.
+   The chunks cover every logical iteration once, with at most one chunk per thread. A worker
+   starts its reduction copy at zero, runs its chunk and returns the partial. An empty chunk
+   contributes zero. The original accumulator contributes once after the join.
+   [Static scheduling](https://www.openmp.org/spec-html/6.1/openmpsu126.html) ·
+   [Reduction](https://www.openmp.org/spec-html/6.1/openmpse48.html)
+3. Use a ycxx-owned runtime archive with a private C ABI. The first entry point takes the
+   environment pointer, a callback `int(void*, unsigned rank, unsigned team_size)` and a pointer
+   to the original `int` accumulator. The generated callback has a C-language function type
+   matching the runtime declaration ([dcl.link]). Its symbol has internal linkage. Build the
+   team with POSIX threads. The archive links alongside libycxx when the program uses that
+   standard library.
+   The encountering thread is rank zero. Publish the fixed team size before releasing any
+   worker. The launch is synchronous and the runtime owns the thread records and partial
+   values. Join before reading the original accumulator, folding partials into it in rank
+   order and storing the result once. The host environment stays live until the call returns.
+   If team creation fails, release any waiting workers without entering user code,
+   join them and report a runtime failure. This guarantees each loop executes at most once.
+   Use a fixed team for each region, with the request from the encountering task's controls.
+   Expose `omp_get_thread_num()` and `omp_get_num_threads()` from the same runtime for
+   inspection inside and outside the team.
+   [Parallel construct](https://www.openmp.org/spec-html/6.1/openmpse107.html)
+4. Compile-only builds emit normal relocatable objects with a reference to the private entry
+   point. At the final hosted link, the experimental option selects the runtime archive as an
+   ordinary snapshotted linker input. Use the same path for a direct source link and a final link
+   of objects from separate compile requests. The runtime follows hostedness, so
+   `-nostdlib++` still selects it and `-nostdlib` with this mode is diagnosed at link time.
+   Diagnose unsupported native targets explicitly. The implementation uses the existing
+   native Linux backend and hosted linker.
+   [Hosted linking](linux-hosted-link.md)
+
+## Standalone parallel regions
+
+[#2739](https://github.com/yrashk/ycxx/issues/2739) extends the experimental mode with
+`parallel` followed by a C++ compound statement. A standalone region may request the default
+team or specify `num_threads` with one positive decimal integer literal. The expanded clause
+supplies the request and participates in the body identity. The existing structured-block checks
+also reject a `continue` aimed at an enclosing loop. Use the same outlining and shared storage
+as the combined loop, including its restrictions on calls and object lifetimes.
+[Parallel construct](https://www.openmp.org/spec-html/6.1/openmpse107.html) ·
+[Thread count clause](https://www.openmp.org/spec-html/6.1/openmpsu114.html)
+
+The standalone entry point supplies the team request in place of a reduction address. Both
+entry points form and join teams through the same runtime code. Each participant's thread-local
+state makes rank and team size visible to calls inside the region. The team records its
+parallel depth and active depth. Size-one teams increase the parallel depth only. When the
+active depth reaches the encountering task's limit, nested entry through a function call
+forms a size-one team. The encountering thread restores its enclosing state before returning
+from the runtime call.
+
+The compiler's hosted Linux resource directory provides `<omp.h>` with the five supported
+team queries. Its C declarations use C linkage and a non-throwing specification in C++.
+Verify the header and library from a relocated prefix as well as in the build tree. The
+experimental host coverage inventory remains under [#2723](https://github.com/yrashk/ycxx/issues/2723).
+[Parallel region support routines](https://www.openmp.org/spec-html/6.1/openmpch27.html)
+
+## Team controls
+
+[#2741](https://github.com/yrashk/ycxx/issues/2741) initializes the runtime controls once.
+The initial task on each encountering thread starts with an independent copy. Accept a
+comma-separated list of positive decimal values in `OMP_NUM_THREADS`. A syntactically invalid
+list selects the online processor default. Initialize the maximum active level to one for a
+single thread count, or to `INT_MAX` for a list with more than one value. A valid nonnegative
+`OMP_MAX_ACTIVE_LEVELS` value overrides that default. POSIX resource limits still govern whether
+the requested team can form.
+
+The first count belongs to the encountering task. Each generated implicit task inherits the
+remaining list when it has multiple entries and retains the last entry thereafter. A standalone
+region's single `num_threads` literal overrides only the current request. Each participant
+receives its own mutable copy of the inherited first count and active-level limit. The remaining
+counts are immutable and shared for the lifetime of the runtime. A participant's setters
+affect the teams it encounters. Returning from the region restores the enclosing task's controls.
+
+Expose the current requested count, current active-level limit and supported active-level limit
+through `<omp.h>`. Setters ignore arguments outside their documented ranges. When a task requests
+an active-level limit below its active depth, use its current active depth as the new limit.
+[Inheritance](https://www.openmp.org/spec-html/6.1/openmpse12.html) ·
+[Thread-count list](https://www.openmp.org/spec-html/6.1/openmpsu11.html) ·
+[Active-level limit](https://www.openmp.org/spec-html/6.1/openmpsu13.html) ·
+[Team routines](https://www.openmp.org/spec-html/6.1/openmpch27.html)
+
+## Acceptance
+
+- Run a loop with an odd trip count and a nonzero original accumulator. Record who visits each
+  iteration with disjoint writes. A POSIX fixture uses a bounded rendezvous to compare two
+  participants' `pthread_t` values while both threads are live. This fails a serial execution
+  that supplies different logical ranks. Check one worker, multiple workers, a zero trip count
+  and fewer iterations than workers. Exercise both direct link and compile-then-link.
+- Check directive and clause diagnostics in cold and resident syntax checks. Exercise a bad
+  placement, a noncanonical loop, an escaping statement, an unsupported clause or attribute
+  and a directive produced by `_Pragma`. Check that a moved directive reports its current range.
+- Change a macro used only in the reduction clause to select another local accumulator. Verify
+  the new runtime result and compare the warm artifact to a cold build with the same input.
+  Confirm that a neighboring unchanged function reuses its code. Switch the flag for the same
+  resident translation unit to exercise the configuration boundary.
+
+The design witness used a hand-written callback and an independently built prototype archive.
+GCC 16.2 and Clang 23.1 both ran the logical and physical worker check. A ycxx-compiled caller
+linked the prototype through the native Linux linker and ran its two-worker reduction. This
+checks the linker and callback ABI before integrating pragma lowering.

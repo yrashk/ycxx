@@ -1412,6 +1412,23 @@ void check() {
 #endif
 }
 ''')
+    # A kind of special member none of whose declarations has satisfied constraints: the draft and
+    # GCC 16 find none eligible and let the other operations decide; Clang 23 counts it as
+    # nontrivial (docs/compatibility.toml, trivially-copyable-unsatisfied-kind).
+    (world.scope / 'unsatisfied-special-members.cpp').write_text('''\
+template <class T> concept small = sizeof(T) <= 4;
+template <class T> struct Assign { int x; Assign& operator=(const Assign&) requires small<T> { return *this; } };
+template <class T> struct Copy { int x; Copy() = default; Copy(const Copy&) requires small<T> = default; };
+template <class T> struct Member { Assign<T> a; };
+#ifdef CLANG_MODE
+static_assert(!__is_trivially_copyable(Assign<long long>) && !__is_trivially_copyable(Copy<long long>));
+static_assert(!__is_trivially_copyable(Member<long long>));
+#else
+static_assert(__is_trivially_copyable(Assign<long long>) && __is_trivially_copyable(Copy<long long>));
+static_assert(__is_trivially_copyable(Member<long long>));
+#endif
+static_assert(!__is_trivially_copyable(Assign<int>) && __is_trivially_copyable(Copy<int>));
+''')
     (world.scope / 'trait-symbol.cpp').write_text('''\
 #ifdef IN_BODY
 template<class T> auto transform(T n) { using U = __remove_cv(T); return U(n); }
@@ -1496,6 +1513,7 @@ int use() { return transform(7); }
         if mode != 'gcc':
             invoke(*flags, '-fsyntax-only', 'dependent-template-qualifier.cpp', status=1)
         invoke(*flags, '-fsyntax-only', 'alias-identity.cpp')
+        invoke(*flags, '-fsyntax-only', 'unsatisfied-special-members.cpp')
         # [except.throw]/5 and [expr.prim.id.unqual]/4 (docs/compatibility.toml, throw-copy-unrelated-context
         # and throw-parenthesized-move).
         invoke(*flags, '-fsyntax-only', 'throw-copies.cpp')
@@ -2162,6 +2180,50 @@ int main() {
             subprocess.run([scope / 'alignment-calls'], cwd=scope, check=True, timeout=20)
 
 
+def coroutine_aggregate_promise(world, gxx):
+    """[dcl.fct.def.coroutine]/5 default-initializes an aggregate promise, so its member keeps its
+    default member initializer; GCC 16 and Clang 23 initialize it from the coroutine's arguments,
+    and -fcompat=gcc|clang follow them (coroutine-aggregate-promise, #318). Per mode, cold and
+    resident, the program's exit status is the member's value."""
+    scope = world.scope
+    (scope / 'aggregate-promise-run.cpp').write_text('''\
+#include <coroutine>
+struct T {
+  struct promise_type {
+    int value = 7;
+    T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+T counter(int n) { co_return; }
+int main() {
+  T t = counter(3);
+  int value = t.h.promise().value;
+  t.h.destroy();
+  return value;
+}
+''')
+    # <coroutine> refers to libycxx's linkage marker, which GCC builds from its source.
+    libycxx = Path(__file__).resolve().parents[2] / 'deps' / 'libycxx'
+    marker = libycxx / 'src' / 'runtime' / 'linkage' / 'static.cpp'
+    subprocess.run([gxx, '-std=c++26', '-isystem', str(libycxx / 'include'), '-c', str(marker),
+                    '-o', 'aggregate-promise-runtime.o'], cwd=scope, check=True, capture_output=True, timeout=40)
+    for mode in MODES:
+        command = ['-fcompat=' + mode, '-c', 'aggregate-promise-run.cpp', '-o', 'aggregate-promise-run.o']
+        for env in (world.cold, world.daemon):
+            result = world.cxx(command, scope, env, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            linked = subprocess.run([gxx, 'aggregate-promise-run.o', 'aggregate-promise-runtime.o',
+                                     '-o', 'aggregate-promise-run'], cwd=scope, capture_output=True, timeout=40)
+            assert linked.returncode == 0, (mode, linked.stderr)
+            ran = subprocess.run([scope / 'aggregate-promise-run'], cwd=scope, capture_output=True, timeout=20)
+            assert ran.returncode == (7 if mode == 'spec' else 3), (mode, env is world.daemon, ran.returncode)
+
+
 def mixed_constraints(world, gxx):
     scope = world.scope
     definitions = '\n'.join(fn + ' { return 1; }' for fn in CONSTRAINED_FUNCTIONS)
@@ -2345,9 +2407,16 @@ def empty_union(world, gxx):
     fixtures = Path(__file__).with_name('empty_union')
     for case in nested_cases:
         shutil.copyfile(fixtures / case, scope / case)
+    named_default = str(Path(__file__).resolve().parents[1] / 'own/unions/named-trivial-default.run.cpp')
     for mode in MODES:
         flags = ['-fcompat=' + mode] + (['-DGCC_MODE'] if mode == 'gcc' else [])
         for target in (LINUX, DARWIN):
+            command = [target, *flags, '-fsyntax-only', named_default]
+            cold = world.cxx(command, scope, world.cold, timeout=30)
+            warm = world.cxx(command, scope, world.daemon, timeout=30)
+            assert cold == warm and warm[0] == (mode != 'spec'), (mode, target, cold, warm)
+            if mode != 'spec':
+                assert warm[2].count(b'calls a deleted constructor') == 2, (mode, target, warm)
             compile_args = [target, *flags, '-c', 'empty-union.cpp', '-o', 'empty-union.o']
             reject_args = [target, *flags, '-DEXPLICIT', '-fsyntax-only', 'empty-union.cpp']
             for env in (world.cold, world.daemon):
@@ -2484,6 +2553,57 @@ int main() { return plus(C{}).value + linear<5>().value - 14; }
             subprocess.run([gxx, 'dependent-operator-native.o', 'dependent-operator-consumer.o', '-o', 'dependent-operator-link'],
                            cwd=scope, check=True, capture_output=True, timeout=40)
             subprocess.run([scope / 'dependent-operator-link'], cwd=scope, check=True, timeout=20)
+
+
+# #308: an inheriting constructor is `CI1 <base class type>` (Itanium C++ ABI §5.1.4.3), named for
+# the class declaring the constructor it inherits, through a base that inherits it in turn. GCC
+# makes that type and a constructor template's <template-prefix> substitution candidates, as
+# spec mode does. Clang makes neither one, but keeps the candidates within the type (a
+# template-name, a namespace).
+INHERITING_CONSTRUCTOR_NAMES = '''\
+struct B { int v; B(B* p, int t) : v(t) {} template <class U> B(U* p, U q, B* r) : v(int(*p) + int(q)) {} };
+struct D : B { using B::B; };
+struct E : D { using D::D; };
+template <class T> struct W { int v; template <class U> W(U u, W*) : v(int(u)) {} };
+struct X : W<int> { using W<int>::W; };
+namespace ns {
+template <class T> struct N { int v; N(T t, N*, ns::N<T>*) : v(int(t)) {} };
+}
+template <class T> struct M : ns::N<T> { using ns::N<T>::N; };
+int use() {
+  int x = 2;
+  D a(nullptr, 1);
+  D b(&x, 3, nullptr);
+  E c(nullptr, 4);
+  X w(1L, nullptr);
+  M<int> m(2, nullptr, nullptr);
+  return a.v + b.v + c.v + w.v + m.v;
+}
+'''
+INHERITING_CONSTRUCTOR_SYMBOLS = {
+    'spec': ('_ZN1DCI11BEPS0_i', '_ZN1DCI11BIiEEPT_S2_PS0_', '_ZN1ECI11BEPS0_i', '_ZN1XCI11WIiEIlEET_PS1_',
+             '_ZN1MIiECI1N2ns1NIiEEEiPS3_S4_'),
+    'gcc': ('_ZN1DCI11BEPS0_i', '_ZN1DCI11BIiEEPT_S2_PS0_', '_ZN1ECI11BEPS0_i', '_ZN1XCI11WIiEIlEET_PS1_',
+            '_ZN1MIiECI1N2ns1NIiEEEiPS3_S4_'),
+    'clang': ('_ZN1DCI11BEP1Bi', '_ZN1DCI11BIiEEPT_S0_P1B', '_ZN1ECI11BEP1Bi', '_ZN1XCI11WIiEIlEET_PS0_IiE',
+              '_ZN1MIiECI1N2ns1NIiEEEiPNS2_IiEES4_'),
+}
+
+
+def inheriting_constructor_symbols(world, _gxx):
+    scope = world.scope
+    (scope / 'inheriting-constructors.cpp').write_text(INHERITING_CONSTRUCTOR_NAMES)
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            command = [target, '-fcompat=' + mode, '-c', 'inheriting-constructors.cpp', '-o', 'inheriting-constructors.o']
+            for env in (world.cold, world.daemon):
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                prefix = '_' if target == DARWIN else ''
+                symbols = (scope / 'inheriting-constructors.o').read_bytes().split(b'\0')
+                for symbol in INHERITING_CONSTRUCTOR_SYMBOLS[mode]:
+                    expected = (prefix + symbol).encode()
+                    assert expected in symbols, (mode, target, expected, [s for s in symbols if b'CI' in s])
 
 
 # #209: a dependent conditional template argument whose true alternative names a variable and whose
@@ -4329,7 +4449,7 @@ int main() {
 
 def over_width_bit_field_diagnostics(world):
     scope = world.scope
-    (scope / 'bit-field-diagnostic.cpp').write_text('struct Record { unsigned value : 40; };\n')
+    (scope / 'bit-field-diagnostic.cpp').write_text('struct Record {\n  unsigned value : (20 + 20);\n};\n')
     for target in (LINUX, DARWIN):
         for args in ((), ('-w',), ('-Werror',), ('-Wno-bitfield-width',), ('-Wbitfield-width',),
                      ('-Werror=bitfield-width',), ('-Werror', '-Wno-error=bitfield-width'), ('-pedantic-errors',)):
@@ -4351,6 +4471,11 @@ def over_width_bit_field_diagnostics(world):
                     message = b"'Record::value' exceeds its type" if mode == 'gcc' else b'truncated to 32 bits'
                     severity = b'error: ' if promoted else b'warning: '
                     assert message in resident[2] and severity in resident[2], (mode, target, args, resident)
+                    assert b'bit-field-diagnostic.cpp:2:20:' in resident[2], resident
+                    assert b'    |                    ^~~~~~~~~\n' in resident[2], resident
+                    assert b'help: use a width of 32 bits or less' in resident[2] and b'[class.bit]' in resident[2], resident
+                    if mode == 'gcc':
+                        assert b'40 bits requested, the type has 32 bits' in resident[2], resident
                 else:
                     assert resident[2] == b'', (mode, target, args, resident)
 
@@ -4384,6 +4509,7 @@ static_assert(__builtin_offsetof(Record, b) == 2 && __builtin_offsetof(Record, c
                 elif mode == 'gcc':
                     assert resident[0] == 0 and b"'Record::<anonymous>' exceeds its type" in resident[2], (
                         mode, target, unit, resident)
+                    assert b'40 bits requested, the type has 32 bits' in resident[2] and b'[class.bit]' in resident[2], resident
                 else:
                     assert resident[0] == 1 and b'cannot be cv-qualified' in resident[2], (mode, target, unit, resident)
                     assert b'warning' not in resident[2], (mode, target, unit, resident)
@@ -5007,8 +5133,9 @@ int main() {
 def historical_syntax_modes(world, gxx):
     scope = world.scope
     own = Path(__file__).resolve().parents[1] / 'own'
+    duplicate_definition = 'namespaces/c-linkage-duplicate-definition.reject.cpp'
     cases = (
-        ('namespaces/c-linkage-duplicate-definition.reject.cpp', ('gcc',)),
+        (duplicate_definition, ('gcc',)),
         ('templates/s3-review-partial-not-more-specialized.reject.cpp', ('gcc',)),
         ('templates/destructor-specialization-after-use.reject.cpp', ('clang',)),
         ('array-allocation-syntax/void-delete.reject.cpp', ()),
@@ -5038,10 +5165,8 @@ def historical_syntax_modes(world, gxx):
         ('local-classes/class-being-defined.run.cpp', MODES),
         ('templates/t8-make-integer-seq.run.cpp', MODES),
     )
-    checks = []
-    for path, accepted in cases:
-        (scope / Path(path).name).write_text((own / path).read_text())
-        checks.append((Path(path).name, accepted))
+    # Compile shared fixtures in place so their relative includes reach the same headers.
+    checks = [(str(own / path), accepted) for path, accepted in cases]
     controls = (
         ('terminal-switch-label.cpp', ('spec', 'clang'),
          'void f(int n) { switch (n) { case 1: default: } }'),
@@ -5135,7 +5260,7 @@ int g() { const int*&& r = static_cast<int*>(nullptr); return r != nullptr; }
                 command = [*options, '-fsyntax-only', name]
                 cold, warm = (world.cxx(command, scope, env, timeout=40) for env in (world.cold, world.daemon))
                 assert cold == warm and warm[0] == int(mode not in accepted), (mode, target, name, cold, warm)
-            duplicate = [*options, '-c', 'c-linkage-duplicate-definition.reject.cpp', '-o', 'duplicate.o']
+            duplicate = [*options, '-c', str(own / duplicate_definition), '-o', 'duplicate.o']
             cold, warm = (world.cxx(duplicate, scope, env, timeout=40) for env in (world.cold, world.daemon))
             assert cold == warm and warm[0] == 1, (mode, target, cold, warm)
 
@@ -5544,6 +5669,24 @@ struct R { const int& ref; R() : ref(select(42)) {} };
                     assert b'a reference member cannot bind to a temporary' in warm[2], (mode, target, unit, warm)
 
 
+def explicit_class_specialization_member_default(world):
+    scope = world.scope / 'explicit-class-specialization-member-default'
+    scope.mkdir(exist_ok=True)
+    (scope / 'added.cpp').write_text('''\
+template<class T> struct Scale;
+template<> struct Scale<int> { static constexpr int value(int); };
+constexpr int Scale<int>::value(int n = 4) { return n * 2; }
+static_assert(Scale<int>::value() == 8);
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only', 'added.cpp']
+            cold, warm = (world.cxx(options, scope, env, timeout=40) for env in (world.cold, world.daemon))
+            assert cold == warm and warm[0] == (1 if mode == 'gcc' else 0), (mode, target, cold, warm)
+            if mode == 'gcc':
+                assert b'a default argument is not allowed here' in warm[2], (mode, target, warm)
+
+
 def general_core_tests(world, _gxx):
     pid = preprocess_and_syntax(world)
     mangling(world)
@@ -5569,6 +5712,7 @@ def general_template_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
+    inheriting_constructor_symbols(world, gxx)
     conditional_argument_symbols(world, gxx)
     null_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
@@ -5577,6 +5721,18 @@ def general_template_tests(world, gxx):
     concrete_transform_signatures(world)
     immediate_template_escalation(world)
     world.same_daemon('compatibility general template modes', pid)
+
+
+def qualified_friend_template_adl(world):
+    source = (Path(__file__).resolve().parents[1] / 'own' / 'template-friends' /
+              'friend-template-qualified-adl.run.cpp')
+    for target in (LINUX, DARWIN):
+        for mode in MODES:
+            args = [target, '-fcompat=' + mode, '-fsyntax-only', str(source)]
+            cold, warm = (world.cxx(args, world.scope, env, timeout=40) for env in (world.cold, world.daemon))
+            assert cold == warm and warm[0] == (mode == 'clang'), (mode, target, cold, warm)
+            if mode == 'clang':
+                assert b"use of undeclared identifier 'read'" in warm[2], warm
 
 
 def general_syntax_tests(world, gxx):
@@ -5591,6 +5747,8 @@ def general_syntax_tests(world, gxx):
     anonymous_union_nested_types(world)
     parenthesized_scalar_multi_clause_pack(world)
     reference_member_temporaries(world)
+    qualified_friend_template_adl(world)
+    explicit_class_specialization_member_default(world)
     world.same_daemon('compatibility general syntax modes', pid)
 
 
@@ -5608,6 +5766,7 @@ def general_mode_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
+    inheriting_constructor_symbols(world, gxx)
     conditional_argument_symbols(world, gxx)
     null_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
@@ -5623,6 +5782,7 @@ def general_mode_tests(world, gxx):
     indirect_delegating_constructor_cycles(world)
     subscript_expression_lists(world)
     reference_member_temporaries(world)
+    explicit_class_specialization_member_default(world)
     compile_database(world)
     world.same_daemon('compatibility modes', pid)
 
@@ -5791,6 +5951,7 @@ def array_and_record_size_limits(world):
 def abi_layout_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     mixed_class_alignment(world, gxx)
+    coroutine_aggregate_promise(world, gxx)
     mixed_tail_padding(world, gxx)
     # PARITY: by design: it compares x86-64 Linux ELF objects with the oracles' and runs them.
     if NATIVE_LINUX:
@@ -5817,6 +5978,7 @@ def abi_mode_tests(world, gxx):
     mixed_darwin_class_calls(world, gxx)
     mixed_template_moves(world, gxx)
     mixed_class_alignment(world, gxx)
+    coroutine_aggregate_promise(world, gxx)
     mixed_tail_padding(world, gxx)
     # PARITY: by design: it compares x86-64 Linux ELF objects with the oracles' and runs them.
     if NATIVE_LINUX:

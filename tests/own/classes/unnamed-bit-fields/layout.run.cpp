@@ -1,3 +1,5 @@
+// CHECKS: y-a x-value r-a t-tai a-a reinterpret-cast-4 reinterpret-cast-2
+#include "../../coverage-checks.h"
 // #307, [class.bit]/2: an unnamed bit-field takes its bits in the layout, and `T : 0` moves the
 // next field to T's next allocation unit. On x86-64 Linux and arm64 Darwin only a field wider than
 // its type raises the record's alignment; on aarch64-linux-gnu every one does
@@ -96,24 +98,33 @@ struct R { int a; int :8; int :0; short b; char c; };
 [[gnu::noinline]] int sum(const R& r) { return r.a + r.b + r.c; }
 [[gnu::noinline]] void make(R& out, int a) { out = R{a, short(a + 1), char(a + 2)}; }
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   P x{1, 2, 3};
   P y = x;
   // `int :5` holds the low bits of byte 4; changing them leaves the members, and so equality, as
   // they were.
   reinterpret_cast<unsigned char*>(&y)[4] ^= 0x1f;
-  if (y.a != 1 || y.b != 2 || y.c != 3) return 1;
-  if (!(x == y)) return 2;
+  checks.fail_if("y-a", (y.a != 1 || y.b != 2 || y.c != 3) ? true : false);
+  checks.fail_if("x-value", (!(x == y)) ? true : false);
   R r{};
   make(r, 10);
-  if (r.a != 10 || r.b != 11 || r.c != 12 || sum(r) != 33) return 3;
+  checks.fail_if("r-a", (r.a != 10 || r.b != 11 || r.c != 12 || sum(r) != 33) ? true : false);
   Timex t{7};
-  if (t.tai != 7) return 4;
+  checks.fail_if("t-tai", (t.tai != 7) ? true : false);
   A a{'x', 'y'};
-  if (a.a != 'x' || a.b != 'y') return 5;
+  checks.fail_if("a-a", (a.a != 'x' || a.b != 'y') ? true : false);
   G2 g2;
   G3 g3;
-  if (reinterpret_cast<char*>(&g2.c) - reinterpret_cast<char*>(&g2) != 4) return 6;
-  if (reinterpret_cast<char*>(&g3.c) - reinterpret_cast<char*>(&g3) != 2) return 7;
+  checks.fail_if("reinterpret-cast-4", (reinterpret_cast<char*>(&g2.c) - reinterpret_cast<char*>(&g2) != 4) ? true : false);
+  checks.fail_if("reinterpret-cast-2", (reinterpret_cast<char*>(&g3.c) - reinterpret_cast<char*>(&g3) != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

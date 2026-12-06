@@ -1,3 +1,5 @@
+// CHECKS: fwd-42 i-value fwd-5 fwd-7 fkind-1 fkind-2 fkind-1-2 poke fwd-9 fwd-42-2
+#include "../coverage-checks.h"
 // ζ f1 (#88): a forwarding reference T&&: from an lvalue T is deduced as an lvalue reference
 // (int&, const int&, Box&) and the parameter collapses to an lvalue reference; from an rvalue T
 // is the plain type; an explicit T = int makes it an rvalue reference, T = int& collapses
@@ -28,21 +30,30 @@ int poke(T&& b) {
   return b.v;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<10>;
+
+static int exercise(Coverage& checks) {
   int i = 1;
-  if (fwd(i) != 42) return 1;
-  if (i != 42) return 2;
-  if (fwd(5) != 5) return 3;
+  checks.fail_if("fwd-42", (fwd(i) != 42) ? true : false);
+  checks.fail_if("i-value", (i != 42) ? true : false);
+  checks.fail_if("fwd-5", (fwd(5) != 5) ? true : false);
   int j = 7;
-  if (fwd(j + 0) != 7 || j != 7) return 4;
+  checks.fail_if("fwd-7", (fwd(j + 0) != 7 || j != 7) ? true : false);
   const int ci = 3;
-  if (fkind(i) != 1) return 5;
-  if (fkind(ci) != 2) return 6;
-  if (fkind(8) != 1) return 7;
+  checks.fail_if("fkind-1", (fkind(i) != 1) ? true : false);
+  checks.fail_if("fkind-2", (fkind(ci) != 2) ? true : false);
+  checks.fail_if("fkind-1-2", (fkind(8) != 1) ? true : false);
   Box b{10};
-  if (poke(b) != 11 || b.v != 11) return 8;
-  if (fwd<int>(9) != 9) return 9;
+  checks.fail_if("poke", (poke(b) != 11 || b.v != 11) ? true : false);
+  checks.fail_if("fwd-9", (fwd<int>(9) != 9) ? true : false);
   int k = 2;
-  if (fwd<int&>(k) != 42 || k != 42) return 10;
+  checks.fail_if("fwd-42-2", (fwd<int&>(k) != 42 || k != 42) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

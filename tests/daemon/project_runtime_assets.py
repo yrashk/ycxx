@@ -165,9 +165,12 @@ def main():
             expected_failure = ("ycxx build: error: cannot publish target 'app': cannot stage runtime assets: "
                                 f"runtime asset '{directory / 'foreign.bin'}' collides with an unrelated entry\n"
                                 "help: choose a different output name for the runtime asset, or move the existing entry and retry\n")
+            plain = run_client(ycxx, scope, env, 'build', 'app')
+            assert plain.returncode == 1 and not plain.stdout and plain.stderr.startswith(expected_failure), plain
             assert summary['diagnostics'] == [expected_failure], summary
             [event] = [event for event in events if event.get('kind') == 'ProjectPublication']
-            assert event['outcome'] == 'failed' and event['errors'] == expected_failure, event
+            assert event['key'] == 'app' and event['outcome'] == 'failed' and event['error_here'], event
+            assert event['errors'] == expected_failure, event
             daemon = daemon_identity(ycxx, scope, env)
             assert daemon is not None and daemon != initial_daemon, (initial_daemon, daemon)
             assert check_assets(directory, expected, absent=old_names) == previous

@@ -5,6 +5,7 @@
 module ycxx.link.elf.hosted;
 
 import std;
+import ycxx.diagnostics;
 import ycxx.obj.archive;
 import ycxx.link.elf.shared;
 
@@ -701,7 +702,8 @@ std::expected<void, std::string> linker::add_object(object o) {
     const bool weak = s.bind == stb_weak;
     if (g.st == state::defined) {
       if (!g.weak_definition && !weak)
-        return std::unexpected(std::format("duplicate symbol '{}' in {} and {}", s.name, objects_[g.object].name, obj.name));
+        return std::unexpected(std::format("duplicate symbol {} in {} and {}",
+            diagnostics::linker_symbol_text(s.name, diagnostics::CxxSymbolFormat::elf), objects_[g.object].name, obj.name));
       if (!(g.weak_definition && !weak)) continue;
     }
     if (g.st == state::shared) g.shadows_shared = true;
@@ -835,8 +837,8 @@ std::expected<void, std::string> linker::resolve() {
     // A weak reference with no definition is zero. A shared object leaves a default-visible name
     // to the loader, which binds it in the process's other modules.
     if (!g.strong_reference || (shared_ && g.visibility == stv_default)) g.st = state::undefined;
-    else missing.push_back(std::format("undefined {}symbol '{}' (referenced from {})", shared_ ? "hidden " : "", g.name,
-                                       g.first_reference));
+    else missing.push_back(std::format("undefined {}symbol {} (referenced from {})", shared_ ? "hidden " : "",
+        diagnostics::linker_symbol_text(g.name, diagnostics::CxxSymbolFormat::elf), g.first_reference));
   }
   if (!missing.empty()) return std::unexpected(undefined_message(missing));
   for (auto& g : globals_) {
@@ -859,7 +861,8 @@ std::expected<void, std::string> linker::resolve() {
       missing.push_back(std::format("hidden symbol '{}' in {} is referenced by shared object {}", g.name,
                                     objects_[g.object].name, library));
     else if (g.st == state::undefined)
-      missing.push_back(std::format("undefined symbol '{}' (referenced from {})", g.name, library));
+      missing.push_back(std::format("undefined symbol {} (referenced from {})",
+          diagnostics::linker_symbol_text(g.name, diagnostics::CxxSymbolFormat::elf), library));
   }
   if (!missing.empty()) return std::unexpected(undefined_message(missing));
   // The loader binds a library's references to the executable's definition of the same name

@@ -192,6 +192,22 @@ figure.code code{white-space:pre;background:none;border:0;padding:0;font:inherit
 .pill.done{background:var(--done)}
 .pill.partial{background:var(--partial);color:#1b1206}
 .pill.missing{background:var(--missing)}
+.case-filters:not([hidden]){display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;margin:20px 0}
+.case-filters label{display:grid;gap:4px}
+.case-filters input,.case-filters select{font:inherit;padding:6px 8px;max-width:100%}
+.case-program{border-block-start:1px solid var(--rule);padding:8px 0;overflow-wrap:anywhere}
+.case-program summary,.case-extra summary{cursor:pointer}
+.case-results{margin:6px 0 0 18px}
+.case-results>li:not([hidden]){display:grid;grid-template-columns:6ch minmax(10ch,1fr) minmax(0,1fr);gap:8px;padding:4px 0}
+.case-verdict{font:600 11px/1.8 var(--mono)}
+.case-pass{color:var(--done)}
+.case-xfail,.case-notrun{color:var(--faint)}
+.case-fail,.case-xpass{color:var(--missing)}
+.case-extra{font-size:.9em;margin-top:4px}
+@media(max-width:560px){
+  .case-results>li:not([hidden]){grid-template-columns:6ch minmax(0,1fr)}
+  .case-results>li>.muted{grid-column:2}
+}
 .chip{font:12.5px/1 var(--sans);color:var(--fg);background:var(--bg);border:1px solid var(--rule);border-radius:999px;padding:6px 10px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
 .chip[aria-pressed="true"]{border-color:var(--fg);background:var(--surface)}
 .chip i{width:9px;height:9px;border-radius:50%;display:inline-block}

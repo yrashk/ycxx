@@ -1,3 +1,5 @@
+// CHECKS: test-1 test-mine static-cast destroyed
+#include "../../coverage-checks.h"
 // #1154 [temp.inst], Itanium C++ ABI §2.5.2, §5.2.3: a class template specialization with a
 // keyless dynamic base and an empty nonpolymorphic one, as libycxx's
 // `ctype : public locale::facet, public ctype_base`: weak tables, virtual calls through the
@@ -31,15 +33,24 @@ static_assert(sizeof(Ctype<char>) == 16);
 
 bool test(const Ctype<char>& ct, char c) { return ct.is(CtypeBase::digit, c); }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   {
     Ctype<char> ct(1);
-    if (!test(ct, '7') || test(ct, 'a') || !ct.is(CtypeBase::space, ' ') || ct.refs != 1) return 1;
+    checks.fail_if("test-1", (!test(ct, '7') || test(ct, 'a') || !ct.is(CtypeBase::space, ' ') || ct.refs != 1) ? true : false);
     Mine mine;
-    if (!test(mine, 'x') || test(mine, '7')) return 2;
+    checks.fail_if("test-mine", (!test(mine, 'x') || test(mine, '7')) ? true : false);
     const CtypeBase& base = ct;
-    if (static_cast<const void*>(&base) != static_cast<const void*>(&ct)) return 3;
+    checks.fail_if("static-cast", (static_cast<const void*>(&base) != static_cast<const void*>(&ct)) ? true : false);
   }
-  if (destroyed != 22) return 4;
+  checks.fail_if("destroyed", (destroyed != 22) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: h1-from pick either
+#include "../coverage-checks.h"
 // [temp.constr.op]/2,3, [temp.constr.atomic]/3, #2156: a conjunction's second operand is checked,
 // and its parameter mapping substituted, only when the first is satisfied; a disjunction's only
 // when the first is not. Here the second operand's mapping names `size_v<T>`, whose
@@ -36,11 +38,20 @@ struct Plain {
   int v;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   Holder h1(7);
   Holder h2(Pair<int>{1, 2});
-  if (h1.from != 1 || h2.from != 2) return 1;
-  if (pick(Plain{0}) != 1 || pick(Pair<char>{}) != 2) return 2;
-  if (either(3) != 1 || either(Pair<int>{}) != 1) return 3;
+  checks.fail_if("h1-from", (h1.from != 1 || h2.from != 2) ? true : false);
+  checks.fail_if("pick", (pick(Plain{0}) != 1 || pick(Pair<char>{}) != 2) ? true : false);
+  checks.fail_if("either", (either(3) != 1 || either(Pair<int>{}) != 1) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

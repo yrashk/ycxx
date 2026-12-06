@@ -8,6 +8,9 @@ import std;
 import ycxx.engine;
 import ycxx.lex;
 
+// The host's Itanium C++ ABI demangler (https://itanium-cxx-abi.github.io/cxx-abi/abi.html#demangler).
+extern "C" char* __cxa_demangle(const char*, char*, std::size_t*, int*);
+
 namespace ycxx::diagnostics {
 namespace {
 
@@ -117,10 +120,37 @@ void describe_lexical_diagnostic(Message& m, lex::LexDiag kind) {
     m.code = "lex.multichar";
     m.clause = "lex.ccon";
     m.help = "use a string literal for text, or spell out the integer value if that is what you intend";
+  } else if (kind == lex::LexDiag::float_out_of_range) {
+    m.code = "literal.float_overflow";
+    m.clause = "lex.fcon";
+    m.help = "use a smaller magnitude or choose a literal type with a wider range on this target";
+  } else if (kind == lex::LexDiag::cond_float_out_of_range) {
+    m.code = "pp.float_operand_overflow";
+    m.help = "use an integer expression in this directive";
   } else if (kind == lex::LexDiag::too_few_arguments || kind == lex::LexDiag::too_many_arguments) {
     m.code = "pp.macro_arity";
     m.clause = "cpp.replace.general";
   }
+}
+
+std::string display_diagnostic_text(std::string_view text) {
+  std::string result;
+  while (!text.empty()) {
+    const auto character = lex::unicode::decode_utf8(text);
+    if (!character) {
+      std::format_to(std::back_inserter(result), "\\x{:02x}", static_cast<unsigned char>(text.front()));
+      text.remove_prefix(1);
+      continue;
+    }
+    const auto c = character->c;
+    if (c < 32 || (c >= 127 && c < 160) || c == 0x061c || (c >= 0x200e && c <= 0x200f) ||
+        (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
+      std::format_to(std::back_inserter(result), "\\u{{{:x}}}", static_cast<std::uint32_t>(c));
+    else
+      result += text.substr(0, character->length);
+    text.remove_prefix(character->length);
+  }
+  return result;
 }
 
 void render_diagnostic(std::string& out, const Message& m, std::string_view fallback,
@@ -138,7 +168,8 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
     const auto& note = m.notes[i];
     if (note.source) {
       const auto& src = *note.source;
-      std::format_to(std::back_inserter(out), "{}:{}:{}: ", src.file, src.first.line, src.first.column);
+      std::format_to(std::back_inserter(out), "{}:{}:{}: ", display_diagnostic_text(src.file), src.first.line,
+                     src.first.column);
     }
     std::format_to(std::back_inserter(out), "{}note{}: {}\n", related, reset(), note.text);
     if (!note.source) continue;
@@ -154,7 +185,7 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
   if (m.insertion) {
     const auto& edit = *m.insertion;
     std::format_to(std::back_inserter(out), "{}help{}: insert '{}' at {}:{}:{}\n",
-                   help, reset(), edit.text, edit.file, edit.at.line, edit.at.column);
+                   help, reset(), edit.text, display_diagnostic_text(edit.file), edit.at.line, edit.at.column);
   }
   if (!m.clause.empty())
     std::format_to(std::back_inserter(out), "see: C++ working draft [{}] (https://eel.is/c++draft/{})\n", m.clause, m.clause);
@@ -163,6 +194,24 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
 void Message::append_trace_error(std::string& out, const engine::Tracer* tracer) const {
   if (error || (tracer && tracer->promotes_warning(std::to_underlying(warning))))
     render_diagnostic(out, *this, "ycxx", true, false, false);
+}
+
+std::optional<std::string> demangle_cxx_symbol(std::string_view symbol, CxxSymbolFormat format) {
+  const bool macho = format == CxxSymbolFormat::macho;
+  if (!symbol.starts_with(macho ? "__Z" : "_Z") || symbol.contains('\0')) return std::nullopt;
+  const std::string name(macho ? symbol.substr(1) : symbol);
+  std::unique_ptr<char, decltype(&std::free)> decoded(
+      __cxa_demangle(name.c_str(), nullptr, nullptr, nullptr), &std::free);
+  if (!decoded) return std::nullopt;
+  return std::string(decoded.get());
+}
+
+std::string linker_symbol_text(std::string_view symbol, CxxSymbolFormat format) {
+  auto linkage_name = display_diagnostic_text(symbol);
+  if (format == CxxSymbolFormat::elf) linkage_name = std::format("'{}'", linkage_name);
+  if (const auto decoded = demangle_cxx_symbol(symbol, format))
+    return std::format("'{}' (linker name {})", display_diagnostic_text(*decoded), linkage_name);
+  return linkage_name;
 }
 
 }  // namespace ycxx::diagnostics

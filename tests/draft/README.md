@@ -28,7 +28,9 @@ oracle (DECISIONS §5.4) and the measure of M3. Regenerate the suite with
 The reviewed cases in `tools/draft-cases-*.toml` supply omitted declarations, scope, resources
 or a verdict from the example's prose. They can check a shown preprocessing expansion, execute
 the example, compile independent blocks as separate parts of one test, or build translation
-units in a reviewed order with `translation_units`. Concrete prose
+units in a reviewed order with `translation_units`. An entry with `header` provides an ordinary
+include file from a pinned block, and `header_unit` a header unit; the file is named
+`<example>.<header>`, so update the matching include directives with `replace`. Concrete prose
 examples can supply a small program that checks the described behavior. Each case records a
 fingerprint of its pinned LaTeX example so a source change requires reviewing the harness.
 Clang and GCC verify these tests through the same driver.
@@ -84,6 +86,8 @@ CI combines the macOS arm64 ycxx test reports from a single revision and checks 
 generated example has exactly one result. `PASS` and `XPASS` both count as passes. Skipped
 examples are reported separately, and unsupported generated tests remain in the denominator.
 Missing, duplicate, timed-out or unresolved results prevent a new measurement from publishing.
+When ycxx reports a compiler Git revision, CI also verifies that the compiler was built from a
+clean checkout at the report's revision.
 The dashboard shows the size of the pinned inventory, the test and skip counts by clause,
 and the measured revision. Its JSON lists every example with its test result or skip reason.
 An earlier measurement can appear when the draft suite is identical. [Draft coverage](https://ycxx.org/draft/)

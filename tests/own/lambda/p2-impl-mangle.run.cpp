@@ -1,3 +1,5 @@
+// CHECKS: s-run peer-check
+#include "../coverage-checks.h"
 // θ step 2 (#280): closure types in inline functions, member functions and function templates
 // have the Itanium names Clang gives them (`Ul <lambda-sig> E [n] _` numbered per signature in
 // closing-brace order, in a <local-name>; the static invoker `8__invoke`), and their captures are
@@ -25,9 +27,20 @@ template<class T> T g(T t) {
 }
 inline auto h() { return [](int x) { return x * 3; }; }
 int peer_check();
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   S s{1};
   int (*p)(int) = h();
-  if (s.run(2) != 4 || f() != 12 || g(3) != 6 || p(2) != 6) return 1;
-  return peer_check();
+  checks.fail_if("s-run", (s.run(2) != 4 || f() != 12 || g(3) != 6 || p(2) != 6) ? true : false);
+  const int final_status = peer_check();
+  checks.check("peer-check", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

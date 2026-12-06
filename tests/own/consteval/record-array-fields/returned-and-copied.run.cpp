@@ -1,3 +1,5 @@
+// CHECKS: a-m-3 b-m-2 sum pp-p-0
+#include "../../coverage-checks.h"
 // [expr.const], [dcl.init.aggr], [class.copy.ctor]: a record with fixed scalar array fields is
 // returned from a constant evaluation, copied, and stored as a constexpr variable (#1140).
 // EXIT: 0
@@ -35,8 +37,21 @@ struct R { E e[2]; int tail; };
 constexpr R enums() { R r{{E::x, E::y}, 9}; return r; }
 static_assert(enums().e[1] == E::y && enums().tail == 9);
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   int sum = 0;
   for (int v : mask_table.m) sum += v;
-  return a.m[3] == 6 && b.m[2] == 0 && sum == 12 && *pp.p[0] == 3 ? 0 : 1;
+  checks.check("a-m-3", bool(a.m[3] == 6));
+  checks.check("b-m-2", bool(b.m[2] == 0));
+  checks.check("sum", bool(sum == 12));
+  checks.check("pp-p-0", bool(*pp.p[0] == 3));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

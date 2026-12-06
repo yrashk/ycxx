@@ -1,3 +1,5 @@
+// CHECKS: s-1 int-ext-tables
+#include "../coverage-checks.h"
 // [dcl.array], [temp.inst]/3, [temp.dep.constexpr]: a static data member of a class template whose
 // array bound is value-dependent: `sizeof...(E) + 1`, a member constant folded over the pack, and
 // a conditional. Each specialization evaluates the bound with its arguments (`<mdspan>`'s
@@ -38,8 +40,19 @@ static_assert(sizeof(A::picked) == 3 * sizeof(int));
 static_assert(A::tabs.inv[1] == 3 && A::tabs.index[4] == 2);
 static_assert(sizeof(ext_tables<>::statics) == sizeof(size_t) && sizeof(ext_tables<>::picked) == sizeof(int));
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   const size_t* s = ext_tables<dynamic_extent, 5>::statics;
-  if (s[1] != 5 || s[2] != 0) return 1;
-  return int(ext_tables<dynamic_extent, 5>::tabs.index[2]) - 1;
+  checks.fail_if("s-1", (s[1] != 5 || s[2] != 0) ? true : false);
+  const int final_status = int(ext_tables<dynamic_extent, 5>::tabs.index[2]) - 1;
+  checks.check("int-ext-tables", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

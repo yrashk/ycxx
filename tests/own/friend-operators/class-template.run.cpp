@@ -1,3 +1,6 @@
+// CHECKS: i-value-5 l-result i-value-true i-value-7 i-value-9 i-value-20 l-result-20 unsigned-f
+// CHECKS: n-result b-result n-box
+#include "../coverage-checks.h"
 // #1178, [temp.friend], [temp.inst]: hidden friend operators of class template specializations,
 // with a member enumeration, and partial and explicit specializations.
 // EXIT: 0
@@ -41,26 +44,33 @@ struct Arg {
 };
 }
 
-constexpr int check() {
+using Coverage = ycxx_test::Checks<11>;
+
+constexpr int check(Coverage* checks = nullptr) {
     n::Num<int> i(5);
     n::Num<long> l(6);
-    if ((+i).get() != 5) return 1;
-    if ((~l).get() != ~6L) return 2;
-    if (!i || !n::Num<int>(0) != true) return 3;
+    if (Coverage::fail_if(checks, "i-value-5", bool((+i).get() != 5)) && !checks) return 1;
+    if (Coverage::fail_if(checks, "l-result", bool((~l).get() != ~6L)) && !checks) return 2;
+    if (Coverage::fail_if(checks, "i-value-true", bool(!i || !n::Num<int>(0) != true))) return 3;
     *i = 7;
-    if (&i != 7) return 4;
-    if ((++++i).get() != 9 || (--l).get() != 5) return 5;
-    if (((i += i) += n::Num<int>(2)).get() != 20) return 6;
-    if ((l <<= 2).get() != 20) return 7;
+    if (Coverage::fail_if(checks, "i-value-7", bool(&i != 7)) && !checks) return 4;
+    if (Coverage::fail_if(checks, "i-value-9", bool((++++i).get() != 9 || (--l).get() != 5)) && !checks) return 5;
+    if (Coverage::fail_if(checks, "i-value-20", bool(((i += i) += n::Num<int>(2)).get() != 20)) && !checks) return 6;
+    if (Coverage::fail_if(checks, "l-result-20", bool((l <<= 2).get() != 20)) && !checks) return 7;
     auto f = n::Num<char>::Flag::a;
     f |= ~f;
-    if (unsigned(f) != 3) return 8;
-    if (~n::Num<int*>() != -7) return 9;
+    if (Coverage::fail_if(checks, "unsigned-f", bool(unsigned(f) != 3)) && !checks) return 8;
+    if (Coverage::fail_if(checks, "n-result", bool(~n::Num<int*>() != -7)) && !checks) return 9;
     n::Num<bool> b;
-    if (~b != -8 || (b %= b) != 9) return 10;
-    if (!n::Box<n::Arg>{{4}} != 5) return 12;
+    if (Coverage::fail_if(checks, "b-result", bool(~b != -8 || (b %= b) != 9)) && !checks) return 10;
+    if (Coverage::fail_if(checks, "n-box", bool(!n::Box<n::Arg>{{4}} != 5)) && !checks) return 12;
     return 0;
 }
 static_assert(__is_same(decltype(&n::Num<short>(1)), short));
 
-int main() { return check(); }
+int main() {
+  Coverage checks;
+  const int status = check(&checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
+}

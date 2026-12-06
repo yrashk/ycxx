@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: customized-values declaration-matching
 // P2688R6 §2.2, §9.1 and the post "Pattern Matching for C++29" (custom RTTI): user
 // specializations of `std::alternative_traits` for an expected-like type with named states, and
 // for a class hierarchy with a kind enumeration.

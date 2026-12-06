@@ -1,3 +1,5 @@
+// CHECKS: get o sum x-value touch
+#include "../coverage-checks.h"
 // #2109 [class.friend]/6-7, [temp.inst]/3, [basic.lookup.argdep]/4
 // A friend function defined in a member class of a class template is declared by each
 // specialization's member class, and argument-dependent lookup finds it through that class:
@@ -60,19 +62,30 @@ template <class T> struct Q {
 Q<int>::N q;
 Q<long>::N* unused = nullptr;
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   O<int>::N a{1}, b{1};
   O<long>::N c{2};
   static_assert(sizeof(get(c)) == sizeof(long));
-  if (get(a) != 2 || get(c) != 3 || !(a == b) || a != b) return 1;
-  if (O<int>{}.run() != 5) return 2;
-  if (sum({0, 4}) != 6) return 3;
+  checks.fail_if("get", (get(a) != 2 || get(c) != 3 || !(a == b) || a != b) ? true : false);
+  checks.fail_if("o", (O<int>{}.run() != 5) ? true : false);
+  checks.fail_if("sum", (sum({0, 4}) != 6) ? true : false);
   int x = 1, y = 2;
   B<3>::outer::reference rx{&x}, ry{&y};
   swap(rx, ry);
-  if (x != 2 || y != 1) return 4;
+  checks.fail_if("x-value", (x != 2 || y != 1) ? true : false);
   D<int>::N dn;
   P<int*>::N pn;
   P<int>::N en;
-  return touch(dn) == 5 && touch(pn) == 6 && touch(en) == 7 ? 0 : 5;
+  const int final_status = touch(dn) == 5 && touch(pn) == 6 && touch(en) == 7 ? 0 : 5;
+  checks.check("touch", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,7 +1,11 @@
+// CHECKS: ok array-ok
+#include "../coverage-checks.h"
 // [expr.new], [expr.delete]: floating-point objects and arrays, ordinary and placement, as
 // std::vector<double> needs for its elements (#293, #329).
 #include <new>
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   double d = 0;
   float f = 0;
   ::new (static_cast<void*>(&d)) double(1.5);
@@ -19,5 +23,14 @@ int main() {
   delete z;
   const bool array_ok = array[2] == 6.5;
   delete[] array;
-  return ok && array_ok ? 0 : 1;
+  checks.check("ok", bool(ok));
+  checks.check("array-ok", bool(array_ok));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

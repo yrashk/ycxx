@@ -1,3 +1,6 @@
+// CHECKS: copies-1 copies-1-2 copies-11 moves-11 ends-3 n-value-v m-value-v copies-2 ends-6
+// CHECKS: copies-2-2 moves-22 g-value j-value-v l-value-v
+#include "../../coverage-checks.h"
 // #157 [dcl.fct.def.default], [temp.inst]: each specialization of a class template decides what its
 // defaulted special members are, and defines only those that are used.
 // EXIT: 0
@@ -94,53 +97,64 @@ constexpr int boxed() {
 }
 static_assert(boxed() == 4);
 
-int main() {
+using Coverage = ycxx_test::Checks<14>;
+
+static int exercise(Coverage& checks) {
   {
     Box<Tracked> a(Tracked(1), 0);
     copies = moves = ends = 0;
     Box<Tracked> b(a);
-    if (copies != 1 || moves != 0 || b.value.v != 1) return 1;
+    checks.fail_if("copies-1", (copies != 1 || moves != 0 || b.value.v != 1) ? true : false);
     Box<Tracked> c(static_cast<Box<Tracked>&&>(a));
-    if (copies != 1 || moves != 1 || a.value.v != -1 || c.value.v != 1) return 2;
+    checks.fail_if("copies-1-2", (copies != 1 || moves != 1 || a.value.v != -1 || c.value.v != 1) ? true : false);
     c = b;
-    if (copies != 11) return 3;
+    checks.fail_if("copies-11", (copies != 11) ? true : false);
     c = static_cast<Box<Tracked>&&>(b);
-    if (moves != 11 || b.value.v != -1) return 4;
+    checks.fail_if("moves-11", (moves != 11 || b.value.v != -1) ? true : false);
   }
-  if (ends != 3) return 5;
+  checks.fail_if("ends-3", (ends != 3) ? true : false);
 
   Box<MoveOnly> m(MoveOnly(4), 0);
   Box<MoveOnly> n(static_cast<Box<MoveOnly>&&>(m));
-  if (n.value.v != 4 || m.value.v != 0) return 6;
+  checks.fail_if("n-value-v", (n.value.v != 4 || m.value.v != 0) ? true : false);
   m = static_cast<Box<MoveOnly>&&>(n);
-  if (m.value.v != 4) return 7;
+  checks.fail_if("m-value-v", (m.value.v != 4) ? true : false);
 
   copies = moves = ends = 0;
   {
     Pair<int, Tracked> p(1, 2, 3);
     Pair<int, Tracked> q(p);
     Pair<int, Tracked> r(static_cast<Pair<int, Tracked>&&>(q));
-    if (copies != 2 || moves != 2 || r.first != 1 || r.second[1].v != 3 || q.second[0].v != -1) return 8;
+    checks.fail_if("copies-2", (copies != 2 || moves != 2 || r.first != 1 || r.second[1].v != 3 || q.second[0].v != -1) ? true : false);
   }
-  if (ends != 6) return 9;
+  checks.fail_if("ends-6", (ends != 6) ? true : false);
 
   copies = moves = 0;
   Derived<Tracked> d(1, 2);
   moves = 0;
   Derived<Tracked> e(d);
   Derived<Tracked> f(static_cast<Derived<Tracked>&&>(e));
-  if (copies != 2 || moves != 2 || f.value.v != 1 || f.extra.v != 2 || e.extra.v != -1) return 10;
+  checks.fail_if("copies-2-2", (copies != 2 || moves != 2 || f.value.v != 1 || f.extra.v != 2 || e.extra.v != -1) ? true : false);
   f = static_cast<Derived<Tracked>&&>(d);
-  if (moves != 22) return 11;
+  checks.fail_if("moves-22", (moves != 22) ? true : false);
 
   Filled<int> g;
   Filled<int> h = Filled<int>();
-  if (g.value != 7 || h.value != 7 || h.rest != 0) return 12;
+  checks.fail_if("g-value", (g.value != 7 || h.value != 7 || h.rest != 0) ? true : false);
   Filled<Late> i;
   Filled<Late> j(i);
-  if (j.value.v != 8 && j.value.v != 9) return 13;
+  checks.fail_if("j-value-v", (j.value.v != 8 && j.value.v != 9) ? true : false);
   Box<Late> k(Late(5), 0);
   const int before = k.value.v;
   Box<Late> l(k);
-  return l.value.v == before + 1 ? 0 : 14;
+  const int final_status = l.value.v == before + 1 ? 0 : 14;
+  checks.check("l-value-v", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: plain-output substitution numeric-format formatting-specifiers
 // libycxx's <format> and <print>: format strings checked at compile time ([format.fmt.string]/3)
 // and formatted at run time. Needs explicit instantiation (#2394), deduction through
 // `format_string<Args...>` (#2509, #2513, #2518) and constant locals of `std::formatter`

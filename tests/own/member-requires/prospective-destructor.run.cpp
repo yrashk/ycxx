@@ -1,3 +1,5 @@
+// CHECKS: destroyed-0 destroyed-1 destroyed-11 destroyed-111
+#include "../coverage-checks.h"
 // #1417 [class.dtor], [over.match.best.general], [temp.constr.order]: prospective
 // destructors; at the end of the class definition overload resolution selects the
 // destructor, preferring the more constrained satisfied one. Which one ran is observed
@@ -25,14 +27,23 @@ void scope_big() { Res<long long> r{1}; (void)r; }
 void tagged_small() { Tagged<short> t{1}; (void)t; }
 void tagged_big() { Tagged<int> t{1}; (void)t; }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   scope_small();
-  if (destroyed != 0) return 1;
+  checks.fail_if("destroyed-0", (destroyed != 0) ? true : false);
   scope_big();
-  if (destroyed != 1) return 2;
+  checks.fail_if("destroyed-1", (destroyed != 1) ? true : false);
   tagged_small();
-  if (destroyed != 11) return 3;
+  checks.fail_if("destroyed-11", (destroyed != 11) ? true : false);
   tagged_big();
-  if (destroyed != 111) return 4;
+  checks.fail_if("destroyed-111", (destroyed != 111) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

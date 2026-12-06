@@ -6,14 +6,178 @@ under test, so a driver that passes everything, or fails everything, is caught. 
 the parts that need no compiler: markers, the incremental format, sharding, state and selection.
 """
 import json, os, re, runpy, shutil, subprocess, sys, tempfile, unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from . import discover, incremental, kinds, state, toolchain
+from . import discover, incremental, kinds, main as driver, openmp_oracles, state, toolchain
+from .transcript import Run, Transcript
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 FIXTURES = HERE / 'fixtures'
+
+
+class OpenMpExternalOracles(unittest.TestCase):
+    def test_rejections_and_observations_are_distinct_from_passes(self):
+        self.assertEqual(openmp_oracles.verdict(0, 'success', 'run'), 'pass')
+        self.assertEqual(openmp_oracles.verdict(1, 'ct-error', 'compile'), 'rejected')
+        self.assertEqual(openmp_oracles.verdict(0, 'ct-error', 'compile'), 'unexpected-accept')
+        self.assertEqual(openmp_oracles.verdict(1, 'success', 'link'), 'link-fail')
+        self.assertEqual(openmp_oracles.verdict(-11, 'ct-error', 'compile'), 'process-error')
+        self.assertEqual(openmp_oracles.verdict(None, 'success', 'run'), 'timeout')
+
+    def test_vv_host_logging_probe_stays_separate_from_device_tests(self):
+        host = Path('tests/5.1/env_var/test_omp_places_env_numa_domains.c')
+        device = host.with_name('device.c')
+        sources = [(host, 'host hash', 'int main() { OMPVV_TEST_OFFLOADING; }'),
+                   (device, 'device hash', 'int main() { OMPVV_TEST_AND_SET_OFFLOADING(flag); }'),
+                   (openmp_oracles.VV_LINKED_DEVICE_DRIVER, 'driver hash', 'int main() { OMPVV_TEST_OFFLOADING; }')]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(openmp_oracles, 'checked_sources',
+                                                                     return_value=sources):
+            root = Path(tmp)
+            disabled = {case.path: case.deferred for case in openmp_oracles.vv_cases(root)}
+            cases = openmp_oracles.vv_cases(root, include_host_probes=True)
+            enabled = {case.path: case.deferred for case in cases}
+            self.assertEqual(disabled, {host: 'host-with-offload-probe', device: 'device-lane',
+                                        openmp_oracles.VV_LINKED_DEVICE_DRIVER: 'device-lane'})
+            self.assertEqual(enabled, disabled | {host: ''})
+            self.assertEqual(openmp_oracles.environment(cases[0])['OMP_PLACES'], 'numa_domains')
+
+    def test_baseline_only_counts_unconditional_passes_from_the_same_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / 'baseline.json'
+            cases = [openmp_oracles.Example(Path(name), 'hash', 'C++', 'run', 'success', '6.1', (), False)
+                     for name in ('first.cpp', 'conditional.cpp')]
+            rows = [{'path': name, 'sha256': 'hash', 'compilers': {'ycxx': {'verdict': outcome}}}
+                    for name, outcome in (('first.cpp', 'pass'), ('conditional.cpp', 'conditional-pass'))]
+            baseline.write_text(json.dumps({'suite': 'arb', 'upstream_pin': 'pin', 'examples': rows}))
+            self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases), {'first.cpp'})
+            selected = openmp_oracles.select_cases(cases, ['conditional.cpp', 'conditional.cpp'])
+            self.assertEqual(selected, cases[1:])
+            self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, selected), set())
+            with self.assertRaisesRegex(ValueError, 'different ycxx compatibility mode'):
+                openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, compatibility='gcc')
+            with self.assertRaisesRegex(ValueError, 'unknown OpenMP case paths: missing.cpp'):
+                openmp_oracles.select_cases(cases, ['missing.cpp'])
+            with self.assertRaisesRegex(ValueError, 'different OpenMP example sources'):
+                openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases[:1])
+
+    def test_unspecified_example_preserves_source_bytes_and_records_build_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'example.c'
+            source.write_bytes(b'int main() { return 0; }\n')
+            report = root / 'report'
+            report.mkdir()
+            example = openmp_oracles.Example(Path(source.name), '', 'C', 'run', 'unspecified', '6.1', (), False)
+            compiler = toolchain.Compiler('gcc', 'g++')
+            commands = []
+
+            def command(phase, args, **kwargs):
+                commands.append(phase)
+                if phase == 'compile':
+                    adapted = Path(args[-3])
+                    self.assertEqual(adapted.suffix, '.cpp')
+                    self.assertEqual(adapted.read_bytes(), source.read_bytes())
+                return Run(0, '', '', 0)
+
+            with mock.patch.object(Transcript, 'run', side_effect=command):
+                result = openmp_oracles.run_example(example, root, compiler, 5, report, (), None)
+            self.assertEqual(commands, ['compile', 'link'])
+            self.assertEqual(result['verdict'], 'observed')
+            self.assertEqual(result['exit_status'], {'compile': 0, 'link': 0})
+
+
+class NamedRuntimeChecks(unittest.TestCase):
+    def test_execution_reports_checks_blocked_by_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'group.run.cpp'
+            test = discover.Test('own/group.run.cpp', path, 'own', 'run', {'CHECKS': ['first second']})
+            cut = mock.Mock(name='compiler')
+            cut.name, cut.xfail = 'ycxx', {}
+            ctx = kinds.Ctx(REPO, cut, {}, 'clang', Path(tmp) / 'work', 60)
+            results = {}
+            with mock.patch.object(kinds, 'run_run', side_effect=kinds.Failed('did not compile')):
+                code, output, _ = kinds.execute(test, ctx, named_results=results)
+            self.assertEqual(code, 'FAIL')
+            self.assertEqual(results, {'first': 'NOTRUN', 'second': 'NOTRUN'})
+            self.assertIn('YCXX-CHECK second NOTRUN', output)
+
+    def test_reported_checks_are_independent_of_stdout(self):
+        test = discover.Test('own/group.run.cpp', Path('own/group.run.cpp'), 'own', 'run',
+                             {'CHECKS': ['first second'], 'STDOUT': ['normal output']})
+        results = {}
+        kinds.verify_run(test, Transcript(), 0,
+                         'YCXX-CHECK first PASS\nnormal output\nYCXX-CHECK second PASS\n', results)
+        self.assertEqual(results, {'first': 'PASS', 'second': 'PASS'})
+        with self.assertRaisesRegex(kinds.Failed, 'named checks failed: second'):
+            kinds.verify_run(test, Transcript(), 0,
+                             'YCXX-CHECK first PASS\nnormal output\nYCXX-CHECK second FAIL\n', results)
+        self.assertEqual(results, {'first': 'PASS', 'second': 'FAIL'})
+
+    def test_missing_duplicate_and_unknown_results_fail_closed(self):
+        test = discover.Test('own/group.run.cpp', Path('own/group.run.cpp'), 'own', 'run',
+                             {'CHECKS': ['first second']})
+        for output, error in (
+                ('YCXX-CHECK first PASS\n', 'missing named checks: second'),
+                ('YCXX-CHECK first PASS\nYCXX-CHECK first FAIL\n', 'repeated named check'),
+                ('YCXX-CHECK extra PASS\n', 'invalid or repeated named check')):
+            with self.subTest(output=output), self.assertRaisesRegex(kinds.Unresolved, error):
+                kinds.verify_run(test, Transcript(), 0, output)
+        results = {}
+        with self.assertRaises(kinds.Failed):
+            kinds.verify_run(test, Transcript(), 1, 'YCXX-CHECK first FAIL\n', results)
+        self.assertEqual(results, {'first': 'FAIL'})
+
+    def test_stdout_groups_preserve_later_results_and_extra_lines_fail(self):
+        test = discover.Test('own/group.run.cpp', Path('own/group.run.cpp'), 'own', 'run',
+                             {'STDOUT-CHECKS': ['phase-one*2 phase-two'], 'STDOUT': ['a', 'b', 'c']})
+        results = {}
+        with self.assertRaisesRegex(kinds.Failed, 'named checks failed: phase-one'):
+            kinds.verify_run(test, Transcript(), 0, 'a\nwrong\nc\n', results)
+        self.assertEqual(results, {'phase-one': 'FAIL', 'phase-two': 'PASS'})
+        with self.assertRaisesRegex(kinds.Failed, 'stdout differs'):
+            kinds.verify_run(test, Transcript(), 0, 'a\nb\nc\nextra\n')
+        test.directives['STDOUT-CHECKS'] = ['phase-one phase-two']
+        with self.assertRaisesRegex(kinds.Unresolved, 'line counts'):
+            kinds.verify_run(test, Transcript(), 0, 'a\nb\nc\n')
+
+    def test_host_specific_checks_and_expected_failures_keep_other_results(self):
+        test = discover.Test('own/group.run.cpp', Path('own/group.run.cpp'), 'own', 'run', {
+            'CHECKS': ['common aligned@x86_64'],
+            'CHECK-XFAIL': ['aligned ycxx@linux-x86_64 #2712 alignment gap'],
+        })
+        results = {}
+        common = 'YCXX-CHECK common PASS\n'
+        kinds.verify_run(test, Transcript(), 0, common, results, host='darwin-arm64')
+        self.assertEqual(results, {'common': 'PASS'})
+        kinds.verify_run(test, Transcript(), 1, common + 'YCXX-CHECK aligned FAIL\n',
+                         results, host='linux-x86_64')
+        self.assertEqual(results, {'common': 'PASS', 'aligned': 'XFAIL'})
+        with self.assertRaisesRegex(kinds.Failed, 'named checks unexpectedly passed: aligned'):
+            kinds.verify_run(test, Transcript(), 0, common + 'YCXX-CHECK aligned PASS\n',
+                             results, host='linux-x86_64')
+        self.assertEqual(results['aligned'], 'XPASS')
+        with self.assertRaisesRegex(kinds.Unresolved, 'missing named checks: aligned'):
+            kinds.verify_run(test, Transcript(), 1, common, host='linux-x86_64')
+        with self.assertRaisesRegex(kinds.Failed, 'exit status 2'):
+            kinds.verify_run(test, Transcript(), 2, common + 'YCXX-CHECK aligned FAIL\n', host='linux-x86_64')
+
+    def test_exit_check_observes_termination_independently(self):
+        test = discover.Test('own/group.run.cpp', Path('own/group.run.cpp'), 'own', 'run', {
+            'CHECKS': ['matched terminates'], 'EXIT-CHECK': ['terminates'], 'EXIT': ['42'],
+        })
+        results = {}
+        printed = 'YCXX-CHECK matched PASS\n'
+        kinds.verify_run(test, Transcript(), 42, printed, results)
+        self.assertEqual(results, {'matched': 'PASS', 'terminates': 'PASS'})
+        with self.assertRaisesRegex(kinds.Failed, 'named checks failed: terminates'):
+            kinds.verify_run(test, Transcript(), 2, printed, results)
+        self.assertEqual(results, {'matched': 'PASS', 'terminates': 'FAIL'})
+        with self.assertRaisesRegex(kinds.Unresolved, 'repeated named check'):
+            kinds.verify_run(test, Transcript(), 42, printed + 'YCXX-CHECK terminates PASS\n')
 
 
 class Fixtures(unittest.TestCase):
@@ -153,6 +317,58 @@ class Fixtures(unittest.TestCase):
                     test = check('PASS')
                     self.assertEqual(state.affected(['tests/draft/textual.h'], [test])[0], [test])
                     reject.rename(primary)
+
+    def test_draft_units_locate_deferred_errors_in_the_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()  # the driver names resolved paths: macOS's /var is /private/var
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.reject.cpp'
+            provider = chapter / 'provider.cpp'
+            importer = chapter / 'importer.cpp'
+            units = '// DRAFT-UNIT: provider.cpp Fixture\n// DRAFT-UNIT: importer.cpp\n'
+            deferred = '// DRAFT-DIAGNOSTICS: importer.cpp provider.cpp\n'
+            source = 'export module Fixture;\nexport template<class T> void call(T t) { t.missing(); }'
+            for name in toolchain.ORACLES:
+                compiler = self.compilers[name]
+                if not compiler.available:
+                    continue
+                ctx = kinds.Ctx(REPO, compiler, self.compilers, 'clang', self.ctx.work, self.ctx.timeout)
+
+                def check(want):
+                    test, = discover.discover(root)
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, want, output)
+                    return output
+
+                with self.subTest(compiler=name):
+                    primary.write_text(units + deferred)
+                    provider.write_text(source + ' //! error\n')
+                    importer.write_text('import Fixture;\nvoid use() { call(0); }\n')
+                    output = check('PASS')
+                    self.assertIn('0 error location(s) expected, 0 error(s) reported', output)
+                    self.assertIn('1 error location(s) expected, 1 error(s) reported', output)
+
+                    provider.write_text(source + '\n//! error\n')
+                    output = check('FAIL')
+                    self.assertIn(f'expected an error at {provider}:3', output)
+                    self.assertIn(f'unexpected error at {provider}:2', output)
+
+                    provider.write_text(source + ' //! error\n')
+                    importer.write_text('import Fixture;\nint x = missing;\n')
+                    output = check('FAIL')
+                    self.assertIn(f'expected an error at {provider}:2', output)
+                    self.assertIn(f'unexpected error at {importer}:2', output)
+
+                    provider.write_text('export module Fixture;\nint x = missing; //! error\n')
+                    self.assertIn(f'provider.cpp: unexpected error at {provider}:2', check('FAIL'))
+
+                    primary.write_text(units + '// DRAFT-DIAGNOSTICS: provider.cpp importer.cpp\n')
+                    self.assertIn('an earlier DRAFT-UNIT', check('UNRESOLVED'))
+                    primary.write_text(units + deferred + deferred)
+                    self.assertIn('more than one step', check('UNRESOLVED'))
+                    primary.write_text(deferred)
+                    self.assertIn('needs an ordered reject test', check('UNRESOLVED'))
 
     def test_preprocess_expectations_use_tokens_and_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -339,6 +555,36 @@ endif()
 
         self.assertIn('#1', example_with('int a; // error at #1').skip)
         self.assertIn('#1', example_with('int a; // #1\nint b; // #1\nint c; // error at #1').skip)
+
+    def test_draft_generator_routes_deferred_errors(self):
+        extractor = runpy.run_path(str(REPO / 'tools' / 'draft-examples'))
+        example = extractor['Example']('basic.link', 'basic', 1, 1, 'fixture.tex', 1)
+        example.blocks.extend([
+            ('codeblocktu', '', ['export module Fixture;', 'export int value;']),
+            ('codeblocktu', '', ['import Fixture;']),
+        ])
+        first, second = f'{example.id}.unit-1.cpp', f'{example.id}.unit-2.cpp'
+        provider = {'blocks': [1], 'module': 'Fixture', 'errors': [2]}
+        importer = {'blocks': [2], 'diagnostics_from': [1]}
+
+        def generate(*units):
+            return extractor['case_artifacts'](example, {'translation_units': units})
+
+        kind, directives, _, files = generate(provider, importer)
+        self.assertEqual(kind, 'reject')
+        self.assertIn(f'// DRAFT-DIAGNOSTICS: {second} {first}', directives)
+        self.assertIn('export int value; //! error', files[first])
+        self.assertNotIn('//! error', files[second])
+        with self.assertRaisesRegex(ValueError, 'earlier translation unit'):
+            generate(provider, {**importer, 'diagnostics_from': [2]})
+        with self.assertRaisesRegex(ValueError, 'already assigned'):
+            generate(provider, {**importer, 'diagnostics_from': [1, 1]})
+        fixture = 'fixture.cpp'
+        units = [provider, {'blocks': [2]}, {'fixture': fixture, 'diagnostics_from': [1]}]
+        _, directives, _, _ = extractor['case_artifacts'](example, {
+            'translation_units': units, 'files': {fixture: 'import Fixture;\n'},
+        })
+        self.assertIn(f'// DRAFT-DIAGNOSTICS: {fixture} {first}', directives)
 
     def test_markers(self):
         text = 'a //! error\n//! error@+1:5\nb\nc //! error@1 //! error@-1:2\n'
@@ -632,6 +878,40 @@ endif()
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('L2 `load`: the x86_64 back end handles it and aarch64 does not', result.stderr)
 
+    def test_report_records_rebuilt_compiler_version(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            tests = root / 'tests'
+            (tests / 'draft').mkdir(parents=True)
+            (tests / 'draft' / 'identity.accept.cpp').write_text('int value;\n')
+            (tests / 'features').mkdir()
+            (tests / 'features' / 'ycxx.txt').write_text('syntax\n')
+
+            compiler = root / 'build' / 'bin' / 'ycxx'
+            compiler.parent.mkdir(parents=True)
+            compiler.write_text('#!/bin/sh\n[ "$1" = --version ] || exit 1\n'
+                                'echo "ycxx 0.0.1 (git 111111111, 2026-12-05)"\n')
+            compiler.chmod(0o700)
+            current = 'ycxx 0.0.1 (git 222222222, 2026-12-05)'
+            replacement = root / 'replacement'
+            replacement.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then\n  echo "{current}"\nfi\n')
+            replacement.chmod(0o700)
+            build = root / 'tools' / 'build'
+            build.parent.mkdir()
+            build.write_text('#!/bin/sh\nmv replacement build/bin/ycxx\n')
+            build.chmod(0o700)
+
+            env = {'PATH': os.defpath, 'YCXX_TOOLCHAINS': str(root / 'toolchains')}
+            report_path = root / 'build' / 'test-logs' / 'report.json'
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.multiple(driver, REPO=root, TESTS=tests):
+                for stages in (('build', 'core'), ('core',)):
+                    with self.subTest(stages=stages), redirect_stdout(StringIO()) as output:
+                        status = driver.main(['--no-state', '--no-unsupported', '-j', '1', *stages, 'draft/identity'])
+                        self.assertEqual(status, 0, output.getvalue())
+                        report = json.loads(report_path.read_text())
+                        self.assertEqual(report['counts'], {'PASS': 1})
+                        self.assertEqual(report['meta']['ycxx'], f'{compiler}: {current}')
+
     def test_path_filter_skips_build_and_skip_xfail(self):
         with tempfile.TemporaryDirectory() as d:
             p = subprocess.run([sys.executable, str(REPO / 'tools' / 'test'), '--list', '--cxx', 'clang',
@@ -649,6 +929,61 @@ endif()
             full_ids = [l.split('\t')[0] for l in full.stdout.splitlines() if l and not l.startswith('#')]
             skip_ids = [l.split('\t')[0] for l in skipped.stdout.splitlines() if l and not l.startswith('#')]
             self.assertLess(len(skip_ids), len(full_ids))
+
+
+class DiagnosticInventory(unittest.TestCase):
+    def test_tracks_error_routes_with_source_coordinates(self):
+        scan = runpy.run_path(str(REPO / 'tools/diagnostics/inventory'))
+        sources = dict.fromkeys(scan['CATALOGS'], '')
+        sources['src/pp/pp.cppm'] = (
+            '  static std::string errors(const Value& v) { return v.error_details; }\n'
+            '  std::format_to(std::back_inserter(result.region.error_details), "here: ");\n'
+            '  result.region.error_details += text;\n'
+            '  // static std::string errors(const Value& v);\n'
+            '  auto example = R"(static std::string errors(const Value& v);)";\n'
+        )
+        sources['src/parse/parse.cppm'] = '    std::println(err, "error: {}", text);\n'
+        sources['src/client/client.cppm'] = '    shared.notes.push_back(text);\n'
+        sources['src/client/compile.cppm'] = '  std::format_to(std::back_inserter(d.err), "error: {}", text);\n'
+        sources['src/project_build/project.cppm'] = (
+            '  return {.exit_status = 1, .err = reason};\n'
+            '  event.errors = publication.error();\n'
+            '  if (event.errors == other.errors) return;\n'
+        )
+        found = [row[:4] for row in scan['inventory'](sources)]
+        self.assertEqual(found, [
+            ('src/client/client.cppm', 1, 5, 'queued-client-note'),
+            ('src/client/compile.cppm', 1, 3, 'direct-error-buffer'),
+            ('src/parse/parse.cppm', 1, 5, 'diagnostic-stream'),
+            ('src/pp/pp.cppm', 1, 3, 'trace-error-callback'),
+            ('src/pp/pp.cppm', 2, 3, 'direct-error-buffer'),
+            ('src/pp/pp.cppm', 3, 3, 'direct-error-buffer'),
+            ('src/project_build/project.cppm', 1, 29, 'direct-error-buffer'),
+            ('src/project_build/project.cppm', 2, 3, 'trace-event-error'),
+        ])
+
+
+    def test_tracks_worker_startup_in_scoped_sources(self):
+        scan = runpy.run_path(str(REPO / 'tools/diagnostics/inventory'))
+        sources = dict.fromkeys(scan['CATALOGS'], '')
+        sources['src/client/client.cppm'] = (
+            '  exec::start_worker([] {});\n'
+            '  std::jthread interactive([&] {});\n'
+            '  // std::thread follower([] {});\n'
+            '  auto example = "std::jthread misleading([] {})";\n'
+        )
+        sources['src/daemon/server.cppm'] = '  engine::Pool pool(options);\n'
+        sources['src/daemon/watch_linux.cppm'] = '    auto worker = std::thread{[&] {}};\n'
+        sources['src/parse/parser.cppm'] = '  std::thread outside([] {});\n'
+        sources['src/project_build/project.cppm'] = '  auto pool = std::make_unique<engine::Pool>(options);\n'
+        found = [row[:3] for row in scan['inventory'](sources) if row[3] == 'worker-startup']
+        self.assertEqual(found, [
+            ('src/client/client.cppm', 1, 3),
+            ('src/client/client.cppm', 2, 3),
+            ('src/daemon/server.cppm', 1, 3),
+            ('src/daemon/watch_linux.cppm', 1, 19),
+            ('src/project_build/project.cppm', 1, 15),
+        ])
 
 
 class DiagnosticAudit(unittest.TestCase):

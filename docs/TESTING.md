@@ -63,6 +63,54 @@ the test files because most are generated. A row can use `<test id>@<host> <reas
 one host, with the same host names as `ycxx.txt`. An XPASS fails the run, so remove the row when
 ycxx passes the test on the specified host. A crash is never expected.
 
+### Published OpenMP examples
+
+Run the [OpenMP ARB Examples v6.1](https://github.com/OpenMP/Examples/tree/v6.1) host corpus
+from a separate checkout or an extracted archive. The driver verifies the source bytes against
+the pinned revision `c9c948358f345ec9597879b86345f1085ec7fba5`.
+
+```sh
+tools/test --openmp-arb /path/to/Examples --list
+tools/test --openmp-arb /path/to/Examples --require-oracles -j 4
+tools/test --openmp-arb /path/to/Examples --daemon --require-oracles -j 4
+```
+
+Use `--openmp-vv /path/to/OpenMP_VV` to run the host cases in the independent
+[OpenMP Validation and Verification suite](https://github.com/OpenMP-Validation-and-Verification/OpenMP_VV),
+pinned to `5997507973e2963cf38d1b2a9685e1cb52a08502`. The report also lists the suite's
+device cases and supporting C/C++ files. A test that returns the suite's skip code records a skip.
+
+Each report records the upstream language, operation and expected outcome for every C or C++
+example. C examples use the original bytes under a temporary C++ filename so all three compilers
+exercise the same C++ language mode. The driver compiles to an object, links when required,
+and runs executables tagged `run` with a specified outcome. It honors upstream `OMP_*` settings
+and records the command transcript and status for each attempted phase. Device and view-only
+examples are visible in the report. Device execution belongs to the offload lane.
+
+The report lists positive passes, negative rejections, unspecified or runtime-error observations,
+and `_OPENMP`-conditional passes separately. A negative rejection records that a diagnostic
+occurred. The independent named fixtures check the intended diagnostic location and runtime
+behavior. Reports are written under `build/test-logs/openmp-arb-*` and `build/test-logs/openmp-vv-*`.
+Supply `--openmp-baseline /path/to/report.json` to fail if a previously passing ycxx case
+regresses. Baselines use the same suite revision and source digests. Without a baseline the
+command reports the current coverage, including observations of unsupported features.
+For a focused run, repeat `--openmp-case` with exact suite-relative paths. A focused run can
+use a full-suite baseline or a baseline covering the same selection. The report counts positive
+cases passing on both reference compilers and cases passing on each reference alone.
+Use `--openmp-compat gcc` or `--openmp-compat clang` to run ycxx in that compatibility
+mode. When supplying a baseline for such a run, use a report from the same mode.
+OpenMP VV host cases that invoke only the harness's offload logging probe appear as
+`host-with-offload-probe`. Add `--openmp-vv-host-probes` to include their original source
+and harness in a run with `OMP_TARGET_OFFLOAD=disabled`. The probe itself still compiles
+and executes an OpenMP `target` region on the host. Use the same setting in a baseline.
+The runner follows VV's `test_<omp_variable>_env_<value>` filename convention for cases
+that set an OpenMP environment variable.
+
+```sh
+tools/test --openmp-arb /path/to/Examples --require-oracles \
+  --openmp-case synchronization/sources/barrier_regions.1.c
+```
+
 ### Another target
 
 The host names (`darwin-arm64`, `linux-x86_64`, `linux-arm64`) are those of the machine ycxx
@@ -226,10 +274,44 @@ or reject test with any warning marker must get warnings exactly at its warning 
   file lists the units and reports their one shared result. List a sibling `.h` with
   `@include` for a textual header or `@header` for a user header unit built before its importer.
   Textual headers are checked through their including source file.
+- `DRAFT-DIAGNOSTICS: importer.cpp provider.cpp` assigns the provider's `//! error` markers
+  to the importer's compile step in an ordered reject test. Both files must be listed as
+  `DRAFT-UNIT`s, with the provider first. The diagnostics must name the provider's original
+  source locations. A generated case can set `diagnostics_from = [2]` on the reporting unit
+  to use markers from the second translation unit in its ordered list.
 - Proposal tests: with `FLAGS: -fproposal=<list>`, an oracle compiles the output of
   `ycxx rewrite --keep-lines` (which keeps lines and names the test in `#line` directives) with
   `-I` the support headers, and GCC also gets `-freflection` (docs/design/p2688-match.md).
 - Run tests: `EXIT: 3` (default 0); `STDOUT: line` (repeatable), or a `<test>.stdout` file.
+  When one executable tests multiple behaviors, give each independent observation a name.
+  Use `CHECKS: first second` for an executable that reports those observations on
+  lines `YCXX-CHECK first PASS` or `YCXX-CHECK first FAIL`. Declare each name once.
+  `tests/own/coverage-checks.h` buffers these results so output cannot affect the checks.
+  `tools/test` enables this output with `-DYCXX_TEST_REPORT_CHECKS=1`. Direct freestanding
+  runs still enforce the program's exit verdict without needing a stdout library.
+  For an existing stdout comparison, `STDOUT-CHECKS: setup*2 result` assigns its first
+  two expected lines to `setup` and the third to `result`. The complete stdout and exit
+  status still have to match. Each program builds and runs once per measurement.
+  Keep independent observations running after a mismatch. A check that protects a later
+  dereference or another unsafe step may stop that step. The driver reports any declared
+  checks it never reaches as `NOTRUN`.
+  A feature-map entry for the test path includes all named checks. Add `#check-name`
+  to select one observation for a particular feature.
+  On hosts where the program is expected to fail, the map records a single XFAIL for the
+  program. Its individual checks may not be reached.
+  Append `@host` or `@architecture` to a `CHECKS` name for an observation compiled only
+  on that host or architecture. Emit the plain name from the executable.
+  `CHECK-XFAIL: check-name ycxx@linux-x86_64 #123 reason` records an expected failure for
+  one observation and keeps the other results. A missing or unexpectedly passing check
+  still fails the test. Use an exit status of 1 when a named observation fails.
+  When termination is itself an observation, `EXIT-CHECK: check-name` uses the process
+  status for that declared name. The fixture emits its other results before terminating.
+  Named checks without feature attribution count towards the overall case inventory.
+  CI builds that inventory from the suite's `report.json` files. Use
+  `tools/feature-map/feature-map measure --test-report report.json` to reuse a complete,
+  clean run from the same revision, repeating the option for each shard.
+  Run `tools/feature-map/feature-map groups` to survey the suite's named checks, stdout
+  snapshots, numbered return values and feature-map attribution.
   `PEER: name.cpp` (repeatable): the oracle Clang compiles `name.cpp`, next to the test and not a
   test itself, to an object linked with the test: a mixed-object ABI test (DECISIONS §5.4). The
   peer can call back into the test's functions. `PEER-WITH: apple-clang` compiles the peers with

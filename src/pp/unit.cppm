@@ -1245,6 +1245,7 @@ private:
       else mark_once(f.file);
       return;
     }
+    expand_openmp_pragma(f, toks);
     Passthrough p{static_cast<u32>(f.out.tokens.size()), {}};
     p.tokens.push_back(PTok{Tok{Tk::hash, tok_flag::line_start, 0}, op.loc, false});
     p.tokens.push_back(PTok{Tok{Tk::identifier, 0, s_->spellings.name("pragma")}, op.loc, false});
@@ -1493,7 +1494,8 @@ private:
       report(f, d, lex::LexDiag::cond_empty);
       return false;
     }
-    Condition c(toks, s_->spellings, s_->config.target->char_signed, [&](const PTok& at, lex::LexDiag k) { report(f, at, k); });
+    Condition c(toks, s_->spellings, s_->config.target->char_signed,
+                [&](const PTok& at, lex::LexDiag k, u64 a, u64 b) { report(f, at, k, a, b); });
     return c.run().value_or(false);
   }
 
@@ -1770,7 +1772,7 @@ private:
           argument = with_operators;
         }
         Condition expression(argument, s_->spellings, s_->config.target->char_signed,
-                             [&](const PTok& token, lex::LexDiag k) { report(f, token, k); });
+                             [&](const PTok& token, lex::LexDiag k, u64 a, u64 b) { report(f, token, k, a, b); });
         auto value = expression.value();
         if (!value) return std::nullopt;
         if (!value->uns && static_cast<std::int64_t>(value->bits) < 0) {
@@ -2087,12 +2089,21 @@ private:
       extra_tokens(f, line, 1);
       return;
     }
+    expand_openmp_pragma(f, line);
     Passthrough p{static_cast<u32>(f.out.tokens.size()), {}};
     p.tokens.push_back(hash);
     p.tokens.push_back(word);
     p.tokens.back().tok.flags &= u8(~tok_flag::space_before);  // `#pragma`, as Clang prints it
     p.tokens.insert(p.tokens.end(), line.begin(), line.end());
     f.out.passthrough.push_back(std::move(p));
+  }
+
+  // OpenMP 6.1 §5.1 expands the directive specification while preserving the `omp` introducer.
+  void expand_openmp_pragma(Frame& f, std::vector<PTok>& line) {
+    if (!s_->config.openmp || line.empty() || !is_name(line.front(), "omp")) return;
+    auto expanded = expand_line(f, std::vector<PTok>(line.begin() + 1, line.end()));
+    line.resize(1);
+    line.insert(line.end(), expanded.begin(), expanded.end());
   }
 
   // [cpp.include]

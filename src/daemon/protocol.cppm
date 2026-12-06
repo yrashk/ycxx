@@ -5,6 +5,7 @@
 export module ycxx.daemon:protocol;
 
 import std;
+import ycxx.build.project;
 import ycxx.engine;
 import ycxx.compile;
 import ycxx.pipeline;
@@ -14,8 +15,8 @@ import :posix;
 export namespace ycxx::daemon {
 
 enum class Kind : std::uint16_t { hello = 1, welcome, compile, done, status, status_reply, shutdown, bye, lsp, refused, trace, watch,
-                                  await_change, changed, watching, project_build, project_build_done };
-inline constexpr Kind last_kind = Kind::project_build_done;
+                                  await_change, changed, watching, project_build, project_build_done, project_build_progress };
+inline constexpr Kind last_kind = Kind::project_build_progress;
 
 struct Hello {
   std::uint64_t build_hash = 0;
@@ -99,6 +100,11 @@ struct ProjectBuildRequest {
   // The invoking client's PATH. An empty value is one component relative to cwd.
   std::optional<std::string> tool_path = std::nullopt;
   std::optional<std::string> target_triple = std::nullopt;  // canonical explicit target, or the host default
+  bool dry_run = false;
+  bool progress = false;
+};
+struct ProjectBuildProgress {
+  build::BuildPhase phase = build::BuildPhase::checking;
 };
 struct ProjectBuildDone {
   int status = 0;
@@ -107,7 +113,11 @@ struct ProjectBuildDone {
   std::size_t actions_executed = 0;
   std::uint64_t started_at = 0;
   std::optional<WatchedProject> watched_project = std::nullopt;
-  std::optional<pipeline::Message> failure_diagnostic = std::nullopt;
+  std::optional<pipeline::Message> planning_diagnostic = std::nullopt;
+  std::optional<pipeline::Message> execution_diagnostic = std::nullopt;
+  bool queries_executed = false;
+  bool outputs_published = false;
+  std::string preview = {};
 };
 struct StatusRequest {};
 struct ShutdownRequest {};
@@ -172,6 +182,7 @@ inline constexpr Fp128 schema_hash = [] {
   engine::fold_schema<TraceBatch>(h);
   engine::fold_schema<ProjectBuildRequest>(h);
   engine::fold_schema<ProjectBuildDone>(h);
+  engine::fold_schema<ProjectBuildProgress>(h);
   engine::fold_schema<WatchRequest>(h);
   engine::fold_schema<AwaitChange>(h);
   engine::fold_schema<Changed>(h);

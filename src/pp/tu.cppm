@@ -237,14 +237,16 @@ namespace detail {
 // Record pragmas that can affect ABI facts without applying them. For packing, unknown
 // extensions can affect both the current setting and the saved settings. An explicit reset
 // establishes the default again.
-class AbiPragmas {
+class Pragmas {
  public:
-  AbiPragmas(Session& s, const Flat& flat, Region& region) : s_(&s), flat_(&flat), region_(&region) {}
+  Pragmas(Session& s, const Flat& flat, Region& region) : s_(&s), flat_(&flat), region_(&region) {}
 
-  void advance(std::size_t i) {
+  void advance(std::size_t i, auto&& emit_openmp) {
     while (next_ < flat_->passthrough.size() && flat_->passthrough[next_].first <= i) {
       const auto& line = flat_->passthrough[next_++].second;
       auto at = u32(region_->tokens.size());
+      if (region_->openmp && line.size() >= 3 && name(line[2], "omp"))
+        emit_openmp(i, line.front().loc, std::span(line).subspan(3));
       if (!region_->first_visibility_pragma && line.size() >= 4 && name(line[2], "GCC") && name(line[3], "visibility"))
         region_->first_visibility_pragma = at;
       if (line.size() >= 4 && name(line[2], "clang") && name(line[3], "attribute"))
@@ -334,6 +336,7 @@ using diagnostics::line_starts;
 Preprocessed to_region(Session& s, const Flat& flat) {
   Preprocessed out;
   Region& r = out.region;
+  r.openmp = s.config.openmp;
   lex::Tables tables;
   // Diagnostics keep their place: those of phase 4 before the token they precede, those of
   // phases 5 and 6 at their token.
@@ -370,14 +373,15 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   std::map<u32, u32> presumed_files;
   std::size_t next_delta = 0;
   Flat::LineDelta adjustment{};
-  auto emit = [&](Tok t, std::size_t i) {
+  auto emit = [&](Tok t, std::size_t i, std::optional<TokLoc> site = std::nullopt) {
     t.flags &= u8(tok_flag::line_start | tok_flag::space_before | tok_flag::alt | tok_flag::continued | tok_flag::directive);
+    const TokLoc location = site ? *site : pp[i].loc;
     r.tokens.push_back(t);
-    r.locs.push_back(pp[i].loc);
+    r.locs.push_back(location);
     if (!flat.has_line_builtin && !flat.has_location_builtin) return;
     while (next_delta < flat.line_deltas.size() && flat.line_deltas[next_delta].at <= i)
       adjustment = flat.line_deltas[next_delta++];
-    const TokLoc at = detail::source_line_site(flat.expansions, pp[i].loc, s.config.compatibility);
+    const TokLoc at = detail::source_line_site(flat.expansions, location, s.config.compatibility);
     auto [entry, inserted] = physical_lines.try_emplace(at.file);
     if (inserted) {
       const Files::Content* content = s.files.content(flat.files[at.file]);
@@ -392,16 +396,31 @@ Preprocessed to_region(Session& s, const Flat& flat) {
       r.presumed_sites.push_back({file->second, at.offset - entry->second[line - 1] + 1});
     }
   };
-  detail::AbiPragmas pragmas(s, flat, r);
+  auto emit_openmp = [&](std::size_t i, TokLoc site, std::span<const PTok> line) {
+    const u32 index = static_cast<u32>(r.openmp_directives.size());
+    auto& tokens = r.openmp_directives.emplace_back();
+    auto& locations = r.openmp_locs.emplace_back();
+    tokens.reserve(line.size());
+    locations.reserve(line.size());
+    for (const PTok& token : line) {
+      tokens.push_back({token.tok.kind, std::string(spelling(token.tok, s.spellings))});
+      locations.push_back(token.loc);
+    }
+    emit(Tok{Tk::omp_directive, tok_flag::line_start, index}, i, site);
+  };
+  detail::Pragmas pragmas(s, flat, r);
   std::array<std::optional<u32>, 256> byte_literals;
   for (std::size_t i = 0; i < pp.size(); ++i) {
-    pragmas.advance(i);
+    pragmas.advance(i, emit_openmp);
     const PTok& p = pp[i];
     Tok tok = p.tok;
     switch (tok.kind) {
     case Tk::identifier: {
       std::string_view name = s.spellings.name(tok.payload);
-      if (auto k = lex::keyword(name)) tok = Tok{*k, tok.flags, 0};
+      const auto keyword = lex::keyword(name);
+      const bool unavailable_float_type = s.config.compatibility == ast::Compatibility::clang &&
+                                          (keyword == Tk::kw__Float32 || keyword == Tk::kw__Float64);
+      if (keyword && !unavailable_float_type) tok = Tok{*keyword, tok.flags, 0};
       else tok.payload = tables.name(name);
       // `throw ( )` is C++17's empty dynamic exception specification, `noexcept(true)`
       // ([diff.cpp17.except]), which GNU headers still write (glibc's <math.h>) and GCC and Clang
@@ -410,6 +429,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
       if (tok.kind == Tk::kw_throw && i + 2 < pp.size() && pp[i + 1].tok.kind == Tk::l_paren &&
           pp[i + 2].tok.kind == Tk::r_paren) {
         emit(Tok{Tk::kw_noexcept, tok.flags, 0}, i);
+        if (r.openmp) pragmas.advance(i + 2, emit_openmp);
         i += 2;
         break;
       }
@@ -456,7 +476,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
         report_at(i + k)(offset, d, a, b);
       });
       for (std::size_t k = i; k <= j; ++k) {
-        pragmas.advance(k);
+        pragmas.advance(k, emit_openmp);
         Tok t = pp[k].tok;
         t.payload = ids[k - i];
         if (k > i) t.flags |= tok_flag::continued;
@@ -480,6 +500,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     default: emit(tok, i); break;
     }
   }
+  if (r.openmp) pragmas.advance(pp.size(), emit_openmp);
   pragmas.finish();
   const Files::Content* main = s.files.content(flat.main);
   r.tokens.push_back(Tok{Tk::eof, tok_flag::line_start, 0});

@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: direct-buffer-format concatenated-formats numeric-buffer-format
 // A block-scope array passed through a C ellipsis decays to a pointer ([expr.call]/12,
 // [conv.array]); Apple arm64 passes it on the stack (#189). The arrays are intact afterwards.
 // STDOUT: hi

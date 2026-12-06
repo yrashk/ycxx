@@ -196,6 +196,12 @@ public:
           templ = *member;
         }
       }
+      // Arguments with an expansion for a parameter that is not a pack are matched now (#2577).
+      if (unmatched_arguments(rec.args)) {
+        auto t2 = apply_template(templ, *args);
+        if (!t2) return std::nullopt;
+        return types().add_cv(*t2, cv);
+      }
       return types().add_cv(types().class_type(specialize_class(templ, *args)), cv);
     }
     case TypeKind::dep_name: {
@@ -308,7 +314,19 @@ public:
       }
       if (trailing_return) ret = return_type();
       if (!ret) return std::nullopt;
-      return types().function(*ret, ps, r.variadic, r.linkage, r.fn_cv, r.fn_ref, r.fn_noexcept);
+      bool nonthrowing = r.fn_noexcept;
+      ConstId parameter = r.fn_noexcept_parameter;
+      if (parameter != ConstId::none) {
+        auto value = substitute_value(parameter, b);
+        if (!value) return std::nullopt;
+        if (ins().values.is<ast::VInt>(*value)) {
+          nonthrowing = ast::int_bits(ins(), *value).lo != 0;
+          parameter = ConstId::none;
+        } else {
+          parameter = *value;
+        }
+      }
+      return types().function(*ret, ps, r.variadic, r.linkage, r.fn_cv, r.fn_ref, nonthrowing, parameter);
     }
     case TypeKind::dep_spec: {
       // `TT<args>`: the specialization of TT's argument for the substituted arguments, or the
@@ -657,10 +675,13 @@ public:
   }
 
   // `!…!v` over a dependent variable-template-id or concept-id ([temp.dep.constexpr]/2).
-  std::optional<ConstId> negated_variable_value(ConstId v, std::size_t negations)
+  // `structural`: only an operand that substitution can rebuild. Without it, any dependent
+  // variable template-id or concept-id, as the bare one is kept (#2646).
+  std::optional<ConstId> negated_variable_value(ConstId v, std::size_t negations, bool structural = true)
     pre(negations != 0)
   {
-    if (!(ins().values.is<ast::VDepVariable>(v) || ins().values.is<ast::VDepConcept>(v)) || !structural_value(v))
+    if (!(ins().values.is<ast::VDepVariable>(v) || ins().values.is<ast::VDepConcept>(v)) ||
+        (structural && !structural_value(v)))
       return std::nullopt;
     for (std::size_t i = 0; i < negations; ++i) v = logical_not_value(v);
     return v;
@@ -985,7 +1006,8 @@ public:
     case TypeKind::function: {
       std::vector<QualType> ps;
       for (QualType p : r.params) ps.push_back(resolve_dep_names(p, f));
-      return types().function(resolve_dep_names(r.inner, f), ps, r.variadic, r.linkage, r.fn_cv, r.fn_ref, r.fn_noexcept);
+      return types().function(resolve_dep_names(r.inner, f), ps, r.variadic, r.linkage, r.fn_cv, r.fn_ref, r.fn_noexcept,
+                              r.fn_noexcept_parameter);
     }
     default: return t;
     }
@@ -1426,6 +1448,7 @@ public:
       params_in(r.inner, out, nested);
       return;
     case TypeKind::function:
+      if (r.fn_noexcept_parameter != ConstId::none) params_in(r.fn_noexcept_parameter, out, nested);
       params_in(r.inner, out, nested);
       for (QualType p : r.params) params_in(p, out, nested);
       return;
@@ -1576,6 +1599,9 @@ public:
     case TypeKind::reference: return mentions(r.inner, depth);
     case TypeKind::member_pointer: return mentions(r.member_owner, depth) || mentions(r.inner, depth);
     case TypeKind::function:
+      if (r.fn_noexcept_parameter != ConstId::none &&
+          ins().values.get<ast::VDepParam>(r.fn_noexcept_parameter).depth == depth)
+        return true;
       return mentions(r.inner, depth) || std::ranges::any_of(r.params, [&](QualType p) { return mentions(p, depth); });
     default: return false;
     }
@@ -1749,9 +1775,20 @@ public:
       return pr.bound == ar.bound && pr.bound_value == ar.bound_value &&
              deduce(pr.inner, ar.inner, depth, out, {.more_cv = allow.more_cv});
     case TypeKind::function: {
-      if (pr.variadic != ar.variadic || pr.fn_cv != ar.fn_cv || pr.fn_ref != ar.fn_ref ||
-          (pr.fn_noexcept != ar.fn_noexcept && !(allow.function_conversion && ar.fn_noexcept)))
+      if (pr.variadic != ar.variadic || pr.fn_cv != ar.fn_cv || pr.fn_ref != ar.fn_ref) return false;
+      if (pr.fn_noexcept_parameter != ConstId::none) {
+        const auto parameter = ins().values.get<ast::VDepParam>(pr.fn_noexcept_parameter);
+        if (parameter.depth == depth) {
+          ConstId value = ar.fn_noexcept_parameter;
+          if (value == ConstId::none) value = ast::bool_value(ins(), ar.fn_noexcept);
+          if (!bind(out, parameter.index, value_arg(types().builtin(Builtin::bool_), value))) return false;
+        } else if (pr.fn_noexcept_parameter != ar.fn_noexcept_parameter) {
+          return false;
+        }
+      } else if (ar.fn_noexcept_parameter != ConstId::none ||
+                 (pr.fn_noexcept != ar.fn_noexcept && !(allow.function_conversion && ar.fn_noexcept))) {
         return false;
+      }
       if (!deduce(pr.inner, ar.inner, depth, out)) return false;
       std::vector<TemplateArg> ps, as;
       for (QualType q : pr.params) ps.push_back(type_arg(q));
@@ -2338,9 +2375,12 @@ public:
     auto decl = template_decl(templ);
     if (!decl) return std::nullopt;
     std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(decl->template_params);
-    std::size_t first_pack = std::ranges::find_if(ps, [](const ast::TemplateParamSema& p) { return p.pack != 0; }) - ps.begin();
-    for (std::size_t i = 0; i < args.size() && i < first_pack; ++i)
-      if (is_expansion(args[i])) return std::nullopt;  // for a non-pack parameter: not supported yet (#210)
+    if (misplaced_expansion(ps, args)) {
+      // A class template's arguments wait for the expansion (#2577); an alias's are not supported
+      // yet (#210).
+      if (decl->kind != ast::DeclKind::class_ || !expansion_prefix_fits(ps, args)) return std::nullopt;
+      return types().class_type(specialize_class(templ, args));
+    }
     std::vector<std::optional<TemplateArg>> out(ps.size());
     std::set<u16> saved = std::exchange(explicit_packs_, {});
     bool fits = explicit_into(ps, args, out);
@@ -2491,6 +2531,30 @@ public:
     if (types().is_pointer(t) && ins().values.is<ast::VNullptr>(a.value)) return TemplateArg{TemplateArgKind::value, t, a.value};
     if (types().canonical(a.type) == t) return TemplateArg{TemplateArgKind::value, t, a.value};
     return std::nullopt;
+  }
+
+  // Whether `args`, packs' elements in place, have a pack expansion for a parameter that is not
+  // a pack. [temp.arg.general]/4 allows it: the arguments match the parameters once the
+  // expansion is substituted. A class template's specialization keeps them as written meanwhile,
+  // its arguments not matched to its parameters (#2577); substitution matches them
+  // (`apply_template`). Matched arguments never have an expansion of their own: a pack
+  // parameter's is a pack.
+  bool misplaced_expansion(std::span<const ast::TemplateParamSema> params, std::span<const TemplateArg> args) {
+    for (std::size_t i = 0; i < args.size() && i < params.size() && !params[i].pack; ++i)
+      if (is_expansion(args[i])) return true;
+    return false;
+  }
+  bool unmatched_arguments(std::span<const TemplateArg> args) {
+    return std::ranges::any_of(args, [&](const TemplateArg& a) { return is_expansion(a); });
+  }
+  // The arguments before the first expansion have their parameters' kinds.
+  bool expansion_prefix_fits(std::span<const ast::TemplateParamSema> params, std::span<const TemplateArg> args) {
+    for (std::size_t i = 0; i < args.size() && !is_expansion(args[i]); ++i) {
+      if (i >= params.size()) return false;
+      if (params[i].pack) return std::ranges::all_of(args.subspan(i), [&](const TemplateArg& a) { return a.kind == params[i].kind; });
+      if (args[i].kind != params[i].kind) return false;
+    }
+    return true;
   }
 
   // Default template arguments for what deduction left ([temp.deduct.general]/5), then every

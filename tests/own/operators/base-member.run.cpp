@@ -1,3 +1,5 @@
+// CHECKS: a-value b-value h-value r-value d
+#include "../coverage-checks.h"
 // #2453: an operator expression's member candidates are what qualified lookup of the operator's
 // name finds in the left operand's class, its own members or a base's ([over.match.oper]/3.1,
 // [class.member.lookup]), as `in >> a` finds basic_istream's operator>> for an istringstream.
@@ -43,21 +45,29 @@ struct Ops {
 };
 struct DerivedOps : Ops {};
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   SSS in;
   int a = 0;
   in >> a;
-  if (a != 12 || in.got != 1 || in + 1 != 2 || (in << 1) != 3) return 1;
+  checks.fail_if("a-value", (a != 12 || in.got != 1 || in + 1 != 2 || (in << 1) != 3) ? true : false);
   StringStream<char> s;
   int b = 0;
   s >> b;
-  if (b != 34 || s.got != 1) return 2;
+  checks.fail_if("b-value", (b != 34 || s.got != 1) ? true : false);
   Hiding h;
-  if (h + 1 != 101) return 3;
+  checks.fail_if("h-value", (h + 1 != 101) ? true : false);
   R r;
-  if (r - 1 != 1 || r - "c" != 3) return 4;
+  checks.fail_if("r-value", (r - 1 != 1 || r - "c" != 3) ? true : false);
   DerivedOps d;
-  if (!(d == 7 && d != 8 && (d += 1) == 30 && d < 9 && (d <=> 7) == 0 && d[3] == 6 && d(4) == 5 && -d == -5))
-    return 5;
+  checks.fail_if("d", (!(d == 7 && d != 8 && (d += 1) == 30 && d < 9 && (d <=> 7) == 0 && d[3] == 6 && d(4) == 5 && -d == -5)) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

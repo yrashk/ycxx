@@ -31,6 +31,8 @@ a person or an agent), report.md, report.tsv and report.json. docs/TESTING.md ha
                                  policy build unit failed affected core, stopping on first failure
   tools/test --tier pr           a CI tier, stopping at the first failing stage
   tools/test core own/smoke      stages and path filters, in any order
+  tools/test --openmp-arb DIR    report on the pinned OpenMP ARB examples with ycxx, Clang and GCC
+  tools/test --openmp-vv DIR     report on host cases in the pinned OpenMP VV suite
   tools/test --target aarch64-unknown-linux-gnu --sysroot DIR --emulator 'qemu-aarch64 -L DIR' core
                                  the suites for another target, its programs run by an emulator
 
@@ -89,6 +91,19 @@ def parse_args(argv):
     p.add_argument('--no-state', action='store_true', help='do not update the state')
     p.add_argument('--merge-state', nargs='+', metavar='DIR', help='merge shard state DIRs into --state, then exit')
     p.add_argument('--list', action='store_true', help='list the selected tests by stage, with durations, and exit')
+    external_openmp = p.add_mutually_exclusive_group()
+    external_openmp.add_argument('--openmp-arb', type=Path, metavar='DIR',
+                                help='probe the pinned OpenMP 6.1 ARB examples in an external source directory')
+    external_openmp.add_argument('--openmp-vv', type=Path, metavar='DIR',
+                                help='probe host cases in the pinned OpenMP VV source directory')
+    p.add_argument('--openmp-baseline', type=Path, metavar='REPORT',
+                   help='fail an external OpenMP run if a previously passing ycxx case regresses')
+    p.add_argument('--openmp-case', action='append', default=[], metavar='PATH',
+                   help='select an exact suite-relative OpenMP case path (repeatable)')
+    p.add_argument('--openmp-compat', choices=('spec', 'gcc', 'clang'),
+                   help='select ycxx compatibility mode for external OpenMP cases (default: spec)')
+    p.add_argument('--openmp-vv-host-probes', action='store_true',
+                   help='include VV host cases with an offload logging probe, with offload disabled')
     p.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 4)
     p.add_argument('--timeout', type=int, default=60, help='seconds per command (TIMEOUT: overrides)')
     p.add_argument('-v', '--verbose', action='store_true', help='print every test\'s transcript')
@@ -236,13 +251,16 @@ def run_tests(ui, args, stage, tests, ctx, results, shown_failures, interrupted,
     try:
         futs = {}
         for t in tests:
-            f = pool.submit(lambda t=t: (running.__setitem__(t.id, time.monotonic()), kinds.execute(t, ctx))[1])
-            futs[f] = t
+            named_results = {}
+            f = pool.submit(lambda t=t, named_results=named_results:
+                            (running.__setitem__(t.id, time.monotonic()),
+                             kinds.execute(t, ctx, named_results=named_results))[1])
+            futs[f] = t, named_results
         pending = set(futs)
         while pending:
             finished, pending = cf.wait(pending, timeout=0.2, return_when=cf.FIRST_COMPLETED)
             for f in finished:
-                t = futs[f]
+                t, named_results = futs[f]
                 started = running.pop(t.id, time.monotonic())
                 secs = time.monotonic() - started
                 try:
@@ -256,6 +274,8 @@ def run_tests(ui, args, stage, tests, ctx, results, shown_failures, interrupted,
                 err = summary_error(code, output)
                 results[t.id] = {'name': t.id, 'code': code, 'secs': round(secs, 3), 'steps': steps,
                                  'error': err, 'output': output, 'stage': stage, 'kind': t.kind, 'link': ''}
+                if named_results:
+                    results[t.id]['checks'] = named_results
                 good = code in accepted(args)
                 ok = ok and good
                 if not good:
@@ -336,6 +356,19 @@ def _is_known_xfail(test, cut, host):
     return bool(kinds.xfail_reason(test, cut.name, host) or cut.xfail.get(test.id))
 
 
+def _report_compiler(ui, meta, compiler, cut):
+    label = compiler.name + (' (under test)' if compiler is cut else '')
+    if compiler.available:
+        meta[compiler.name] = f'{compiler.exe}: {compiler.version}'
+        detail = meta[compiler.name]
+        if compiler.name == 'ycxx':
+            detail += '; features: ' + (' '.join(sorted(compiler.features)) or 'none yet')
+        ui.info(label, detail)
+    else:
+        meta[compiler.name] = f'not found ({compiler.why_missing})'
+        ui.warn(label, f'not found: {compiler.why_missing}')
+
+
 class _PrivateDaemon:
     """Private ephemeral ycxx daemon for a single tools/test --daemon run."""
 
@@ -377,6 +410,41 @@ def _main(argv):
     if not use_private_daemon and os.environ.get('YCXX_TEST_DAEMON') != '1':
         os.environ['YCXX_NO_DAEMON'] = '1'
     ui = UI()
+    if args.openmp_vv_host_probes and not args.openmp_vv:
+        ui.fail('OpenMP oracles', '--openmp-vv-host-probes requires --openmp-vv')
+        return EXIT_USAGE
+    if (args.openmp_baseline or args.openmp_case or args.openmp_compat) and not (args.openmp_arb or args.openmp_vv):
+        ui.fail('OpenMP oracles', 'OpenMP report options require --openmp-arb or --openmp-vv')
+        return EXIT_USAGE
+    if args.openmp_arb or args.openmp_vv:
+        from . import openmp_oracles
+        suite = 'arb' if args.openmp_arb else 'vv'
+        label = f'OpenMP {suite.upper()}'
+        if args.what or args.quick or args.fast or args.tier or args.target or args.sysroot or args.emulator:
+            ui.fail(label, 'run the host oracle report separately from test stages and cross targets')
+            return EXIT_USAGE
+        try:
+            compilers = toolchain.discover(REPO)
+            if not args.list and args.require_oracles:
+                missing = [name for name, compiler in compilers.items() if not compiler.available]
+                if missing:
+                    ui.fail(label, 'required compilers unavailable: ' + ', '.join(missing))
+                    return EXIT_USAGE
+            daemon = _PrivateDaemon(REPO) if use_private_daemon and not args.list else None
+            try:
+                if daemon:
+                    os.environ['YCXX_DAEMON'] = 'require'
+                regressed = openmp_oracles.run(args.openmp_arb or args.openmp_vv, REPO, compilers, ui,
+                                              args.jobs, args.timeout, args.list, suite, args.require_oracles,
+                                              args.openmp_baseline, args.openmp_case, args.openmp_compat or 'spec',
+                                              args.openmp_vv_host_probes)
+            finally:
+                if daemon:
+                    daemon.close(compilers['ycxx'].exe)
+            return EXIT_FAIL if regressed else EXIT_OK
+        except (ValueError, OSError) as e:
+            ui.fail(label, str(e))
+            return EXIT_USAGE
     started = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     t_start = time.monotonic()
     if args.merge_state:
@@ -511,14 +579,8 @@ def _main(argv):
             'compiler under test': args.cxx}
     if args.target:
         meta['target'] = f'{args.target} ({host})' + (f', run by {shlex.join(emulator)}' if emulator else '')
-    for c in compilers.values():
-        if c.available:
-            ui.info(c.name + (' (under test)' if c is cut else ''), f'{c.exe}: {c.version}' +
-                    (f'; features: {" ".join(sorted(c.features)) or "none yet"}' if c.name == 'ycxx' else ''))
-            meta[c.name] = f'{c.exe}: {c.version}'
-        else:
-            ui.warn(c.name + (' (under test)' if c is cut else ''), f'not found: {c.why_missing}')
-            meta[c.name] = f'not found ({c.why_missing})'
+    for compiler in compilers.values():
+        _report_compiler(ui, meta, compiler, cut)
     if args.require_oracles and not all(compilers[o].available for o in toolchain.ORACLES):
         print('tools/test: --require-oracles: an oracle is missing', file=sys.stderr)
         return EXIT_USAGE
@@ -562,15 +624,16 @@ def _main(argv):
                 elif s == 'build':
                     ui.section('build')
                     ok = build_stage(ui, logs, records, args.jobs)
-                    if ok and not cut.available:  # the build has just made it
-                        fresh = toolchain.discover(REPO, args.target, args.sysroot, emulator)[cut.name]
-                        cut.exe, cut.version, cut.why_missing = fresh.exe, fresh.version, fresh.why_missing
-                        if cut.available:
-                            ui.info(f'{cut.name} (under test)', f'{cut.exe}: {cut.version}')
-                            meta[cut.name] = f'{cut.exe}: {cut.version}'
-                        elif cut.features:
-                            ui.fail(f'{cut.name} not found after the build', cut.why_missing)
-                            ok = False
+                    # A warm build can replace ycxx while keeping the executable path.
+                    ycxx = compilers['ycxx']
+                    fresh = toolchain.discover(REPO, args.target, args.sysroot, emulator)['ycxx']
+                    identity = fresh.exe, fresh.version, fresh.why_missing
+                    if identity != (ycxx.exe, ycxx.version, ycxx.why_missing):
+                        ycxx.exe, ycxx.version, ycxx.why_missing = identity
+                        _report_compiler(ui, meta, ycxx, cut)
+                    if ok and ycxx is cut and ycxx.features and not ycxx.available:
+                        ui.fail('ycxx not found after the build', ycxx.why_missing)
+                        ok = False
                 elif s == 'affected-unit':
                     labels = state.affected_ctest_labels(changed)
                     ui.section(f'affected-unit CTests ({", ".join(labels) or "none"})')

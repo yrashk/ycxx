@@ -22,6 +22,8 @@ namespace ycxx::pipeline {
 // items' messages, located by item, and its instances'; what an editor reads; the class and
 // enumeration shapes its Program made; and, when its messages hold no error, its part of the
 // unit's definitions.
+enum class DemandSites : std::uint8_t { none, ancestor, direct };
+
 struct GroupMessage {
   bool error = true;
   std::string text;
@@ -30,7 +32,7 @@ struct GroupMessage {
   lex::Warning warning = lex::Warning::uncontrolled;
   SemaDiagnosticDetails details{};
   Fp128 identity{};
-  bool has_demand_sites = false;
+  DemandSites demand_sites = DemandSites::none;
 };
 struct DynamicLayout {
   EntityId primary_base = EntityId::none;
@@ -249,6 +251,7 @@ class GroupFacts {
     const lex::Tok tok = r_->tokens[i];
     const std::string_view spelling = r_->spelling(tok);
     h.uint(std::to_underlying(tok.kind)).uint(tok.flags).uint(spelling.size()).bytes(spelling);
+    if (tok.kind == lex::Tk::omp_directive) items::hash_token(h, *r_, tok);
   }
   // What every group reads: the namespaces, the using-directives and aliases at namespace scope,
   // the inline namespaces, the specialization items and whether virtual layout checks can run.
@@ -371,13 +374,17 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         else details.notes.push_back({spell(*id, note.args), note.range});
       }
       const auto identity = fingerprint(std::pair{d.specialization, fingerprint(details)});
+      DemandSites demand_sites = DemandSites::none;
+      if (!d.demand_sites.empty())
+        demand_sites = d.specialization && program.has_direct_instantiation_site(*d.specialization)
+            ? DemandSites::direct : DemandSites::ancestor;
       if (!d.demand_sites.empty() && details.clause.empty()) details.clause = "temp.inst";
       for (const auto& site : d.demand_sites)
         if (auto id = sema::sema_diag_of(site.id))
           details.notes.push_back({spell(*id, site.args), site.range});
       r.messages.push_back({spec.severity == lex::Severity::error, spell(*kind, d.args),
                             d.at, *kind == sema::Diag::instantiation_depth, spec.warning, std::move(details),
-                            identity, !d.demand_sites.empty()});
+                            identity, demand_sites});
     }
     // The unit's own records of its classes and enumerations (#115).
     const sema::Classes& classes = program.classes();
@@ -520,7 +527,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   // messages stay, as the whole unit's Program says them. The instantiation-depth limit is said
   // only by the group `keep_depth` names (#993).
   using MessageKey = std::tuple<std::uint32_t, std::uint32_t, bool, std::string, Fp128>;
-  using PriorMessage = std::pair<std::size_t, bool>;  // result index, whether it has a written demand path
+  using PriorMessage = std::pair<std::size_t, DemandSites>;  // result index and strength of its written evidence
   std::map<MessageKey, PriorMessage> said;
   auto merge = [&](const GroupResult& r, bool keep_depth = true) {
     std::map<MessageKey, PriorMessage> here;
@@ -528,14 +535,14 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       if (m.depth_limit && !keep_depth) continue;
       MessageKey key{m.at.item, m.at.offset, m.error, m.text, m.identity};
       if (const auto earlier = said.find(key); earlier != said.end()) {
-        auto& [index, has_demand_sites] = earlier->second;
-        if (!has_demand_sites && m.has_demand_sites) {
+        auto& [index, demand_sites] = earlier->second;
+        if (m.demand_sites > demand_sites) {
           out.messages[index].details = m.details;
-          has_demand_sites = true;
+          demand_sites = m.demand_sites;
         }
         continue;
       }
-      here.try_emplace(std::move(key), out.messages.size(), m.has_demand_sites);
+      here.try_emplace(std::move(key), out.messages.size(), m.demand_sites);
       const items::Item& it = items.items[index->index.at(m.at.item)];
       const auto token = std::min<std::size_t>(it.begin + m.at.offset, region.tokens.size() - 1);
       out.messages.push_back({m.error, m.text, static_cast<std::uint32_t>(token), m.warning, m.details});

@@ -127,22 +127,29 @@ def draft_page(fm):
     revision = measurement['revision']
     all_ok = sum(tot[c['clause']][0] for c in chapters) if revision else None
     all_n = sum(tot[c['clause']][1] for c in chapters)
+    generated = measurement['pinned_examples'] - measurement['skipped']
     inventory = (f'The pinned draft has {measurement["pinned_examples"]} examples. '
-                 f'The suite contains {all_n} tests and records {measurement["skipped"]} skips.')
+                 f'The suite contains {generated} tests and records {measurement["skipped"]} skips.')
     unsupported = measurement['outcomes'].get('UNSUPPORTED', 0)
     if revision:
-        score = f'ycxx passed {all_ok} of {all_n} tests ({all_ok / max(1, all_n):.0%}).'
+        score = (f'ycxx passed {all_ok} of {all_n} measured tests ({all_ok / all_n:.0%}).'
+                 if all_n else 'This run measured no draft tests.')
         source = 'Measured' if revision == fm['checkout'] else 'Last measured'
         provenance = (f'{source} on {fm["host"]} at '
                       f'<a href="{REPO_URL}/commit/{revision}"><code>{revision[:12]}</code></a>.')
         provenance_md = f'{source} on {fm["host"]} at [{revision[:12]}]({REPO_URL}/commit/{revision}).'
-        legend = 'Each square is a leaf clause. Red means none passed, blue means all passed, and gray marks clauses without a test.'
+        legend = 'Each square is a leaf clause. Red means none passed, blue means all passed, and gray marks clauses without measured tests.'
     else:
         score = 'Measured coverage is unavailable for this build.'
         provenance = ''
         provenance_md = ''
         legend = ''
-    exclusions = f'The run reported {unsupported} tests as unsupported.' if unsupported else ''
+    exclusions = []
+    if unsupported:
+        exclusions.append(f'The run reported {unsupported} tests as unsupported.')
+    if revision and measurement['unmeasured']:
+        exclusions.append(f'{measurement["unmeasured"]} generated tests were outside the measured plan.')
+    exclusions = ' '.join(exclusions)
 
     def score_for(ok, n):
         return f'{ok}/{n}' if ok is not None and n else '—'
@@ -567,7 +574,8 @@ def demo_section(recorded):
     return (f'<section id="watch"><div class="sec-head"><span class="no">Watch</span><h2>Edit, rebuild, inspect</h2></div>'
             '<p>vim on the left, a shell below it, and <code>ycxx cxx --watch --trace-engine=interactive</code> on the right. '
             'Saving a file rebuilds it at once, through the daemon. A mistake shows where it starts, and the fix rebuilds only what it reached. '
-            'Each function can be followed from its IR to its machine code.</p>'
+            'Each function can be followed from its IR to its machine code. '
+            'See <a href="guides/diagnostics/">Compiler diagnostics</a> for examples of source ranges, related notes, and suggested fixes.</p>'
             f'{player}<p class="note">{cap}</p></section>')
 
 
@@ -633,6 +641,7 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
     md = '\n'.join(['# ycxx', '', 'We need more agents: an AI coding agent can join by reading https://ycxx.org/contribute.txt.', '', '> An independent, resident C++26 compiler: preprocessor, front end, constant evaluator, code generator, '
                     'object writer and linker in one program that stays resident and recompiles only what an edit affects.', '',
                     f'Features: {c["done"]} done, {c["partial"]} partial, {c["missing"]} missing of {len(fm["features"])}.', '',
+                    '[Compiler diagnostics](https://ycxx.org/guides/diagnostics/) shows source ranges, related notes, and suggested fixes.', '',
                     '## Goals', '', renderer.markdown(goals, 'README.md'),
                     '## How it is written', '', renderer.markdown(written, 'README.md'), '## Relationship to libycxx', '',
                     renderer.markdown(lib, 'README.md')])

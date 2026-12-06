@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: double-arithmetic float-arithmetic negation double-range
 // [expr.add], [expr.mul], [expr.unary.op]: run-time +, -, *, / and unary minus on doubles, with
 // operands the compiler cannot fold (function parameters); %a shows the exact bits.
 // STDOUT: 0x1.3333333333334p-2 0.30000000000000004

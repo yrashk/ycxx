@@ -1,3 +1,5 @@
+// CHECKS: s-3 s-2 p-two peer
+#include "../coverage-checks.h"
 // A member template of a class template whose signature names its own non-type parameters, as
 // libycxx's `pair` does in its private `index_sequence<_I1...>` constructor (`core/pair.hpp:224`).
 // Its parameters are `T_` relative to the member template's own level: `X T_ E`, `X sp T_ E` and
@@ -22,10 +24,21 @@ template <class T> struct P {
 
 int peer();
 
-int main() {
-  if (S<int, char>::one(ci<3>{}) != 3 || S<int>::pack(seq<1, 2, 3>{}) != 3) return 1;
-  if (S<long>::count(seq<4, 5>{}).value != 2) return 2;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("s-3", (S<int, char>::one(ci<3>{}) != 3 || S<int>::pack(seq<1, 2, 3>{}) != 3) ? true : false);
+  checks.fail_if("s-2", (S<long>::count(seq<4, 5>{}).value != 2) ? true : false);
   P<int> p{100};
-  if (p.two(1000, seq<1, 2>{}, seq<3>{}) != 1121) return 3;
-  return peer();
+  checks.fail_if("p-two", (p.two(1000, seq<1, 2>{}, seq<3>{}) != 1121) ? true : false);
+  const int final_status = peer();
+  checks.check("peer", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

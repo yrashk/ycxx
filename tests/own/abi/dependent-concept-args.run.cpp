@@ -1,3 +1,5 @@
+// CHECKS: sizeof-small sizeof-big small peer
+#include "../coverage-checks.h"
 // #1548: function templates whose signatures hold a value-dependent concept-id as a template
 // argument ([temp.names]/8, [temp.dep.constexpr]/2), mangled `X <expression> E` (Itanium C++ ABI
 // §5.1.6): the concept-id is its <source-name> and <template-args>, `!e` is `nt e`. Clang and
@@ -18,9 +20,20 @@ template<class T> typename cond<Small<T>, int, long>::type direct(T) { return 4;
 
 int peer();
 
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("sizeof-small", (sizeof(small('a')) != sizeof(int) || sizeof(small(1L)) != sizeof(long)) ? true : false);
+  checks.fail_if("sizeof-big", (sizeof(big(1L)) != sizeof(int) || sizeof(big('a')) != sizeof(long)) ? true : false);
+  checks.fail_if("small", (small('a') + big(1L) + pointer_sized(1L) + direct(0) != 10) ? true : false);
+  const int final_status = peer();
+  checks.check("peer", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (sizeof(small('a')) != sizeof(int) || sizeof(small(1L)) != sizeof(long)) return 1;
-  if (sizeof(big(1L)) != sizeof(int) || sizeof(big('a')) != sizeof(long)) return 2;
-  if (small('a') + big(1L) + pointer_sized(1L) + direct(0) != 10) return 3;
-  return peer();
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
