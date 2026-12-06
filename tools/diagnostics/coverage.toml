@@ -148,6 +148,24 @@ anchors = [
 ]
 inapplicable = { lsp = "The Pp query callback presents engine traces. LSP consumes placed translation-unit diagnostics." }
 
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert any(line.endswith('definitions.hpp:3:9: note: macro defined here') for line in detail), stream'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert f'definitions.hpp:{blank_lines + 1}:9: note: macro defined here' in detail, event'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''the Pp error origin shows the extra argument and definition in color'''
+surfaces = ["interactive"]
+
 [[route]]
 name = "trace.pp.lexical_error"
 anchors = [
@@ -157,6 +175,24 @@ anchors = [
     "src/pp/pp.cppm:735:7 direct-error-buffer",
 ]
 inapplicable = { lsp = "The Pp query callback presents engine traces. LSP consumes placed translation-unit diagnostics." }
+
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''and '2 | "skipped\n    | ^~~~~~~~' in e.get('errors', '') for e in events), events'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "fba89468b7ad5b68f09a0c096af62159b865df9d"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert '2 | "skipped' in detail and '| ^~~~~~~~' in detail, stream'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "fba89468b7ad5b68f09a0c096af62159b865df9d"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''the Pp error origin shows the unterminated string in color'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "trace.tu_front.errors"
