@@ -801,6 +801,8 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       CallDeductionFailure deduction;
       auto targs = t.deduce_call(td, shapes, explicit_args, {}, &deduction);
       if (!targs) {
+        // This path does not retain lambda parameter defaults (#300).
+        if (deduction.kind == CallDeductionFailure::Kind::too_few) deduction = {};
         record_deduction_rejection(evidence, c->entity, std::nullopt, c->name, deduction, shapes);
         continue;
       }
@@ -1464,10 +1466,16 @@ void Sema::record_deduction_rejection(CandidateRejections& report, EntityId enti
     record_rejection(report, {entity, reason, {arg(name), arg(details)...}, ConstId::none, source});
   };
   const auto written_count = [&](std::size_t count) {
-    return u64(count - (count != 0 && report.explicit_object ? 1 : 0));
+    const bool has_leading_argument = report.explicit_object || report.implicit_allocation_size;
+    return u64(count - (count != 0 && has_leading_argument ? 1 : 0));
   };
   const bool object = report.explicit_object && failure.index == 0;
   using enum CallDeductionFailure::Kind;
+  if (report.implicit_allocation_size && failure.index == 0 &&
+      (failure.kind == argument || failure.kind == conflicting_types)) {
+    reject(Diag::candidate_deduction_allocation_size);
+    return;
+  }
   switch (failure.kind) {
     case too_few:
       reject(Diag::candidate_too_few, written_count(failure.index), written_count(shapes.size()));

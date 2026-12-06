@@ -5909,6 +5909,7 @@ public:
     std::vector<Entry> entries;
     u32 omitted = 0;
     bool explicit_object = false;
+    bool implicit_allocation_size = false;
     static constexpr std::size_t limit = 6;
   };
 
@@ -8413,9 +8414,9 @@ public:
   // static member function of the current instantiation, has a value only its instantiation
   // knows ([temp.dep.constexpr]): its type stays, its value is dependent.
   Ex call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, std::optional<u32> lookup_at = std::nullopt,
-          bool enum_operator = false) {
+          bool enum_operator = false, bool implicit_allocation_size = false) {
     const bool outer = std::exchange(dependent_default_, false);
-    Ex r = resolved_call(callee, std::move(args), end, paren_at, lookup_at, enum_operator);
+    Ex r = resolved_call(callee, std::move(args), end, paren_at, lookup_at, enum_operator, implicit_allocation_size);
     const bool used = std::exchange(dependent_default_, outer);
     if (r.ok() && !dependent(r) && (used || current_instantiation_static_call(r)))
       return dependent_node({r}, r.begin, r.end, r.type(), r.info.category);
@@ -8431,7 +8432,7 @@ public:
   // template's definition: their call is value-dependent ([temp.dep.constexpr]/2).
   std::optional<QualType> current_instantiation_static_callee(const Ex& callee);
   Ex resolved_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, std::optional<u32> lookup_at,
-                   bool enum_operator) {
+                   bool enum_operator, bool implicit_allocation_size) {
     u32 begin = callee.begin;
     std::vector<NodeId> defaults;  // the chosen function's default arguments
     DefaultArgumentOrigin default_origin = DefaultArgumentOrigin::interned;
@@ -8519,6 +8520,7 @@ public:
       std::vector<Candidate> cands;
       std::vector<const ast::DeclSema*> decls;
       CandidateRejections evidence;
+      evidence.implicit_allocation_size = implicit_allocation_size;
       for (const ast::DeclSema& d : set) {
         const auto candidate = w_->entities.rec(d.entity).name;
         bool deleted = (d.flags & decl_flag::deleted) != 0;

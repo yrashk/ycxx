@@ -508,6 +508,29 @@ int short_call(const Wire& wire) { return wire.send_from(1); }
     unit.write_text(prefix + "int fallback() { return choose(1, 'x'); }\n")
     assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
 
+    unit.write_text('int lambda_default() {\n'
+                    '  auto select = [](auto x, int y = 1) { return x + y; };\n'
+                    '  return select.operator()(1);\n}\n')
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    if status:  # #300 will make the lambda default usable.
+        assert b"candidate 'operator()': template argument deduction failed" in report, report
+
+    unit.write_text('''\
+struct Memory {
+  template<class T> static void* operator new(decltype(sizeof(0)), T, T);
+  static void* named() { return operator new(sizeof(Memory), 1, 'x'); }
+};
+void* placement() { return new (1, 'x') Memory; }
+template<class A, class B> struct Receiver {
+  template<class T> int same(this const Receiver<T, T>&);
+};
+int calls(const Receiver<int, char>& value) { return value.same(); }
+''')
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and f"candidate 'operator new': {conflict}".encode() in report, report
+    assert f"candidate 'operator new': {conflict.replace('argument 2', 'argument 3')}".encode() in report, report
+    assert b"candidate 'same': the object deduces both 'int' and 'char' for the same template parameter" in report, report
+
 
 def driver_invocations(env):
     scope = env.scope
