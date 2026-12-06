@@ -12057,6 +12057,7 @@ sema::GenericResult Program::generic_instance(EntityId spec, const sema::Generic
       x.flags = c.flags;
       x.consts = w_->ins.seqs.elements(c.consts);
       x.captures = w_->ins.seqs.elements(c.captures);
+      x.pack_extents = w_->ins.seqs.elements(c.pack_extents);
       for (const ast::ExpansionRec& e : w_->ins.seqs.elements(body->expansions)) {
         if (e.begin < c.body_begin || e.begin >= c.end) continue;
         sema::Expansion xe{e.begin, e.end, {}};
