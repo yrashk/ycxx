@@ -111,6 +111,9 @@ overload resolution. [#2129](https://github.com/yrashk/ycxx/issues/2129)
 - A conversion function returning `int&` leaves an `int&&` parameter overload nonviable.
   The same rule applies when the conversion returns a related class lvalue.
   [#2841](https://github.com/yrashk/ycxx/issues/2841)
+- A selected conversion function returning `const int&&` leaves an `int&&` parameter overload
+  nonviable in `spec` and `gcc` modes. In `clang` mode the call diagnoses the rejected binding.
+  [#2957](https://github.com/yrashk/ycxx/issues/2957)
 - A reference can bind directly to a same-bound array through pointer qualification. An
   `int*[3]` array can bind to a reference to `const int* const[3]`, and a temporary array
   can have its lifetime extended. [#2935](https://github.com/yrashk/ycxx/issues/2935)

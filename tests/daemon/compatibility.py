@@ -5322,6 +5322,7 @@ def historical_syntax_modes(world, gxx):
         ('builtins/memchr-written-declaration.reject.cpp', ('gcc',)),
         ('decls/annotations.accept.cpp', ('spec', 'gcc')),
         ('builtins/pointer_reference_related_temporary.accept.cpp', ('spec', 'gcc')),
+        ('reference-binding/conversion-result-qualified-viability.accept.cpp', ('spec', 'gcc')),
         ('local-classes/class-being-defined.run.cpp', MODES),
         ('templates/t8-make-integer-seq.run.cpp', MODES),
     )

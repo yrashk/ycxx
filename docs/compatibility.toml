@@ -1334,6 +1334,20 @@ clang = "Same as spec. Clang 23.1.6 rejects the example."
 evidence = ["tests/own/reference-binding/conversion-function-unrelated-lvalue.run.cpp"]
 
 [[divergence]]
+id = "reference-conversion-result-qualifiers"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.init.ref]/4, /5.4.1, [over.ics.ref], #2957"
+prior = "A qualifier-dropping conversion result kept the reference overload viable in every mode."
+spec = "Discard a reference overload whose selected fallback conversion result has a related type and would drop top-level qualifiers from the referred-to object."
+gcc = "Same as spec."
+clang = "Keep the reference overload in the tested cases and diagnose the rejected binding when checking the call."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux selects the ellipsis for these scalar and base-class cases."
+clang_observed = "Clang 23.1.6 on x86-64 Linux diagnoses no viable conversion at the call. Its AST dump marks the reference overload used for the const int xvalue probe."
+limits = "The controls cover direct arguments, a same-qualified conversion result, and promotion from an unrelated prvalue. Clang's behavior for unrelated lvalue results is tracked in #2694."
+evidence = ["tests/own/reference-binding/conversion-result-qualified-viability.accept.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "reference-conversion-function-ranking"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "pending" }

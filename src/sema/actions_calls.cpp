@@ -1131,10 +1131,13 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
     Ics v = ics(a, Types::unqualified(t), constructor_conversion);  // to a temporary
     if (!v.viable) return v;
     // [dcl.init.ref]/5.4.1 direct-initializes the reference from the selected conversion
-    // function's result. The same related-lvalue restriction still applies to that result.
-    if (r.rvalue_ref && v.conversion_function != EntityId::none) {
+    // function's result. Clang keeps a qualifier-dropping sequence until the call is checked.
+    if (v.conversion_function != EntityId::none) {
       const ExprInfo result = result_info(v.conversion_result);
-      if (result.category == ValueCategory::lvalue && reference_related(t, result.type)) return {};
+      const bool lvalue_to_rvalue_ref = r.rvalue_ref && result.category == ValueCategory::lvalue;
+      const bool drops_qualifiers = compatibility() != ast::Compatibility::clang &&
+                                    !cv_within(object_cv(result.type), object_cv(t));
+      if ((lvalue_to_rvalue_ref || drops_qualifiers) && reference_related(t, result.type)) return {};
     }
     return binding(v, r.rvalue_ref, true, cv_bits(Types::cv(t)));
   }
