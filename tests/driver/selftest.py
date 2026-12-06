@@ -28,6 +28,23 @@ class OpenMpExternalOracles(unittest.TestCase):
         self.assertEqual(openmp_oracles.verdict(-11, 'ct-error', 'compile'), 'process-error')
         self.assertEqual(openmp_oracles.verdict(None, 'success', 'run'), 'timeout')
 
+    def test_vv_host_logging_probe_stays_separate_from_device_tests(self):
+        host = Path('tests/5.1/env_var/test_omp_places_env_numa_domains.c')
+        device = host.with_name('device.c')
+        sources = [(host, 'host hash', 'int main() { OMPVV_TEST_OFFLOADING; }'),
+                   (device, 'device hash', 'int main() { OMPVV_TEST_AND_SET_OFFLOADING(flag); }'),
+                   (openmp_oracles.VV_LINKED_DEVICE_DRIVER, 'driver hash', 'int main() { OMPVV_TEST_OFFLOADING; }')]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(openmp_oracles, 'checked_sources',
+                                                                     return_value=sources):
+            root = Path(tmp)
+            disabled = {case.path: case.deferred for case in openmp_oracles.vv_cases(root)}
+            cases = openmp_oracles.vv_cases(root, include_host_probes=True)
+            enabled = {case.path: case.deferred for case in cases}
+            self.assertEqual(disabled, {host: 'host-with-offload-probe', device: 'device-lane',
+                                        openmp_oracles.VV_LINKED_DEVICE_DRIVER: 'device-lane'})
+            self.assertEqual(enabled, disabled | {host: ''})
+            self.assertEqual(openmp_oracles.environment(cases[0])['OMP_PLACES'], 'numa_domains')
+
     def test_baseline_only_counts_unconditional_passes_from_the_same_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             baseline = Path(tmp) / 'baseline.json'

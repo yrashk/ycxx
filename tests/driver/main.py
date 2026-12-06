@@ -102,6 +102,8 @@ def parse_args(argv):
                    help='select an exact suite-relative OpenMP case path (repeatable)')
     p.add_argument('--openmp-compat', choices=('spec', 'gcc', 'clang'),
                    help='select ycxx compatibility mode for external OpenMP cases (default: spec)')
+    p.add_argument('--openmp-vv-host-probes', action='store_true',
+                   help='include VV host cases with an offload logging probe, with offload disabled')
     p.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 4)
     p.add_argument('--timeout', type=int, default=60, help='seconds per command (TIMEOUT: overrides)')
     p.add_argument('-v', '--verbose', action='store_true', help='print every test\'s transcript')
@@ -408,6 +410,9 @@ def _main(argv):
     if not use_private_daemon and os.environ.get('YCXX_TEST_DAEMON') != '1':
         os.environ['YCXX_NO_DAEMON'] = '1'
     ui = UI()
+    if args.openmp_vv_host_probes and not args.openmp_vv:
+        ui.fail('OpenMP oracles', '--openmp-vv-host-probes requires --openmp-vv')
+        return EXIT_USAGE
     if (args.openmp_baseline or args.openmp_case or args.openmp_compat) and not (args.openmp_arb or args.openmp_vv):
         ui.fail('OpenMP oracles', 'OpenMP report options require --openmp-arb or --openmp-vv')
         return EXIT_USAGE
@@ -431,7 +436,8 @@ def _main(argv):
                     os.environ['YCXX_DAEMON'] = 'require'
                 regressed = openmp_oracles.run(args.openmp_arb or args.openmp_vv, REPO, compilers, ui,
                                               args.jobs, args.timeout, args.list, suite, args.require_oracles,
-                                              args.openmp_baseline, args.openmp_case, args.openmp_compat or 'spec')
+                                              args.openmp_baseline, args.openmp_case, args.openmp_compat or 'spec',
+                                              args.openmp_vv_host_probes)
             finally:
                 if daemon:
                     daemon.close(compilers['ycxx'].exe)

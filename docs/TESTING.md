@@ -99,6 +99,12 @@ use a full-suite baseline or a baseline covering the same selection. The report 
 cases passing on both reference compilers and cases passing on each reference alone.
 Use `--openmp-compat gcc` or `--openmp-compat clang` to run ycxx in that compatibility
 mode. When supplying a baseline for such a run, use a report from the same mode.
+OpenMP VV host cases that invoke only the harness's offload logging probe appear as
+`host-with-offload-probe`. Add `--openmp-vv-host-probes` to include their original source
+and harness in a run with `OMP_TARGET_OFFLOAD=disabled`. The probe itself still compiles
+and executes an OpenMP `target` region on the host. Use the same setting in a baseline.
+The runner follows VV's `test_<omp_variable>_env_<value>` filename convention for cases
+that set an OpenMP environment variable.
 
 ```sh
 tools/test --openmp-arb /path/to/Examples --require-oracles \

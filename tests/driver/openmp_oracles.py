@@ -18,7 +18,11 @@ ARB_PIN = 'c9c948358f345ec9597879b86345f1085ec7fba5'  # OpenMP/Examples v6.1
 ARB_DIGEST = '1323bd1cf021fe2570ac7a3e6a577534353dbe24d1788dc8e84711052c9460fc'
 VV_PIN = '5997507973e2963cf38d1b2a9685e1cb52a08502'
 VV_DIGEST = 'a4ef8569b66c891881ab350a0f26aff74958f9b11a4e017f4ee3e7e8992086e6'
-VV_DEVICE_PROBE = re.compile(r'\bOMPVV_(?:TEST|TEST_AND_SET)_(?:OFFLOADING|SHARED_ENVIRONMENT)\b')
+VV_HOST_PROBE = re.compile(r'\bOMPVV_TEST_OFFLOADING\b')
+VV_DEVICE_PROBE = re.compile(r'\bOMPVV_(?:TEST_OFFLOADING_PROBE|TEST_AND_SET_OFFLOADING|'
+                             r'(?:TEST|TEST_AND_SET)_SHARED_ENVIRONMENT)\b')
+VV_LINKED_DEVICE_DRIVER = Path('tests/4.5/application_kernels/qmcpack_target_static_lib.c')
+VV_ENVIRONMENT = re.compile(r'test_(omp_[a-z0-9_]+)_env_(.+)')
 VV_SKIP_STATUS = (-667) % 256  # OMPVV_SKIPPED_EXIT_CODE as a POSIX process status.
 TAG = re.compile(r'@@(name|type|operation|expect|version|env)\s*:\s*(.+)')
 DEVICE_PRAGMA = re.compile(r'^\s*#\s*pragma\s+omp\b[^\n]*\btarget\b|'
@@ -91,7 +95,7 @@ def arb_cases(root):
     return cases
 
 
-def vv_cases(root):
+def vv_cases(root, include_host_probes=False):
     files = [*(root / 'tests').rglob('*'), *(root / 'ompvv').rglob('*')]
     sources = checked_sources(root, files, VV_PIN, VV_DIGEST)
     cases = []
@@ -100,13 +104,18 @@ def vv_cases(root):
             continue
         effective = text.replace('\\\n', '')
         lane = ''
-        if (device_source(effective) or VV_DEVICE_PROBE.search(effective) or
+        if (relative == VV_LINKED_DEVICE_DRIVER or device_source(effective) or VV_DEVICE_PROBE.search(effective) or
                 re.search(r'\b(?:target|offload|device)', relative.parts[2])):
             lane = 'device-lane'
         elif not re.search(r'\b(?:int|void)\s+main\s*\(', text):
             lane = 'auxiliary-source'
+        elif not include_host_probes and VV_HOST_PROBE.search(effective):
+            lane = 'host-with-offload-probe'
+        # VV's Makefile passes test_<omp_variable>_env_<value> to its launcher as --env.
+        setting = VV_ENVIRONMENT.fullmatch(relative.stem)
+        env = (f'{setting[1].upper()}={shlex.quote(setting[2])}',) if setting else ()
         cases.append(Example(relative, digest, 'C' if relative.suffix == '.c' else 'C++',
-                             'run', 'success', relative.parts[1], (), bool(VERSION_GUARD.search(effective)), lane))
+                             'run', 'success', relative.parts[1], env, bool(VERSION_GUARD.search(effective)), lane))
     return cases
 
 
@@ -205,7 +214,7 @@ def select_cases(cases, paths):
     return [case for case in cases if case.path.as_posix() in requested]
 
 
-def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec'):
+def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec', host_probes=False):
     if path is None:
         return set()
     data = json.loads(path.read_text(encoding='utf-8'))
@@ -213,6 +222,8 @@ def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec'
         raise ValueError(f'{path} is from a different OpenMP oracle suite or revision')
     if data.get('ycxx_compatibility', 'spec') != compatibility:
         raise ValueError(f'{path} is from a different ycxx compatibility mode')
+    if data.get('vv_host_probes', False) != host_probes:
+        raise ValueError(f'{path} has a different OpenMP VV host-probe setting')
     try:
         digests = {row['path']: row['sha256'] for row in data['examples']}
         passed = {row['path'] for row in data['examples'] if row['compilers']['ycxx']['verdict'] == 'pass'}
@@ -225,14 +236,15 @@ def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec'
     return passed & selected_digests.keys()
 
 
-def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_oracles, baseline, paths, compatibility):
+def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_oracles, baseline, paths, compatibility,
+        host_probes):
     root = root.resolve()
-    cases = vv_cases(root) if suite == 'vv' else arb_cases(root)
+    cases = vv_cases(root, host_probes) if suite == 'vv' else arb_cases(root)
     pin = VV_PIN if suite == 'vv' else ARB_PIN
     flags = ('-I', root / 'ompvv') if suite == 'vv' else ()
     skip_status = VV_SKIP_STATUS if suite == 'vv' else None
     selected = select_cases(cases, paths)
-    previous_passes = baseline_passes(baseline, suite, pin, cases, selected, compatibility)
+    previous_passes = baseline_passes(baseline, suite, pin, cases, selected, compatibility, host_probes)
     cases = selected
     if list_only:
         for case in cases:
@@ -248,6 +260,7 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
     ui.info(f'OpenMP {suite.upper()}', f'{len(cases)} files, ycxx {mode}, -fcompat={compatibility}')
 
     ycxx_flags = (*flags, f'-fcompat={compatibility}')
+
     def probe(case):
         return {name: run_example(case, root, compiler, timeout, report,
                                   ycxx_flags if name == 'ycxx' else flags, skip_status)
@@ -270,6 +283,7 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
         if passed:
             reference_passes[' and '.join(passed)] += 1
     data = {'suite': suite, 'upstream_pin': pin, 'ycxx_mode': mode, 'ycxx_compatibility': compatibility,
+            'vv_host_probes': host_probes,
             'regressions': regressed,
             'positive_reference_passes': dict(reference_passes),
             'compilers': {name: compiler.version for name, compiler in compilers.items()}, 'examples': rows}
