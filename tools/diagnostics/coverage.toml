@@ -312,6 +312,25 @@ anchors = ["src/pipeline/session.cppm:88:3 trace-error-callback", "src/pipeline/
 inapplicable = { lsp = "The editor consumes the placed diagnostic records without invoking the trace renderer." }
 
 [[route]]
+name = "trace.project.native_link_failure.cached_workspace"
+anchors = ["src/pipeline/executable.cppm:130:3 trace-error-callback", "src/pipeline/executable.cppm:775:52 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the project's native linker." }
+
+[[route.verification]]
+commit = "7d33de9ce628fe819a3d253825242cdb9f2cedb5"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    "assert link['kind'] == 'Link' and link['outcome'] == 'executed', link",
+    "assert workspace_event['kind'] == 'WorkspaceBuild' and workspace_event['outcome'] == 'reused', workspace_event",
+    "assert workspace_event['errors'] == report and reused['diagnostics'] == fresh['diagnostics'], reused",
+    "assert [row.lstrip() for row in trace_lines[origin + 1:origin + 1 + len(lines)]] == lines, streamed",
+    "assert browser.read_until(reused_report_is_visible, timeout=15)",
+    '''f'\x1b[1;31m{line}\x1b[0m' in row''',
+    "assert (scope / output).is_file(), repaired",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
 name = "trace.function_gen.errors"
 anchors = ["src/pipeline/back.cppm:751:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking, which stops before function IR generation." }
