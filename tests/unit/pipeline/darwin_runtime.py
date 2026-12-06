@@ -42,7 +42,7 @@ def main():
         assert '___ycxx_allocation_table_anchor' not in run(nm, 'checked-no-runtime')
         (scope / 'libycxx.a').write_bytes(b'!<arch>\n')
         run(ycxx, 'cxx', '-fcheck-policies', 'trivial.cpp', 'libycxx.a', '-o', 'checked-explicit-archive',
-            status=1, error='checked ownership links require explicit objects and source inputs')
+            status=1, error='checked policy verification is unavailable for explicit archive inputs')
         assert not (scope / 'checked-explicit-archive').exists()
 
         (scope / 'cstdio.cpp').write_text('#include <cstdio>\nint main() { std::puts("hi"); return 0; }\n')

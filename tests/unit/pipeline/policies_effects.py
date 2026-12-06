@@ -583,6 +583,14 @@ with tempfile.TemporaryDirectory() as directory:
                 subprocess.run([compiler, "ctl", "shutdown"], cwd=root, env=cache_env, capture_output=True, timeout=10)
 
     darwin = [*base, "--no-daemon", "--target=arm64-apple-darwin"]
+    explicit_archive = root / "explicit.a"
+    explicit_archive.write_bytes(b"!<arch>\n")
+    unavailable_output = root / "unsupported-checked-link"
+    mode_error = "checked policy verification is unavailable for explicit archive inputs"
+    unavailable = invoke([*darwin, *sources, explicit_archive, "-o", unavailable_output], error=mode_error)
+    assert unavailable.count(mode_error) == 1, unavailable
+    assert "checked links accept source files or ordinary objects" in unavailable and not unavailable_output.exists()
+
     verify_effect_tag_exports(darwin, "darwin", sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64"))
     verify_effect_tag_exports([*base, "--no-daemon", "--target=x86_64-linux-gnu", "-nostdlib"], "linux",
                               sys.platform.startswith("linux") and platform.machine() == "x86_64")
@@ -809,6 +817,8 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([executable], check=True, timeout=10)
         diagnostic = link(obj_entry, obj_trusted, obj_leaf, error="conflicts with a verified bound")
         assert obj_trusted.name in diagnostic and obj_leaf.name in diagnostic, diagnostic
+        diagnostic = link(obj_entry, obj_trusted, obj_stage, obj_leaf, error="conflicts with a verified bound")
+        assert f"'{obj_stage}' records a verified effect bound for the same symbol" in diagnostic, diagnostic
         other_trust = write("other_trust.cpp", """\
             #include "effects.hpp"
             int extra_read(int n) noexcept { return adapter(n); }
