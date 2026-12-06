@@ -1,3 +1,6 @@
+// CHECKS: peer-empty-bases peer-empty-base-data peer-make-x1 peer-make-x2 peer-make-x3
+// CHECKS: peer-stack-slots peer-calls-main
+#include "../coverage-checks.h"
 // #641: classes whose only content is empty bases, and classes with empty bases and data members,
 // passed and returned by value across objects of this compiler and Clang, both ways. On x86-64
 // Linux an empty class with empty bases is NO_CLASS (AMD64 psABI §3.2.3; Itanium C++ ABI §3.1.3)
@@ -41,8 +44,10 @@ long main_many(D1, long a, D2, long b, D4, long c, long d, long e, long f, D1, l
   return a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 + g * 1000000 + h * 10000000;
 }
 
-int main() {
-  if (peer_d(1, D1{}, 2, D2{}, 3, D4{}, 4) != 1234) return 1;
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("peer-empty-bases", peer_d(1, D1{}, 2, D2{}, 3, D4{}, 4) != 1234);
   D1 d1 = peer_make_d1(1);
   D2 d2 = peer_make_d2(2);
   D4 d4 = peer_make_d4(3);
@@ -54,13 +59,20 @@ int main() {
   x2.n = 3;
   X3 x3;
   x3.a = 1, x3.b = 2, x3.c = 4;
-  if (peer_x(x1, x2, x3, 5) != 57321) return 2;
-  if (peer_make_x1(7).a != 7) return 3;
+  checks.fail_if("peer-empty-base-data", peer_x(x1, x2, x3, 5) != 57321);
+  checks.fail_if("peer-make-x1", peer_make_x1(7).a != 7);
   X2 r2 = peer_make_x2(3);
-  if (r2.d != 3.5 || r2.n != 6) return 4;
+  checks.fail_if("peer-make-x2", r2.d != 3.5 || r2.n != 6);
   X3 r3 = peer_make_x3(5);
-  if (r3.a != 5 || r3.b != 6 || r3.c != 7) return 5;
-  if (peer_many(D1{}, 1, D2{}, 2, D4{}, 3, 4, 5, 6, D1{}, 7, 8) != 87654321) return 6;
-  if (peer_calls_main() != 0) return 7;
+  checks.fail_if("peer-make-x3", r3.a != 5 || r3.b != 6 || r3.c != 7);
+  checks.fail_if("peer-stack-slots", peer_many(D1{}, 1, D2{}, 2, D4{}, 3, 4, 5, 6, D1{}, 7, 8) != 87654321);
+  checks.fail_if("peer-calls-main", peer_calls_main() != 0);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

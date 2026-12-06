@@ -1,3 +1,5 @@
+// CHECKS: peer-take-stack-copy peer-mixed-memory peer-make-result peer-make-huge-result peer-calls-main
+#include "../coverage-checks.h"
 // #641: a class of empty classes larger than two eightbytes is MEMORY on x86-64 System V, by the
 // psABI's post-merger rule (§3.2.3: its first eightbyte is not SSE), as Clang has it: it passes
 // as a stack copy and returns through the hidden result pointer. Across objects of this compiler
@@ -31,13 +33,22 @@ Huge main_make_huge(long x) {
   return {};
 }
 
-int main() {
-  if (peer_take(1, 2, 3, 4, 5, 6, Big{}, 7) != 7654321) return 1;
-  if (peer_mix(1, Big{}, 2, Huge{}, 3, Wide{}, 4) != 1234) return 2;
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("peer-take-stack-copy", peer_take(1, 2, 3, 4, 5, 6, Big{}, 7) != 7654321);
+  checks.fail_if("peer-mixed-memory", peer_mix(1, Big{}, 2, Huge{}, 3, Wide{}, 4) != 1234);
   (void)peer_make(42);
-  if (peer_seen != 42) return 3;
+  checks.fail_if("peer-make-result", peer_seen != 42);
   (void)peer_make_huge(43);
-  if (peer_seen != 86) return 4;
-  if (int r = peer_calls_main()) return 10 + r;
+  checks.fail_if("peer-make-huge-result", peer_seen != 86);
+  checks.fail_if("peer-calls-main", peer_calls_main() != 0);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
