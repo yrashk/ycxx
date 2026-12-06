@@ -2358,24 +2358,31 @@ class Gen {
     store(trip, full_expression([&] { return rvalue(child(control, loop.bound)); }));
     start_lifetime(trip);
     const auto environment = openmp_environment(a, directive.shared, trip);
-    if (!slots_[loop.reduction] || fn_.openmp_runtime == ast::EntityId::none)
-      unsupported(a, "an OpenMP reduction without a runtime binding");
-    const ValueId args[] = {environment, pure(ir::Op::func_addr, facts_.void_pointer_type(), {}, {word(directive.worker)}),
-                            slots_[loop.reduction]->ptr};
-    call_fn(fn_.openmp_runtime, integer, args, ImplicitObject::none, true);
+    if (loop.has_reduction()) {
+      if (!slots_[loop.reduction] || fn_.openmp_runtime == ast::EntityId::none)
+        unsupported(a, "an OpenMP reduction without a runtime binding");
+      const ValueId args[] = {environment, pure(ir::Op::func_addr, facts_.void_pointer_type(), {}, {word(directive.worker)}),
+                              slots_[loop.reduction]->ptr};
+      call_fn(fn_.openmp_runtime, integer, args, ImplicitObject::none, true);
+    } else {
+      openmp_launch(a, environment, directive.worker, 0);
+    }
     pop_scope();
+  }
+
+  void openmp_launch(At a, ValueId environment, ast::EntityId worker, std::uint32_t threads) {
+    if (fn_.openmp_parallel_runtime == ast::EntityId::none)
+      unsupported(a, "an OpenMP parallel region without a runtime binding");
+    const auto number_type = ast::builtin(facts_.interners(), ast::Builtin::unsigned_int);
+    const ValueId args[] = {environment, pure(ir::Op::func_addr, facts_.void_pointer_type(), {}, {word(worker)}),
+                            int_constant(number_type, threads)};
+    call_fn(fn_.openmp_parallel_runtime, facts_.int_type(), args, ImplicitObject::none, true);
   }
 
   void openmp_parallel(At a) {
     const auto region = get<ast::OpenMpParallel>(a);
-    if (fn_.openmp_parallel_runtime == ast::EntityId::none)
-      unsupported(a, "an OpenMP parallel region without a runtime binding");
     push_scope();
-    const auto environment = openmp_environment(a, region.shared);
-    const auto number_type = ast::builtin(facts_.interners(), ast::Builtin::unsigned_int);
-    const ValueId args[] = {environment, pure(ir::Op::func_addr, facts_.void_pointer_type(), {}, {word(region.worker)}),
-                            int_constant(number_type, region.threads)};
-    call_fn(fn_.openmp_parallel_runtime, facts_.int_type(), args, ImplicitObject::none, true);
+    openmp_launch(a, openmp_environment(a, region.shared), region.worker, region.threads);
     pop_scope();
   }
 
@@ -2467,7 +2474,8 @@ class Gen {
       slots_[index] = place;
       return place;
     };
-    const auto reduction = bind(loop.reduction);
+    std::optional<Place> reduction;
+    if (loop.has_reduction()) reduction = bind(loop.reduction);
     const auto index = bind(loop.induction);
     const At body = child(region, directive.body);
     if (loop.chunk != 0) {
@@ -2481,7 +2489,7 @@ class Gen {
       const auto length = arith(ast::BinaryOp::add, wide, quotient, pure(ir::Op::iconv, wide, {extra}));
       openmp_iterations(body, index, begin, arith(ast::BinaryOp::add, wide, begin, length));
     }
-    ret_(load(reduction));
+    ret_(reduction ? load(*reduction) : int_constant(integer, 0));
   }
 
   // `while`, `do` and `for` ([stmt.iter]): the condition block, the body, then for `for` the

@@ -210,6 +210,17 @@ indeterminate and the original object remains accessible after the region.
 [Shared clause](https://www.openmp.org/spec-html/6.1/openmpsu58.html) ·
 [Private clause](https://www.openmp.org/spec-html/6.1/openmpsu59.html)
 
+## Worksharing without a reduction
+
+[#2752](https://github.com/yrashk/ycxx/issues/2752) allows the supported canonical `parallel for`
+without a reduction clause. Loops with an omitted schedule use the current contiguous static
+partition. Explicit `schedule(static)` and `schedule(static, chunk)` retain their ownership rules.
+All variants check the same canonical loop form and outline one worker with a private induction
+variable. A loop without a reduction uses the team launch already used by standalone `parallel`.
+It returns after joining every worker. A loop with an addition reduction still calls the reduction
+entry point and combines one private integer per participant.
+[Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
+
 ## Acceptance
 
 - Run a loop with an odd trip count and a nonzero original accumulator. Record who visits each

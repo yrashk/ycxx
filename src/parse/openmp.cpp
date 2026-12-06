@@ -260,7 +260,7 @@ Ex Parser::openmp_statement() {
     s_->diag(begin, Diag::openmp_loop);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
-  if (!clauses_ok || !schedule || !reduction_name) {
+  if (!clauses_ok) {
     s_->diag(begin, Diag::openmp_clause);
     return for_statement();
   }
@@ -269,12 +269,16 @@ Ex Parser::openmp_statement() {
     return for_statement();
   }
   const auto int_type = s_->builtin(sema::Builtin::int_);
-  const Ex reduction = s_->name_expr(s_->ins().names.intern(*reduction_name), begin, begin + 1);
-  const auto local = s_->as<ast::LocalRef>(reduction);
-  if (!local || s_->local(local->local).entity != ast::EntityId::none ||
-      s_->types().canonical(s_->local(local->local).type) != int_type) {
-    if (reduction.ok()) s_->diag(begin, Diag::openmp_reduction);
-    return for_statement();
+  std::optional<u32> reduction;
+  if (reduction_name) {
+    const auto expression = s_->name_expr(s_->ins().names.intern(*reduction_name), begin, begin + 1);
+    const auto local = s_->as<ast::LocalRef>(expression);
+    if (!local || s_->local(local->local).entity != ast::EntityId::none ||
+        s_->types().canonical(s_->local(local->local).type) != int_type) {
+      if (expression.ok()) s_->diag(begin, Diag::openmp_reduction);
+      return for_statement();
+    }
+    reduction = local->local;
   }
 
   const u32 first_local = static_cast<u32>(s_->locals().size());
@@ -302,7 +306,8 @@ Ex Parser::openmp_statement() {
   const auto bound = s_->expression_info(condition.rhs.id);
   const auto bound_local = openmp_local_ref(condition.rhs.id);
   if (condition.op != ast::BinaryOp::lt || openmp_local_ref(condition.lhs.id) != induction.local ||
-      s_->types().canonical(bound.type) != int_type || bound_local == local->local || bound_local == induction.local ||
+      s_->types().canonical(bound.type) != int_type || (reduction && bound_local == reduction) ||
+      bound_local == induction.local ||
       (!bound_local && !tree.is<ast::Literal>(condition.rhs.id))) return canonical_error();
   auto step = f.increment.id;
   if (tree.is<ast::ImplicitConversion>(step)) step = tree.get<ast::ImplicitConversion>(step).operand.id;
@@ -312,10 +317,11 @@ Ex Parser::openmp_statement() {
       openmp_local_ref(increment.operand.id) != induction.local) return canonical_error();
 
   const auto shared = openmp_shared(f.body.id, loop.begin + f.body.at, first_local,
-                                    OpenMpLoopLocals{induction.local, local->local, bound_local});
+                                    OpenMpLoopLocals{induction.local, reduction, bound_local});
   const u32 bound_at = loop.begin + f.condition.at + condition.rhs.at;
   const Ex data = s_->node(ast::OpenMpLoop{{builder.adopt(condition.rhs.id), 0}, induction.local,
-                                         local->local, chunk}, bound_at, bound_at + tree.width(condition.rhs.id));
+                                         reduction.value_or(ast::OpenMpLoop::no_reduction), chunk},
+                           bound_at, bound_at + tree.width(condition.rhs.id));
   return s_->node(ast::OpenMpFor{sema::Sema::at(data, begin),
                                  {builder.adopt(f.body.id), loop.begin + f.body.at - begin},
                                  shared, openmp_worker_entity()}, begin, pos());
