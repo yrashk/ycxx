@@ -4788,8 +4788,9 @@ public:
     return s_->ins().intern_value(ast::VDepConcept{c.entity, s_->ins().intern_seq(args), qualified, global});
   }
   Ex written_concept_expression(const ast::DeclSema& c, std::span<const ast::TemplateArg> args,
-                                u32 begin, bool qualified = false, bool global = false) {
-    auto full = s_->template_arguments(c, args, begin);
+                                u32 begin, bool qualified, bool global,
+                                std::span<const sema::WrittenTemplateArgument> written) {
+    auto full = s_->template_arguments(c, args, begin, pos(), written);
     if (!full) return {NodeId::none, begin, pos()};
     if (s_->compatibility() == ast::Compatibility::gcc) args = *full;
     return s_->literal(s_->builtin(Builtin::bool_), written_concept(c, args, qualified, global),
@@ -4982,7 +4983,9 @@ public:
       if (!c) return std::nullopt;
       bump();
     }
-    auto args = template_argument_list(nullptr, nullptr, false, nullptr, /*retain_decltype=*/written != nullptr);
+    std::vector<sema::WrittenTemplateArgument> argument_spans;
+    auto args = template_argument_list(nullptr, nullptr, false, nullptr, /*retain_decltype=*/written != nullptr,
+                                       &argument_spans);
     if (!args) {  // read again as an expression, which diagnoses it
       i_ = back;
       s_->truncate_diags(n);
@@ -4991,7 +4994,7 @@ public:
     auto canonical = *args;
     for (auto& argument : canonical)
       if (argument.kind == ast::TemplateArgKind::type) argument.value = ConstId::none;
-    auto normal = s_->concept_constraint(*c, canonical, at);
+    auto normal = s_->concept_constraint(*c, canonical, at, pos(), argument_spans);
     if (normal && written) {
       if (s_->compatibility() == ast::Compatibility::gcc)
         if (auto full = s_->template_arguments(*c, canonical, at)) {
@@ -6860,9 +6863,11 @@ public:
         }
       if (writing_constraint_atom_ && is(Tk::less))
         if (auto c = s_->concept_named(n)) {
-          auto args = template_argument_list();
+          std::vector<sema::WrittenTemplateArgument> written;
+          auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, nullptr,
+                                             /*retain_decltype=*/false, &written);
           if (!args) return {NodeId::none, begin, pos()};
-          return written_concept_expression(*c, *args, begin);
+          return written_concept_expression(*c, *args, begin, false, false, written);
         }
       // A name that lookup finds nothing or only functions for is a template-name too: argument-
       // dependent lookup finds the function template of `h<int>(n::S{})` ([temp.names]/3, P0846R0).
@@ -6896,7 +6901,7 @@ public:
             // argument, substituted when the template-id's own arguments are.
             if (auto c = s_->concept_named(n))
               return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value(),
-                                         non_structural_concept_value());
+                                         non_structural_concept_value(), written);
             if (is(Tk::l_paren) && kind(1) == Tk::r_paren) {
               Ex callee = s_->name_expr(n, begin, pos(), true);
               if (!callee.ok()) return callee;
@@ -7445,14 +7450,16 @@ public:
           if (ambiguous_namespace)
             s_->diag(begin + *ambiguous_namespace, Diag::ambiguous_name,
                      ambiguous_name);
-          auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/true);
+          std::vector<sema::WrittenTemplateArgument> written;
+          auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/true, nullptr,
+                                             /*retain_decltype=*/false, &written);
           if (!c || !args || ambiguous_namespace) return {NodeId::none, begin, pos()};
           if (writing_constraint_atom_) {
             const bool global = r_->tokens[begin_ + begin].kind == Tk::coloncolon;
-            return written_concept_expression(*c, *args, begin, true, global);
+            return written_concept_expression(*c, *args, begin, true, global, written);
           }
           return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value(),
-                                     non_structural_concept_value());
+                                     non_structural_concept_value(), written);
         }
       }
       // `N::v<args>`: a variable template of the namespace ([temp.names]/3).

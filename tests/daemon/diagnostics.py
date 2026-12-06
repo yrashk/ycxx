@@ -622,7 +622,10 @@ def explicit_template_argument(env):
     editor = Editor(env, scope)
     try:
         def check_report(version, source_line, declaration_line):
-            [diagnostic] = editor.diagnostics(source, version, 'wrong explicit template argument')
+            published = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics' and
+                                    message['params']['uri'] == source.as_uri() and message['params']['version'] == version,
+                                    'wrong explicit template argument')
+            [diagnostic] = published['params']['diagnostics']
             assert diagnostic['code'] == 'template.argument_kind', diagnostic
             assert diagnostic['range'] == {
                 'start': {'line': source_line, 'character': column},

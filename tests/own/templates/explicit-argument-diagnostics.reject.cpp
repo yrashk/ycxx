@@ -23,8 +23,10 @@ Byte<256> narrow_byte;                    //! error: cannot be converted from 'i
 
 namespace sample {
 template<class T, int Count> struct Grid {};
+template<class T> concept Candidate = true;
 }
 auto qualified_grid = sample::Grid<long, 3, 4>{}; //! error: template 'Grid' accepts at most 2 arguments, but 3 were supplied
+static_assert(sample::Candidate<7>);     //! error: argument 1 to template 'Candidate' must be a type
 
 template<class T> concept Candidate = true;
 static_assert(Candidate<7>);              //! error: argument 1 to template 'Candidate' must be a type
