@@ -801,6 +801,12 @@ constexpr bool survives_substitution(engine::DiagId id) {
          id == diag_id(Diag::unique_object_representations_incomplete) || id == diag_id(Diag::trivial_or_pod_incomplete);
 }
 
+// Class deduction and ordinary overload selection fail for the same reason when neither
+// finds a unique best candidate. The distinct codes only affect how the error is presented.
+constexpr bool is_overload_ambiguity(engine::DiagId id) {
+  return id == diag_id(Diag::ambiguous_call) || id == diag_id(Diag::class_deduction_ambiguous);
+}
+
 constexpr std::string_view diag_name(Diag d) {
   std::string_view r;
   template for (constexpr auto e : diag_enumerators()) {
