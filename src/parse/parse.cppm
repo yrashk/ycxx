@@ -5060,7 +5060,7 @@ private:
     }
     auto args = ps_.template_argument_list();
     if (!args) return std::nullopt;
-    auto t = s_.class_template_id(*tmpl, *args, name_at);
+    auto t = s_.class_template_id(*tmpl, *args, name_at, ps_.pos());
     if (!t) return std::nullopt;
     p_->specialization_named_at(s_.types().class_of(*t), name_at);
     return s_.types().class_of(*t);
