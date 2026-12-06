@@ -370,7 +370,12 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
   bool linkage_conflict = false;
   for (DeclId p : p_->declared_in(p_->world().ins.names.spelling(d.name), ns, k_, false)) {
     auto ds = p_->decl_sema(p);
-    if (!ds || ds->entity == EntityId::none || (ds->kind == ast::DeclKind::function) != fn) continue;
+    if (!ds || ds->entity == EntityId::none) continue;
+    if (ds->anonymous_union_object != EntityId::none) {
+      s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+      return false;
+    }
+    if ((ds->kind == ast::DeclKind::function) != fn) continue;
     const QualType prior_type = s_.types().canonical(ds->type);
     std::optional<std::string> target;
     if (fn && ((ds->flags | sem.flags) & sema::decl_flag::lang_c)) {
@@ -2260,7 +2265,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     s_.diag(d.name_at, Diag::void_variable, d.name);
     return false;
   }
-  if (!fn && p_->world().ins.names.spelling(d.name) == "main") {
+  if (!fn && !spec.anonymous_union_variable && p_->world().ins.names.spelling(d.name) == "main") {
     s_.diag(d.name_at, Diag::main_not_function);  // [basic.start.main]/3
     return false;
   }
@@ -2333,7 +2338,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       }
       for (const auto& o : s_.own)
         if (o.name == d.name && o.sema.kind != ast::DeclKind::class_) prior.push_back(o.sema);
-      if (clashes_with_using(d.name, d.name_at, fn ? ast::DeclKind::function : ast::DeclKind::variable)) return false;
+      if (!spec.anonymous_union_variable &&
+          clashes_with_using(d.name, d.name_at, fn ? ast::DeclKind::function : ast::DeclKind::variable)) return false;
     }
     if (fn && !d.qualified && !operator_function_ok(d)) return false;
     if (fn) {
@@ -2554,7 +2560,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       s_.settle_type_access(sem.entity);
     } else if (!prior.empty()) {
       const ast::DeclSema& p = prior.back();
-      if ((p.kind == ast::DeclKind::function) != fn || p.kind == ast::DeclKind::type_alias || p.kind == ast::DeclKind::enumerator) {
+      if ((p.kind == ast::DeclKind::function) != fn || p.kind == ast::DeclKind::type_alias || p.kind == ast::DeclKind::enumerator ||
+          p.anonymous_union_object != EntityId::none) {
         s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
         return false;
       }
