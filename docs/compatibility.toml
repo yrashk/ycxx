@@ -4416,3 +4416,17 @@ clang = "Select rank zero on a compound masked taskloop with a literal filter. C
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 selects rank zero for both tested taskloop forms even with a nonzero or negative literal filter. Bare masked and parallel masked honor those literals."
 limits = "Literal filters and the supported hosted compound taskloops."
 evidence = ["tests/own/openmp/masked-combinations-filter-spec.run.cpp", "tests/own/openmp/masked-combinations-filter-gcc.run.cpp", "tests/own/openmp/masked-combinations-filter-clang.run.cpp"]
+
+[[case]]
+id = "openmp-stripe-traversal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §17.9, https://www.openmp.org/spec-html/6.1/openmpse104.html, #2958"
+prior = "The hosted parser diagnosed stripe as unsupported."
+spec = "Group logical iterations by their offsets modulo the requested sizes. Traverse offsets and each offset's grid iterations in lexicographic order."
+gcc = "Execute the associated C++ statement without reshaping the iteration order."
+gcc_observed = "GCC 16.2 ignores both tested stripe forms and diagnoses the ignored pragmas when -Wunknown-pragmas is enabled."
+clang = "Use contiguous rectangular tiles for two sizes. Preserve the original iteration order for one size."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles both unchanged examples and traverses the independent two-dimensional case in contiguous tiles. The one-dimensional strided case preserves the source order."
+limits = "Standalone stripe with one or two positive literal sizes and declared signed-int indices."
+evidence = ["tests/own/openmp/host-stripe.run.cpp", "tests/own/openmp/host-stripe-gcc.run.cpp", "tests/own/openmp/host-stripe-clang.run.cpp"]

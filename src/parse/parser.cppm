@@ -9066,6 +9066,15 @@ public:
   std::optional<OpenMpCanonicalControl> openmp_canonical_control(
       NodeId root, u32 begin, u32 end, OpenMpCanonicalForm form = OpenMpCanonicalForm::unit);
   std::optional<ast::Child> openmp_rectangular_inner(NodeId root);
+  struct OpenMpRectangle {
+    OpenMpCanonicalControl outer;
+    OpenMpCanonicalControl inner;
+    u32 inner_begin;
+  };
+  std::optional<OpenMpRectangle> openmp_rectangular_controls(NodeId root, u32 begin, u32 end);
+  std::optional<ast::OpenMpLoopSizes> openmp_transform_sizes(
+      std::span<const pp::OpenMpToken> clauses, bool allow_one_dimension);
+  Ex openmp_stripe_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
                            OpenMpRegion region = OpenMpRegion::unroll, u32 chunk = 0);
   Ex openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);

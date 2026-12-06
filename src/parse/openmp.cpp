@@ -333,7 +333,7 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
       while (parent) {
         if (!case_label && (parent->is<ast::While>() || parent->is<ast::Do>() || parent->is<ast::For>())) break;
         if (cont && (parent->is<ast::OpenMpWorkshare>() || parent->is<ast::OpenMpUnroll>() ||
-                     parent->is<ast::OpenMpTile>())) break;
+                     parent->is<ast::OpenMpTile>() || parent->is<ast::OpenMpStripe>())) break;
         if (!cont && parent->is<ast::Switch>()) break;
         parent = parent->parent();
       }
@@ -829,7 +829,7 @@ bool Parser::openmp_has_structured_body(NodeId root) {
          tree.is<ast::IfConsteval>(root) || tree.is<ast::Switch>(root) || tree.is<ast::For>(root) ||
          tree.is<ast::While>(root) || tree.is<ast::Do>(root) || tree.is<ast::OpenMpCritical>(root) ||
          tree.is<ast::OpenMpTask>(root) || tree.is<ast::OpenMpUnroll>(root) || tree.is<ast::OpenMpSimd>(root) ||
-         tree.is<ast::OpenMpTile>(root) ||
+         tree.is<ast::OpenMpTile>(root) || tree.is<ast::OpenMpStripe>(root) ||
          tree.is<ast::OpenMpSingle>(root) ||
          tree.is<ast::OpenMpMasked>(root) || tree.is<ast::OpenMpWorkshare>(root) || tree.is<ast::OpenMpSections>(root) ||
          tree.is<ast::OpenMpTaskgroup>(root);
@@ -2041,19 +2041,91 @@ std::optional<ast::Child> Parser::openmp_rectangular_inner(NodeId root) {
   return tree.is<ast::For>(nested.id) ? std::optional(nested) : std::nullopt;
 }
 
+std::optional<Parser::OpenMpRectangle> Parser::openmp_rectangular_controls(NodeId root, u32 begin, u32 end) {
+  const auto& tree = s_->ins().ast;
+  const auto nested = openmp_rectangular_inner(root);
+  if (!nested || !tree.is<ast::DeclStmt>(tree.get<ast::For>(root).init.id) ||
+      !tree.is<ast::DeclStmt>(tree.get<ast::For>(nested->id).init.id)) return std::nullopt;
+  const auto inner_begin = begin + nested->at;
+  const auto inner_end = inner_begin + tree.width(nested->id);
+  auto outer = openmp_canonical_control(root, begin, end, OpenMpCanonicalForm::strided);
+  auto inner = openmp_canonical_control(nested->id, inner_begin, inner_end, OpenMpCanonicalForm::strided);
+  if (!outer || !inner || std::ranges::contains(outer->inputs, inner->induction) ||
+      std::ranges::contains(inner->inputs, outer->induction)) return std::nullopt;
+  return OpenMpRectangle{std::move(*outer), std::move(*inner), inner_begin};
+}
+
+std::optional<ast::OpenMpLoopSizes> Parser::openmp_transform_sizes(
+    std::span<const pp::OpenMpToken> clauses, bool allow_one_dimension) {
+  const bool single = clauses.size() == 4 && allow_one_dimension;
+  if ((!single && clauses.size() != 6) || clauses[0].spelling != "sizes" ||
+      clauses[1].kind != Tk::l_paren || clauses.back().kind != Tk::r_paren) return std::nullopt;
+  const auto rows = positive_decimal(clauses[2].spelling);
+  if (!rows) return std::nullopt;
+  if (single) return ast::OpenMpLoopSizes{*rows, 0};
+  if (clauses[3].kind != Tk::comma) return std::nullopt;
+  const auto columns = positive_decimal(clauses[4].spelling);
+  if (!columns) return std::nullopt;
+  return ast::OpenMpLoopSizes{*rows, *columns};
+}
+
+Ex Parser::openmp_stripe_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  const auto mode = s_->compatibility();
+  // GCC 16 ignores stripe. Clang 23 uses contiguous tiles for the recognized forms.
+  if (mode == ast::Compatibility::gcc) return substatement();
+  const auto sizes = openmp_transform_sizes(clauses, true);
+  if (!sizes) s_->diag(begin, Diag::openmp_stripe_sizes);
+  if (!is(Tk::kw_for)) {
+    s_->diag(begin, Diag::openmp_stripe_loops);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  const auto statement = for_statement();
+  if (!sizes || !statement.ok()) return statement;
+  if (!s_->openmp_function()) {
+    s_->diag(begin, Diag::openmp_context);
+    return statement;
+  }
+  const auto invalid = [&] { s_->diag(begin, Diag::openmp_stripe_loops); return statement; };
+  auto& builder = s_->builder();
+  const auto& tree = s_->ins().ast;
+  const auto root = builder.commit(statement.id);
+  if (!tree.is<ast::For>(root) || !tree.is<ast::DeclStmt>(tree.get<ast::For>(root).init.id)) return invalid();
+  if (!sizes->columns) {
+    if (mode == ast::Compatibility::clang) return statement;
+    const auto axis = openmp_canonical_control(root, statement.begin, statement.end, OpenMpCanonicalForm::strided);
+    if (!axis) return invalid();
+    const auto body_begin = statement.begin + axis->body.at;
+    openmp_captures(tree.get<ast::For>(root).body.id, body_begin, std::nullopt,
+                    OpenMpLoopLocals{axis->induction, std::nullopt, axis->inputs}, {}, OpenMpRegion::unroll);
+    return s_->node(ast::OpenMpStripe{{axis->loop.id, statement.begin + axis->loop.at - begin},
+                                       {axis->body.id, body_begin - begin}, *sizes}, begin, pos());
+  }
+  const auto rectangle = openmp_rectangular_controls(root, statement.begin, statement.end);
+  if (!rectangle) return invalid();
+  const auto& [outer, inner, inner_begin] = *rectangle;
+  std::vector<u32> inputs = outer.inputs;
+  inputs.insert(inputs.end(), inner.inputs.begin(), inner.inputs.end());
+  const auto body_begin = inner_begin + inner.body.at;
+  openmp_captures(builder.adopted_node(inner.body.id), body_begin, std::nullopt,
+                  OpenMpLoopLocals{outer.induction, std::nullopt, inputs, inner.induction}, {}, OpenMpRegion::unroll);
+  const auto controls = s_->node(ast::OpenMpCollapsedLoop{
+      {outer.loop.id, statement.begin + outer.loop.at - begin}, {inner.loop.id, inner_begin + inner.loop.at - begin}},
+      begin, pos());
+  const ast::Child body{inner.body.id, body_begin - begin};
+  if (mode == ast::Compatibility::clang) {
+    const auto levels = builder.seq(std::span<const ast::OpenMpLoopSizes>(&*sizes, 1));
+    return s_->node(ast::OpenMpTile{sema::Sema::at(controls, begin), body, levels}, begin, pos());
+  }
+  return s_->node(ast::OpenMpStripe{sema::Sema::at(controls, begin), body, *sizes}, begin, pos());
+}
+
 Ex Parser::openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                   OpenMpRegion region, u32 chunk) {
   const auto before = s_->diag_count();
-  std::vector<ast::OpenMpTileSize> sizes;
+  std::vector<ast::OpenMpLoopSizes> sizes;
   u32 transform = begin;
   for (;;) {
-    std::optional<u32> rows, columns;
-    if (clauses.size() == 6 && clauses[0].spelling == "sizes" && clauses[1].kind == Tk::l_paren &&
-        clauses[3].kind == Tk::comma && clauses[5].kind == Tk::r_paren) {
-      rows = positive_decimal(clauses[2].spelling);
-      columns = positive_decimal(clauses[4].spelling);
-    }
-    if (rows && columns) sizes.push_back({*rows, *columns});
+    if (const auto extents = openmp_transform_sizes(clauses, false)) sizes.push_back(*extents);
     else s_->diag(transform, Diag::openmp_tile_sizes);
     if (!is(Tk::omp_directive)) break;
     const auto& associated = r_->openmp_directives[tok().payload].tokens;
@@ -2073,35 +2145,28 @@ Ex Parser::openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> cla
     return statement;
   }
   const auto invalid = [&] { s_->diag(begin, Diag::openmp_tile_loops); return statement; };
-  const auto& tree = s_->ins().ast;
   const auto root = s_->builder().commit(statement.id);
-  const auto nested = openmp_rectangular_inner(root);
-  if (!nested || !tree.is<ast::DeclStmt>(tree.get<ast::For>(root).init.id) ||
-      !tree.is<ast::DeclStmt>(tree.get<ast::For>(nested->id).init.id)) return invalid();
-  const auto inner_begin = statement.begin + nested->at;
-  const auto inner_end = inner_begin + tree.width(nested->id);
-  const auto outer = openmp_canonical_control(root, statement.begin, statement.end, OpenMpCanonicalForm::strided);
-  const auto inner = openmp_canonical_control(nested->id, inner_begin, inner_end, OpenMpCanonicalForm::strided);
-  if (!outer || !inner || std::ranges::contains(outer->inputs, inner->induction) ||
-      std::ranges::contains(inner->inputs, outer->induction)) return invalid();
-  std::vector<u32> inputs = outer->inputs;
-  inputs.insert(inputs.end(), inner->inputs.begin(), inner->inputs.end());
+  const auto rectangle = openmp_rectangular_controls(root, statement.begin, statement.end);
+  if (!rectangle) return invalid();
+  const auto& [outer, inner, inner_begin] = *rectangle;
+  std::vector<u32> inputs = outer.inputs;
+  inputs.insert(inputs.end(), inner.inputs.begin(), inner.inputs.end());
   if (region == OpenMpRegion::combined_loop && std::ranges::any_of(inputs, [&](u32 local) {
         return std::ranges::binary_search(openmp_parallel_context_->private_locals, local);
       })) {
     s_->diag(begin, Diag::openmp_private_bound);
     return statement;
   }
-  const auto body_begin = inner_begin + inner->body.at;
-  openmp_captures(tree.get<ast::For>(nested->id).body.id, body_begin, std::nullopt,
-                  OpenMpLoopLocals{outer->induction, std::nullopt, inputs, inner->induction}, {}, region);
-  auto outer_control = s_->builder().get<ast::OpenMpLoop>(outer->loop.id);
+  const auto body_begin = inner_begin + inner.body.at;
+  openmp_captures(s_->builder().adopted_node(inner.body.id), body_begin, std::nullopt,
+                  OpenMpLoopLocals{outer.induction, std::nullopt, inputs, inner.induction}, {}, region);
+  auto outer_control = s_->builder().get<ast::OpenMpLoop>(outer.loop.id);
   outer_control.chunk = chunk;
-  const auto scheduled_outer = s_->node(outer_control, statement.begin + outer->loop.at, statement.end);
+  const auto scheduled_outer = s_->node(outer_control, statement.begin + outer.loop.at, statement.end);
   const auto loops = s_->node(ast::OpenMpCollapsedLoop{
-      sema::Sema::at(scheduled_outer, begin), {inner->loop.id, inner_begin + inner->loop.at - begin}}, begin, pos());
-  const auto levels = s_->builder().seq(std::span<const ast::OpenMpTileSize>(sizes));
-  return s_->node(ast::OpenMpTile{sema::Sema::at(loops, begin), {inner->body.id, body_begin - begin}, levels},
+      sema::Sema::at(scheduled_outer, begin), {inner.loop.id, inner_begin + inner.loop.at - begin}}, begin, pos());
+  const auto levels = s_->builder().seq(std::span<const ast::OpenMpLoopSizes>(sizes));
+  return s_->node(ast::OpenMpTile{sema::Sema::at(loops, begin), {inner.body.id, body_begin - begin}, levels},
                   begin, pos());
 }
 
@@ -2289,6 +2354,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   };
   if (word("assume")) return openmp_assume_statement(begin, std::span(directive).subspan(next));
   if (word("tile")) return openmp_tile_statement(begin, std::span(directive).subspan(next));
+  if (word("stripe")) return openmp_stripe_statement(begin, std::span(directive).subspan(next));
   if (word("teams")) {
     const bool distribute = word("distribute");
     return openmp_teams_statement(begin, std::span(directive).subspan(next), distribute);
