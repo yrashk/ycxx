@@ -2007,8 +2007,13 @@ group = 'class'
 clauses = ['class.union']
 std = 'C++26'
 ftm = '__cpp_trivial_union'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/unions/named-trivial-default.run.cpp',
+  'own/unions/anonymous-trivial-default.accept.cpp',
+]
 issues = [203]
+note = 'Spec mode supports an implicit default constructor for a named union with no variant initializer, including when it is a class member. Anonymous union constructors and the C++26 destructor rules remain open.'
 
 [[feature]]
 id = 'class-local'

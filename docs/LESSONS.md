@@ -1633,6 +1633,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     handles defaulted ones.
   - Learned on #2146.
 
+- **Check union construction separately from variant construction.** For a default-initialized
+  named union without a variant initializer, spec mode can leave a variant with a deleted
+  constructor inactive. Test that an ordinary class still rejects its non-variant member and
+  that the older GCC and Clang rules survive in both cold and resident requests.
+  - Learned on #2285.
+
 - **"The interpreter does not evaluate 'alloc'" can mean the record has no constant layout.** On
   #2135, a constexpr function that only declared a local of a class holding an anonymous union
   failed with this message. Nothing allocated: `constant_record_layout` (`src/sema/eval.cppm`)

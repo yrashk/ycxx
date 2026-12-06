@@ -281,6 +281,7 @@ own/inherited-constructors/initialization-order.run.cpp inherited constructors a
 own/three-way-comparison/implicit-equality.run.cpp invalid operands: the '==' a defaulted '<=>' declares implicitly (#1196)
 own/coroutines/co-yield.run.cpp co_yield is #318's slice 5
 own/function-pointers/iota-template-argument.run.cpp function pointers and references as constant template arguments (#406)
+own/unions/anonymous-trivial-default.accept.cpp C++26 default construction of anonymous unions remains unsupported (#203)
 own/local-classes/enclosing-types.run.cpp 'enum' is not supported yet: block-scope enumerations (#1442)
 own/local-classes/nested-class.run.cpp expected a type specifier: a member class defined in the block (#1443)
 own/throw-expression/constexpr-caught-by-caller.accept.cpp constant evaluation cannot yet lower try blocks and handle exceptions (#89)
