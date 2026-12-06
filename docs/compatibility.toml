@@ -1299,6 +1299,19 @@ limits = "The two peers both accept the direct-binding controls int* to const in
 evidence = ["tests/own/builtins/pointer_reference_related_temporary.accept.cpp", "tests/own/builtins/pointer_reference_convertibility.accept.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "reference-conversion-function-ranking"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
+reference = "[dcl.init.ref]/5.1.2, /5.3.2, [over.match.ref], [over.ics.rank]/3.2.6, [over.ics.rank] example 7, #2352"
+prior = "A reference bound from a class through a conversion function bound to a temporary copy of the function's result, so the candidates were never ranked by their reference binding."
+spec = "[over.match.ref] candidates are ranked by the binding of their results: `const Z& r1 = A();` uses `operator const Z&()` over `operator Z&()`, and `const Z&& r2 = B();` uses `operator const Z&&()` over `operator Z()`, as the draft example says."
+gcc = "Same as spec. GCC 16.2 reports the A case ambiguous."
+clang = "Same as spec. Clang 23 reports both cases ambiguous."
+limits = "The draft example's verdicts are generated in tests/draft/DISAGREEMENTS.md. Both oracles agree with ycxx when a single candidate yields a reference-compatible lvalue."
+probe = 'struct Z {}; struct A { operator Z&(); operator const Z&(); }; const Z& r1 = A();'
+evidence = ["tests/draft/over/over.ics.rank-7.accept.cpp", "tests/own/reference-binding/conversion-function-lvalue.run.cpp"]
+
+[[divergence]]
 id = "embed-offset-parameter"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
