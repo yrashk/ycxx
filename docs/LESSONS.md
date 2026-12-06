@@ -3966,6 +3966,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     order and boundaries of the existing JSON entries, and keep tool output in its text stream.
   - Learned on #2900.
 
+- **Pin the committed ledger when verifying a diagnostic release.** A worktree can contain proof
+  for a report that another revision cannot yet verify.
+  - Do: use `tools/diagnostics/audit --committed-ledger --main <revision>` with the inventory
+    scanner at the selected revision. Use the worktree ledger while developing new evidence.
+  - Learned on #2961.
+
 - **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
   a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
   Compare cold and resident artifacts to catch missing call dependencies in the outline.

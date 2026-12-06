@@ -50,7 +50,11 @@ in the inventory.
 Run `tools/diagnostics/audit` to see unclassified baseline anchors and reporting paths that need
 verification. `--list-unclassified` includes the exact anchor keys. Use `--require-complete` to
 check that all anchors have a classification and all recorded paths have verification on `main`.
-The default verification revision is `origin/main`. `--main` selects an exact checkout or commit.
+The default verification revision is `origin/main`. `--main` selects a branch or commit and the
+audit resolves it to a commit ID. Use `tools/diagnostics/audit --committed-ledger --main <revision>`
+to read the ledger at that commit. For exact release counts, run the audit with the inventory
+scanner at the same revision. The default ledger comes from the worktree so changes can be checked
+as they are written. Use `--ledger <file>` to supply another draft.
 
 In `tools/diagnostics/coverage.toml`, group anchors under a stable name for each distinct path.
 An anchor can lead to several paths when its branch or presentation depends on context. Anchor
