@@ -1,6 +1,7 @@
 // The hosted CPU team and integer reduction ABI (docs/design/openmp-cpu.md).
 #include "../../resources/linux/include/omp.h"
 #include <ctype.h>
+#include <errno.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -83,6 +84,10 @@ unsigned online_threads;
 
 void check(int result, const char* operation) noexcept {
   if (result != 0) fail(operation);
+}
+
+pthread_mutex_t* simple_mutex(omp_lock_t* lock) noexcept {
+  return static_cast<pthread_mutex_t*>(lock->__impl);
 }
 
 void destroy_group(void* value) noexcept {
@@ -342,6 +347,39 @@ extern "C" void omp_set_dynamic(int dynamic_threads) noexcept {
 
 extern "C" int omp_get_dynamic() noexcept {
   return current_controls().dynamic;
+}
+
+extern "C" void omp_init_lock(omp_lock_t* lock) noexcept {
+  auto* mutex = static_cast<pthread_mutex_t*>(malloc(sizeof(pthread_mutex_t)));
+  if (!mutex) fail("allocating a simple lock");
+  check(pthread_mutex_init(mutex, nullptr), "initializing a simple lock");
+  lock->__impl = mutex;
+}
+
+extern "C" void omp_init_lock_with_hint(omp_lock_t* lock, omp_sync_hint_t) noexcept {
+  omp_init_lock(lock);
+}
+
+extern "C" void omp_destroy_lock(omp_lock_t* lock) noexcept {
+  auto* mutex = simple_mutex(lock);
+  check(pthread_mutex_destroy(mutex), "destroying a simple lock");
+  free(mutex);
+  lock->__impl = nullptr;
+}
+
+extern "C" void omp_set_lock(omp_lock_t* lock) noexcept {
+  check(pthread_mutex_lock(simple_mutex(lock)), "acquiring a simple lock");
+}
+
+extern "C" void omp_unset_lock(omp_lock_t* lock) noexcept {
+  check(pthread_mutex_unlock(simple_mutex(lock)), "releasing a simple lock");
+}
+
+extern "C" int omp_test_lock(omp_lock_t* lock) noexcept {
+  const int status = pthread_mutex_trylock(simple_mutex(lock));
+  if (status == EBUSY) return 0;
+  check(status, "testing a simple lock");
+  return 1;
 }
 
 extern "C" void __ycxx_omp_barrier_v1() noexcept {

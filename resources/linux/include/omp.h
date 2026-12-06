@@ -16,6 +16,12 @@ typedef enum omp_sync_hint_t {
     omp_sync_hint_speculative = 0x8
 } omp_sync_hint_t;
 
+typedef omp_sync_hint_t omp_lock_hint_t;
+
+typedef struct omp_lock_t {
+    void* __impl;
+} omp_lock_t;
+
 int omp_get_thread_num(void) __YCXX_OMP_NOTHROW;
 int omp_get_num_threads(void) __YCXX_OMP_NOTHROW;
 int omp_get_level(void) __YCXX_OMP_NOTHROW;
@@ -29,6 +35,12 @@ int omp_get_supported_active_levels(void) __YCXX_OMP_NOTHROW;
 int omp_get_thread_limit(void) __YCXX_OMP_NOTHROW;
 void omp_set_dynamic(int dynamic_threads) __YCXX_OMP_NOTHROW;
 int omp_get_dynamic(void) __YCXX_OMP_NOTHROW;
+void omp_init_lock(omp_lock_t* lock) __YCXX_OMP_NOTHROW;
+void omp_init_lock_with_hint(omp_lock_t* lock, omp_sync_hint_t hint) __YCXX_OMP_NOTHROW;
+void omp_destroy_lock(omp_lock_t* lock) __YCXX_OMP_NOTHROW;
+void omp_set_lock(omp_lock_t* lock) __YCXX_OMP_NOTHROW;
+void omp_unset_lock(omp_lock_t* lock) __YCXX_OMP_NOTHROW;
+int omp_test_lock(omp_lock_t* lock) __YCXX_OMP_NOTHROW;
 
 #undef __YCXX_OMP_NOTHROW
 #ifdef __cplusplus
