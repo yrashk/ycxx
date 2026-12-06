@@ -1292,11 +1292,17 @@ private:
     for (std::size_t k = 0; k <= i; ++k) line[k].tok.flags |= tok_flag::directive;
     std::size_t rest = line.size();
     if (is_name(line[i], "import")) {
-      if (i + 1 < line.size() && line[i + 1].tok.kind == Tk::header_name) {
-        report(f, line[i + 1], lex::LexDiag::header_unit_unsupported);
+      // [cpp.import]/1, /3: recognize a header-name after replacement as well as a written one.
+      const auto operands = line.begin() + std::ptrdiff_t(i + 1);
+      auto arguments = expand_line(f, std::vector<PTok>(operands, line.end()));
+      std::size_t header_tokens = 0;
+      if (!header_spelling(arguments, header_tokens).empty()) {
+        report(f, arguments.front(), lex::LexDiag::header_unit_unsupported);
         return;
       }
-      rest = i + 1;
+      f.out.tokens.insert(f.out.tokens.end(), line.begin(), operands);
+      f.out.tokens.append_range(arguments);
+      return;
     } else {
       std::size_t k = i + 1;
       auto name_part = [&] {  // identifier ( . identifier )*

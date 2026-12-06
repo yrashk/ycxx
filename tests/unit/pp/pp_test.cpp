@@ -84,6 +84,19 @@ void includes() {
   check(text(once.region) == "int o ;" && kinds(once) == std::vector{lex::LexDiag::pragma_once_in_main}, "#pragma once");
 }
 
+void module_import_operands() {
+  MemHost host;
+  pp::Session session(host);
+  const auto result = pp::preprocess(session,
+      "#define QUOTED \"unit.h\"\n#define ANGLED <unit.h>\n#define NAME choice.core\n"
+      "import \"unit.h\";\nimport QUOTED;\nexport import ANGLED;\nimport NAME;\n",
+      "importer.cpp");
+  check(kinds(result) == std::vector(3, lex::LexDiag::header_unit_unsupported),
+        "written and macro-expanded headers reach the same phase-4 import path");
+  check(text(result.region) == "import choice . core ;" && result.region.tokens.front().has(lex::tok_flag::directive),
+        "macro expansion of a named import preserves the import directive");
+}
+
 void linux_system_includes() {
   pp::Config cfg;
   cfg.target = &ast::x86_64_linux;
@@ -850,6 +863,7 @@ int atomic_ok = __has_builtin(__atomic_load_n);
 
 int main() {
   includes();
+  module_import_operands();
   linux_system_includes();
   linux_stddef();
   explicit_and_relocated_resources();
