@@ -227,7 +227,7 @@ std::optional<SourceLocation> invalid_utf8_location(std::string_view text) {
       const auto line = static_cast<std::size_t>(std::ranges::count(prefix, '\n')) + 1;
       const auto newline = prefix.rfind('\n');
       const auto column = newline == std::string_view::npos ? prefix.size() + 1 : prefix.size() - newline;
-      return SourceLocation{line, column};
+      return SourceLocation{line, column, prefix.size()};
     }
     rest.remove_prefix(decoded->length);
   }
@@ -253,47 +253,9 @@ pipeline::Message inspection_error(std::string text, std::string code = "build.i
   return {.offset = std::nullopt, .text = std::move(text), .where = "ycxx", .code = std::move(code)};
 }
 
-pipeline::Message manifest_diagnostic(std::string_view bytes, const ManifestError& error) {
-  auto result = inspection_error(error.message, "build.manifest.syntax");
-  if (error.assignment_field)
-    result.text += std::format(" after field {:?}", *error.assignment_field);
-  result.where = std::format("build.ycxx:{}:{}", error.location.line, error.location.column);
-  const auto offset = manifest_byte_offset(bytes, error.location);
-  if (!offset || !std::in_range<std::uint32_t>(bytes.size())) return result;
-
-  const pipeline::LineTable lines(bytes);
-  auto first = lines.line_column(static_cast<std::uint32_t>(*offset));
-  const auto start = lines.start_of(first.line);
-  const auto excerpt = bytes.substr(start, bytes.find_first_of("\r\n", start) - start);
-  const auto column = std::min<std::size_t>(first.column - 1, excerpt.size());
-  first.column = static_cast<std::uint32_t>(column + 1);
-  const auto token = lex::unicode::decode_utf8(excerpt.substr(column));
-  const auto width = static_cast<std::uint32_t>(token ? token->length : column < excerpt.size());
-  const pipeline::LineColumn end{first.line, first.column + width};
-  std::uint32_t first_utf16 = 0;
-  auto prefix = excerpt.substr(0, column);
-  while (!prefix.empty()) {
-    const auto decoded = lex::unicode::decode_utf8(prefix);
-    first_utf16 += decoded && decoded->c > 0xffff ? 2 : 1;
-    prefix.remove_prefix(decoded ? decoded->length : 1);
-  }
-  const auto end_utf16 = first_utf16 + (width ? token && token->c > 0xffff ? 2 : 1 : 0);
-  result.where = std::format("build.ycxx:{}:{}", first.line, first.column);
-  result.offset = static_cast<std::uint32_t>(*offset);
-  result.source = pipeline::DiagnosticSource{"build.ycxx", first, end, std::string(excerpt), first_utf16, end_utf16};
-
-  if (error.assignment_field && width != 0) {
-    const std::string edit = "= ";
-    auto repaired = std::string(bytes);
-    repaired.insert(*offset, edit);
-    if (parse_manifest(repaired))
-      result.insertion = pipeline::DiagnosticInsertion{"build.ycxx", first, first_utf16, edit};
-  }
-  return result;
-}
-
 pipeline::Message manifest_encoding_diagnostic(std::string_view bytes, SourceLocation location) {
-  auto result = manifest_diagnostic(bytes, {location, "invalid UTF-8 in build definition"});
+  auto result = manifest_syntax_diagnostic({{location, location.offset, location.offset + 1},
+                                            "invalid UTF-8 in build definition"}, bytes);
   result.code = "build.manifest.encoding";
   return result;
 }
@@ -344,7 +306,7 @@ std::expected<std::string, pipeline::Message> show_targets(const std::filesystem
   if (const auto location = invalid_utf8_location(*text))
     return std::unexpected(manifest_encoding_diagnostic(*text, *location));
   auto manifest = parse_manifest(*text);
-  if (!manifest) return std::unexpected(manifest_diagnostic(*text, manifest.error()));
+  if (!manifest) return std::unexpected(manifest_syntax_diagnostic(manifest.error(), *text));
 
   TargetCatalog catalog;
   for (auto& target : manifest->targets)
@@ -383,7 +345,7 @@ std::expected<std::string, pipeline::Message> show_project(
     if (syntax) {
       if (const auto location = invalid_utf8_location(syntax->definition))
         return std::unexpected(manifest_encoding_diagnostic(syntax->definition, *location));
-      return std::unexpected(manifest_diagnostic(syntax->definition, syntax->error));
+      return std::unexpected(manifest_syntax_diagnostic(syntax->error, syntax->definition));
     }
     return std::unexpected(inspection_error(std::move(inspected.error())));
   }

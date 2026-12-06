@@ -12,7 +12,7 @@ from threading import Thread
 import time
 
 from project_build import (
-    action_keys, check_cold_actions, check_program, check_wire_action, env_for, prepare, tu_outcomes,
+    action_keys, check_cold_actions, check_program, check_wire_action, check_wire_failure, env_for, prepare, tu_outcomes,
 )
 from runtime_dir import runtime_root
 
@@ -140,6 +140,21 @@ def check_watch(scope, watch):
     assert action_keys(events, 'RuleWorker') == ['core'], events
     check_program(executable, 23)
 
+    fixed = (scope / 'build.ycxx').read_text(encoding='utf-8')
+    previous = executable.read_bytes()
+    replace_source(scope, 'build.ycxx', fixed.replace('    deps = ["core"]',
+                                                     '    deps = ["core"]\n    deps = []'))
+    summary, events, _ = watch.build('duplicate field in edited build definition', succeeds=False)
+    [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+    [diagnostic] = summary['diagnostics']
+    assert event['errors'] == diagnostic and event['outcome'] == 'failed', event
+    assert ("error: duplicate field 'deps'" in diagnostic and 'note: first assignment' in diagnostic
+            and 'deps = []' in diagnostic and 'deps = ["core"]' in diagnostic), diagnostic
+    assert executable.read_bytes() == previous, 'malformed manifest replaced the previous executable'
+    replace_source(scope, 'build.ycxx', fixed)
+    watch.build('recover after repairing the build definition')
+    check_program(executable, 23)
+
     replace_source(scope, 'modules/extra.cc', 'int extra() { return 42; }\n')
     summary, events, _ = watch.build('new match in an initially empty glob')
     assert summary['actions_executed'] == 0, summary
@@ -149,8 +164,7 @@ def check_watch(scope, watch):
     previous = executable.read_bytes()
     replace_source(scope, 'schema.txt', 'rejected\n')
     summary, events, _ = watch.build('generator failure', succeeds=False)
-    check_wire_action(summary, events, 'failed')
-    assert any('schema rejected' in diagnostic for diagnostic in summary['diagnostics']), summary
+    check_wire_failure(summary, events, 7, 'exited with status 7', 'note: tool stderr: "schema rejected"')
     assert executable.read_bytes() == previous, 'failed watch build replaced the previous executable'
     check_program(executable, 23)
 
@@ -169,8 +183,12 @@ def check_plain_watch(ycxx, scope, env):
         assert first.startswith('app is up to date (') and idle.startswith('Watching '), (first, idle)
         assert ' files | Ctrl-C to stop' in idle and '\x1b' not in first + idle, (first, idle)
         replace_source(scope, 'schema.txt', 'rejected\n')
-        diagnostic = watch.lines.get(timeout=25)
-        failure = watch.lines.get(timeout=10)
+        # The failed action's diagnostic spans several lines; the generator's stderr is a note.
+        lines = [watch.lines.get(timeout=25)]
+        while not lines[-1].startswith('Build failed · app ('):
+            lines.append(watch.lines.get(timeout=10))
+        failure = lines.pop()
+        diagnostic = '\n'.join(lines)
         assert 'schema rejected' in diagnostic, diagnostic
         assert failure.startswith('Build failed · app (') and 'previous executable available at' in failure, failure
         replace_source(scope, 'schema.txt', '17\n')

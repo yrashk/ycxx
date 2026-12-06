@@ -7,12 +7,14 @@ from pathlib import Path
 import pty
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 
 from runtime_dir import runtime_root
+from trace_tui import Tui, plain_lines
 
 
 GENERATOR = r'''
@@ -26,6 +28,11 @@ if [ "$value" = rejected ]; then
     printf 'schema rejected\n' >&2
     exit 7
 fi
+case "$value" in
+    quiet) exit 7 ;;
+    signal) kill -TERM "$$" ;;
+    missing) printf 'int wire() { return 0; }\n' > "$2"; exit 0 ;;
+esac
 printf 'int wire() { return %s; }\n' "$value" > "$2" || exit 5
 printf 'inline int header_value() { return 5; }\n' > "$3"
 '''
@@ -143,6 +150,19 @@ def check_wire_action(summary, events, outcome='executed'):
     assert action_keys(events, 'ExternalAction', outcome) == ['wire'], events
 
 
+def check_wire_failure(summary, events, status, cause, *evidence, line=1):
+    check_wire_action(summary, events, 'failed')
+    assert summary['status'] == status, summary
+    event, = [event for event in events if event.get('kind') == 'ExternalAction' and event.get('outcome') == 'failed']
+    headline = f"build.ycxx:{line}:1: error: generator 'wire' {cause}"
+    report, = [diagnostic for diagnostic in summary['diagnostics'] if diagnostic.startswith(headline)]
+    assert event['errors'] == report, (event, report)
+    assert event['span']['file'] == 'build.ycxx' and event['span']['line'] == line, event
+    assert f'  {line} | generate "wire" {{' in report and '^~~~~~~~' in report, report
+    assert 'note: tool "/bin/sh" for build target "app"' in report, report
+    assert all(text in report for text in evidence), report
+
+
 def check_program(executable, expected):
     p = subprocess.run([executable], cwd=executable.parent, capture_output=True, timeout=30)
     assert p.returncode == expected, (executable, expected, p.returncode, p.stderr)
@@ -222,11 +242,22 @@ def check_edit_sequence(ycxx, scope, env):
     check_program(executable, 31)
     incremental = executable.read_bytes()
 
-    schema.write_text('rejected\n')
-    summary, events = traced_build(ycxx, scope, env, 'failed generator', succeeds=False)
-    check_wire_action(summary, events, 'failed')
-    assert any('schema rejected' in diagnostic for diagnostic in summary['diagnostics']), summary
-    assert executable.read_bytes() == incremental, 'failed generator replaced the last successful output'
+    manifest = scope / 'build.ycxx'
+    manifest.write_text('\r\n\r' + manifest.read_text())
+    summary, _ = traced_build(ycxx, scope, env, 'generator declaration moved')
+    assert summary['actions_executed'] == 0, summary
+
+    for value, status, cause, evidence in (
+        ('rejected', 7, 'exited with status 7', ('note: tool stderr: "schema rejected"',)),
+        ('quiet', 7, 'exited with status 7', ()),
+        ('signal', 128 + signal.SIGTERM, 'was terminated by SIGTERM', ()),
+        ('missing', 1, 'did not produce required output \'header\' ("wire.h")',
+         ('help: make the tool write to "outputs/wire.h" before returning successfully',)),
+    ):
+        schema.write_text(value + '\n')
+        summary, events = traced_build(ycxx, scope, env, value, succeeds=False)
+        check_wire_failure(summary, events, status, cause, *evidence, line=3)
+        assert executable.read_bytes() == incremental, 'failed generator replaced the last successful output'
     check_program(executable, 31)
     schema.write_text('slow\n')
     terminal_env = dict(env, TERM='xterm')
@@ -324,6 +355,97 @@ def check_manifest_field_diagnostic(ycxx):
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
 
+def check_manifest_syntax_diagnostic(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-manifest-syntax-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        env = env_for(runtime)
+        manifest = scope / 'build.ycxx'
+        manifest.write_text('cpp.executable "app" {\n    sources = ["main.cpp"]\n'
+                            '    sources = ["aux.cpp"]\n}\n')
+        (scope / 'main.cpp').write_text('int main() { return 0; }\n')
+        expected = ("build.ycxx:3:5: error: duplicate field 'sources'\n"
+                    '  3 |     sources = ["aux.cpp"]\n'
+                    '    |     ^~~~~~~\n'
+                    'build.ycxx:2:5: note: first assignment of this field\n'
+                    '  2 |     sources = ["main.cpp"]\n'
+                    '    |     ^~~~~~~\n'
+                    'help: keep one assignment for this field and combine the values if needed\n')
+        def check_views(diagnostic):
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 1 and not result.stdout, result
+            assert result.stderr.startswith(diagnostic + 'Build failed · app ('), result.stderr
+            for target in ('app', '--targets'):
+                text = run_client(ycxx, scope, env, 'show', target)
+                assert text.returncode == 1 and not text.stdout and text.stderr == diagnostic, text
+                encoded = run_client(ycxx, scope, env, 'show', target, '--format=json')
+                assert encoded.returncode == 1 and not encoded.stdout, encoded
+                assert json.loads(encoded.stderr) == {'error': diagnostic}, encoded
+
+        try:
+            check_views(expected)
+            summary, events = traced_build(ycxx, scope, env, 'duplicate manifest field', succeeds=False)
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert summary['diagnostics'] == [expected] and event['errors'] == expected, (summary, event)
+            assert event['outcome'] == 'failed' and event['span'] == {
+                'file': 'build.ycxx', 'line': 3, 'column': 5, 'end_line': 3, 'end_column': 12}, event
+
+            terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 200),
+                           command=['build', 'app', '--trace-engine=interactive'])
+
+            def displays_notes(out):
+                frame = Tui.frame_of(out)
+                return (any('\x1b[1;31m' in line and 'duplicate field' in line for line in frame)
+                        and any('\x1b[1;36m' in line and 'first assignment' in line for line in frame)
+                        and any('\x1b[1;32m' in line and 'keep one assignment' in line for line in frame))
+
+            try:
+                assert terminal.read_until(lambda out: b'ycxx trace' in out, timeout=15)
+                terminal.send(b'x')
+                assert terminal.read_until(displays_notes, timeout=15), plain_lines(terminal.last_frame())
+            finally:
+                terminal.send(b'q')
+                status, cooked = terminal.wait()
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            manifest.write_bytes(b'\r \n@\n')
+            expected_point = 'build.ycxx:3:1: error: expected a name\n  3 | @\n    | ^\n'
+            check_views(expected_point)
+
+            manifest.write_bytes(b'a "oops\r\n')
+            summary, events = traced_build(ycxx, scope, env, 'CRLF inside a quoted name', succeeds=False)
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert 'error: control character in string' in event['errors'], event
+            assert event['span'] == {'file': 'build.ycxx', 'line': 1, 'column': 8,
+                                     'end_line': 2, 'end_column': 1}, event
+            assert summary['diagnostics'] == [event['errors']], summary
+
+            manifest.write_text('cpp.executable "app" {\n    sources ["main.cpp"]\n}\n')
+            assignment = ('build.ycxx:2:13: error: expected \'=\' after field "sources"\n'
+                          '  2 |     sources ["main.cpp"]\n'
+                          '    |             ^\n'
+                          "help: insert '= ' at build.ycxx:2:13\n")
+            check_views(assignment)
+
+            manifest.write_text('cpp.executable "app" {\n    sources 💥\n}\n', encoding='utf-8')
+            summary, events = traced_build(ycxx, scope, env, 'unexpected scalar', succeeds=False)
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert event['span'] == {'file': 'build.ycxx', 'line': 2, 'column': 13,
+                                     'end_line': 2, 'end_column': 17}, event
+            assert "expected '='" in summary['diagnostics'][0], summary
+
+            manifest.write_bytes(b'a "p" { "\xff" = [] "\xff" = [] }\n')
+            summary, events = traced_build(ycxx, scope, env, 'invalid bytes in repeated key', succeeds=False)
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert "duplicate field '\\xff'" in event['errors'] and summary['diagnostics'] == [event['errors']], events
+
+            manifest.write_text('cpp.executable "app" {\n    sources = ["main.cpp"]\n}\n')
+            traced_build(ycxx, scope, env, 'manifest syntax repaired')
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix='ycxx-project-') as workspace:
@@ -350,6 +472,7 @@ def main():
 
     check_nested_scope(ycxx)
     check_manifest_field_diagnostic(ycxx)
+    check_manifest_syntax_diagnostic(ycxx)
 
 
 if __name__ == '__main__':

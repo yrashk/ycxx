@@ -48,6 +48,7 @@ import ycxx.pp;
 import ycxx.sema;
 import ycxx.target.aarch64;
 import ycxx.target.x86_64;
+import :diagnostic;
 import :lines;
 import :mangle;
 
@@ -381,10 +382,19 @@ struct BackError {
   std::optional<ast::Loc> at;
   std::string message;
   std::optional<SourcePosition> source{};
+  std::optional<DiagnosticSource> range{};
+  std::string help{};
 
+  Message diagnostic() const {
+    std::optional<std::uint32_t> offset;
+    if (source) offset = source->offset;
+    return {.offset = offset, .text = message, .where = source ? source->where : std::string{},
+            .source = range, .help = help};
+  }
   std::string detail() const {
-    if (source && !source->where.empty()) return std::format("{}: {}", source->where, message);
-    return message;
+    std::string out;
+    diagnostic().append_trace_error(out, nullptr);
+    return out;
   }
 };
 
@@ -963,7 +973,7 @@ struct Tu {
   static engine::query_task<Value> run(engine::Ctx& cx, Key k);
   static std::string errors(const Value& v) {  // for traces (#245)
     std::string out;
-    for (const BackError& e : v.errors) out += e.detail() + "\n";
+    for (const BackError& e : v.errors) out += e.detail();
     return out;
   }
 };
@@ -1021,10 +1031,30 @@ engine::query_task<std::optional<SourceLocations>> error_locations(engine::Ctx& 
   co_return SourceLocations(cx, source, file, region, items);
 }
 
-engine::query_task<BackError> located_error(engine::Ctx& cx, TuId tu, std::optional<ast::Loc> at, std::string message) {
-  BackError error{at, std::move(message)};
-  if (at)
-    if (auto locations = co_await error_locations(cx, tu)) error.source = locations->at(*universe().in, *at);
+engine::query_task<BackError> located_error(engine::Ctx& cx, TuId tu, std::optional<ast::Loc> at,
+                                          std::string message, std::uint32_t tokens = 0, std::string help = {}) {
+  BackError error{at, std::move(message), {}, {}, std::move(help)};
+  if (at) {
+    if (auto locations = co_await error_locations(cx, tu)) {
+      auto& in = *universe().in;
+      error.source = locations->at(in, *at);
+      if (tokens) error.range = locations->tokens(in, {{static_cast<std::uint32_t>(at->item), at->offset}, tokens});
+    }
+  }
+  co_return error;
+}
+
+engine::query_task<BackError> located_signature_error(engine::Ctx& cx, TuId tu, ast::Loc body,
+                                                    std::string message, std::string help) {
+  BackError error{body, std::move(message), {}, {}, std::move(help)};
+  if (auto locations = co_await error_locations(cx, tu)) {
+    auto& in = *universe().in;
+    if (auto signature = locations->signature(in, body)) {
+      error.at = ast::Loc{body.item, signature->first.offset};
+      error.range = locations->tokens(in, *signature);
+    }
+    error.source = locations->at(in, *error.at);
+  }
   co_return error;
 }
 
@@ -1794,12 +1824,12 @@ std::string unnamed(std::string text) {
 }  // namespace
 
 std::string FunctionIr::show(const FunctionIrValue& v) {
-  if (v.error) return "error: " + v.error->detail();
+  if (v.error) return v.error->detail();
   return v.body ? unnamed(ir::print(EntityId::none, *v.body)) : std::string();
 }
 
 std::string Lower::show(const Lowered& v) {
-  if (v.error) return "error: " + v.error->detail();
+  if (v.error) return v.error->detail();
   return v.body ? unnamed(l2::print(EntityId::none, v.body->f)) : std::string();
 }
 
@@ -1880,6 +1910,13 @@ bool linux_integer_scalar(ir::TypeLayout l) {
 }
 
 enum class LinuxSignatureUse { definition, direct_call, indirect_call };
+constexpr std::string_view linux_variadic_int128 = "128-bit integers in variadic functions are unsupported";
+
+std::string linux_signature_help(std::string_view error) {
+  if (error == linux_variadic_int128)
+    return "use a non-variadic signature for the 128-bit value, or use a supported type if it preserves the value";
+  return {};
+}
 
 // Check the original signature of each function and call before lowering erases the types.
 std::string_view linux_signature_error(const ast::Interners& in, const QueryLayout& layout, QualType type,
@@ -1905,7 +1942,7 @@ std::string_view linux_signature_error(const ast::Interners& in, const QueryLayo
       return result ? "defaulted copy ABI classification is unavailable for the result"
                     : "defaulted copy ABI classification is unavailable for a parameter";
     if (f.variadic && l.kind == ir::TypeKind::integer && l.size == 16)  // #1172
-      return "128-bit integers in variadic functions are unsupported";
+      return linux_variadic_int128;
     if ((result && l.kind == ir::TypeKind::void_) || linux_integer_scalar(l) ||
         (allow_aggregates && (l.sysv_eightbytes || l.sysv_stack_record || l.sysv_x87_record))) return {};
     if (fixed_direct && l.sysv_empty_record) return {};
@@ -1947,6 +1984,21 @@ std::string_view linux_ellipsis_error(const ast::Interners& in, const QueryLayou
     return "only double, 32- and 64-bit integer, and pointer ellipsis arguments are supported";
   }
   return {};
+}
+
+std::uint32_t written_call_tokens(const ast::Interners& in, const FunctionDef& def, ast::Loc at, EntityId callee) {
+  if (at.item != def.item || def.body.tree == ast::NodeId::none) return 0;
+  std::uint32_t tokens = 0;
+  ast::Red(in.ast, def.body.tree, def.body_offset).find(at.offset, [&](const ast::Red& node) {
+    for (const ast::Red* cursor = &node; cursor && cursor->offset() == at.offset; cursor = cursor->parent()) {
+      if (!cursor->is<ast::Call>() || cursor->get<ast::Call>().function != callee) continue;
+      // Nested calls can start at the same token. Use a span only when the callee
+      // distinguishes the written call that produced the failure.
+      if (tokens) { tokens = 0; return; }
+      tokens = cursor->width();
+    }
+  });
+  return tokens;
 }
 
 }  // namespace
@@ -1996,7 +2048,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     if (auto error = linux_signature_error(in, layout, type, LinuxSignatureUse::definition, ordinary); !error.empty()) {
       auto message = layout.overflowed() ? std::string("object size exceeds target limit")
                                          : std::format("x86-64 System V ABI: {}", error);
-      auto located = co_await located_error(cx, k.tu, ast::Loc{def.item, def.body_offset}, std::move(message));
+      auto located = co_await located_signature_error(cx, k.tu, ast::Loc{def.item, def.body_offset}, std::move(message),
+                                                     layout.overflowed() ? std::string{} : linux_signature_help(error));
       co_return Lowered{std::nullopt, {}, std::move(located)};
     }
     if (!f.body) co_return Lowered{std::nullopt, {}, f.error};
@@ -2045,7 +2098,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       auto at = i < debug.loc.size() ? debug.loc[i] : ast::Loc{def.item, def.body_offset};
       auto message = layout.overflowed() ? std::string("object size exceeds target limit")
                                          : std::format("x86-64 System V ABI: call: {}", error);
-      auto located = co_await located_error(cx, k.tu, at, std::move(message));
+      auto located = co_await located_error(cx, k.tu, at, std::move(message), written_call_tokens(in, def, at, callee_id),
+                                           layout.overflowed() ? std::string{} : linux_signature_help(error));
       co_return Lowered{std::nullopt, {}, std::move(located)};
     }
     config.sysv_amd64 = true;
