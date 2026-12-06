@@ -3531,3 +3531,17 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp accepts repeated variables with an identical attribute and rejects conflicting attributes."
 limits = "The experimental subset applies in all compatibility modes."
 evidence = ["tests/own/openmp/data-clauses.run.cpp", "tests/own/openmp/data-clauses.reject.cpp"]
+
+[[divergence]]
+id = "openmp-atomic-acq-rel-read-write"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §23.8.5, https://www.openmp.org/spec-html/6.1/openmpsu148.html, #2761"
+prior = "OpenMP atomic read and write were unsupported."
+spec = "Accept acq_rel on atomic read and write. Read with acquire semantics and write with release semantics."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts both acq_rel forms."
+clang = "Diagnose acq_rel on atomic read and write."
+clang_observed = "Clang 23.1 with -fopenmp -fopenmp-version=61 diagnoses both acq_rel forms."
+limits = "The experimental host atomic read and write subset covers supported integral scalar widths."
+evidence = ["tests/own/openmp/atomic-acq-rel.run.cpp", "tests/own/openmp/atomic-acq-rel-clang.reject.cpp"]

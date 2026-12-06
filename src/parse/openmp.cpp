@@ -2,6 +2,7 @@ module ycxx.parse;
 
 import std;
 import ycxx.ast;
+import ycxx.ir;
 import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
@@ -81,6 +82,17 @@ ast::SeqId<u32> Parser::openmp_shared(NodeId root, u32 offset, std::optional<u32
     if (node.is<ast::LocalVar>()) unsupported |= node.get<ast::LocalVar>().destructor != ast::EntityId::none;
     if (node.is<ast::Call>()) unsupported |= node.get<ast::Call>().function == ast::EntityId::none;
     if (node.is<ast::Assign>()) unsupported |= writes_loop_input(node.get<ast::Assign>().lhs.id);
+    if (loop && node.is<ast::AtomicCall>()) {
+      const auto atomic = node.get<ast::AtomicCall>();
+      if (atomic.op != ast::AtomicOp::load && atomic.op != ast::AtomicOp::fence) {
+        const auto& tree = s_->ins().ast;
+        const auto address = tree.children(atomic.args).front().id;
+        if (tree.is<ast::Unary>(address)) {
+          const auto unary = tree.get<ast::Unary>(address);
+          unsupported |= unary.op == ast::UnaryOp::address_of && writes_loop_input(unary.operand.id);
+        }
+      }
+    }
     if (node.is<ast::Unary>()) {
       const auto unary = node.get<ast::Unary>();
       using enum ast::UnaryOp;
@@ -232,6 +244,46 @@ Ex Parser::openmp_barrier_statement(u32 begin, bool has_operands) {
   return s_->node(ast::OpenMpBarrier{runtime}, begin, pos());
 }
 
+Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  using ir::MemOrder;
+  std::optional<bool> read;
+  std::optional<MemOrder> order;
+  bool valid = true;
+  for (const auto& token : clauses) {
+    const auto spelling = token.spelling;
+    if (spelling == ",") continue;
+    if (!read && (spelling == "read" || spelling == "write")) {
+      read = spelling == "read";
+      continue;
+    }
+    if (order) {
+      valid = false;
+      break;
+    }
+    if (spelling == "relaxed") order = MemOrder::relaxed;
+    else if (spelling == "acquire") order = MemOrder::acquire;
+    else if (spelling == "release") order = MemOrder::release;
+    else if (spelling == "acq_rel") order = MemOrder::acq_rel;
+    else if (spelling == "seq_cst") order = MemOrder::seq_cst;
+    else {
+      valid = false;
+      break;
+    }
+  }
+  if (!valid || !read) s_->diag(begin, Diag::openmp_atomic_clause);
+  else if (!s_->openmp_function()) {
+    s_->diag(begin, Diag::openmp_context);
+    valid = false;
+  }
+  if (is(Tk::r_brace) || is(Tk::eof)) {
+    if (valid && read) s_->diag(begin, Diag::openmp_atomic_assignment);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  const auto body = statement();
+  if (!body.ok() || !valid || !read) return body;
+  return s_->openmp_atomic(body, *read, order.value_or(MemOrder::relaxed), begin);
+}
+
 Ex Parser::openmp_statement() {
   const u32 begin = pos();
   const auto& directive = r_->openmp_directives[tok().payload];
@@ -243,6 +295,7 @@ Ex Parser::openmp_statement() {
     return true;
   };
   if (word("barrier")) return openmp_barrier_statement(begin, next < directive.size());
+  if (word("atomic")) return openmp_atomic_statement(begin, std::span(directive).subspan(next));
   const bool combined = word("parallel");
   if (combined && !word("for")) return openmp_parallel_statement(begin, std::span(directive).subspan(next));
   if (!combined && !word("for")) {

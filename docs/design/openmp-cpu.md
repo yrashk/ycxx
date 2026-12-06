@@ -245,6 +245,17 @@ zero-start, unit-increment loop may use `i != bound` when the bound can be reach
 The team-size literal follows the same rules as standalone `parallel`. The supported
 combined form with a requested team size uses the non-reducing runtime entry point.
 
+## Host atomic reads and writes
+
+[#2761](https://github.com/yrashk/ycxx/issues/2761) translates `atomic read` and `atomic write`
+assignments to the existing native atomic access operations. Ordinary assignment conversion
+still applies, and the addressed object must have a supported integral width and alignment.
+The default order is relaxed. A read can use acquire or sequentially consistent ordering,
+and a write can use release or sequentially consistent ordering. For `acq_rel`, spec and
+GCC modes use the acquire half of a read and the release half of a write. Clang mode
+diagnoses that spelling on both forms, matching the reference probe.
+[OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
+
 ## Unbraced structured statements
 
 [#2755](https://github.com/yrashk/ycxx/issues/2755) accepts expression, iteration, and selection
