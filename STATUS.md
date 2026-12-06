@@ -57,8 +57,7 @@ What is true of the code today. Work in progress and its owners are tracked in
 - In a template definition a coroutine whose return type, object type or parameter types are
   dependent keeps `co_await`, `co_yield` and `co_return` as dependent nodes; each instantiation
   is analysed as a coroutine of its own ([temp.res], D1.10 of the plan).
-- Not yet: a function parameter pack among a coroutine's parameters (#2685), and a promise's
-  own `operator new` (#293), which libycxx's `std::generator` needs.
+- Not yet: a function parameter pack among a coroutine's parameters (#2685).
 
 ## Coroutines compile (#318, slice 4, 2026-12-05)
 
@@ -75,7 +74,12 @@ What is true of the code today. Work in progress and its owners are tracked in
 - Frames interoperate with GCC's and Clang's: `own/coroutines/interop.run.cpp` resumes ycxx
   frames from Clang code and back through a chain of 200,000 mixed links.
 - Not yet: exceptions in a coroutine terminate, and its locals get no unwind cleanup (slice 6,
-  after #2608); a promise's own `operator new` (#293, `promise-allocation.run.cpp` XFAIL).
+  after #2608).
+- A promise's own `operator new` and `operator delete` allocate and release the frame
+  ([dcl.fct.def.coroutine]/9-12, #293, `promise-allocation.run.cpp`). With
+  `get_return_object_on_allocation_failure`, the allocation must be non-throwing (globally the
+  `std::nothrow_t` form), and a null frame returns that function's result from the ramp (/10,
+  `allocation-failure.run.cpp`, `allocation-failure.reject.cpp`).
 
 ## Coroutine definitions: the front end (#318, slice 2, 2026-12-05)
 
@@ -7782,8 +7786,8 @@ for calls and for selection against a static function-pointer target.
   the placement argument values the allocation function received, each evaluated once; storage
   reuse releases nothing (#1135, `tests/own/placement-new/release.run.cpp`, and `placed` in
   `unit.linux_local_unwind`). Such a release with a class-type placement argument is not
-  supported yet (#2558). Class-specific placement functions and class-type placement arguments
-  for arrays are diagnosed as not supported yet (#293).
+  supported yet (#2558). Class-type placement arguments for arrays are diagnosed as not supported
+  yet (#293).
 - A scalar new-initializer may throw: a frame with landing pads releases the storage first, and
   elsewhere, as on arm64 Darwin until #1930, the frame has no unwind information and the
   exception terminates the program there (#1135). Constant evaluation of allocation remains in
@@ -7806,9 +7810,28 @@ for calls and for selection against a static function-pointer target.
   ill-formed in C++26 and diagnosed. On Linux, a constructor that throws releases the storage
   first ([expr.new]/28, #1135). On arm64 Darwin the frame gets no unwind information yet, so the
   exception terminates the program ([#1930](https://github.com/yrashk/ycxx/issues/1930)). Polymorphic deletion through a virtual
-  destructor ([#931](https://github.com/yrashk/ycxx/issues/931)), class-specific allocation
-  functions, over-aligned classes, class arrays and a braced argument inside parentheses are
-  diagnosed as not supported yet (#293).
+  destructor ([#931](https://github.com/yrashk/ycxx/issues/931)), over-aligned classes, class
+  arrays and a braced argument inside parentheses are diagnosed as not supported yet (#293).
+- Class-specific allocation and deallocation functions ([class.free], #293) are implicitly
+  static members, templates and constrained ones included. Without a leading `::`, a
+  single-object `new` or `delete` of class type uses the class's own, declared in it or a base,
+  before the global ones ([expr.new]/12, [expr.delete]/9):
+  - `new` passes the size and then the new-placement's arguments;
+  - a throwing initializer releases the storage through the class's matching deallocation
+    function ([expr.new]/28);
+  - `delete` selects the class's usual deallocation function, the one without a `size_t`
+    when there are both ([expr.delete]/10).
+  - an unqualified `operator new(n)` or `operator delete(p)` in a member function finds the
+    class's own by unqualified lookup ([basic.lookup.unqual]);
+  - a virtual destructor's deleting entry calls the usual deallocation function its class's
+    scope declares ([class.dtor]/16), which sema records on the destructor's body
+    (`ast::Destructor::deallocation`).
+  The symbols match Itanium's (`_ZN1SnwEm`). A destroying `operator delete` and the
+  `std::align_val_t` forms are diagnosed as not supported yet (#293, #303). A qualified
+  `S::operator new(n)` call, a deleted usual `operator delete` and a placement form matching a
+  usual one are mishandled (#2719). Tests: `tests/own/class-allocation/member-*.cpp`,
+  `deleting-destructor.run.cpp` (a Clang peer deletes through the virtual destructor),
+  `unqualified-call.run.cpp`.
   `tests/own/class-allocation/` runs on Darwin, and `unit.linux_class_new` runs the same
   sources on Linux x86-64 with a host-built replacement allocator.
 - Syntax checking supports one-dimensional `new T[n]` and `delete[] p` for integral and ordinary

@@ -6075,7 +6075,8 @@ public:
       type = s_->types().add_cv(*t, sema::Types::cv(*type));
     }
     Ex result = bound ? s_->new_array(*type, *bound, literal_arithmetic_bound, args, braces.get(), begin, pos(), placement)
-                      : s_->new_object(*type, args, braces.get(), begin, pos(), placement);
+                      : s_->new_object(*type, args, braces.get(), begin, pos(), placement,
+                                       r_->tokens[begin_ + begin].kind == Tk::coloncolon);
     if (writing_constraint_atom_ && result.ok()) record_written_new(result, *type, bound, placement, args, braces.get());
     return result;
   }
@@ -6109,7 +6110,8 @@ public:
       bump();
     }
     Ex operand = cast_expression();
-    Ex result = array ? s_->delete_array(operand, begin, pos()) : s_->delete_object(operand, begin, pos());
+    Ex result = array ? s_->delete_array(operand, begin, pos())
+                      : s_->delete_object(operand, begin, pos(), r_->tokens[begin_ + begin].kind == Tk::coloncolon);
     if (writing_constraint_atom_ && result.ok()) {
       const auto written = written_atom(operand);
       if (written != ConstId::none) {
@@ -7019,7 +7021,7 @@ public:
         }
         return s_->name_expr(*n, begin, pos(), is(Tk::l_paren));
       }
-      if (allocation_operator_ahead()) return allocation_function_id(begin);
+      if (allocation_operator_ahead()) return allocation_function_id(begin, /*unqualified=*/true);
       [[fallthrough]];
     case Tk::tilde:
     case Tk::kw_typeid:
@@ -7037,10 +7039,12 @@ public:
       return {NodeId::none, begin, begin};
     }
   }
-  Ex allocation_function_id(u32 begin) {
+  // `operator new` and the like after `::` (`unqualified` false), which names the global
+  // functions, or alone, which unqualified lookup finds, in a class scope first.
+  Ex allocation_function_id(u32 begin, bool unqualified = false) {
     bump();  // operator
     const auto name = allocation_operator_name();
-    return s_->allocation_name_expr(name, begin, pos());
+    return s_->allocation_name_expr(name, begin, pos(), unqualified, is(Tk::l_paren));
   }
 
   static bool simple_type_keyword(Tk k) {

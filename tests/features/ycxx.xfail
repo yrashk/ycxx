@@ -37,10 +37,9 @@ draft/class/class.compare.default-2.accept.cpp preprocessing directives are not 
 draft/class/class.compare.secondary-1.accept.cpp 'struct' not supported yet
 draft/class/class.copy.elision-1.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.copy.elision-2.reject.cpp errors elsewhere: 'class' not supported yet
-draft/class/class.free-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/class/class.free-2.accept.cpp preprocessing directives are not supported yet
-draft/class/class.free-3.accept.cpp preprocessing directives are not supported yet
-draft/class/class.free-4.accept.cpp preprocessing directives are not supported yet
+draft/class/class.free-1.reject.cpp errors elsewhere: 'new' is not supported yet
+draft/class/class.free-3.accept.cpp 'delete' is not supported yet
+draft/class/class.free-4.accept.cpp 'new' is not supported yet
 draft/class/class.friend-2.accept.cpp 'class' not supported yet
 draft/class/class.friend-4.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.friend-8.reject.cpp errors elsewhere: 'template' not supported yet
@@ -78,12 +77,10 @@ draft/dcl/dcl.contract.res-3.reject.cpp errors elsewhere: 'auto' not supported y
 draft/dcl/dcl.enum-1.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.fct-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.fct-5.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/dcl/dcl.fct.def.delete-2.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.fct.def.general-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.fct.default-2.reject.cpp errors elsewhere: '=' not supported yet
 draft/dcl/dcl.fct.default-5.reject.cpp default arguments on block-scope extern function declarations (#2376)
 draft/dcl/dcl.fct.default-8.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/dcl/dcl.init.aggr-11.reject.cpp reference-member initializer recursion is tracked in #118
 draft/dcl/dcl.init.aggr-18.reject.cpp errors elsewhere: 'union' not supported yet
 draft/dcl/dcl.init.aggr-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.init.aggr-4.accept.cpp 'struct' not supported yet

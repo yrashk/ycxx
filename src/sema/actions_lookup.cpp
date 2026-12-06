@@ -3213,14 +3213,17 @@ auto Sema::element_default(const Element& e, bool value, bool replay, u32 begin,
   // any aggregate, whatever its class's other members are (#118).
   const bool class_member = e.default_member != EntityId::none && required_base == EntityId::none &&
                             types().is_class(types().innermost_array_element(e.type));
-  const bool fallback = !replay && required_base == EntityId::none && !class_member;
+  // The check at the declaration must see omitted reference defaults even when their runtime
+  // replay is unavailable. Otherwise an earlier unsupported default can hide a recursive one.
+  const bool checking_reference_default = types().is_reference(e.type) && q_->checking_default_member_initializer();
+  const bool fallback = !checking_reference_default && !replay && required_base == EntityId::none && !class_member;
   if (e.default_member != EntityId::none && (!fallback || e.init == ConstId::none)) {
     if (auto init = q_->replay_default_member(*this, e.default_member, required_base, fallback)) {
       if (*init == NodeId::none) return {NodeId::none, begin, end};
       if (fallback) return {*init, begin, end, {Types::unqualified(e.type), ValueCategory::prvalue, 0}};
       ExprInfo info{e.type, ValueCategory::prvalue, 0};
       // A named declaration in a template is also a newly supported replay.
-      if ((!replay_default_members_ || templated()) && required_base == EntityId::none &&
+      if (!checking_reference_default && (!replay_default_members_ || templated()) && required_base == EntityId::none &&
           !unevaluated && !constant_reference_context) {
         const Ex operand{*init, begin, end, info};
         // An aggregate's elements have no cleanup if a later one throws: the replayed default of
