@@ -3273,6 +3273,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
 
+- **Backend diagnostic ranges must identify the operation that failed lowering.** A function's
+  body location points at its opening brace when the x86-64 ABI check rejects the signature.
+  Calls such as `get()(x, 7)` also share a start token, although either call could fail lowering.
+  - Do: match written items and call targets before attaching ranges, resolve them against the
+    same snapshot as preprocessing, and use the shared renderer in the object and trace paths.
+  - Learned on #2223.
+
 - **A missing library declaration can hide the behavior a draft example checks.** The chained
   string example stopped at an undeclared assertion, and a defaulted three-way comparison
   stopped at its undeclared comparison category.
