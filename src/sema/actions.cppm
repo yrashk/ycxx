@@ -229,6 +229,8 @@ public:
   // fact of its tokens, so a check that skips classes without it does not depend on which classes
   // were analysed first (#947).
   virtual bool may_have_virtual_layouts() { return true; }
+  // A default member initializer is checked before it is selected for an object.
+  virtual bool checking_default_member_initializer() const { return false; }
   // An omitted field's initializer, analysed at its declaration into the requesting builder.
   // `NodeId::none` records a diagnosed error. No answer means this context cannot replay it.
   // A required base selects the call-free parenthesized aggregate form. The fallback returns
