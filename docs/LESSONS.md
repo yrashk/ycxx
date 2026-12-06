@@ -133,6 +133,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   it reports an outcome supplies no evidence for that check.
   - Learned on #2712.
 
+- **Keep blocked probes visible when a host cannot build their fixture.** Compare the failure
+  with the same test on `main`, then record the tracked host-specific expected failure. The
+  coverage report retains the probe names and reports that they did not run. The conditional
+  temporary unwind fixture needs Darwin exception lowering and Mach-O handler linking
+  (#1930, #72). Learned on #2727.
+
 - **Call the closure when checking a draft example of pack capture.** A function template that
   only defines a closure does not exercise initializer replay or the expanded call arguments.
   Use the empty and nonempty specializations. For a move init-capture, make the move constructor

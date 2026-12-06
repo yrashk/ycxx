@@ -3,6 +3,7 @@
 // #740 [except.ctor]/2, [class.temporary]/4: an exception from a later operand destroys the
 // temporaries that conditionally evaluated operands created, and only those.
 // EXIT: 0
+// XFAIL: ycxx@darwin-arm64 Class exception handlers require Darwin lowering (#1930) and Mach-O handler LSDA linking (#72)
 int events[8];
 int count;
 
