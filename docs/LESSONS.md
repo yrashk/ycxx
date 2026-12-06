@@ -1287,6 +1287,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   inquiry after the join. Use a list of thread counts to test both inheritance and the request
   for the next nesting level. Learned on #2741.
 
+- **A cyclic OpenMP chunk starts beyond the range on some workers.** Keep the candidate start
+  and stride wider than the induction variable. Test the start against the trip count before
+  narrowing it, and clamp the chunk end before the body. A short loop with an `INT_MAX` chunk
+  and several workers exercises the bound without a long-running test. Learned on #2746.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
@@ -3669,8 +3674,42 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     its source evidence and the repair in the detail pane.
   - Learned on #2733.
 
+- **A lambda coroutine does not copy its closure.** The closure is the call operator's object
+  parameter, a reference, so [dcl.fct.def.coroutine]/13 copies only the other parameters into the
+  frame. #318's lambda test first called a lazy generator lambda as a temporary inside a function
+  template and resumed the generator after the template returned: it read a dead closure, and
+  the wrong output looked like a sema bug in the new template path.
+  - Do: in a coroutine test, keep a lambda alive until its coroutine finishes, or capture
+    nothing the body reads. When one output differs, check object lifetimes before debugging
+    the compiler.
+  - Learned on #318.
+
 - **A related policy declaration can have a point without a token range.** Proposal lowering
   can retain the original location when the diagnostic cannot show a source excerpt.
   - Do: format the point using the same note placement helper for registry conflicts and
     ownership or effect checks. Exercise this fallback with a lowered ownership conflict.
   - Learned on #2705.
+
+- **A project build can fail after the compiler produces an executable.** The publisher stages
+  the output and its runtime assets, then installs them or restores the previous executable.
+  - Do: keep the failing publication step and path in the shared report. Carry restoration
+    results as notes so they remain visible in the CLI, watch, and the failed trace event.
+  - Learned on #2588.
+
+- **The Link trace callback renders native errors and checked-policy messages.** Both arrive
+  through the same event but use separate code paths.
+  - Do: pin a native duplicate definition and a checked effect-bound mismatch separately.
+    Verify the owning Link event and the report shown to the caller for each path.
+  - Learned on #2774.
+
+- **Two nested teams can make sequential tests miss contention-group overcommit.** Either team
+  can legally reserve the remaining workers first. Hold both primary threads at a rendezvous
+  and compare the unordered team sizes. A second round with two initial pthreads checks that
+  the first reservation was released and that the groups have independent budgets.
+  - Learned on #2747.
+
+- **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
+  paths can carry those bytes even if an invalid source span is omitted.
+  - Do: test the whole JSON Lines stream with a strict UTF-8 decoder. Preserve valid text and
+    show invalid bytes with visible hex escapes at the serialization boundary.
+  - Learned on #2777.

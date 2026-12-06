@@ -12,6 +12,9 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime",
+    "src/project_build/publication.cppm:434:42 error-result",
+    "src/pipeline/executable.cppm:130:3 trace-error-callback",
+    "src/trace/model.cppm:410:1 trace-json-encoder",
 ]
 
 [[route]]
@@ -277,6 +280,87 @@ name = "trace.executable_link.errors"
 anchors = ["src/pipeline/executable.cppm:130:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking and requests no executable." }
 
+[[route.verification]]
+commit = "51e57ea69b1e85e14cdc8516dc77e47cfbbd4e9d"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"''',
+    '''assert duplicate in plain.stderr and 'second.o' in plain.stderr, plain''',
+    '''check_link_stream(invoke(*args, '--trace-engine=stream'), plain.stderr)''',
+    '''assert [row.lstrip() for row in rows[origin + 1:origin + 1 + len(expected_lines)]] == expected_lines, streamed''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"''',
+    '''assert link['errors'] == final['diagnostics'] == expected, (link, final, expected)''',
+    '''check_json(plain.stderr, *args, resident=True)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"''',
+    '''and any('\x1b[1;31m' in row and duplicate in row for row in pane)''',
+    '''and shows_duplicate(output), timeout=15)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "trace.executable_link.checked_policy_errors"
+anchors = ["src/pipeline/executable.cppm:130:3 trace-error-callback"]
+inapplicable = { lsp = "The editor runs syntax checking and requests no executable." }
+
+[[route.verification]]
+commit = "51e57ea69b1e85e14cdc8516dc77e47cfbbd4e9d"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''assert f"caller.o: verified effect bound '{symbol}' has no matching guarantee in provider.o" in plain.stderr, plain''',
+    '''check_link_stream(invoke(*inputs, '--trace-engine=stream'), plain.stderr)''',
+    '''assert [row.lstrip() for row in rows[origin + 1:origin + 1 + len(expected_lines)]] == expected_lines, streamed''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''assert f"caller.o: verified effect bound '{symbol}' has no matching guarantee in provider.o" in plain.stderr, plain''',
+    '''assert link['errors'] == plain.stderr, (link, plain)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "51e57ea69b1e85e14cdc8516dc77e47cfbbd4e9d"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''assert f"caller.o: verified effect bound '{symbol}' has no matching guarantee in provider.o" in plain.stderr, plain''',
+    '''and any('\x1b[1;31m' in row and 'outbound::publish(int)' in row''',
+    '''and 'has no matching guarantee in provider.o' in row for row in pane))''',
+    '''and shows_policy_mismatch(output), timeout=15)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "trace.json.invalid_utf8"
+anchors = ["src/trace/model.cppm:410:1 trace-json-encoder"]
+inapplicable = { terminal = "The text trace has its own terminal renderer.", lsp = "The editor uses the language server protocol serializer.", interactive = "The trace browser consumes engine values before JSON serialization." }
+
+[[route.verification]]
+commit = "9cc94f6b8947c03ee0f42b1d7ca291c5bb74a22b"
+regression = "tests/daemon/trace.py"
+assertions = [
+    '''records = [json.loads(line) for line in stderr.decode('utf-8').splitlines()]''',
+    '''assert any(key.endswith(escaped) for key in files), files''',
+    '''assert escaped in summary['diagnostics'] and "undeclared" in summary['diagnostics'], summary''',
+]
+surfaces = ["json"]
+
 [[route]]
 name = "driver.request_rejection.buffer"
 anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
@@ -325,7 +409,88 @@ anchors = ["src/project_build/project.cppm:2010:9 trace-event-error"]
 
 [[route]]
 name = "trace.project.output_publication_failure"
-anchors = ["src/project_build/project.cppm:2538:27 trace-event-error"]
+anchors = ["src/project_build/project.cppm:2538:27 trace-event-error", "src/project_build/publication.cppm:434:42 error-result"]
+inapplicable = { lsp = "The C++ editor request checks source without publishing project outputs." }
+
+[[route.verification]]
+commit = "11169f12c4569ba86f6fc15f2ec5a7b417be7f96"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''assert result.returncode == 1 and not result.stdout and result.stderr.startswith(expected), result.stderr''',
+    '''            check_publication_terminal(ycxx, scope, env, expected)''',
+    '''assert b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''',
+    '''assert expected in uncolored, uncolored''',
+    '''            check_publication_stream(ycxx, scope, env, expected)''',
+    '''if 'ProjectPublication(app) failed' in row and row.endswith('← error here')''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3ef7f7c1528df6e6b112bb26a643f3dad6b27c7e"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''assert event['key'] == 'app' and event['outcome'] == 'failed' and event['errors'] == expected, event''',
+    '''assert event['error_here'] and 'span' not in event, event''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3ef7f7c1528df6e6b112bb26a643f3dad6b27c7e"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''check_publication_tui(ycxx, scope, env, f"the executable destination '{destination}' is a directory",''',
+    '''and publication_is_visible(out), timeout=15)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.publication.runtime_asset_collision"
+anchors = ["src/project_build/publication.cppm:366:14 error-result"]
+inapplicable = { lsp = "The C++ editor request checks source without publishing project outputs." }
+
+[[route.verification]]
+commit = "11169f12c4569ba86f6fc15f2ec5a7b417be7f96"
+regression = "tests/daemon/project_runtime_assets.py"
+assertions = [
+    '''assert plain.returncode == 1 and not plain.stdout and plain.stderr.startswith(expected_failure), plain''',
+    '''check_publication_terminal(ycxx, scope, env, expected_failure)''',
+    '''check_publication_stream(ycxx, scope, env, expected_failure)''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3ef7f7c1528df6e6b112bb26a643f3dad6b27c7e"
+regression = "tests/daemon/project_runtime_assets.py"
+assertions = [
+    '''summary, events, _ = watch.build('reject claim on foreign file', succeeds=False)''',
+    '''assert event['errors'] == expected_failure, event''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3ef7f7c1528df6e6b112bb26a643f3dad6b27c7e"
+regression = "tests/daemon/project_runtime_assets.py"
+assertions = [
+    '''check_publication_tui(ycxx, scope, env,''',
+    '''collides with an unrelated entry''',
+    ''''choose a different output name'''',
+]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "11169f12c4569ba86f6fc15f2ec5a7b417be7f96"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''def check_publication_terminal(ycxx, scope, env, expected):''',
+    '''assert b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''',
+    '''assert expected in uncolored, uncolored''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "project.publication.staged_asset_inspection"
+anchors = ["src/project_build/publication.cppm:366:14 error-result"]
+inapplicable = { lsp = "The C++ editor request checks source without publishing project outputs." }
 
 [[route]]
 name = "trace.model.failed_child_summary"

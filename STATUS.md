@@ -8,12 +8,34 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `-fopenmp=experimental` enables a combined `parallel for` with static scheduling and an
   integer addition reduction, and standalone `parallel` with an optional positive decimal
   `num_threads` literal. Both forms use native outlined workers and POSIX thread teams.
+- `schedule(static, chunk)` on the combined loop assigns contiguous chunks cyclically. The
+  chunk is a positive decimal `int` literal. [#2746](https://github.com/yrashk/ycxx/issues/2746)
 - `<omp.h>` provides team and region inquiries, plus task-local control of the requested team
   size and active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and
   `OMP_MAX_ACTIVE_LEVELS`. It restores the caller's state after nested entry through a
   function call and links in hosted programs compiled with `-nostdlib++`. [#2741](https://github.com/yrashk/ycxx/issues/2741)
+- The runtime enforces `OMP_THREAD_LIMIT` across concurrently active teams in each contention
+  group. `OMP_DYNAMIC` and `omp_set_dynamic` control the task-local cap based on online processors.
+  [#2747](https://github.com/yrashk/ycxx/issues/2747)
 - The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
   implementation choices, and the remaining OpenMP 6.1 work under #2723.
+
+## Coroutines: co_yield, lambdas and templates (#318, slice 5, 2026-12-05)
+
+- `co_yield e` is `co_await promise.yield_value(e)` without `await_transform`; a braced list is
+  its operand too. `co_await` applies the promise's `await_transform` when it has a member of
+  that name, then a member or non-member `operator co_await` (spelled `operator co_await`,
+  unary only) found by overload resolution ([expr.await]/3).
+- Coroutine lambdas, generic lambdas, member coroutines and function templates are coroutines.
+  The closure, or `*this` for a member, is the object parameter: it comes first in
+  `coroutine_traits`' arguments and among the promise constructor's and allocation function's
+  arguments; `-fcompat=clang` leaves it out of the last two, as Clang does
+  (docs/compatibility.toml, `coroutine-lambda-promise-arguments`).
+- In a template definition a coroutine whose return type, object type or parameter types are
+  dependent keeps `co_await`, `co_yield` and `co_return` as dependent nodes; each instantiation
+  is analysed as a coroutine of its own ([temp.res], D1.10 of the plan).
+- Not yet: a function parameter pack among a coroutine's parameters (#2685), and a promise's
+  own `operator new` (#293), which libycxx's `std::generator` needs.
 
 ## Coroutines compile (#318, slice 4, 2026-12-05)
 
@@ -30,21 +52,19 @@ What is true of the code today. Work in progress and its owners are tracked in
 - Frames interoperate with GCC's and Clang's: `own/coroutines/interop.run.cpp` resumes ycxx
   frames from Clang code and back through a chain of 200,000 mixed links.
 - Not yet: exceptions in a coroutine terminate, and its locals get no unwind cleanup (slice 6,
-  after #2608); `co_yield`, `await_transform`, `operator co_await`, lambdas and templates (slice
-  5); a promise's own `operator new` (#293, `promise-allocation.run.cpp` XFAIL).
+  after #2608); a promise's own `operator new` (#293, `promise-allocation.run.cpp` XFAIL).
 
 ## Coroutine definitions: the front end (#318, slice 2, 2026-12-05)
 
-- A function becomes a coroutine at its first `co_await` or `co_return` (`Sema::begin_coroutine`,
-  `src/sema/coroutines.cpp`). Sema finds the promise type through `std::coroutine_traits`, checks
+- A function becomes a coroutine at its first `co_await`, `co_yield` or `co_return`
+  (`Sema::begin_coroutine`, `src/sema/coroutines.cpp`). Sema finds the promise type through `std::coroutine_traits`, checks
   the rules of [dcl.fct.def.coroutine], [expr.await] and [stmt.return.coroutine], and replaces
   the body with a `CoroutineBody` whose parts (parameter copies, promise, allocation and
   deallocation, `get_return_object` and its conversion, initial and final awaits,
   `unhandled_exception()`) are analysed trees. `CoAwait` and `CoReturn` hold the awaiter's and
   the promise's calls. docs/design/coroutines.md describes the trees.
 - Slice 4 above lowers the `CoroutineBody`.
-- Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates
-  (slice 5); they are reported as unsupported.
+- Slice 5 above adds `co_yield`, `await_transform`, `operator co_await`, lambdas and templates.
 - Three oracle differences are recorded in docs/compatibility.toml: the paren-aggregate promise
   (GCC and Clang modes only), `co_await` in a static initializer, and a `final_suspend()` that is
   not `noexcept`.
