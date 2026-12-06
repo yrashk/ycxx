@@ -3506,6 +3506,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
 
+- **An include's resolved name can differ from the operand the author can edit.** Say which header
+  the compiler searched for, underline the written name or macro invocation, and give advice that
+  fits the search form. A direct angle-bracket name is one preprocessing token.
+  - Do: keep the header spelling on the diagnostic. Interned name IDs can differ across warm
+    and cold sessions after unrelated edits.
+  - Learned on #2855.
+
 - **A compiler can fail before its first query starts.** Starting the worker pool can throw
   before there is an engine result to render.
   - Do: report the requested worker count and host failure through the compiler diagnostic.
