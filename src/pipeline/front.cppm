@@ -2263,6 +2263,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     if (owner.body.tree == ast::NodeId::none) return;
     std::vector<FunctionDef> workers;
     const auto declare_runtime = [&](EntityId entity) {
+      if (entity == EntityId::none) return;
       ast::DeclSema d{};
       d.entity = entity;
       d.type = world.entities.rec(entity).type;
@@ -2277,7 +2278,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if (node.is<ast::OpenMpSingle>()) {
         const auto single = node.get<ast::OpenMpSingle>();
         declare_runtime(single.rank);
-        if (single.barrier != EntityId::none) declare_runtime(single.barrier);
+        declare_runtime(single.barrier);
       }
       node.for_each_child(self);
       const bool loop = node.is<ast::OpenMpFor>();

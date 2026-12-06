@@ -254,6 +254,17 @@ zero-start, unit-increment loop may use `i != bound` when the bound can be reach
 The team-size literal follows the same rules as standalone `parallel`. The supported
 combined form with a requested team size uses the non-reducing runtime entry point.
 
+## Nonnegative starts, inclusive ends and standalone nowait
+
+[#2771](https://github.com/yrashk/ycxx/issues/2771) supports a nonnegative literal start and a
+strict or inclusive upper comparison on increasing unit-stride integer loops. Compute the
+nonnegative trip count in the widened representation by subtracting the start from the bound
+and adding one for an inclusive comparison. Both static partitioners schedule logical
+positions. Materialize the private `int` induction value for each visited position after
+adding the start. Standalone `for nowait` omits the implied team barrier.
+[Canonical loop form](https://www.openmp.org/spec-html/6.1/openmpsu48.html) ·
+[Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
+
 ## Host atomic reads and writes
 
 [#2761](https://github.com/yrashk/ycxx/issues/2761) translates `atomic read` and `atomic write`
