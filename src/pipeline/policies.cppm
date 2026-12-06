@@ -33,12 +33,16 @@ struct OwnershipBody {
 };
 
 enum class OwnershipEvent { branch, initialize, borrow, observe, consume, transfer, leave, may_unwind, variant_test, unsupported };
+enum class OwnershipControl { none, jump, label, switch_, try_, if_consteval, if_not_consteval };
 
 struct OwnershipFinding {
   ast::u32 offset;
   std::string message;
   std::optional<ast::u32> previous{};
   OwnershipEvent previous_event = OwnershipEvent::consume;
+  OwnershipControl control = OwnershipControl::none;
+  std::optional<ast::u32> owner_declaration{};
+  std::string live_owner{};
 };
 
 struct OwnershipBodyCheck {
@@ -92,6 +96,7 @@ struct OwnershipFlow {
     std::optional<Borrow> borrow{};
     std::string field{};
     std::optional<TrackedVariant> variant{};
+    std::optional<ast::u32> declaration{};
   };
 
   struct Step {
@@ -106,6 +111,7 @@ struct OwnershipFlow {
     EntityId observer = EntityId::none;
     VariantSide alternative = VariantSide::none;
     VariantSide source_alternative = VariantSide::none;
+    OwnershipControl control = OwnershipControl::none;
   };
 
   std::vector<Local> locals;
@@ -686,6 +692,10 @@ class OwnershipFlowBuilder {
     return add({.event = Event::unsupported, .offset = offset, .problem = std::move(message)});
   }
 
+  Point unsupported_control(const ast::Red& node, OwnershipControl control) {
+    return add({.event = Event::unsupported, .offset = node.offset(), .control = control});
+  }
+
   Point bind_reference(ast::u32 local, ast::u32 source, ast::u32 offset, Point next,
                        VariantSide alternative = VariantSide::none) {
     flow_.locals[local].borrow = Flow::Borrow{source, offset, alternative};
@@ -982,7 +992,7 @@ class OwnershipFlowBuilder {
 
   Point lower_local(const ast::Red& node, Point next, Context context) {
     const auto var = node.get<ast::LocalVar>();
-    const auto& local = flow_.locals[var.local];
+    auto& local = flow_.locals[var.local];
     if (local.shared_reference) {
       if (var.init.id != ast::NodeId::none) {
         const auto init = unparenthesized(at(node, var.init));
@@ -998,6 +1008,7 @@ class OwnershipFlowBuilder {
     if (const auto it = field_slots_.find(var.local); it != field_slots_.end())
       return initialize_fields(node, var.init, it->second, next, context);
     if (local.ownership != Ownership::ordinary || local.variant) {
+      local.declaration = node.offset();
       if (var.init.id != ast::NodeId::none) return initialize_owner(var.local, at(node, var.init), next, context);
       return unsupported(node.offset(), "an owner must be initialized by a registered factory or transfer from a named owner");
     }
@@ -1096,8 +1107,13 @@ class OwnershipFlowBuilder {
     if (const auto use = variant_test(node))
       return add({.event = Event::variant_test, .offset = node.offset(), .next = next, .local = use->slot});
     if (node.is<ast::Paren>()) return lower_child(node, node.get<ast::Paren>().operand, next, context);
-    if (node.is<ast::Goto>() || node.is<ast::Label>() || node.is<ast::Switch>() || node.is<ast::TryBlock>() ||
-        node.is<ast::IfConsteval>()) return unsupported(node.offset(), "this control flow is outside the ownership prototype");
+    if (node.is<ast::Goto>()) return unsupported_control(node, OwnershipControl::jump);
+    if (node.is<ast::Label>()) return unsupported_control(node, OwnershipControl::label);
+    if (node.is<ast::Switch>()) return unsupported_control(node, OwnershipControl::switch_);
+    if (node.is<ast::TryBlock>()) return unsupported_control(node, OwnershipControl::try_);
+    if (node.is<ast::IfConsteval>())
+      return unsupported_control(node, node.get<ast::IfConsteval>().negated ? OwnershipControl::if_not_consteval
+                                                                          : OwnershipControl::if_consteval);
     if (const auto offset = owner_use(node)) return unsupported(*offset, "this resource use is outside the checked protocol");
     if (has_linear_)
       if (const auto throwing = throwing_site(node)) return add({Event::may_unwind, *throwing, next});
@@ -1320,7 +1336,20 @@ class OwnershipAnalysis {
 
   std::optional<OwnershipFinding> apply(Point point, State& state) const {
     const auto& step = flow_.steps[point];
-    if (step.event == Event::unsupported) return OwnershipFinding{step.offset, step.problem};
+    if (step.event == Event::unsupported) {
+      OwnershipFinding finding{.offset = step.offset, .message = step.problem, .control = step.control};
+      if (step.control != OwnershipControl::none) {
+        for (ast::u32 i = 0; i < flow_.locals.size(); ++i) {
+          const auto& local = flow_.locals[i];
+          if (local.shared_reference || (local.ownership == Ownership::ordinary && !local.variant) ||
+              !(state[i].possible & (live | first | second))) continue;
+          finding.live_owner = description(i);
+          finding.owner_declaration = local.declaration;
+          break;
+        }
+      }
+      return finding;
+    }
     if (step.event == Event::variant_test || (step.event == Event::branch && step.alternative != VariantSide::none)) {
       if (state[step.local].possible & absent)
         return OwnershipFinding{step.offset, description(step.local) + " may be unavailable"};
@@ -2423,8 +2452,53 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       });
       return tokens;
     };
-    auto message = body_message(def, finding.offset, width(finding.offset), finding.message);
+    std::string_view construct, control_help;
+    ast::u32 control_width = 1;
+    switch (finding.control) {
+    case OwnershipControl::none: break;
+    case OwnershipControl::jump:
+      construct = "a 'goto' jump";
+      control_help = "use an equivalent conditional branch, loop exit, or return to express this jump";
+      break;
+    case OwnershipControl::label:
+      construct = "a statement label";
+      control_help = "remove the label if unused, or replace jumps to it with equivalent structured control flow";
+      break;
+    case OwnershipControl::switch_:
+      construct = "a 'switch' statement";
+      control_help = "use an equivalent if/else chain that preserves case selection and fallthrough";
+      break;
+    case OwnershipControl::try_:
+      construct = "a 'try' block";
+      control_help = "separate exception handling from the code that owns the resource where possible";
+      break;
+    case OwnershipControl::if_consteval:
+      construct = "an 'if consteval' statement";
+      control_help = "separate compile-time behavior from the code that owns the resource where possible";
+      control_width = 2;
+      break;
+    case OwnershipControl::if_not_consteval:
+      construct = "an 'if !consteval' statement";
+      control_help = "separate compile-time behavior from the code that owns the resource where possible";
+      control_width = 3;
+      break;
+    }
+    auto message = construct.empty()
+        ? body_message(def, finding.offset, width(finding.offset), finding.message)
+        : body_message(def, finding.offset, control_width,
+                       std::format("ownership checking cannot verify resource lifetimes across {}", construct));
     message.code = "policy.ownership";
+    if (!construct.empty()) {
+      if (!finding.live_owner.empty()) {
+        auto text = std::format("{} may still be live when verification stops", finding.live_owner);
+        if (finding.owner_declaration)
+          message.notes.push_back(related(locations, {def.item, def.body_offset + *finding.owner_declaration}, 1,
+                                          std::move(text)));
+        else
+          message.notes.push_back({std::move(text)});
+      }
+      message.help = control_help;
+    }
     if (const auto previous = finding.previous) {
       const auto note = [&] {
         if (finding.previous_event == Event::transfer) return "the resource may have been transferred here";

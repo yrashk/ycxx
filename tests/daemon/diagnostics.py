@@ -2,6 +2,7 @@
 import json
 import os
 import pty
+import re
 import select
 import subprocess
 import sys
@@ -27,6 +28,23 @@ SYNTAX = "auto tag() { return 'az'; }\nstruct Record { int value; }\n"
 MISSING_CLASS_SEMICOLON = 'struct Record { int value; }\n'
 MISSING_MACRO_SEMICOLON = '#define RECORD struct Record { int value; }\nRECORD\n'
 POLICIES_INCLUDE = Path(__file__).resolve().parents[2] / 'packages' / 'ycxx-policies' / 'include'
+POLICIES_EXAMPLES = Path(__file__).resolve().parents[2] / 'examples' / 'affine'
+OWNERSHIP_CONTROL_FLAGS = ('-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-I', str(POLICIES_EXAMPLES))
+OWNERSHIP_CONTROL_CASES = (
+    ('switch', "a 'switch' statement", 'switch (n) { case 0: break; default: break; }'),
+    ('goto', "a 'goto' jump", 'goto done;\n  done: ;'),
+    ('done', 'a statement label', 'done: ;'),
+    ('try', "a 'try' block", 'try { (void)0; } catch (...) {}'),
+    ('if consteval', "an 'if consteval' statement", 'if consteval { (void)0; } else { (void)0; }'),
+    ('if !consteval', "an 'if !consteval' statement", 'if !consteval { (void)0; } else { (void)0; }'),
+)
+
+
+def ownership_control_source(statement):
+    return ('#include "permit.hpp"\nusing namespace ycxx_affine;\n'
+            'void run(int n) {\n  auto p = issue();\n  ' + statement + '\n  inspect(p);\n}\n')
+
+
 POLICY_BUDGET = '''\
 #include <ycxx/effects.hpp>
 namespace fx = ycxx::effects;
@@ -38,6 +56,7 @@ using One = fx::set<fx::at_most<Send, 1>>;
   return send(n);
 }
 '''
+POLICY_BUDGET_LOOP = POLICY_BUDGET.replace('  send(n);\n', '  while (n-- > 0) send(n);\n')
 
 
 def terminal(env, args, *, front='cxx', **variables):
@@ -408,29 +427,140 @@ def editor_multicharacter_literal(env):
 def policy_budget(env):
     scope = env.scope.resolve()
     unit = scope / 'budget.cpp'
-    unit.write_text(POLICY_BUDGET)
     flags = ['-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
-    status, output = terminal(env, ['-fsyntax-only', *flags, unit.name])
-    assert status == 1 and b'\x1b[1;31merror' in output and b'up to 2 times' in output, output
-    assert b'\x1b[1;36mnote' in output and b'\x1b[1;32mhelp' in output, output
 
     (scope / 'compile_commands.json').write_text(json.dumps([{
         'directory': str(scope), 'file': unit.name,
         'arguments': ['c++', *flags, '-c', unit.name, '-o', 'budget.o'],
     }]))
+    for source, headline, location, evidence, help_text in (
+        (POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10',
+         ('8 |   return send(n);', 'budget.cpp:7:3: note: this call may use the effect up to 1 time'),
+         'reduce the effect uses along the path'),
+        (POLICY_BUDGET_LOOP, 'cannot establish a finite usage bound', 'budget.cpp:7:19',
+         ('7 |   while (n-- > 0) send(n);',),
+         'bound the number of effect uses on each path, including calls in loops'),
+    ):
+        unit.write_text(source)
+        args = ['--trace-engine=json', '-fsyntax-only', *flags, unit.name]
+        reports = []
+        for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+            status, _, stderr = env.cxx(args, scope, mode)
+            assert status == 1, stderr
+            [origin] = [event for event in map(json.loads, stderr.splitlines())
+                        if event.get('kind') == 'Build' and event.get('errors')]
+            assert origin['outcome'] == outcome, origin
+            reports.append(origin['errors'])
+        report = reports[0]
+        assert all(result == report for result in reports), reports
+        assert report.startswith(f'{location}: error: contract allows at most 1 use') and headline in report, report
+        assert all(detail in report for detail in evidence) and '^~~~~~~' in report, report
+        assert 'budget.cpp:6:3: note: the limit comes from this effect contract' in report, report
+        assert f'help: {help_text}' in report and '\x1b' not in report, report
+        status, output = terminal(env, ['-fsyntax-only', *flags, unit.name])
+        assert status == 1 and b'\x1b[1;31merror' in output and b'\x1b[1;31m^~~~~~~' in output, output
+        assert b'\x1b[1;36mnote' in output and b'\x1b[1;32mhelp' in output, output
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', output).decode() == report, (output, report)
+
+    unit.write_text(POLICY_BUDGET)
     editor = Editor(env, scope)
+
+    def diagnostics(version):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             f'structured diagnostics for the effect budget at version {version}')
+        return report['params']['diagnostics']
+
     editor.open(unit, POLICY_BUDGET)
-    report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
-                         m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
-                         'structured diagnostics for the effect budget')
-    [diagnostic] = report['params']['diagnostics']
+    [diagnostic] = diagnostics(1)
     assert diagnostic['code'] == 'policy.effect_budget', diagnostic
     assert 'at most 1 use' in diagnostic['message'] and 'up to 2 times' in diagnostic['message'], diagnostic
     assert diagnostic['range'] == {'start': {'line': 7, 'character': 9}, 'end': {'line': 7, 'character': 16}}, diagnostic
     assert [note['location']['range']['start']['line'] for note in diagnostic['relatedInformation']] == [5, 6], diagnostic
-    editor.change(unit, POLICY_BUDGET.replace('  send(n);\n', ''), 2)
-    assert editor.diagnostics(unit, 2, 'effect budget after removing the extra call') == []
+    editor.change(unit, POLICY_BUDGET_LOOP, 2)
+    [unbounded] = diagnostics(2)
+    assert unbounded['code'] == 'policy.effect_budget', unbounded
+    assert 'cannot establish a finite usage bound' in unbounded['message'], unbounded
+    assert unbounded['range'] == {'start': {'line': 6, 'character': 18}, 'end': {'line': 6, 'character': 25}}, unbounded
+    [contract] = unbounded['relatedInformation']
+    assert contract['location']['range']['start'] == {'line': 5, 'character': 2}, contract
+    editor.change(unit, POLICY_BUDGET.replace('  send(n);\n', ''), 3)
+    assert diagnostics(3) == []
     assert editor.finish() == 0
+
+
+def policy_ownership_control(env):
+    scope = env.scope.resolve()
+    unit = scope / 'ownership-control.cpp'
+    arguments = ['-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS, unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *arguments],
+    }]))
+    editor = Editor(env, scope)
+
+    def diagnostics(version):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             f'ownership control-flow diagnostic at version {version}')
+        return report['params']['diagnostics']
+
+    owner = "affine resource 'p' may still be live when verification stops"
+
+    def editor_report(version, text, headline, shift=0):
+        [finding] = diagnostics(version)
+        assert finding['code'] == 'policy.ownership' and headline in finding['message'], finding
+        assert finding['range'] == {
+            'start': {'line': 4 + shift, 'character': 2},
+            'end': {'line': 4 + shift, 'character': 2 + len(text)},
+        }, finding
+        [note] = finding['relatedInformation']
+        assert note['message'] == owner and note['location']['uri'] == unit.as_uri(), note
+        assert note['location']['range']['start']['line'] == 3 + shift, note
+
+    for version, (text, construct, statement) in enumerate(OWNERSHIP_CONTROL_CASES, 1):
+        source = ownership_control_source(statement)
+        unit.write_text(source)
+        headline = f'ownership checking cannot verify resource lifetimes across {construct}'
+        status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
+        assert status == 1, stderr
+        [build] = [event for event in map(json.loads, stderr.splitlines())
+                   if event.get('kind') == 'Build' and event.get('errors')]
+        report = build['errors']
+        marker = '^' + '~' * (len(text) - 1)
+        assert f'ownership-control.cpp:5:3: error: {headline}' in report, report
+        assert f'|   {marker}\n' in report and owner in report and 'help: ' in report, report
+        assert '\x1b' not in report, report
+        status, colored = terminal(env, arguments)
+        assert status == 1 and f'\x1b[1;31m{marker}'.encode() in colored, colored
+        assert b'\x1b[1;36mnote' in colored and b'\x1b[1;32mhelp' in colored, colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+
+        if version == 1:
+            editor.open(unit, source)
+        else:
+            editor.change(unit, source, version)
+        editor_report(version, text, headline)
+
+    # A layout-only edit moves both ranges without changing the finding.
+    editor.change(unit, '\n' + source, version + 1)
+    editor_report(version + 1, text, headline, shift=1)
+    cleared = version + 2
+    editor.change(unit, ownership_control_source('if (n) inspect(p);'), cleared)
+    assert diagnostics(cleared) == []
+    assert editor.finish() == 0
+
+    spent = ownership_control_source(OWNERSHIP_CONTROL_CASES[0][2]).replace('  inspect(p);\n', '')
+    spent = spent.replace('  auto p = issue();\n', '  auto p = issue();\n  redeem(static_cast<Permit&&>(p));\n')
+    with_live = spent.replace('  switch (n)', '  auto q = issue();\n  switch (n)')
+    for source, expected_owner in ((spent, b''), (with_live, owner.replace("'p'", "'q'").encode())):
+        unit.write_text(source)
+        status, _, report = env.cxx(arguments, scope, env.cold)
+        assert status == 1 and b"across a 'switch' statement" in report, report
+        assert b"affine resource 'p'" not in report, report
+        if expected_owner:
+            assert b'ownership-control.cpp:6:' in report and expected_owner in report, report
+        else:
+            assert b'note:' not in report, report
 
 
 def policy_budget_missing_limit(env):
@@ -599,6 +729,7 @@ def main():
             instantiation_paths(env)
             editor_quick_fix(env)
             policy_budget(env)
+            policy_ownership_control(env)
             editor_multicharacter_literal(env)
             policy_budget_missing_limit(env)
     finally:
