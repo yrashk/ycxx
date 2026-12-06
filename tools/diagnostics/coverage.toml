@@ -682,10 +682,13 @@ anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project
 inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
 
 [[route.verification]]
-commit = "4ad78ea5ba27ccfac00cb66a991df99662f1157d"
+commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
 regression = "tests/daemon/project_build.py"
 assertions = [
     ''''control character 0x01 inside a quoted string'''',
+    '''check_syntax_surfaces(message, control, {''',
+    '''assert check_ansi(diagnostic, 'build', 'app').startswith(diagnostic + 'Build failed · app (')''',
+    '''assert plan['outcome'] == 'failed' and plan['error_here'] and plan['span'] == span, plan''',
     '''assert plan['errors'] == diagnostic and summary['diagnostics'] == [diagnostic], (plan, summary)''',
     '''assert terminal.read_until(shows_project_plan_report, timeout=15), plain_lines(terminal.last_frame())''',
 ]
@@ -697,10 +700,12 @@ anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project
 inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
 
 [[route.verification]]
-commit = "4ad78ea5ba27ccfac00cb66a991df99662f1157d"
+commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''check_syntax_surfaces('line break inside a quoted name', line_break, {''',
+    '''assert check_ansi(diagnostic, 'build', 'app').startswith(diagnostic + 'Build failed · app (')''',
+    '''assert plan['outcome'] == 'failed' and plan['error_here'] and plan['span'] == span, plan''',
     '''assert plan['errors'] == diagnostic and summary['diagnostics'] == [diagnostic], (plan, summary)''',
     '''assert terminal.read_until(shows_project_plan_report, timeout=15), plain_lines(terminal.last_frame())''',
 ]
@@ -712,10 +717,13 @@ anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project
 inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
 
 [[route.verification]]
-commit = "4ad78ea5ba27ccfac00cb66a991df99662f1157d"
+commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
 regression = "tests/daemon/project_build.py"
 assertions = [
     ''''tab inside a quoted string'''',
+    '''check_syntax_surfaces(message, control, {''',
+    '''assert check_ansi(diagnostic, 'build', 'app').startswith(diagnostic + 'Build failed · app (')''',
+    '''assert plan['outcome'] == 'failed' and plan['error_here'] and plan['span'] == span, plan''',
     '''assert plan['errors'] == diagnostic and summary['diagnostics'] == [diagnostic], (plan, summary)''',
     '''assert terminal.read_until(shows_project_plan_report, timeout=15), plain_lines(terminal.last_frame())''',
 ]
@@ -727,10 +735,12 @@ anchors = ["src/project_build/manifest.cppm:213:26 build-manifest", "src/project
 inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
 
 [[route.verification]]
-commit = "4ad78ea5ba27ccfac00cb66a991df99662f1157d"
+commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''check_syntax_surfaces('bad name', expected_point, {''',
+    '''assert check_ansi(diagnostic, 'build', 'app').startswith(diagnostic + 'Build failed · app (')''',
+    '''assert plan['outcome'] == 'failed' and plan['error_here'] and plan['span'] == span, plan''',
     '''assert plan['errors'] == diagnostic and summary['diagnostics'] == [diagnostic], (plan, summary)''',
     '''assert terminal.read_until(shows_project_plan_report, timeout=15), plain_lines(terminal.last_frame())''',
 ]
@@ -742,10 +752,12 @@ anchors = ["src/project_build/manifest.cppm:205:22 build-manifest", "src/project
 inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
 
 [[route.verification]]
-commit = "4ad78ea5ba27ccfac00cb66a991df99662f1157d"
+commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''check_syntax_surfaces('missing assignment delimiter', assignment, {''',
+    '''assert check_ansi(diagnostic, 'build', 'app').startswith(diagnostic + 'Build failed · app (')''',
+    '''assert plan['outcome'] == 'failed' and plan['error_here'] and plan['span'] == span, plan''',
     '''assert plan['errors'] == diagnostic and summary['diagnostics'] == [diagnostic], (plan, summary)''',
     '''assert terminal.read_until(shows_project_plan_report, timeout=15), plain_lines(terminal.last_frame())''',
 ]
@@ -757,10 +769,12 @@ anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project
 inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
 
 [[route.verification]]
-commit = "4ad78ea5ba27ccfac00cb66a991df99662f1157d"
+commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
 regression = "tests/daemon/project_build.py"
 assertions = [
     ''''control character 0x01 inside a quoted string'''',
+    '''check_views(control)''',
+    '''assert check_ansi(diagnostic, 'show', target) == diagnostic''',
     '''assert text.returncode == 1 and not text.stdout and text.stderr == diagnostic, text''',
     '''assert json.loads(encoded.stderr) == {'error': diagnostic}, encoded''',
 ]
@@ -772,10 +786,11 @@ anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project
 inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
 
 [[route.verification]]
-commit = "4ad78ea5ba27ccfac00cb66a991df99662f1157d"
+commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
 regression = "tests/daemon/project_build.py"
 assertions = [
-    '''check_syntax_surfaces('line break inside a quoted name', line_break, {''',
+    '''check_views(line_break)''',
+    '''assert check_ansi(diagnostic, 'show', target) == diagnostic''',
     '''assert text.returncode == 1 and not text.stdout and text.stderr == diagnostic, text''',
     '''assert json.loads(encoded.stderr) == {'error': diagnostic}, encoded''',
 ]
@@ -787,10 +802,12 @@ anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project
 inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
 
 [[route.verification]]
-commit = "4ad78ea5ba27ccfac00cb66a991df99662f1157d"
+commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
 regression = "tests/daemon/project_build.py"
 assertions = [
     ''''tab inside a quoted string'''',
+    '''check_views(control)''',
+    '''assert check_ansi(diagnostic, 'show', target) == diagnostic''',
     '''assert text.returncode == 1 and not text.stdout and text.stderr == diagnostic, text''',
     '''assert json.loads(encoded.stderr) == {'error': diagnostic}, encoded''',
 ]
@@ -802,10 +819,11 @@ anchors = ["src/project_build/manifest.cppm:213:26 build-manifest", "src/project
 inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
 
 [[route.verification]]
-commit = "4ad78ea5ba27ccfac00cb66a991df99662f1157d"
+commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
 regression = "tests/daemon/project_build.py"
 assertions = [
-    '''check_syntax_surfaces('bad name', expected_point, {''',
+    '''check_views(expected_point)''',
+    '''assert check_ansi(diagnostic, 'show', target) == diagnostic''',
     '''assert text.returncode == 1 and not text.stdout and text.stderr == diagnostic, text''',
     '''assert json.loads(encoded.stderr) == {'error': diagnostic}, encoded''',
 ]
@@ -817,10 +835,11 @@ anchors = ["src/project_build/manifest.cppm:205:22 build-manifest", "src/project
 inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
 
 [[route.verification]]
-commit = "4ad78ea5ba27ccfac00cb66a991df99662f1157d"
+commit = "d9f55ce785d84376f899fee4c1730e5c03463888"
 regression = "tests/daemon/project_build.py"
 assertions = [
-    '''check_syntax_surfaces('missing assignment delimiter', assignment, {''',
+    '''check_views(assignment)''',
+    '''assert check_ansi(diagnostic, 'show', target) == diagnostic''',
     '''assert text.returncode == 1 and not text.stdout and text.stderr == diagnostic, text''',
     '''assert json.loads(encoded.stderr) == {'error': diagnostic}, encoded''',
 ]
