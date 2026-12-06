@@ -2219,6 +2219,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     independent use of the same name inside the same outer expansion.
   - Learned on #2232.
 
+- **Check omitted reference defaults while validating their declarations.** An aggregate can
+  omit an earlier valid reference initializer and a later recursive one. A runtime replay
+  limitation on the first can hide the required diagnostic for the second.
+  - Use the declaration's semantic replay to reach the later initializer. Cover a recursive
+    omission and an omission that selects a different default. Learned on #2865.
+
 ## Evidence and tests
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures

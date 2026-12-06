@@ -3022,6 +3022,7 @@ public:
     return at_point ? p_->is_complete(c, *at_point, true, true) : is_complete_at_item(c);
   }
   bool may_have_virtual_layouts() override { return p_->may_have_virtual_layouts(); }
+  bool checking_default_member_initializer() const override { return checking_default_member; }
   std::optional<NodeId> replay_default_member(sema::Sema& caller, EntityId field, EntityId required_base,
                                               bool fallback = false) override;
   std::optional<NodeId> replay_function_default(sema::Sema& caller, const ast::DefaultArg& value,
@@ -4328,6 +4329,7 @@ public:
                                            const sema::Bindings& args) override {
     return at_.replay_alias_calls(caller, alias, args);
   }
+  bool checking_default_member_initializer() const override { return at_.checking_default_member_initializer(); }
   std::optional<NodeId> replay_default_member(sema::Sema& caller, EntityId field, EntityId required_base,
                                               bool fallback) override {
     return at_.replay_default_member(caller, field, required_base, fallback);
