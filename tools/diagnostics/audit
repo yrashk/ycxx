@@ -43,13 +43,16 @@ def covered_surfaces(route, main, proofs, sources):
     covered = set()
     name = route["name"]
     for entry in route.get("verification", []):
-        commit, regression, assertion, surfaces = (entry[key] for key in ("commit", "regression", "assertion", "surfaces"))
+        commit, regression, surfaces = (entry[key] for key in ("commit", "regression", "surfaces"))
+        assertions = entry.get("assertions", [entry.get("assertion")])
         if not immutable_commit(commit):
             raise ValueError(f"{name} needs a full commit ID for {regression}")
         path = Path(regression)
-        if (not regression.strip() or path.is_absolute() or ".." in path.parts or not assertion.strip()
+        if (not regression.strip() or path.is_absolute() or ".." in path.parts
+                or not isinstance(assertions, list) or not assertions
+                or any(not isinstance(assertion, str) or not assertion.strip() for assertion in assertions)
                 or not surfaces or not set(surfaces) <= set(SURFACES)):
-            raise ValueError(f"{name} needs a repository regression, its assertion, and valid reporting surfaces")
+            raise ValueError(f"{name} needs a repository regression, its assertions, and valid reporting surfaces")
         if commit not in proofs:
             result = subprocess.run(["git", "merge-base", "--is-ancestor", commit, main],
                                     cwd=REPOSITORY, capture_output=True)
@@ -62,7 +65,7 @@ def covered_surfaces(route, main, proofs, sources):
                 result = subprocess.run(["git", "cat-file", "blob", f"{revision}:{regression}"], cwd=REPOSITORY,
                                         capture_output=True, text=True)
                 sources[location] = result.stdout if result.returncode == 0 else ""
-            if assertion not in sources[location]:
+            if any(assertion not in sources[location] for assertion in assertions):
                 raise ValueError(f"regression assertion for {name} is absent from {regression} at {revision}")
         covered.update(surfaces)
     inapplicable = route.get("inapplicable", {})
