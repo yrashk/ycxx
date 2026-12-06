@@ -2166,16 +2166,17 @@ private:
     form.angled = spelled.starts_with('<');
     std::string_view header = std::string_view(spelled).substr(1, spelled.size() - 2);
     auto r = resolve(s_->files, s_->config, header, form, f.here, f.found_dir);
-    const auto spelling_id = s_->spellings.name(spelled);
-    ask(Question{Ask::include, spelling_id, u32(form.angled) | u32(form.next) << 1,
+    ask(Question{Ask::include, s_->spellings.name(spelled), u32(form.angled) | u32(form.next) << 1,
                  std::to_underlying(f.file), f.found_dir, include_answer(r)});
     auto unavailable = lex::LexDiag::include_not_found;
     if (header.starts_with('/')) unavailable = lex::LexDiag::include_absolute_not_readable;
     else if (form.next) unavailable = lex::LexDiag::include_next_not_found;
     const auto report_unavailable = [&] {
       const auto range = used == 0 ? std::nullopt : written_include_range(f, std::span(line).first(used));
-      report(f, range ? range->first : written(f, h), unavailable, spelling_id);
-      if (range) f.out.diags.back().last_token_offset = range->second;
+      report(f, range ? range->first : written(f, h), unavailable);
+      Diag& diagnostic = f.out.diags.back();
+      diagnostic.header_spelling = spelled;
+      if (range) diagnostic.last_token_offset = range->second;
       fatal_ = true;
     };
     if (!r) {

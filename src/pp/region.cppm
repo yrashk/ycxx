@@ -176,6 +176,8 @@ struct Diag {
   };
   std::optional<MacroArity> macro_arity = std::nullopt;
   std::optional<u32> last_token_offset = std::nullopt;
+  // Keep the operand of an unresolved include independent of the session's interned name IDs.
+  std::string header_spelling = {};
   bool operator==(const Diag&) const = default;
 };
 

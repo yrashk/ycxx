@@ -377,8 +377,7 @@ bool names_unavailable_header(lex::LexDiag kind) {
 std::string spell_diagnostic(const Spellings& spellings, const Diag& d) {
   if (has_directive_text(d.kind)) return std::string(spellings.name(static_cast<u32>(d.args[0])));
   if (names_unavailable_header(d.kind))
-    return std::format("{}: {}", lex::render(d.kind, {}),
-                       diagnostics::display_diagnostic_text(spellings.name(static_cast<u32>(d.args[0]))));
+    return std::format("{}: {}", lex::render(d.kind, {}), diagnostics::display_diagnostic_text(d.header_spelling));
   if (const auto& macro = d.macro_arity)
     return std::format("macro '{}' expects {}{} argument{}, but received {}", spellings.name(macro->name),
                        macro->variadic ? "at least " : "", d.args[0], d.args[0] == 1 ? "" : "s", d.args[1]);
