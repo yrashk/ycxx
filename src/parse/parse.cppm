@@ -546,6 +546,7 @@ public:
     std::shared_ptr<const sema::OuterBlock> block;
   };
   std::map<u32, LocalClass> local_classes_;
+  std::set<std::pair<u32, u32>> used_outer_locals_;
   struct LocalEnum {
     std::shared_ptr<const sema::OuterBlock> block;
     u32 ordinal;
@@ -2026,11 +2027,11 @@ public:
       if (!in_global_scope(k)) continue;
       const auto& item = item_sema(k);
       const bool ordinary = !templated_body(k);
-      if (ordinary && item.diags.empty()) instantiate_variable_demands(item.demands, k);
+      if (ordinary && sema::no_errors(item.diags)) instantiate_variable_demands(item.demands, k);
       if (items_->items[k].kind == ItemKind::class_def) complete_class_items(k);
       if (items_->items[k].has_body() && items_->items[k].kind == ItemKind::function) {
         const auto& body = analyze_body(k);
-        if (ordinary && body.diags.empty()) instantiate_variable_demands(body.demands, k);
+        if (ordinary && sema::no_errors(body.diags)) instantiate_variable_demands(body.demands, k);
       }
     }
     const bool reported = depth_reported_;
@@ -2114,7 +2115,14 @@ public:
     }
     for (const Instance* in : instance_order_) {
       const auto sites = instantiation_sites_.find(in->spec);
+      std::span<const engine::Diagnostic> pattern;
+      if (in->part && item_cells_[in->item]) pattern = item_cells_[in->item]->diags;
+      else if (body_cells_[in->item]) pattern = body_cells_[in->item]->diags;
       for (auto diagnostic : in->body.diags) {
+        // A warning already reported at the definition does not need an instantiation note.
+        if (std::ranges::contains(pattern, diagnostic) &&
+            sema::no_errors(std::span(&diagnostic, 1)))
+          continue;
         if (w_->entities.rec(in->spec).templ != EntityId::none) {
           diagnostic.specialization = w_->ins.entities.fp(in->spec);
           if (sites != instantiation_sites_.end()) diagnostic.demand_sites = sites->second;
@@ -2124,6 +2132,10 @@ public:
     }
     for (const VarInstance& v : var_instances_) r.insert(r.end(), v.cell.diags.begin(), v.cell.diags.end());
     r.insert(r.end(), end_diags_.begin(), end_diags_.end());
+    // Local-class members can be analysed after the enclosing block has finished.
+    std::erase_if(r, [&](const auto& d) {
+      return d.id == sema::diag_id(Diag::unused_local) && used_outer_locals_.contains({d.at.item, d.at.offset});
+    });
     std::ranges::stable_sort(r, {}, [&](const engine::Diagnostic& d) {
       return std::pair(index(ItemId(d.at.item)), d.at.offset);
     });
@@ -2478,7 +2490,7 @@ private:
   bool running(u32 k) const { return std::ranges::find(running_, k) != running_.end(); }
   std::set<u32> ordinary_friend_items_;  // the source item of each supported unqualified friend
   std::set<u32> templated_friend_items_;  // the item of each friend function a class template defines
-  std::set<u32> befriended_template_items_;  // the item of each friend function template a class declares only
+  std::map<u32, bool> befriended_template_items_;  // declaration-only friend template items, with whether qualified
   std::set<EntityId> unapplied_declaration_attributes_;
   bool friend_body_ready(u32 definition) const {
     if (!ordinary_friend_items_.contains(definition)) return true;
@@ -2655,6 +2667,7 @@ private:
     std::vector<u32> calls;
     std::vector<sema::Expansion> expansions;
     bool dependent_type_traits = false;
+    std::optional<bool> nonthrowing = std::nullopt;
   };
   std::map<EntityId, MemberException> member_exceptions_;
   // A namespace-scope function template's trailing return type tokens, read again for a
@@ -2798,6 +2811,7 @@ public:
   std::shared_ptr<const sema::OuterBlock> local_outer_block() override {
     return p_->local_block(item_, instantiating != EntityId::none ? instantiating : completing_class);
   }
+  void use_outer_local(engine::Loc loc) override { p_->used_outer_locals_.emplace(loc.item, loc.offset); }
   std::vector<DeclId> visible_decls(ast::NameId name, std::span<const EntityId> directives = {},
                                     bool immediate_call = false) override {
     std::vector<std::string> paths;
@@ -2888,10 +2902,7 @@ public:
     if (auto s = lookup_declaration(d)) return *s;
     return invalid_decl();
   }
-  ast::DeclSema friend_decl(const ast::MemberRec& f) override {
-    if (auto s = p_->friend_decl(f)) return *s;
-    return invalid_decl();
-  }
+  ast::DeclSema friend_decl(sema::Sema& caller, const ast::MemberRec& f, bool at_instantiation) override;
   std::optional<ast::DeclSema> written_member(EntityId f) override {
     // A class template specialization's defaulted comparison: its own declaration, completed.
     if (const auto found = p_->defaulted_comparisons_.find(f);
@@ -3457,8 +3468,6 @@ bool AtItem::inherited_default_arithmetic(sema::Sema& replay, NodeId root, Entit
   return true;
 }
 
-bool valid_member_declarations(std::span<const engine::Diagnostic> diagnostics);
-
 std::optional<NodeId> AtItem::replay_default_member(sema::Sema& caller, EntityId field, EntityId required_base,
                                                   bool fallback) {
   const auto dmi = p_->dmi(field);
@@ -3528,7 +3537,7 @@ std::optional<NodeId> AtItem::replay_default_member(sema::Sema& caller, EntityId
   const std::size_t end_diag_begin = p_->end_diags_.size();
   const auto instantiation_failed = [&] {
     return source.observed_enum_definition_failure ||
-           !valid_member_declarations(std::span(p_->end_diags_).subspan(end_diag_begin));
+           !sema::no_errors(std::span(p_->end_diags_).subspan(end_diag_begin));
   };
   Ex init = parser.member_initializer(field_type, dmi->braced, dmi->form);
   if (instantiation_failed() || replay.has_error_since(diag_begin)) return NodeId::none;
@@ -3595,6 +3604,26 @@ std::optional<ast::DeclSema> AtItem::template_decl(EntityId t) {
     decl->type = types.function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, true);
   }
   return decl;
+}
+
+ast::DeclSema AtItem::friend_decl(sema::Sema& caller, const ast::MemberRec& f, bool at_instantiation) {
+  const auto item = p_->befriended_template_items_.find(p_->index(f.decl.item));
+  if (item != p_->befriended_template_items_.end() && item->second) {
+    const auto& rec = p_->world().entities.rec(f.entity);
+    const EntityId scope = rec.scope;
+    const u32 lookup = at_instantiation ? default_instantiation_point.value_or(point()) : namespace_lookup_item();
+    const bool self = !at_instantiation && namespace_lookup_includes_item(rec.name);
+    const auto name = p_->world().ins.names.spelling(rec.name);
+    auto declarations = p_->declared_in(name, p_->namespace_path(scope), lookup, self, /*inhabit=*/true);
+    std::ranges::sort(declarations, {}, [&](DeclId d) { return std::pair{p_->index(d.item), ast::number_of(d.ord)}; });
+    std::vector<ast::DeclSema> matches;
+    for (DeclId d : declarations)
+      if (auto candidate = lookup_declaration(d); candidate && candidate->entity == f.entity)
+        matches.push_back(*candidate);
+    if (!matches.empty()) return caller.with_template_defaults(matches.back(), matches, scope);
+  }
+  if (auto s = p_->friend_decl(f)) return *s;
+  return invalid_decl();
 }
 
 std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast::DeclSema& alias,
@@ -4286,6 +4315,7 @@ public:
   sema::PresumedSource presumed_source(engine::Loc at) override { return at_.presumed_source(at); }
   bool in_default_member_initializer() const override { return at_.in_default_member_initializer(); }
   std::shared_ptr<const sema::OuterBlock> local_outer_block() override { return at_.local_outer_block(); }
+  void use_outer_local(engine::Loc loc) override { at_.use_outer_local(loc); }
   bool class_layout_uncertain(EntityId c) override { return at_.class_layout_uncertain(c); }
   bool explicit_specialization(EntityId c) override { return at_.explicit_specialization(c); }
   bool primary_current_instantiation(EntityId c) override { return at_.primary_current_instantiation(c); }
@@ -4321,7 +4351,9 @@ public:
     return is_complete(c) ? p_->classes().find(c) : nullptr;
   }
   ast::DeclSema decl_sema(DeclId d) override { return at_.decl_sema(d); }
-  ast::DeclSema friend_decl(const ast::MemberRec& f) override { return at_.friend_decl(f); }
+  ast::DeclSema friend_decl(sema::Sema& caller, const ast::MemberRec& f, bool at_instantiation) override {
+    return at_.friend_decl(caller, f, at_instantiation);
+  }
   std::optional<ast::DeclSema> written_member(EntityId f) override { return at_.written_member(f); }
   std::optional<ast::DeclSema> visible_member_definition(EntityId f) override { return at_.visible_member_definition(f); }
   std::optional<ast::DeclSema> class_friend(EntityId f) override { return at_.class_friend(f); }
@@ -6145,15 +6177,8 @@ std::optional<ast::DeclSema> Program::decl_sema(DeclId d) {
 
 // ---------------------------------------------------------------- class_def
 
-bool valid_member_declarations(std::span<const engine::Diagnostic> diagnostics) {
-  return std::ranges::none_of(diagnostics, [](const engine::Diagnostic& d) {
-    const auto kind = sema::sema_diag_of(d.id);
-    return !kind || sema::message_of(*kind).severity == lex::Severity::error;
-  });
-}
-
 bool Program::valid_class_assertion(const Result<ast::ItemSema>& member) const {
-  return w_->ins.ast.is<ast::StaticAssert>(member.value.tree) && valid_member_declarations(member.diags);
+  return w_->ins.ast.is<ast::StaticAssert>(member.value.tree) && sema::no_errors(member.diags);
 }
 
 // The members of the class item `item` from its member items' records, read by `sema_of`: the
@@ -7793,7 +7818,7 @@ const Result<ast::ClassDef>& Program::class_def(u32 item) {
   bool can_complete = true;
   ClassContent c = class_content(item, [&](u32 m) -> const ast::ItemSema& {
     const auto& member = item_sema(m);
-    member_declarations_valid &= valid_member_declarations(member.diags);
+    member_declarations_valid &= sema::no_errors(member.diags);
     can_complete &= !items_with_failed_assertion_dependencies_.contains(m);
     if (class_assertion(m)) can_complete &= valid_class_assertion(member);
     return member.value;
@@ -8255,10 +8280,11 @@ void Program::check_function_exception_pattern(EntityId entity, std::vector<ast:
   parser.seek(tokens.first);
   Parser::Suffix exception;
   bool ok = true;
+  std::optional<bool> nonthrowing;
   try {
     parser.exception_specifier(exception, ok);
     if (ok && exception.noexcept_condition && !replay.dependent(*exception.noexcept_condition))
-      parser.noexcept_value(exception.noexcept_condition, ok);
+      nonthrowing = parser.noexcept_value(exception.noexcept_condition, ok);
   } catch (const TooDeep&) {
     ok = false;
   }
@@ -8268,7 +8294,7 @@ void Program::check_function_exception_pattern(EntityId entity, std::vector<ast:
   }
   member_exception_patterns_.emplace(item, MemberExceptionPattern{
       std::move(replay.dependent_calls), std::move(replay.expansions),
-      replay.exception_type_traits == sema::Sema::ExceptionTypeTraits::dependent});
+      replay.exception_type_traits == sema::Sema::ExceptionTypeTraits::dependent, nonthrowing});
   caller.demands.insert(caller.demands.end(), replay.demands.begin(), replay.demands.end());
 }
 
@@ -8609,7 +8635,7 @@ bool Program::member_value(EntityId e, MemberDemand demand) {
   ItemAnalysis analysis(*this, m.item, m.inst, m.ordinal, layout_demand);
   Result<ast::ItemSema> r = analysis.run();
   --members_running_;
-  if (r.diags.empty()) {
+  if (sema::no_errors(r.diags)) {
     if (!lazy_members_.at(key).initializer) {
       lazy_members_.at(key).initializer = member_initializers_.size();
       member_initializers_.push_back({e, m.item, r.value.closures, std::move(r.demands)});
@@ -8619,9 +8645,11 @@ bool Program::member_value(EntityId e, MemberDemand demand) {
         if (f != EntityId::none) declaration_closures_.at(std::to_underlying(f)).lazy_member = e;
   }
   // What the template's definition diagnosed it says once, there.
-  if (item_sema(m.item).diags.empty())
+  const auto& pattern_diags = item_sema(m.item).diags;
+  if (sema::no_errors(pattern_diags))
     for (engine::Diagnostic& d : r.diags)
-      if (!std::ranges::contains(end_diags_, d)) end_diags_.push_back(std::move(d));
+      if (!std::ranges::contains(pattern_diags, d) && !std::ranges::contains(end_diags_, d))
+        end_diags_.push_back(std::move(d));
   lazy_members_.at(key).state = LazyMember::State::done;
   const bool ready = m.dependent_layout ? analysis.has_member_initial_value() : !member_failed(e);
   if (m.dependent_layout) member_layout_demands_.emplace(demand_key, ready);
@@ -8635,7 +8663,7 @@ bool Program::require_enum_definition(EntityId e, u32 point) {
   using State = ScopedEnumDefinition::State;
   if (state != State::pending) return state != State::failed;
   const auto& pattern = item_sema(item);
-  if (!valid_member_declarations(pattern.diags) || too_deep(scoped_enum_depth_, item)) {
+  if (!sema::no_errors(pattern.diags) || too_deep(scoped_enum_depth_, item)) {
     state = State::failed;
     return false;
   }
@@ -10779,7 +10807,7 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
   ClassContent c = class_content(k, [&](u32 m) -> const ast::ItemSema& {
     auto cell_key = std::pair(m, key);
     const auto& written = item_sema(m);
-    member_declarations_valid &= valid_member_declarations(written.diags);
+    member_declarations_valid &= sema::no_errors(written.diags);
     const bool assertion = class_assertion(m);
     can_complete &= !items_with_failed_assertion_dependencies_.contains(m);
     if (assertion) can_complete &= valid_class_assertion(written);
@@ -10787,12 +10815,12 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
       ItemAnalysis analysis(*this, m, ClassInstantiation{spec, args, point});
       Result<ast::ItemSema> cell = analysis.run();
       can_complete &= !analysis.class_assertion_failure();
-      member_declarations_valid &= valid_member_declarations(cell.diags);
+      member_declarations_valid &= sema::no_errors(cell.diags);
       // What the definition diagnosed it says once, there.
-      if (assertion) {
-        std::erase_if(cell.diags, [&](const auto& diag) { return std::ranges::contains(written.diags, diag); });
-      } else if (!written.diags.empty()) {
+      if (!assertion && !sema::no_errors(written.diags)) {
         cell.diags.clear();
+      } else if (!written.diags.empty()) {
+        std::erase_if(cell.diags, [&](const auto& diag) { return std::ranges::contains(written.diags, diag); });
       }
       class_member_cells_.emplace(cell_key, std::move(cell));
       class_member_order_.push_back(cell_key);
@@ -10806,7 +10834,7 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
           member_patterns_.emplace(std::to_underlying(d.entity), MemberOf{m, spec});
     }
     const auto& member = class_member_cells_.at(cell_key);
-    member_declarations_valid &= valid_member_declarations(member.diags);
+    member_declarations_valid &= sema::no_errors(member.diags);
     if (assertion) can_complete &= valid_class_assertion(member);
     return member.value;
   });
@@ -10938,9 +10966,12 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
     var_instantiating_.erase(key);
     // What the definition diagnosed it says once, there.
     const auto& pattern_diags = item_sema(k).diags;
-    if (!pattern_diags.empty()) cell.diags.clear();
+    if (!sema::no_errors(pattern_diags))
+      cell.diags.clear();
+    else if (!pattern_diags.empty())
+      std::erase_if(cell.diags, [&](const auto& diag) { return std::ranges::contains(pattern_diags, diag); });
     const bool diagnosed_failure = analysis.variable_instantiation_failure() ||
-                                    !valid_member_declarations(cell.diags) || !valid_member_declarations(pattern_diags);
+                                    !sema::no_errors(cell.diags) || !sema::no_errors(pattern_diags);
     if (analysis.type_trait_failure() || std::ranges::any_of(cell.diags, [](const auto& d) {
           return sema::is_type_trait_failure(d.id);
         })) failed_type_trait_instantiations_.insert(v);
@@ -10963,7 +10994,7 @@ const Program::VarInstance* Program::variable_instance(EntityId v, u32 point,
     std::optional<ast::DeclSema> decl;
     for (const ast::DeclSema& d : w_->ins.seqs.elements(in_class.value.decls))
       if (d.entity == v) decl = d;
-    if (!decl || !in_class.diags.empty()) return nullptr;
+    if (!decl || !sema::no_errors(in_class.diags)) return nullptr;
     var_instantiating_.insert(key);
     ItemAnalysis analysis(*this, *k, VarInstantiation{v, outer->second, point, std::nullopt, decl});
     Result<ast::ItemSema> cell = analysis.run();
@@ -11089,7 +11120,7 @@ const Program::Instance* Program::instance(EntityId spec, u32 point) {
     sema::Bindings args = class_args_.at(std::to_underlying(cls));
     Instance in{spec, k, *decl, {}, false};
     in.body.value.tree = NodeId::none;  // until analysed: a default NodeId is a real node
-    if (!cell.diags.empty() || !analyze_body(k).diags.empty()) {
+    if (!sema::no_errors(cell.diags) || !sema::no_errors(analyze_body(k).diags)) {
       in.failed = true;
     } else {
       instantiating_.insert(key);
@@ -11182,7 +11213,7 @@ const Program::Instance* Program::instance(EntityId spec, u32 point) {
   Instance in{spec, k, decl, {}, false};
   in.body.value.tree = NodeId::none;  // until analysed: a default NodeId is a real node
   // A definition with errors was diagnosed; its instantiations say nothing more.
-  if (!analyze_body(k).diags.empty()) {
+  if (!sema::no_errors(analyze_body(k).diags)) {
     in.failed = true;
   } else {
     BodyAnalysis analysis(*this, k, Instantiation{decl, std::move(args)});
@@ -11259,7 +11290,7 @@ void Program::instantiate_variable_demands(std::span<const sema::Demand> demands
     // Leave depth-limit diagnostics to the END worklist, with its original demand chain.
     if (depth > instantiation_limit || !seen.insert(d.spec).second) continue;
     const auto* inst = variable_instance(d.spec, point, d.variable_type);
-    if (!inst || !inst->cell.diags.empty()) continue;
+    if (!inst || !sema::no_errors(inst->cell.diags)) continue;
     // The initializer's demands inherit the outer point. Their own source locations are kept
     // for the END worklist and diagnostics in the initializer still refer to its own tokens.
     enqueue(inst->cell.demands, depth + 1);
@@ -11469,7 +11500,7 @@ void Program::instantiate_all(u32 first) {
     if (!used) {
       used = std::ranges::any_of(class_member_order_, [&](const auto& key) {
         const auto& cell = class_member_cells_.at(key);
-        return class_points_.at(key.second) < k && cell.diags.empty() &&
+        return class_points_.at(key.second) < k && sema::no_errors(cell.diags) &&
                std::ranges::any_of(cell.demands, [&](const sema::Demand& d) { return std::to_underlying(d.spec) == e; });
       });
     }
@@ -11569,7 +11600,7 @@ void Program::instantiate_all(u32 first) {
       for (; walked_members < class_member_order_.size(); ++walked_members) {
         const auto key = class_member_order_[walked_members];
         const auto& cell = class_member_cells_.at(key);
-        if (!cell.diags.empty()) continue;
+        if (!sema::no_errors(cell.diags)) continue;
         const auto& part = cell.value;
         required_part(NodeId::none, part.closures, id(key.first));
         require_static_values(part, id(key.first));
@@ -11637,7 +11668,7 @@ void Program::instantiate_all(u32 first) {
     // A variable template specialization's initializer, and what it demands ([temp.inst]/7).
     end_at_ = engine::Loc{std::to_underlying(work[i].at.item), work[i].at.offset};
     if (const VarInstance* v = variable_instance(work[i].spec, end())) {
-      if (v->cell.diags.empty()) {
+      if (sema::no_errors(v->cell.diags)) {
         work.append_range(v->cell.demands);
         parent.resize(work.size(), i);
         required_part(NodeId::none, v->cell.value.closures, id(v->item));
@@ -11650,7 +11681,7 @@ void Program::instantiate_all(u32 first) {
     const Instance* in = instance(work[i].spec, end());
     if (!in) continue;
     record_instantiation(i, *in);
-    if (in->failed || !in->body.diags.empty()) continue;  // what an erroneous instance demands is not code
+    if (in->failed || !sema::no_errors(in->body.diags)) continue;  // what an erroneous instance demands is not code
     for (const sema::Demand& d : in->body.demands) {
       work.push_back(d);
       parent.push_back(i);
@@ -11722,9 +11753,9 @@ void Program::check_type_only_instances(const std::set<u32>& native) {
       const auto& initializer = member_initializers_[*m];
       enqueue(initializer.demands, NodeId::none, initializer.closures, initializer.item, member_init(d.spec));
     } else if (const VarInstance* v = variable_instance(d.spec, end())) {
-      if (v->cell.diags.empty()) enqueue(v->cell.demands, v->cell.value.tree, v->cell.value.closures, v->item);
+      if (sema::no_errors(v->cell.diags)) enqueue(v->cell.demands, v->cell.value.tree, v->cell.value.closures, v->item);
     } else if (const Instance* in = instance(d.spec, end())) {
-      if (!in->failed && in->body.diags.empty())
+      if (!in->failed && sema::no_errors(in->body.diags))
         enqueue(in->body.demands, in->body.value.tree, in->body.value.closures, in->item);
     }
     mark_type_only_instances(first_fn, first_var, first_member);
@@ -11812,12 +11843,12 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
     }
     const Instance* in = instance(f, item);
     if (!in || in->item >= item) return c;
-    if (in->failed || !in->body.diags.empty() || in->body.value.tree == NodeId::none) {
+    if (in->failed || !sema::no_errors(in->body.diags) || in->body.value.tree == NodeId::none) {
       c.unsupported = true;
       if (diagnosed_failure)
-        *diagnosed_failure = !valid_member_declarations(in->body.diags) ||
+        *diagnosed_failure = !sema::no_errors(in->body.diags) ||
                              (in->failed && body_cells_[in->item] &&
-                              !valid_member_declarations(body_cells_[in->item]->diags));
+                              !sema::no_errors(body_cells_[in->item]->diags));
       return c;
     }
     if (!instance_irs_.contains(key)) {
@@ -11846,7 +11877,7 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
     const Result<ast::BodySema>& body = analyze_body(k);
     std::optional<irgen::FunctionIr> ir;
     const ast::ItemSema& is = item_sema(k).value;
-    if (body.diags.empty() && body.value.tree != NodeId::none && w_->ins.seqs.size(is.decls) > 0) {
+    if (sema::no_errors(body.diags) && body.value.tree != NodeId::none && w_->ins.seqs.size(is.decls) > 0) {
       ast::DeclSema d = completed_declaration(w_->ins.seqs.at(is.decls, 0));
       if (body.value.deduced) d.type = body.value.deduced_type;
       const items::Item& it = items_->items[k];
@@ -11861,7 +11892,7 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
   const auto& ir = irs_.at(k);
   if (!ir) {
     c.unsupported = true;
-    if (diagnosed_failure && body_cells_[k]) *diagnosed_failure = !valid_member_declarations(body_cells_[k]->diags);
+    if (diagnosed_failure && body_cells_[k]) *diagnosed_failure = !sema::no_errors(body_cells_[k]->diags);
   } else attach_constant_body(c, *ir);
   return c;
 }
@@ -12063,7 +12094,7 @@ sema::GenericResult Program::generic_instance(EntityId spec, const sema::Generic
   in.body = BodyAnalysis(*this, *k, enclosing, GenericInst{*g, spec, sr.type, sr.args, point}).run();
   if (g->part) declaration_closures(in.body.value.closures, *k, part_begin);
   instantiating_.erase(key);
-  in.failed = !in.body.diags.empty() || !in.body.value.deduced;
+  in.failed = !sema::no_errors(in.body.diags) || !in.body.value.deduced;
   // Its declaration, as the closure's other members': a member, inline and constexpr when it can be.
   ast::DeclSema d{};
   d.entity = spec;
@@ -12087,7 +12118,7 @@ sema::GenericResult Program::generic_instance(EntityId spec, const sema::Generic
   instances_.push_back(std::move(in));
   instance_order_.push_back(&instances_.back());
   const Instance& r = instances_.back();
-  if (r.failed) return {std::nullopt, !r.body.diags.empty()};
+  if (r.failed) return {std::nullopt, !sema::no_errors(r.body.diags)};
   return {r.body.value.deduced_type};
 }
 

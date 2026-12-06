@@ -162,12 +162,6 @@ auto ItemAnalysis::friend_function_template(const DeclSpec& spec, const parse::D
     s_.diag(spec.begin, Diag::constinit_function);  // [dcl.constinit]/1
     return bad();
   }
-  // [dcl.inline]/5: an inline friend declaration is a definition, or follows an inline declaration;
-  // the latter is not supported yet (#1765).
-  if (spec.is_inline) {
-    s_.diag(spec.begin, Diag::not_supported, Tk::kw_inline);
-    return bad();
-  }
   const std::vector<ast::TemplateParamSema>& head = s_.template_scopes.back();
   // A class template's definition: its specializations declare the friend, with its arguments.
   if (!inst_ && !p_->enclosing_heads(k_).empty()) {
@@ -206,15 +200,76 @@ auto ItemAnalysis::friend_function_template(const DeclSpec& spec, const parse::D
   sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(own));
   const ConstId constraints = associated_constraints();
   sem.constraints = nested ? ConstId::none : constraints;  // a class template's: its fingerprint only
-  sema::EntityRec e{sema::EntityKind::function_template, d.name, type, LangLinkage::cxx, sem.linkage, {}, ns_entity()};
+  const EntityId target = d.qualified ? *d.scope.ns : ns_entity();
+  sema::EntityRec e{sema::EntityKind::function_template, d.name, type, LangLinkage::cxx, sem.linkage, {}, target};
   e.head = head_fp(own);
   e.constraints = constraints_fp_;
-  // An entity the namespace has not declared yet is published here; its own declaration, which
-  // names the same one, publishes the same record.
-  sem.entity = s_.world().entities.entity(e);
+  if (d.qualified || spec.is_inline) {
+    std::optional<ast::DeclSema> earlier;
+    const auto candidates = q_.namespace_members(target, d.name, /*type_only=*/false, /*direct_only=*/!d.qualified);
+    for (const auto& candidate : candidates) {
+      if (candidate.kind != ast::DeclKind::function || !(candidate.flags & sema::decl_flag::template_)) continue;
+      const auto& entity = s_.world().entities.rec(candidate.entity);
+      if (entity.scope != target || entity.lang != LangLinkage::cxx ||
+          entity.head != e.head || entity.constraints != e.constraints ||
+          types.canonical(candidate.type) != types.canonical(type)) continue;
+      if (earlier && earlier->entity != candidate.entity) {
+        s_.diag(d.name_at, Diag::ambiguous_name, d.name);
+        return bad();
+      }
+      earlier = candidate;
+    }
+    if (!earlier) {
+      s_.diag(d.name_at, d.qualified ? Diag::no_friend_match : Diag::inline_friend_requires_prior, d.name);
+      return bad();
+    }
+    // [dcl.inline]/5: a non-defining inline friend follows an inline declaration.
+    if (spec.is_inline && !(earlier->flags & (sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) &&
+        !p_->inline_declared(earlier->entity, k_)) {
+      s_.diag(spec.begin, Diag::inline_friend_requires_prior, d.name);
+      return bad();
+    }
+    if ((earlier->flags ^ sem.flags) & sema::decl_flag::consteval_) {
+      s_.diag(d.name_at, Diag::consteval_redeclared, d.name);
+      return bad();
+    }
+    if ((earlier->flags ^ sem.flags) & sema::decl_flag::constexpr_) {
+      s_.diag(d.name_at, Diag::constexpr_redeclared, d.name);
+      return bad();
+    }
+    if (d.qualified) {
+      // The function template's pattern defers its exception specification ([except.spec]/13).
+      // Compare known potentially-throwing and non-throwing declarations before granting access.
+      std::optional<bool> prior = types.rec(earlier->type).fn_noexcept;
+      if (const auto spec = p_->member_exceptions_.find(earlier->entity); spec != p_->member_exceptions_.end()) {
+        prior = true;
+        if (spec->second.condition_tokens) {
+          const auto pattern = p_->member_exception_patterns_.find(spec->second.item);
+          prior = pattern != p_->member_exception_patterns_.end() && pattern->second
+              ? pattern->second->nonthrowing : std::nullopt;
+        }
+      }
+      bool ok = true;
+      bool dependent = false;
+      const bool current = d.has_noexcept && ps_.noexcept_value(d.noexcept_condition, ok, &dependent);
+      if (!ok) return bad();
+      if (prior != (dependent ? std::nullopt : std::optional(current))) {
+        s_.diag(d.name_at, Diag::friend_template_exception_specification, d.name);
+        return bad();
+      }
+    }
+    sem.entity = earlier->entity;
+    sem.linkage = earlier->linkage;
+    if (spec.is_inline) sem.flags |= sema::decl_flag::inline_;
+  } else {
+    // A matching namespace declaration publishes the same entity.
+    sem.entity = s_.world().entities.entity(e);
+  }
   decls_.push_back(sem);
-  // Argument-dependent lookup finds it through the class ([basic.lookup.argdep]/4).
-  p_->befriended_template_items_.insert(k_);
+  // [basic.lookup.argdep]/4 includes friends of associated classes. Clang excludes
+  // a qualified friend template from this lookup.
+  if (!d.qualified || s_.compatibility() != ast::Compatibility::clang)
+    p_->befriended_template_items_.insert_or_assign(k_, d.qualified);
   ps_.expect(Tk::semi);
 }
 
@@ -1637,7 +1692,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
         p_->is_namespace(p_->outermost_class_scope(c.entity)) && q_.defining_base_records(c.entity).empty()) {
       const QualType element = types.is_array(d.type) ? types.rec(d.type).inner : d.type;
       const bool scalar = types.is_integral(element) || types.is_pointer(element) ||
-                          (types.is_standard_floating(element) &&
+                          (types.is_value_floating(element) &&
                            ast::computes(ast::float_format(s_.ins(), s_.world().target, element)));
       list_initialization = scalar ||
                             (spec.is_constexpr && ps_.is(Tk::l_brace) && supports_static_constexpr_aggregate(d.type));
@@ -3485,6 +3540,7 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
   ps_.seek(it_->begin + begin() + gi.g.body_begin);
   Ex body = ps_.compound_statement();
   auto r = s_.close_generic(body, ps_.pos());
+  s_.check_labels();
   for (std::size_t i = 0; i < depths.size(); ++i) s_.pop_scope();
   Ex root;
   if (r && body.ok()) root = s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(body, 0)})}, 0, body.end);
@@ -3766,7 +3822,7 @@ void Program::check_delegation_cycles(u32 first, u32 group_end) {
   const auto remember = [&](EntityId constructor, u32 item, const Result<ast::BodySema>& body,
                             bool instantiated) {
     const auto& nodes = w_->ins.ast;
-    if (body.value.tree == NodeId::none || !valid_member_declarations(body.diags) ||
+    if (body.value.tree == NodeId::none || !sema::no_errors(body.diags) ||
         !nodes.is<ast::Compound>(body.value.tree)) return false;
     const auto stmts = nodes.children(nodes.get<ast::Compound>(body.value.tree).stmts);
     if (stmts.empty() || !nodes.is<ast::DelegatingInit>(stmts.front().id)) return false;

@@ -365,15 +365,17 @@ exception its body throws, after destroying the objects created there. The handl
 with `throw;`, return, break or continue, or throw an exception of its own. Try blocks can nest,
 including inside handlers, lambdas and `noexcept` functions. [#2184](https://github.com/yrashk/ycxx/issues/2184)
 
-A `try` block can also have any number of handlers that catch a class by reference, such as
-`catch (const std::exception& e)` or `catch (Error&)`, optionally followed by `catch (...)`. The
+A `try` block can also have any number of handlers that catch a class by reference or value,
+such as `catch (const std::exception& e)` or `catch (Error value)`, optionally followed by `catch (...)`. The
 first handler whose class is the exception's class or one of its public bases takes it, and an
 exception no handler takes goes on to the enclosing `try` block or the caller. This works with
 exceptions thrown by GCC- or Clang-compiled code and by libycxx, such as the `std::out_of_range`
 from `vector::at`. In a `noexcept` function, such an exception calls `std::terminate` with the
-exception still current. Handlers that catch a class by value, a pointer or a scalar, and
-function `try` blocks, are not supported yet. [#2454](https://github.com/yrashk/ycxx/issues/2454) ·
-[#89](https://github.com/yrashk/ycxx/issues/89)
+exception still current. A by-value parameter is copied from the matched exception object or its
+base subobject. An exception from the copy calls `std::terminate` before the handler's body starts.
+[#2454](https://github.com/yrashk/ycxx/issues/2454) · [#2555](https://github.com/yrashk/ycxx/issues/2555)
+
+General pointer and scalar handlers and function `try` blocks are tracked in [#89](https://github.com/yrashk/ycxx/issues/89).
 
 A host-linked ycxx function can use one `catch (...)` to return an integer literal when a direct
 call on its parameter to an externally defined `int(int)` function throws. It can also use one
@@ -409,8 +411,9 @@ builds the object in the runtime's exception memory and frees that memory if the
 throws. A peer's handler catches it by the class or a public base, and the runtime calls its
 destructor after the handler, by a virtual base too when ycxx constructs the class (see
 [Virtual base classes](classes.md#virtual-base-classes)). Other classes with a virtual base, and
-classes aligned above 16 bytes, are refused at the `throw`. ycxx's own handlers do not catch class objects yet
-([#2184](https://github.com/yrashk/ycxx/issues/2184)).
+classes aligned above 16 bytes, are refused at the `throw`. ycxx handlers catch supported class
+objects by reference and by value. [#2454](https://github.com/yrashk/ycxx/issues/2454) ·
+[#2555](https://github.com/yrashk/ycxx/issues/2555)
 [#2050](https://github.com/yrashk/ycxx/issues/2050)
 
 A function with nothing to destroy lets an exception through, and a `noexcept` function

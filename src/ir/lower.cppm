@@ -114,11 +114,12 @@ export struct CatchAllRuntime {
   // `void __cxa_rethrow()` (Itanium C++ ABI §2.5.4), for `throw;` in a function with landing
   // pads (`LowerConfig::unwind_cleanups`); none for a hosted handler.
   EntityId rethrow = EntityId::none;
-  // The `type_info` of each class a handler of reference-to-class type names, keyed by the
-  // unqualified class type (Itanium C++ ABI §2.9.5); a class missing here cannot be caught yet.
+  // The `type_info` of each class a handler names, keyed by the unqualified class type
+  // (Itanium C++ ABI §2.9.5); a class missing here cannot be caught yet.
   std::map<QualType, EntityId> class_type_info{};
-  // `void std::terminate() noexcept`, which a noexcept frame's terminate pad calls ([except.spec]/5).
+  // `void std::terminate() noexcept` for the frame's terminate pads ([except.terminate]).
   EntityId terminate = EntityId::none;
+  EntityId object = EntityId::none;  // `__cxa_get_exception_ptr`, for copy-initialized class parameters
 };
 
 // Target and function facts `lower` reads.
@@ -1893,6 +1894,7 @@ class Lowering {
         out(n, 1, emit1(Op2::icmp, T::i1, {selector, constant(T::i32, *filter)}, {std::to_underlying(Pred::eq)}));
         return {};
       }
+      case Op::catch__object:
       case Op::catch__begin:
       case Op::catch__end: {
         // A try block's handler in a function with landing pads (#2184) enters and ends its catch
@@ -1900,11 +1902,16 @@ class Lowering {
         const bool handler_ops = config_.unwind_cleanups && config_.catch_all && config_.catch_all->rethrow != EntityId::none;
         if (!handler_ops && (!catch_edges_ || nd.block != raw(catch_edges_->handler)))
           return fail("unsupported hosted catch operation");
-        const bool begin = nd.op == Op::catch__begin;
+        const bool object = nd.op == Op::catch__object;
+        if (object && (!handler_ops || config_.catch_all->object == EntityId::none))
+          return fail("a class handler parameter without the adjusted exception object runtime");
+        EntityId callee = config_.catch_all->begin;
+        if (object) callee = config_.catch_all->object;
+        if (nd.op == Op::catch__end) callee = config_.catch_all->end;
         const T results[] = {T::state, T::ptr};
         const ValueId args[] = {in(n, 0), in(n, 1)};
-        const std::uint64_t target[] = {raw(begin ? config_.catch_all->begin : config_.catch_all->end), 0, 0, 0};
-        const std::size_t count = begin ? 2 : 1;
+        const std::uint64_t target[] = {raw(callee), 0, 0, 0};
+        const std::size_t count = nd.op == Op::catch__end ? 1 : 2;
         const auto call = b_.emit(Op2::call, std::span(results).first(count), std::span(args).first(count),
                                   target, 0, {}, origin());
         for (std::uint32_t i = 0; i < count; ++i) out(n, i, b_.peek().result(call, i));

@@ -604,6 +604,19 @@ auto ItemAnalysis::declaration() -> void {
   }
   ps_.set_linkage(lang);
   if (it_->explicit_instantiation) return explicit_instantiation();
+  // glibc uses these fallback declarations when __GNUC__ names an older dialect.
+  // The reserved names already denote the extended types in the modes that tokenize them.
+  if (s_.world().target.operating_system == ast::OperatingSystem::linux_ && ps_.is(Tk::kw_typedef)) {
+    const Tk type = ps_.kind(1);
+    const Tk name = ps_.kind(2);
+    const bool legacy_float32 = type == Tk::kw_float && name == Tk::kw__Float32;
+    const bool legacy_float64 = type == Tk::kw_double && name == Tk::kw__Float64;
+    if ((legacy_float32 || legacy_float64) && ps_.kind(3) == Tk::semi) {
+      ps_.skip_to_semi();
+      ps_.bump();
+      return;
+    }
+  }
   // `template<>`: an explicit specialization ([temp.expl.spec]) of a template or its member.
   if (ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less && ps_.kind(2) == Tk::greater) {
     if (ps_.kind(3) == Tk::kw_template) {
@@ -3308,7 +3321,7 @@ auto Program::define_local_enum(u32 owner, u32 index, sema::Sema& s, u32 at)
     local_enums_.emplace(item, LocalEnum{std::make_shared<const sema::OuterBlock>(s.outer_block_here()), ordinal});
   }
   const auto& head = item_sema(item);
-  if (!valid_member_declarations(head.diags) || w_->ins.seqs.size(head.value.decls) == 0) return out;
+  if (!sema::no_errors(head.diags) || w_->ins.seqs.size(head.value.decls) == 0) return out;
   const auto& declaration = w_->ins.seqs.at(head.value.decls, 0);
   const auto* enumeration = classes_.find_enum(declaration.entity);
   if (!enumeration) return out;
@@ -3363,7 +3376,7 @@ auto ItemAnalysis::member_declaration() -> void {
     static_assert_declaration();
     if (q_.observed_type_trait_failure || q_.observed_variable_instantiation_failure ||
         q_.observed_enum_definition_failure ||
-        !valid_member_declarations(std::span(p_->end_diags_).subspan(before)))
+        !sema::no_errors(std::span(p_->end_diags_).subspan(before)))
       tree_ = NodeId::none;
     return;
   }
@@ -4278,8 +4291,10 @@ auto ItemAnalysis::friend_declaration() -> void {
     s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
     return bad();
   }
-  // A qualified friend template, or one named by a template-id, is not supported yet (#1765).
-  if (friend_template && !definition && !ordinary) {
+  // A non-defining friend may name a function template already declared in a namespace.
+  const bool qualified_friend_template = d.qualified && d.scope.ns && !d.template_args &&
+                                         name_token == Tk::identifier && friend_template && !definition;
+  if (friend_template && !definition && !ordinary && !qualified_friend_template) {
     s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
     return bad();
   }
@@ -4296,7 +4311,7 @@ auto ItemAnalysis::friend_declaration() -> void {
     s_.diag(*d.explicit_object_at, Diag::explicit_object_position);
     return bad();
   }
-  if (ordinary) {
+  if (ordinary || qualified_friend_template) {
     if (c_context) {
       s_.diag(*friend_at, Diag::friend_c_linkage);
       return bad();

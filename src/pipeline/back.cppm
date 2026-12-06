@@ -1948,8 +1948,7 @@ std::string_view linux_signature_error(const ast::Interners& in, const QueryLayo
   auto error_for = [&](QualType value, bool result) -> std::string_view {
     auto builtin = ast::builtin_of(in, value);
     // An x87 long double passes in memory and returns in ST0 (AMD64 psABI §3.2.3, X87 class).
-    if (builtin == ast::Builtin::float_ || builtin == ast::Builtin::double_ || builtin == ast::Builtin::long_double)
-      return {};
+    if (builtin && ast::is_value_floating(*builtin)) return {};
     auto l = layout.type(value);
     if (l.unusable_class_alignment) return "a class whose requested alignment has no usable object layout";
     if (l.copy_abi_unknown)

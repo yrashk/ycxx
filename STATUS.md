@@ -93,9 +93,11 @@ What is true of the code today. Work in progress and its owners are tracked in
   calls `__cxa_begin_catch` and then `std::terminate` ([except.spec]/5); calls outside try blocks
   still have no rows (compatibility.toml `noexcept-try-terminate`).
 - `pipeline::front` certifies each handler class's `type_info` (declared or defined in the unit)
-  and declares `std::terminate` for catching functions. sema accepts reference-to-class handlers
-  only; a by-value class handler is still refused.
-- Not yet: by-value class, pointer, scalar and `std::nullptr_t` handlers and function try blocks
+  and declares `std::terminate` for catching functions. A class handler by value copy-initializes
+  its parameter from the exception's adjusted object address before `__cxa_begin_catch`. The
+  parameter is destroyed after the body locals and before `__cxa_end_catch`. An exception from
+  its initialization enters a terminate landing pad ([except.handle], [except.terminate], #2555).
+- Not yet: general pointer, scalar and `std::nullptr_t` handlers and function try blocks
   (#89); Darwin (#1930). Follow-ups: a destructor or `__cxa_end_catch` that throws during
   unwinding must terminate (#2457); `type_info` names of internal-linkage classes (#2458); the
   selector slot under a future L1 inliner (#2459).
@@ -1201,8 +1203,9 @@ one import `ycxx.ast`; unit tests in `tests/unit/ast` (run by ctest, see docs/TE
 
 - **Type kinds** (`types.cppm`): `TBuiltin` (every fundamental type of [basic.fundamental] and
   [basic.extended.fp], `meta_info`, the markers), `TPointer`, `TLRef`, `TRRef`, `TArray`,
-  `TFunction` (adjusted parameters, `noexcept` as a bool constant, variadic, cv, ref-qualifier,
-  language linkage) and the sugar kind `STypedef`, whose spelled type is marked `[[=canonical]]`.
+  `TFunction` (adjusted parameters, `noexcept` as a bool constant or a dependent bool parameter,
+  variadic, cv, ref-qualifier, language linkage) and the sugar kind `STypedef`, whose spelled type
+  is marked `[[=canonical]]`.
 - **The `types` interner** (`interner.cppm`): a kind table numbered densely across kinds, and
   `canon[]` filled at interning (§5.2). `Interners::intern_type`, `qualified` (cv dropped on
   references and functions, pushed into array elements, the canonical form interned at once) and
@@ -2507,6 +2510,12 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   An rvalue reference rejects an lvalue only of a reference-related type ([dcl.init.ref]/5.4.4).
   An lvalue of another type converts to a temporary that it binds to (/5.4.1, /5.4.2), in
   initialization and in implicit conversion sequences alike (#2129).
+  From a class not reference-related to the referred-to type, the conversion function
+  [over.match.ref] selects binds the reference to its reference-compatible result: to an lvalue
+  first (/5.1.2), else, for an rvalue or const lvalue reference, to an xvalue or materialized
+  prvalue (/5.3.2), with no copy of an lvalue or xvalue result. Arguments rank the same binding as a
+  user-defined conversion (`Sema::bind_through_conversion`, #2352). Tests:
+  `tests/own/reference-binding/conversion-function-*`.
 - **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
   `constructor_ics` ranks the converting constructors of an ordinary class without constructor
   templates. For a class template specialization, or a class with constructor templates, a
@@ -7171,8 +7180,11 @@ values, end to end; results match Clang's bit for bit.
 - `_Float16` is a typedef-name the implementation declares for `Builtin::float16` where the
   target has binary16, beside `__int128_t`, so the macOS SDK's `math.h` declarations of it
   parse. Exact-match overloads on it resolve, and symbols spell it `DF16_` (#351).
-- Not yet: the extended floating-point types' values and conversions (#351), floating
-  non-type template parameters (#317), `-ffast-math`-style options, and `<cmath>` (#349).
+- Extended binary32 and binary64 values use distinct builtin types in spec and GCC modes. Their
+  suffixes round directly in the named format, `<stdfloat>` exposes both aliases, and ordinary
+  function symbols encode them as `DF32_` and `DF64_`. Coverage is under `tests/own/extended-floating`.
+- Not yet: binary16 values and conversions, bfloat16 and binary128 (#351), floating non-type
+  template parameters (#317), `-ffast-math`-style options, and `<cmath>` (#349).
 
 ## Generic lambdas, θ step 3 (#281, 2026-11-19)
 
