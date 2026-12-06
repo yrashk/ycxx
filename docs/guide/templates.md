@@ -105,6 +105,14 @@ empty one, so `std::println("text")` works.
 
 ## Template arguments
 
+Call a generic lambda with explicit template arguments using `f.operator()<3>()` or
+`f.template operator()<3>()`. An explicit empty `<>` excludes non-template overloads.
+[#347](https://github.com/yrashk/ycxx/issues/347)
+
+For `auto f = []<class T, int N = sizeof(T)> { return N; };`, `f.operator()<char>()` uses
+`sizeof(char)` as the default for `N`. Defaults can also refer to a constant member of `T`.
+[#2438](https://github.com/yrashk/ycxx/issues/2438)
+
 ### `auto` non-type parameters
 
 Templates can declare these non-type parameters:
@@ -190,6 +198,10 @@ On macOS, programs can use these dependent forms in template arguments:
 - A pack index that depends on another template parameter in a member alias of a class template
   or of a partial specialization, as in `U...[pos_v<T> - 1]`.
   [#2100](https://github.com/yrashk/ycxx/issues/2100)
+- A pack index that is another value-dependent expression in a function template's signature, as
+  in a return type `pair<Ts...[J::value], J>`, a default template argument
+  `enable_if_t<is_constructible_v<Ts...[J::value], U>>` or `noexcept(...)` over it.
+  [#297](https://github.com/yrashk/ycxx/issues/297)
 - Unqualified static members of the current instantiation, as in
   `constant_wrapper<(value = R::value)>` and a data member of type
   `__subrange_size<size_type, _StoreSize>`. [#1775](https://github.com/yrashk/ycxx/issues/1775)

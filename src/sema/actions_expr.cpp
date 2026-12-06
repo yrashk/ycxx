@@ -266,9 +266,12 @@ auto Sema::dynamic_cast_to(Ex e, QualType to, u32 begin, u32 end) -> Ex {
   const auto base = src != dst ? base_path(src, dst, paths) : std::nullopt;
   if (src == dst || base) {
     if (pointer) return convert(e, target, begin);
-    if (base && !check_base_path(source, dst, base, paths, begin)) return fail;
-    diag(begin, Diag::not_supported, lex::Tk::kw_dynamic_cast);
-    return fail;
+    if (!check_enclosing_locals(e)) return fail;
+    const bool rvalue_reference = types().rec(target).rvalue_ref;
+    if (base) e = to_base(e, dst, begin, /*binding_lvalue_reference=*/!rvalue_reference);
+    if (!e.ok()) return e;
+    const auto category = rvalue_reference ? ValueCategory::xvalue : ValueCategory::lvalue;
+    return convert_node(e, ast::ConversionKind::qualification, destination, category);
   }
   const auto* record = class_rec(src);
   if (!record || !record->polymorphic) {

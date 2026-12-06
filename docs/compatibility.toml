@@ -397,6 +397,21 @@ probe = 'inline int (*provider())(int) { return [](auto n) requires Integral<dec
 evidence = ["GCC 16.2 primary symbols and upstream Clang 23.1.6 ELF and Mach-O symbols for explicit, invented and trailing lambda constraints"]
 
 [[divergence]]
+id = "lambda-front-attribute-after-conversion-constraint"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[expr.prim.lambda.general]/3, #2248, #350"
+prior = "A dependent conversion-function-id was rejected at its qualifier."
+spec = "Parse trailing attributes as the lambda's front attributes when they can also end its template-head requires-clause."
+gcc = "Same as spec for the scalar conversion target in the probe."
+clang = "Same as spec in ycxx."
+gcc_observed = "Accepts the probe. With an int* conversion target, GCC warns that nodiscard applies only to functions, classes or enumerations."
+clang_observed = "Rejects the probe and the int* variant because nodiscard cannot apply to a type. Both oracles accept the draft's unknown attribute."
+limits = "This tracks attribute placement in the declarator. Attribute effects and the Clang rejection are outside this syntax slice."
+probe = 'auto f = []<class T> requires T::operator int [[nodiscard]] (T) {};'
+evidence = ["tests/draft/expr/expr.prim.lambda.general-2.accept.cpp", "tests/own/lambda/front-attributes.accept.cpp"]
+
+[[divergence]]
 id = "constexpr-memory-builtin-range"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -1712,10 +1727,10 @@ evidence = ["tests/daemon/compatibility.py", "tests/daemon/empty_union/union-wri
 [[divergence]]
 id = "trivial-union-special-members"
 status = "partial"
-mode_status = { spec = "pending", gcc = "supported", clang = "supported" }
+mode_status = { spec = "partial", gcc = "supported", clang = "supported" }
 reference = "[class.default.ctor]/2–3, [class.dtor]/7–8, [class.union.anon], P3074, #203, #2135"
 prior = "Reject an anonymous union whose variant member has a nontrivial constructor or destructor."
-spec = "Same as gcc. The pinned draft's trivial union default constructor and destructor (P3074) are #203."
+spec = "A variant with no default member initializer does not delete the default constructor of a named union or of its enclosing class. Anonymous union constructors and the P3074 destructor rules remain in #203."
 gcc = "A variant member with a nontrivial, deleted or missing default constructor deletes the implicit default constructor of its union when no variant member has a default member initializer, and that of a class with a member of that union type. A nontrivial variant destructor deletes an anonymous union's destructor, and with it the destructor of an enclosing class that does not write one. A written constructor or destructor of the enclosing class leaves the anonymous union member alone."
 clang = "Same as gcc."
 spec_observed = "The pinned draft gives such a union a trivial default constructor and a trivial destructor, so default-initializing and destroying the union or its enclosing class is valid and does nothing to the variant member."
@@ -1723,7 +1738,7 @@ gcc_observed = "GCC 16.2 reports the deleted default constructor and destructor 
 clang_observed = "Clang 23 reports the implicitly deleted default constructor or destructor."
 probe = 'struct T { T() {} ~T() {} }; struct S { union { T t; }; }; void f() { S s; }'
 limits = "A default member initializer on a nontrivial variant member of an anonymous union is #203."
-evidence = ["tests/own/unions/anonymous-nontrivial-deleted.reject.cpp", "tests/own/unions/nontrivial-default-deleted.reject.cpp", "tests/own/unions/anonymous-nontrivial.run.cpp"]
+evidence = ["tests/own/unions/named-trivial-default.run.cpp", "tests/own/unions/anonymous-trivial-default.accept.cpp", "tests/own/unions/anonymous-nontrivial-deleted.reject.cpp", "tests/own/unions/nontrivial-default-deleted.reject.cpp", "tests/own/unions/anonymous-nontrivial.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "class-head-alignment"
@@ -2174,6 +2189,18 @@ spec = "Require the default argument to be written in the parameter list of a fu
 gcc = "Same as spec for the tested named and abstract function pointers."
 clang = "Accept the tested default on a named or abstract function pointer in an exception declaration. Still diagnose an invalid default argument expression."
 evidence = ["tests/own/block-try-catch/named-function-pointer-default.reject.cpp", "tests/own/block-try-catch/abstract-function-pointer-default.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 exception-declaration probes"]
+
+[[divergence]]
+id = "explicit-class-specialization-member-default"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.fct.default]/6, [temp.expl.spec], #354"
+prior = "Accept a written default on the definition without supplying it to later calls."
+spec = "Allow an out-of-class definition to add a default to a member of an explicitly specialized class. Make it visible to later calls."
+gcc = "Reject the added default on the definition as GCC 16.2 does."
+clang = "Same as spec."
+probe = 'template<class T> struct Scale; template<> struct Scale<int> { static constexpr int value(int); }; constexpr int Scale<int>::value(int n = 4) { return n * 2; } static_assert(Scale<int>::value() == 8);'
+evidence = ["tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 explicit class specialization probes"]
 
 [[divergence]]
 id = "class-template-default-uses-later-default"
