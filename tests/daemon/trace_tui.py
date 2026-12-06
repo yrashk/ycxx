@@ -275,8 +275,11 @@ def main(ycxx):
 
     try:
         check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the ABI error ends the build')
+        before_navigation = len(t.out)
         t.send(b'x')
-        check(t.read_until(abi_diagnostic_is_visible, timeout=15), 'error navigation reaches the colored ABI report')
+        check(t.read_until(lambda out: len(out) > before_navigation and out.endswith(b'\x1b[?25l')
+                           and abi_diagnostic_is_visible(out), timeout=15),
+              'error navigation draws the complete colored ABI report')
         pane = [row.partition('│')[2] for row in t.last_frame()]
         lines = [row.strip() for row in plain_lines(pane)]
         check('Lower' in lines and sum(abi_error in row for row in lines) == 1 and 'value' not in lines,
