@@ -1184,10 +1184,18 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
     return pointer_convertible(from, to) ? Ics{true, 2, 0} : Ics{};
   }
   if (types().is(to, Builtin::bool_) && (types().is_arithmetic(from) || types().is_pointer(from))) return {true, 2, 0};
-  // [conv.fpprom]: float to double is a promotion; the other floating-point and
-  // floating-integral conversions are conversions ([over.ics.scs]).
-  if (types().is_arithmetic(from) && types().is_arithmetic(to) && (types().is_floating(from) || types().is_floating(to)))
-    return {true, types().is(from, Builtin::float_) && types().is(to, Builtin::double_) ? 1 : 2, 0};
+  // [conv.fpprom]: float to double is a promotion. Other permitted arithmetic
+  // conversions have conversion rank, with [over.ics.rank] preferring an equal floating rank.
+  const bool from_float = types().is_value_floating(from);
+  const bool to_float = types().is_value_floating(to);
+  if (from_float && to_float) {
+    const Builtin source = *types().builtin_of(from), destination = *types().builtin_of(to);
+    if (!ast::implicit_float_conversion(w_->target, source, destination)) return {};
+    Ics v{true, source == Builtin::float_ && destination == Builtin::double_ ? 1 : 2, 0};
+    v.equal_float_rank = ast::float_rank_compare(w_->target, source, destination) == 0;
+    return v;
+  }
+  if ((from_float && types().is_integral(to)) || (to_float && types().is_integral(from))) return {true, 2, 0};
   if (types().is_integral(from) && types().is_integral(to)) {
     bool promotion = builtin(sema::promoted(w_->target, *types().builtin_of(from))) == to && !types().is(from, *types().builtin_of(to));
     return {true, promotion ? 1 : 2, 0};
@@ -3264,7 +3272,7 @@ auto Sema::append_pretty_type(std::string& text, QualType t) -> bool {
   }
   switch (type.kind) {
     case TypeKind::builtin:
-      if (type.builtin <= Builtin::long_double) text += sema::spelling(type.builtin);
+      if (type.builtin <= Builtin::long_double || ast::is_value_floating(type.builtin)) text += sema::spelling(type.builtin);
       else if (type.builtin == Builtin::meta_info) text += "std::meta::info";
       else return false;
       return true;
@@ -3663,7 +3671,10 @@ auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
     return {NodeId::none, e.begin, e.end};
   }
   if (from == target || (data_member_target && same_unqualified(from, target))) return e;
-  if (types().is_arithmetic(from) && types().is_arithmetic(target)) return arithmetic_conversion(e, target);
+  if (types().is_arithmetic(from) && types().is_arithmetic(target) &&
+      (!types().is_floating(from) || !types().is_floating(target) ||
+       ast::implicit_float_conversion(w_->target, *types().builtin_of(from), *types().builtin_of(target))))
+    return arithmetic_conversion(e, target);
   if (types().is(target, Builtin::bool_) && (types().is_pointer(from) || types().is(from, Builtin::nullptr_t))) {
     if (types().is_pointer(from)) return convert_node(e, ast::ConversionKind::boolean, target);
   }
