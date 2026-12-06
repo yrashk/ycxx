@@ -3445,6 +3445,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
   - Learned on #2546.
 
+- **A floating literal's type and value come from its spelling and target (#2701).** Keep
+  lexer and target-specific sema warnings on their current paths. Name the actual literal type
+  and the resulting infinity or zero, and check each compatibility mode's warning controls.
+  The `f32` and `f64` suffixes have their own types even when they share storage formats with
+  `float` and `double`. Keep those names in preprocessor diagnostics too.
 - **A trace summary can repeat a preprocessing error from its child (#2708).** Check the
   Pp event that owns the report and its excerpt in the text stream and interactive trace.
   Verify related notes in the same event when the report has them.

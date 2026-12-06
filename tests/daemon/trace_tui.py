@@ -388,6 +388,36 @@ def main(ycxx):
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the promoted warning returns the compile error and restores the terminal')
 
+    floating_ranges = (
+        ('float-overflow.cpp', 'float high = 0x1p128f;', "overflows 'float'", '-fcompat=spec'),
+        ('extended-overflow.cpp', 'long double high = 1e5000L;', "overflows 'long double'", '-fcompat=spec'),
+        ('gcc-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=gcc'),
+        ('clang-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=clang'),
+    )
+    for filename, source, cause, mode in floating_ranges:
+        (scope / filename).write_text(source + '\n')
+        t = Tui(ycxx, scope, env, filename, size=(42, 234), options=(mode, '-Werror'))
+        try:
+            check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), filename)
+            t.send(b'x')
+
+            def floating_error_visible(out):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+                details = ' '.join(row.strip() for row in plain_lines(pane))
+                return (cause in details
+                        and any('\x1b[1;31m' in row and f'{filename}:1:' in row and 'error:' in row for row in pane)
+                        and any(source in row for row in pane)
+                        and any('\x1b[1;31m' in row and '^~~~~' in row for row in pane)
+                        and any('\x1b[1;32m' in row and 'help:' in row for row in pane))
+
+            check(t.read_until(floating_error_visible, timeout=15),
+                  f'{filename} shows the promoted floating-point warning: {plain_lines(t.last_frame())}')
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, filename)
+
     (scope / 'arity.hpp').write_text('#define ONE(x) x\n')
     (scope / 'arity.cpp').write_text('#include "arity.hpp"\nint value = ONE(1, 345);\n')
     t = Tui(ycxx, scope, env, 'arity.cpp', size=(44, 230))
