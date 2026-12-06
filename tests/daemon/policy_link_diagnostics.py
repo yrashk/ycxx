@@ -227,6 +227,13 @@ def check_native_link(world, target, link_options, prefix):
         assert '\x1b' not in earlier_failure.stderr, earlier_failure
         check_json(earlier_failure.stderr, *earlier_args)
 
+        displayed = r'first-\u{1b}[31m.o'
+        (scope / displayed).write_bytes((scope / 'second.o').read_bytes())
+        colliding_labels = [*link_options, earlier, displayed, '-o', 'app']
+        collision = invoke(*colliding_labels)
+        assert collision.returncode == 1 and f'in {displayed} (input #1) and {displayed} (input #2)' in collision.stderr, collision
+        check_json(collision.stderr, *colliding_labels)
+
     (scope / 'missing.cpp').write_text('namespace outbound { int publish(int) noexcept; }\n'
                                       'extern "C" int use() { return outbound::publish(1); }\n'
                                       'int main() { return use(); }\n')

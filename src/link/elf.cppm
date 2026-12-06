@@ -225,15 +225,14 @@ std::expected<void, std::string> register_symbols(const auto& objects, std::size
         return object_error(o, std::format("duplicate symbol {} is defined twice in this input", symbol));
 
       const auto& first = objects[first_index];
-      const bool same_name = first.name == o.name;
-      const auto describe_input = [same_name](std::string_view name, std::size_t index) {
-        if (name.empty()) return std::format("ELF input #{}", index + 1);
-        if (same_name) return std::format("{} (input #{})", name, index + 1);
-        return std::string(name);
-      };
-      const auto first_name = diagnostics::display_diagnostic_text(first.name);
-      return std::unexpected(std::format("duplicate symbol {} in {} and {}", symbol,
-                                         describe_input(first_name, first_index), describe_input(o.name, oi)));
+      auto first_label = first.name.empty() ? std::format("ELF input #{}", first_index + 1)
+                                           : diagnostics::display_diagnostic_text(first.name);
+      auto second_label = o.name.empty() ? std::format("ELF input #{}", oi + 1) : o.name;
+      if (first.name == o.name || first_label == second_label) {
+        if (!first.name.empty()) first_label += std::format(" (input #{})", first_index + 1);
+        if (!o.name.empty()) second_label += std::format(" (input #{})", oi + 1);
+      }
+      return std::unexpected(std::format("duplicate symbol {} in {} and {}", symbol, first_label, second_label));
     }
     existing->second = {oi, &s};
   }
