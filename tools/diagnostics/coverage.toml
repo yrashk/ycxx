@@ -24,6 +24,8 @@ reviewed = [
     "src/pipeline/executable.cppm:130:3 trace-error-callback",
     "src/trace/model.cppm:410:1 trace-json-encoder",
     "src/trace/model.cppm:730:9 trace-event-error",
+    "src/link/elf.cppm:896:9 link-error-helper",
+    "src/link/link.cppm:639:12 link-error-helper",
 ]
 
 [[route]]
@@ -2920,3 +2922,57 @@ commit = "1686027ba2b85fb4c20a799879d6f8f6256deb3e"
 regression = "tests/daemon/macro_diagnostics.py"
 assertion = '''check_report('\n'.join(plain_lines(final_report.decode().splitlines())))'''
 surfaces = ["interactive"]
+
+[[route]]
+name = "link.native.unresolved_object_symbol"
+anchors = ["src/link/elf.cppm:896:9 link-error-helper", "src/link/link.cppm:639:12 link-error-helper"]
+inapplicable = { lsp = "Editor diagnostics stop at source checking. The missing definition is discovered when linking objects." }
+
+[[route.verification]]
+commit = "396eb702c887a045eca9da90d11a133b70a51176"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    '''('x86_64-pc-linux-gnu', ('-nostdlib',), 'x86-app', "'_Z11load_configi'")''',
+    '''('aarch64-unknown-linux-gnu', ('-nostdlib',), 'arm-app', "'_Z11load_configi'")''',
+    '''('arm64-apple-darwin', ('-dynamiclib', '-nostdlib', '-fPIC'), 'app.dylib', '__Z11load_configi')''',
+    '''            check_failure(env, args, output, linker_name)''',
+    '''assert env.cxx(args, env.scope, execution) == (1, b'', report.encode())''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report.encode(), colored''',
+    '''assert corrected == (0, b'', b'') and (env.scope / output).stat().st_size > 0, corrected''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "396eb702c887a045eca9da90d11a133b70a51176"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    '''assert (origin['kind'], origin['outcome']) == (owner, outcome), origin''',
+    '''assert origin['errors'] == result['diagnostics'] == report and result['exit_status'] == 1, (''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "396eb702c887a045eca9da90d11a133b70a51176"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    '''check_selected(env, args, report, cold, 'Link', '● executed')''',
+    '''check_selected(env, args, report, resident, 'Build', '○ reused')''',
+    '''return (owner in lines and outcome in lines''',
+    '''for color, line in zip(('31', '36', '32'), report.splitlines(), strict=True)))''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "link.native.explicit_dynamic_missing_provider"
+anchors = ["src/link/elf.cppm:899:22 link-error-helper"]
+inapplicable = { lsp = "Finding the provider requires the explicit dynamic link inputs." }
+
+[[route]]
+name = "link.hosted.unresolved_object_symbol"
+anchors = ["src/link/elf_hosted.cpp:838:10 link-error-helper"]
+inapplicable = { lsp = "The hosted ELF linker runs after source checking." }
+
+[[route]]
+name = "link.hosted.unresolved_shared_library_symbol"
+anchors = ["src/link/elf_hosted.cpp:862:7 link-error-helper"]
+inapplicable = { lsp = "Checking shared-library imports requires the hosted ELF link inputs." }
