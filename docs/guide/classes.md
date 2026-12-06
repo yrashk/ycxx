@@ -17,6 +17,7 @@ On macOS, programs can use classes and unions with:
 - member functions;
 - constructors, including delegation (in class templates too, to a constructor template or
   through `C<T>(…)`, [#1139](https://github.com/yrashk/ycxx/issues/1139));
+- delegation through trivial copy and move for base-free records with ordinary scalar or record members;
 - destructors with RAII;
 - aggregate and designated initialization;
 - namespace-scope objects initialized by code before `main` and destroyed after it;

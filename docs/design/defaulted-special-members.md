@@ -76,6 +76,23 @@ C++03's: no user-provided constructor, destructor or copy assignment, only publi
 bases. Defaulted and deleted special members are not user-provided in either. GCC 16 agrees on Linux except for class template
 specializations, whose defaulted constructors it counts as user-provided.
 
+## Delegating to a trivial special member
+
+A delegating initializer can select an implicit or explicitly defaulted
+trivial copy or move constructor. Keep overload selection and reference
+binding. A prvalue is materialized as a complete source object. Copy its
+value into the existing receiver before running the delegating body. The
+native record copy uses the data extent, which excludes reusable tail
+padding when the receiver is a base subobject. Constant evaluation uses
+the same typed copy with subobject lifetime tracking.
+
+This path covers base-free non-union targets with scalar and recursively
+plain record fields and trivial destruction. It uses the existing cleanup
+for the completed target if the delegating body throws. Observable
+nontrivial moves and the same-type prvalue rules examined in CWG 2403
+remain in [#2939](https://github.com/yrashk/ycxx/issues/2939). Design
+consultation by Codex Astra under DECISIONS §6.5.
+
 ## Constraints
 
 A special member of a class template may have a trailing requires-clause
