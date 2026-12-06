@@ -90,8 +90,8 @@ def main():
         scope = sorted((fixtures / 'scope').glob('*.cpp'))
         reasons = {
             'call-in-handler': None,
-            'multiple-handlers': 'of a type other than a class reference or catch (...)',
-            'short-handler': 'of a type other than a class reference or catch (...)',
+            'multiple-handlers': 'of a type other than a class object, class reference or catch (...)',
+            'short-handler': 'of a type other than a class object, class reference or catch (...)',
             'static-inline-callee': None,
         }
         assert {source.stem for source in scope} == reasons.keys(), scope

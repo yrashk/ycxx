@@ -109,7 +109,7 @@ def main():
             'enum': LOWER_THROW,
             'pointer': LOWER_THROW,
             # A try block with one catch (...) lowers (#2184); typed handlers are #89.
-            'retained-handler': 'of a type other than a class reference or catch (...)',
+            'retained-handler': 'of a type other than a class object, class reference or catch (...)',
             'unsigned': LOWER_THROW,
         }
         assert {source.stem for source in (fixtures / 'scope').glob('*.cpp')} == {*lowered, *rejected, 'normal-only'}

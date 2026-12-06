@@ -59,6 +59,38 @@ def main(ycxx):
             return subprocess.run([ycxx, 'cxx', target, *args], cwd=scope, env=env,
                                   capture_output=True, text=True, timeout=300)
 
+        invalid = dict(base, YCXX_DAEMON='maybe', YCXX_TRACE_ENGINE='pretty')
+        settings = cxx('--no-daemon', '--trace-engine=json', '-fsyntax-only', 'a.cpp', env=invalid)
+        records = [json.loads(line) for line in settings.stderr.splitlines()]
+        warnings = [record['warning'] for record in records if 'warning' in record]
+        assert settings.returncode == 0 and len(warnings) == 1, settings
+        assert 'ignoring YCXX_DAEMON="maybe"' in warnings[0] and 'runs without the daemon' in warnings[0], warnings
+        assert 'YCXX_TRACE_ENGINE' not in settings.stderr, settings
+        fallback = cxx('--no-daemon', '-fsyntax-only', 'a.cpp', env=dict(base, YCXX_TRACE_ENGINE='pretty'))
+        assert fallback.returncode == 0 and 'ignoring YCXX_TRACE_ENGINE="pretty"' in fallback.stderr, fallback
+        assert 'note: using stream mode' in fallback.stderr and 'trace: ' in fallback.stderr, fallback
+
+        blocked = cxx('--watch', '--no-daemon', '--trace-engine=json', '-fsyntax-only', 'a.cpp',
+                      env=dict(base, YCXX_NO_DAEMON='1', YCXX_TRACE_ENGINE='0'))
+        [failure] = [json.loads(line) for line in blocked.stderr.splitlines()]
+        assert blocked.returncode == 2 and "'--watch' needs the daemon" in failure['error'], blocked
+        assert "remove '--no-daemon' and unset YCXX_NO_DAEMON, then pass '--daemon'" in failure['error'], blocked
+        configured_off = cxx('--watch', '--trace-engine=json', env=dict(base, YCXX_DAEMON='off'))
+        assert configured_off.returncode == 2, configured_off
+        error = json.loads(configured_off.stderr)['error']
+        assert 'YCXX_DAEMON disables the daemon' in error and "help: pass '--daemon'" in error, error
+
+        for front, status in (('cxx', 1), ('build', 2)):
+            option = subprocess.run([ycxx, front, '--trace-engine=pretty', '--trace-engine=json'], cwd=scope,
+                                    env=base, capture_output=True, text=True, timeout=30)
+            assert option.returncode == status and not option.stdout, option
+            error = json.loads(option.stderr)['error']
+            assert 'unknown trace mode in "--trace-engine=pretty"' in error and "'--trace-engine=json'" in error, error
+        os.mkfifo(scope / 'unread.rsp')
+        unread = subprocess.run([ycxx, 'cxx', '--trace-engine=pretty', '@unread.rsp', '--trace-engine=json'],
+                                cwd=scope, env=base, capture_output=True, text=True, timeout=10)
+        assert unread.returncode == 1 and 'unknown trace mode' in json.loads(unread.stderr)['error'], unread
+
         def ctl(*args):
             return subprocess.run([ycxx, 'ctl', *args], cwd=scope, env=base, capture_output=True, text=True, timeout=60)
 
@@ -73,6 +105,9 @@ def main(ycxx):
         # `ctl trace` never starts a daemon: one is started by a build of something else first.
         (scope / 'other.cpp').write_text('int main() { return 0; }\n')
         check(cxx('other.cpp', '-o', 'other').returncode == 0, 'a build starts the daemon')
+        verbose = cxx('-v', '--trace-engine=json', '-fsyntax-only', 'other.cpp')
+        records = [json.loads(line) for line in verbose.stderr.splitlines()]
+        assert verbose.returncode == 0 and any('answered by daemon' in record.get('note', '') for record in records), verbose
         w = subprocess.Popen([ycxx, 'ctl', 'trace'], cwd=scope, env=base, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True)
         watchers.append(w)
@@ -176,6 +211,29 @@ def main(ycxx):
         check(final['exit_status'] == 0 and not final.get('diagnostics'), f'suppression applies before promotion: {final}')
         check(events.get('Build', {}).get('outcome') == 'reused' and 'errors' not in events.get('Build', {}),
               'a cached warning is no longer an error origin when suppressed')
+
+        (scope / 'width.cpp').write_text('#define WIDTH 8\nstruct Register {\n  unsigned char channel : (6 + 6);\n'
+                                         '  unsigned char : (7 + 5);\n  unsigned char macro_last : 1 + WIDTH;\n'
+                                         '  unsigned char macro_first : WIDTH + 1;\n'
+                                         '#define CALL_WIDTH(n) WIDTH\n  unsigned char call : 1 + CALL_WIDTH(8);\n};\n')
+        width_flags = ('--trace-engine=json', '-ffreestanding', '-fcompat=gcc', '-Werror', '-fsyntax-only', 'width.cpp')
+        for kinds in (('Build', 'TuFront'), ('Build',)):
+            width_report = cxx(*width_flags)
+            records = [json.loads(line) for line in width_report.stderr.splitlines() if line.strip()]
+            final = next(o['diagnostics'] for o in records if 'exit_status' in o)
+            check(width_report.returncode == 1 and 'width.cpp:3:27: error:' in final and 'width.cpp:4:19: error:' in final
+                  and final.count('12 bits requested, the type has 8 bits') == 2
+                  and final.count('^~~~~~~\n') == 2 and 'help: use a width of 8 bits or less' in final and '[class.bit]' in final,
+                  f'the warning reports both excessive width expressions: {final!r}')
+            check('width.cpp:5:30: error:' in final and 'width.cpp:6:31: error:' in final
+                  and final.count('9 bits requested, the type has 8 bits') == 3 and final.count('^~~~~~~~~\n') == 2,
+                  f'the warning shows both authored ranges with macro endpoints: {final!r}')
+            check('width.cpp:8:24: error:' in final and '1 + CALL_WIDTH(8)' in final
+                  and '^' + '~' * (len('1 + CALL_WIDTH(8)') - 1) + '\n' in final,
+                  f'the warning includes the closing parenthesis of the function-like macro: {final!r}')
+            for kind in kinds:
+                check(any(o.get('kind') == kind and o.get('errors') == final for o in records),
+                      f'{kind} shows the same width diagnostic on the trace')
 
         header = scope / 'diagnostic.h'
         diagnostic.write_text('#include "diagnostic.h"\n')

@@ -3,6 +3,7 @@
 // so `ycxx cxx` behaves the same with or without a daemon. Files are read through a `pp::Host`
 // (the daemon's file table, or the disk); the client writes the outputs (`write_outputs`).
 module;
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -79,6 +80,9 @@ struct Done {
 // Answers a driver query without a project or a build session, if argv asks for one.
 std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal);
 
+// Render a command diagnostic when a compiler session could not start.
+Done startup_failure(const Request& request, const pipeline::Message& message, bool json = false);
+
 // Polled while the request runs (every 50 ms or so, on the calling thread); true cancels it, and
 // its answer is then meaningless. The daemon also applies batches from it, which restart the
 // request where it stopped (daemon design §4.1).
@@ -87,6 +91,13 @@ using Stop = std::function<bool()>;
 // The variables of `environment` this process has.
 std::vector<std::pair<std::string, std::string>> environment_now();
 bool diagnostic_terminal();
+
+struct DiagnosticStyle {
+  bool plain;
+  bool colors;
+};
+// The compiler's display options, including their command-line operand rules.
+DiagnosticStyle diagnostic_style(std::span<const std::string> argv);
 
 // The worker pool a session runs on (daemon design §8.2), the same in-process and in the daemon:
 // `YCXX_THREADS` workers (default: the hardware's concurrency) and the chaos seed
@@ -133,12 +144,16 @@ Request check_command(std::span<const std::string> args, std::string cwd, std::s
 // backslashes escape as in a shell's words.
 std::vector<std::string> split_words(std::string_view text);
 
-// Writes the requested files, adding any write errors to the reply.
-void write_outputs(Done& d);
+struct PublicationFailure {
+  std::string errors;
+  std::uint64_t duration_ns;
+};
 
-// Writes the outputs and prints stdout and stderr; the exit status. A failed write is reported on
-// stderr after the request's own diagnostics, with status 1.
-int finish(Done& d);
+// Writes the requested files, adding failures to the reply and returning their trace details.
+std::optional<PublicationFailure> write_outputs(Done& d, const Request& r);
+
+// Prints the finished reply's stdout and stderr and returns its exit status.
+int finish(const Done& d);
 
 // Go-to-definition (#170): in the unit of `r`'s first source, the place where the entity named at
 // byte `offset` of `file` (absolute: the source or a header it includes) is first declared.
@@ -154,7 +169,7 @@ namespace {
 // silently. Tests pass `-Wno-pedantic` so that the oracles accept them under `-pedantic-errors`.
 enum class WarningFlag : std::uint8_t {
   all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large,
-  bit_field_width, overflow, literal_range, pedantic, count
+  bit_field_width, overflow, literal_range, unused_variable, unused_label, pedantic, count
 };
 
 struct WarningSelection {
@@ -178,10 +193,12 @@ std::optional<WarningSelection> warning_option(std::string_view arg) {
       {"bitfield-width", WarningFlag::bit_field_width},
       {"overflow", WarningFlag::overflow},
       {"literal-range", WarningFlag::literal_range},
+      {"unused-variable", WarningFlag::unused_variable}, {"unused-label", WarningFlag::unused_label},
       {"pedantic", WarningFlag::pedantic}};
   for (const auto& [name, flag] : names)
     if (arg == name && (!as_error || flag == WarningFlag::enum_too_large || flag == WarningFlag::overflow ||
-                        flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width))
+                        flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width ||
+                        flag == WarningFlag::unused_variable || flag == WarningFlag::unused_label))
       return WarningSelection{flag, enabled, as_error};
   return std::nullopt;
 }
@@ -210,6 +227,8 @@ class WarningOptions {
       case lex::Warning::bit_field_width: return promoted(WarningFlag::bit_field_width);
       case lex::Warning::overflow: return promoted(WarningFlag::overflow);
       case lex::Warning::literal_range: return promoted(WarningFlag::literal_range);
+      case lex::Warning::unused_variable: return promoted(WarningFlag::unused_variable);
+      case lex::Warning::unused_label: return promoted(WarningFlag::unused_label);
       default: return warnings_as_errors_;
     }
   }
@@ -231,6 +250,10 @@ class WarningOptions {
       case lex::Warning::bit_field_width: return selected(WarningFlag::bit_field_width).value_or(true);
       case lex::Warning::overflow: return selected(WarningFlag::overflow).value_or(true);
       case lex::Warning::literal_range: return selected(WarningFlag::literal_range).value_or(true);
+      case lex::Warning::unused_variable:
+        return selected(WarningFlag::unused_variable).value_or(selected(WarningFlag::all).value_or(false));
+      case lex::Warning::unused_label:
+        return selected(WarningFlag::unused_label).value_or(selected(WarningFlag::all).value_or(false));
     }
     std::unreachable();
   }
@@ -317,7 +340,7 @@ struct InvocationProblem {
 };
 
 // Parses the arguments, or says why it cannot.
-std::expected<Options, InvocationProblem> parse_options(std::span<const std::string_view> args) {
+std::expected<Options, InvocationProblem> parse_options(std::span<const std::string_view> args, bool validate_invocation = true) {
   Options o;
   o.pp.target = pp::native_target;
   std::vector<std::string_view> other_inputs;
@@ -455,6 +478,7 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
     problem->colors = o.color_diagnostics;
     return std::unexpected(std::move(*problem));
   }
+  if (!validate_invocation) return o;
   if (o.pp.compatibility == ast::Compatibility::gcc && !clang_bit_field_warning.empty())
     return bad(std::format("unsupported option '{}'", clang_bit_field_warning));
   o.warnings.compatibility(o.pp.compatibility);
@@ -756,6 +780,22 @@ std::optional<Done> driver_query(std::span<const std::string> argv, bool termina
   return answer_query(*opts);
 }
 
+Done startup_failure(const Request& request, const pipeline::Message& message, bool json) {
+  auto parsed = parse_options(views(request.argv));
+  Options options;
+  if (parsed) {
+    options = std::move(*parsed);
+  } else {
+    options.plain_diagnostics = parsed.error().plain;
+    options.color_diagnostics = parsed.error().colors;
+  }
+  if (json) options.color_diagnostics = false;
+  Done failure;
+  failure.exit_status = 2;
+  Renderer(failure.err, "ycxx", options, request.color_diagnostics).diagnostic(message);
+  return failure;
+}
+
 std::vector<std::pair<std::string, std::string>> environment_now() {
   std::vector<std::pair<std::string, std::string>> env;
   for (std::string_view name : environment)
@@ -767,6 +807,13 @@ bool diagnostic_terminal() {
   const char* term = std::getenv("TERM");
   const char* no_color = std::getenv("NO_COLOR");
   return ::isatty(STDERR_FILENO) && (!term || std::string_view(term) != "dumb") && (!no_color || !*no_color);
+}
+
+DiagnosticStyle diagnostic_style(std::span<const std::string> argv) {
+  // Launcher checks can fail before the invocation would need any compiler input.
+  if (auto options = parse_options(views(argv), /*validate_invocation=*/false))
+    return {options->plain_diagnostics, options->color_diagnostics.value_or(diagnostic_terminal())};
+  return {.plain = true, .colors = false};
 }
 
 Threads threads() {
@@ -861,11 +908,11 @@ std::expected<DependencyFile, std::string> make_dependencies(
 
 // The writers replace the leaf, including a symlink there. Resolve the parent as the
 // filesystem does so paths through directory aliases name the same destination.
-std::optional<std::filesystem::path> output_destination(const std::filesystem::path& path) {
+std::expected<std::filesystem::path, std::error_code> output_destination(const std::filesystem::path& path) {
   std::error_code ec;
   const auto parent = path.parent_path();
   auto directory = std::filesystem::canonical(parent.empty() ? std::filesystem::path(".") : parent, ec);
-  if (ec) return std::nullopt;
+  if (ec) return std::unexpected(ec);
   return directory / path.filename();
 }
 
@@ -879,62 +926,106 @@ bool same_inode(const struct stat& a, const struct stat& b) {
   return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
+pipeline::Message publication_error(std::string text, std::string help = {}) {
+  return {.offset = std::nullopt, .text = std::move(text), .where = "ycxx",
+          .code = "driver.output_publication", .help = std::move(help)};
+}
+
+std::string with_io_reason(std::string text, int reason) {
+  if (reason != 0) text += ": " + std::generic_category().message(reason);
+  return text;
+}
+
 // Stage a complete rule beside its destination, using a unique temporary file for each writer.
-std::expected<std::filesystem::path, std::string> stage_dependencies(
+std::expected<std::filesystem::path, pipeline::Message> stage_dependencies(
     const DependencyFile& dep, const std::filesystem::path& path) {
   std::error_code ec;
   using std::filesystem::file_type;
   const auto type = std::filesystem::symlink_status(path, ec).type();
+  if (type == file_type::directory)
+    return std::unexpected(publication_error(std::format("cannot write dependency file '{}': it is a directory", dep.path),
+                                            "pass a file path to '-MF' to name the dependency file"));
   if (type != file_type::regular && type != file_type::symlink && type != file_type::not_found)
-    return std::unexpected(std::format("cannot write dependency file '{}'", dep.path));
+    return std::unexpected(publication_error(std::format("cannot write dependency file '{}': {}", dep.path,
+        ec ? ec.message() : "the destination must be a regular file or symbolic link")));
   auto staging = (path.parent_path() / ".ycxx-dep-XXXXXX").native();
   const int fd = ::mkstemp(staging.data());
-  if (fd < 0) return std::unexpected(std::format("cannot open dependency file '{}' for writing", dep.path));
+  if (fd < 0) {
+    const int reason = errno;
+    return std::unexpected(publication_error(with_io_reason(
+        std::format("cannot stage dependency file '{}'", dep.path), reason)));
+  }
+  int reason = 0;
   if (std::FILE* stream = ::fdopen(fd, "wb")) {
+    errno = 0;
     const auto written = std::fwrite(dep.rule.data(), 1, dep.rule.size(), stream);
-    if (std::fclose(stream) == 0 && written == dep.rule.size()) return std::filesystem::path(staging);
-  } else ::close(fd);
+    if (written != dep.rule.size()) reason = errno;
+    errno = 0;
+    const int closed = std::fclose(stream);
+    if (closed == 0 && written == dep.rule.size()) return std::filesystem::path(staging);
+    if (closed != 0 && reason == 0) reason = errno;
+  } else {
+    reason = errno;
+    ::close(fd);
+  }
   std::filesystem::remove(staging, ec);
-  return std::unexpected(std::format("cannot write dependency file '{}'", dep.path));
+  return std::unexpected(publication_error(with_io_reason(
+      std::format("cannot write the staged dependency file for '{}'", dep.path), reason)));
 }
 
 // Publish a complete regular object with the usual creation permissions. Devices and pipes
 // still use the ordinary writer and have no newly installed file to retire.
-std::expected<std::optional<struct stat>, std::string> write_paired_object(
+std::expected<std::optional<struct stat>, pipeline::Message> write_paired_object(
     const Output& output, const std::filesystem::path& path) {
   std::error_code ec;
   using std::filesystem::file_type;
   const auto type = std::filesystem::symlink_status(path, ec).type();
   if (type != file_type::regular && type != file_type::symlink && type != file_type::not_found) {
-    if (auto error = pipeline::write_file(path, output.bytes, output.executable)) return std::unexpected(*error);
+    if (auto error = pipeline::write_file(path, output.bytes, output.executable, output.path))
+      return std::unexpected(publication_error(std::move(*error)));
     return std::nullopt;
   }
 
   auto name = (path.parent_path() / ".ycxx-obj-XXXXXX").native();
-  if (!::mkdtemp(name.data())) return std::unexpected(std::format("cannot stage object file '{}'", output.path));
+  if (!::mkdtemp(name.data())) {
+    const int reason = errno;
+    return std::unexpected(publication_error(with_io_reason(
+        std::format("cannot stage object file '{}'", output.path), reason)));
+  }
   const std::filesystem::path directory(name);
   const auto staged = directory / "object";
-  const auto entry = pipeline::write_file(staged, output.bytes, output.executable) ? std::nullopt : output_entry(staged);
+  auto write_error = pipeline::write_file(staged, output.bytes, output.executable, output.path);
+  const auto entry = write_error ? std::nullopt : output_entry(staged);
   const bool ready = entry && S_ISREG(entry->st_mode);
   std::error_code install;
   if (ready) std::filesystem::rename(staged, path, install);
   if (!ready || install) std::filesystem::remove(staged, ec);
   std::filesystem::remove(directory, ec);
-  if (!ready) return std::unexpected(std::format("cannot stage object file '{}'", output.path));
-  if (install) return std::unexpected(std::format("cannot write '{}': {}", output.path, install.message()));
+  if (!ready) {
+    auto message = publication_error(std::format("cannot stage object file '{}'", output.path));
+    if (write_error) message.notes.push_back({std::move(*write_error)});
+    return std::unexpected(std::move(message));
+  }
+  if (install)
+    return std::unexpected(publication_error(std::format("cannot replace object file '{}': {}", output.path, install.message())));
   return entry;
 }
 
-std::optional<std::string> write_object_and_dependencies(const Output& output, const DependencyFile& dep) {
+std::optional<pipeline::Message> write_object_and_dependencies(const Output& output, const DependencyFile& dep) {
   const auto object_path = output_destination(output.path);
-  if (!object_path) return std::format("cannot open '{}' for writing", output.path);
+  if (!object_path) return publication_error(std::format("cannot open '{}' for writing: {}", output.path, object_path.error().message()));
   const auto dep_path = output_destination(dep.path);
-  if (!dep_path) return std::format("cannot open dependency file '{}' for writing", dep.path);
-  constexpr auto collision = "the dependency file and object output must be different paths";
-  if (*object_path == *dep_path) return collision;
+  if (!dep_path) return publication_error(std::format("cannot open dependency file '{}' for writing: {}", dep.path, dep_path.error().message()));
+  const auto collision = [&] {
+    auto message = publication_error("the dependency file and object output must be different paths",
+                                     "use '-MF' to name a dependency file separate from the object output");
+    message.notes.push_back({std::format("dependency file '{}' and object output '{}' name the same entry", dep.path, output.path)});
+    return message;
+  };
+  if (*object_path == *dep_path) return collision();
   // A single link proves two spellings name one existing entry. Distinct links can share an inode.
   if (const auto before = output_entry(*object_path); before && before->st_nlink == 1) {
-    if (const auto existing = output_entry(*dep_path); existing && same_inode(*before, *existing)) return collision;
+    if (const auto existing = output_entry(*dep_path); existing && same_inode(*before, *existing)) return collision();
   }
   auto staged = stage_dependencies(dep, *dep_path);
   if (!staged) return staged.error();
@@ -945,21 +1036,21 @@ std::optional<std::string> write_object_and_dependencies(const Output& output, c
     std::filesystem::remove(*staged, ec);
     return published.error();
   }
-  std::string error;
+  pipeline::Message error;
   const auto existing = output_entry(*dep_path);
   if (*published && existing && same_inode(**published, *existing)) {
     // The second spelling can resolve to the fresh object on a case-insensitive filesystem.
-    error = collision;
+    error = collision();
   } else {
     std::filesystem::rename(*staged, *dep_path, ec);
     if (!ec) return std::nullopt;
-    error = std::format("cannot write dependency file '{}': {}", dep.path, ec.message());
+    error = publication_error(std::format("cannot replace dependency file '{}': {}", dep.path, ec.message()));
   }
   // A fresh object with an old depfile could make the next build miss required work.
   const auto current = output_entry(*object_path);
   if (*published && current && same_inode(**published, *current)) {
     std::filesystem::remove(*object_path, ec);
-    if (ec) error += std::format(" (cannot remove newly written object '{}': {})", output.path, ec.message());
+    if (ec) error.notes.push_back({std::format("cannot remove newly written object '{}': {}", output.path, ec.message())});
   }
   std::filesystem::remove(*staged, ec);
   return error;
@@ -1379,16 +1470,35 @@ std::optional<pipeline::FileOffset> definition(const Request& r, pp::Host& host,
   return found ? *found : std::nullopt;
 }
 
-void write_outputs(Done& d) {
+std::optional<PublicationFailure> write_outputs(Done& d, const Request& r) {
+  if (d.outputs.empty()) return std::nullopt;
+  const bool traced = r.trace != Trace::off;
+  const auto started = traced ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  std::vector<pipeline::Message> failures;
   for (const Output& o : d.outputs) {
-    auto err = o.dependency_file ? write_object_and_dependencies(o, *o.dependency_file)
-                                 : pipeline::write_file(o.path, o.bytes, o.executable);
-    if (err) fail(d, *err);
+    if (o.dependency_file) {
+      if (auto error = write_object_and_dependencies(o, *o.dependency_file)) failures.push_back(std::move(*error));
+    } else if (auto error = pipeline::write_file(o.path, o.bytes, o.executable)) {
+      failures.push_back(publication_error(std::move(*error)));
+    }
   }
+  if (failures.empty()) return std::nullopt;
+  const auto duration = traced ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now() - started).count()) : 0;
+
+  d.exit_status = 1;
+  const auto options = parse_options(views(r.argv));
+  const bool plain = options && options->plain_diagnostics;
+  const bool colors = !plain && (options ? options->color_diagnostics.value_or(r.color_diagnostics) : r.color_diagnostics);
+  PublicationFailure publication{{}, duration};
+  for (const auto& failure : failures) {
+    pipeline::render_diagnostic(d.err, failure, "ycxx", true, plain, colors);
+    if (traced) failure.append_trace_error(publication.errors, nullptr);
+  }
+  return traced ? std::optional(std::move(publication)) : std::nullopt;
 }
 
-int finish(Done& d) {
-  write_outputs(d);
+int finish(const Done& d) {
   std::cout << d.out << std::flush;
   std::cerr << d.err << std::flush;
   return d.exit_status;

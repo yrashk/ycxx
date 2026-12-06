@@ -93,9 +93,11 @@ What is true of the code today. Work in progress and its owners are tracked in
   calls `__cxa_begin_catch` and then `std::terminate` ([except.spec]/5); calls outside try blocks
   still have no rows (compatibility.toml `noexcept-try-terminate`).
 - `pipeline::front` certifies each handler class's `type_info` (declared or defined in the unit)
-  and declares `std::terminate` for catching functions. sema accepts reference-to-class handlers
-  only; a by-value class handler is still refused.
-- Not yet: by-value class, pointer, scalar and `std::nullptr_t` handlers and function try blocks
+  and declares `std::terminate` for catching functions. A class handler by value copy-initializes
+  its parameter from the exception's adjusted object address before `__cxa_begin_catch`. The
+  parameter is destroyed after the body locals and before `__cxa_end_catch`. An exception from
+  its initialization enters a terminate landing pad ([except.handle], [except.terminate], #2555).
+- Not yet: general pointer, scalar and `std::nullptr_t` handlers and function try blocks
   (#89). arm64 Darwin lowers the same handlers (#1930). Follow-ups: a destructor or
   `__cxa_end_catch` that throws during unwinding must terminate (#2457); `type_info` names of
   internal-linkage classes (#2458); the selector slot under a future L1 inliner (#2459).
@@ -1203,8 +1205,9 @@ one import `ycxx.ast`; unit tests in `tests/unit/ast` (run by ctest, see docs/TE
 
 - **Type kinds** (`types.cppm`): `TBuiltin` (every fundamental type of [basic.fundamental] and
   [basic.extended.fp], `meta_info`, the markers), `TPointer`, `TLRef`, `TRRef`, `TArray`,
-  `TFunction` (adjusted parameters, `noexcept` as a bool constant, variadic, cv, ref-qualifier,
-  language linkage) and the sugar kind `STypedef`, whose spelled type is marked `[[=canonical]]`.
+  `TFunction` (adjusted parameters, `noexcept` as a bool constant or a dependent bool parameter,
+  variadic, cv, ref-qualifier, language linkage) and the sugar kind `STypedef`, whose spelled type
+  is marked `[[=canonical]]`.
 - **The `types` interner** (`interner.cppm`): a kind table numbered densely across kinds, and
   `canon[]` filled at interning (§5.2). `Interners::intern_type`, `qualified` (cv dropped on
   references and functions, pushed into array elements, the canonical form interned at once) and
@@ -2501,6 +2504,12 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   An rvalue reference rejects an lvalue only of a reference-related type ([dcl.init.ref]/5.4.4).
   An lvalue of another type converts to a temporary that it binds to (/5.4.1, /5.4.2), in
   initialization and in implicit conversion sequences alike (#2129).
+  From a class not reference-related to the referred-to type, the conversion function
+  [over.match.ref] selects binds the reference to its reference-compatible result: to an lvalue
+  first (/5.1.2), else, for an rvalue or const lvalue reference, to an xvalue or materialized
+  prvalue (/5.3.2), with no copy of an lvalue or xvalue result. Arguments rank the same binding as a
+  user-defined conversion (`Sema::bind_through_conversion`, #2352). Tests:
+  `tests/own/reference-binding/conversion-function-*`.
 - **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
   `constructor_ics` ranks the converting constructors of an ordinary class without constructor
   templates. For a class template specialization, or a class with constructor templates, a
@@ -6882,6 +6891,10 @@ static argument tracked in #1301 and #209.
 - **Variables:** block scope (`= e`, `(e)`, `{e}`; the name is declared first, so its own
   initializer cannot use it), namespace scope and variable templates (`= e`, `{e}`), static data
   members; several declarators must deduce one type.
+- **Name-independent locals** ([basic.scope.scope], #2290): automatic variables named `_`
+  can repeat in the same block. Each initializer runs. A use or simple capture is ambiguous
+  after the second declaration, and an inner block can introduce its own binding.
+  The other name-independent forms, including structured bindings, remain in #302.
 - **Constrained block variables** (#286): `C auto x = expression;` uses a prior bare unqualified
   type concept. Sema evaluates the constraint on the invented parameter before completing the
   variable type, including for cv- and reference-qualified declarators. Namespace declarations,
@@ -7296,9 +7309,15 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   meanwhile takes its implicit destructor's specification once the deferred one is known, and
   a nested default member initializer used before the enclosing class is complete is rejected
   (CWG1397).
+- An out-of-class definition of an ordinary member function adds defaults to those declared in
+  the class at the point of the definition. The pinned [dcl.fct.default] case checks duplicate
+  rejection and the runtime fixture checks the combined defaults (#354).
+- The pinned [temp.inst] rejection checks the diagnostic at the default argument used by the
+  final call (#2235).
 - Not yet: lambdas in deferred member defaults (#338); a class template's destructor
-  specification naming a later member (#1268); defaults added by an out-of-class
-  or qualified definition (#354); defaults added after a using-declaration (#362, the oracles disagree).
+  specification naming a later member (#1268); defaults added by qualified namespace definitions
+  or out-of-class constructor definitions (#354); defaults added after a using-declaration
+  (#362, the oracles disagree).
 - Tests: `tests/own/default-args/` (spec-only, with XFAILs for #354, #357 and #102), including
   `class-template-*` and `function-template-*` for #356.
 

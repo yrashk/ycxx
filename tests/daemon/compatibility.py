@@ -4400,7 +4400,7 @@ int main() {
 
 def over_width_bit_field_diagnostics(world):
     scope = world.scope
-    (scope / 'bit-field-diagnostic.cpp').write_text('struct Record { unsigned value : 40; };\n')
+    (scope / 'bit-field-diagnostic.cpp').write_text('struct Record {\n  unsigned value : (20 + 20);\n};\n')
     for target in (LINUX, DARWIN):
         for args in ((), ('-w',), ('-Werror',), ('-Wno-bitfield-width',), ('-Wbitfield-width',),
                      ('-Werror=bitfield-width',), ('-Werror', '-Wno-error=bitfield-width'), ('-pedantic-errors',)):
@@ -4422,6 +4422,11 @@ def over_width_bit_field_diagnostics(world):
                     message = b"'Record::value' exceeds its type" if mode == 'gcc' else b'truncated to 32 bits'
                     severity = b'error: ' if promoted else b'warning: '
                     assert message in resident[2] and severity in resident[2], (mode, target, args, resident)
+                    assert b'bit-field-diagnostic.cpp:2:20:' in resident[2], resident
+                    assert b'    |                    ^~~~~~~~~\n' in resident[2], resident
+                    assert b'help: use a width of 32 bits or less' in resident[2] and b'[class.bit]' in resident[2], resident
+                    if mode == 'gcc':
+                        assert b'40 bits requested, the type has 32 bits' in resident[2], resident
                 else:
                     assert resident[2] == b'', (mode, target, args, resident)
 
@@ -4455,6 +4460,7 @@ static_assert(__builtin_offsetof(Record, b) == 2 && __builtin_offsetof(Record, c
                 elif mode == 'gcc':
                     assert resident[0] == 0 and b"'Record::<anonymous>' exceeds its type" in resident[2], (
                         mode, target, unit, resident)
+                    assert b'40 bits requested, the type has 32 bits' in resident[2] and b'[class.bit]' in resident[2], resident
                 else:
                     assert resident[0] == 1 and b'cannot be cv-qualified' in resident[2], (mode, target, unit, resident)
                     assert b'warning' not in resident[2], (mode, target, unit, resident)
@@ -5615,6 +5621,24 @@ struct R { const int& ref; R() : ref(select(42)) {} };
                     assert b'a reference member cannot bind to a temporary' in warm[2], (mode, target, unit, warm)
 
 
+def explicit_class_specialization_member_default(world):
+    scope = world.scope / 'explicit-class-specialization-member-default'
+    scope.mkdir(exist_ok=True)
+    (scope / 'added.cpp').write_text('''\
+template<class T> struct Scale;
+template<> struct Scale<int> { static constexpr int value(int); };
+constexpr int Scale<int>::value(int n = 4) { return n * 2; }
+static_assert(Scale<int>::value() == 8);
+''')
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only', 'added.cpp']
+            cold, warm = (world.cxx(options, scope, env, timeout=40) for env in (world.cold, world.daemon))
+            assert cold == warm and warm[0] == (1 if mode == 'gcc' else 0), (mode, target, cold, warm)
+            if mode == 'gcc':
+                assert b'a default argument is not allowed here' in warm[2], (mode, target, warm)
+
+
 def general_core_tests(world, _gxx):
     pid = preprocess_and_syntax(world)
     mangling(world)
@@ -5650,6 +5674,18 @@ def general_template_tests(world, gxx):
     world.same_daemon('compatibility general template modes', pid)
 
 
+def qualified_friend_template_adl(world):
+    source = (Path(__file__).resolve().parents[1] / 'own' / 'template-friends' /
+              'friend-template-qualified-adl.run.cpp')
+    for target in (LINUX, DARWIN):
+        for mode in MODES:
+            args = [target, '-fcompat=' + mode, '-fsyntax-only', str(source)]
+            cold, warm = (world.cxx(args, world.scope, env, timeout=40) for env in (world.cold, world.daemon))
+            assert cold == warm and warm[0] == (mode == 'clang'), (mode, target, cold, warm)
+            if mode == 'clang':
+                assert b"use of undeclared identifier 'read'" in warm[2], warm
+
+
 def general_syntax_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     flat_record_array_lifetime(world)
@@ -5662,6 +5698,8 @@ def general_syntax_tests(world, gxx):
     anonymous_union_nested_types(world)
     parenthesized_scalar_multi_clause_pack(world)
     reference_member_temporaries(world)
+    qualified_friend_template_adl(world)
+    explicit_class_specialization_member_default(world)
     world.same_daemon('compatibility general syntax modes', pid)
 
 
@@ -5694,6 +5732,7 @@ def general_mode_tests(world, gxx):
     indirect_delegating_constructor_cycles(world)
     subscript_expression_lists(world)
     reference_member_temporaries(world)
+    explicit_class_specialization_member_default(world)
     compile_database(world)
     world.same_daemon('compatibility modes', pid)
 

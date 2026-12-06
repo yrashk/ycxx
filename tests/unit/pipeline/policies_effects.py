@@ -105,17 +105,21 @@ with tempfile.TemporaryDirectory() as directory:
                error="effect bound of 'step' exceeds the caller's declared bound")
     conflicting = write("conflicting.cpp", """\
         #include "effects.hpp"
-        using CheckedWrite = fx::contract<Write>;
-        [[=CheckedWrite{}]] int run(int) noexcept;
+        using CheckedRead = fx::contract<fx::set<net::Read>>;
+        [[=CheckedRead{}]] int run(int) noexcept;
     """)
     diagnostic = syntax(*sources, conflicting, error="conflicting effect bounds for a function")
-    assert f"{conflicting}:3:" in diagnostic and f"previous declaration at {rules}:3:" in diagnostic, diagnostic
+    assert f"{conflicting}:3:" in diagnostic and f"{rules}:3:" in diagnostic, diagnostic
+    assert "allows no uses for effect 'file::Read'" in diagnostic, diagnostic
+    assert "allows unlimited uses for effect 'file::Read'" in diagnostic, diagnostic
     trust_conflict = write("trust_conflict.cpp", """\
         #include "effects.hpp"
         using CheckedRead = fx::contract<Read>;
         [[=CheckedRead{}]] int adapter(int) noexcept;
     """)
-    syntax(*sources, trust_conflict, error="conflicting effect bounds for a function")
+    diagnostic = syntax(*sources, trust_conflict, error="conflicting effect bounds for a function")
+    assert "this declaration requires verification" in diagnostic, diagnostic
+    assert "previous declaration trusts the bound" in diagnostic, diagnostic
     syntax(write("bad_tag.cpp", metadata.replace("&run, Read", "&run, fx::set<int>")), provider, caller,
            error="effect bound requires ycxx::effects::set of unqualified class or enum tags")
     syntax(*sources, write("labeled.cpp", """\

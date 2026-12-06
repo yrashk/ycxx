@@ -147,8 +147,9 @@ enum class Diag : std::uint32_t {
   bound_not_constant [[=message{Severity::error, "an array bound must be a positive integral constant expression"}]],
   invalid_array_element [[=message{Severity::error, "an array element cannot have type '{0:t}'"}]],
   bit_field_width [[=message{Severity::error, "a bit-field width must be an integral constant expression between 1 and 255"}]],
-  bit_field_excess_width [[=message{Severity::warning, "width of '{0:n}::{1:n}' exceeds its type"}]],
+  bit_field_excess_width [[=message{Severity::warning, "width of '{0:n}::{1:n}' exceeds its type: {2} bits requested, the type has {3} bits"}]],
   bit_field_truncated_width [[=message{Severity::warning, "width of bit-field '{0:n}' ({1} bits) exceeds its type and is truncated to {2} bits", lex::Warning::bit_field_width}]],
+  bit_field_width_help [[=message{Severity::error, "use a width of {0} bits or less, or choose a type that can store the intended values"}]],
   bit_field_declaration [[=message{Severity::error, "only unqualified integer bit-fields in ordinary records are supported"}]],
   bit_field_initializer [[=message{Severity::error, "a default member initializer on a bit-field is not supported yet"}]],
   unnamed_bit_field_width [[=message{Severity::error, "an unnamed bit-field width must be an integral constant expression between 0 and 255"}]],
@@ -356,6 +357,7 @@ enum class Diag : std::uint32_t {
   bind_to_lvalue [[=message{Severity::error, "an rvalue reference to '{0:t}' cannot bind to an lvalue"}]],
   bind_to_rvalue [[=message{Severity::error, "a non-const lvalue reference to '{0:t}' cannot bind to a temporary"}]],
   reference_member_temporary [[=message{Severity::error, "a reference member cannot bind to a temporary in a constructor"}]],
+  return_reference_temporary [[=message{Severity::error, "a returned reference cannot bind to a temporary expression"}]],
   bind_drops_qualifiers [[=message{Severity::error, "binding a reference to '{1:t}' to a value of type '{0:t}' drops qualifiers"}]],
   overload_address [[=message{Severity::error, "the address of the overloaded function '{0:n}' needs a target type"}]],
   immediate_address [[=message{Severity::error, "the address of immediate function '{0:n}' is outside an immediate invocation or context"}]],
@@ -364,6 +366,8 @@ enum class Diag : std::uint32_t {
   ambiguous_name [[=message{Severity::error, "reference to '{0:n}' is ambiguous"}]],
   no_namespace_member [[=message{Severity::error, "no member named '{0:n}' in the namespace"}]],
   no_friend_match [[=message{Severity::error, "friend declaration of '{0:n}' matches no earlier declaration"}]],
+  friend_template_exception_specification [[=message{Severity::error, "friend declaration of '{0:n}' has a different exception specification"}]],
+  inline_friend_requires_prior [[=message{Severity::error, "an inline friend declaration of '{0:n}' requires a prior inline declaration or a definition"}]],
   not_a_namespace [[=message{Severity::error, "'{0:n}' is not a namespace or class"}]],
   static_outside_class [[=message{Severity::error, "'static' can only be specified inside the class definition"}]],
   static_constructor [[=message{Severity::error, "a constructor cannot be 'static'"}]],
@@ -605,6 +609,10 @@ enum class Diag : std::uint32_t {
   instantiated_here [[=message{Severity::error, "instantiation of '{0:n}' required here"}]],
   instantiation_sites_omitted [[=message{Severity::error, "{0} intermediate instantiation sites omitted"}]],
   constant_failure_location [[=message{Severity::error, "constant evaluation failed here"}]],
+
+  // [dcl.attr.unused]
+  unused_label [[=message{Severity::warning, "unused label '{0:n}'", lex::Warning::unused_label}]],
+  unused_local [[=message{Severity::warning, "unused variable '{0:n}'", lex::Warning::unused_variable}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
@@ -615,6 +623,8 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
+    case Diag::bit_field_excess_width:
+    case Diag::bit_field_truncated_width: return {"sema.bit_field_excess_width", "class.bit"};
     case Diag::expected_token:
       if (insertion) return {"syntax.missing_class_semicolon", "dcl.pre"};
       break;
@@ -667,6 +677,13 @@ constexpr message message_of(Diag d) {
     if (d == [:e:]) m = std::meta::extract<message>(std::meta::annotations_of_with_type(e, ^^message)[0]);
   }
   return m;
+}
+
+inline bool no_errors(std::span<const engine::Diagnostic> diagnostics) {
+  return std::ranges::none_of(diagnostics, [](const engine::Diagnostic& d) {
+    const auto kind = sema_diag_of(d.id);
+    return !kind || message_of(*kind).severity == Severity::error;
+  });
 }
 
 // Whether a diagnostic is a limit of ycxx's rather than of the program: something not supported
