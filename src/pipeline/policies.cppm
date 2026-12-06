@@ -2294,7 +2294,8 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
     for (const auto& operation : registry.external_effect_declarations) {
       const auto origin = registry.effect_origins.at(operation);
       if (origin.unit == tu.n)
-        problems.push_back({origin, "verified effect bound requires a unique supported definition in the checked source inputs"});
+        problems.push_back({origin, "verified effect bound requires a unique supported definition in the checked source inputs",
+                            "policy.effect_definition"});
     }
 
   const pp::FileId file{tu.n};
@@ -2389,7 +2390,8 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   };
   std::set<ast::u32> related_units;
   for (const auto& problem : problems)
-    if (problem.previous && problem.previous->unit != tu.n) related_units.insert(problem.previous->unit);
+    for (const auto& note : problem.notes)
+      if (note.origin && note.origin->unit != tu.n) related_units.insert(note.origin->unit);
   const auto include_effect_origin = [&](EntityId function) {
     if (const auto origin = effect_origin(function); origin.unit != tu.n) related_units.insert(origin.unit);
   };
@@ -2398,16 +2400,16 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       include_effect_origin(effect_definitions[i]->entity);
       if (finding->budget->callee != EntityId::none) include_effect_origin(finding->budget->callee);
     }
-  std::map<ast::u32, SourceLocations> previous_units;
+  std::map<ast::u32, SourceLocations> related_locations;
   for (const auto unit : related_units) {
     const pp::FileId other{unit};
     const auto& other_source = cx.fetch<pp::SourceOf>(other);
     const auto& other_region = co_await cx.fetch<pp::Pp>(other);
     const auto& other_items = co_await cx.fetch<items::RegionItems>(other);
-    previous_units.try_emplace(unit, cx, other_source, other, other_region, other_items);
+    related_locations.try_emplace(unit, cx, other_source, other, other_region, other_items);
   }
   const auto origin_locations = [&](PolicyOrigin origin) -> SourceLocations& {
-    return origin.unit == tu.n ? locations : previous_units.at(origin.unit);
+    return origin.unit == tu.n ? locations : related_locations.at(origin.unit);
   };
   const auto range = [&](SourceLocations& source, ast::Loc at, ast::u32 width = 1) {
     return source.tokens(in, {{std::to_underlying(at.item), at.offset}, width});
@@ -2427,13 +2429,22 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   };
   for (const auto& problem : problems) {
     const auto at = locations.at(in, problem.origin.at);
-    std::string text = problem.message;
-    if (problem.previous) {
-      const auto origin = *problem.previous;
-      if (const auto previous = origin_locations(origin).at(in, origin.at))
-        text += std::format(" (previous declaration at {})", previous->where);
+    Message message{at ? std::optional(at->offset) : std::nullopt, true, problem.message, at ? at->where : ""};
+    message.source = range(locations, problem.origin.at);
+    message.code = problem.code;
+    message.help = problem.help;
+    for (const auto& note : problem.notes) {
+      DiagnosticNote placed{note.text};
+      if (note.origin) {
+        auto& source = origin_locations(*note.origin);
+        placed.source = range(source, note.origin->at);
+        if (!placed.source)
+          if (const auto point = source.at(in, note.origin->at); point && !point->where.empty())
+            placed.text += std::format(" (at {})", point->where);
+      }
+      message.notes.push_back(std::move(placed));
     }
-    messages.push_back({at ? std::optional(at->offset) : std::nullopt, true, std::move(text), at ? at->where : ""});
+    messages.push_back(std::move(message));
   }
   for (std::size_t i = 0; i < findings.size(); ++i) {
     const auto& found = findings[i].get().finding;
