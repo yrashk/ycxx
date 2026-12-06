@@ -22,7 +22,8 @@ The model behind the frames is unit-tested (`unit.trace`); this checks the termi
 import base64, fcntl, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
-from diagnostics import MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, POLICIES_INCLUDE, POLICY_BUDGET
+from diagnostics import (MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
+                         OWNERSHIP_CONTROL_FLAGS, POLICIES_INCLUDE, POLICY_BUDGET, ownership_control_source)
 from process import Env
 
 failures = []
@@ -387,6 +388,28 @@ def main(ycxx):
     status, cooked = t.wait()
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the policy failure returns the compile error and restores the terminal')
+
+    for text, construct, statement in OWNERSHIP_CONTROL_CASES:
+        (scope / 'ownership-control.cpp').write_text(ownership_control_source(statement))
+        t = Tui(ycxx, scope, env, 'ownership-control.cpp', size=(44, 240), options=OWNERSHIP_CONTROL_FLAGS)
+        check(t.read_until(lambda o: b'the build has ended' in o), f'ownership verification stops at {construct}')
+        t.send(b'x')
+
+        def control_error_is_visible(out):
+            panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            details = ' '.join(line.strip() for line in plain_lines(panes))
+            marker = '^' + '~' * (len(text) - 1)
+            return (f'ownership checking cannot verify resource lifetimes across {construct}' in details
+                    and any('\x1b[1;31m' in line and marker in line for line in panes)
+                    and any('\x1b[1;36m' in line and "affine resource 'p'" in line for line in panes)
+                    and any('\x1b[1;32m' in line and 'help' in line for line in panes))
+
+        check(t.read_until(control_error_is_visible, timeout=15),
+              f'ownership trace shows the control flow and live owner in color: {plain_lines(t.last_frame())}')
+        t.send(b'q')
+        status, cooked = t.wait()
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              'the ownership failure returns the compile error and restores the terminal')
 
     (scope / 'blocked.d').mkdir()
     prior_object = (scope / 'a.o').read_bytes()

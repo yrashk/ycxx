@@ -2,6 +2,7 @@
 import json
 import os
 import pty
+import re
 import select
 import subprocess
 import sys
@@ -27,6 +28,23 @@ SYNTAX = "auto tag() { return 'az'; }\nstruct Record { int value; }\n"
 MISSING_CLASS_SEMICOLON = 'struct Record { int value; }\n'
 MISSING_MACRO_SEMICOLON = '#define RECORD struct Record { int value; }\nRECORD\n'
 POLICIES_INCLUDE = Path(__file__).resolve().parents[2] / 'packages' / 'ycxx-policies' / 'include'
+POLICIES_EXAMPLES = Path(__file__).resolve().parents[2] / 'examples' / 'affine'
+OWNERSHIP_CONTROL_FLAGS = ('-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-I', str(POLICIES_EXAMPLES))
+OWNERSHIP_CONTROL_CASES = (
+    ('switch', "a 'switch' statement", 'switch (n) { case 0: break; default: break; }'),
+    ('goto', "a 'goto' jump", 'goto done;\n  done: ;'),
+    ('done', 'a statement label', 'done: ;'),
+    ('try', "a 'try' block", 'try { (void)0; } catch (...) {}'),
+    ('if consteval', "an 'if consteval' statement", 'if consteval { (void)0; } else { (void)0; }'),
+    ('if !consteval', "an 'if !consteval' statement", 'if !consteval { (void)0; } else { (void)0; }'),
+)
+
+
+def ownership_control_source(statement):
+    return ('#include "permit.hpp"\nusing namespace ycxx_affine;\n'
+            'void run(int n) {\n  auto p = issue();\n  ' + statement + '\n  inspect(p);\n}\n')
+
+
 POLICY_BUDGET = '''\
 #include <ycxx/effects.hpp>
 namespace fx = ycxx::effects;
@@ -433,6 +451,63 @@ def policy_budget(env):
     assert editor.finish() == 0
 
 
+def policy_ownership_control(env):
+    scope = env.scope.resolve()
+    unit = scope / 'ownership-control.cpp'
+    arguments = ['-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS, unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *arguments],
+    }]))
+    editor = Editor(env, scope)
+
+    def diagnostics(version):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             f'ownership control-flow diagnostic at version {version}')
+        return report['params']['diagnostics']
+
+    owner = "affine resource 'p' may still be live when verification stops"
+    for version, (text, construct, statement) in enumerate(OWNERSHIP_CONTROL_CASES, 1):
+        source = ownership_control_source(statement)
+        # Move the last construct and its owner declaration to exercise cached source locations.
+        shift = int(version == len(OWNERSHIP_CONTROL_CASES))
+        source = '\n' * shift + source
+        unit.write_text(source)
+        headline = f'ownership checking cannot verify resource lifetimes across {construct}'
+        status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
+        assert status == 1, stderr
+        [build] = [event for event in map(json.loads, stderr.splitlines())
+                   if event.get('kind') == 'Build' and event.get('errors')]
+        report = build['errors']
+        marker = '^' + '~' * (len(text) - 1)
+        assert f'ownership-control.cpp:{5 + shift}:3: error: {headline}' in report, report
+        assert f'|   {marker}\n' in report and owner in report and 'help: ' in report, report
+        assert '\x1b' not in report, report
+        status, colored = terminal(env, arguments)
+        assert status == 1 and f'\x1b[1;31m{marker}'.encode() in colored, colored
+        assert b'\x1b[1;36mnote' in colored and b'\x1b[1;32mhelp' in colored, colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+
+        if version == 1:
+            editor.open(unit, source)
+        else:
+            editor.change(unit, source, version)
+        [finding] = diagnostics(version)
+        assert finding['code'] == 'policy.ownership' and headline in finding['message'], finding
+        assert finding['range'] == {
+            'start': {'line': 4 + shift, 'character': 2},
+            'end': {'line': 4 + shift, 'character': 2 + len(text)},
+        }, finding
+        [note] = finding['relatedInformation']
+        assert note['message'] == owner and note['location']['uri'] == unit.as_uri(), note
+        assert note['location']['range']['start']['line'] == 3 + shift, note
+
+    cleared = len(OWNERSHIP_CONTROL_CASES) + 1
+    editor.change(unit, ownership_control_source('if (n) inspect(p);'), cleared)
+    assert diagnostics(cleared) == []
+    assert editor.finish() == 0
+
+
 def policy_budget_missing_limit(env):
     scope = env.scope.resolve()
     unit = scope / 'missing-limit.cpp'
@@ -599,6 +674,7 @@ def main():
             instantiation_paths(env)
             editor_quick_fix(env)
             policy_budget(env)
+            policy_ownership_control(env)
             editor_multicharacter_literal(env)
             policy_budget_missing_limit(env)
     finally:
