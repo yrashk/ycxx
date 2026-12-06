@@ -286,6 +286,7 @@ own/local-classes/nested-class.run.cpp expected a type specifier: a member class
 own/throw-expression/constexpr-caught-by-caller.accept.cpp constant evaluation cannot yet lower try blocks and handle exceptions (#89)
 own/throw-expression/constexpr-caught-local.accept.cpp constant evaluation cannot yet lower try blocks and handle exceptions (#89)
 own/local-classes/virtual-functions.run.cpp 'virtual' is not supported yet: local dynamic classes (#1155)
+own/name-independent/structured-binding-underscore.accept.cpp repeated underscore bindings in a structured binding remain unsupported (#302)
 own/reflection/define-static-array.run.cpp static array materialization is not supported (#324)
 own/reflection/define-static-string.run.cpp static string materialization is not supported (#324)
 own/reflection/member-queries.accept.cpp reflection values and member queries are not supported (#324)

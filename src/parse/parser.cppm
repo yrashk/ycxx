@@ -9488,10 +9488,12 @@ public:
         d.type = s_->types().array(d.type, n);
         d.unknown_bound = false;
       }
+      const u16 local_flags = !spec.is_static && s_->ins().names.spelling(d.name) == "_"
+                                  ? sema::local_flag::name_independent : 0;
       // A placeholder type, deduced from the initializer ([dcl.type.auto.deduct]); the name is
       // declared first, so that its initializer cannot use it ([dcl.spec.auto.general]/11).
       if (s_->types().has_placeholder(d.type)) {
-        u32 local = s_->declare_local(d.name, d.type, 0, d.name_at);
+        u32 local = s_->declare_local(d.name, d.type, local_flags, d.name_at);
         Ex init = placeholder_variable(spec, d, local, replaced);
         if (!init.ok()) {
           // Its uses say nothing more ([temp.dep.expr]: as a dependent name would).
@@ -9511,7 +9513,7 @@ public:
         vars.push_back(var);
         continue;
       }
-      u32 local = s_->declare_local(d.name, d.type, 0, d.name_at);
+      u32 local = s_->declare_local(d.name, d.type, local_flags, d.name_at);
       Ex init;
       bool list = is(Tk::l_brace) || (is(Tk::equal) && kind(1) == Tk::l_brace);
       if (d.unknown_bound && !list) {
