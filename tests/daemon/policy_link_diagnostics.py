@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 from diagnostics import POLICIES_INCLUDE
+from process import Env
 from trace_tui import Tui, plain_lines
 
 
@@ -97,14 +98,15 @@ def check_link(ycxx, scope, target, link_options, prefix):
     assert f"mangled.o: verified effect bound '{fallback.decode()}' requires one strong definition" in failed.stderr, failed
 
 
-def check_native_link(ycxx, scope, target, link_options, prefix):
-    env = dict(os.environ, TERM='xterm-256color', YCXX_THREADS='2')
+def check_native_link(world, target, link_options, prefix):
+    ycxx, scope = world.ycxx, world.scope.resolve()
+    env = dict(world.cold, TERM='xterm-256color', YCXX_THREADS='2')
     env.pop('NO_COLOR', None)
-    options = ['cxx', '--no-daemon', f'--target={target}']
+    options = ['cxx', f'--target={target}']
 
-    def invoke(*args):
-        return subprocess.run([ycxx, *options, *args], cwd=scope, env=env, text=True,
-                              capture_output=True, timeout=30)
+    def invoke(*args, resident=False):
+        return subprocess.run([ycxx, *options, *args], cwd=scope, env=world.daemon if resident else env,
+                              encoding='utf-8', capture_output=True, timeout=30)
 
     def compile_pair(definition):
         for name, source in (('first', definition + '\nint main() { return 0; }\n'), ('second', definition)):
@@ -123,16 +125,18 @@ def check_native_link(ycxx, scope, target, link_options, prefix):
     if prefix:
         assert 'in first.o and second.o' in plain.stderr, plain
 
-    def check_json(expected, *link_args):
-        traced = invoke(*link_args, '--trace-engine=json', '-fcolor-diagnostics')
+    def check_json(expected, *link_args, resident=False):
+        traced = invoke(*link_args, '--trace-engine=json', '-fcolor-diagnostics', resident=resident)
         assert traced.returncode == 1 and not traced.stdout, traced
         events = [json.loads(line) for line in traced.stderr.splitlines()]
         [link] = [event for event in events if event.get('kind') == 'Link' and event.get('error_here')]
         [final] = [event for event in events if 'exit_status' in event]
         assert link['errors'] == final['diagnostics'] == expected, (link, final, expected)
-        assert final['exit_status'] == 1 and '\x1b' not in final['diagnostics'], final
+        assert final['exit_status'] == 1, final
 
+    assert '\x1b' not in plain.stderr, plain
     check_json(plain.stderr, *args)
+    check_json(plain.stderr, *args, resident=True)
 
     direct = Tui(ycxx, scope, env, command=[*options, *args])
     try:
@@ -182,6 +186,16 @@ def check_native_link(ycxx, scope, target, link_options, prefix):
     assert r'Z\u{1b}\xffoov' in raw.stderr and '\x1b' not in raw.stderr, raw
     check_json(raw.stderr, *raw_args)
 
+    if not prefix:
+        # JSON must preserve literal filename bytes while omitting renderer styling.
+        named = 'second-\x1b[31m.o'
+        (scope / named).write_bytes((scope / 'second.o').read_bytes())
+        name_args = [*link_options, 'first.o', named, '-o', 'app']
+        named_failure = invoke(*name_args)
+        assert named_failure.returncode == 1 and named + ': duplicate symbol' in named_failure.stderr, named_failure
+        check_json(named_failure.stderr, *name_args)
+        check_json(named_failure.stderr, *name_args, resident=True)
+
     (scope / 'missing.cpp').write_text('namespace outbound { int publish(int) noexcept; }\n'
                                       'extern "C" int use() { return outbound::publish(1); }\n'
                                       'int main() { return use(); }\n')
@@ -203,8 +217,13 @@ def main():
         (scope / 'provider.cpp').write_text(PROVIDER)
         check_link(ycxx, scope, 'x86_64-linux-gnu', ['-nostdlib'], '')
         check_link(ycxx, scope, 'arm64-apple-darwin', [], '_')
-        check_native_link(ycxx, scope, 'x86_64-linux-gnu', ['-nostdlib'], '')
-        check_native_link(ycxx, scope, 'arm64-apple-darwin', [], '_')
+    world = Env(ycxx)
+    try:
+        world.daemon['YCXX_THREADS'] = '2'
+        check_native_link(world, 'x86_64-linux-gnu', ['-nostdlib'], '')
+        check_native_link(world, 'arm64-apple-darwin', [], '_')
+    finally:
+        world.close()
 
 
 if __name__ == '__main__':
