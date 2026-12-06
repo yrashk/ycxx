@@ -66,6 +66,11 @@ query that owns the error, its parent summaries, and any direct error buffers be
 which paths share evidence. [#2568](https://github.com/yrashk/ycxx/issues/2568)
 A `ycxx build` error can point into `build.ycxx`, or name the target and action that failed.
 Review manifest parsing, planning, and diagnostics from bundled rules. [#2468](https://github.com/yrashk/ycxx/issues/2468)
+`ycxx build --dry-run` was added after the baseline. `daemon.project_build` and
+`daemon.project_rule_package` check its authored and cached generated planning reports in the CLI,
+including color on a terminal. This preview does not accept engine trace options and does not
+have an LSP surface. [#2706](https://github.com/yrashk/ycxx/issues/2706)
+
 A portable policy runtime guard reports from the consuming program. The standalone package test
 checks installed and vendored consumers, including the hosted terminal report, the default silent
 trap, disabled checks, and guard termination when stderr closes. Inactive variant access is
