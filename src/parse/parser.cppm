@@ -6994,7 +6994,7 @@ public:
         }
         return s_->name_expr(*n, begin, pos(), is(Tk::l_paren));
       }
-      if (allocation_operator_ahead()) return allocation_function_id(begin);
+      if (allocation_operator_ahead()) return allocation_function_id(begin, /*unqualified=*/true);
       [[fallthrough]];
     case Tk::tilde:
     case Tk::kw_typeid:
@@ -7012,10 +7012,12 @@ public:
       return {NodeId::none, begin, begin};
     }
   }
-  Ex allocation_function_id(u32 begin) {
+  // `operator new` and the like after `::` (`unqualified` false), which names the global
+  // functions, or alone, which unqualified lookup finds, in a class scope first.
+  Ex allocation_function_id(u32 begin, bool unqualified = false) {
     bump();  // operator
     const auto name = allocation_operator_name();
-    return s_->allocation_name_expr(name, begin, pos());
+    return s_->allocation_name_expr(name, begin, pos(), unqualified, is(Tk::l_paren));
   }
 
   static bool simple_type_keyword(Tk k) {

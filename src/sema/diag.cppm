@@ -510,6 +510,8 @@ enum class Diag : std::uint32_t {
   coroutine_return_both [[=message{Severity::error, "the promise type '{0:t}' declares both 'return_value' and 'return_void'"}]],
   coroutine_final_throwing [[=message{Severity::error, "'co_await promise.final_suspend()' must not be potentially-throwing"}]],
   coroutine_deallocation [[=message{Severity::error, "the promise type '{0:t}' has no usual deallocation function"}]],
+  coroutine_allocation_throwing [[=message{Severity::error, "'{0:t}' declares 'get_return_object_on_allocation_failure': the coroutine's 'operator new' must be non-throwing"}]],
+  coroutine_nothrow_missing [[=message{Severity::error, "'std::nothrow' is not declared; include <new> to use 'get_return_object_on_allocation_failure'"}]],
   builtin_bit_signed_operand [[=message{Severity::error, "this GNU bit operation requires a signed integer operand but got '{0:t}'"}]],
   builtin_fp_classify_operand [[=message{Severity::error, "floating-point classification requires an operand of floating-point type but got '{0:t}'"}]],
   builtin_fp_compare_operands [[=message{Severity::error, "floating-point comparison requires an operand of floating-point type but got '{0:t}' and '{1:t}'"}]],

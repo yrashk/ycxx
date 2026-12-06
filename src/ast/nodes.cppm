@@ -664,10 +664,15 @@ struct DelegatingInit {
 };
 
 // A destructor's body ([class.dtor]): `body`, then on every way out of it the destruction of the
-// members (`DestroyMember`s, in reverse declaration order).
+// members (`DestroyMember`s, in reverse declaration order). A virtual destructor's class's own
+// usual deallocation function, selected as for `delete this` ([class.dtor]/16), is `deallocation`,
+// which takes the size after the storage when `deallocation_sized`; none for the global one. The
+// deleting destructor calls it.
 struct Destructor {
   Child body;
   ChildList members;
+  EntityId deallocation = EntityId::none;
+  bool deallocation_sized = true;
 };
 struct DestroyMember {
   u32 field;
@@ -779,6 +784,9 @@ enum class CoroutinePart : u8 {
   unhandled,          // `promise.unhandled_exception()`
   final_,             // the final await expression
   return_void,        // `promise.return_void()` for flowing off the end, or none ([stmt.return.coroutine]/3)
+  // The result when the allocation returns null: T::get_return_object_on_allocation_failure(),
+  // converted to the return type, or none when the promise does not declare it (/10).
+  allocation_failure,
   count
 };
 // The function's body root when it is a coroutine: `copies` are the parameter copies' LocalVars

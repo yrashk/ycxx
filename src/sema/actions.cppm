@@ -5207,6 +5207,17 @@ public:
     return nullptr;
   }
 
+  // `std::nothrow` ([new.syn]), an lvalue; a failure, undiagnosed, when <new> has not declared it.
+  Ex std_nothrow(u32 at_) {
+    const auto std_scope = scope_member(global_scope(), ins().names.intern("std"), false);
+    if (!std_scope || !std_scope->ns) return {NodeId::none, at_, at_};
+    const NameId name = ins().names.intern("nothrow");
+    auto found = q_->namespace_members(*std_scope->ns, name);
+    std::erase_if(found, [](const ast::DeclSema& d) { return d.kind != ast::DeclKind::variable; });
+    if (found.empty()) return {NodeId::none, at_, at_};
+    return decls_expr(std::move(found), true, name, at_, at_);
+  }
+
   EntityId source_location_class() {
     const auto std_scope = scope_member(global_scope(), ins().names.intern("std"), false);
     if (!std_scope || !std_scope->ns) return EntityId::none;
@@ -7295,9 +7306,12 @@ public:
     return written;
   }
 
-  // [basic.stc.dynamic] makes the ordinary declarations visible even without a header.
-  Ex allocation_name_expr(std::string_view spelling, u32 begin, u32 end) {
+  // [basic.stc.dynamic] makes the ordinary declarations visible even without a header. An
+  // `unqualified` name is found by ordinary unqualified lookup first ([basic.lookup.unqual]): a
+  // class's own allocation function hides the global ones in its member functions ([class.free]).
+  Ex allocation_name_expr(std::string_view spelling, u32 begin, u32 end, bool unqualified = false, bool callee = false) {
     const NameId name = ins().names.intern(spelling);
+    if (unqualified && class_scope_declares(name)) return name_expr(name, begin, end, callee);
     const bool array = spelling.ends_with("[]");
     std::vector<ast::DeclSema> found;
     for (AllocationFunction candidate : World::allocation_functions) {

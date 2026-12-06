@@ -8779,8 +8779,9 @@ public:
   // A destructor's body ([class.dtor]/13): `body`, then its non-variant members destroyed, the last
   // first, then its direct nonvirtual bases, the last first, then its virtual bases in the reverse
   // of their inheritance graph order (a `DestroyMember` of field `~0u`). A base-object destructor
-  // skips the virtual ones (#1780).
-  static Ex destructor_body(sema::Sema& s, EntityId cls, Ex body) {
+  // skips the virtual ones (#1780). A virtual destructor records its deallocation function,
+  // except in a template's definition (`pattern`), whose instantiations select theirs.
+  static Ex destructor_body(sema::Sema& s, EntityId cls, Ex body, bool pattern = false) {
     const sema::ClassRec& rec = s.classes().rec(cls);
     if (rec.union_) return body;
     std::vector<ast::Child> members;
@@ -8799,7 +8800,18 @@ public:
       if (!rec.bases[i].virtual_ || !rec.vbase_layout) destroy_base(rec.bases[i].cls, false);
     if (rec.vbase_layout)
       for (const EntityId base : rec.vbase_layout->construction_order | std::views::reverse) destroy_base(base, true);
-    return s.node(ast::Destructor{sema::Sema::at(body, body.begin), s.builder().list(members)}, body.begin, body.end);
+    ast::Destructor destructor{sema::Sema::at(body, body.begin), s.builder().list(members)};
+    // [class.dtor]/16: a virtual destructor's deallocation function, looked up as for `delete this`
+    // in a nonvirtual destructor of its class: the class's own when its scope declares one.
+    if (rec.virtual_destructor && !pattern) {
+      const auto release = s.class_deallocation(cls, s.types().class_type(cls), body.begin);
+      if (release && !*release) return {NodeId::none, body.begin, body.end};
+      if (release) {
+        destructor.deallocation = (*release)->function;
+        destructor.deallocation_sized = (*release)->sized;
+      }
+    }
+    return s.node(destructor, body.begin, body.end);
   }
 
 private:

@@ -2089,7 +2089,7 @@ auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::
 // parameter or return type is checked by each specialization.
 auto ItemAnalysis::member_allocation_ok(const DeclSpec& spec, const parse::Declarator& d, std::string_view name) -> bool {
   sema::Types& types = s_.types();
-  if (!d.function || !d.asm_label.empty() || spec.is_typedef || spec.is_consteval || spec.is_constexpr) {
+  if (!d.function || !d.asm_label.empty() || spec.is_typedef || spec.is_consteval) {
     s_.diag(d.name_at, Diag::allocation_declaration, d.name);
     return false;
   }
@@ -2106,14 +2106,15 @@ auto ItemAnalysis::member_allocation_ok(const DeclSpec& spec, const parse::Decla
   const QualType void_type = s_.builtin(sema::Builtin::void_);
   const QualType void_pointer = types.pointer(void_type);
   const QualType result = allocating ? void_pointer : void_type;
-  // A destroying operator delete takes a pointer to the class first ([basic.stc.dynamic.deallocation]/2).
-  const QualType first = allocating ? s_.builtin(s_.world().target.size_type) : void_pointer;
+  // A destroying operator delete of class C takes a C* first ([basic.stc.dynamic.deallocation]/2).
+  const bool destroying = !allocating && fn.params.size() >= 2 && destroying_tag(fn.params[1]);
+  const QualType first = allocating    ? s_.builtin(s_.world().target.size_type)
+                         : destroying ? types.pointer(types.class_type(s_.current_class))
+                                      : void_pointer;
   auto matches = [&](QualType written, QualType wanted) {
     return types.is_dependent(written) || types.canonical(written) == types.canonical(wanted);
   };
-  const bool destroying = !allocating && fn.params.size() >= 2 && destroying_tag(fn.params[1]);
-  if (fn.params.empty() || !matches(fn.inner, result) ||
-      !(destroying ? types.is_pointer(fn.params.front()) : matches(fn.params.front(), first))) {
+  if (fn.params.empty() || !matches(fn.inner, result) || !matches(fn.params.front(), first)) {
     s_.diag(d.name_at, Diag::allocation_signature, d.name, result, first);
     return false;
   }
@@ -3495,7 +3496,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
         root = constructor_body(std::move(inits), root, signature.fn_noexcept);
       }
     }
-    if (root.ok() && dtor) root = destructor_body(s_, s_.current_class, root);
+    if (root.ok() && dtor) root = destructor_body(s_, s_.current_class, root, templated_pattern());
   }
   std::vector<ast::LocalRec> locals(s_.locals().begin(), s_.locals().end());
   // A template's definition demands nothing; its instantiations do. What it keeps for them is

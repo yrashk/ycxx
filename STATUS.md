@@ -21,7 +21,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   after #2608); `co_yield`, `await_transform`, `operator co_await`, lambdas and templates (slice
   5).
 - A promise's own `operator new` and `operator delete` allocate and release the frame
-  ([dcl.fct.def.coroutine]/9-12, #293, `promise-allocation.run.cpp`).
+  ([dcl.fct.def.coroutine]/9-12, #293, `promise-allocation.run.cpp`). With
+  `get_return_object_on_allocation_failure`, the allocation must be non-throwing (globally the
+  `std::nothrow_t` form), and a null frame returns that function's result from the ramp (/10,
+  `allocation-failure.run.cpp`, `allocation-failure.reject.cpp`).
 
 ## Coroutine definitions: the front end (#318, slice 2, 2026-12-05)
 
@@ -7680,9 +7683,17 @@ for calls and for selection against a static function-pointer target.
     function ([expr.new]/28);
   - `delete` selects the class's usual deallocation function, the one without a `size_t`
     when there are both ([expr.delete]/10).
+  - an unqualified `operator new(n)` or `operator delete(p)` in a member function finds the
+    class's own by unqualified lookup ([basic.lookup.unqual]);
+  - a virtual destructor's deleting entry calls the usual deallocation function its class's
+    scope declares ([class.dtor]/16), which sema records on the destructor's body
+    (`ast::Destructor::deallocation`).
   The symbols match Itanium's (`_ZN1SnwEm`). A destroying `operator delete` and the
-  `std::align_val_t` forms are diagnosed as not supported yet (#293, #303). Tests:
-  `tests/own/class-allocation/member-*.cpp`.
+  `std::align_val_t` forms are diagnosed as not supported yet (#293, #303). A qualified
+  `S::operator new(n)` call, a deleted usual `operator delete` and a placement form matching a
+  usual one are mishandled (#2719). Tests: `tests/own/class-allocation/member-*.cpp`,
+  `deleting-destructor.run.cpp` (a Clang peer deletes through the virtual destructor),
+  `unqualified-call.run.cpp`.
   `tests/own/class-allocation/` runs on Darwin, and `unit.linux_class_new` runs the same
   sources on Linux x86-64 with a host-built replacement allocator.
 - Syntax checking supports one-dimensional `new T[n]` and `delete[] p` for integral and ordinary

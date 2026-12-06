@@ -290,8 +290,14 @@ them.
 - A throwing constructor releases the storage through the class's matching deallocation function.
 - With both `operator delete(void*)` and `operator delete(void*, std::size_t)`, `delete` calls
   the one without the size.
+- In a member function, an unqualified `operator new(n)` or `operator delete(p)` calls the
+  class's own, as other names are found in the class first.
+- A virtual destructor's deleting entry, which a `delete` compiled by GCC or Clang calls,
+  releases the storage through the class's own `operator delete`.
 
-Not yet: a destroying `operator delete`, deleting through a virtual destructor, class arrays and
+Not yet: a destroying `operator delete`, `delete` through a virtual destructor in code ycxx
+compiles ([#931](https://github.com/yrashk/ycxx/issues/931)), a qualified call such as
+`Base::operator new(n)` ([#2719](https://github.com/yrashk/ycxx/issues/2719)), class arrays and
 over-aligned classes.
 
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
@@ -502,7 +508,10 @@ non-template functions and member functions, with:
 - frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
 
 A promise's own `operator new` and `operator delete` allocate and release the frame: the
-`operator new` that takes the coroutine's arguments after the size when there is one.
+`operator new` that takes the coroutine's arguments after the size when there is one. When the
+promise declares `get_return_object_on_allocation_failure`, the allocation must not throw (the
+global one is `operator new(std::size_t, const std::nothrow_t&)`), and a null frame makes the
+coroutine return that function's result without running.
 
 Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates;
 exceptions inside a coroutine, which terminate for now.

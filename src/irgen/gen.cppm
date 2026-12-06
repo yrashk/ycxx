@@ -711,6 +711,24 @@ class Gen {
     coroutine_.emplace();
     coroutine_->originals = slots_;
     const ValueId memory = full_expression([&] { return rvalue(part(ast::CoroutinePart::allocation)); });
+    const ast::QualType rt = facts_.return_type(fn_.decl.type);
+    // /10: when the allocation returns null, the coroutine returns at once with
+    // get_return_object_on_allocation_failure()'s result, before any frame object exists.
+    if (const At failure = part(ast::CoroutinePart::allocation_failure); failure.id != NodeId::none) {
+      const ir::BlockId failed = new_block(), allocated = new_block();
+      cond_br(pure(ir::Op::tobool, facts_.bool_type(), {memory}), edge(allocated), edge(failed));
+      enter(failed);
+      if (cls(rt) == TypeClass::void_) {
+        full_expression([&] { discard(failure); return 0; });
+        ret_(std::nullopt);
+      } else if (result_) {
+        full_expression([&] { initialize(*result_, failure, false); return 0; });
+        ret_(std::nullopt);
+      } else {
+        ret_(full_expression([&] { return rvalue(failure); }));
+      }
+      enter(allocated);
+    }
     // The frame's own objects: the copies (/13), which the body names instead of the parameters,
     // and the promise (/5).
     push_scope();
@@ -727,7 +745,6 @@ class Gen {
     drop_scope();
     // /7: get_return_object() initializes the result directly, or is kept for the conversion.
     push_scope();
-    const ast::QualType rt = facts_.return_type(fn_.decl.type);
     const At gro = part(ast::CoroutinePart::get_return_object);
     std::optional<ValueId> result;
     if (is<ast::LocalVar>(gro)) local_var(gro);

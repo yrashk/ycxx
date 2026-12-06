@@ -1265,6 +1265,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     that consumes the state, such as a call, not with a pure value.
   - Learned on #318.
 
+- **After merging main, grep for the names you added before you spend a build turn.** On #293,
+  the review fixes added a `Sema::class_scope_declares` helper. Main had meanwhile added a member
+  with the same name and meaning, the merge was clean, and the build failed on the redefinition.
+  An earlier turn had already failed on a diagnostic message over the 119-character limit. While
+  the build-turn queue and the merge trains were busy, each failed turn cost one to two hours of
+  waiting for a 5-minute build.
+  - Do: after merging main, run `git grep -n '<name>('` for each function you added, and check
+    new `diag.cppm` messages against the `message` length limit. Build with `-- -k 0` so one turn
+    reports every error.
+  - Learned on #293.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and

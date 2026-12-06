@@ -275,12 +275,16 @@ auto Sema::finish_coroutine(Ex body, u32 end) -> Ex {
   const Ex promise_var = node(ast::LocalVar{c.promise, at(promise_init, at_), destructor_of(c.promise_type)}, at_, at_);
   set_local_decl(c.promise, promise_var.id);
 
-  // /9: the allocation function, found in the promise's scope first.
+  // /9: the allocation function, found in the promise's scope first. /10: when that scope
+  // declares get_return_object_on_allocation_failure, the allocation reports failure by
+  // returning null, and a global one is `::operator new(size_t, std::nothrow_t)`.
   const QualType size_type = builtin(w_->target.size_type);
   const ExprInfo size_info{size_type, ValueCategory::prvalue, 0};
   const Ex size = node(ast::CoroFrameSize{size_info}, at_, at_, size_info);
   Ex allocation;
   const NameId new_name = ins().names.intern(allocation_name(AllocationFunction::allocate));
+  const NameId failure_name = ins().names.intern("get_return_object_on_allocation_failure");
+  const bool reports_failure = find_member(promise_class, failure_name).has_value();
   if (find_member(promise_class, new_name)) {
     const auto callee = class_member(promise_class, new_name, at_, at_, at_);
     if (callee && callee->ok()) {
@@ -295,10 +299,37 @@ auto Sema::finish_coroutine(Ex body, u32 end) -> Ex {
         allocation = call(*callee, {size}, at_, at_);
       }
     }
+  } else if (reports_failure) {
+    const Ex nothrow = std_nothrow(at_);
+    if (nothrow.ok())
+      allocation = placement_allocation_call(allocation_name(AllocationFunction::allocate), size, std::span(&nothrow, 1), at_);
+    else
+      diag(at_, Diag::coroutine_nothrow_missing);
   } else {
     allocation = usual_allocation_call(size, at_);
   }
   if (!allocation.ok()) ok = false;
+
+  // /10: the allocation function used then has a non-throwing exception specification. When it
+  // returns null, the coroutine returns T::get_return_object_on_allocation_failure() at once.
+  const QualType result = return_type();
+  Ex failure;
+  if (reports_failure && allocation.ok() && !dependent(allocation)) {
+    const auto selected = as<ast::Call>(allocation);
+    if (!selected || selected->function == EntityId::none ||
+        !types().rec(w_->entities.rec(selected->function).type).fn_noexcept) {
+      diag(at_, Diag::coroutine_allocation_throwing, c.promise_type);
+    } else if (const auto callee = class_member(promise_class, failure_name, at_, at_, at_); callee && callee->ok()) {
+      failure = call(*callee, {}, at_, at_);
+      if (failure.ok() && dependent(failure)) {
+      } else if (failure.ok() && types().is_void(result)) {
+        failure = discarded(failure);
+      } else if (failure.ok()) {
+        failure = types().is_reference(result) ? bind_reference(failure, result, at_) : init_return(failure, result);
+      }
+    }
+    if (!failure.ok()) ok = false;
+  }
 
   // /12: the deallocation function: in the promise's scope first; the one taking a size when
   // both usual forms are found.
@@ -337,7 +368,6 @@ auto Sema::finish_coroutine(Ex body, u32 end) -> Ex {
   // /7: get_return_object() initializes the result object directly when it has the return
   // type; otherwise it is kept and converted, as an rvalue, after the first suspension, as GCC
   // and Clang do (docs/compatibility.toml).
-  const QualType result = return_type();
   Ex gro = promise_call("get_return_object", {}, at_, at_);
   Ex conversion;
   if (gro.ok()) {
@@ -386,6 +416,7 @@ auto Sema::finish_coroutine(Ex body, u32 end) -> Ex {
   Child parts[std::to_underlying(ast::CoroutinePart::count)] = {};
   const auto put = [&](ast::CoroutinePart p, const Ex& e) { parts[std::to_underlying(p)] = e.ok() ? at(e, at_) : Child{}; };
   put(ast::CoroutinePart::allocation, allocation);
+  put(ast::CoroutinePart::allocation_failure, failure);
   put(ast::CoroutinePart::deallocation, discarded(deallocation));
   put(ast::CoroutinePart::promise, promise_var);
   put(ast::CoroutinePart::get_return_object, gro);

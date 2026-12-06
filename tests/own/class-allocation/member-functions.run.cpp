@@ -1,3 +1,6 @@
+// CHECKS: unsized-new unsized-delete sized-new sized-delete both-unsized-wins
+// CHECKS: base-new-derived-size base-delete-derived-size template-new template-delete global-scope-skips
+#include "../coverage-checks.h"
 // [class.free], [expr.new]/12, [expr.delete]/9-10: a class's own allocation and deallocation
 // functions, implicitly static, are found before the global ones, in the class or a base; a
 // leading `::` skips them. In a class, the usual deallocation function without a size wins.
@@ -68,34 +71,43 @@ struct Box {
   }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<10>;
+
+static int exercise(Coverage& checks) {
   Unsized* u = new Unsized;
-  if (news != 1 || last_new != sizeof(Unsized) || u->v != 3) return 1;
+  checks.fail_if("unsized-new", news != 1 || last_new != sizeof(Unsized) || u->v != 3);
   delete u;
-  if (unsized_deletes != 1) return 2;
+  checks.fail_if("unsized-delete", unsized_deletes != 1);
 
   Sized* s = new Sized;
-  if (news != 2 || last_new != sizeof(Sized) || s->b != 2) return 3;
+  checks.fail_if("sized-new", news != 2 || last_new != sizeof(Sized) || s->b != 2);
   delete s;
-  if (sized_deletes != 1 || last_delete != sizeof(Sized)) return 4;
+  checks.fail_if("sized-delete", sized_deletes != 1 || last_delete != sizeof(Sized));
 
   delete new Both;
-  if (unsized_deletes != 2 || sized_deletes != 1) return 5;
+  checks.fail_if("both-unsized-wins", unsized_deletes != 2 || sized_deletes != 1);
 
   // Found in the base, with the derived class's size.
   Derived* d = new Derived;
-  if (news != 3 || last_new != sizeof(Derived)) return 6;
+  checks.fail_if("base-new-derived-size", news != 3 || last_new != sizeof(Derived));
   delete d;
-  if (sized_deletes != 2 || last_delete != sizeof(Derived)) return 7;
+  checks.fail_if("base-delete-derived-size", sized_deletes != 2 || last_delete != sizeof(Derived));
 
   Box<double>* box = new Box<double>;
-  if (news != 4 || last_new != sizeof(Box<double>)) return 8;
+  checks.fail_if("template-new", news != 4 || last_new != sizeof(Box<double>));
   delete box;
-  if (sized_deletes != 3 || last_delete != sizeof(Box<double>)) return 9;
+  checks.fail_if("template-delete", sized_deletes != 3 || last_delete != sizeof(Box<double>));
 
   // A leading `::` names the global functions.
   Unsized* g = ::new Unsized;
   ::delete g;
-  if (news != 4 || unsized_deletes != 2) return 10;
+  checks.fail_if("global-scope-skips", news != 4 || unsized_deletes != 2);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
