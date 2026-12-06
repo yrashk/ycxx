@@ -8998,6 +8998,7 @@ public:
     std::optional<Ex> taskloop_immediate;
     std::optional<Ex> task_final;
     std::optional<u32> taskloop_reduction;
+    std::optional<u32> task_in_reduction;
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
     std::vector<u32> firstprivate_locals;
@@ -9018,6 +9019,7 @@ public:
   bool openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>& clauses,
                               std::vector<ast::OpenMpDependence>& dependences);
   Ex openmp_taskloop_condition(u32 begin, std::span<const pp::OpenMpToken> tokens);
+  std::optional<u32> openmp_task_reduction_item(u32 begin, std::span<const pp::OpenMpToken>& tokens);
   bool openmp_task_shared(u32 local) const;
   bool openmp_task_value_type(QualType type) const;
   Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals, bool concurrent);
@@ -9040,7 +9042,7 @@ public:
   Ex openmp_taskgroup_body(u32 begin, Ex body, std::optional<u32> reduction = std::nullopt);
   Ex openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_taskyield_statement(u32 begin, std::span<const pp::OpenMpToken> operands);
-  Ex openmp_taskgroup_statement(u32 begin, bool has_operands);
+  Ex openmp_taskgroup_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_sections_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_sections_body(u32 begin, const OpenMpDataClauses& data);

@@ -4353,3 +4353,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   clause lists on a rebased release branch, keep the combined taskloop message
   within the diagnostic type’s 120-byte buffer and rebuild the exact branch.
   Learned on #2917.
+
+- **Task reduction participation matches storage in an enclosing region.** A
+  participating task may be generated in a helper through a reference, and a
+  descendant may name an ancestor's reduction copy. Resolve the target when
+  the task is generated and retain the group through descendant completion.
+  - Learned on #2920.

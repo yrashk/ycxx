@@ -43,6 +43,8 @@ struct Controls {
 struct Taskgroup {
   Taskgroup* parent;
   size_t unfinished = 0;
+  int* reduction_original = nullptr;
+  int reduction_sum = 0;
 };
 
 struct Dependences {
@@ -62,6 +64,8 @@ struct Task {
   Worker* worker = nullptr;
   void* environment = nullptr;
   Dependences dependences{};
+  int* reduction_copy = nullptr;
+  int* reduction_sum = nullptr;
   bool final = false;
   bool explicit_context = false;
   size_t children = 0;
@@ -693,12 +697,42 @@ extern "C" void __ycxx_omp_taskyield_v1() noexcept {
   check(pthread_mutex_unlock(&team.mutex), "unlocking the team after taskyield");
 }
 
-extern "C" void* __ycxx_omp_taskgroup_begin_v1() noexcept {
+namespace {
+
+Taskgroup* begin_taskgroup(int* reduction_original) noexcept {
   auto* group = static_cast<Taskgroup*>(malloc(sizeof(Taskgroup)));
   if (!group) fail("allocating a taskgroup");
-  *group = {.parent = current_taskgroup};
+  *group = {.parent = current_taskgroup, .reduction_original = reduction_original};
   current_taskgroup = group;
   return group;
+}
+
+}  // namespace
+
+extern "C" void* __ycxx_omp_taskgroup_begin_v1() noexcept {
+  return begin_taskgroup(nullptr);
+}
+
+extern "C" void* __ycxx_omp_taskgroup_begin_add_int_v1(int* original) noexcept {
+  return begin_taskgroup(original);
+}
+
+extern "C" int* __ycxx_omp_task_reduction_find_int_v1(int* item) noexcept {
+  int* corresponding_sum = nullptr;
+  for (auto* task = current_task; task; task = task->parent) {
+    if (task->reduction_copy != item) continue;
+    corresponding_sum = task->reduction_sum;
+    break;
+  }
+  for (auto* group = current_taskgroup; group; group = group->parent) {
+    if (group->reduction_original == item || &group->reduction_sum == corresponding_sum) return &group->reduction_sum;
+  }
+  fail("finding the enclosing OpenMP integer task reduction");
+}
+
+extern "C" void __ycxx_omp_task_reduction_bind_int_v1(int* copy, int* sum) noexcept {
+  current_task->reduction_copy = copy;
+  current_task->reduction_sum = sum;
 }
 
 extern "C" void __ycxx_omp_taskgroup_end_v1(void* handle) noexcept {
@@ -715,6 +749,7 @@ extern "C" void __ycxx_omp_taskgroup_end_v1(void* handle) noexcept {
     }
     check(pthread_mutex_unlock(&team.mutex), "unlocking the team after taskgroup");
   }
+  if (group->reduction_original) *group->reduction_original += group->reduction_sum;
   current_taskgroup = group->parent;
   free(group);
 }
