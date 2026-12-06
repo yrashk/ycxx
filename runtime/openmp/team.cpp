@@ -39,9 +39,15 @@ struct Controls {
   bool dynamic;
 };
 
+struct Taskgroup {
+  Taskgroup* parent;
+  size_t unfinished = 0;
+};
+
 struct Task {
   Controls controls;
   Task* parent = nullptr;
+  Taskgroup* group = nullptr;
   Task* next = nullptr;
   Worker* worker = nullptr;
   void* environment = nullptr;
@@ -94,6 +100,7 @@ struct Participant {
 
 thread_local Participant* current_participant;
 thread_local Task* current_task;
+thread_local Taskgroup* current_taskgroup;
 thread_local Controls initial_task;
 pthread_key_t group_key;
 pthread_once_t group_key_once = PTHREAD_ONCE_INIT;
@@ -238,10 +245,16 @@ bool is_descendant(const Task& candidate, const Task* ancestor) noexcept {
   return false;
 }
 
-Task* take_task(Team& team, const Task* ancestor) noexcept {
+bool belongs_to(const Task& task, const Taskgroup* group) noexcept {
+  for (auto* scope = task.group; scope; scope = scope->parent)
+    if (scope == group) return true;
+  return false;
+}
+
+Task* take_task(Team& team, const Task* ancestor, const Taskgroup* group = nullptr) noexcept {
   Task* previous = nullptr;
   auto* task = team.first_task;
-  while (task && ancestor && !is_descendant(*task, ancestor)) {
+  while (task && ((ancestor && !is_descendant(*task, ancestor)) || (group && !belongs_to(*task, group)))) {
     previous = task;
     task = task->next;
   }
@@ -263,8 +276,11 @@ void release_task(Task* task) noexcept {
 
 void execute_task(Task& task) noexcept {
   auto* previous = current_task;
+  auto* previous_taskgroup = current_taskgroup;
   current_task = &task;
+  current_taskgroup = task.group;
   task.worker(task.environment, omp_get_thread_num(), omp_get_num_threads());
+  current_taskgroup = previous_taskgroup;
   current_task = previous;
 }
 
@@ -275,6 +291,7 @@ void run_queued_task(Team& team, Task& task) noexcept {
   check(pthread_mutex_lock(&team.mutex), "locking the team after executing a task");
   --task.parent->children;
   --team.unfinished;
+  for (auto* group = task.group; group; group = group->parent) --group->unfinished;
   release_task(&task);
   check(pthread_cond_broadcast(&team.changed), "publishing completed task");
 }
@@ -318,11 +335,14 @@ void release_workers(ContentionGroup& group, unsigned size) noexcept {
 void enter(Participant& participant) noexcept {
   auto* previous_participant = current_participant;
   auto* previous_task = current_task;
+  auto* previous_taskgroup = current_taskgroup;
   current_participant = &participant;
   current_task = &participant.implicit_task;
+  current_taskgroup = nullptr;
   Team& team = *participant.team;
   participant.partial = team.worker(team.environment, participant.rank, team.size);
   wait_at_barrier(team);
+  current_taskgroup = previous_taskgroup;
   current_task = previous_task;
   current_participant = previous_participant;
 }
@@ -495,7 +515,7 @@ extern "C" void __ycxx_omp_barrier_v1() noexcept {
 }
 
 extern "C" void __ycxx_omp_task_submit_v1(void* environment, size_t bytes, Worker* worker) noexcept {
-  Task submitted{.controls = current_controls(), .parent = current_task, .worker = worker};
+  Task submitted{.controls = current_controls(), .parent = current_task, .group = current_taskgroup, .worker = worker};
   if (bytes != 0) {
     submitted.environment = malloc(bytes);
     if (!submitted.environment) fail("allocating task captures");
@@ -514,6 +534,7 @@ extern "C" void __ycxx_omp_task_submit_v1(void* environment, size_t bytes, Worke
   ++task->parent->children;
   if (task->parent->worker) ++task->parent->references;
   ++team.unfinished;
+  for (auto* group = task->group; group; group = group->parent) ++group->unfinished;
   if (team.last_task) team.last_task->next = task;
   else team.first_task = task;
   team.last_task = task;
@@ -535,6 +556,29 @@ extern "C" void __ycxx_omp_taskwait_v1() noexcept {
     }
   }
   check(pthread_mutex_unlock(&team.mutex), "unlocking the team after taskwait");
+}
+
+extern "C" void* __ycxx_omp_taskgroup_begin_v1() noexcept {
+  auto* group = static_cast<Taskgroup*>(malloc(sizeof(Taskgroup)));
+  if (!group) fail("allocating a taskgroup");
+  *group = {.parent = current_taskgroup};
+  current_taskgroup = group;
+  return group;
+}
+
+extern "C" void __ycxx_omp_taskgroup_end_v1(void* handle) noexcept {
+  auto* group = static_cast<Taskgroup*>(handle);
+  if (current_participant) {
+    Team& team = *current_participant->team;
+    check(pthread_mutex_lock(&team.mutex), "locking the team for taskgroup");
+    while (group->unfinished != 0) {
+      if (auto* task = take_task(team, current_task, group)) run_queued_task(team, *task);
+      else check(pthread_cond_wait(&team.changed, &team.mutex), "waiting for taskgroup tasks");
+    }
+    check(pthread_mutex_unlock(&team.mutex), "unlocking the team after taskgroup");
+  }
+  current_taskgroup = group->parent;
+  free(group);
 }
 
 extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noexcept {
