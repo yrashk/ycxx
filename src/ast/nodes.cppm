@@ -532,6 +532,21 @@ struct For {
   Child body;
 };
 
+// A checked canonical parallel loop. Both variables are local indices into the enclosing body.
+struct OpenMpFor {
+  Child bound;
+  Child body;
+  u32 induction;
+  u32 reduction;
+  SeqId<u32> shared;
+  EntityId worker;
+};
+
+// The outlined definition reuses the enclosing part's local indices and source offsets.
+struct OpenMpWorker {
+  Child loop;
+};
+
 // [stmt.break], [stmt.cont].
 struct Break {};
 struct Continue {};
@@ -810,7 +825,8 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer, Asm,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
-                          CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr>;
+                          CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
+                          OpenMpWorker>;
 
 static_assert(Nodes::size < max_node_kinds);
 
