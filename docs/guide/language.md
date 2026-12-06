@@ -825,7 +825,7 @@ base class, as in `struct D : B {}`. Bit-fields do not bind yet.
 
 ## Preprocessing
 
-ycxx implements all of translation phase 4:
+Translation phase 4 supports:
 
 - includes;
 - object-like and function-like macros;
@@ -835,7 +835,9 @@ ycxx implements all of translation phase 4:
 - `_Pragma`;
 - the predefined macros.
 
-`ycxx cxx -E` matches Clang's output.
+`ycxx cxx -E` preprocesses explicit header-unit imports using the configured include search
+paths and command-line options. Imported macro definitions are available after the import.
+Compiling declarations from header units is tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ### Targets and system headers
 
