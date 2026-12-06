@@ -236,6 +236,12 @@ struct RootBinding {
 
 // A translation unit's tree flattened, after phases 5 and 6: what the item splitter and the
 // parser read.
+struct OpenMpToken {
+  Tk kind;
+  std::string spelling;
+  bool operator==(const OpenMpToken&) const = default;
+};
+
 struct Region {
   // The tokens, then one `Tk::eof`. Kinds are never pp-only. A string literal flagged
   // `tok_flag::continued` belongs to the run that starts at the nearest earlier unflagged one,
@@ -258,6 +264,11 @@ struct Region {
   std::vector<std::string> names;
   // A literal's payload indexes them.
   std::vector<Literal> literals;
+  bool openmp = false;
+  // `Tk::omp_directive` indexes the expanded directive (without `#pragma omp`). Source sites
+  // are a separate projection so that moving a pragma does not change its semantic input.
+  std::vector<std::vector<OpenMpToken>> openmp_directives;
+  std::vector<std::vector<TokLoc>> openmp_locs;
   // The file table `TokLoc::file` indexes: each file's path (as the session found it) and
   // presumed name; [0] is the main file. Paths, not `FileId`s: a value never depends on how a
   // session numbered its files.

@@ -10,3 +10,5 @@ preprocess
 run
 # Through the resident daemon (#19, daemon design §8.2).
 incremental
+# First native CPU slice (#2722). Host parity is tracked by #2723.
+openmp-experimental linux-x86_64 # PARITY: #2723
