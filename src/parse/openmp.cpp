@@ -436,6 +436,7 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
   enum class Form { read, write, update };
   std::optional<Form> form;
   std::optional<MemOrder> order;
+  bool compare = false;
   bool hint_seen = false;
   bool valid = true;
   while (!clauses.empty()) {
@@ -463,6 +464,10 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
       form = Form::update;
       continue;
     }
+    if (!compare && spelling == "compare") {
+      compare = true;
+      continue;
+    }
     if (order) {
       valid = false;
       break;
@@ -477,6 +482,7 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
       break;
     }
   }
+  if (compare && form && (*form != Form::update || s_->compatibility() == ast::Compatibility::clang)) valid = false;
   if (!valid) s_->diag(begin, Diag::openmp_atomic_clause);
   else if (!s_->openmp_function()) {
     s_->diag(begin, Diag::openmp_context);
@@ -484,14 +490,16 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
   }
   if (is(Tk::r_brace) || is(Tk::eof)) {
     if (valid) {
-      s_->diag(begin, form.value_or(Form::update) == Form::update ? Diag::openmp_atomic_update
-                                                                : Diag::openmp_atomic_assignment);
+      if (compare) s_->diag(begin, Diag::openmp_atomic_extremum);
+      else s_->diag(begin, form.value_or(Form::update) == Form::update ? Diag::openmp_atomic_update
+                                                                      : Diag::openmp_atomic_assignment);
     }
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   const auto body = statement();
   if (!body.ok() || !valid) return body;
   const auto memory_order = order.value_or(MemOrder::relaxed);
+  if (compare) return s_->openmp_atomic_extremum(body, memory_order, begin);
   if (form.value_or(Form::update) == Form::update) return s_->openmp_atomic_update(body, memory_order, begin);
   return s_->openmp_atomic(body, form == Form::read, memory_order, begin);
 }
