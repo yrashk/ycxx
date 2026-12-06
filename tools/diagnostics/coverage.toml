@@ -1159,3 +1159,9 @@ commit = "193796ff7129c1b01874a749d1d965f6829159b9"
 regression = "tests/daemon/macro_diagnostics.py"
 assertion = '''assert tui.read_until(nested_arity_visible, timeout=15), plain_lines(tui.last_frame())'''
 surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "1686027ba2b85fb4c20a799879d6f8f6256deb3e"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''check_report('\n'.join(plain_lines(final_report.decode().splitlines())))'''
+surfaces = ["interactive"]
