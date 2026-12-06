@@ -1024,34 +1024,51 @@ std::optional<Fp128> manifest_stamp(const fs::path& cwd) {
   return std::nullopt;
 }
 
+struct GeneratorSources {
+  std::optional<pipeline::DiagnosticSource> primary;
+  std::optional<pipeline::DiagnosticSource> alias;
+};
+
 // Only label a written generator if the file still has the bytes that the planner used.
-// Rule-generated names can lack an authored generator declaration.
-std::optional<pipeline::DiagnosticSource> generator_source(const fs::path& cwd, Fp128 stamp, std::string_view name) {
+// Rule-generated names and output paths can lack authored locations.
+GeneratorSources generator_sources(const fs::path& cwd, Fp128 stamp, std::string_view name,
+                                   const std::optional<RequiredOutputFailure>& failure) {
   const auto bytes = workspace_manifest(cwd);
-  if (!bytes || fingerprint128(*bytes) != stamp || !std::in_range<std::uint32_t>(bytes->size())) return std::nullopt;
+  if (!bytes || fingerprint128(*bytes) != stamp || !std::in_range<std::uint32_t>(bytes->size())) return {};
   const auto manifest = parse_manifest(*bytes);
-  if (!manifest) return std::nullopt;
+  if (!manifest) return {};
   const auto declaration = std::ranges::find_if(manifest->targets, [&](const auto& item) {
     return item.kind == "generate" && item.name == name;
   });
-  if (declaration == manifest->targets.end()) return std::nullopt;
-  const auto at = declaration->location;
-  // The manifest parser counts only LF. Convert its position to a byte offset before using
-  // the renderer's line table, which also treats a lone CR as a line break.
-  std::size_t start = 0;
-  for (std::size_t line = 1; line < at.line; ++line) {
-    const auto lf = bytes->find('\n', start);
-    if (lf == std::string::npos) return std::nullopt;
-    start = lf + 1;
-  }
-  const auto offset = start + at.column - 1;
-  if (offset >= bytes->size() || !std::string_view(*bytes).substr(offset).starts_with(declaration->kind))
-    return std::nullopt;
+  if (declaration == manifest->targets.end()) return {};
   const pipeline::LineTable lines(*bytes);
-  const auto first = lines.line_column(static_cast<std::uint32_t>(offset));
-  const auto end = lines.line_column(static_cast<std::uint32_t>(offset + declaration->kind.size()));
-  const auto line = std::string_view(*bytes).substr(lines.start_of(first.line));
-  return pipeline::DiagnosticSource{"build.ycxx", first, end, std::string(line.substr(0, line.find_first_of("\r\n")))};
+  const auto place = [&](std::size_t first, std::size_t end) -> std::optional<pipeline::DiagnosticSource> {
+    if (first >= end || end > bytes->size()) return std::nullopt;
+    const auto begin = lines.line_column(static_cast<std::uint32_t>(first));
+    const auto finish = lines.line_column(static_cast<std::uint32_t>(end));
+    const auto line = std::string_view(*bytes).substr(lines.start_of(begin.line));
+    return pipeline::DiagnosticSource{"build.ycxx", begin, finish,
+                                      std::string(line.substr(0, line.find_first_of("\r\n")))};
+  };
+  const auto offset = declaration->location.offset;
+  GeneratorSources sources{place(offset, offset + declaration->kind.size()), std::nullopt};
+  if (!failure) return sources;
+
+  const auto field = std::ranges::find(declaration->fields, "outputs", &Record::value_type::first);
+  if (field == declaration->fields.end()) return sources;
+  const auto* outputs = std::get_if<Record>(&field->second.data);
+  if (!outputs) return sources;
+  const auto output_source = [&](const ActionOutput& output) -> std::optional<pipeline::DiagnosticSource> {
+    const auto entry = std::ranges::find(*outputs, output.name, &Record::value_type::first);
+    if (entry == outputs->end()) return std::nullopt;
+    const auto* filename = std::get_if<std::string>(&entry->second.data);
+    const auto& range = entry->second.written_string;
+    if (!filename || *filename != output.filename || !range) return std::nullopt;
+    return place(range->first, range->end);
+  };
+  if (auto written = output_source(failure->output)) sources.primary = std::move(written);
+  if (failure->aliases) sources.alias = output_source(*failure->aliases);
+  return sources;
 }
 
 std::string action_signal(int number) {
@@ -1076,14 +1093,44 @@ pipeline::Message action_failure(const fs::path& cwd, std::string_view target, s
   else if (kind == "RuleWitness") role = "witness";
   else if (kind == "RuleWorker") role = "rule worker";
   else if (kind.starts_with("ToolchainProbe")) role = "toolchain probe";
-  const auto subject = std::format("{} '{}'", role, name);
+  const auto subject = std::format("{} '{}'", role, diagnostics::display_diagnostic_text(name));
   pipeline::Message message{.offset = std::nullopt, .text = {}, .where = "ycxx", .code = "build.action_failure"};
+  GeneratorSources sources;
+  if (manifest && kind == "ExternalAction") {
+    sources = generator_sources(cwd, *manifest, name, result.required_output);
+    if (sources.primary) {
+      const auto& source = *sources.primary;
+      message.where = std::format("{}:{}:{}", source.file, source.first.line, source.first.column);
+      message.source = std::move(sources.primary);
+    }
+  }
   std::string_view stderr_text;
   if (const auto& output = result.required_output) {
-    const auto verb = output->missing ? "did not produce" : "could not collect";
-    message.text = std::format("{} {} required output '{}' ({:?})", subject, verb, output->output.name, output->output.filename);
+    using enum RequiredOutputFailure::Cause;
+    const auto verb = output->cause == missing ? "did not produce" : "could not collect";
+    message.text = diagnostics::display_diagnostic_text(
+        std::format("{} {} required output '{}' ({:?})", subject, verb, output->output.name, output->output.filename));
     const std::string_view evidence = result.err;
-    if (!output->missing) message.notes.push_back({std::string(evidence.substr(output->explanation_offset))});
+    const auto path = diagnostics::display_diagnostic_text(std::format("{:?}", "outputs/" + output->output.filename));
+    switch (output->cause) {
+      case missing:
+        message.help = std::format("make the tool write to {} before returning successfully", path);
+        break;
+      case wrong_file_type:
+        message.notes.push_back({diagnostics::display_diagnostic_text(evidence.substr(output->explanation_offset))});
+        message.help = std::format("make the tool write a regular file at {}", path);
+        break;
+      case read_error:
+        message.notes.push_back({diagnostics::display_diagnostic_text(evidence.substr(output->explanation_offset))});
+        message.help = std::format("check that the tool leaves a readable regular file at {}", path);
+        break;
+      case alias:
+        const auto& prior = *output->aliases;
+        auto same_file = std::format("the same file also supplies output '{}' ({:?})", prior.name, prior.filename);
+        message.notes.push_back({diagnostics::display_diagnostic_text(same_file), std::move(sources.alias)});
+        message.help = "make the tool write each declared output to a separate regular file";
+        break;
+    }
     stderr_text = evidence.substr(0, output->explanation_offset);
   } else {
     using enum ActionCompletion;
@@ -1102,11 +1149,6 @@ pipeline::Message action_failure(const fs::path& cwd, std::string_view target, s
       case output_failed: message.text = std::format("{} could not capture tool output: {}", subject, result.err); break;
     }
   }
-  if (manifest && kind == "ExternalAction")
-    if (auto source = generator_source(cwd, *manifest, name)) {
-      message.where = std::format("{}:{}:{}", source->file, source->first.line, source->first.column);
-      message.source = std::move(source);
-    }
   message.notes.push_back({std::format("tool {:?} for build target {:?}", action.tool, target)});
   const auto last = stderr_text.find_last_not_of("\r\n");
   if (last != std::string_view::npos) {
@@ -1115,9 +1157,6 @@ pipeline::Message action_failure(const fs::path& cwd, std::string_view target, s
     message.notes.push_back({std::format("tool stderr: {:?}{}", clipped ? stderr_text.substr(0, 4096) : stderr_text,
                                          clipped ? " (truncated for the trace)" : "")});
   }
-  if (result.required_output && result.required_output->missing)
-    message.help = std::format("make the tool write to {:?} before returning successfully",
-                               "outputs/" + result.required_output->output.filename);
   return message;
 }
 
@@ -2284,7 +2323,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         const auto message = action_failure(cwd, target, kind, label, action, result, manifest, true);
         message.append_trace_error(event.errors, tracer);
         if (const auto& source = message.source)
-          event.span = {source->file, source->first.line, source->first.column, source->first.line, source->first.column};
+          event.span = {source->file, source->first.line, source->first.column, source->end.line, source->end.column};
       }
       tracer->event(std::move(event));
     };

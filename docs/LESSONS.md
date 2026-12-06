@@ -3959,6 +3959,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     order and boundaries of the existing JSON entries, and keep tool output in its text stream.
   - Learned on #2900.
 
+- **A successful tool can still leave an invalid project output.** A missing file, a directory,
+  and a file shared by two output names require different repairs.
+  - Do: retain the collection failure and earlier output's identity. Place the written filename
+    ranges against the manifest bytes used for planning and carry the same range into the trace.
+  - Learned on #2965.
+
 - **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
   a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
   Compare cold and resident artifacts to catch missing call dependencies in the outline.
