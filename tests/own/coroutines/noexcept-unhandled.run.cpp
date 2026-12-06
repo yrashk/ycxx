@@ -1,8 +1,9 @@
-// A noexcept coroutine ([except.spec]): noexcept is the call's, the ramp's. An exception that
-// leaves unhandled_exception() after the coroutine first suspended goes on to the resumer
-// ([dcl.fct.def.coroutine]/14), as in GCC 16.2; Clang 23 calls std::terminate
-// (docs/compatibility.toml, coroutine-exceptions).
-// XFAIL: clang Clang 23 terminates in a noexcept coroutine's resumption (#318)
+// A noexcept coroutine ([except.spec]): ycxx takes noexcept to be the call's, the ramp's. An
+// exception that leaves unhandled_exception() after the coroutine first suspended goes on to the
+// resumer ([dcl.fct.def.coroutine]/14), as in GCC 16.2; Clang 23 calls std::terminate. Which
+// reading the draft takes waits for #2818 (docs/compatibility.toml,
+// coroutine-noexcept-resumption).
+// XFAIL: clang Clang 23 terminates in a noexcept coroutine's resumption (#2818)
 // STDOUT: ~local
 // STDOUT: unhandled_exception
 // STDOUT: resumer caught 7, done 1
