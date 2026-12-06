@@ -6176,8 +6176,9 @@ public:
   // when that is reference-compatible: no temporary for a glvalue result. None when no candidate
   // is viable, and `e` converts to a temporary instead (/5.4.1).
   std::optional<Ex> bind_through_conversion(Ex e, QualType r, u32 at_, bool extend);
-  // Whether [over.match.ref] has a candidate for that binding: an Ics that is user-defined.
-  bool reference_conversion_viable(const Ex& e, QualType r);
+  // That binding as an implicit conversion sequence: user-defined, then the binding to the
+  // result. None when [over.match.ref] has no candidate.
+  std::optional<Ics> reference_conversion_ics(const Ex& e, QualType r);
 
   // A temporary a reference is bound to through its subobject (`const int& m = A().x`) lives as
   // long as the reference too ([class.temporary]/6): the `Materialize` under `.` and parentheses,

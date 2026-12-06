@@ -1093,9 +1093,8 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
       return v;
     }
     // [over.ics.ref]/1, [over.best.ics]/2: through a conversion function [over.match.ref] selects.
-    if (constructor_conversion && types().is_class(a.type()) && !reference_related(t, a.type()) &&
-        reference_conversion_viable(a, p))
-      return {true, Ics::user_defined, 0};
+    if (constructor_conversion && types().is_class(a.type()) && !reference_related(t, a.type()))
+      if (auto through = reference_conversion_ics(a, p)) return *through;
     bool const_ref = object_cv(t) == Cv::const_;
     if (!r.rvalue_ref && !const_ref) return {};
     // [dcl.init.ref]/5.4.4: an rvalue reference binds to no lvalue of a reference-related type.
@@ -2119,12 +2118,20 @@ auto Sema::bind_through_conversion(Ex e, QualType r, u32 at_, bool extend) -> st
   return bound.ok() && extend ? extended(bound) : bound;
 }
 
-auto Sema::reference_conversion_viable(const Ex& e, QualType r) -> bool {
+auto Sema::reference_conversion_ics(const Ex& e, QualType r) -> std::optional<Ics> {
   const TypeRec rr = types().rec(r);
   const bool function = types().is_function(rr.inner);
-  if ((!rr.rvalue_ref || function) && select_conversion(e, r, e.begin, false, Yield::lvalue)) return true;
-  return !function && (rr.rvalue_ref || object_cv(rr.inner) == Cv::const_) &&
-         select_conversion(e, r, e.begin, false, Yield::rvalue);
+  // The second standard conversion is the binding to the result ([over.ics.rank]/3.2.3, /3.2.6).
+  const auto bound = [&](const ConversionChoice& c, bool to_rvalue) {
+    int cv = cv_bits(object_cv(rr.inner));
+    if (c.member && !c.member->is_template) cv -= cv_bits(object_cv(types().referee(types().rec(c.member->type).inner)));
+    return binding({true, Ics::user_defined, 0}, rr.rvalue_ref, to_rvalue, cv);
+  };
+  if (!rr.rvalue_ref || function)
+    if (auto c = select_conversion(e, r, e.begin, false, Yield::lvalue)) return bound(*c, false);
+  if (!function && (rr.rvalue_ref || object_cv(rr.inner) == Cv::const_))
+    if (auto c = select_conversion(e, r, e.begin, false, Yield::rvalue)) return bound(*c, true);
+  return std::nullopt;
 }
 
 auto Sema::extended(Ex e) -> Ex {
