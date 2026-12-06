@@ -477,8 +477,9 @@ def instantiation_paths(env):
 
 
 def named_class_constraints(env):
-    header = env.scope / 'positive.hpp'
-    source = env.scope / 'class-constraints.cpp'
+    scope = env.scope.resolve()
+    header = scope / 'positive.hpp'
+    source = scope / 'class-constraints.cpp'
     requirement = 'template<class Tag, unsigned Limit> requires (Limit > 0)'
     definition = requirement + '\nstruct Budget {};\n'
     specialization = 'Budget<int, 0>'
@@ -499,28 +500,44 @@ def named_class_constraints(env):
         assert 'this specialization supplies Limit = 0' in report and '[temp.constr]' in report, report
         assert requirement in report, report
 
-    traced = env.cxx(['--trace-engine=json', *flags], env.scope, env.cold)
-    events = [json.loads(line) for line in traced[2].splitlines()]
-    assert any('Limit > 0' in e.get('errors', '') and 'this constraint evaluated to false' in e.get('errors', '')
-               for e in events if e.get('kind') == 'TuFront'), events
+    for execution in (env.cold, env.daemon):
+        status, out, traced = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        assert status == 1 and not out, (status, out, traced)
+        events = [json.loads(line) for line in traced.splitlines()]
+        [front] = [e for e in events if e.get('kind') == 'TuFront' and e.get('error_here')]
+        [final] = [e for e in events if 'exit_status' in e]
+        assert front['errors'] == final['diagnostics'] == report, (front, final, report)
 
-    editor = Editor(env, env.scope.resolve())
-    # An editor's names: the scope resolved, as macOS's /var is /private/var.
-    editor.open(header.resolve(), definition)
-    editor.open(source.resolve(), prefix + written)
-    published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
-                            m['params']['uri'] == source.resolve().as_uri() and m['params']['diagnostics'],
-                            'failed concrete class template and its constraint source')
-    [diagnostic] = published['params']['diagnostics']
-    assert diagnostic['code'] == 'constraint.unsatisfied', diagnostic
-    assert diagnostic['range'] == {'start': {'line': 1, 'character': 0},
-                                   'end': {'line': 1, 'character': len(specialization)}}, diagnostic
-    related, binding = diagnostic['relatedInformation']
-    assert related['location']['uri'] == header.resolve().as_uri(), diagnostic
-    assert related['location']['range']['start'] == {'line': 0, 'character': requirement.index('Limit > 0')}, diagnostic
-    assert binding['location'] == {'uri': source.resolve().as_uri(), 'range': diagnostic['range']}, diagnostic
-    assert 'Limit = 0' in binding['message'], diagnostic
-    assert editor.finish() == 0
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+
+    editor = Editor(env, scope)
+    try:
+        def editor_constraint(version, blank_lines):
+            published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                                    m['params']['uri'] == source.as_uri() and m['params']['version'] == version,
+                                    'failed concrete class template and its constraint source')
+            [diagnostic] = published['params']['diagnostics']
+            assert diagnostic['code'] == 'constraint.unsatisfied', diagnostic
+            line = 1 + blank_lines
+            assert diagnostic['range'] == {'start': {'line': line, 'character': 0},
+                                           'end': {'line': line, 'character': len(specialization)}}, diagnostic
+            related, binding = diagnostic['relatedInformation']
+            assert related['location']['uri'] == header.as_uri(), diagnostic
+            assert related['location']['range']['start'] == {
+                'line': blank_lines, 'character': requirement.index('Limit > 0')}, diagnostic
+            assert binding['location'] == {'uri': source.as_uri(), 'range': diagnostic['range']}, diagnostic
+            assert 'Limit = 0' in binding['message'], diagnostic
+
+        editor.open(header, definition)
+        editor.open(source, prefix + written)
+        editor_constraint(1, 0)
+        editor.change(header, '\n' + definition, 2)
+        editor.change(source, prefix + '\n' + written, 2)
+        editor_constraint(2, 1)
+    finally:
+        assert editor.finish() == 0
 
     for declaration in ('template<class> struct Holder {};\nHolder<Budget<int, 0>> value;\n',
                         'template<> struct Budget<int, 0> {};\n'):

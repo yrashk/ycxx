@@ -464,6 +464,40 @@ def main(ycxx):
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the lexical error returns its status and restores the terminal')
 
+    (scope / 'budget-zero.cpp').write_text('#include <ycxx/effects/runtime.hpp>\n'
+                                           'struct Send {};\nycxx::effects::budget<Send, 0> quota;\n')
+    t = Tui(ycxx, scope, env, 'budget-zero.cpp', size=(46, 340),
+            options=('-I', str(POLICIES_INCLUDE)))
+
+    def rejected_budget_visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        rows = [row.strip() for row in plain_lines(pane)]
+        return ('TuFront' in rows
+                and any('budget-zero.cpp:3:16:' in row and '\x1b[1;31m' in row for row in pane)
+                and any('3 | ycxx::effects::budget<Send, 0> quota;' == rows[i]
+                        and '\x1b[1;31m' in pane[i + 1] and '^~~~~~~~~~~~~~~' in rows[i + 1]
+                        for i in range(len(rows) - 1))
+                and any('runtime.hpp:8:59:' in row and '\x1b[1;36m' in row for row in pane)
+                and any('8 | template<class Tag, unsigned long long Maximum> requires (Maximum > 0)' == rows[i]
+                        and '\x1b[1;36m' in pane[i + 1] and '^~~~~~~~~~~' in rows[i + 1]
+                        for i in range(len(rows) - 1))
+                and any('this specialization supplies Maximum = 0' in row and '\x1b[1;36m' in row for row in pane))
+
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out and out.endswith(b'\x1b[?25l'), timeout=15),
+              'the rejected budget ends the build')
+        before_navigation = len(t.out)
+        t.send(b'x')
+        check(t.read_until(lambda out: len(out) > before_navigation and out.endswith(b'\x1b[?25l')
+                           and rejected_budget_visible(out), timeout=15),
+              f'the rejected budget shows its specialization, constraint, and binding in color: {plain_lines(t.last_frame())}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the rejected budget returns the compile error and restores the terminal')
+
     arithmetic_cases = (
         (POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10',
          ('8 |   return send(n);', 'budget.cpp:7:3: note: this call may use the effect up to 1 time'),

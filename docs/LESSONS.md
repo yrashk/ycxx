@@ -3657,3 +3657,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: format the point using the same note placement helper for registry conflicts and
     ownership or effect checks. Exercise this fallback with a lowered ownership conflict.
   - Learned on #2705.
+
+- **A class constraint diagnostic spans the use and the declaration.** Both locations can move
+  while the editor keeps its buffers open.
+  - Do: observe the moved ranges at the specific editor version. Check the complete report at
+    the owning trace event and the written specialization and requirement in a real terminal.
+  - Learned on #2781.
