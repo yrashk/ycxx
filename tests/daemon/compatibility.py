@@ -2286,6 +2286,52 @@ int main() {
             assert ran.returncode == (7 if mode == 'spec' else 3), (mode, env is world.daemon, ran.returncode)
 
 
+def coroutine_lambda_promise_arguments(world, gxx):
+    """[dcl.fct.def.coroutine]/4 passes a lambda's closure, its object parameter, to the promise's
+    constructor; Clang 23 passes only the declared parameters, and -fcompat=clang follows it
+    (coroutine-lambda-promise-arguments, #318). Per mode, cold and resident, the program's exit
+    status names the constructor that ran: 1 for the closure's, 2 for the int-only one."""
+    scope = world.scope
+    (scope / 'lambda-promise-run.cpp').write_text('''\
+#include <coroutine>
+struct T {
+  struct promise_type {
+    int from = 0;
+    template <class Closure> promise_type(const Closure&, int) : from(1) {}
+    promise_type(int) : from(2) {}
+    T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+int main() {
+  auto l = [](int) -> T { co_return; };
+  T t = l(5);
+  int from = t.h.promise().from;
+  t.h.destroy();
+  return from;
+}
+''')
+    # <coroutine> refers to libycxx's linkage marker, which GCC builds from its source.
+    libycxx = Path(__file__).resolve().parents[2] / 'deps' / 'libycxx'
+    marker = libycxx / 'src' / 'runtime' / 'linkage' / 'static.cpp'
+    subprocess.run([gxx, '-std=c++26', '-isystem', str(libycxx / 'include'), '-c', str(marker),
+                    '-o', 'lambda-promise-runtime.o'], cwd=scope, check=True, capture_output=True, timeout=40)
+    for mode in MODES:
+        command = ['-fcompat=' + mode, '-c', 'lambda-promise-run.cpp', '-o', 'lambda-promise-run.o']
+        for env in (world.cold, world.daemon):
+            result = world.cxx(command, scope, env, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            linked = subprocess.run([gxx, 'lambda-promise-run.o', 'lambda-promise-runtime.o',
+                                     '-o', 'lambda-promise-run'], cwd=scope, capture_output=True, timeout=40)
+            assert linked.returncode == 0, (mode, linked.stderr)
+            ran = subprocess.run([scope / 'lambda-promise-run'], cwd=scope, capture_output=True, timeout=20)
+            assert ran.returncode == (2 if mode == 'clang' else 1), (mode, env is world.daemon, ran.returncode)
+
+
 def mixed_constraints(world, gxx):
     scope = world.scope
     definitions = '\n'.join(fn + ' { return 1; }' for fn in CONSTRAINED_FUNCTIONS)
@@ -6053,6 +6099,7 @@ def abi_layout_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     mixed_class_alignment(world, gxx)
     coroutine_aggregate_promise(world, gxx)
+    coroutine_lambda_promise_arguments(world, gxx)
     mixed_tail_padding(world, gxx)
     # PARITY: by design: it compares x86-64 Linux ELF objects with the oracles' and runs them.
     if NATIVE_LINUX:
@@ -6083,6 +6130,7 @@ def abi_mode_tests(world, gxx):
     mixed_template_moves(world, gxx)
     mixed_class_alignment(world, gxx)
     coroutine_aggregate_promise(world, gxx)
+    coroutine_lambda_promise_arguments(world, gxx)
     mixed_tail_padding(world, gxx)
     # PARITY: by design: it compares x86-64 Linux ELF objects with the oracles' and runs them.
     if NATIVE_LINUX:

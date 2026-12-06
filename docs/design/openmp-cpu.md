@@ -146,6 +146,81 @@ an active-level limit below its active depth, use its current active depth as th
 [Active-level limit](https://www.openmp.org/spec-html/6.1/openmpsu13.html) ·
 [Team routines](https://www.openmp.org/spec-html/6.1/openmpch27.html)
 
+## Cyclic static chunks
+
+[#2746](https://github.com/yrashk/ycxx/issues/2746) adds `schedule(static, chunk)` to the
+canonical integer reduction loop. Accept one positive decimal `int` literal after expansion.
+Store the optional size with the induction variable, reduction variable and invariant upper
+bound in the typed loop data. Its value reaches the function body identity and the outlined
+worker through that data.
+
+Thread `r` in a team of size `p` starts at `r * chunk`. After processing a chunk, it advances
+by `p * chunk`. Use widened integers for both calculations and cap each end at the trip count.
+Narrow the start and end only when the start is within the iteration space. Reuse the
+per-iteration body lowering so `continue` reaches the next iteration in its chunk. Accumulate
+all chunks for a worker into the same private reduction value. The unchunked schedule retains
+its contiguous partition. [Static scheduling](https://www.openmp.org/spec-html/6.1/openmpsu126.html)
+
+## Contention groups and dynamic adjustment
+
+[#2747](https://github.com/yrashk/ycxx/issues/2747) gives each host initial thread a
+contention group. Nested teams share their enclosing group's budget. The positive numeric
+`OMP_THREAD_LIMIT` sets that budget and is exposed by `omp_get_thread_limit`. The default
+and fallback are `INT_MAX`. Each team reserves its new workers together under a mutex and
+returns that capacity after joining. The encountering thread already occupies one place
+in the group. When the budget restricts a request, use the available capacity.
+
+Initialize `omp_get_dynamic` from a case-insensitive `OMP_DYNAMIC` value. The default and
+fallback are false. The task-local setter's value carries into child tasks. When dynamic
+adjustment is enabled, also cap the request at the number of online processors. An
+active-level limit can still force a team of one. Count reservations until their workers
+have joined so simultaneous nested launches respect the same budget.
+[Thread limits](https://www.openmp.org/spec-html/6.1/openmpsu12.html) ·
+[Team size algorithm](https://www.openmp.org/spec-html/6.1/openmpsu113.html) ·
+[Dynamic adjustment](https://www.openmp.org/spec-html/6.1/openmpsu10.html)
+
+## Explicit team barriers
+
+[#2748](https://github.com/yrashk/ycxx/issues/2748) recognizes an unassociated `#pragma omp barrier`
+with no operands in the supported free functions. A barrier becomes a typed statement and lowers
+to an effectful call to the private CPU runtime. The current participant determines the binding
+team, including when a barrier is encountered in a function called from a parallel region.
+The parser diagnoses a barrier lexically inside the supported worksharing loop.
+
+Each team with more than one thread initializes a reusable POSIX barrier before publishing the
+team and destroys it after joining. `pthread_barrier_wait` provides release/acquire synchronization
+for each encounter without sharing state across nested teams. The initial thread and a serialized
+team are single-thread bindings. Programs must have each participant encounter the same sequence
+of barriers. Explicit tasks, cancellation, and OMPT remain host coverage work under #2723.
+[Explicit barrier](https://www.openmp.org/spec-html/6.1/openmpsu141.html)
+
+## Explicit parallel data sharing
+
+[#2753](https://github.com/yrashk/ycxx/issues/2753) adds `shared` and `private` identifier
+lists to standalone `parallel`. Lists resolve in the encountering scope and can appear in
+any order with `num_threads`. The experimental subset uses named automatic objects and
+parameters. A `private` item is initially an unqualified `int` object. Giving one object
+both attributes is invalid. Repeated names with the same attribute have the same effect
+as one name.
+
+The worker accesses a `shared` object through the existing capture of its original storage.
+Each implicit task instead begins an independently allocated lifetime for every private
+integer, including the encountering thread in a one-thread team. Its initial value is
+indeterminate and the original object remains accessible after the region.
+[Shared clause](https://www.openmp.org/spec-html/6.1/openmpsu58.html) ·
+[Private clause](https://www.openmp.org/spec-html/6.1/openmpsu59.html)
+
+## Worksharing without a reduction
+
+[#2752](https://github.com/yrashk/ycxx/issues/2752) allows the supported canonical `parallel for`
+without a reduction clause. Loops with an omitted schedule use the current contiguous static
+partition. Explicit `schedule(static)` and `schedule(static, chunk)` retain their ownership rules.
+All variants check the same canonical loop form and outline one worker with a private induction
+variable. A loop without a reduction uses the team launch already used by standalone `parallel`.
+It returns after joining every worker. A loop with an addition reduction still calls the reduction
+entry point and combines one private integer per participant.
+[Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
+
 ## Acceptance
 
 - Run a loop with an odd trip count and a nonzero original accumulator. Record who visits each

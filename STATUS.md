@@ -6,14 +6,42 @@ What is true of the code today. Work in progress and its owners are tracked in
 ## Experimental OpenMP on x86-64 Linux (#2722, #2739, 2026-12-06)
 
 - `-fopenmp=experimental` enables a combined `parallel for` with static scheduling and an
-  integer addition reduction, and standalone `parallel` with an optional positive decimal
+  optional integer addition reduction, and standalone `parallel` with an optional positive decimal
   `num_threads` literal. Both forms use native outlined workers and POSIX thread teams.
+- `schedule(static, chunk)` on the combined loop assigns contiguous chunks cyclically. The
+  chunk is a positive decimal `int` literal. [#2746](https://github.com/yrashk/ycxx/issues/2746)
 - `<omp.h>` provides team and region inquiries, plus task-local control of the requested team
   size and active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and
   `OMP_MAX_ACTIVE_LEVELS`. It restores the caller's state after nested entry through a
   function call and links in hosted programs compiled with `-nostdlib++`. [#2741](https://github.com/yrashk/ycxx/issues/2741)
+- The runtime enforces `OMP_THREAD_LIMIT` across concurrently active teams in each contention
+  group. `OMP_DYNAMIC` and `omp_set_dynamic` control the task-local cap based on online processors.
+  [#2747](https://github.com/yrashk/ycxx/issues/2747)
+- `#pragma omp barrier` synchronizes the current team, including when encountered by a helper
+  called from the parallel region. [#2748](https://github.com/yrashk/ycxx/issues/2748)
+- Standalone `parallel` accepts named automatic variables in `shared` and unqualified `int`
+  variables in `private`. Each implicit task gets its own private storage. [#2753](https://github.com/yrashk/ycxx/issues/2753)
+- The canonical combined loop can omit the reduction and schedule clauses. The default schedule
+  partitions the range into contiguous chunks. [#2752](https://github.com/yrashk/ycxx/issues/2752)
 - The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
   implementation choices, and the remaining OpenMP 6.1 work under #2723.
+
+## Coroutines: co_yield, lambdas and templates (#318, slice 5, 2026-12-05)
+
+- `co_yield e` is `co_await promise.yield_value(e)` without `await_transform`; a braced list is
+  its operand too. `co_await` applies the promise's `await_transform` when it has a member of
+  that name, then a member or non-member `operator co_await` (spelled `operator co_await`,
+  unary only) found by overload resolution ([expr.await]/3).
+- Coroutine lambdas, generic lambdas, member coroutines and function templates are coroutines.
+  The closure, or `*this` for a member, is the object parameter: it comes first in
+  `coroutine_traits`' arguments and among the promise constructor's and allocation function's
+  arguments; `-fcompat=clang` leaves it out of the last two, as Clang does
+  (docs/compatibility.toml, `coroutine-lambda-promise-arguments`).
+- In a template definition a coroutine whose return type, object type or parameter types are
+  dependent keeps `co_await`, `co_yield` and `co_return` as dependent nodes; each instantiation
+  is analysed as a coroutine of its own ([temp.res], D1.10 of the plan).
+- Not yet: a function parameter pack among a coroutine's parameters (#2685), and a promise's
+  own `operator new` (#293), which libycxx's `std::generator` needs.
 
 ## Coroutines compile (#318, slice 4, 2026-12-05)
 
@@ -30,21 +58,19 @@ What is true of the code today. Work in progress and its owners are tracked in
 - Frames interoperate with GCC's and Clang's: `own/coroutines/interop.run.cpp` resumes ycxx
   frames from Clang code and back through a chain of 200,000 mixed links.
 - Not yet: exceptions in a coroutine terminate, and its locals get no unwind cleanup (slice 6,
-  after #2608); `co_yield`, `await_transform`, `operator co_await`, lambdas and templates (slice
-  5); a promise's own `operator new` (#293, `promise-allocation.run.cpp` XFAIL).
+  after #2608); a promise's own `operator new` (#293, `promise-allocation.run.cpp` XFAIL).
 
 ## Coroutine definitions: the front end (#318, slice 2, 2026-12-05)
 
-- A function becomes a coroutine at its first `co_await` or `co_return` (`Sema::begin_coroutine`,
-  `src/sema/coroutines.cpp`). Sema finds the promise type through `std::coroutine_traits`, checks
+- A function becomes a coroutine at its first `co_await`, `co_yield` or `co_return`
+  (`Sema::begin_coroutine`, `src/sema/coroutines.cpp`). Sema finds the promise type through `std::coroutine_traits`, checks
   the rules of [dcl.fct.def.coroutine], [expr.await] and [stmt.return.coroutine], and replaces
   the body with a `CoroutineBody` whose parts (parameter copies, promise, allocation and
   deallocation, `get_return_object` and its conversion, initial and final awaits,
   `unhandled_exception()`) are analysed trees. `CoAwait` and `CoReturn` hold the awaiter's and
   the promise's calls. docs/design/coroutines.md describes the trees.
 - Slice 4 above lowers the `CoroutineBody`.
-- Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates
-  (slice 5); they are reported as unsupported.
+- Slice 5 above adds `co_yield`, `await_transform`, `operator co_await`, lambdas and templates.
 - Three oracle differences are recorded in docs/compatibility.toml: the paren-aggregate promise
   (GCC and Clang modes only), `co_await` in a static initializer, and a `final_suspend()` that is
   not `noexcept`.
@@ -140,7 +166,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   catch (...) runs it in a link with GCC's driver, and aborts in ycxx's own link, as through any
   cleanup there (yrashk/libycxx#174).
 - `own/block-try-catch/catch-all.run.cpp` covers libycxx's `__guarded_io` and ostream sentry
-  shapes; `noexcept-escape.run.cpp` the terminating noexcept frame.
+  shapes; `noexcept-escape.run.cpp` the terminating noexcept frame; `catch-all-rethrow-cleanups.run.cpp`
+  a coroutine replacement body's shape in an ordinary function (#2608): many throwing calls and
+  locals, a flag-guarded `throw;`, and a handler call whose exception leaves the handler.
 
 ## Unnamed bit-fields (#307, 2026-12-03)
 
@@ -448,8 +476,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   reference in GCC's code, a union constructor's cleanup, `pthread_exit` through a constructor's
   and a partly built aggregate's frames, and std::terminate's message for an uncaught exception
   and at a noexcept frame. `unit.aarch64` checks Mach-O's refusal.
-- Not yet, as on x86-64 Linux: `try`/`catch` beyond the hosted profile and class exceptions from
-  ycxx's code (#89).
+- Not yet, as on x86-64 Linux: the handlers the catch (...) and typed class handler sections list
+  as not yet (#89, #2184, #2454).
 
 ## AArch64 Linux: hosted executables and binary128 (#1991, slice 3; #2025, 2026-12-02)
 
@@ -7010,7 +7038,10 @@ checked against Clang 23 and GCC 16 probes).
   reference, explicitly or by the capture-default, outermost first. A captureless lambda may
   read an enclosing scalar constant or a scalar member of a supported record constant in a
   non-odr-use; in a template's definition, one whose initializer is value-dependent stays
-  dependent until each instantiation folds it (#1826). The analysis preserves the declaration and
+  dependent until each instantiation folds it (#1826). A capture of a scalar constant is read
+  as its value: a value-dependent one's capture is value-dependent in a template's definition,
+  and a generic lambda's specializations and nested lambdas keep the captured values (#2783).
+  The analysis preserves the declaration and
   initializer context during template replay. Taking the address of an enclosing automatic object
   still requires capture. [#1447](https://github.com/yrashk/ycxx/issues/1447)
   `this` and `*this`, init-captures, `mutable`,

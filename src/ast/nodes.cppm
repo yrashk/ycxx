@@ -532,12 +532,19 @@ struct For {
   Child body;
 };
 
-// A checked canonical parallel loop. Both variables are local indices into the enclosing body.
-struct OpenMpFor {
+// The checked loop bounds, private local indices, and optional static chunk.
+struct OpenMpLoop {
+  static constexpr u32 no_reduction = ~0u;
   Child bound;
-  Child body;
   u32 induction;
   u32 reduction;
+  u32 chunk;  // Zero selects the contiguous static partition.
+  bool has_reduction() const { return reduction != no_reduction; }
+};
+
+struct OpenMpFor {
+  Child loop;
+  Child body;
   SeqId<u32> shared;
   EntityId worker;
 };
@@ -545,8 +552,13 @@ struct OpenMpFor {
 struct OpenMpParallel {
   Child body;
   SeqId<u32> shared;
+  SeqId<u32> private_locals;
   EntityId worker;
   u32 threads;  // Zero uses the runtime's default request.
+};
+
+struct OpenMpBarrier {
+  EntityId runtime;
 };
 
 // The outlined definition reuses the enclosing part's local indices and source offsets.
@@ -834,7 +846,7 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel>;
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier>;
 
 static_assert(Nodes::size < max_node_kinds);
 

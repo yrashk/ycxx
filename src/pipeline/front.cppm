@@ -2263,11 +2263,16 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     if (owner.body.tree == ast::NodeId::none) return;
     std::vector<FunctionDef> workers;
     const auto visit = [&](this auto&& self, const ast::Red& node) -> void {
-      const bool loop = node.is<ast::OpenMpFor>();
-      if (!loop && !node.is<ast::OpenMpParallel>()) {
-        node.for_each_child(self);
+      if (node.is<ast::OpenMpBarrier>()) {
+        ast::DeclSema d{};
+        d.entity = node.get<ast::OpenMpBarrier>().runtime;
+        d.type = world.entities.rec(d.entity).type;
+        declare(d, std::nullopt);
         return;
       }
+      node.for_each_child(self);
+      const bool loop = node.is<ast::OpenMpFor>();
+      if (!loop && !node.is<ast::OpenMpParallel>()) return;
       ast::DeclSema d{};
       d.entity = loop ? node.get<ast::OpenMpFor>().worker : node.get<ast::OpenMpParallel>().worker;
       d.type = world.entities.rec(d.entity).type;
@@ -2288,11 +2293,12 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
 
       const auto v = world.types.builtin(sema::Builtin::void_);
       const auto vp = world.types.pointer(v);
-      const QualType args[] = {vp, world.types.pointer(d.type), loop ? world.types.pointer(runtime.int_())
-                                                                  : world.types.builtin(sema::Builtin::unsigned_int)};
-      auto& entry = loop ? owner.openmp_runtime : owner.openmp_parallel_runtime;
+      const bool reduces = loop && ins.ast.get<ast::OpenMpLoop>(node.get<ast::OpenMpFor>().loop.id).has_reduction();
+      const QualType args[] = {vp, world.types.pointer(d.type), reduces ? world.types.pointer(runtime.int_())
+                                                                     : world.types.builtin(sema::Builtin::unsigned_int)};
+      auto& entry = reduces ? owner.openmp_runtime : owner.openmp_parallel_runtime;
       if (entry == EntityId::none)
-        entry = runtime.declared(loop ? "__ycxx_omp_parallel_reduce_add_int_v1" : "__ycxx_omp_parallel_v1",
+        entry = runtime.declared(reduces ? "__ycxx_omp_parallel_reduce_add_int_v1" : "__ycxx_omp_parallel_v1",
             world.types.function(v, args, false, ast::LangLinkage::c, ast::Cv::none, ast::RefQual::none, true), true);
 
       ast::Builder builder(ins);

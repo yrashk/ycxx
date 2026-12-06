@@ -32,8 +32,17 @@ A function becomes a coroutine at its first `co_await`, `co_yield` or `co_return
   return type, a constructor or destructor, `main`;
 - diagnoses an earlier `return`;
 - finds the promise type through `std::coroutine_traits<R, P...>`, with the object parameter
-  first for an implicit object member function;
+  first for an implicit object member function: `*this`'s type with its ref-qualifier, or the
+  closure's lvalue type for a non-static lambda;
 - declares the promise's hidden local.
+
+In a template definition, a coroutine whose return type, object type or parameter types are
+dependent is marked dependent at that point: `co_await`, `co_yield` and `co_return` become
+dependent nodes, and `finish_coroutine` keeps the body as written. Each instantiation is
+analysed afresh. A coroutine with a non-dependent signature inside a template is checked in the
+definition, and its instantiations are built. A lambda saves and restores the enclosing
+function's coroutine state, so a coroutine lambda in a coroutine, or the reverse, is its own.
+A function parameter pack among the parameters is refused for now (#2685).
 
 At the end of the body, `Sema::finish_coroutine` builds the body root, a `CoroutineBody` whose
 parts are ordinary analysed trees, so irgen does no lookup:
@@ -59,8 +68,16 @@ A `LocalRef` to a non-reference parameter inside a `CoroutineBody` means the par
 make it: `from_promise` is not `noexcept`, so calling it would make every final await
 potentially-throwing. When `await_suspend` returns a
 `coroutine_handle<Z>`, `.address()` is applied to it, so lowering resumes by address.
-`co_yield e` will be a `CoAwait` of `promise.yield_value(e)`. `CoReturn` holds the
-`return_value` or `return_void` call, after a `void` operand if there is one.
+The operand `o` comes from `a` in [expr.await]/3's order: `promise.await_transform(a)` when the
+promise has a member of that name, then the `operator co_await` overload resolution picks, member
+or non-member. `co_yield e` is a `CoAwait` of `promise.yield_value(e)`, which skips
+`await_transform`. `CoReturn` holds the `return_value` or `return_void` call, after a `void`
+operand if there is one.
+
+The promise constructor and the allocation function take the object parameter first. For a
+lambda, `-fcompat=clang` leaves the closure out of both, as Clang does
+(`coroutine-lambda-promise-arguments` in docs/compatibility.toml); `coroutine_traits` keeps it
+in every mode.
 
 Checked here:
 - the suspension context of [expr.await]/2: not in a handler, an unevaluated operand, or a
