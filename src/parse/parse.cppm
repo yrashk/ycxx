@@ -2591,7 +2591,7 @@ private:
     DeclId decl;
   };
   std::map<EntityId, DefaultedComparison> defaulted_comparisons_;
-  void complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec);
+  void complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec, std::optional<u32> point = std::nullopt);
   bool comparison_subobjects(sema::Sema& sm, EntityId cls, Ex x, Ex y, std::function_ref<bool(Ex, Ex)> each);
   std::optional<Ex> defaulted_equality(sema::Sema& sm, EntityId cls, Ex x, Ex y);
   // [class.spaceship]: a defaulted three-way comparison's return type R and its subobject
@@ -2861,8 +2861,10 @@ public:
   std::optional<ast::DeclSema> written_member(EntityId f) override {
     if (const auto decl = p_->member_decl(f)) return p_->decl_sema(*decl);
     // A defaulted comparison declared as a friend: its implicit exception specification.
-    if (const auto found = p_->defaulted_comparisons_.find(f); found != p_->defaulted_comparisons_.end())
+    if (const auto found = p_->defaulted_comparisons_.find(f); found != p_->defaulted_comparisons_.end()) {
+      if (const auto friend_decl = p_->class_friend(f)) return friend_decl;
       return p_->decl_sema(found->second.decl);
+    }
     return std::nullopt;
   }
   std::optional<ast::DeclSema> class_friend(EntityId f) override { return p_->class_friend(f); }
@@ -6034,7 +6036,7 @@ std::optional<ast::DeclSema> Program::class_friend(EntityId f) {
   auto cell = class_member_cells_.find(std::pair(m->second.item, std::to_underlying(m->second.spec)));
   if (cell == class_member_cells_.end()) return std::nullopt;
   for (const ast::DeclSema& d : w_->ins.seqs.elements(cell->second.value.decls))
-    if (d.entity == f && (d.flags & sema::decl_flag::friend_)) return d;
+    if (d.entity == f && (d.flags & sema::decl_flag::friend_)) return completed_declaration(d);
   return std::nullopt;
 }
 
@@ -9240,7 +9242,12 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     d.entity = w_->entities.entity({copy ? sema::EntityKind::constructor : sema::EntityKind::destructor,
                                     w_->ins.names.intern(copy ? cname : "~" + cname), type, LangLinkage::cxx,
                                     ast::Linkage::external, {}, cls});
-    synth_.push_back({item, b.commit(d), copy ? SpecialMember::copy_constructor : SpecialMember::destructor});
+    if (copy) {
+      defaulted_constructors_.insert_or_assign(
+          d.entity, DefaultedConstructor{{item, b.commit(d), SpecialMember::copy_constructor}});
+      return d.entity;
+    }
+    synth_.push_back({item, b.commit(d), SpecialMember::destructor});
     return synth_.back().decl.entity;
   };
   // The types of its subobjects: its direct bases', then its members' ([class.base.init]/13).
@@ -10132,19 +10139,21 @@ std::optional<Ex> Program::defaulted_comparison_result(sema::Sema& sm, const ast
 // function declared in it (a member or a friend) is deleted, and its implicit exception
 // specification ([except.spec]): non-throwing unless an expression of the implicit definition
 // is potentially-throwing.
-void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec) {
+void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec, std::optional<u32> point) {
   auto complete = [&](EntityId f, DeclId decl, sema::MemberDeclRec* member) {
     const u32 item = index(decl.item);
     const std::string_view name = w_->ins.names.spelling(w_->entities.rec(f).name);
     if (!defaulted_body(item) || (name != "operator==" && name != "operator<=>")) return;
     const bool three_way = name == "operator<=>";
-    const ast::ItemSema& is = item_sema(item).value;
+    const auto member_cell = class_member_cells_.find({item, std::to_underlying(cls)});
+    const ast::ItemSema& is = member_cell != class_member_cells_.end() ? member_cell->second.value : item_sema(item).value;
     if (ast::number_of(decl.ord) >= w_->ins.seqs.size(is.decls)) return;
     const ast::DeclSema d = w_->ins.seqs.at(is.decls, ast::number_of(decl.ord));
     if (d.kind != ast::DeclKind::function || d.entity != f) return;
     ast::Builder b(w_->ins, &arena_);
     std::vector<engine::Diagnostic> diags;
     AtItem q(*this, item, true);
+    if (point) q.at_point = *point;
     q.completing_class = cls;
     q.own_class_complete = true;
     sema::Sema sm(*w_, b, q, diags, id(item), 0);
@@ -10746,7 +10755,10 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
     }
   }
   built.defined = true;
-  return &classes_.publish(spec, std::move(built), [&](sema::ClassRec& fresh) { validate_dynamic_constructors(fresh); });
+  return &classes_.publish(spec, std::move(built), [&](sema::ClassRec& fresh) {
+    validate_dynamic_constructors(fresh);
+    if (member_declarations_valid) complete_defaulted_comparisons(spec, fresh, point);
+  });
 }
 
 // The item that defines, outside its class, the member of a class template specialization that
@@ -10920,6 +10932,7 @@ const Program::Instance* Program::instance(EntityId spec, u32 point) {
     for (const ast::DeclSema& d : w_->ins.seqs.elements(cell.value.decls))
       if (d.entity == spec) decl = d;
     if (!decl) return nullptr;
+    *decl = completed_declaration(*decl);
     // A declared specialization through `extern template` ([temp.inst]/1): a member defined in
     // its class is inline ([class.mfct]/1), and so instantiated still.
     if (k != decl_item && !(decl->flags & (sema::decl_flag::inline_ | sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) &&
@@ -11000,11 +11013,17 @@ const Program::Instance* Program::instance(EntityId spec, u32 point) {
   // (#2163): otherwise the parameter kept the template's dependent type, and the body with it.
   {
     const sema::Templates values = parameter_sema.templates();
+    t.class_definition = values.class_definition;
+    t.member_type = values.member_type;
+    t.member_template = values.member_template;
     t.call_constant = values.call_constant;
     t.member_constant = values.member_constant;
     t.concept_constant = values.concept_constant;
     t.operator_constant = values.operator_constant;
     t.layout_constant = values.layout_constant;
+    t.satisfied_constraint = values.satisfied_constraint;
+    t.variable_specialization_type = values.variable_specialization_type;
+    t.array_extent_fits = values.array_extent_fits;
   }
   // A deferred alias in a parameter's type is read again with the bound arguments ([temp.alias]/2).
   t.alias_type = [&parameter_sema](const ast::DeclSema& alias, std::span<const ast::TemplateArg> args,

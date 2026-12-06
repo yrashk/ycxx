@@ -4076,12 +4076,12 @@ auto ItemAnalysis::friend_declaration() -> void {
     return bad();
   }
   if (defaulted_comparison) {
-    // A class template's defaulted comparison is not done yet (#295).
-    if (templated) {
+    if (friend_template) {
       s_.diag(d.name_at, Diag::not_supported, Tk::kw_default);
       return bad();
     }
-    if (!defaulted_comparison_ok(d, types.class_type(p_->class_entity(it_->parent)), false)) return bad();
+    const QualType owner = inst_ ? types.class_type(inst_->spec) : types.class_type(p_->class_entity(it_->parent));
+    if (!defaulted_comparison_ok(d, owner, false)) return bad();
     // [dcl.fct.def.default]: implicitly constexpr; constexpr-suitable or not, a call is
     // constant only when its subobject comparisons are ([expr.const]).
     if (!spec.is_consteval) spec.is_constexpr = true;

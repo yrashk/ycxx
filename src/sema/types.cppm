@@ -1050,9 +1050,11 @@ struct TrivialCopyability {
   std::optional<bool> result() const {
     using enum CopyOperation;
     const std::array operations{copy_constructor, move_constructor, copy_assignment, move_assignment};
+    if (destructor == eligible_nontrivial || destructor == ineligible ||
+        std::ranges::contains(operations, eligible_nontrivial))
+      return false;
     if (destructor == unknown || std::ranges::contains(operations, unknown)) return std::nullopt;
-    return destructor == eligible_trivial && std::ranges::contains(operations, eligible_trivial) &&
-           !std::ranges::contains(operations, eligible_nontrivial);
+    return destructor == eligible_trivial && std::ranges::contains(operations, eligible_trivial);
   }
 };
 

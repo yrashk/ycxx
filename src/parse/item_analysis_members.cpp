@@ -279,14 +279,16 @@ auto ItemAnalysis::defaulted_comparison_ok(const parse::Declarator& d, QualType 
   auto all = [&](QualType t) {
     return std::ranges::all_of(f.params, [&](QualType p) { return types.canonical(p) == t; });
   };
-  const bool ok = !f.variadic && (member ? f.params.size() == 1 && all(ref) && f.fn_cv == sema::Cv::const_ &&
+  const bool dependent_params = !inst_ && std::ranges::any_of(f.params, [&](QualType p) { return types.is_dependent(p); });
+  const bool ok = !f.variadic && (member ? f.params.size() == 1 && (all(ref) || dependent_params) && f.fn_cv == sema::Cv::const_ &&
                                                f.fn_ref != ast::RefQual::rvalue
-                                         : f.params.size() == 2 && (all(ref) || all(value)));
+                                         : f.params.size() == 2 && (all(ref) || all(value) || dependent_params));
   if (!ok) {
     s_.diag(d.name_at, Diag::defaulted_comparison_declaration, cls);
     return false;
   }
-  if (s_.ins().names.spelling(d.name) == "operator==" && types.canonical(f.inner) != types.builtin(sema::Builtin::bool_)) {
+  if (s_.ins().names.spelling(d.name) == "operator==" && (inst_ || !types.is_dependent(f.inner)) &&
+      types.canonical(f.inner) != types.builtin(sema::Builtin::bool_)) {
     s_.diag(d.name_at, Diag::defaulted_equality_return);
     return false;
   }
@@ -1367,7 +1369,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
                           (s_.ins().names.spelling(d.name) == "operator==" || s_.ins().names.spelling(d.name) == "operator<=>") &&
                           p_->defaulted_body(k_);
   if (comparison) {
-    if (no_object || is_virtual || member_template_ || !s_.template_scopes.empty() || inst_) {
+    if (no_object || is_virtual || member_template_) {
       s_.diag(d.name_at, Diag::not_supported, Tk::kw_default);
       return false;
     }
@@ -3338,6 +3340,8 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       root = s_.node(ast::Compound{b_.list(std::vector<ast::Child>{})}, 0, 0);
     } else if (defaulted && s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "operator=") {
       root = p_->copy_assignment_body(s_, s_.current_class, s_.local_ref(param_locals.front(), 0, 0), false);
+    } else if (defaulted && keeps && p_->defaulted_comparison_body(k_)) {
+      // A class template's defaulted comparison is synthesized per specialization (#295).
     } else if (!ps_.is(lex::Tk::l_brace)) {
       // A failed class keeps its written comparison declaration without completing its body.
       const bool failed_comparison = defaulted && p_->failed_class_assertions_.contains(s_.current_class) &&

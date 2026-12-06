@@ -673,6 +673,27 @@ void class_trivial_copyability() {
       {"move fallback to a copy a constructor template beats",
        "struct Child { Child(const Child&) = default; template <class T> Child(T&&); }; struct Value { Child child; };",
        1, false, Operations{eligible_trivial, eligible_nontrivial, eligible_trivial, eligible_trivial}},
+      // Constrained or duplicate special members leave only that kind unknown; a non-trivial
+      // destructor still proves non-trivial copyability ([class.prop]/1).
+      {"constrained move with user-provided destructor",
+       "template <bool B> struct Handle { Handle(const Handle&) = delete; Handle& operator=(const Handle&) = delete; "
+       "Handle(Handle&&) requires B = default; Handle& operator=(Handle&&) requires B = default; ~Handle() {} }; "
+       "struct Value : Handle<true> {};",
+       1, false},
+      {"field with constrained move and user-provided destructor",
+       "template <bool B> struct Handle { Handle(const Handle&) = delete; Handle& operator=(const Handle&) = delete; "
+       "Handle(Handle&&) requires B = default; Handle& operator=(Handle&&) requires B = default; ~Handle() {} }; "
+       "struct Value { Handle<true> h; Value(Value&&) = default; Value& operator=(Value&&) = default; };",
+       1, false},
+      {"constrained move with trivial destructor remains unknown",
+       "template <bool B> struct Handle { Handle(const Handle&) = delete; "
+       "Handle(Handle&&) requires B = default; ~Handle() = default; }; "
+       "struct Value { Handle<true> h; };",
+       1, std::nullopt},
+      {"multiple constrained destructors remain unknown",
+       "template <bool B> struct Handle { ~Handle() requires B = default; ~Handle() requires (!B) {} }; "
+       "struct Value { Handle<true> h; };",
+       1, std::nullopt},
   };
   {
     // GCC's facts select no template for an implicit move (#2079).

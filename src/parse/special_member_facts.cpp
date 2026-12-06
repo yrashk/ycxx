@@ -364,12 +364,19 @@ sema::TrivialCopyability Program::class_trivial_copyability(const SubobjectConte
   // operation, unless its declaration deletes it), or user-provided. A defaulted copy from a
   // non-const reference can select other operations of the subobjects than the implicit one.
   const auto written = [&](Kind k, const sema::MemberDeclRec& member, bool would_delete, bool other_source = false) {
-    if (declared[k] || types.is_dependent(member.type)) return false;
+    if (types.is_dependent(member.type)) return false;
     const auto decl = member_decl(member.entity);
     const auto first = decl ? decl_sema(*decl) : std::nullopt;
-    if (!first || first->constraint != NodeId::none || first->constraints != ConstId::none) return false;
-    declared[k] = true;
+    if (!first) return false;
     CopyOperation& o = operation(k);
+    const bool constrained = first->constraint != NodeId::none || first->constraints != ConstId::none;
+    if (declared[k] || constrained) {
+      declared[k] = true;
+      o = unknown;
+      if (k == destructor) facts.destructor_user_provided = std::nullopt;
+      return true;
+    }
+    declared[k] = true;
     bool user_provided = false;
     // [dcl.fct.def.default]/5: defaulting after the in-class declaration is user-provided.
     if (member.is_deleted && member.defaulted == sema::CopyState::ordinary && !member.explicit_defaulted_assignment) {
