@@ -729,12 +729,20 @@ class Tree {
   void annotate(std::uint64_t id, std::string text, bool append = false) {
     if (const auto it = by_id_.find(id); it != by_id_.end()) {
       std::string& v = nodes_[it->second].ev.value;
-      v = append ? v + text : std::move(text);
+      auto next = append ? v + text : std::move(text);
+      if (v != next) {
+        v = std::move(next);
+        changed();
+      }
     }
   }
   // Request diagnostics wrap and receive color in the detail pane, just like a child report.
   void annotate_diagnostics(std::uint64_t id, std::string text) {
-    request_diagnostics_.insert_or_assign(id, std::move(text));
+    auto& current = request_diagnostics_[id];
+    if (current != text) {
+      current = std::move(text);
+      changed();
+    }
   }
   std::string_view request_diagnostics(std::uint64_t id) const {
     const auto entry = request_diagnostics_.find(id);
