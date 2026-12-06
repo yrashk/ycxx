@@ -3750,3 +3750,17 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp-version=61 links and runs the hinted lifecycle fixture."
 limits = "The tested native subset executes tied implicit tasks on host pthreads."
 evidence = ["tests/own/openmp/simple-locks.run.cpp", "synchronization/sources/init_lock_with_hint.1.cpp (OpenMP ARB Examples)"]
+
+[[divergence]]
+id = "openmp-combined-split-private"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §25.2, https://www.openmp.org/spec-html/6.1/openmpse159.html, #2794"
+prior = "Combined loops did not accept an explicit private clause."
+spec = "A shared and private ordinary temporary can name the same object on parallel for because the clauses apply to different constituents."
+gcc = "Diagnose both attributes on the same item."
+gcc_observed = "GCC 16.2 with -fopenmp diagnoses a repeated item across shared and private on parallel for."
+clang = "Same as GCC."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 diagnoses a repeated item across shared and private on parallel for."
+limits = "This support covers the experimental combined loop and automatic int private variables."
+evidence = ["tests/own/openmp/combined-private.run.cpp", "tests/own/openmp/combined-private-split.run.cpp"]

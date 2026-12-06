@@ -8937,7 +8937,8 @@ public:
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
   };
-  std::optional<OpenMpParallelClauses> openmp_parallel_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  std::optional<OpenMpParallelClauses> openmp_parallel_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
+                                                             bool combined = false);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);

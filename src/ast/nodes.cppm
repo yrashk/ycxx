@@ -553,6 +553,7 @@ struct OpenMpFor {
   Child loop;
   Child body;
   SeqId<u32> shared;
+  SeqId<u32> private_locals;
   EntityId worker;
   u32 threads;  // Zero uses the runtime's default request.
 };
