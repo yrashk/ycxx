@@ -1698,10 +1698,13 @@ class Browser {
       for (const auto& r : rows) add(line(r[0], r[1], r[2]));
       add("");
     }
-    if (!e.errors.empty()) {
-      wrapped("errors", "1;4;31");
+    const auto request_diagnostics = n.group ? tree_.request_diagnostics(e.id) : std::string_view{};
+    const auto report = request_diagnostics.empty() ? std::string_view(e.errors) : request_diagnostics;
+    if (!report.empty()) {
+      if (e.errors.empty()) wrapped("diagnostics", "1;4");
+      else wrapped("errors", "1;4;31");
       std::string_view emphasis = error_sgr;
-      for (auto part : e.errors | std::views::split('\n')) {
+      for (auto part : report | std::views::split('\n')) {
         const std::string_view line(part.begin(), part.end());
         wrapped(line, diagnostic_line_sgr(line, emphasis));
       }

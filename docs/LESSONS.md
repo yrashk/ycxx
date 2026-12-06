@@ -1311,6 +1311,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Check a partially authorized request and an empty request across portable compilers and YCXX.
   - Learned on #2546.
 
+- **A watch request and its child can display the same report through different paths.** The
+  request pane combines build diagnostics, tool output, a status line, and watched files.
+  - Do: keep diagnostics separate from tool output and apply their colors after wrapping.
+    Redraw for a diagnostic or watch list that arrives after the engine has finished.
+    Keep the owning child navigable and verify both presentations after a live edit.
+  - Learned on #2805.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
@@ -3735,9 +3742,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #2747.
 
 - **An ignored once directive can be written as a pragma or a pragma operator.** Both spellings
-  need the same advice during preprocessing and compilation. Check that inclusion from another
-  file still uses the directive to suppress a repeated header read.
+  need the same advice during preprocessing and compilation. A `.cpp` can be compiled directly
+  and included in a unity build, which still uses the directive to suppress repeated inclusion.
   - Learned on #2850.
+
+- **A linker input can fail before a Link event exists.** A directory named like an object file
+  once reached the ELF parser and produced a truncated-header error. A missing object failed the
+  command while the compilation events all appeared successful.
+  - Do: preserve the file-system cause while opening the input and report the output named by the
+    invocation. Put the same report in a failed trace event once the source files have compiled.
+  - Learned on #2832.
 
 - **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
   paths can carry those bytes even if an invalid source span is omitted.

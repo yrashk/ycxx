@@ -44,6 +44,7 @@ struct ProjectReport {
   bool queries_executed = false;
   bool outputs_published = false;
   std::string preview = {};
+  std::vector<std::size_t> tool_stderr_entries = {};
 };
 
 std::expected<PlanInspection, std::string> inspect_built_project(
@@ -2330,7 +2331,10 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     if (result.exit_status != 0)
       return std::unexpected(std::format("{} '{}': {}", kind, label,
           result.err.empty() ? std::format("exit status {}", result.exit_status) : result.err));
-    if (!result.err.empty()) report.diagnostics.push_back(std::move(result.err));
+    if (!result.err.empty()) {
+      report.tool_stderr_entries.push_back(report.diagnostics.size());
+      report.diagnostics.push_back(std::move(result.err));
+    }
     apply([&](engine::Db& db) { db.set<ActionReceipt>(id, result.outputs); });
     return std::move(result.outputs);
   };
@@ -2807,7 +2811,10 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
                                                       result, planned.manifest);
             return report;
           }
-          if (!result.err.empty()) report.diagnostics.push_back(std::move(result.err));
+          if (!result.err.empty()) {
+            report.tool_stderr_entries.push_back(report.diagnostics.size());
+            report.diagnostics.push_back(std::move(result.err));
+          }
           apply([&](engine::Db& db) { db.set<ActionReceipt>(id, std::move(result.outputs)); });
         }
         break;  // Reobserve disk inputs before admitting a native build.
