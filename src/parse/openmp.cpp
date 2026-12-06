@@ -12,6 +12,19 @@ namespace {
 
 constexpr u32 max_openmp_unroll_copies = 1024;
 
+struct OpenMpIntReduction {
+  std::string_view spelling;
+  std::string_view completion;
+  std::int32_t identity;
+};
+
+constexpr OpenMpIntReduction openmp_int_reductions[] = {
+    {"+", "__ycxx_omp_for_reduce_add_int_v1", 0},
+    {"*", "__ycxx_omp_for_reduce_multiply_int_v1", 1},
+    {"min", "__ycxx_omp_for_reduce_minimum_int_v1", std::numeric_limits<std::int32_t>::max()},
+    {"max", "__ycxx_omp_for_reduce_maximum_int_v1", std::numeric_limits<std::int32_t>::min()},
+};
+
 std::optional<u32> positive_decimal(std::string_view text) {
   if (text.empty() || text.front() < '1' || text.front() > '9') return std::nullopt;
   int value;
@@ -1119,6 +1132,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   std::optional<std::string_view> reduction_name;
+  const OpenMpIntReduction* reduction_operator = nullptr;
   std::optional<std::string_view> lastprivate_name;
   std::vector<pp::OpenMpToken> data_clauses;
   u32 chunk = 0;
@@ -1168,8 +1182,15 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
                      (word("private") || word("shared") || (mode != ast::Compatibility::clang && word("default"))) &&
                      word(")") && word(",");
       }
-      clauses_ok = clauses_ok && word("+") && word(":") && next < directive.size() &&
-                   directive[next].kind == Tk::identifier;
+      if (clauses_ok && next < directive.size()) {
+        const auto operation = std::ranges::find(openmp_int_reductions, directive[next].spelling,
+                                                  &OpenMpIntReduction::spelling);
+        if (operation != std::end(openmp_int_reductions) && (!combined || operation->spelling == "+")) {
+          reduction_operator = operation;
+          ++next;
+        }
+      }
+      clauses_ok = reduction_operator && word(":") && next < directive.size() && directive[next].kind == Tk::identifier;
       if (clauses_ok) {
         reduction_name = directive[next++].spelling;
         clauses_ok = word(")");
@@ -1400,8 +1421,11 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     if (copies > 1 && !openmp_unroll_budget(ast::Red(tree, f.body.id, loop.begin + f.body.at), copies))
       return loop;
   }
-  const Ex loop_control = s_->node(ast::OpenMpLoop{{initial_expr, 0}, {bound_expr, bound_at - initial_at}, *induction,
+  const Ex bounds = s_->node(ast::OpenMpLoopBounds{{initial_expr, 0}, {bound_expr, bound_at - initial_at}},
+                             initial_at, bound_end);
+  const Ex loop_control = s_->node(ast::OpenMpLoop{{bounds.id, 0}, *induction,
                                                  reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,
+                                                 reduction_operator ? reduction_operator->identity : 0,
                                                  inclusive, lastprivate_index,
                                                  static_cast<std::uint16_t>(unroll.factor)},
                                    initial_at, bound_end);
@@ -1419,7 +1443,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   auto completion = EntityId::none;
   if (reduction) {
     const QualType params[] = {s_->types().pointer(int_type), int_type};
-    completion = openmp_runtime_entity("__ycxx_omp_for_reduce_add_int_v1", s_->builtin(sema::Builtin::void_), params);
+    completion = openmp_runtime_entity(reduction_operator->completion, s_->builtin(sema::Builtin::void_), params);
   } else if (!nowait) {
     completion = openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
   }

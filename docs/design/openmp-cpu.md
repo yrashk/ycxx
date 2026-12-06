@@ -258,6 +258,15 @@ Spec and GCC modes diagnose direct calls to the OpenMP runtime inside this loop.
 [Loop construct](https://www.openmp.org/spec-html/6.1/openmpse120.html) ·
 [Bind clause](https://www.openmp.org/spec-html/6.1/openmpsu128.html)
 
+## Integer worksharing reduction operators
+
+[#2871](https://github.com/yrashk/ycxx/issues/2871) extends a standalone
+worksharing reduction on `int` with multiplication, minimum, and maximum. The
+private accumulator starts at one for multiplication, the largest representable
+integer for minimum, and the smallest representable integer for maximum. The
+binding team's worksharing barrier combines each partial with the original value.
+[Implicit reduction identifiers](https://www.openmp.org/spec-html/6.1/openmpse41.html)
+
 ## Predeclared combined-loop indices
 
 [#2775](https://github.com/yrashk/ycxx/issues/2775) accepts a canonical assignment to a predeclared

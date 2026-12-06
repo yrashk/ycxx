@@ -2446,14 +2446,16 @@ class Gen {
     const auto directive = get<ast::OpenMpFor>(a);
     const At control = child(a, directive.loop);
     const auto loop = get<ast::OpenMpLoop>(control);
+    const auto bounds = child(control, loop.bounds);
+    const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
     const auto integer = facts_.int_type();
     push_scope();
     const auto controls = begin_object(facts_.array_type(integer, 2), ir::Init::indeterminate);
     start_lifetime(controls);
     const auto first = subobject(controls, ir::Step::elem, 0, integer);
     const auto bound = subobject(controls, ir::Step::elem, 1, integer);
-    store(first, full_expression([&] { return rvalue(child(control, loop.initial)); }));
-    store(bound, full_expression([&] { return rvalue(child(control, loop.bound)); }));
+    store(first, full_expression([&] { return rvalue(child(bounds, endpoints.initial)); }));
+    store(bound, full_expression([&] { return rvalue(child(bounds, endpoints.bound)); }));
     const auto environment = openmp_environment(a, in_.seqs.elements(directive.shared), controls);
     if (loop.has_reduction()) {
       if (!slots_[loop.reduction] || fn_.openmp_runtime == ast::EntityId::none)
@@ -2692,10 +2694,12 @@ class Gen {
     const auto unroll = get<ast::OpenMpUnroll>(a);
     const auto control = child(a, unroll.loop);
     const auto loop = get<ast::OpenMpLoop>(control);
+    const auto bounds = child(control, loop.bounds);
+    const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
     const auto body = child(a, unroll.body);
     const auto wide = facts_.ptrdiff_type();
     push_scope();
-    const auto initial = full_expression([&] { return rvalue(child(control, loop.initial)); });
+    const auto initial = full_expression([&] { return rvalue(child(bounds, endpoints.initial)); });
     const auto previous = slots_[loop.induction];
     const auto index = openmp_int_slot(loop.induction);
     if (unroll.full) {
@@ -2709,7 +2713,7 @@ class Gen {
         }
       }
     } else {
-      const auto bound = full_expression([&] { return rvalue(child(control, loop.bound)); });
+      const auto bound = full_expression([&] { return rvalue(child(bounds, endpoints.bound)); });
       const auto range = openmp_range(initial, bound, loop);
       openmp_iteration_groups(body, index, int_constant(wide, 0), openmp_group_count(range.count, loop), range, loop);
     }
@@ -2751,10 +2755,12 @@ class Gen {
     const auto directive = get<ast::OpenMpWorkshare>(a);
     const At control = child(a, directive.loop);
     const auto loop = get<ast::OpenMpLoop>(control);
+    const auto bounds = child(control, loop.bounds);
+    const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
     const auto integer = facts_.int_type();
     push_scope();
-    const auto initial = full_expression([&] { return rvalue(child(control, loop.initial)); });
-    const auto bound = full_expression([&] { return rvalue(child(control, loop.bound)); });
+    const auto initial = full_expression([&] { return rvalue(child(bounds, endpoints.initial)); });
+    const auto bound = full_expression([&] { return rvalue(child(bounds, endpoints.bound)); });
     const auto range = openmp_range(initial, bound, loop);
     const auto rank = *call_fn(directive.rank, integer, {});
     const auto threads = *call_fn(directive.threads, integer, {});
@@ -2772,7 +2778,7 @@ class Gen {
     if (loop.has_reduction()) {
       original = slots_[loop.reduction];
       if (!original) unsupported(a, "an OpenMP reduction without original storage");
-      accumulator = openmp_int_slot(loop.reduction);
+      accumulator = openmp_int_slot(loop.reduction, loop.reduction_identity);
     }
     openmp_partition(child(a, directive.body), index, range, rank, threads, loop);
 
@@ -2845,10 +2851,10 @@ class Gen {
     }
   }
 
-  Place openmp_int_slot(std::uint32_t local) {
+  Place openmp_int_slot(std::uint32_t local, std::int32_t initial = 0) {
     const auto integer = facts_.int_type();
     const auto place = begin_object(integer, ir::Init::indeterminate);
-    store(place, int_constant(integer, 0));
+    store(place, int_constant(integer, initial));
     start_lifetime(place);
     slots_[local] = place;
     return place;
