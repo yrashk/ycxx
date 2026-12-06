@@ -1327,6 +1327,17 @@ probe = 'struct Z {}; struct A { operator Z&(); operator const Z&(); }; const Z&
 evidence = ["tests/draft/over/over.ics.rank-7.accept.cpp", "tests/own/reference-binding/conversion-function-lvalue.run.cpp"]
 
 [[divergence]]
+id = "reference-conversion-rvalue-candidate"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[dcl.init.ref]/5.3.2, [over.match.ref]/1.1, #2714"
+spec = "When a class offers both operator int&() and operator int(), binding an int&& selects operator int() and materializes its result."
+gcc = "Same as spec. GCC 16.2 reports the conversion to int ambiguous."
+clang = "Same as spec. Clang 23.1.6 accepts the binding."
+probe = 'struct A { operator int&(); operator int(); }; int&& r = A{};'
+evidence = ["tests/own/reference-binding/conversion-function-rvalue-candidate.accept.cpp"]
+
+[[divergence]]
 id = "embed-offset-parameter"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
