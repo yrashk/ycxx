@@ -2050,6 +2050,26 @@ anchors = ["src/project_build/plan.cppm:623:5 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
+commit = "06bd9aef1c6aa09b4c2dc770148552ee21af68b2"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''check_rejected_expansions(ycxx, scope, env, executable)''',
+    '''cached, events = traced_build(ycxx, scope, env, 'cached duplicate-output', succeeds=False)''',
+    '''assert not event_keys(events, 'RuleWorker'), events''',
+    '''report = cached['diagnostics'][0]''',
+    '''check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, related=related)''',
+    '''for line, note in ((3, 'the generated definition fails to parse here'),''',
+    '''(2, 'first assignment of this field')))''',
+    '''assert built.returncode == 1 and not built.stdout and built.stderr.startswith(report + 'Build failed · app ('), built''',
+    '''assert shows_related_excerpts(output.decode().splitlines()), output''',
+    '''return ('ProjectPlan' in rows and''',
+    '''and shows_related_excerpts(pane, ' ')''',
+    '''for path in (scope / '.ycxx' / 'rules').glob('target-*.json')} == snapshots''',
+    "assert executable.read_bytes() == previous, 'preview replaced the last executable'",
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
 commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''assert cached['diagnostics'] == summary['diagnostics'], (cached, summary)'''
