@@ -3490,3 +3490,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: compare piped text to the live terminal with ANSI and verify the termination behavior
     for hosted reports, default traps, and disabled checks.
   - Learned on #2728.
+
+- **A missing command argument and a missing manifest reference have different locations.**
+  The target lookup once attached both reports to the manifest's first line or a single point.
+  - Do: report an unknown command target with invocation context and instructions to list targets.
+    Underline a written dependency name where its spelling survives rule lowering.
+  - Learned on #2730.
