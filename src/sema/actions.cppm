@@ -6729,7 +6729,7 @@ public:
 
   // ------------------------------------------------------------ conversions ([conv])
 
-  Ex enclosing_local_operand(const Ex& parent, Child child) {
+  Ex conversion_operand(const Ex& parent, Child child) {
     u32 begin = parent.begin + child.at;
     const NodeId adopted = b_->adopted_node(child.id);
     u32 width = adopted == NodeId::none ? b_->width(child.id) : ins().ast.width(adopted);
@@ -6759,9 +6759,9 @@ public:
     if (auto local = as<ast::EnclosingLocal>(e)) {
       if (no_mutable_subobjects(e.type())) return local->value;
     } else if (auto p = as<ast::Paren>(e)) {
-      return enclosing_local_value(enclosing_local_operand(e, p->operand));
+      return enclosing_local_value(conversion_operand(e, p->operand));
     } else if (auto member = as<ast::Member>(e); member && !member->arrow && !member->reference) {
-      Ex object = enclosing_local_operand(e, member->object);
+      Ex object = conversion_operand(e, member->object);
       auto value = enclosing_local_value(object);
       if (!value) return std::nullopt;
       const ClassRec* record = class_rec(types().class_of(object.type()));
@@ -6774,21 +6774,23 @@ public:
     return std::nullopt;
   }
 
-  std::optional<Ex> enclosing_local_read(Ex e, QualType type) {
+  // A scalar value read can name a constant through the potential results of a parenthesized,
+  // comma, or conditional expression. Retain the surrounding evaluation and selected branch.
+  std::optional<Ex> non_odr_use_read(Ex e, QualType type, bool fold_static_members) {
     if (b_->adopted_node(e.id) != NodeId::none) return std::nullopt;
     if (auto p = as<ast::Paren>(e)) {
-      if (auto value = enclosing_local_read(enclosing_local_operand(e, p->operand), type)) {
+      if (auto value = non_odr_use_read(conversion_operand(e, p->operand), type, fold_static_members)) {
         return node(ast::Paren{value->info, at(*value, e.begin)}, e.begin, e.end, value->info);
       }
     } else if (auto comma = as<ast::OrderedBinary>(e); comma && comma->op == ast::OrderedOp::comma) {
-      if (auto rhs = enclosing_local_read(enclosing_local_operand(e, comma->rhs), type))
+      if (auto rhs = non_odr_use_read(conversion_operand(e, comma->rhs), type, fold_static_members))
         return node(ast::OrderedBinary{rhs->info, ast::OrderedOp::comma, comma->lhs, at(*rhs, e.begin)},
                     e.begin, e.end, rhs->info);
     } else if (auto conditional = as<ast::Conditional>(e)) {
-      Ex lhs = enclosing_local_operand(e, conditional->then_);
-      Ex rhs = enclosing_local_operand(e, conditional->else_);
-      auto l = enclosing_local_read(lhs, type);
-      auto r = enclosing_local_read(rhs, type);
+      Ex lhs = conversion_operand(e, conditional->then_);
+      Ex rhs = conversion_operand(e, conditional->else_);
+      auto l = non_odr_use_read(lhs, type, fold_static_members);
+      auto r = non_odr_use_read(rhs, type, fold_static_members);
       if (l || r) {
         if (l) lhs = *l;
         else if (lhs.glvalue()) lhs = convert_node(lhs, ast::ConversionKind::lvalue_to_rvalue, type);
@@ -6798,6 +6800,8 @@ public:
         ExprInfo info{type, ValueCategory::prvalue, flags};
         return node(ast::Conditional{info, conditional->condition, at(lhs, e.begin), at(rhs, e.begin)}, e.begin, e.end, info);
       }
+    } else if (fold_static_members) {
+      if (auto value = static_constant(e)) return literal(type, *value, ValueCategory::prvalue, e.begin, e.end);
     } else if (auto value = enclosing_local_value(e)) {
       if (*value == ConstId::none)
         return dependent_node({}, e.begin, e.end, type, ValueCategory::prvalue, ast::Dependent::enclosing_local_read);
@@ -6814,14 +6818,14 @@ public:
     const QualType void_type = builtin(Builtin::void_);
     const ExprInfo info{void_type, ValueCategory::prvalue, 0};
     if (auto p = as<ast::Paren>(e)) {
-      if (auto operand = discard_enclosing_local(enclosing_local_operand(e, p->operand)))
+      if (auto operand = discard_enclosing_local(conversion_operand(e, p->operand)))
         return node(ast::Paren{info, at(*operand, e.begin)}, e.begin, e.end, info);
     } else if (auto comma = as<ast::OrderedBinary>(e); comma && comma->op == ast::OrderedOp::comma) {
-      if (auto rhs = discard_enclosing_local(enclosing_local_operand(e, comma->rhs)))
+      if (auto rhs = discard_enclosing_local(conversion_operand(e, comma->rhs)))
         return node(ast::OrderedBinary{info, ast::OrderedOp::comma, comma->lhs, at(*rhs, e.begin)}, e.begin, e.end, info);
     } else if (auto conditional = as<ast::Conditional>(e)) {
-      Ex then_ = enclosing_local_operand(e, conditional->then_);
-      Ex else_ = enclosing_local_operand(e, conditional->else_);
+      Ex then_ = conversion_operand(e, conditional->then_);
+      Ex else_ = conversion_operand(e, conditional->else_);
       auto discarded_then = discard_enclosing_local(then_);
       auto discarded_else = discard_enclosing_local(else_);
       if (discarded_then || discarded_else) {
@@ -6845,7 +6849,7 @@ public:
       if (auto replacement = discard_enclosing_local(e)) return *replacement;
     if (has_enclosing_locals_ && k == ast::ConversionKind::lvalue_to_rvalue && e.ok() && e.glvalue() &&
         types().is_scalar(to) && !Types::is_volatile(types().canonical(e.type()))) {
-      if (auto value = enclosing_local_read(e, to)) return *value;
+      if (auto value = non_odr_use_read(e, to, /*fold_static_members=*/false)) return *value;
     }
     // The underlying value of an enum literal can be folded directly to an integer constant.
     if (auto lit = as<ast::Literal>(e); lit && types().is_enum(e.type()) && types().is_integral(to) &&
@@ -7199,12 +7203,7 @@ public:
       QualType pointee = types().pointee(type);
       return types().is_void(pointee) || types().is_function(pointee) || require_complete(pointee, at_);
     }
-    if (!require_complete(object, at_)) return false;
-    // A reference handler binds to the exception object itself ([except.handle]/15–16); a class
-    // object handler copy-initializes its own object, which is not supported yet (#89).
-    if (!types().is_class(object) || types().is_reference(type)) return true;
-    diag(at_, Diag::not_supported, lex::Tk::kw_catch);
-    return false;
+    return require_complete(object, at_);
   }
 
   // [expr.const.cast]/3: the qualification decompositions have identical constructors
