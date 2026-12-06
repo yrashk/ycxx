@@ -2511,11 +2511,21 @@ class Gen {
       const auto original = *slots_[local];
       store(openmp_task_slot(environment, i++, original.type), load(original));
     }
-    const ValueId args[] = {
+    std::array<ValueId, 7> args{
         openmp_pointer(environment.ptr, opaque_pointee),
         int_constant(facts_.size_type(), static_cast<std::int64_t>(count * facts_.pointer_size())),
         pure(ir::Op::func_addr, opaque, {}, {word(task.worker)})};
-    call_fn(task.submit, facts_.int_type(), args, ImplicitObject::none, true);
+    std::size_t argument_count = 3;
+    const auto read_count = in_.seqs.size(task.dependence_reads);
+    const auto write_count = in_.seqs.size(task.dependence_writes);
+    if (read_count != 0 || write_count != 0) {
+      args[3] = openmp_pointer(openmp_environment(a, task.dependence_reads), opaque);
+      args[4] = int_constant(facts_.size_type(), static_cast<std::int64_t>(read_count));
+      args[5] = openmp_pointer(openmp_environment(a, task.dependence_writes), opaque);
+      args[6] = int_constant(facts_.size_type(), static_cast<std::int64_t>(write_count));
+      argument_count = args.size();
+    }
+    call_fn(task.submit, facts_.int_type(), std::span(args).first(argument_count), ImplicitObject::none, true);
     pop_scope();
   }
 

@@ -8966,6 +8966,8 @@ public:
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
     std::vector<u32> firstprivate_locals;
+    std::vector<u32> dependence_reads;
+    std::vector<u32> dependence_writes;
   };
   enum class OpenMpUnrollMode { bare, full, partial };
   struct OpenMpUnrollClauses {

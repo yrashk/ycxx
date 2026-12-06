@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,13 +45,23 @@ struct Taskgroup {
   size_t unfinished = 0;
 };
 
+struct Dependences {
+  void** locations = nullptr;
+  size_t reads = 0;
+  size_t count = 0;
+};
+
 struct Task {
   Controls controls;
   Task* parent = nullptr;
   Taskgroup* group = nullptr;
   Task* next = nullptr;
+  Task* earlier_sibling = nullptr;
+  Task* later_sibling = nullptr;
+  Task* last_child = nullptr;
   Worker* worker = nullptr;
   void* environment = nullptr;
+  Dependences dependences{};
   size_t children = 0;
   size_t references = 1;
 };
@@ -251,10 +262,25 @@ bool belongs_to(const Task& task, const Taskgroup* group) noexcept {
   return false;
 }
 
+bool conflicts(const Dependences& earlier, const Dependences& later) noexcept {
+  for (size_t i = 0; i < earlier.count; ++i)
+    for (size_t j = 0; j < later.count; ++j)
+      if ((i >= earlier.reads || j >= later.reads) && earlier.locations[i] == later.locations[j]) return true;
+  return false;
+}
+
+bool dependences_ready(const Task& task) noexcept {
+  if (task.dependences.count == 0) return true;
+  for (auto* earlier = task.earlier_sibling; earlier; earlier = earlier->earlier_sibling)
+    if (conflicts(earlier->dependences, task.dependences)) return false;
+  return true;
+}
+
 Task* take_task(Team& team, const Task* ancestor, const Taskgroup* group = nullptr) noexcept {
   Task* previous = nullptr;
   auto* task = team.first_task;
-  while (task && ((ancestor && !is_descendant(*task, ancestor)) || (group && !belongs_to(*task, group)))) {
+  while (task && ((ancestor && !is_descendant(*task, ancestor)) || (group && !belongs_to(*task, group)) ||
+                  !dependences_ready(*task))) {
     previous = task;
     task = task->next;
   }
@@ -289,6 +315,10 @@ void run_queued_task(Team& team, Task& task) noexcept {
   execute_task(task);
   free(task.environment);
   check(pthread_mutex_lock(&team.mutex), "locking the team after executing a task");
+  if (task.earlier_sibling) task.earlier_sibling->later_sibling = task.later_sibling;
+  if (task.later_sibling) task.later_sibling->earlier_sibling = task.earlier_sibling;
+  else task.parent->last_child = task.earlier_sibling;
+  free(task.dependences.locations);
   --task.parent->children;
   --team.unfinished;
   for (auto* group = task.group; group; group = group->parent) --group->unfinished;
@@ -514,7 +544,22 @@ extern "C" void __ycxx_omp_barrier_v1() noexcept {
   if (current_participant) wait_at_barrier(*current_participant->team);
 }
 
-extern "C" void __ycxx_omp_task_submit_v1(void* environment, size_t bytes, Worker* worker) noexcept {
+namespace {
+
+Dependences copy_dependences(void* const* reads, size_t read_count, void* const* writes, size_t write_count) noexcept {
+  constexpr auto max_locations = SIZE_MAX / sizeof(void*);
+  if (write_count > max_locations || read_count > max_locations - write_count) fail("sizing task dependences");
+  const auto count = read_count + write_count;
+  if (count == 0) return {};
+  auto** locations = static_cast<void**>(malloc(count * sizeof(void*)));
+  if (!locations) fail("allocating task dependences");
+  if (read_count) memcpy(locations, reads, read_count * sizeof(void*));
+  if (write_count) memcpy(locations + read_count, writes, write_count * sizeof(void*));
+  return {locations, read_count, count};
+}
+
+void submit_task(void* environment, size_t bytes, Worker* worker, void* const* reads, size_t read_count,
+                 void* const* writes, size_t write_count) noexcept {
   Task submitted{.controls = current_controls(), .parent = current_task, .group = current_taskgroup, .worker = worker};
   if (bytes != 0) {
     submitted.environment = malloc(bytes);
@@ -529,8 +574,12 @@ extern "C" void __ycxx_omp_task_submit_v1(void* environment, size_t bytes, Worke
   auto* task = static_cast<Task*>(malloc(sizeof(Task)));
   if (!task) fail("allocating a task");
   *task = submitted;
+  task->dependences = copy_dependences(reads, read_count, writes, write_count);
   Team& team = *current_participant->team;
   check(pthread_mutex_lock(&team.mutex), "locking the task queue");
+  task->earlier_sibling = task->parent->last_child;
+  if (task->earlier_sibling) task->earlier_sibling->later_sibling = task;
+  task->parent->last_child = task;
   ++task->parent->children;
   if (task->parent->worker) ++task->parent->references;
   ++team.unfinished;
@@ -540,6 +589,17 @@ extern "C" void __ycxx_omp_task_submit_v1(void* environment, size_t bytes, Worke
   team.last_task = task;
   check(pthread_cond_broadcast(&team.changed), "publishing a new task");
   check(pthread_mutex_unlock(&team.mutex), "unlocking the task queue");
+}
+
+}  // namespace
+
+extern "C" void __ycxx_omp_task_submit_v1(void* environment, size_t bytes, Worker* worker) noexcept {
+  submit_task(environment, bytes, worker, nullptr, 0, nullptr, 0);
+}
+
+extern "C" void __ycxx_omp_task_submit_depend_v1(void* environment, size_t bytes, Worker* worker, void* const* reads,
+                                                size_t read_count, void* const* writes, size_t write_count) noexcept {
+  submit_task(environment, bytes, worker, reads, read_count, writes, write_count);
 }
 
 extern "C" void __ycxx_omp_taskwait_v1() noexcept {
@@ -572,7 +632,10 @@ extern "C" void __ycxx_omp_taskgroup_end_v1(void* handle) noexcept {
     Team& team = *current_participant->team;
     check(pthread_mutex_lock(&team.mutex), "locking the team for taskgroup");
     while (group->unfinished != 0) {
-      if (auto* task = take_task(team, current_task, group)) run_queued_task(team, *task);
+      auto* task = take_task(team, current_task, group);
+      // A task in the group can depend on an earlier sibling generated outside it.
+      if (!task) task = take_task(team, current_task);
+      if (task) run_queued_task(team, *task);
       else check(pthread_cond_wait(&team.changed, &team.mutex), "waiting for taskgroup tasks");
     }
     check(pthread_mutex_unlock(&team.mutex), "unlocking the team after taskgroup");

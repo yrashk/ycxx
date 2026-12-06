@@ -616,6 +616,8 @@ struct OpenMpTask {
   SeqId<u32> shared;
   SeqId<u32> private_locals;
   SeqId<u32> firstprivate_locals;
+  SeqId<u32> dependence_reads;
+  SeqId<u32> dependence_writes;
   EntityId worker;
   EntityId submit;
 };
