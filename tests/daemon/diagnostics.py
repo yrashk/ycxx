@@ -40,12 +40,12 @@ using One = fx::set<fx::at_most<Send, 1>>;
 '''
 
 
-def terminal(env, args, **variables):
+def terminal(env, args, *, front='cxx', **variables):
     master, slave = pty.openpty()
     try:
         settings = dict(env.daemon, TERM='xterm-256color', NO_COLOR='')
         settings.update(variables)
-        with subprocess.Popen([env.ycxx, 'cxx', *args], cwd=env.scope, env=settings, stderr=slave) as child:
+        with subprocess.Popen([env.ycxx, front, *args], cwd=env.scope, env=settings, stderr=slave) as child:
             # Darwin can drop queued output when the last slave descriptor closes. Keep this
             # descriptor open and drain the master while the child runs.
             chunks = []
@@ -62,6 +62,52 @@ def terminal(env, args, **variables):
     finally:
         os.close(slave)
         os.close(master)
+
+
+def archive_invocation(env):
+    def run(*args):
+        return subprocess.run([env.ycxx, 'archive', *args], cwd=env.scope, env=dict(env.cold, LC_ALL='C'),
+                              capture_output=True, timeout=30)
+
+    missing_path = run('-o')
+    assert missing_path.returncode == 2 and b"error: '-o' requires a nonempty archive file path" in missing_path.stderr
+    assert b'usage: ycxx archive -o libfoo.a' in missing_path.stderr
+    (env.scope / 'member.cpp').write_text('int archive_test() { return 5; }\n')
+    built = env.cxx(['--target=x86_64-pc-linux-gnu', '-c', 'member.cpp', '-o', 'member.o'], env.scope, env.cold)
+    assert built == (0, b'', b''), built
+    (env.scope / '-member.o').write_bytes((env.scope / 'member.o').read_bytes())
+    unknown = run('-o', 'out.a', 'member.o', '-member.o')
+    assert unknown.returncode == 2 and b"error: unknown option '-member.o'" in unknown.stderr
+    assert b"help: put '--' immediately after the archive path" in unknown.stderr
+    fixed = run('-o', 'out.a', '--', 'member.o', '-member.o')
+    assert fixed.returncode == 0 and fixed.stderr == b'', fixed
+
+    blocked = env.scope / 'archive-directory.a'
+    blocked.mkdir()
+    guard = blocked / 'guard'
+    guard.write_text('keep this file\n')
+    directory = run('-o', blocked.name)
+    assert directory.returncode == 1 and not directory.stdout, directory
+    assert directory.stderr == (b"ycxx archive: error: cannot write archive 'archive-directory.a': it is a directory\n"
+                                b"help: pass an archive file path to '-o'\n"), directory
+    status, report = terminal(env, ['-o', blocked.name], front='archive')
+    assert status == 1 and b'\x1b[1;31merror\x1b[0m:' in report and b'\x1b[1;32mhelp\x1b[0m:' in report, report
+    assert terminal(env, ['-o', blocked.name], front='archive', NO_COLOR='1') == (1, directory.stderr)
+    assert guard.read_text() == 'keep this file\n'
+
+    parent = run('-o', 'absent-parent/out.a')
+    assert parent.returncode == 1 and b"cannot stage archive 'absent-parent/out.a': No such file or directory" in parent.stderr
+    assert b"help: create the destination directory 'absent-parent'" in parent.stderr
+    prior = env.scope / 'out.a'
+    assert run('-o', prior.name).returncode == 0
+    old = prior.read_bytes()
+    absent = run('-o', prior.name, 'absent-member.o')
+    assert absent.returncode == 1 and b"cannot read archive member 'absent-member.o': No such file or directory" in absent.stderr
+    (env.scope / 'bad-member.o').write_bytes(b'\x7fELF')
+    malformed = run('-o', prior.name, 'bad-member.o')
+    assert malformed.returncode == 1 and b"error: bad-member.o: truncated ELF header" in malformed.stderr, malformed
+    assert b"note: while creating archive 'out.a'" in malformed.stderr
+    assert prior.read_bytes() == old and not list(env.scope.glob('.ycxx-archive-*'))
 
 
 def command_line(env):
@@ -168,6 +214,73 @@ def class_semicolon_trace(env):
         records = [json.loads(line) for line in stderr.splitlines()]
         [final] = [record for record in records if 'exit_status' in record]
         assert status == 0 and final == {'exit_status': 0, 'diagnostics': ''}, final
+
+
+def driver_invocations(env):
+    scope = env.scope
+    (scope / 'driver.cpp').write_text('int main() { return 0; }\n')
+    target = '--target=x86_64-pc-linux-gnu'
+
+    def rejected(*args):
+        cold = env.cxx([target, *args], scope, env.cold)
+        resident = env.cxx([target, *args], scope, env.daemon)
+        assert cold == resident and cold[0] == 1 and not cold[1], (args, cold, resident)
+        return cold[2]
+
+    for flags, message in (
+        (('-MF', 'deps.d'), b"'-MF' requires '-MD'"),
+        (('-MTdecorated',), b"'-MT' requires '-MD'"),
+        (('-MFdeps.d', '-MT', 'decorated'), b"'-MF' and '-MT' require '-MD'"),
+    ):
+        report = rejected('-fsyntax-only', *flags, 'driver.cpp')
+        assert report.startswith(b'ycxx: error: ' + message + b'\n'), report
+        assert b"help: generate dependencies by compiling one source with '-c -MD'" in report, report
+    assert not (scope / 'deps.d').exists()
+    report = rejected('-E', '-MD', '-MF', 'deps.d', 'driver.cpp')
+    assert report.startswith(b"ycxx: error: '-MD' requires an object-producing '-c' invocation\n"), report
+    assert b"help: compile a source with '-c'" in report and b'remove the dependency-file options' in report, report
+    report = rejected('-fsyntax-only', 'driver.cpp', '-o')
+    assert b"argument to '-o' is missing\nhelp: supply the output file path" in report, report
+    report = rejected('-dynamiclib', 'driver.cpp')
+    assert b"'-dynamiclib' requires an arm64 Darwin link" in report, report
+    assert b"note: this invocation targets 'x86_64-pc-linux-gnu'" in report and b'help:' in report, report
+    report = rejected('--target=arm64-apple-darwin', '-dynamiclib', 'driver.cpp')
+    assert report.startswith(b"ycxx: error: '-dynamiclib' requires '-nostdlib'\n"), report
+    report = rejected('--target=arm64-apple-darwin', '-dynamiclib', '-nostdlib', '-fno-pic', 'driver.cpp')
+    assert report.startswith(b"ycxx: error: '-dynamiclib' source compilation requires '-fPIC' or '-fpic'\n"), report
+    report = rejected('--target=invalid-triple', '-fsyntax-only', 'driver.cpp')
+    assert b"unsupported target 'invalid-triple'\nhelp:" in report and b'arm64-apple-darwin' in report, report
+
+    flags = (target, '-fsyntax-only', '-fcheck-policy', 'driver.cpp')
+    headline = b"ycxx: error: unsupported option '-fcheck-policy'\n"
+    help_text = b"use '-fcheck-policies' to enable YCXX policy checks"
+    text = headline + b'help: ' + help_text + b'\n'
+    assert rejected(*flags[1:], '-also-unknown') == text
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
+    assert terminal(env, [*flags, '-fdiagnostics-color=never']) == (1, text)
+    assert terminal(env, [*flags, '-fdiagnostics-plain-output']) == (1, headline)
+    # The last token is the name requested by '-o', even on an already rejected invocation.
+    status, color_operand = terminal(env, [*flags, '-o', '-fdiagnostics-color=never'])
+    assert status == 1 and color_operand == colored, color_operand
+    (scope / 'flags.rsp').write_text('-fcheck-policy -fdiagnostics-plain-output')
+    assert rejected('-fsyntax-only', '@flags.rsp', 'driver.cpp') == headline
+
+    for mode in (env.cold, env.daemon):
+        status, stdout, stderr = env.cxx(['--trace-engine=json', *flags, '-o', '-dumpmachine'], scope, mode)
+        assert status == 1 and not stdout, (status, stdout, stderr)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [event] = [record for record in records if record.get('kind') == 'Invocation']
+        assert event['outcome'] == 'failed' and event['errors'] == text.decode() and 'span' not in event, event
+        [result] = [record for record in records if 'exit_status' in record]
+        assert result == {'exit_status': 1, 'diagnostics': text.decode()}, result
+        assert records[-1]['summary']['executed'] == 0, records[-1]
+
+    accepted = env.cxx([target, '-fsyntax-only', '-fcheck-policies', 'driver.cpp'], scope, env.cold)
+    assert accepted == (0, b'', b''), accepted
+    accepted = env.cxx([target, '-c', '-MD', '-MF', 'deps.d', '-o', 'driver.o', 'driver.cpp'], scope, env.cold)
+    assert accepted == (0, b'', b'') and (scope / 'driver.o').is_file(), accepted
+    assert 'driver.cpp' in (scope / 'deps.d').read_text()
 
 
 def instantiation_paths(env):
@@ -320,6 +433,69 @@ def policy_budget(env):
     assert editor.finish() == 0
 
 
+def policy_budget_missing_limit(env):
+    scope = env.scope.resolve()
+    unit = scope / 'missing-limit.cpp'
+    header = scope / 'uncapped.hpp'
+    declaration = '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+struct Send;
+using One = fx::set<fx::at_most<Send, 1>>;
+using Unbounded = fx::set<Send>;
+[[=fx::trusted_contract<Unbounded>{}]] int send(int) noexcept;
+'''
+    body = '''\
+#include "uncapped.hpp"
+[[=fx::contract<One>{}]] int run(int n) noexcept {
+  return send(n);
+}
+'''
+    unit.write_text(body)
+    flags = ['-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name,
+        'arguments': ['c++', *flags, '-c', unit.name, '-o', 'missing-limit.o'],
+    }]))
+    header_line = declaration.count('\n')
+    for blank_lines in (0, 2):
+        header.write_text('\n' * blank_lines + declaration)
+        args = ['--trace-engine=json', '-fsyntax-only', *flags, unit.name]
+        details = []
+        for mode in (env.cold, env.daemon):
+            status, _, stderr = env.cxx(args, scope, mode)
+            assert status == 1, stderr
+            [origin] = [event for event in map(json.loads, stderr.splitlines())
+                        if event.get('kind') == 'Build' and event.get('errors')]
+            details.append(origin['errors'])
+        cold, resident = details
+        assert cold == resident, details
+        assert 'missing-limit.cpp:3:10: error:' in cold and '^~~~~~~' in cold, cold
+        assert f'uncapped.hpp:{header_line + blank_lines}:3: note:' in cold, cold
+        assert '\x1b' not in cold, cold
+
+    editor = Editor(env, scope)
+    editor.open(header, declaration)
+    editor.open(unit, body)
+
+    def diagnostic(version, callee_line):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             'effect budget diagnostic with a related callee contract')
+        [finding] = report['params']['diagnostics']
+        assert finding['code'] == 'policy.effect_budget' and "'send' declares no limit" in finding['message'], finding
+        assert finding['range'] == {'start': {'line': 2, 'character': 9}, 'end': {'line': 2, 'character': 16}}, finding
+        caller, callee = [note['location'] for note in finding['relatedInformation']]
+        assert caller['uri'] == unit.as_uri() and caller['range']['start'] == {'line': 1, 'character': 2}, caller
+        assert callee['uri'] == header.as_uri() and callee['range']['start'] == {'line': callee_line, 'character': 2}, callee
+
+    diagnostic(1, header_line - 1)
+    editor.change(header, '\n\n' + declaration, 2)
+    editor.change(unit, body + '\n', 2)
+    diagnostic(2, header_line + 1)
+    assert editor.finish() == 0
+
+
 def editor_quick_fix(env):
     scope = env.scope.resolve()
     editor = Editor(env, scope, capabilities={
@@ -417,11 +593,14 @@ def main():
         else:
             command_line(env)
             class_semicolon_trace(env)
+            driver_invocations(env)
+            archive_invocation(env)
             editor_snapshot(env)
             instantiation_paths(env)
             editor_quick_fix(env)
             policy_budget(env)
             editor_multicharacter_literal(env)
+            policy_budget_missing_limit(env)
     finally:
         env.close()
 

@@ -80,6 +80,11 @@ are not done yet.
 
 ## Unions
 
+In spec mode, default initialization of a named union with no variant default member
+initializer does not call a variant constructor. A variant with an unusable constructor
+can be left inactive. This also works when the named union is a class member.
+[#2285](https://github.com/yrashk/ycxx/issues/2285)
+
 On macOS, ordinary named unions with a written destructor can hold nontrivially destructible
 members. A member with a nontrivial copy constructor or assignment deletes the union's own copy
 operations, as in GCC and Clang. An explicit union constructor
@@ -379,6 +384,9 @@ fixed underlying types and definitions inside `extern "C"` blocks.
   qualifier. [#731](https://github.com/yrashk/ycxx/issues/731)
 - Qualified elaborated specifiers such as `enum Box::State` find the enum despite a same-name
   enumerator. [#761](https://github.com/yrashk/ycxx/issues/761)
+- In an ordinary function body, an unnamed enum can read enclosing constants and earlier
+  enumerators. The completed enumerators are visible through the end of the declaring block.
+  [#1442](https://github.com/yrashk/ycxx/issues/1442)
 
 Initializers in a nested enumeration can use preceding enclosing class members by unqualified
 name. Earlier enumerators take precedence over enclosing class names within their enumeration.
@@ -492,6 +500,13 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
 
 [#310](https://github.com/yrashk/ycxx/issues/310) · [#1780](https://github.com/yrashk/ycxx/issues/1780)
 
+## Dynamic casts to base classes
+
+`dynamic_cast` to an accessible, unambiguous nonvirtual base adjusts a pointer or
+reference to that subobject. A null pointer stays null. Reference casts preserve the
+requested qualifiers and lvalue or xvalue category.
+[#2296](https://github.com/yrashk/ycxx/issues/2296)
+
 ## Virtual functions
 
 ### Native virtual functions
@@ -592,8 +607,8 @@ It can be:
 
 Its members use the block's types and constants, and the function's access. They can read
 enclosing scalar constants and scalar members of supported record constants in non-odr-uses.
-Each specialization of a templated function has its own local class. Block-scope enumerations and
-local classes with virtual functions are not supported yet.
+Each specialization of a templated function has its own local class. Named and scoped local enums,
+local enums in templated function bodies, and local classes with virtual functions remain open.
 [#117](https://github.com/yrashk/ycxx/issues/117) · [#1447](https://github.com/yrashk/ycxx/issues/1447) ·
 [#1442](https://github.com/yrashk/ycxx/issues/1442) ·
 [#1155](https://github.com/yrashk/ycxx/issues/1155)
