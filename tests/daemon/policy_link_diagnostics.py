@@ -218,6 +218,15 @@ def check_native_link(world, target, link_options, prefix):
         check_json(named_failure.stderr, *name_args)
         check_json(named_failure.stderr, *name_args, resident=True)
 
+        # The earlier input is newly displayed. A terminal control in its name stays visible as text.
+        earlier = 'first-\x1b[31m.o'
+        (scope / earlier).write_bytes((scope / 'first.o').read_bytes())
+        earlier_args = [*link_options, earlier, 'second.o', '-o', 'app']
+        earlier_failure = invoke(*earlier_args)
+        assert earlier_failure.returncode == 1 and r'first-\u{1b}[31m.o' in earlier_failure.stderr, earlier_failure
+        assert '\x1b' not in earlier_failure.stderr, earlier_failure
+        check_json(earlier_failure.stderr, *earlier_args)
+
     (scope / 'missing.cpp').write_text('namespace outbound { int publish(int) noexcept; }\n'
                                       'extern "C" int use() { return outbound::publish(1); }\n'
                                       'int main() { return use(); }\n')

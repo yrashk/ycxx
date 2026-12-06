@@ -226,13 +226,14 @@ std::expected<void, std::string> register_symbols(const auto& objects, std::size
 
       const auto& first = objects[first_index];
       const bool same_name = first.name == o.name;
-      const auto describe_input = [same_name](const obj::object& input, std::size_t index) {
-        if (input.name.empty()) return std::format("ELF input #{}", index + 1);
-        if (same_name) return std::format("{} (input #{})", input.name, index + 1);
-        return input.name;
+      const auto describe_input = [same_name](std::string_view name, std::size_t index) {
+        if (name.empty()) return std::format("ELF input #{}", index + 1);
+        if (same_name) return std::format("{} (input #{})", name, index + 1);
+        return std::string(name);
       };
+      const auto first_name = diagnostics::display_diagnostic_text(first.name);
       return std::unexpected(std::format("duplicate symbol {} in {} and {}", symbol,
-                                         describe_input(first, first_index), describe_input(o, oi)));
+                                         describe_input(first_name, first_index), describe_input(o.name, oi)));
     }
     existing->second = {oi, &s};
   }
