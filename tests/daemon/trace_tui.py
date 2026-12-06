@@ -373,6 +373,26 @@ def main(ycxx):
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the rejected invocation returns the error and restores the terminal')
 
+    t = Tui(ycxx, scope, dict(env, LC_ALL='C'), size=(40, 180),
+            command=['cxx', '--trace-engine=interactive', '--target=x86_64-pc-linux-gnu', '-nostdlib',
+                     'unreadable.o', '-o', 'link-app'])
+    check(t.read_until(lambda o: b'the build has ended' in o), 'link input validation ends the trace')
+    t.send(b'x')
+
+    def unreadable_link_input_is_visible(out):
+        frame = Tui.frame_of(out)
+        return (any('LinkInputs' in line for line in frame)
+                and any('\x1b[1;31m' in line and "cannot read object file 'unreadable.o'" in line for line in frame)
+                and any('\x1b[1;36m' in line and "this invocation links to 'link-app'" in line for line in frame)
+                and any('\x1b[1;32m' in line and 'build the file before linking' in line for line in frame))
+
+    check(t.read_until(unreadable_link_input_is_visible, timeout=15),
+          f'error navigation shows the link input, invocation and repair in color: {plain_lines(t.last_frame())}')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the rejected link input returns the error and restores the terminal')
+
     (scope / 'promoted.cpp').write_text("int value = 'az';\n")
     t = Tui(ycxx, scope, env, 'promoted.cpp', size=(40, 150), options=('-Werror',))
     check(t.read_until(lambda o: b'the build has ended' in o), 'the promoted warning ends the build')

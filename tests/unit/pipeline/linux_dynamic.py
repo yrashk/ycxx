@@ -251,7 +251,7 @@ def main():
         reject('--target=arm64-apple-darwin', f'--dynamic-linker={loader}', *inputs,
                error="'--dynamic-linker' requires a Linux executable link")
         reject(*options, '-c', *inputs, error="'--dynamic-linker' requires a Linux executable link")
-        reject(*options, 'main.cpp', 'absent.so', error="cannot read 'absent.so'")
+        reject(*options, 'main.cpp', 'absent.so', error="cannot read shared object 'absent.so'")
         reject(*options, 'main.cpp', 'link/extra.so', error="undefined symbol 'step'")
         reject(*options, *inputs, f'second/{soname}', error=f"duplicate ELF shared object SONAME '{soname}'")
         source('start.cpp', 'extern "C" void _start() {}')
