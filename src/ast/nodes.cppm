@@ -534,10 +534,12 @@ struct For {
 
 // The checked loop bounds, private local indices, and optional static chunk.
 struct OpenMpLoop {
+  static constexpr u32 no_reduction = ~0u;
   Child bound;
   u32 induction;
   u32 reduction;
   u32 chunk;  // Zero selects the contiguous static partition.
+  bool has_reduction() const { return reduction != no_reduction; }
 };
 
 struct OpenMpFor {

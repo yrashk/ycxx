@@ -3727,3 +3727,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: name the offending character, point to the opening quote, and show a supported escape
     when one exists. Check the same placed report in the terminal and the owning trace event.
   - Learned on #2789.
+
+- **Team launch and reduction completion are separate effects.** Exercise combined loops
+  with and without the accumulator in one linked program. Compare the same logical iteration
+  ownership after a schedule-only edit in cold and resident compilation.
+  - Learned on #2752.
