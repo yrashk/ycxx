@@ -1462,11 +1462,11 @@ assertions = [
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "eedfde8be6686996660921f692d4cb7e3336a024"
+commit = "a233ec68589e9f5e53e8604e3699d61c1210fc8f"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
-    '''[front] = [e for e in events if e.get('kind') == 'TuFront' and e.get('error_here')]''',
-    '''assert front['errors'] == final['diagnostics'] == report, (front, final, report)''',
+    '''for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):''',
+    '''assert origin['outcome'] == outcome and origin['errors'] == final['diagnostics'] == report, (origin, final, report)''',
 ]
 surfaces = ["json"]
 
@@ -1481,13 +1481,14 @@ assertions = [
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "53be666dbbb501ee0bb19041685cc19942566d5a"
+commit = "36db40f5f0aabe3b27b9f49626569010e5669e45"
 regression = "tests/daemon/trace_tui.py"
 assertions = [
     ''''TuFront' in rows''',
     '''and any('8 | template<class Tag, unsigned long long Maximum> requires (Maximum > 0)' == rows[i]''',
     '''and any('this specialization supplies Maximum = 0' in row and '\x1b[1;36m' in row for row in pane)''',
     '''and rejected_budget_visible(out), timeout=15)''',
+    '''and note in ' '.join(rows)''',
     '''and budget_marker == rows[i + 1]''',
     '''and constraint_marker == rows[i + 1]''',
     """note = 'runtime.hpp:8:59: note: this constraint evaluated to false'""",
