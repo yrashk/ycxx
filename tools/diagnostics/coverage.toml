@@ -17,6 +17,7 @@ reviewed = [
     "src/project_build/publication.cppm:434:42 error-result",
     "src/pipeline/executable.cppm:130:3 trace-error-callback",
     "src/trace/model.cppm:410:1 trace-json-encoder",
+    "src/trace/model.cppm:730:9 trace-event-error",
 ]
 
 [[route]]
@@ -458,6 +459,108 @@ name = "driver.request_rejection.buffer"
 anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
 
 [[route]]
+name = "driver.link_inputs.unreadable_object"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor checks source units and does not open object-file operands for linking." }
+
+[[route.verification]]
+commit = "7f77c26a6ff7a58f483c1eeb4a7b690200f75c25"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            unreadable_link_inputs(env)''',
+    """(('missing.o',), "cannot read object file 'missing.o': No such file or directory",""",
+    """(('directory.o',), "cannot read object file 'directory.o': the path is a directory",""",
+    '''status, colored = terminal(env, [*flags, *args], LC_ALL='C')''',
+    '''(b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), colored''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report.encode(), colored''',
+    '''assert env.cxx([*flags, *args], scope, env_vars) == (1, b'', report.encode())''',
+    '''assert inputs['key'] == 'link-app' and inputs['outcome'] == 'failed' and 'span' not in inputs, inputs''',
+    '''assert inputs['errors'] == report and '\x1b' not in inputs['errors'], inputs''',
+    '''assert result == {'exit_status': 1, 'diagnostics': report}, result''',
+]
+surfaces = ["terminal", "json"]
+
+[[route.verification]]
+commit = "079bfd27cb8099d7d6fab3e1516376cb25e2d68f"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    """(('unreadable.o',), "cannot read object file 'unreadable.o'"),""",
+    '''return (any(line.strip() == 'LinkInputs' for line in plain_lines(pane))''',
+    '''check(t.read_until(unreadable_link_input_is_visible, timeout=15),''',
+    '''fragments = (('31', headline),''',
+    '''and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(fragment), line) for line in pane)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "driver.link_inputs.unreadable_archive"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor checks source units and does not open archive operands for linking." }
+
+[[route.verification]]
+commit = "7f77c26a6ff7a58f483c1eeb4a7b690200f75c25"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            unreadable_link_inputs(env)''',
+    """(('present.o', 'missing.a'), "cannot read archive 'missing.a': No such file or directory",""",
+    '''status, colored = terminal(env, [*flags, *args], LC_ALL='C')''',
+    '''(b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), colored''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report.encode(), colored''',
+    '''assert env.cxx([*flags, *args], scope, env_vars) == (1, b'', report.encode())''',
+    '''assert inputs['key'] == 'link-app' and inputs['outcome'] == 'failed' and 'span' not in inputs, inputs''',
+    '''assert inputs['errors'] == report and '\x1b' not in inputs['errors'], inputs''',
+    '''assert result == {'exit_status': 1, 'diagnostics': report}, result''',
+]
+surfaces = ["terminal", "json"]
+
+[[route.verification]]
+commit = "079bfd27cb8099d7d6fab3e1516376cb25e2d68f"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    """(('link-entry.o', 'unreadable.a'), "cannot read archive 'unreadable.a'"),""",
+    '''return (any(line.strip() == 'LinkInputs' for line in plain_lines(pane))''',
+    '''check(t.read_until(unreadable_link_input_is_visible, timeout=15),''',
+    '''fragments = (('31', headline),''',
+    '''and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(fragment), line) for line in pane)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "driver.link_inputs.malformed_object"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "Object-file decoding is part of the linker, outside the editor's source check." }
+
+[[route.verification]]
+commit = "7f77c26a6ff7a58f483c1eeb4a7b690200f75c25"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            unreadable_link_inputs(env)''',
+    '''assert status == 1 and b'\x1b[1;31merror' in colored and b'bad\\u{a}format.o: truncated ELF header' in colored, colored''',
+    '''assert status == 1 and b'bad\\u{a}format.o: truncated ELF header' in stderr, stderr''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.link_inputs.hosted_runtime_resolution"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "Runtime discovery is a linker operation outside the editor's source check." }
+
+[[route]]
+name = "driver.link_inputs.hosted_script"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor does not load linker scripts for source diagnostics." }
+
+[[route]]
+name = "driver.link_inputs.configured_runtime_archive"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor does not open compiler runtime archives for source diagnostics." }
+
+[[route]]
+name = "driver.link_inputs.explicit_shared_library"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor does not open shared libraries for source diagnostics." }
+
+[[route]]
 name = "driver.freestanding_link.buffer"
 anchors = ["src/client/compile.cppm:1242:47 direct-error-buffer"]
 
@@ -587,6 +690,53 @@ inapplicable = { lsp = "The C++ editor request checks source without publishing 
 [[route]]
 name = "trace.model.failed_child_summary"
 anchors = ["src/trace/model.cppm:730:9 trace-event-error"]
+inapplicable = { terminal = "Only the interactive watch groups request trees and renders this summary. The CLI and stream watch use separate summary paths.", lsp = "The editor does not render the interactive watch request tree.", json = "JSON watch emits engine events and the result separately, without synthesizing a request group." }
+
+[[route.verification]]
+commit = "a10231d4a2705d63c1c8ba281dad9b4f5d5537f0"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''            check_interactive_watch_diagnostics(ycxx, env)''',
+    '''assert terminal.read_until(shows_request_summary, timeout=15)''',
+    ''''request(build 2, after' in row and '(error below: ' + headline + ')' in row''',
+    '''for cell in ('request', 'ProjectPlan'):''',
+    '''shows_report(out, cell, headline, '31')''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "trace.model.compiler_watch.failed_child_summary"
+anchors = ["src/trace/model.cppm:730:9 trace-event-error"]
+inapplicable = { terminal = "Plain compiler watch does not build the interactive request tree.", lsp = "The editor does not render compiler watch requests.", json = "JSON watch emits the compiler's result and engine events without an interactive request node." }
+
+[[route.verification]]
+commit = "85084fa078d9c4d7003be144ec2d47d7197b73f5"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    '''options=('--watch', '-MD', '-MF', 'blocked.d'))''',
+    ''''request(build 1)' in plain and "cannot write dependency file 'blocked.d': it is a directory" in plain''',
+    '''check(t.read_until(compiler_watch_shows_summary, timeout=15),''',
+    '''watch error-origin navigation shows the publication failure in color''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "trace.model.resident_watch.failed_child_summary"
+anchors = ["src/trace/model.cppm:730:9 trace-event-error"]
+inapplicable = { terminal = "Plain resident trace streams the request's events without constructing a tree group.", lsp = "The editor does not render resident trace requests.", json = "The JSON subscription records events under the request ID and has no interactive request group." }
+
+[[route.verification]]
+commit = "78b0be46075f205a9abb36ff1d6fa208900815af"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    '''    resident_failure_summary(ycxx)''',
+    '''command=['ctl', 'trace', '--interactive'])''',
+    ''''request(' in plain and '(error below: ' + cause + ')' in plain and '\x1b[1;31m' in row''',
+    '''assert terminal.read_until(request_shows_cause, timeout=15)''',
+    '''assert terminal.read_until(selected_source_report, timeout=15)''',
+    ''''TuFront' in rows and any(cause in row and '\x1b[1;31m' in row for row in pane)''',
+]
+surfaces = ["interactive"]
 
 [[inapplicable]]
 anchors = ["src/parse/parse.cppm:11882:5 diagnostic-stream", "src/parse/parse.cppm:11897:5 diagnostic-stream"]
@@ -772,6 +922,31 @@ commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
 regression = "tests/daemon/project_build_watch.py"
 assertion = '''assert ("error: duplicate field 'deps'" in diagnostic and 'note: first assignment' in diagnostic'''
 surfaces = ["json"]
+
+[[route.verification]]
+commit = "a10231d4a2705d63c1c8ba281dad9b4f5d5537f0"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''            check_plain_watch(ycxx, scope, env)''',
+    '''assert "error: duplicate field 'deps'" in diagnostic and '\x1b' not in diagnostic, diagnostic''',
+    '''assert 'note: first assignment' in diagnostic and 'help: keep one assignment' in diagnostic, diagnostic''',
+    '''assert 'deps = []' in diagnostic and 'deps = ["core"]' in diagnostic, diagnostic''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "a10231d4a2705d63c1c8ba281dad9b4f5d5537f0"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''            check_interactive_watch_diagnostics(ycxx, env)''',
+    '''headline = "build.ycxx:3:5: error: duplicate field 'sources'"''',
+    '''for cell in ('request', 'ProjectPlan'):''',
+    '''shows_report(out, cell, headline, '31')''',
+    '''shows_report(out, cell, 'first assignment of this field', '36')''',
+    '''shows_report(out, cell, 'keep one assignment', '32')''',
+    '''assert terminal.read_until(wraps_colored_help, timeout=15)''',
+]
+surfaces = ["interactive"]
 
 [[route]]
 name = "project.manifest.authored.inspection.duplicate_field"

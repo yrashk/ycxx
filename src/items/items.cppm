@@ -109,6 +109,7 @@ struct DeclName {
   u32 ordinal = 0;
   u8 flags = 0;
   bool member_elaborated_candidate = false;  // a possible namespace binding, confirmed by sema
+  bool anonymous_union_candidate = false;    // a possible variant binding, confirmed by sema
   bool operator==(const DeclName&) const = default;
 };
 
@@ -158,6 +159,7 @@ struct Item {
   // which is also its parent. Its tokens stay inside that item's, and
   // the declarators after its `}` belong to that item (docs/design/local-classes.md).
   u32 local_owner = none;
+  bool anonymous_union_variable = false;  // the unnamed union type and its unnamed object ([class.union.anon])
   std::string scope;  // the syntactic scope path: enclosing namespaces and classes, `::`-joined
   u32 unnamed_type_ordinal = none;  // the class scope's unnamed types in declaration order (Itanium §5.1.5.5)
   u32 ordinal = 0;    // earlier siblings with the same scope and declaration-part tokens
@@ -365,6 +367,11 @@ private:
   u32 past_gnu_attributes(u32 n) const {
     while (is_name(n, "__attribute__") && kind(n + 1) == Tk::l_paren) n = match(n + 1);
     return n;
+  }
+  bool anonymous_union_ends(u32 after) const {
+    after = past_gnu_attributes(after);
+    if (kind(after) == Tk::kw_static) after = past_gnu_attributes(after + 1);
+    return kind(after) == Tk::semi;
   }
 
   // Whether the tokens between a class-key and `{` are a class-head ([class.pre]): attributes,
@@ -594,9 +601,9 @@ void Splitter::local_types(u32 k, u32 from, u32 to) {
       j = end - 1;
       continue;
     }
-    // An anonymous union or struct in a block declares its members in the block
-    // ([class.union.anon]): not a local class of its own (#117).
-    if (name == 0 && kind(match(open)) == Tk::semi) {
+    const bool without_declarator = name == 0 && (kind(j) == Tk::kw_union
+        ? anonymous_union_ends(match(open)) : kind(match(open)) == Tk::semi);
+    if (without_declarator && kind(j) != Tk::kw_union) {
       j = match(open) - 1;
       continue;
     }
@@ -605,6 +612,7 @@ void Splitter::local_types(u32 k, u32 from, u32 to) {
     at(c).kind = ItemKind::class_def;
     at(c).begin = j;
     at(c).local_owner = k;
+    at(c).anonymous_union_variable = without_declarator;
     const std::string inner = scope + "::" + (name != 0 ? class_scope(name, open) : std::string("(unnamed)"));
     at(c).end = nested(c, open, inner);
     at(k).members.push_back(c);
@@ -884,6 +892,8 @@ void Splitter::general(u32 k, u32& unnamed_types) {
           else if (at(k).unnamed_type_ordinal != none) inner += std::format("(unnamed type {})", at(k).unnamed_type_ordinal);
           else inner += "(anonymous)";
           j = nested(k, j, inner);
+          at(k).anonymous_union_variable = kind(class_key) == Tk::kw_union && name == 0 && !typedef_ &&
+              at(k).unnamed_type_ordinal == none && anonymous_union_ends(j);
         }
         // A `;` missing after the body ([class.pre], [dcl.enum]): what follows can only begin a
         // new declaration, so the item ends at the brace and its analysis reports the `;`.
@@ -933,9 +943,25 @@ public:
     default: break;
     }
     for (u32 m : out_.items[k].members) run(m);
+    if (it.anonymous_union_variable && it.local_owner == none) anonymous_union_names(k);
   }
 
 private:
+  void anonymous_union_names(u32 k) {
+    const Item& item = out_.items[k];
+    // The unnamed type is ordinal zero. The unnamed storage object defines no lookup name.
+    add(k, {}, item.brace_begin, name_flag::definition);
+    for (u32 m : item.members) {
+      const Item& member = out_.items[m];
+      for (const DeclName& name : member.names) {
+        constexpr auto other = name_flag::type | name_flag::namespace_ | name_flag::friend_ | name_flag::unknown;
+        if (name.name.empty() || (name.flags & other)) continue;
+        add(k, name.name, member.begin + name.offset, 0);
+        out_.items[k].names.back().anonymous_union_candidate = true;
+      }
+    }
+  }
+
   Tk kind(u32 j) const { return j < r_.tokens.size() ? r_.tokens[j].kind : Tk::eof; }
   std::string_view name(u32 j) const { return r_.name(r_.tokens[j]); }
   bool is_name(u32 j, std::string_view s) const { return kind(j) == Tk::identifier && name(j) == s; }
@@ -1069,7 +1095,7 @@ private:
       }
       add(k, std::string(name(head)), head,
           name_flag::type | name_flag::definition | (friend_ ? name_flag::friend_ : 0));
-    } else if (is_enum || it.unnamed_type_ordinal != none) {
+    } else if (is_enum || it.unnamed_type_ordinal != none || it.anonymous_union_variable) {
       // The type has the first declaration ordinal even when it binds no name.
       add(k, {}, key, name_flag::type | name_flag::definition);
     }
@@ -1092,7 +1118,7 @@ private:
       }
     }
     // Declarators after the body: `struct S { … } s, *p;`.
-    if (kind(after_attributes) != Tk::semi && after_attributes < it.end) {
+    if (!it.anonymous_union_variable && kind(after_attributes) != Tk::semi && after_attributes < it.end) {
       declarators(k, after_attributes, it.end, Flags{.type = typedef_, .definition = !typedef_});
     }
   }

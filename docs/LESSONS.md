@@ -1319,6 +1319,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Check a partially authorized request and an empty request across portable compilers and YCXX.
   - Learned on #2546.
 
+- **A watch request and its child can display the same report through different paths.** The
+  request pane combines build diagnostics, tool output, a status line, and watched files.
+  - Do: keep diagnostics separate from tool output and apply their colors after wrapping.
+    Redraw for a diagnostic or watch list that arrives after the engine has finished.
+    Keep the owning child navigable and verify both presentations after a live edit.
+  - Learned on #2805.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
@@ -2475,6 +2482,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     body-local, parameter, and exception-object destruction after the handler exits. Keep the
     scalar-handler rejection checks in sync when the diagnostic names the supported forms.
   - Learned on #2555.
+
+- **Anonymous union names need the same backing object.** An unqualified block name and a
+  qualified namespace name each designate a member of the unnamed union object. Giving variant
+  names separate storage would make an ordinary assignment and read pass, while breaking their
+  required address identity.
+  - Do: compare the addresses of two differently typed variants and verify that an inner union
+    shadows the outer name while using its own storage.
+  - Learned on #1755.
 
 - **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
   offset check. Test a request above and below the element type’s natural alignment, and
@@ -3741,6 +3756,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and compare the unordered team sizes. A second round with two initial pthreads checks that
   the first reservation was released and that the groups have independent budgets.
   - Learned on #2747.
+
+- **A linker input can fail before a Link event exists.** A directory named like an object file
+  once reached the ELF parser and produced a truncated-header error. A missing object failed the
+  command while the compilation events all appeared successful.
+  - Do: preserve the file-system cause while opening the input and report the output named by the
+    invocation. Put the same report in a failed trace event once the source files have compiled.
+  - Learned on #2832.
 
 - **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
   paths can carry those bytes even if an invalid source span is omitted.

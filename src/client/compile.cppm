@@ -14,6 +14,7 @@ import std;
 import ycxx.obj.macho;
 import ycxx.obj.elf;
 import ycxx.pipeline;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.pp;
 import ycxx.ast.target;
@@ -621,16 +622,34 @@ pp::Config preprocessing_config(pp::Config config, const Request& r) {
   return pp::with_system_dirs(std::move(config), r.cwd, sdkroot);
 }
 
-std::optional<std::string> read_disk(const std::string& path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return std::nullopt;
-  return std::string{std::istreambuf_iterator<char>(in), {}};
+std::expected<std::string, std::error_code> read_disk(const std::string& path) {
+  const auto io_error = [] {
+    return std::unexpected(std::error_code(errno ? errno : EIO, std::generic_category()));
+  };
+  const auto close = [](std::FILE* file) { std::fclose(file); };
+  errno = 0;
+  const std::unique_ptr<std::FILE, decltype(close)> file(std::fopen(path.c_str(), "rb"), close);
+  if (!file) return io_error();
+
+  struct stat info{};
+  if (::fstat(::fileno(file.get()), &info) != 0) return io_error();
+  if (S_ISDIR(info.st_mode)) return std::unexpected(std::make_error_code(std::errc::is_a_directory));
+
+  std::array<char, 64 * 1024> buffer;
+  std::string bytes;
+  for (;;) {
+    errno = 0;
+    const auto count = std::fread(buffer.data(), 1, buffer.size(), file.get());
+    if (std::ferror(file.get())) return io_error();
+    if (count == 0) return bytes;
+    bytes.append(buffer.data(), count);
+  }
 }
 
 // Configured Darwin runtime inputs share snapshots while their size and mtime match.
 // Explicit archive operands take a fresh snapshot per request (#951).
-std::optional<obj::archive::input> read_archive(const std::string& name, const std::string& path,
-                                               bool configured_runtime) {
+std::expected<obj::archive::input, std::error_code> read_archive(const std::string& name, const std::string& path,
+                                                                bool configured_runtime) {
   struct entry {
     std::uintmax_t size;
     std::filesystem::file_time_type modified;
@@ -640,22 +659,45 @@ std::optional<obj::archive::input> read_archive(const std::string& name, const s
   static std::map<std::string, entry, std::less<>> cache;
   std::error_code ec;
   const auto size = std::filesystem::file_size(path, ec);
-  if (ec) return std::nullopt;
+  if (ec) return std::unexpected(ec);
   std::filesystem::file_time_type modified{};
   if (configured_runtime) {
     modified = std::filesystem::last_write_time(path, ec);
-    if (ec) return std::nullopt;
+    if (ec) return std::unexpected(ec);
     std::lock_guard lock(mutex);
     if (const auto it = cache.find(path); it != cache.end() && it->second.size == size && it->second.modified == modified)
       return obj::archive::input(name, it->second.bytes);
   }
   auto text = read_disk(path);
-  if (!text) return std::nullopt;
+  if (!text) return std::unexpected(text.error());
   if (!configured_runtime) return obj::archive::input(name, std::move(*text));
   auto bytes = std::make_shared<const std::string>(std::move(*text));
   std::lock_guard lock(mutex);
   cache.insert_or_assign(path, entry{size, modified, bytes});
   return obj::archive::input(name, std::move(bytes));
+}
+
+pipeline::Message link_input_problem(std::string text) {
+  return {.offset = std::nullopt, .text = diagnostics::display_diagnostic_text(text), .where = "ycxx",
+          .code = "driver.link_input"};
+}
+
+pipeline::Message unreadable_link_input(std::string_view kind, std::string_view path,
+                                        std::error_code error, std::string help = {}) {
+  const bool directory = error == std::errc::is_a_directory;
+  auto problem = link_input_problem(std::format("cannot read {} '{}': {}", kind, path,
+      directory ? "the path is a directory" : error.message()));
+  if (help.empty()) {
+    if (directory) help = "replace the directory with the path to the file you want to link";
+    else if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory)
+      help = "check the input path, or build the file before linking";
+    else if (error == std::errc::permission_denied)
+      help = "check that the input file and its parent directories are accessible";
+    else help = "check that the input is a readable file";
+  }
+  problem.code = "driver.unreadable_link_input";
+  problem.help = std::move(help);
+  return problem;
 }
 
 // Warning policy applies once to the whole diagnostic. Editor clients receive that same
@@ -760,6 +802,19 @@ void fail_invocation(Done& d, const InvocationProblem& problem, bool terminal, b
   pipeline::render_diagnostic(d.err, problem.message, "ycxx", true, problem.plain,
                               !json && !problem.plain && problem.colors.value_or(terminal));
   d.exit_status = 1;
+}
+
+void trace_driver_failure(pipeline::Session& session, engine::Tracer* tracer, std::string_view kind,
+                          std::string key, const pipeline::Message& message) {
+  if (!tracer) return;
+  engine::TraceEvent event;
+  event.id = session.db().reserve_trace_id();
+  event.kind = kind;
+  event.key = std::move(key);
+  event.start = event.end = std::chrono::steady_clock::now();
+  event.outcome = engine::Outcome::failed;
+  message.append_trace_error(event.errors, tracer);
+  tracer->event(std::move(event));
 }
 
 Done answer_query(const Options& options) {
@@ -1202,16 +1257,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   if (!opts) {
     const auto& problem = opts.error();
     fail_invocation(d, problem, r.color_diagnostics, r.json_diagnostics);
-    if (tracer) {
-      engine::TraceEvent event;
-      event.id = session.db().reserve_trace_id();
-      event.kind = "Invocation";
-      event.key = "ycxx cxx options";
-      event.start = event.end = std::chrono::steady_clock::now();
-      event.outcome = engine::Outcome::failed;
-      problem.message.append_trace_error(event.errors, tracer);
-      tracer->event(std::move(event));
-    }
+    trace_driver_failure(session, tracer, "Invocation", "ycxx cxx options", problem.message);
     return d;
   }
   if (opts->query != Options::Query::none) return answer_query(*opts);
@@ -1258,7 +1304,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     key.units.push_back(session.unit({s, r.cwd, config, object_name(s).native()}));
   std::filesystem::path out = opts->output.value_or("a.out");
   // An unusable link input is reported after the units' diagnostics, and only when they compiled.
-  std::optional<std::string> bad_input;
+  std::optional<pipeline::Message> bad_input;
   if (key.until == pipeline::Until::link) {
     std::vector<obj::object> objects;
     std::vector<obj::archive::input> archives;
@@ -1278,11 +1324,11 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         const auto& path = opts->objects[index];
         auto file = read_archive(path, in_cwd(r, path), false);
         if (!file) {
-          bad_input = std::format("cannot read '{}'", path);
+          bad_input = unreadable_link_input("object file", path, file.error());
           break;
         }
         if (link::elf::hosted::classify(file->bytes()) != link::elf::hosted::input_kind::object) {
-          bad_input = std::format("'{}': expected an ELF relocatable object", path);
+          bad_input = link_input_problem(std::format("'{}': expected an ELF relocatable object", path));
           break;
         }
         hosted->operands.push_back({false, hosted->files.size()});
@@ -1296,7 +1342,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
           config.target == &ast::aarch64_linux
               ? pipeline::aarch64_linux_runtime(pp::detail::executable_path().value_or(""), sysroot)
               : std::expected<pipeline::LinuxRuntime, std::string>(pipeline::linux_runtime());
-      if (!found) bad_input = found.error();
+      if (!found) bad_input = link_input_problem(std::move(found.error()));
       const pipeline::LinuxRuntime runtime = found.value_or(pipeline::LinuxRuntime{});
       hosted->options.interpreter = runtime.interpreter;
       if (!opts->nostdlibxx) {
@@ -1305,21 +1351,23 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       }
       namespace hl = link::elf::hosted;
       // A linker script (glibc's libc.so and libm.so) stands for the inputs it lists.
-      const auto add = [&](this const auto& self, const std::string& path, bool configured, bool as_needed,
-                           int depth) -> bool {
+      const auto add = [&](this const auto& self, const std::string& path, std::string_view kind,
+                           bool configured, bool as_needed, int depth) -> bool {
         auto file = read_archive(path, in_cwd(r, path), configured);
         if (!file) {
-          bad_input = std::format("cannot read '{}'", path);
+          bad_input = unreadable_link_input(kind, path, file.error(),
+              configured ? "check the toolchain installation and the selected sysroot" : "");
           return false;
         }
-        if (const auto kind = hl::classify(file->bytes())) {
+        if (const auto input_kind = hl::classify(file->bytes())) {
           hosted->operands.push_back({false, hosted->files.size()});
-          hosted->files.push_back({*kind, std::move(*file), as_needed});
+          hosted->files.push_back({*input_kind, std::move(*file), as_needed});
           return true;
         }
         auto listed = hl::read_script(file->bytes());
         if (!listed || depth > 4) {
-          bad_input = std::format("{}: {}", path, listed ? "linker scripts nest too deeply" : listed.error());
+          bad_input = link_input_problem(
+              std::format("{}: {}", path, listed ? "linker scripts nest too deeply" : listed.error()));
           return false;
         }
         // A script under the sysroot names the sysroot's files by their paths on the target.
@@ -1327,31 +1375,33 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
           std::string listed_path = item.path;
           if (!sysroot.empty() && path.starts_with(sysroot) && !listed_path.starts_with(sysroot))
             listed_path = (std::filesystem::path(sysroot) / std::filesystem::path(listed_path).relative_path()).native();
-          if (!self(listed_path, configured, as_needed || item.as_needed, depth + 1)) return false;
+          if (!self(listed_path, "linker script input", configured, as_needed || item.as_needed, depth + 1))
+            return false;
         }
         return true;
       };
       bool ok = !bad_input;
-      for (const auto& path : runtime.startup) ok = ok && add(path, true, false, 0);
+      for (const auto& path : runtime.startup) ok = ok && add(path, "runtime input", true, false, 0);
       for (const auto [kind, index] : opts->operands) {
         if (!ok) break;
         if (kind == Kind::source) hosted->operands.push_back({true, index});
-        else ok = add(kind == Kind::object ? opts->objects[index] : opts->archives[index], false, false, 0);
+        else if (kind == Kind::object) ok = add(opts->objects[index], "object file", false, false, 0);
+        else ok = add(opts->archives[index], "archive", false, false, 0);
       }
-      for (const auto& path : opts->libraries) ok = ok && add(path, false, false, 0);
+      for (const auto& path : opts->libraries) ok = ok && add(path, "linker input", false, false, 0);
       if (ok && config.openmp) {
         auto path = pipeline::openmp_runtime_archive(pp::detail::executable_path().value_or(""));
         if (path.empty()) {
-          bad_input = "this build of ycxx has no OpenMP runtime archive";
+          bad_input = link_input_problem("this build of ycxx has no OpenMP runtime archive");
           ok = false;
         } else {
-          ok = add(path, true, false, 0);
+          ok = add(path, "OpenMP runtime archive", true, false, 0);
         }
       }
       if (!opts->nostdlibxx)
-        for (const auto& path : runtime.cxx) ok = ok && add(path, true, false, 0);
-      for (const auto& path : runtime.system) ok = ok && add(path, true, false, 0);
-      for (const auto& path : runtime.finish) ok = ok && add(path, true, false, 0);
+        for (const auto& path : runtime.cxx) ok = ok && add(path, "C++ runtime input", true, false, 0);
+      for (const auto& path : runtime.system) ok = ok && add(path, "system runtime input", true, false, 0);
+      for (const auto& path : runtime.finish) ok = ok && add(path, "runtime input", true, false, 0);
     }
     for (const auto [kind, index] : opts->operands) {
       if (hosted) break;
@@ -1363,9 +1413,9 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         auto archive = read_archive(path, in_cwd(r, path), configured_runtime);
         if (!archive) {
           bad_input = configured_runtime
-                          ? std::format("cannot read libycxx's runtime '{}': rebuild ycxx, or link without it "
-                                        "using '-nostdlib++'", path)
-                          : std::format("cannot read '{}'", path);
+                          ? unreadable_link_input("libycxx's runtime archive", path, archive.error(),
+                              "rebuild ycxx, or link without libycxx using '-nostdlib++'")
+                          : unreadable_link_input("archive", path, archive.error());
           break;
         }
         archives.push_back(std::move(*archive));
@@ -1373,13 +1423,13 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       }
       auto text = read_disk(in_cwd(r, path));
       if (!text) {
-        bad_input = std::format("cannot read '{}'", path);
+        bad_input = unreadable_link_input("object file", path, text.error());
         break;
       }
       const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(text->data()), text->size());
       auto o = linux_target ? obj::elf::read_object(bytes, path) : obj::macho::read_object(bytes, path);
       if (!o) {
-        bad_input = o.error();
+        bad_input = link_input_problem(std::move(o.error()));
         break;
       }
       objects.push_back(std::move(*o));
@@ -1390,13 +1440,13 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       for (const std::string& path : opts->libraries) {
         auto text = read_disk(in_cwd(r, path));
         if (!text) {
-          bad_input = std::format("cannot read '{}'", path);
+          bad_input = unreadable_link_input("shared object", path, text.error());
           break;
         }
         const std::span bytes(reinterpret_cast<const std::uint8_t*>(text->data()), text->size());
         auto library = link::elf::read_shared_object(bytes, path);
         if (!library) {
-          bad_input = library.error();
+          bad_input = link_input_problem(std::move(library.error()));
           break;
         }
         dynamic->libraries.push_back(std::move(*library));
@@ -1407,13 +1457,13 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       for (const std::string& path : opts->dylibs) {
         auto text = read_disk(in_cwd(r, path));
         if (!text) {
-          bad_input = std::format("cannot read '{}'", path);
+          bad_input = unreadable_link_input("dynamic library", path, text.error());
           break;
         }
         const std::span bytes(reinterpret_cast<const std::uint8_t*>(text->data()), text->size());
         auto library = link::read_dylib(bytes, path);
         if (!library) {
-          bad_input = std::move(library.error());
+          bad_input = link_input_problem(std::move(library.error()));
           break;
         }
         darwin_dylibs.push_back({path, std::move(*library), fingerprint128(bytes)});
@@ -1490,7 +1540,11 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     return d;
   }
   if (bad_input) {
-    fail(d, *bad_input);
+    auto output = ycxx::diagnostics::display_diagnostic_text(out.native());
+    bad_input->notes.push_back({std::format("this invocation links to '{}'", output)});
+    Renderer(d.err, "ycxx", *opts, r.color_diagnostics, diagnostics).diagnostic(*bad_input);
+    trace_driver_failure(session, tracer, "LinkInputs", std::move(output), *bad_input);
+    d.exit_status = 1;
     return d;
   }
   const pipeline::Linked& image = *built->linked;

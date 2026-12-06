@@ -5018,6 +5018,7 @@ private:
   // declaration here can redeclare or clash with.
   bool same_scope(const ast::DeclSema& d) {
     const sema::Entities& entities = s_.world().entities;
+    if (d.anonymous_union_object != EntityId::none) return entities.rec(d.anonymous_union_object).scope == ns_entity();
     EntityId scope = entities.rec(d.entity).scope;
     // The entity lives in the enumeration, but an unscoped enumerator also binds its name in
     // the enumeration's enclosing scope ([dcl.enum]/12).
@@ -5406,6 +5407,7 @@ private:
   void unnamed_nested_class_member();
   // The unnamed data member an anonymous union `head` declares in class `owner` ([class.union.anon]).
   void anonymous_union_member(const ast::DeclSema& head, EntityId owner);
+  void namespace_anonymous_union();
 
   // A base-clause ([class.derived.general]): `: [virtual] [access] class-name, …`. Each base is a
   // complete class other than this one, named once ([class.mi]/3); its access defaults to
@@ -6157,7 +6159,7 @@ std::optional<Parser::LocalType> Program::define_local_class(u32 owner, u32 inde
   for (u32 m : items_->items[owner].members)
     if (items_->items[m].local_owner == owner && items_->items[m].begin == index) c = m;
   if (c == items::none) return std::nullopt;
-  Parser::LocalType out{std::nullopt, items_->items[c].end};
+  Parser::LocalType out{std::nullopt, items_->items[c].end, items_->items[c].anonymous_union_variable};
   auto block = std::make_shared<sema::OuterBlock>(s.outer_block_here());
   const EntityId scope = block->function;
   if (scope == EntityId::none) {

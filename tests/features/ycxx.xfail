@@ -53,7 +53,6 @@ draft/class/class.mem.general-2.reject.cpp errors elsewhere: 'struct' not suppor
 draft/class/class.mfct-2.accept.cpp 'typedef' not supported yet
 draft/class/class.prop-1.accept.cpp 'struct' not supported yet
 draft/class/class.protected-1.reject.cpp errors elsewhere: 'class' not supported yet
-draft/class/class.union.anon-1.accept.cpp 'union' not supported yet
 draft/class/class.union.general-1.accept.cpp preprocessing directives are not supported yet
 draft/class/class.virtual-1.accept.cpp 'struct' not supported yet
 draft/class/class.virtual-6.reject.cpp errors elsewhere: 'class' not supported yet
