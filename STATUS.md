@@ -8,9 +8,10 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `-fopenmp=experimental` enables a combined `parallel for` with static scheduling and an
   integer addition reduction, and standalone `parallel` with an optional positive decimal
   `num_threads` literal. Both forms use native outlined workers and POSIX thread teams.
-- `<omp.h>` provides five inquiries for team size, thread rank, parallel level and active
-  regions. The runtime restores the caller's inquiry state after nested entry through a
-  function call and links in hosted programs compiled with `-nostdlib++`.
+- `<omp.h>` provides team and region inquiries, plus task-local control of the requested team
+  size and active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and
+  `OMP_MAX_ACTIVE_LEVELS`. It restores the caller's state after nested entry through a
+  function call and links in hosted programs compiled with `-nostdlib++`. [#2741](https://github.com/yrashk/ycxx/issues/2741)
 - The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
   implementation choices, and the remaining OpenMP 6.1 work under #2723.
 

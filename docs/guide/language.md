@@ -48,7 +48,9 @@ found by argument-dependent lookup.
 
 On hosted x86-64 Linux, compile and link with `ycxx cxx -fopenmp=experimental` to use standalone
 `#pragma omp parallel` with an optional positive decimal `num_threads` literal. Include
-`<omp.h>` for thread rank, team size and parallel level inquiries. The same mode supports the
+`<omp.h>` for team and parallel level inquiries and to adjust the current task's thread request
+or active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and `OMP_MAX_ACTIVE_LEVELS`.
+The same mode supports the
 initial combined `parallel for` with `schedule(static)` and an integer addition reduction.
 [Experimental host coverage](../design/openmp-host-coverage.md)
 

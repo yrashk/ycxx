@@ -63,6 +63,54 @@ the test files because most are generated. A row can use `<test id>@<host> <reas
 one host, with the same host names as `ycxx.txt`. An XPASS fails the run, so remove the row when
 ycxx passes the test on the specified host. A crash is never expected.
 
+### Published OpenMP examples
+
+Run the [OpenMP ARB Examples v6.1](https://github.com/OpenMP/Examples/tree/v6.1) host corpus
+from a separate checkout or an extracted archive. The driver verifies the source bytes against
+the pinned revision `c9c948358f345ec9597879b86345f1085ec7fba5`.
+
+```sh
+tools/test --openmp-arb /path/to/Examples --list
+tools/test --openmp-arb /path/to/Examples --require-oracles -j 4
+tools/test --openmp-arb /path/to/Examples --daemon --require-oracles -j 4
+```
+
+Use `--openmp-vv /path/to/OpenMP_VV` to run the host cases in the independent
+[OpenMP Validation and Verification suite](https://github.com/OpenMP-Validation-and-Verification/OpenMP_VV),
+pinned to `5997507973e2963cf38d1b2a9685e1cb52a08502`. The report also lists the suite's
+device cases and supporting C/C++ files. A test that returns the suite's skip code records a skip.
+
+Each report records the upstream language, operation and expected outcome for every C or C++
+example. C examples use the original bytes under a temporary C++ filename so all three compilers
+exercise the same C++ language mode. The driver compiles to an object, links when required,
+and runs executables tagged `run` with a specified outcome. It honors upstream `OMP_*` settings
+and records the command transcript and status for each attempted phase. Device and view-only
+examples are visible in the report. Device execution belongs to the offload lane.
+
+The report lists positive passes, negative rejections, unspecified or runtime-error observations,
+and `_OPENMP`-conditional passes separately. A negative rejection records that a diagnostic
+occurred. The independent named fixtures check the intended diagnostic location and runtime
+behavior. Reports are written under `build/test-logs/openmp-arb-*` and `build/test-logs/openmp-vv-*`.
+Supply `--openmp-baseline /path/to/report.json` to fail if a previously passing ycxx case
+regresses. Baselines use the same suite revision and source digests. Without a baseline the
+command reports the current coverage, including observations of unsupported features.
+For a focused run, repeat `--openmp-case` with exact suite-relative paths. A focused run can
+use a full-suite baseline or a baseline covering the same selection. The report counts positive
+cases passing on both reference compilers and cases passing on each reference alone.
+Use `--openmp-compat gcc` or `--openmp-compat clang` to run ycxx in that compatibility
+mode. When supplying a baseline for such a run, use a report from the same mode.
+OpenMP VV host cases that invoke only the harness's offload logging probe appear as
+`host-with-offload-probe`. Add `--openmp-vv-host-probes` to include their original source
+and harness in a run with `OMP_TARGET_OFFLOAD=disabled`. The probe itself still compiles
+and executes an OpenMP `target` region on the host. Use the same setting in a baseline.
+The runner follows VV's `test_<omp_variable>_env_<value>` filename convention for cases
+that set an OpenMP environment variable.
+
+```sh
+tools/test --openmp-arb /path/to/Examples --require-oracles \
+  --openmp-case synchronization/sources/barrier_regions.1.c
+```
+
 ### Another target
 
 The host names (`darwin-arm64`, `linux-x86_64`, `linux-arm64`) are those of the machine ycxx
