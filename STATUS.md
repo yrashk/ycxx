@@ -6,7 +6,7 @@ What is true of the code today. Work in progress and its owners are tracked in
 ## Experimental OpenMP on x86-64 Linux (#2722, #2739, 2026-12-06)
 
 - `-fopenmp=experimental` enables a combined `parallel for` with static scheduling and an
-  integer addition reduction, and standalone `parallel` with an optional positive decimal
+  optional integer addition reduction, and standalone `parallel` with an optional positive decimal
   `num_threads` literal. Both forms use native outlined workers and POSIX thread teams.
 - `schedule(static, chunk)` on the combined loop assigns contiguous chunks cyclically. The
   chunk is a positive decimal `int` literal. [#2746](https://github.com/yrashk/ycxx/issues/2746)
@@ -21,6 +21,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   called from the parallel region. [#2748](https://github.com/yrashk/ycxx/issues/2748)
 - Standalone `parallel` accepts named automatic variables in `shared` and unqualified `int`
   variables in `private`. Each implicit task gets its own private storage. [#2753](https://github.com/yrashk/ycxx/issues/2753)
+- The canonical combined loop can omit the reduction and schedule clauses. The default schedule
+  partitions the range into contiguous chunks. [#2752](https://github.com/yrashk/ycxx/issues/2752)
 - The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
   implementation choices, and the remaining OpenMP 6.1 work under #2723.
 
@@ -7024,7 +7026,10 @@ checked against Clang 23 and GCC 16 probes).
   reference, explicitly or by the capture-default, outermost first. A captureless lambda may
   read an enclosing scalar constant or a scalar member of a supported record constant in a
   non-odr-use; in a template's definition, one whose initializer is value-dependent stays
-  dependent until each instantiation folds it (#1826). The analysis preserves the declaration and
+  dependent until each instantiation folds it (#1826). A capture of a scalar constant is read
+  as its value: a value-dependent one's capture is value-dependent in a template's definition,
+  and a generic lambda's specializations and nested lambdas keep the captured values (#2783).
+  The analysis preserves the declaration and
   initializer context during template replay. Taking the address of an enclosing automatic object
   still requires capture. [#1447](https://github.com/yrashk/ycxx/issues/1447)
   `this` and `*this`, init-captures, `mutable`,

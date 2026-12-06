@@ -2293,11 +2293,12 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
 
       const auto v = world.types.builtin(sema::Builtin::void_);
       const auto vp = world.types.pointer(v);
-      const QualType args[] = {vp, world.types.pointer(d.type), loop ? world.types.pointer(runtime.int_())
-                                                                  : world.types.builtin(sema::Builtin::unsigned_int)};
-      auto& entry = loop ? owner.openmp_runtime : owner.openmp_parallel_runtime;
+      const bool reduces = loop && ins.ast.get<ast::OpenMpLoop>(node.get<ast::OpenMpFor>().loop.id).has_reduction();
+      const QualType args[] = {vp, world.types.pointer(d.type), reduces ? world.types.pointer(runtime.int_())
+                                                                     : world.types.builtin(sema::Builtin::unsigned_int)};
+      auto& entry = reduces ? owner.openmp_runtime : owner.openmp_parallel_runtime;
       if (entry == EntityId::none)
-        entry = runtime.declared(loop ? "__ycxx_omp_parallel_reduce_add_int_v1" : "__ycxx_omp_parallel_v1",
+        entry = runtime.declared(reduces ? "__ycxx_omp_parallel_reduce_add_int_v1" : "__ycxx_omp_parallel_v1",
             world.types.function(v, args, false, ast::LangLinkage::c, ast::Cv::none, ast::RefQual::none, true), true);
 
       ast::Builder builder(ins);
