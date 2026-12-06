@@ -45,6 +45,15 @@ using Provider = fx::use_policy<fx::bound<PublishInt, static_cast<PublishInt>(&o
 '''
 
 
+def check_link_stream(streamed, expected):
+    assert streamed.returncode == 1 and not streamed.stdout, streamed
+    rows = streamed.stderr.splitlines()
+    [origin] = [index for index, row in enumerate(rows)
+                if 'Link(app) executed' in row and row.endswith('← error here')]
+    expected_lines = expected.splitlines()
+    assert [row.lstrip() for row in rows[origin + 1:origin + 1 + len(expected_lines)]] == expected_lines, streamed
+
+
 def check_link(ycxx, scope, target, link_options, prefix):
     env = dict(os.environ, TERM='xterm-256color', YCXX_THREADS='2')
     env.pop('NO_COLOR', None)
@@ -69,17 +78,23 @@ def check_link(ycxx, scope, target, link_options, prefix):
     events = [json.loads(line) for line in traced.stderr.splitlines()]
     [link] = [event for event in events if event.get('kind') == 'Link' and event.get('error_here')]
     assert link['errors'] == plain.stderr, (link, plain)
+    check_link_stream(invoke(*inputs, '--trace-engine=stream'), plain.stderr)
 
     terminal = Tui(ycxx, scope, env, size=(42, 280), command=[*options, *inputs, '--trace-engine=interactive'])
 
-    def names_function_in_color(output):
+    def shows_policy_mismatch(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-        return any('\x1b[1;31m' in row and 'outbound::publish(int)' in row for row in pane)
+        return ('Link' in [row.strip() for row in plain_lines(pane)]
+                and any('\x1b[1;31m' in row and 'outbound::publish(int)' in row
+                        and 'has no matching guarantee in provider.o' in row for row in pane))
 
     try:
-        assert terminal.read_until(lambda output: b'the build has ended' in output, timeout=15)
+        assert terminal.read_until(lambda output: b'the build has ended' in output
+                                   and output.endswith(b'\x1b[?25l'), timeout=15)
+        before = len(terminal.out)
         terminal.send(b'x')
-        assert terminal.read_until(names_function_in_color, timeout=15), plain_lines(terminal.last_frame())
+        assert terminal.read_until(lambda output: len(output) > before and output.endswith(b'\x1b[?25l')
+                                   and shows_policy_mismatch(output), timeout=15), plain_lines(terminal.last_frame())
     finally:
         terminal.send(b'q')
         status, cooked = terminal.wait()
@@ -135,6 +150,7 @@ def check_native_link(world, target, link_options, prefix):
         assert final['exit_status'] == 1, final
 
     assert '\x1b' not in plain.stderr, plain
+    check_link_stream(invoke(*args, '--trace-engine=stream'), plain.stderr)
     check_json(plain.stderr, *args)
     check_json(plain.stderr, *args, resident=True)
 

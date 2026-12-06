@@ -3663,3 +3663,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: keep the failing publication step and path in the shared report. Carry restoration
     results as notes so they remain visible in the CLI, watch, and the failed trace event.
   - Learned on #2588.
+
+- **The Link trace callback renders native errors and checked-policy messages.** Both arrive
+  through the same event but use separate code paths.
+  - Do: pin a native duplicate definition and a checked effect-bound mismatch separately.
+    Verify the owning Link event and the report shown to the caller for each path.
+  - Learned on #2774.
