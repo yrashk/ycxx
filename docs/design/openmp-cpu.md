@@ -179,6 +179,21 @@ have joined so simultaneous nested launches respect the same budget.
 [Team size algorithm](https://www.openmp.org/spec-html/6.1/openmpsu113.html) ·
 [Dynamic adjustment](https://www.openmp.org/spec-html/6.1/openmpsu10.html)
 
+## Explicit team barriers
+
+[#2748](https://github.com/yrashk/ycxx/issues/2748) recognizes an unassociated `#pragma omp barrier`
+with no operands in the supported free functions. A barrier becomes a typed statement and lowers
+to an effectful call to the private CPU runtime. The current participant determines the binding
+team, including when a barrier is encountered in a function called from a parallel region.
+The parser diagnoses a barrier lexically inside the supported worksharing loop.
+
+Each team with more than one thread initializes a reusable POSIX barrier before publishing the
+team and destroys it after joining. `pthread_barrier_wait` provides release/acquire synchronization
+for each encounter without sharing state across nested teams. The initial thread and a serialized
+team are single-thread bindings. Programs must have each participant encounter the same sequence
+of barriers. Explicit tasks, cancellation, and OMPT remain host coverage work under #2723.
+[Explicit barrier](https://www.openmp.org/spec-html/6.1/openmpsu141.html)
+
 ## Acceptance
 
 - Run a loop with an odd trip count and a nonzero original accumulator. Record who visits each
