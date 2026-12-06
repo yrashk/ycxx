@@ -1555,7 +1555,8 @@ namespace {
 // with an unwind successor (one into a try block's handler need not involve the others, #2442).
 bool unwinds_to_pad(const ir::Node& node) {
   return node.op == ir::Op::invoke || node.op == ir::Op::invoke_ind || node.op == ir::Op::resume ||
-         ((node.op == ir::Op::throw_ || node.op == ir::Op::rethrow) && node.nsucc != 0);
+         ((node.op == ir::Op::throw_ || node.op == ir::Op::rethrow) && node.nsucc != 0) ||
+         (node.op == ir::Op::coro__start && node.nsucc > 2) || node.op == ir::Op::coro__suspend_unwind;
 }
 
 // An entity's qualified name from the bound universe's sema records, else its handle.
@@ -4039,8 +4040,16 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       if (arch == obj::target::x86_64_linux && unwinds[i] == aarch64::FrameUnwind::terminates &&
           !irs[i].get().throws)
         unwinds[i] = aarch64::FrameUnwind::through;
-      // An exception does not leave a coroutine's frames yet (#318, slice 6): it terminates.
-      if (coroutines.contains(fns[i].fn) && irs[i].get().throws) unwinds[i] = aarch64::FrameUnwind::terminates;
+      // A coroutine's resume and destroy functions share its FunctionIr. With pads, an exception
+      // leaves them for the resumer, a noexcept coroutine's too: noexcept is the ramp's
+      // ([dcl.fct.def.coroutine]/14). Without pads, an exception in any of them terminates.
+      if (coroutines.contains(fns[i].fn)) {
+        if (!irs[i].get().unwinds) {
+          if (irs[i].get().throws) unwinds[i] = aarch64::FrameUnwind::terminates;
+        } else if (fns[i].piece != 0) {
+          unwinds[i] = aarch64::FrameUnwind::through;
+        }
+      }
     }
   }
   // An arm64 Darwin frame irgen gave pads for every pending object lets an exception through

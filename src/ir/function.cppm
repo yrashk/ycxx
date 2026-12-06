@@ -85,8 +85,11 @@ export constexpr std::span<const TyKind> implicit_params(Op op, std::uint32_t su
     case Op::rethrow:
     case Op::resume: return unwind;
     case Op::coro__start:
+      if (succ == 2) return unwind;
+      return resumed;
     case Op::coro__suspend:
-    case Op::coro__transfer: return resumed;
+    case Op::coro__transfer:
+    case Op::coro__suspend_unwind: return resumed;
     default: return {};
   }
 }

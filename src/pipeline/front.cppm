@@ -1671,12 +1671,14 @@ void certify_handlers(sema::World& world, TranslationUnit& tu, FunctionDef& f, R
   f.handler_classes.erase(first, last);
 }
 
-// Whether a body has a try block or a rethrow ([except.pre], [expr.throw]/4).
+// Whether a body has a try block or a rethrow ([except.pre], [expr.throw]/4), or is a coroutine's,
+// whose replacement body has a handler that rethrows ([dcl.fct.def.coroutine]/5).
 bool handles_exceptions(const ast::Interners& ins, const FunctionDef& f) {
   bool found = false;
   auto visit = [&](this auto&& self, const ast::Red& node) -> void {
     if (found) return;
-    if (node.is<ast::TryBlock>() || (node.is<ast::Throw>() && node.get<ast::Throw>().operand.id == ast::NodeId::none)) {
+    if (node.is<ast::TryBlock>() || node.is<ast::CoroutineBody>() ||
+        (node.is<ast::Throw>() && node.get<ast::Throw>().operand.id == ast::NodeId::none)) {
       found = true;
       return;
     }

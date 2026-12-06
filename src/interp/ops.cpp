@@ -937,6 +937,7 @@ struct Ops {
   static Flow coro__start(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow coro__suspend(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow coro__transfer(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow coro__suspend_unwind(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow coro__end(M& m, Frame&, N n) { return m.unsupported(n); }
 };
 
