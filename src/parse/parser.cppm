@@ -8903,6 +8903,7 @@ public:
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
+  Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.
   Ex for_statement() {

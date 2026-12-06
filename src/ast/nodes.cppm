@@ -232,7 +232,7 @@ struct BuiltinCall {
   [[=indeterminately_sequenced]] ChildList args;
 };
 
-// GNU atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
+// Native atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
 enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence };
 struct AtomicCall {
   ExprInfo info;
