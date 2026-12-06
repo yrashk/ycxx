@@ -76,6 +76,10 @@ Generators and witnesses can use `target_triple()` and `host_triple()` in `args`
 
 ## Generators and host tools
 
+A generator must leave a separate regular file for each declared output. A failed collection
+names the required output and points to its filename in `build.ycxx` when it can locate the
+written value. If two declarations resolve to the same file, the diagnostic identifies both.
+
 A generator can take the executable output of a `cpp.host_executable` rule as an input. ycxx
 builds the tool for the host even when the app targets another platform.
 

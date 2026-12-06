@@ -21,6 +21,7 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime",
     "src/project_build/publication.cppm:434:42 error-result",
+    "src/project_build/action/action.cppm:352:14 error-result",
     "src/pipeline/executable.cppm:130:3 trace-error-callback",
     "src/trace/model.cppm:410:1 trace-json-encoder",
     "src/trace/model.cppm:730:9 trace-event-error",
@@ -1208,6 +1209,139 @@ inapplicable = { lsp = "The branch is part of the interactive browser's daemon r
 [[route]]
 name = "project.action.output_read.failure"
 anchors = ["src/project_build/action/action.cppm:356:61 direct-error-buffer", "src/project_build/action/action.cppm:357:7 direct-error-buffer"]
+
+[[route]]
+name = "project.generator.missing_required_output"
+anchors = ["src/project_build/action/action.cppm:282:28 error-result"]
+inapplicable = { lsp = "C++ editor diagnostics do not execute or collect project generator outputs." }
+
+[[route.verification]]
+commit = "edaebd9719f0aeff4e2ee38b515fa2426a70d3ba"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''executable, incremental = check_edit_sequence(ycxx, scope, env)''',
+    '''('missing', 'did not produce required output',''',
+    '''help: make the tool write to "outputs/wire.h" before returning successfully''',
+    '''line=8, output='wire.h')''',
+    '''assert event['span'] == {'file': 'build.ycxx', 'line': line, 'column': column,''',
+    '''assert event['errors'] == report, (event, report)''',
+    '''        check_wire_output_terminal(ycxx, scope, env, report)''',
+    '''assert report.rstrip() in '\n'.join(plain_lines(ansi.decode().splitlines())), ansi''',
+    '''assert browser.read_until(output_is_visible, timeout=15), plain_lines(browser.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.generator.nonregular_required_output"
+anchors = ["src/project_build/action/action.cppm:285:39 error-result"]
+inapplicable = { lsp = "Only a project build attempts to collect the files produced by its generator." }
+
+[[route.verification]]
+commit = "edaebd9719f0aeff4e2ee38b515fa2426a70d3ba"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''executable, incremental = check_edit_sequence(ycxx, scope, env)''',
+    '''('directory', 'could not collect required output',''',
+    '''note: action output is not a regular file: wire.h''',
+    '''help: make the tool write a regular file at "outputs/wire.h"''',
+    '''line=8, output='wire.h')''',
+    '''assert event['errors'] == report, (event, report)''',
+    '''        check_wire_output_terminal(ycxx, scope, env, report)''',
+    '''assert report.rstrip() in '\n'.join(plain_lines(ansi.decode().splitlines())), ansi''',
+    '''assert browser.read_until(output_is_visible, timeout=15), plain_lines(browser.last_frame())''',
+    '''assert r'note: action output is not a regular file: wire\u{a}.h' in report, report''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.generator.aliased_required_outputs"
+anchors = ["src/project_build/action/action.cppm:352:14 error-result"]
+inapplicable = { lsp = "Only the build collects generator outputs and compares their file identities." }
+
+[[route.verification]]
+commit = "edaebd9719f0aeff4e2ee38b515fa2426a70d3ba"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''executable, incremental = check_edit_sequence(ycxx, scope, env)''',
+    '''('alias', 'could not collect required output',''',
+    '''note: the same file also supplies output \'source\' ("wire.cc")''',
+    '''f'  8 | {WIRE_OUTPUTS}\n    | {other_output_marker}\n',''',
+    '''        check_wire_output_terminal(ycxx, scope, env, report)''',
+    '''assert report.rstrip() in '\n'.join(plain_lines(ansi.decode().splitlines())), ansi''',
+    '''assert browser.read_until(output_is_visible, timeout=15), plain_lines(browser.last_frame())''',
+    '''    check_wire_output_escaping(ycxx, scope, env)''',
+    '''assert r"note: the same file also supplies output 'first\u{a}output' (" in report, report''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "edaebd9719f0aeff4e2ee38b515fa2426a70d3ba"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''watch.build('generator writes two names for one file', succeeds=False)''',
+    '''note: the same file also supplies output \'source\' ("wire.cc")''',
+    '''line=6, output='wire.h')''',
+    '''assert str(scope / 'schema.txt') in watched and executable.read_bytes() == previous, watched''',
+    '''watch.build('recover after generator failure')''',
+]
+surfaces = ["json"]
+
+[[route]]
+name = "project.generator.rule_missing_required_output"
+anchors = ["src/project_build/action/action.cppm:282:28 error-result"]
+inapplicable = { lsp = "The editor does not execute generator actions emitted by rule packages." }
+
+[[route.verification]]
+commit = "4494ccf2f7e4c3a60bd0cff8568f5eab19819769"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''            check_package(ycxx, scope, env, compiler)''',
+    '''('missing-output', 'exit 0', 'did not produce required output',''',
+    '''help: make the tool write to "outputs/wire.side" before returning successfully''',
+    '''assert action['errors'] == report and 'span' not in action, action''',
+    '''assert cached['diagnostics'] == [report] and cached_action['errors'] == report, (cached, cached_action)''',
+    '''assert 'span' not in cached_action and not event_keys(cached_events, 'RuleWorker'), cached_events''',
+    '''check_wire_output_terminal(ycxx, scope, env, report, has_source=False)''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.generator.rule_nonregular_required_output"
+anchors = ["src/project_build/action/action.cppm:285:39 error-result"]
+inapplicable = { lsp = "Rule-emitted generator files are collected only during a project build." }
+
+[[route.verification]]
+commit = "4494ccf2f7e4c3a60bd0cff8568f5eab19819769"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''            check_package(ycxx, scope, env, compiler)''',
+    '''('directory-output', '/bin/mkdir "$2"', 'could not collect required output',''',
+    '''help: make the tool write a regular file at "outputs/wire.side"''',
+    '''assert action['errors'] == report and 'span' not in action, action''',
+    '''assert cached['diagnostics'] == [report] and cached_action['errors'] == report, (cached, cached_action)''',
+    '''assert 'span' not in cached_action and not event_keys(cached_events, 'RuleWorker'), cached_events''',
+    '''check_wire_output_terminal(ycxx, scope, env, report, has_source=False)''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.generator.rule_aliased_required_outputs"
+anchors = ["src/project_build/action/action.cppm:352:14 error-result"]
+inapplicable = { lsp = "Rule-emitted generator files are compared only during a project build." }
+
+[[route.verification]]
+commit = "4494ccf2f7e4c3a60bd0cff8568f5eab19819769"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''            check_package(ycxx, scope, env, compiler)''',
+    '''('alias-output', '/bin/ln "$1" "$2"', 'could not collect required output',''',
+    '''note: the same file also supplies output \'source\' ("wire.cc")\n''',
+    '''assert action['errors'] == report and 'span' not in action, action''',
+    '''assert cached['diagnostics'] == [report] and cached_action['errors'] == report, (cached, cached_action)''',
+    '''assert 'span' not in cached_action and not event_keys(cached_events, 'RuleWorker'), cached_events''',
+    '''check_wire_output_terminal(ycxx, scope, env, report, has_source=False)''',
+]
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "project.rule_witness.timeout"
