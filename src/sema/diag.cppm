@@ -618,6 +618,7 @@ enum class Diag : std::uint32_t {
   instantiated_here [[=message{Severity::error, "instantiation of '{0:n}' required here"}]],
   instantiation_sites_omitted [[=message{Severity::error, "{0} intermediate instantiation sites omitted"}]],
   constant_failure_location [[=message{Severity::error, "constant evaluation failed here"}]],
+  constraint_integer_binding [[=message{Severity::error, "this specialization supplies {0:n} = {1:i}"}]],
 
   // [dcl.attr.unused]
   unused_label [[=message{Severity::warning, "unused label '{0:n}'", lex::Warning::unused_label}]],
@@ -636,6 +637,7 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
+    case Diag::constraints_not_satisfied: return {"constraint.unsatisfied", "temp.constr"};
     case Diag::float_literal_out_of_range: return {"literal.float_overflow", "lex.fcon"};
     case Diag::float_literal_underflow_gcc:
     case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};

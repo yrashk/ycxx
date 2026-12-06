@@ -789,7 +789,9 @@ public:
     // while the surrounding grammar is deciding how to use it.
     bool constraint_failed = false;
     const bool replay_partial_alias = namespace_alias_type || replayed_member_alias_type || s_->replaying_alias_type_arguments;
-    auto type = s_->class_template_id(tmpl, args, at, /*directly_named=*/true,
+    // A split >> still points at the shared token. Omit it from the excerpt's range so the
+    // enclosing template's closing character is left outside the highlight.
+    auto type = s_->class_template_id(tmpl, args, at, pos(), /*directly_named=*/true,
                                       alias_constraints_enabled_ ? &constraint_failed : nullptr, replay_partial_alias,
                                       /*record_spelling=*/!in_template_id_lookahead_);
     if (type && defer_alias && !in_template_id_lookahead_)

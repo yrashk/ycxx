@@ -742,7 +742,9 @@ auto Sema::canonical_clang_class_argument(TemplateArg arg) -> TemplateArg {
   return arg;
 }
 
-auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at, bool directly_named, bool* alias_constraint_failed, bool replay_partial_alias, bool record_spelling) -> std::optional<QualType> {
+auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at,
+                             std::optional<u32> written_end, bool directly_named, bool* alias_constraint_failed,
+                             bool replay_partial_alias, bool record_spelling) -> std::optional<QualType> {
   // `cpv<Vs...>` for `template <class F, class... Vs>`: a pack expansion for a parameter that is
   // not a pack. The specialization keeps the arguments as written until substitution matches
   // them to the parameters ([temp.arg.general]/4, [temp.variadic]/5, #2577).
@@ -795,8 +797,34 @@ auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const Template
         return (arg.kind == ast::TemplateArgKind::type || arg.kind == ast::TemplateArgKind::value) && !dependent(arg);
       })) {
     const auto before = diag_count();
-    if (!constraints_satisfied(tmpl, *full)) {
-      if (!has_error_since(before)) diag(at, Diag::constraints_not_satisfied, w_->entities.rec(tmpl.entity).name);
+    ConstId checked = ConstId::none;
+    if (!constraints_satisfied(tmpl, *full, &checked)) {
+      if (!has_error_since(before)) {
+        const auto location = diagnostic_location(at);
+        engine::Diagnostic diagnostic{location, diag_id(Diag::constraints_not_satisfied),
+                                      {arg(w_->entities.rec(tmpl.entity).name)}};
+        if (written_end && *written_end > at)
+          diagnostic.range = engine::DiagnosticRange{location, *written_end - at};
+        if (checked != ConstId::none) {
+          const auto evidence = q_->constraint_failure(checked);
+          diagnostic.notes.append_range(evidence);
+          if (!evidence.empty()) {
+            const auto binding_site = diagnostic.range.value_or(engine::DiagnosticRange{location, 1});
+            const auto parameters = ins().seqs.elements(tmpl.template_params);
+            unsigned bindings_left = 3;
+            for (const auto& [parameter, argument] : std::views::zip(parameters, *full)) {
+              if (parameter.name == no_name() || argument.kind != ast::TemplateArgKind::value ||
+                  !ins().values.is<ast::VInt>(argument.value) ||
+                  !types().builtin_of(ins().values.get<ast::VInt>(argument.value).type))
+                continue;
+              diagnostic.notes.push_back({binding_site, diag_id(Diag::constraint_integer_binding),
+                                          {arg(parameter.name), arg(argument.value)}});
+              if (--bindings_left == 0) break;
+            }
+          }
+        }
+        emit_diagnostic(std::move(diagnostic));
+      }
       return std::nullopt;
     }
   }
@@ -3501,7 +3529,7 @@ auto Sema::template_param_id(const ast::TemplateParamSema& p, std::span<const Te
     if (a->templ != EntityId::none) {
       auto d = q_->template_decl(a->templ);
       if (!d) return std::nullopt;
-      return class_template_id(*d, t.flatten(*full), at, /*directly_named=*/false);
+      return class_template_id(*d, t.flatten(*full), at, std::nullopt, /*directly_named=*/false);
     }
     TypeRec r = types().rec(a->type);
     // Bound to `Q::template M` with Q dependent: `typename Q::template M<args>`.
