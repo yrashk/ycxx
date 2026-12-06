@@ -57,6 +57,8 @@ call ordinary free functions, including definitions in separately compiled objec
 or active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and `OMP_MAX_ACTIVE_LEVELS`.
 The same mode supports combined `parallel for` with static scheduling and an optional integer
 addition reduction. A positive decimal chunk size selects cyclic distribution of chunks.
+Use `#pragma omp masked` to select the current team's primary thread, or `filter(1)` to select
+rank 1 when it exists. The supported filters are signed decimal `int` values.
 [Experimental host coverage](../design/openmp-host-coverage.md)
 
 ## Functions, overloading and lookup

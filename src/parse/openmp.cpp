@@ -19,6 +19,24 @@ std::optional<u32> positive_decimal(std::string_view text) {
   return static_cast<u32>(value);
 }
 
+std::optional<int> masked_filter(std::span<const pp::OpenMpToken> clauses) {
+  if (clauses.empty()) return 0;
+  if ((clauses.size() != 4 && clauses.size() != 5) || clauses.front().spelling != "filter" ||
+      clauses[1].kind != Tk::l_paren || clauses.back().kind != Tk::r_paren) return std::nullopt;
+  const bool negative = clauses.size() == 5 && clauses[2].kind == Tk::minus;
+  if (clauses.size() == 5 && !negative && clauses[2].kind != Tk::plus) return std::nullopt;
+  const std::string_view digits = clauses[clauses.size() - 2].spelling;
+  if (digits.empty() || digits.front() < '0' || digits.front() > '9' ||
+      (digits.size() > 1 && digits.front() == '0')) return std::nullopt;
+  std::int64_t magnitude;
+  const auto end = digits.data() + digits.size();
+  const auto parsed = std::from_chars(digits.data(), end, magnitude);
+  if (parsed.ec != std::errc{} || parsed.ptr != end) return std::nullopt;
+  const auto rank = negative ? -magnitude : magnitude;
+  if (rank < std::numeric_limits<int>::min() || rank > std::numeric_limits<int>::max()) return std::nullopt;
+  return static_cast<int>(rank);
+}
+
 }  // namespace
 
 void Parser::diagnose_openmp_attributes(u32 begin, u32 end) {
@@ -58,20 +76,32 @@ std::optional<u32> Parser::openmp_local_ref(NodeId id) {
 
 ast::SeqId<u32> Parser::openmp_shared(NodeId root, u32 offset, std::optional<u32> first_local,
                                     std::optional<OpenMpLoopLocals> loop, std::span<const u32> private_locals,
-                                    bool single, std::optional<NameId> critical) {
+                                    OpenMpRegion region, std::optional<NameId> critical) {
   std::set<u32> shared;
+  const bool restrict_team = loop || region == OpenMpRegion::single || critical;
+  const bool restrict_masked = (loop || region == OpenMpRegion::single) &&
+                               s_->compatibility() != ast::Compatibility::spec;
   const auto writes_loop_input = [&](NodeId operand) {
     if (!loop) return false;
     const auto index = openmp_local_ref(operand);
     return index && (*index == loop->induction || index == loop->bound);
   };
   auto check = [&](this auto&& walk, const ast::Red& node) -> void {
-    if ((loop || single || critical) && node.is<ast::OpenMpBarrier>()) {
+    if (region == OpenMpRegion::masked && (node.is<ast::OpenMpBarrier>() ||
+        node.is<ast::OpenMpWorkshare>() || node.is<ast::OpenMpSingle>())) {
+      s_->diag(node.offset(), Diag::openmp_masked_team_nesting);
+      return;
+    }
+    if (restrict_team && node.is<ast::OpenMpBarrier>()) {
       s_->diag(node.offset(), Diag::openmp_barrier_nesting);
       return;
     }
-    if ((loop || single || critical) && (node.is<ast::OpenMpWorkshare>() || node.is<ast::OpenMpSingle>())) {
+    if (restrict_team && (node.is<ast::OpenMpWorkshare>() || node.is<ast::OpenMpSingle>())) {
       s_->diag(node.offset(), Diag::openmp_workshare_nesting);
+      return;
+    }
+    if (restrict_masked && node.is<ast::OpenMpMasked>()) {
+      s_->diag(node.offset(), Diag::openmp_masked_nesting);
       return;
     }
     if (critical && node.is<ast::OpenMpCritical>() && node.get<ast::OpenMpCritical>().name == *critical) {
@@ -286,10 +316,33 @@ Ex Parser::openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> c
     s_->diag(begin, Diag::openmp_single_body);
     return body;
   }
-  openmp_shared(root, body.begin, std::nullopt, std::nullopt, {}, /*single=*/true);
+  openmp_shared(root, body.begin, std::nullopt, std::nullopt, {}, OpenMpRegion::single);
   const auto rank = openmp_runtime_entity("omp_get_thread_num", sema::Builtin::int_);
   const auto barrier = nowait ? EntityId::none : openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
   return s_->node(ast::OpenMpSingle{{builder.adopt(root), body.begin - begin}, rank, barrier}, begin, pos());
+}
+
+Ex Parser::openmp_masked_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  if (is(Tk::r_brace) || is(Tk::eof)) {
+    s_->diag(begin, Diag::openmp_masked_body);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  const auto filter = masked_filter(clauses);
+  if (!filter || !s_->openmp_function()) {
+    s_->diag(begin, !filter ? Diag::openmp_masked_clause : Diag::openmp_context);
+    return substatement();
+  }
+  const auto body = substatement();
+  if (!body.ok()) return body;
+  auto& builder = s_->builder();
+  const auto root = builder.commit(body.id);
+  if (!openmp_has_structured_body(root)) {
+    s_->diag(begin, Diag::openmp_masked_body);
+    return body;
+  }
+  openmp_shared(root, body.begin, std::nullopt, std::nullopt, {}, OpenMpRegion::masked);
+  const auto rank = openmp_runtime_entity("omp_get_thread_num", sema::Builtin::int_);
+  return s_->node(ast::OpenMpMasked{{builder.adopt(root), body.begin - begin}, rank, *filter}, begin, pos());
 }
 
 std::optional<u64> Parser::openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses) {
@@ -445,7 +498,7 @@ Ex Parser::openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken>
     return body;
   }
   const auto id = s_->ins().names.intern(name);
-  openmp_shared(root, body.begin, std::nullopt, std::nullopt, {}, /*single=*/false, id);
+  openmp_shared(root, body.begin, std::nullopt, std::nullopt, {}, OpenMpRegion::ordinary, id);
   const auto char_type = s_->types().add_cv(s_->builtin(sema::Builtin::char_), ast::Cv::const_);
   const QualType name_params[] = {s_->types().pointer(char_type)};
   const auto void_type = s_->builtin(sema::Builtin::void_);
@@ -477,6 +530,7 @@ Ex Parser::openmp_statement() {
   };
   if (word("barrier")) return openmp_barrier_statement(begin, next < directive.size());
   if (word("single")) return openmp_single_statement(begin, std::span(directive).subspan(next));
+  if (word("masked")) return openmp_masked_statement(begin, std::span(directive).subspan(next));
   if (word("atomic")) return openmp_atomic_statement(begin, std::span(directive).subspan(next));
   if (word("critical")) return openmp_critical_statement(begin, std::span(directive).subspan(next));
   const bool combined = word("parallel");

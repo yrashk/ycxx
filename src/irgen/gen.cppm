@@ -1500,6 +1500,11 @@ class Gen {
     } else if (is<ast::OpenMpSingle>(a)) {
       if constexpr (!F::evaluating_constants) openmp_single(a);
       else unsupported(a, "an OpenMP single region outside native compilation");
+    } else if (is<ast::OpenMpMasked>(a)) {
+      if constexpr (!F::evaluating_constants) {
+        const auto masked = get<ast::OpenMpMasked>(a);
+        openmp_selected_thread(child(a, masked.body), masked.rank, masked.filter);
+      } else unsupported(a, "an OpenMP masked region outside native compilation");
     } else if (is<ast::OpenMpCritical>(a)) {
       if constexpr (!F::evaluating_constants) openmp_critical(a);
       else unsupported(a, "an OpenMP critical region outside native compilation");
@@ -2556,20 +2561,24 @@ class Gen {
       call_fn(directive.barrier, integer, {}, ImplicitObject::none, true);
   }
 
-  void openmp_single(At a) {
-    const auto single = get<ast::OpenMpSingle>(a);
+  void openmp_selected_thread(At statement, ast::EntityId rank_query, int filter) {
     const auto integer = facts_.int_type();
-    const auto rank = *call_fn(single.rank, integer, {});
-    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, int_constant(integer, 0)},
+    const auto rank = *call_fn(rank_query, integer, {});
+    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, int_constant(integer, filter)},
                                {std::to_underlying(ir::Pred::eq)});
     const auto body = new_block(), join = new_block();
     cond_br(selected, edge(body), edge(join));
     enter(body);
-    substmt(child(a, single.body));
+    substmt(statement);
     if (live_) br(join);
     enter(join);
+  }
+
+  void openmp_single(At a) {
+    const auto single = get<ast::OpenMpSingle>(a);
+    openmp_selected_thread(child(a, single.body), single.rank, 0);
     if (single.barrier != ast::EntityId::none)
-      call_fn(single.barrier, integer, {}, ImplicitObject::none, true);
+      call_fn(single.barrier, facts_.int_type(), {}, ImplicitObject::none, true);
   }
 
   void openmp_critical(At a) {

@@ -4022,3 +4022,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Probe the equivalent nested spelling separately when an oracle rejects the combined
   spelling.
   - Learned on #2794.
+
+- **A rank filter does not add a synchronization point.** Use separate release/acquire
+  handshakes to show that a peer can reach the construct after the selected thread has
+  entered and can leave while the selected thread is still executing its body.
+  - Learned on #2797.
