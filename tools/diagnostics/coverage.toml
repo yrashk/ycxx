@@ -205,7 +205,6 @@ surfaces = ["terminal", "lsp", "json", "interactive"]
 name = "pp.include.unavailable.preprocess_only"
 anchors = ["src/pp/unit.cppm:2131:25 catalog-use"]
 inapplicable = { lsp = "The editor requests syntax diagnostics, without writing preprocessed output." }
-# The final JSON report is verified. Selecting a report in the standalone interactive viewer is #2885.
 
 [[route.verification]]
 commit = "6eb04b7a79459003160d29ab0fe6029848df13cc"
@@ -219,9 +218,97 @@ assertions = [
 ]
 surfaces = ["terminal", "json"]
 
+[[route.verification]]
+commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
+regression = "tests/daemon/macro_diagnostics.py"
+assertions = [
+    "assert preprocess['kind'] == 'Preprocess' and preprocess['key'] == name, preprocess",
+    "assert preprocess['errors'] == final['diagnostics'], preprocess",
+    "for trace_flags, owner in ((flags, 'Pp'), (preprocess_flags, 'Preprocess')):",
+    "and f'{line} | {line_text}' in visible",
+    "f'\\x1b[1;31m{headline}\\x1b[0m' in row",
+    "f'\\x1b[1;31m{caret}\\x1b[0m' in row",
+    "f'\\x1b[1;32mhelp: {help_text}\\x1b[0m' in row",
+]
+surfaces = ["json", "interactive"]
+
 [[inapplicable]]
 anchors = ["src/pp/unit.cppm:2146:25 catalog-use"]
 reason = "Every successful resolve checks Files::exists, which calls and caches the same Files::content lookup. The synchronous include operation cannot invalidate that generation between resolution and reading the same file ID."
+
+[[route]]
+name = "pp.directive.preprocess_only.error"
+anchors = ["src/lex/diag.cppm:117:3 LexDiag-error", "src/pp/unit.cppm:1214:31 catalog-use"]
+inapplicable = { lsp = "The editor requests syntax checking. These surface checks use standalone preprocessing." }
+
+[[route.verification]]
+commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
+regression = "tests/daemon/macro_diagnostics.py"
+assertions = [
+    "failed_sources = [(errors, readable[2].decode()), (missing, absent[2].decode())]",
+    "'2 | #error first failure', '3 | #error second failure'",
+    "assert status == 1 and b'\\x1b[1;31merror\\x1b[0m' in report, report",
+    "assert all(o['kind'] == 'Preprocess' and o['outcome'] == 'failed' for o in owners), owners",
+    "assert [(o['key'], o['errors']) for o in owners] == expected, owners",
+    "assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())",
+    "f'\\x1b[1;31m{wanted}\\x1b[0m' in row",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "pp.directive.preprocess_only.warning"
+anchors = ["src/lex/diag.cppm:118:3 LexDiag-warning", "src/pp/unit.cppm:1214:63 catalog-use"]
+inapplicable = { lsp = "The editor requests syntax checking. These surface checks use standalone preprocessing." }
+
+[[route.verification]]
+commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
+regression = "tests/daemon/macro_diagnostics.py"
+assertions = [
+    "warning = check_json([*flags, warnings], 0, [])",
+    "assert traced[:2] == reference[:2] and final['exit_status'] == status, final",
+    "assert trace.read_until(lambda out: b'the build has ended' in out and b'0 events' in out, timeout=15)",
+    "assert restored and b'\\x1b[1;33mwarning\\x1b[0m: configuration notice' in output, output",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "pp.directive.preprocess_only.promoted_warning"
+anchors = ["src/lex/diag.cppm:118:3 LexDiag-warning", "src/pp/unit.cppm:1214:63 catalog-use"]
+inapplicable = { lsp = "The editor requests syntax checking. These surface checks use standalone preprocessing." }
+
+[[route.verification]]
+commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
+regression = "tests/daemon/macro_diagnostics.py"
+assertions = [
+    "(warnings, ('-Werror',),",
+    "assert check_json([*flags, '-Werror', warnings], 1, [(warnings, promoted)])[1] == warning[1]",
+    "assert status == 1 and b'\\x1b[1;31merror\\x1b[0m' in report, report",
+    "assert all(o['kind'] == 'Preprocess' and o['outcome'] == 'failed' for o in owners), owners",
+    "assert [(o['key'], o['errors']) for o in owners] == expected, owners",
+    "assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())",
+    "f'\\x1b[1;31m{wanted}\\x1b[0m' in row",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "driver.preprocess_only.unreadable_input"
+anchors = ["src/pipeline/diagnostics.cpp:74:3 placed-message"]
+inapplicable = { lsp = "The editor requests syntax checking. These surface checks use standalone preprocessing." }
+
+[[route.verification]]
+commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
+regression = "tests/daemon/macro_diagnostics.py"
+assertions = [
+    "(missing, (), (f\"ycxx: error: cannot read '{missing}'\",), ())",
+    "if origin['key'] == missing:",
+    "assert 'span' not in origin, origin",
+    "assert status == 1 and b'\\x1b[1;31merror\\x1b[0m' in report, report",
+    "assert all(o['kind'] == 'Preprocess' and o['outcome'] == 'failed' for o in owners), owners",
+    "assert [(o['key'], o['errors']) for o in owners] == expected, owners",
+    "assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())",
+    "f'\\x1b[1;31m{wanted}\\x1b[0m' in row",
+]
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "pp.pragma_once_in_main.directive.preprocess"
@@ -235,16 +322,17 @@ assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert status 
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
 regression = "tests/daemon/diagnostics.py"
-assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert result['diagnostics'] == expected_error and not any(record.get('error_here') for record in records), records"]
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert preprocess['kind'] == 'Preprocess' and preprocess['key'] == name, preprocess", "assert preprocess['errors'] == result['diagnostics'] == expected_error, (preprocess, result)"]
 surfaces = ["json"]
 
 [[route.verification]]
-commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
 regression = "tests/daemon/diagnostics.py"
-assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report"]
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report", "owner = 'Preprocess' if front == '-E' else 'TuFront'", "assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())"]
 surfaces = ["interactive"]
+
 
 [[route]]
 name = "pp.pragma_once_in_main.directive.syntax"
@@ -286,16 +374,17 @@ assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert sta
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
 regression = "tests/daemon/diagnostics.py"
-assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert result['diagnostics'] == expected_error and not any(record.get('error_here') for record in records), records"]
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert preprocess['kind'] == 'Preprocess' and preprocess['key'] == name, preprocess", "assert preprocess['errors'] == result['diagnostics'] == expected_error, (preprocess, result)"]
 surfaces = ["json"]
 
 [[route.verification]]
-commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
 regression = "tests/daemon/diagnostics.py"
-assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report"]
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report", "owner = 'Preprocess' if front == '-E' else 'TuFront'", "assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())"]
 surfaces = ["interactive"]
+
 
 [[route]]
 name = "pp.pragma_once_in_main.operator.syntax"
@@ -337,16 +426,17 @@ assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0,
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
 regression = "tests/daemon/diagnostics.py"
-assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert result['diagnostics'] == expected_error and not any(record.get('error_here') for record in records), records"]
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert preprocess['kind'] == 'Preprocess' and preprocess['key'] == name, preprocess", "assert preprocess['errors'] == result['diagnostics'] == expected_error, (preprocess, result)"]
 surfaces = ["json"]
 
 [[route.verification]]
-commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
 regression = "tests/daemon/diagnostics.py"
-assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report"]
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report", "owner = 'Preprocess' if front == '-E' else 'TuFront'", "assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())"]
 surfaces = ["interactive"]
+
 
 [[route]]
 name = "pp.pragma_once_in_main.operator_from_macro.syntax"
