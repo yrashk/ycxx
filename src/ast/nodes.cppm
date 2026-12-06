@@ -547,6 +547,7 @@ struct OpenMpFor {
   Child body;
   SeqId<u32> shared;
   EntityId worker;
+  u32 threads;  // Zero uses the runtime's default request.
 };
 
 struct OpenMpWorkshare {
