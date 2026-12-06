@@ -3332,6 +3332,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
   - Learned on #2587.
 
+- **Qualified destruction combines type lookup and direct dispatch.** In [basic.lookup.qual],
+  the type in `C::I::~I()` is looked up in `C`, and the terminal name in `I1::~I2()` takes
+  type-only unqualified lookup.
+  - Do: use a base subobject with a distinct address to observe the receiver adjustment, and
+    compare its qualified destructor call with ordinary virtual destruction.
+  - Learned on #2121.
+
 - **A portable guard's compile-time assertion needs its own explanation.** A variant's
   `noexcept(T(...))` checks both constructing the temporary and destroying it.
   - Do: name the selected alternative and both obligations. Test throwing construction,

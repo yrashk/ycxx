@@ -2833,15 +2833,16 @@ public:
     });
   }
   std::vector<ast::DeclSema> qualifier_decls(ast::NameId name, std::optional<EntityId> ns,
-                                            std::span<const EntityId> directives) override {
+                                            std::span<const EntityId> directives, bool type_only) override {
     const auto spelling = p_->world().ins.names.spelling(name);
     const auto item = namespace_lookup_item();
     const auto self = namespace_lookup_includes_item();
     std::vector<std::string> paths;
     for (EntityId directive : directives) paths.push_back(p_->namespace_path(directive));
     const auto& scope = initializer_source ? p_->ns_of(initializer_source->item) : from;
-    const auto ids = ns ? p_->qualified_decls(spelling, p_->namespace_path(*ns), item, self, Program::LookupNames::qualifiers)
-                        : p_->visible_decls(spelling, item, self, scope, paths, Program::LookupNames::qualifiers);
+    const auto names = type_only ? Program::LookupNames::types : Program::LookupNames::qualifiers;
+    const auto ids = ns ? p_->qualified_decls(spelling, p_->namespace_path(*ns), item, self, names)
+                        : p_->visible_decls(spelling, item, self, scope, paths, names);
     std::vector<ast::DeclSema> declarations;
     for (DeclId id : ids)
       if (auto d = p_->decl_sema(id)) declarations.push_back(*d);
@@ -4296,8 +4297,8 @@ public:
     return at_.visible_decls(name, directives, immediate_call);
   }
   std::vector<ast::DeclSema> qualifier_decls(ast::NameId name, std::optional<EntityId> ns,
-                                            std::span<const EntityId> directives) override {
-    return at_.qualifier_decls(name, ns, directives);
+                                            std::span<const EntityId> directives, bool type_only) override {
+    return at_.qualifier_decls(name, ns, directives, type_only);
   }
   std::optional<EntityId> namespace_named(ast::NameId name, std::span<const EntityId> directives = {}) override {
     return at_.namespace_named(name, directives);
