@@ -3878,3 +3878,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   A one-line assertion reproduced the same parser failure without OpenMP. Keep assertions active
   in the resulting libc fixture.
   - Learned on #1913.
+
+- **Wait for the watched file before making a watch test's first edit.** The trace window can
+  show its watch title before the first request has installed its file list. Wait for the
+  successful request to list the relevant path, then edit it to test the next request.
+  - Learned on #2914.

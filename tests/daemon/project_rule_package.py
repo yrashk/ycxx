@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 from project_build import check_program, env_for, run_client, terminal_build, traced_build, tu_outcomes
-from project_build_watch import Watch, replace_source
+from project_build_watch import Watch, check_imported_manifest_watch, replace_source
 from runtime_dir import runtime_root
 from trace_tui import Tui, plain_lines
 
@@ -295,6 +295,8 @@ def check_malformed_package(ycxx, scope, env, executable):
     pid = daemon_pid(ycxx, scope, env)
     manifest = scope / PACKAGE / 'build.ycxx'
     valid = manifest.read_bytes()
+    output_line = b'    outputs = { plugin = "rules.so" }\n'
+    duplicate_package = valid.replace(output_line, output_line + b'    outputs = {}\n')
     previous = executable.read_bytes()
     try:
         manifest.write_text('cpp.executable "rules" { sources = ["rules.cc"] }\n', encoding='utf-8')
@@ -332,13 +334,12 @@ def check_malformed_package(ycxx, scope, env, executable):
             assert any(event.get('kind') == 'ProjectPlan' and event.get('errors') == expected
                        for event in events), events
             restored = scope / '.ycxx' / 'restore-package-manifest'
-            output_line = b'    outputs = { plugin = "rules.so" }\n'
             restored.write_bytes(valid.replace(output_line, output_line.replace(b'outputs', b'ouptuts') + output_line))
             restored.replace(manifest)
             summary, _, _ = watch.build('watch removes stale package suggestion', succeeds=False)
             assert expected.removesuffix("help: did you mean 'outputs'?\n") in summary['diagnostics'], summary
 
-            restored.write_bytes(valid.replace(output_line, output_line + b'    outputs = {}\n'))
+            restored.write_bytes(duplicate_package)
             restored.replace(manifest)
             summary, events, watched = watch.build('watch duplicate field in package source', succeeds=False)
             duplicate = (
@@ -399,6 +400,9 @@ def check_malformed_package(ycxx, scope, env, executable):
             watch.close()
     finally:
         manifest.write_bytes(valid)
+
+    check_imported_manifest_watch(ycxx, scope, env, f'{PACKAGE}/build.ycxx', duplicate_package.decode(), 8,
+                                  f"while planning rule package '{PACKAGE}/rules' required by rule 'app'")
 
     workspace_manifest = scope / 'build.ycxx'
     workspace_definition = workspace_manifest.read_text(encoding='utf-8')
