@@ -357,6 +357,7 @@ enum class Diag : std::uint32_t {
   bind_to_lvalue [[=message{Severity::error, "an rvalue reference to '{0:t}' cannot bind to an lvalue"}]],
   bind_to_rvalue [[=message{Severity::error, "a non-const lvalue reference to '{0:t}' cannot bind to a temporary"}]],
   reference_member_temporary [[=message{Severity::error, "a reference member cannot bind to a temporary in a constructor"}]],
+  return_reference_temporary [[=message{Severity::error, "a returned reference cannot bind to a temporary expression"}]],
   bind_drops_qualifiers [[=message{Severity::error, "binding a reference to '{1:t}' to a value of type '{0:t}' drops qualifiers"}]],
   overload_address [[=message{Severity::error, "the address of the overloaded function '{0:n}' needs a target type"}]],
   immediate_address [[=message{Severity::error, "the address of immediate function '{0:n}' is outside an immediate invocation or context"}]],
@@ -608,6 +609,10 @@ enum class Diag : std::uint32_t {
   instantiated_here [[=message{Severity::error, "instantiation of '{0:n}' required here"}]],
   instantiation_sites_omitted [[=message{Severity::error, "{0} intermediate instantiation sites omitted"}]],
   constant_failure_location [[=message{Severity::error, "constant evaluation failed here"}]],
+
+  // [dcl.attr.unused]
+  unused_label [[=message{Severity::warning, "unused label '{0:n}'", lex::Warning::unused_label}]],
+  unused_local [[=message{Severity::warning, "unused variable '{0:n}'", lex::Warning::unused_variable}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
@@ -672,6 +677,13 @@ constexpr message message_of(Diag d) {
     if (d == [:e:]) m = std::meta::extract<message>(std::meta::annotations_of_with_type(e, ^^message)[0]);
   }
   return m;
+}
+
+inline bool no_errors(std::span<const engine::Diagnostic> diagnostics) {
+  return std::ranges::none_of(diagnostics, [](const engine::Diagnostic& d) {
+    const auto kind = sema_diag_of(d.id);
+    return !kind || message_of(*kind).severity == Severity::error;
+  });
 }
 
 // Whether a diagnostic is a limit of ycxx's rather than of the program: something not supported

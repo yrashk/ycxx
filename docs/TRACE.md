@@ -105,12 +105,13 @@ as it was read.
 
 - `{"exit_status":…,"diagnostics":…}`: the compile's exit status and its diagnostics.
 - `{"error":…}`: the compile did not happen.
+- `{"warning":…}` carries a launcher warning such as an invalid environment setting.
 - `{"restart":…}`: the build is traced again from the start (a lost daemon, the in-process
   fallback); what came before belongs to the abandoned run.
 - `{"build":n,"label":…}`, `{"watching":[…]}`: with `--watch`, a build starts; the files it waits on.
 - `{"watching":…,"pid":…}`, `{"request":n,"label":…}`, `{"ended":…}`: with `ctl trace`, the
   attached daemon, each request's start, and the end of the watch.
-- `{"note":…}`: a line of text.
+- `{"note":…}` carries an informational line such as a verbose daemon reply.
 
 The JSON is written as subtrees complete, as ever: a live trace (#939) is the browser's only.
 

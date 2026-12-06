@@ -2500,6 +2500,12 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   An rvalue reference rejects an lvalue only of a reference-related type ([dcl.init.ref]/5.4.4).
   An lvalue of another type converts to a temporary that it binds to (/5.4.1, /5.4.2), in
   initialization and in implicit conversion sequences alike (#2129).
+  From a class not reference-related to the referred-to type, the conversion function
+  [over.match.ref] selects binds the reference to its reference-compatible result: to an lvalue
+  first (/5.1.2), else, for an rvalue or const lvalue reference, to an xvalue or materialized
+  prvalue (/5.3.2), with no copy of an lvalue or xvalue result. Arguments rank the same binding as a
+  user-defined conversion (`Sema::bind_through_conversion`, #2352). Tests:
+  `tests/own/reference-binding/conversion-function-*`.
 - **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
   `constructor_ics` ranks the converting constructors of an ordinary class without constructor
   templates. For a class template specialization, or a class with constructor templates, a

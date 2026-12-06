@@ -418,6 +418,134 @@ regression = "tests/daemon/trace_tui.py"
 assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
 surfaces = ["interactive"]
 
+[[route]]
+name = "project.manifest.authored.build.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "Workspace manifests use project commands and are outside the compiler's C++ editor diagnostic protocol." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''check_views(expected)'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''summary, events = traced_build(ycxx, scope, env, 'duplicate manifest field', succeeds=False)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''assert terminal.read_until(displays_notes, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.manifest.authored.watch.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "The build watcher is a project command and does not send compiler diagnostics to editor clients." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build_watch.py"
+assertion = '''assert ("error: duplicate field 'deps'" in diagnostic and 'note: first assignment' in diagnostic'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.manifest.authored.inspection.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest", "src/project_build/inspection.cppm:243:12 error-result"]
+inapplicable = { lsp = "Manifest inspection presents its output through the project CLI.", interactive = "The show and target catalog commands have no interactive engine trace." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''check_views(expected)'''
+surfaces = ["terminal", "json"]
+
+[[route]]
+name = "project.manifest.authored.build.string_control_character"
+anchors = ["src/project_build/manifest.cppm:231:49 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''assert 'error: control character in string' in event['errors'], event'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.manifest.authored.build.bad_name"
+anchors = ["src/project_build/manifest.cppm:213:26 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''check_views(expected_point)'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "project.manifest.authored.build.missing_assignment_delimiter"
+anchors = ["src/project_build/manifest.cppm:205:22 build-manifest", "src/project_build/plan.cppm:1685:18 build-manifest"]
+inapplicable = { lsp = "Workspace manifests are outside the compiler's C++ editor diagnostic protocol." }
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''check_views(assignment)'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "dfea1c4ebe46672124821f3e348b5b6e881beee0"
+regression = "tests/daemon/project_build.py"
+assertion = '''assert "expected '='" in summary['diagnostics'][0], summary'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.manifest.workspace_package.build.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
+inapplicable = { lsp = "Planning an imported rule package is a project build operation outside the compiler's C++ editor protocol." }
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert built.returncode == 1 and built.stderr.startswith(duplicate + 'Build failed · app ('), built'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert direct_plan['outcome'] == 'failed' and direct_plan['span'] == event['span'], direct_plan'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert terminal.read_until(displays_package_error, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.manifest.workspace_package.watch.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
+inapplicable = { lsp = "This watch request observes the project build definition outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert summary['diagnostics'] == [refreshed], (summary, events)'''
+surfaces = ["json"]
+
+[[route]]
+name = "project.manifest.capability_package.watch.duplicate_field"
+anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
+inapplicable = { lsp = "This watch request observes the package that provides project build probes." }
+
+[[route.verification]]
+commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
+regression = "tests/daemon/project_capability_header.py"
+assertion = '''assert f"while planning rule package '{PACKAGE}' required by rule 'profile'" in failure['errors'], failure'''
+surfaces = ["json"]
 
 [[route]]
 name = "compiler.workers.cold_pool"
