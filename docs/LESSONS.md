@@ -1794,6 +1794,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   yet". A probe matrix with one wrapped form per case found it at once.
   - Do: when a rule holds for every use of a name ([expr.const] for unknown references), import
     the name, not the one position a fast path recognizes, and test the form inside an operator.
+  - On #2151, walk the expression to find named automatic receivers of ordinary member calls.
+    Verify calls under an operator and in an argument, including a value read that must fail.
 - **A parser mode that every template-id resets cannot describe what encloses the argument.**
   On #2133, `template_argument_list` resets `template_argument_replay_` to `none`, so a template
   argument could not tell that it sat in an initializer each specialization reads again, and a
@@ -2099,6 +2101,30 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: keep those operations inside the protected region, and verify that the handler sees
     the function's parameters and obeys its separate return and rethrow rules.
   - Learned on #2651.
+
+- **A partial feature can pick a different overload without any error.** The first version of
+  inherited constructors added only the nominated base's own constructors. `struct C : B { using
+  B::B; }` with `B : A { using A::A; B(long); }` compiled, and `C(1)` silently ran `B(long)`
+  instead of `A(int)`, which B inherits. Only the draft example with two inheritance paths
+  showed that the base's inherited constructors are among those it names. The symbol names
+  had the same problem: precomputing `CI1 1B` as a string hid the base from the substitution
+  table, and that only showed in a signature that names the base again (`B(B*, int)` is
+  `CI11BEPS0_i` for GCC).
+  - Review then found the /9 exclusion inverted. A copy ran a forwarding template, and only a
+    run-time test that recorded which constructor ran could show it. The draft example was an
+    accept test that passed for an unrelated reason.
+  - Do: for a feature that adds overload candidates, run each draft example of its clauses and a
+    case where two candidates differ only by conversion, and check at run time which one ran, not
+    just that it compiles. Test each rule that removes candidates from both sides: one case it
+    removes and one it keeps. Check the other initialization forms too (copy-initialization, a
+    by-value argument, a return). For a new name component, probe a signature that repeats it,
+    with a namespaced and a template base, in every `-fcompat` mode.
+  - The second review found that a derived constructor template with other constraints hid the
+    base's: hiding used the helper that partial ordering uses, which ignores constraints. Do:
+    decide hiding and correspondence by the identity redeclarations use (`EntityRec::head` and
+    `constraints`), never a looser helper. Test both sides: a different type-constraint or
+    requires-clause keeps the base's template, and the same ones hide it.
+  - Learned on #308.
 
 - **A new conversion rule must reach every implicit conversion, not only `convert`.** #2302 made
   a lower-rank floating conversion explicit-only in `Sema::convert` and `Sema::ics`. Compound
@@ -3125,6 +3151,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Report the stage that failed when replacing an archive (#2527).** Capture the filesystem
   reason before cleaning up staging files. Use the user's destination path when reporting the
   error and name the operation that failed.
+- **Startup warnings belong to the caller's output route (#2512).** Return a diagnostic from
+  configuration parsing so a cold compile can include it in its JSON result. A resident process
+  reports its startup settings in its own log.
 - **Resolve the output mode before reporting launcher settings (#2526).** Carry option and
   environment diagnostics through mode selection so an invocation can report the effective setting
   and keep every stderr record parseable in JSON mode.
@@ -3416,6 +3445,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
 
+- **A demand without a written call can still have a written ancestor.** A failed member
+  specialization omitted both its member-call site and the outer call that required it.
+  Taking the address of a specialization could also hide the outer call from the report.
+  - Do: record the span of a selected written member call and walk across demands that lack
+    spans when assembling the instantiation notes. Test edits in both the header and caller.
+  - Learned on #2230.
+
 - **A qualified template friend needs an existing namespace declaration.** Match the template
   head, type and constraints before granting access. The friend remains the namespace's entity.
   - Do: test private access through the selected template and use overload and namespace controls.
@@ -3490,6 +3526,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     severity, underline, note, and help. When two reports have equally long spans, check the
     source lines as well as the underlines.
   - Learned on #2586.
+
+- **A per-call effect limit can fail verification before the checker can count uses (#2710).**
+  Test the actual blocking statement in the editor and trace. For a callee with no limit, check
+  that the report retains the contract in the caller as well as the one in the callee's file.
 
 - **An ownership checker can stop while a resource is still live.** A generic unsupported-flow
   message hides which construct stopped verification and which ownership evidence the checker had.
