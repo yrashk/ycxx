@@ -1617,8 +1617,11 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   through pointers and variadic functions transport these classes the same way, as fixed
   parameters, results and arguments an ellipsis matches; a variadic signature or ellipsis
   argument takes one of at most 16 bytes only, as GCC's variadic callees disagree with its
-  callers past that. `va_arg` of a class type stays unsupported (#196). A class
-  whose only content is a nonzero unnamed bit-field stays rejected. An empty base next to data
+  callers past that. On AArch64 Linux such a class of at most 16 bytes passes through an
+  ellipsis in a register or stack slot of its own, as a named one does, as with Clang; other
+  class arguments through an ellipsis stay rejected there and on arm64 Darwin
+  ([#196](https://github.com/yrashk/ycxx/issues/196)). `va_arg` of a class type stays
+  unsupported (#196). A class whose only content is a nonzero unnamed bit-field stays rejected. An empty base next to data
   members adds nothing to the record's eightbytes.
   An empty class not trivial for calls passes by address and returns through the hidden
   pointer, as any such class does. `tests/own/abi/empty-*.run.cpp` check both directions
@@ -4363,9 +4366,14 @@ session's.*
   So `std::pair`'s constrained user-provided assignment operators make it not trivially copyable.
   Under `-fcompat=clang`, a kind with no satisfied declaration is nontrivial, as Clang 23 has it
   (docs/compatibility.toml, `trivially-copyable-unsatisfied-kind`, #2077).
+  A volatile class member whose class writes no copy or move operation, constructor template or
+  assignment template has no implicit operation to select, so the enclosing class's copy and move
+  are ineligible: not trivially copyable and passed by address, as with Clang. Under
+  `-fcompat=gcc` the member counts as if it were not volatile, as GCC 16 has it
+  (docs/compatibility.toml, `volatile-member-call-abi`, #641).
   A selection the facts do not settle stays unknown: a copy taking a non-const
-  reference, a volatile member, a subobject whose class has several eligible declarations of one
-  kind, a union variant member whose operations are not all trivial (#203), and unions needing
+  reference, a volatile member whose class writes a copy or move operation, a subobject whose
+  class has several eligible declarations of one kind, a union variant member whose operations are not all trivial (#203), and unions needing
   default-constructor selection ([class.prop], [special], #218, #2077).
 - A direct `__is_trivially_copyable(T)` produces a `bool` constant for supported concrete
   operands. It peels all array extents, including an unknown outer bound. It accepts existing

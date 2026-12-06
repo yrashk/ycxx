@@ -201,8 +201,8 @@ These records pass in GPRs and XMM registers. Trivially copyable records over 16
 the stack and return through memory.
 
 - Calls also support empty classes as parameters and results, including captureless closure
-  results, through function pointers and in variadic functions too. That covers classes whose bases and members are all empty classes,
-  such as the `overloaded` idiom `struct X : F, G { using F::operator(), G::operator(); }`. Like
+  results, through function pointers and in variadic functions too. That covers classes whose
+  bases and members are all empty classes, such as the `overloaded` idiom `struct X : F, G { using F::operator(), G::operator(); }`. Like
   GCC and Clang, ycxx passes them in no register or stack slot up to 16 bytes, and empty bases
   beside data members add nothing. A larger one, such as `struct { E e[17]; }`, passes on the
   stack and returns through memory as with Clang; GCC passes nothing, and so does

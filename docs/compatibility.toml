@@ -1921,9 +1921,9 @@ mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[class.copy.ctor]/10, [class.copy.assign]/7, [class.prop]/1, [class.temporary]/3, Itanium C++ ABI §3.1.2.3, AMD64 psABI §3.2.3, #641, #157"
 prior = "A volatile class member left the class's copy and move facts unknown: __is_trivially_copyable was unsupported for it, and x86-64 Linux refused it by value."
 spec = "No implicit copy or move operation of a member's class takes a volatile object, so when that class writes none of its own, the enclosing class's implicit copy and move constructors and assignment operators are deleted. The class is not trivially copyable and not trivial for calls: it passes and returns by address."
-gcc = "The member's operations are selected as if it were not volatile: the class is trivially copyable and trivial for calls, so on x86-64 Linux it passes in registers, as GCC 16 does. Copying it is still ill-formed."
+gcc = "The member's operations are selected as if it were not volatile: the class is trivially copyable and trivial for calls, so on x86-64 Linux it passes in registers, as GCC 16 does, and so does a class whose implicit copy only such a subobject deletes. A class that declares its copy constructor defaulted, which is then deleted, still passes by address. Copying it is still ill-formed."
 clang = "Same as spec."
-gcc_observed = "GCC 16.2 passes `struct Implicit { volatile Aggregate p; int k; }` in two INTEGER registers and reports it trivially copyable, although its copy constructor is deleted."
+gcc_observed = "GCC 16.2 passes `struct Implicit { volatile Aggregate p; int k; }` in two INTEGER registers and reports it trivially copyable, although its copy constructor is deleted. It passes `struct Outer { Implicit i; int d; }`, `struct Sub : Implicit { int d; }` and a volatile class array member in registers too, and by address a class with `Derived(const Derived&) = default;` over such a base or member, which it still reports trivially copyable."
 clang_observed = "Clang 23 passes it by address and reports it not trivially copyable, as the draft says."
 limits = "When the member's class writes a copy or move operation, or a constructor or assignment template, the facts stay unknown and the class stays refused by value on x86-64 Linux."
 example = '''

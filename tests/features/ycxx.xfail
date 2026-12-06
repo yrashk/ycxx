@@ -283,7 +283,6 @@ own/thread-local/static-member.run.cpp 'thread_local' is not supported yet (#292
 own/runtime/ios-base-init.run.cpp@linux-arm64 its asm labels spell Mach-O names (`__ZNSt...`), and ELF's have no leading underscore (#2072, #1991)
 # x86-64 Linux's run suite (#646).
 own/runtime/ios-base-init.run.cpp@linux-x86_64 its asm labels spell Mach-O names (`__ZNSt...`), and ELF's have no leading underscore (#2072)
-own/classes/defaulted-special-members/volatile-class.run.cpp@linux-x86_64 x86-64 System V ABI: a class non-trivial for calls by value (#641)
 own/floating/abi-variadic.run.cpp@linux-x86_64 x86-64 System V ABI: x87 long double ellipsis arguments are unsupported (#645)
 own/floating/conv-ellipsis-promotion.run.cpp@linux-x86_64 x86-64 System V ABI: x87 long double ellipsis arguments are unsupported (#645)
 own/floating/run-float-params.run.cpp@linux-x86_64 x86-64 System V ABI: x87 long double ellipsis arguments are unsupported (#645)

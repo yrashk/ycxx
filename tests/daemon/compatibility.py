@@ -604,24 +604,27 @@ TEMPLATE_MOVE_PEER = ('#define PREFIX(f) peer_##f\n#define CALLEE(f) ycxx_##f\n#
                       TEMPLATE_MOVE_DEFINITIONS + TEMPLATE_MOVE_CALLS)
 # A volatile class member whose class writes no copy or move operation (#641): no implicit one
 # takes it, so the draft and Clang 23 delete the enclosing class's copy and move, which makes it
-# not trivially copyable and passed by address; GCC 16 ignores the volatile and passes it in
-# registers (volatile-member-call-abi).
+# not trivially copyable and passed by address, and so is a class with such a member; GCC 16
+# ignores the volatile and passes both in registers (volatile-member-call-abi).
 VOLATILE_MEMBER_DECLARATIONS = '''\
 struct Aggregate { int x; char y; };
 struct Implicit { volatile Aggregate p; int k; };
+struct Outer { Implicit i; int d; };
 #ifdef GCC_MODE
-static_assert(__is_trivially_copyable(Implicit));
+static_assert(__is_trivially_copyable(Implicit) && __is_trivially_copyable(Outer));
 #else
-static_assert(!__is_trivially_copyable(Implicit));
+static_assert(!__is_trivially_copyable(Implicit) && !__is_trivially_copyable(Outer));
 #endif
 int ycxx_take(Implicit, int); int peer_take(Implicit, int);
+int ycxx_outer(Outer, int); int peer_outer(Outer, int);
 Implicit ycxx_make(int); Implicit peer_make(int);
 int check_peer();
 '''
 VOLATILE_MEMBER_DEFINITIONS = '''\
 int PREFIX(take)(Implicit i, int z) { return i.k * 10 + i.p.x + z; }
 Implicit PREFIX(make)(int k) { return Implicit{{1, 2}, k}; }
-int CALLER() { return CALLEE(take)(CALLEE(make)(4), 1) != 42; }
+int PREFIX(outer)(Outer o, int z) { return o.i.k * 10 + o.d + z; }
+int CALLER() { return CALLEE(take)(CALLEE(make)(4), 1) != 42 || CALLEE(outer)(Outer{{{1, 2}, 4}, 1}, 1) != 42; }
 '''
 VOLATILE_MEMBER_CALLER = ('#define PREFIX(f) ycxx_##f\n#define CALLEE(f) peer_##f\n#define CALLER main_part\n' +
                           VOLATILE_MEMBER_DEFINITIONS +
