@@ -287,7 +287,9 @@ def check_malformed_package(ycxx, scope, env, executable):
         assert event['span'] == {'file': f'{PACKAGE}/build.ycxx', 'line': 7, 'column': 5,
                                  'end_line': 7, 'end_column': 5}, event
         terminal = run_client(ycxx, scope, env, 'build', 'app')
-        assert terminal.returncode == 1 and terminal.stderr == expected, terminal.stderr
+        # The terminal ends a failed build with its summary line (#2658).
+        assert terminal.returncode == 1, terminal.stderr
+        assert terminal.stderr.removeprefix(expected).startswith('Build failed · app ('), terminal.stderr
         assert executable.read_bytes() == previous, 'a package typo changed the existing executable'
 
         watch = Watch(ycxx, scope, env)
