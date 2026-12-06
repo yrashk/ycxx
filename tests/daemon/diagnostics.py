@@ -325,7 +325,7 @@ void select(long);
     (scope / 'compile_commands.json').write_text(json.dumps([{
         'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
     }]))
-    cause = "argument 2 deduces 'char', which conflicts with the earlier deduction of 'int'"
+    cause = "argument 2 deduces 'char', conflicting with 'int' for the same template parameter"
     clause = '[over.match.class.deduct]'
     status, _, report = env.cxx(flags, scope, env.cold)
     assert status == 1 and (status, b'', report) == env.cxx(flags, scope, env.daemon), report
@@ -407,7 +407,7 @@ Spread unresolved(select);
     assert b'this explicit deduction guide was selected' in detail and b"by removing '='" in detail, detail
     assert b"deduction for class template 'Choice' is ambiguous" in detail, detail
     assert detail.count(b'note: viable candidate') == 2 and b'better than every other candidate' in detail, detail
-    assert b"argument 1 deduces 'char', which conflicts with the earlier deduction of 'int'" in detail, detail
+    assert b"argument 1 deduces 'char', conflicting with 'int' for the same template parameter" in detail, detail
     assert b"candidate 'Spread': template arguments could not be deduced from argument 1\n" in detail, detail
     unit.write_text(prefix + '''\
 int i;

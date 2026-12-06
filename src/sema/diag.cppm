@@ -642,7 +642,7 @@ enum class Diag : std::uint32_t {
   // Attached notes, never emitted as standalone errors.
   guide_deduction_argument [[=message{Severity::error, "candidate '{0:n}': template arguments could not be deduced from argument {1} of type '{2:t}'"}]],
   guide_deduction_untyped_argument [[=message{Severity::error, "candidate '{0:n}': template arguments could not be deduced from argument {1}"}]],
-  guide_deduction_conflict [[=message{Severity::error, "candidate '{0:n}': argument {1} deduces '{2:t}', which conflicts with the earlier deduction of '{3:t}' for the same template parameter"}]],
+  guide_deduction_conflict [[=message{Severity::error, "candidate '{0:n}': argument {1} deduces '{2:t}', conflicting with '{3:t}' for the same template parameter"}]],
   guide_explicit_copy [[=message{Severity::error, "candidate '{0:n}' is explicit and cannot be used in copy-initialization"}]],
   guide_explicit_substitution [[=message{Severity::error, "candidate '{0:n}': the deduced template arguments could not be substituted into the explicit specifier"}]],
   guide_explicit_selected [[=message{Severity::error, "this explicit deduction guide was selected"}]],

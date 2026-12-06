@@ -63,7 +63,7 @@ struct CallDeductionFailure {
   };
   Kind kind = Kind::other;
   std::size_t index = 0;  // argument index, or the arity threshold
-  std::optional<TypeConflict> conflict;
+  std::optional<TypeConflict> conflict = std::nullopt;
 };
 
 // How far a deduced A may differ from A at the top of a P/A pair ([temp.deduct.call]/4): with
