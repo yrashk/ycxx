@@ -1947,9 +1947,10 @@ public:
   // ([temp.dep.candidate]); its instantiations add argument-dependent lookup to them.
   // Whether a call of the templated body of `item` at `offset` was dependent, read from the
   // body's analysis (ast.md §6.4).
-  bool dependent_call(u32 item, u32 offset) {
-    const ast::BodySema& b = analyze_body(item).value;
-    for (u32 o : w_->ins.seqs.elements(b.dependent_calls))
+  bool dependent_call(u32 item, u32 offset, u32 part = 1) {
+    const ast::SeqId<u32> list =
+        part == 0 ? item_sema(item).value.dependent_calls : analyze_body(item).value.dependent_calls;
+    for (u32 o : w_->ins.seqs.elements(list))
       if (o == offset) return true;
     return false;
   }
@@ -3217,7 +3218,10 @@ public:
   // In a re-analysed operand: the offsets of calls that were dependent where it appears,
   // which argument-dependent lookup at the point of use completes ([temp.dep.candidate]).
   std::vector<u32> instantiation_calls;
-  bool dependent_call(sema::u32 offset) override { return std::ranges::contains(instantiation_calls, offset); }
+  bool dependent_call(sema::u32 offset) override {
+    return std::ranges::contains(instantiation_calls, offset) ||
+           (at_point && !initializer_source && p_->dependent_call(item_, offset, 0));
+  }
 
 private:
   std::optional<NodeId> replay_member_default(sema::Sema& caller, const ast::DefaultArg& value, EntityId function,
@@ -4536,9 +4540,11 @@ public:
       root = s_.node(ast::DeclGroup{b_.list(cs)}, 0, it_->decl_length()).id;
     }
     std::vector<sema::Expansion> none;
+    std::vector<u32> no_calls;
     ast::ItemSema v{root, b_.seq(std::span<const ast::DeclSema>(decls_)), expansion_list(b_, inst_ || var_ ? none : s_.expansions),
                     b_.seq(std::span<const ast::ClosureDef>(s_.closures)), asm_hidden_symbol_, asm_directive_at_,
-                    b_.seq(std::span<const ast::TemplateTypeSpelling>(s_.template_type_spellings))};
+                    b_.seq(std::span<const ast::TemplateTypeSpelling>(s_.template_type_spellings)),
+                    b_.seq(std::span<const u32>(inst_ || var_ ? no_calls : s_.dependent_calls))};
     out_.value = b_.commit(v);
     s_.check_enclosing_locals(out_.value.tree, 0);
     s_.check_immediate_addresses(out_.value.tree);

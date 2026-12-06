@@ -2642,6 +2642,10 @@ class Gen {
         case ast::BuiltinOp::ffsg:
         case ast::BuiltinOp::clrsbg:
           return bit_operation(b.op, child(a, args[0]), args.size() > 1 ? std::optional{child(a, args[1])} : std::nullopt);
+        case ast::BuiltinOp::bswap16:
+        case ast::BuiltinOp::bswap32:
+        case ast::BuiltinOp::bswap64:
+          return byte_swap(b.op, t, child(a, args[0]));
         case ast::BuiltinOp::ctz_gcc_zero:
         case ast::BuiltinOp::clz:
         case ast::BuiltinOp::clzll: {
@@ -3029,6 +3033,32 @@ class Gen {
       }
       default: std::unreachable();
     }
+  }
+
+  // `__builtin_bswap16`, `__builtin_bswap32` and `__builtin_bswap64`, lowered to pure L1
+  // integer shifts and masks so constant evaluation and all backends support them uniformly.
+  ValueId byte_swap(ast::BuiltinOp op, ast::QualType result, At operand) {
+    const ValueId v = rvalue(operand);
+    if (op == ast::BuiltinOp::bswap16) {
+      const ast::QualType u32 = ast::builtin(facts_.interners(), ast::Builtin::unsigned_int);
+      const ValueId x = pure(ir::Op::iconv, u32, {v});
+      const ValueId hi = pure(ir::Op::shl, u32, {pure(ir::Op::and_, u32, {x, int_constant(u32, 0x00ff)}), int_constant(u32, 8)});
+      const ValueId lo = pure(ir::Op::and_, u32, {pure(ir::Op::lshr, u32, {x, int_constant(u32, 8)}), int_constant(u32, 0x00ff)});
+      return pure(ir::Op::iconv, result, {pure(ir::Op::or_, u32, {hi, lo})});
+    }
+    if (op == ast::BuiltinOp::bswap32) {
+      const ValueId b0 = pure(ir::Op::shl, result, {pure(ir::Op::and_, result, {v, int_constant(result, 0x0000'00ff)}), int_constant(result, 24)});
+      const ValueId b1 = pure(ir::Op::shl, result, {pure(ir::Op::and_, result, {v, int_constant(result, 0x0000'ff00)}), int_constant(result, 8)});
+      const ValueId b2 = pure(ir::Op::and_, result, {pure(ir::Op::lshr, result, {v, int_constant(result, 8)}), int_constant(result, 0x0000'ff00)});
+      const ValueId b3 = pure(ir::Op::lshr, result, {v, int_constant(result, 24)});
+      return pure(ir::Op::or_, result, {pure(ir::Op::or_, result, {b0, b1}), pure(ir::Op::or_, result, {b2, b3})});
+    }
+    const auto mask = [&](ValueId z, std::int64_t m) { return pure(ir::Op::and_, result, {z, int_constant(result, m)}); };
+    const auto shl = [&](ValueId z, std::int64_t n) { return pure(ir::Op::shl, result, {z, int_constant(result, n)}); };
+    const auto shr = [&](ValueId z, std::int64_t n) { return pure(ir::Op::lshr, result, {z, int_constant(result, n)}); };
+    const ValueId x1 = pure(ir::Op::or_, result, {shl(mask(v, 0x00ff'00ff'00ff'00ff), 8), mask(shr(v, 8), 0x00ff'00ff'00ff'00ff)});
+    const ValueId x2 = pure(ir::Op::or_, result, {shl(mask(x1, 0x0000'ffff'0000'ffff), 16), mask(shr(x1, 16), 0x0000'ffff'0000'ffff)});
+    return pure(ir::Op::or_, result, {shl(x2, 32), shr(x2, 32)});
   }
 
   // `__builtin_issignaling` of a binary128 value from `bits`, its encoding: as for binary64, with

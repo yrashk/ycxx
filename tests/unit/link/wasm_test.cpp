@@ -842,6 +842,47 @@ void test_archive_extraction() {
     std::vector<lw::static_operand> ops = {std::cref(o64), std::cref(ar_in)};
     check(!lw::select_archive_members(ops).has_value(), "select_archive_members rejects mixed wasm64/wasm32 archive");
   }
+
+  // Case 4: Multi-pass cross-archive cycle (libA <-> libB) resolves in either archive order.
+  {
+    auto m_a1 = make_caller_fn_obj("a1.o", "fn_a1", "fn_b1", 1);
+    auto m_a2 = make_simple_fn_obj("a2.o", "fn_a2", 2);
+    auto m_b1 = make_caller_fn_obj("b1.o", "fn_b1", "fn_a2", 3);
+    const std::string sa1 = encode_member(m_a1);
+    const std::string sa2 = encode_member(m_a2);
+    const std::string sb1 = encode_member(m_b1);
+    std::vector<ycxx::obj::archive::member_input> mems_a = {{"a1.o", sa1}, {"a2.o", sa2}};
+    std::vector<ycxx::obj::archive::member_input> mems_b = {{"b1.o", sb1}};
+    auto ar_a_bytes = ycxx::obj::archive::write(mems_a);
+    auto ar_b_bytes = ycxx::obj::archive::write(mems_b);
+    check(ar_a_bytes.has_value() && ar_b_bytes.has_value(), "cross-archive cycle archives build");
+    lw::archive_input ar_a("libA.a", *ar_a_bytes);
+    lw::archive_input ar_b("libB.a", *ar_b_bytes);
+    auto entry = make_caller_fn_obj("entry.o", "_start", "fn_a1", 0);
+
+    for (bool reverse_order : {false, true}) {
+      std::vector<lw::static_operand> ops = reverse_order
+                                                ? std::vector<lw::static_operand>{std::cref(entry), std::cref(ar_b), std::cref(ar_a)}
+                                                : std::vector<lw::static_operand>{std::cref(entry), std::cref(ar_a), std::cref(ar_b)};
+      auto sel = lw::select_archive_members(ops);
+      check(sel.has_value() && sel->size() == 4,
+            reverse_order ? "multi-pass cross-archive cycle resolves in reversed order [libB, libA]"
+                          : "multi-pass cross-archive cycle resolves in forward order [libA, libB]");
+      if (sel) {
+        auto linked = link_and_decode(*sel);
+        check(linked.has_value(), "cross-archive cycle selected objects link cleanly");
+      }
+    }
+  }
+
+  // Case 5: Empty 8-byte GNU archive ("!<arch>\n", e.g. WASI libm.a stub) is accepted cleanly.
+  {
+    lw::archive_input empty_ar("libempty.a", std::string("!<arch>\n"));
+    auto entry = make_simple_fn_obj("only.o", "_start", 0);
+    std::vector<lw::static_operand> ops = {std::cref(entry), std::cref(empty_ar)};
+    auto sel = lw::select_archive_members(ops);
+    check(sel.has_value() && sel->size() == 1, "empty 8-byte GNU archive accepted cleanly");
+  }
 }
 
 // ============================================================================

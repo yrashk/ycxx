@@ -169,7 +169,7 @@ enum class BuiltinFunction : std::uint8_t {
   fp_isnan, fp_issignaling, fp_signbit, clzg, popcountg, parityg, ffsg, clrsbg,
   fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
   fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered, clear_padding,
-  popcount, popcountl, popcountll, clzl, ctzl, wasm_memory_size, wasm_memory_grow, complex,
+  popcount, popcountl, popcountll, clzl, ctzl, bswap16, bswap32, bswap64, wasm_memory_size, wasm_memory_grow, complex,
 };
 
 enum class AtomicBuiltin : std::uint8_t {
@@ -218,6 +218,9 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_popcount", BuiltinFunction::popcount},
     BuiltinFunctionInfo{"__builtin_popcountl", BuiltinFunction::popcountl},
     BuiltinFunctionInfo{"__builtin_popcountll", BuiltinFunction::popcountll},
+    BuiltinFunctionInfo{"__builtin_bswap16", BuiltinFunction::bswap16},
+    BuiltinFunctionInfo{"__builtin_bswap32", BuiltinFunction::bswap32},
+    BuiltinFunctionInfo{"__builtin_bswap64", BuiltinFunction::bswap64},
     BuiltinFunctionInfo{"__builtin_wasm_memory_size", BuiltinFunction::wasm_memory_size},
     BuiltinFunctionInfo{"__builtin_wasm_memory_grow", BuiltinFunction::wasm_memory_grow},
     BuiltinFunctionInfo{"__builtin_complex", BuiltinFunction::complex},

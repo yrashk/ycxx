@@ -203,7 +203,7 @@ enum class BuiltinOp : u8 {
   fp_isnan, fp_issignaling, fp_signbit,  // GNU classification of a binary32, binary64 or x87 operand, as int
   // GNU type-generic bit operations on the operand's own integer type, as int. `ctzg` and `clzg`
   // take a second, `int` operand when the call gives a fallback for zero.
-  ctzg, clzg, popcountg, parityg, ffsg, clrsbg,
+  ctzg, clzg, popcountg, parityg, ffsg, clrsbg, bswap16, bswap32, bswap64,
   // GNU classification of a floating operand, as int: `fp_classify` takes the five `int` results
   // for NaN, infinite, normal, subnormal and zero first, then the operand.
   fp_isinf, fp_isfinite, fp_isnormal, fp_classify,

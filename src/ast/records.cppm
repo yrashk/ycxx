@@ -281,6 +281,7 @@ struct ItemSema {
   NameId asm_hidden_symbol{~u32{0}};
   u32 asm_directive_at = 0;
   SeqId<TemplateTypeSpelling> template_type_spellings{};
+  SeqId<u32> dependent_calls{};
   constexpr bool operator==(const ItemSema&) const = default;
 };
 

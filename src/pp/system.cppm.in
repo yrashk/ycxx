@@ -175,10 +175,38 @@ std::string resource_include_dir(const ast::Target& target, std::string_view res
 // `DIR/include/<multiarch>` and `DIR/include`, and freestanding targets search `DIR/include`.
 std::vector<std::string> system_dirs(const ast::Target& target, std::string_view sdkroot = {}, bool include_libycxx = true,
                                      std::string_view resource_dir = {}, std::string_view target_include_dir = {},
-                                     std::string_view sysroot = {}) {
+                                     std::string_view sysroot = {}, bool include_wasm_generated = true) {
   const DefaultPaths& defaults = default_paths();
   std::vector<std::string> dirs;
-  if (include_libycxx) {
+  if (target.is_wasm()) {
+    std::error_code ec;
+    const auto exe = detail::executable_path();
+    const fs::path base =
+        (exe && !exe->empty()) ? (fs::path(*exe).parent_path().parent_path() / "lib/ycxx") : fs::path{};
+    const fs::path own = base.empty() ? fs::path{} : (base / target.triple);
+    if (include_libycxx) {
+      if (!target_include_dir.empty()) {
+        dirs.push_back(normalize_dir(fs::path(target_include_dir)));
+      } else if (!own.empty() && fs::is_directory(own / "include", ec)) {
+        dirs.push_back(normalize_dir(own / "include"));
+      } else if (!base.empty() && target.operating_system == ast::OperatingSystem::none &&
+                 fs::is_directory(
+                     base / (target.architecture == ast::Architecture::wasm64 ? "wasm64-wasip1" : "wasm32-wasip1") /
+                         "include",
+                     ec)) {
+        dirs.push_back(normalize_dir(
+            base / (target.architecture == ast::Architecture::wasm64 ? "wasm64-wasip1" : "wasm32-wasip1") /
+            "include"));
+      } else if (!defaults.target_includes.empty()) {
+        // Only libycxx's target-independent include/ root, never the host's generated/include/.
+        dirs.push_back(defaults.target_includes.front());
+      }
+    }
+    if (include_wasm_generated && target.operating_system == ast::OperatingSystem::wasi &&
+        !own.empty() && fs::is_directory(own / "generated/include", ec)) {
+      dirs.push_back(normalize_dir(own / "generated/include"));
+    }
+  } else if (include_libycxx) {
     if (!target_include_dir.empty()) {
       dirs.push_back(normalize_dir(fs::path(target_include_dir)));
     } else {

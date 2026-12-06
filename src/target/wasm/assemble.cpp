@@ -78,6 +78,7 @@ struct WrapperSpec {
   std::uint32_t body_index = 0;
   std::uint32_t wasm_func_index = 0;
   std::uint32_t call_imm_offset = 0;
+  std::optional<obj::wasm::func_type> signature_override{};
 };
 
 struct DataExportAlias {
@@ -236,7 +237,9 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
         !fn.comdat_group.empty() ? fn.comdat_group
                                  : ((fn.weak && sym.bind != obj::binding::local) ? sym.name : std::string{});
 
-    auto register_wrapper = [&](std::string wname, bool exported, bool no_strip) -> std::expected<void, CodegenError> {
+    auto register_wrapper = [&](std::string wname, bool exported, bool no_strip,
+                                std::optional<obj::wasm::func_type> sig_override = std::nullopt)
+        -> std::expected<void, CodegenError> {
       const obj::binding wbind = exported ? export_binding(sym.bind) : sym.bind;
       const std::size_t wi = wrappers.size();
       if (wbind == obj::binding::local) {
@@ -259,16 +262,26 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
       ws.exported = exported;
       ws.no_strip = no_strip || sym.no_strip;
       ws.comdat_group = fn_comdat;
+      ws.signature_override = std::move(sig_override);
       wrappers.push_back(std::move(ws));
       return {};
     };
 
-    if (!sym.export_name.empty() && sym.export_name != sym.name) {
+    const bool main_export = fn.main_argc_argv_wrapper && sym.export_name == "main";
+    if (!sym.export_name.empty() && sym.export_name != sym.name && !main_export) {
       if (auto ok = register_wrapper(sym.export_name, true, true); !ok) return std::unexpected(ok.error());
     }
     for (const auto& alias : fn.aliases) {
       if (alias.empty() || alias == sym.name || alias == sym.export_name) continue;
       if (auto ok = register_wrapper(alias, false, false); !ok) return std::unexpected(ok.error());
+    }
+    if (fn.main_argc_argv_wrapper && sym.name != "main" &&
+        !wrapper_by_name.contains("main") && !def_func_by_name.contains("main") &&
+        !def_data_by_name.contains("main")) {
+      const obj::wasm::val_type ptr_ty = is_64 ? obj::wasm::val_type::i64() : obj::wasm::val_type::i32();
+      obj::wasm::func_type main_sig{{obj::wasm::val_type::i32(), ptr_ty}, {obj::wasm::val_type::i32()}};
+      if (auto ok = register_wrapper("main", main_export, main_export, std::move(main_sig)); !ok)
+        return std::unexpected(ok.error());
     }
   }
 
@@ -673,7 +686,9 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     obj::wasm::append_uleb32_padded5(body.expr, def_func_wasm_idx[ws.orig_fn_index]);
     body.expr.push_back(0x0B);  // end
 
-    m.functions.push_back(def_func_type_idx[ws.orig_fn_index]);
+    const std::uint32_t wrap_type =
+        ws.signature_override ? intern_type(*ws.signature_override) : def_func_type_idx[ws.orig_fn_index];
+    m.functions.push_back(wrap_type);
     m.code.push_back(std::move(body));
   }
 
@@ -1139,7 +1154,7 @@ std::expected<obj::object, CodegenError> codegen(const Unit& unit, obj::target a
   for (const auto& fd : unit.functions) {
     auto mc = compile_function(fd.body);
     if (!mc) return std::unexpected(CodegenError{fd.entity, std::move(mc.error())});
-    compiled.push_back({fd.entity, std::move(*mc), fd.weak, fd.comdat_group, fd.aliases});
+    compiled.push_back({fd.entity, std::move(*mc), fd.weak, fd.comdat_group, fd.aliases, fd.main_argc_argv_wrapper});
   }
   return assemble(unit.name, compiled, unit.data, unit.symbols, arch);
 }

@@ -2199,12 +2199,14 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
     return prefix + "_Z" + *encoding;
   }
   // [basic.start.main]: only the global namespace's `main` is the program's.
-  // On WebAssembly, `int main(int, char**)` emits `__main_argc_argv`, while `int main()` emits `main`.
+  // On WebAssembly, `int main(int, char**)` emits `__main_argc_argv`, while `int main()`
+  // emits `__original_main` (with `__main_void` alias and 2-arg `main` thunk in Wasm assembly).
   if (is_function && name == "main" && scope == ast::EntityId::none) {
     if (target.is_wasm()) {
       const ast::QualType c = in.types.canon(type);
       if (in.types.is<ast::TFunction>(c) && in.seqs.size(in.types.get<ast::TFunction>(c).params) > 0)
         return prefix + "__main_argc_argv";
+      return prefix + "__original_main";
     }
     return prefix + "main";
   }

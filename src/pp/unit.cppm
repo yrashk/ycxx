@@ -1581,7 +1581,7 @@ private:
     const bool ordinary = function && function->advertised && (function->type != 'l' ||
         ast::native_values((*s_->config.target)[ast::Builtin::long_double].format)) &&
         (function->function != lex::BuiltinFunction::source_location ||
-         s_->config.target->triple == ast::x86_64_linux.triple) &&
+         s_->config.target->supports(ast::NativeOperation::source_location_descriptor)) &&
         (function->function != lex::BuiltinFunction::atomic ||
          s_->config.target->supports(ast::NativeOperation::gnu_atomic32));
     const auto* trait = lex::type_trait(name);
@@ -1626,7 +1626,17 @@ private:
       if (a.tok.kind == Tk::r_paren && depth-- == 0) break;
       operand.push_back(a);
     }
-    if (op == CondOp::has_attribute) return number_token(t, 0);
+    if (op == CondOp::has_attribute) {
+      if (n == "__has_cpp_attribute" && operand.size() == 3 &&
+          operand[0].tok.kind == Tk::identifier && operand[1].tok.kind == Tk::coloncolon &&
+          operand[2].tok.kind == Tk::identifier) {
+        const std::string_view ns = s_->spellings.name(operand[0].tok.payload);
+        const std::string_view attr = s_->spellings.name(operand[2].tok.payload);
+        if ((ns == "gnu" || ns == "__gnu__") && (attr == "may_alias" || attr == "__may_alias__"))
+          return number_token(t, 1);
+      }
+      return number_token(t, 0);
+    }
     // [cpp.cond]/? the header, as for #include: a string literal, `<...>`, or tokens that become
     // one after replacement.
     if (operand.empty() || (operand[0].tok.kind != Tk::string_lit && operand[0].tok.kind != Tk::less))

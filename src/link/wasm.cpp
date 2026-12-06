@@ -1049,6 +1049,16 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(
     return newly_outstanding;
   };
 
+  struct parsed_archive {
+    std::string name;
+    obj::archive::contents archive;
+    std::multimap<std::string, std::size_t, std::less<>> fallback_symbols;
+    std::vector<std::optional<obj::object>> cached_members;
+    std::vector<bool> member_selected;
+    bool use_fallback = false;
+  };
+  std::vector<parsed_archive> parsed_archives;
+
   for (const auto& operand : operands) {
     if (const auto* obj_ref = std::get_if<std::reference_wrapper<const obj::object>>(&operand)) {
       const obj::object& o = obj_ref->get();
@@ -1061,15 +1071,18 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(
     auto archive = obj::archive::read(ar_in.bytes(), ar_in.name, obj::archive::flavor::gnu, /*allow_missing_index=*/true);
     if (!archive) return std::unexpected(std::move(archive.error()));
 
+    parsed_archive pa;
+    pa.name = ar_in.name;
+    pa.archive = std::move(*archive);
+    pa.cached_members.resize(pa.archive.members.size());
+    pa.member_selected.assign(pa.archive.members.size(), false);
     // GNU binutils `ar rcs` does not understand WebAssembly `.o` files and therefore omits the `/`
     // symbol index. Match wasm-ld by scanning Wasm members directly when no index is present.
-    std::multimap<std::string, std::size_t, std::less<>> fallback_symbols;
-    std::vector<std::optional<obj::object>> cached_members(archive->members.size());
-    const bool use_fallback = archive->symbols.empty() && !archive->members.empty();
-    if (use_fallback) {
-      for (std::size_t mi = 0; mi < archive->members.size(); ++mi) {
-        const auto& mem = archive->members[mi];
-        const std::string member_label = std::format("{}({})", ar_in.name, mem.name);
+    pa.use_fallback = pa.archive.symbols.empty() && !pa.archive.members.empty();
+    if (pa.use_fallback) {
+      for (std::size_t mi = 0; mi < pa.archive.members.size(); ++mi) {
+        const auto& mem = pa.archive.members[mi];
+        const std::string member_label = std::format("{}({})", pa.name, mem.name);
         const auto raw = std::as_bytes(std::span<const char>(mem.data.data(), mem.data.size()));
         auto parsed = ow::read_object(raw, member_label);
         if (!parsed) return std::unexpected(std::move(parsed.error()));
@@ -1077,57 +1090,65 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(
           for (const auto& sym : parsed->wasm->linking->symbols) {
             if (sym.is_local() || sym.is_undefined()) continue;
             const std::string_view sname = ow::symbol_display_name(*parsed->wasm, sym);
-            if (!sname.empty()) fallback_symbols.emplace(std::string(sname), mi);
+            if (!sname.empty()) pa.fallback_symbols.emplace(std::string(sname), mi);
           }
         }
-        cached_members[mi] = std::move(*parsed);
+        pa.cached_members[mi] = std::move(*parsed);
       }
     }
+    parsed_archives.push_back(std::move(pa));
+  }
 
-    using candidate = std::pair<std::size_t, std::string>;
-    std::priority_queue<candidate, std::vector<candidate>, std::greater<>> queue;
-    std::vector<bool> member_selected(archive->members.size(), false);
+  using candidate = std::pair<std::size_t, std::string>;
+  bool progress = true;
+  while (progress) {
+    progress = false;
+    for (auto& pa : parsed_archives) {
+      if (outstanding.empty()) break;
+      std::priority_queue<candidate, std::vector<candidate>, std::greater<>> queue;
 
-    auto enqueue_symbol = [&](std::string_view sym) {
-      if (use_fallback) {
-        auto [first, last] = fallback_symbols.equal_range(sym);
-        for (auto it = first; it != last; ++it) {
-          if (!member_selected[it->second]) queue.emplace(it->second, std::string(sym));
+      auto enqueue_symbol = [&](std::string_view sym) {
+        if (pa.use_fallback) {
+          auto [first, last] = pa.fallback_symbols.equal_range(sym);
+          for (auto it = first; it != last; ++it) {
+            if (!pa.member_selected[it->second]) queue.emplace(it->second, std::string(sym));
+          }
+        } else {
+          auto [first, last] = pa.archive.symbols.equal_range(sym);
+          for (auto it = first; it != last; ++it) {
+            if (!pa.member_selected[it->second]) queue.emplace(it->second, std::string(sym));
+          }
         }
-      } else {
-        auto [first, last] = archive->symbols.equal_range(sym);
-        for (auto it = first; it != last; ++it) {
-          if (!member_selected[it->second]) queue.emplace(it->second, std::string(sym));
+      };
+
+      for (const std::string& sym : outstanding) enqueue_symbol(sym);
+
+      while (!queue.empty()) {
+        auto [member_idx, sym_name] = queue.top();
+        queue.pop();
+        if (pa.member_selected[member_idx] || !outstanding.contains(sym_name)) continue;
+
+        obj::object member_obj;
+        if (pa.cached_members[member_idx]) {
+          member_obj = std::move(*pa.cached_members[member_idx]);
+          pa.cached_members[member_idx].reset();
+        } else {
+          const auto& mem = pa.archive.members[member_idx];
+          const std::string member_label = std::format("{}({})", pa.name, mem.name);
+          const auto raw = std::as_bytes(std::span<const char>(mem.data.data(), mem.data.size()));
+          auto parsed = ow::read_object(raw, member_label);
+          if (!parsed) return std::unexpected(std::move(parsed.error()));
+          member_obj = std::move(*parsed);
         }
+
+        auto added = record_object(member_obj, sym_name);
+        if (!added) return std::unexpected(std::move(added.error()));
+
+        pa.member_selected[member_idx] = true;
+        progress = true;
+        selected.push_back(std::move(member_obj));
+        for (const std::string& newly : *added) enqueue_symbol(newly);
       }
-    };
-
-    for (const std::string& sym : outstanding) enqueue_symbol(sym);
-
-    while (!queue.empty()) {
-      auto [member_idx, sym_name] = queue.top();
-      queue.pop();
-      if (member_selected[member_idx] || !outstanding.contains(sym_name)) continue;
-
-      obj::object member_obj;
-      if (cached_members[member_idx]) {
-        member_obj = std::move(*cached_members[member_idx]);
-        cached_members[member_idx].reset();
-      } else {
-        const auto& mem = archive->members[member_idx];
-        const std::string member_label = std::format("{}({})", ar_in.name, mem.name);
-        const auto raw = std::as_bytes(std::span<const char>(mem.data.data(), mem.data.size()));
-        auto parsed = ow::read_object(raw, member_label);
-        if (!parsed) return std::unexpected(std::move(parsed.error()));
-        member_obj = std::move(*parsed);
-      }
-
-      auto added = record_object(member_obj, sym_name);
-      if (!added) return std::unexpected(std::move(added.error()));
-
-      member_selected[member_idx] = true;
-      selected.push_back(std::move(member_obj));
-      for (const std::string& newly : *added) enqueue_symbol(newly);
     }
   }
 

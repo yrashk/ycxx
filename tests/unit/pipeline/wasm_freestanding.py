@@ -395,18 +395,22 @@ def main():
                 )
                 assert bad_proc.returncode != 0, f"{triple}: expected export_name on {bad_tag} to fail"
 
-        # Verify hosted WASI targets: clear diagnostic without -nostdlib; -c and -nostdlib work.
+        # Verify hosted WASI diagnostics on missing sysroot and keep -c / -nostdlib freestanding WASI working.
+        missing_sysroot = tmp / "no_such_sysroot"
+        hosted_bad = tmp / "hosted_missing_sysroot.wasm"
+        proc = subprocess.run(
+            [args.ycxx, "cxx", "--no-daemon", "--target=wasm32-wasip1",
+             f"--sysroot={missing_sysroot}", str(lib_src), "-o", str(hosted_bad)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        assert proc.returncode != 0, "wasm32-wasip1: expected missing sysroot to fail"
+        assert ("--sysroot" in proc.stderr or "crt1" in proc.stderr) and "-nostdlib" in proc.stderr, (
+            f"wasm32-wasip1: unexpected diagnostic:\n{proc.stderr}"
+        )
+        assert not hosted_bad.exists(), "wasm32-wasip1: failed link must not leave output file"
+
         for triple, is_64 in [("wasm32-wasip1", False), ("wasm64-wasip1", True)]:
             tag = "wasm64_wasi" if is_64 else "wasm32_wasi"
-            hosted_out = tmp / f"hosted_{tag}.wasm"
-            proc = subprocess.run(
-                [args.ycxx, "cxx", "--no-daemon", f"--target={triple}", str(lib_src), "-o", str(hosted_out)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
-            assert proc.returncode != 0, f"{triple}: expected hosted WASI link without -nostdlib to fail"
-            assert "hosted WASI linking" in proc.stderr and "-nostdlib" in proc.stderr, (
-                f"{triple}: unexpected diagnostic:\n{proc.stderr}"
-            )
 
             wasi_o = tmp / f"helper_{tag}.o"
             wasi_wasm = tmp / f"helper_{tag}.wasm"

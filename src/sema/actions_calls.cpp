@@ -2567,6 +2567,28 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
       operand = exact_conversion_call(operand, param, operand.begin, /*allow_explicit=*/false).value_or(operand);
     return builtin_value_call(op, builtin(Builtin::int_), param, operand, begin, end);
   }
+  if (b.function == bswap16 || b.function == bswap32 || b.function == bswap64) {
+    if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return {NodeId::none, begin, end};
+    const std::size_t width_idx = b.function == bswap16 ? 1 : b.function == bswap32 ? 2 : 3;
+    const Builtin unsigned_kind = [&] {
+      switch (w_->target.exact_width_int_types[width_idx]) {
+        case Builtin::signed_char: return Builtin::unsigned_char;
+        case Builtin::short_: return Builtin::unsigned_short;
+        case Builtin::int_: return Builtin::unsigned_int;
+        case Builtin::long_: return Builtin::unsigned_long;
+        case Builtin::long_long: return Builtin::unsigned_long_long;
+        default: return Builtin::unsigned_int;
+      }
+    }();
+    const QualType ty = builtin(unsigned_kind);
+    const auto op = b.function == bswap16 ? ast::BuiltinOp::bswap16
+                  : b.function == bswap32 ? ast::BuiltinOp::bswap32
+                                          : ast::BuiltinOp::bswap64;
+    Ex operand = args.front();
+    if (!dependent(operand) && types().is_class(operand.type()))
+      operand = exact_conversion_call(operand, ty, operand.begin, /*allow_explicit=*/false).value_or(operand);
+    return builtin_value_call(op, ty, ty, operand, begin, end);
+  }
   if (b.function == wasm_memory_size || b.function == wasm_memory_grow) {
     const Ex invalid{NodeId::none, begin, end};
     const bool grow = b.function == wasm_memory_grow;
@@ -2853,6 +2875,9 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case clzll:
     case clzl:
     case clz:
+    case bswap16:
+    case bswap32:
+    case bswap64:
     case wasm_memory_size:
     case wasm_memory_grow:
     case complex:

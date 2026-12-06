@@ -33,6 +33,8 @@ a person or an agent), report.md, report.tsv and report.json. docs/TESTING.md ha
   tools/test core own/smoke      stages and path filters, in any order
   tools/test --target aarch64-unknown-linux-gnu --sysroot DIR --emulator 'qemu-aarch64 -L DIR' core
                                  the suites for another target, its programs run by an emulator
+  tools/test --target wasm32-wasip1 --sysroot DIR --emulator wasmtime own/smoke
+  tools/test --target wasm64-wasip1 --emulator wasmtime own/smoke
 
 stages, in order:
   policy         the driver's self-test, then tools/check-policy if it exists
@@ -76,7 +78,7 @@ def parse_args(argv):
     p.add_argument('--sysroot', default=os.environ.get('YCXX_TEST_SYSROOT'),
                    help='the target\'s root file system (ycxx and Clang get --sysroot=)')
     p.add_argument('--emulator', default=os.environ.get('YCXX_TEST_EMULATOR', ''),
-                   help='the command that runs a cross target\'s programs, such as \'qemu-aarch64 -L SYSROOT\'')
+                   help='the command that runs a cross target\'s programs, such as \'qemu-aarch64 -L SYSROOT\' or \'wasmtime\'')
     p.add_argument('--oracle', default='clang', choices=toolchain.ORACLES, help='default oracle of -E tests')
     p.add_argument('--require-oracles', action='store_true', help='a missing oracle is an error, not UNSUPPORTED')
     p.add_argument('--no-unsupported', action='store_true',
@@ -426,9 +428,10 @@ def _main(argv):
     sync = REPO / 'tools' / 'sync-submodules'
     if sync.exists() and subprocess.run([str(sync)]).returncode != 0:
         return EXIT_FAIL
-    emulator = tuple(shlex.split(args.emulator))
+    raw_emulator = tuple(shlex.split(args.emulator))
     try:
         host = toolchain.target_host(args.target)
+        emulator = toolchain.normalize_emulator(raw_emulator, host)
         compilers = toolchain.discover(REPO, args.target, args.sysroot, emulator)
     except ValueError as e:
         print(f'tools/test: {e}', file=sys.stderr)

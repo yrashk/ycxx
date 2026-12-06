@@ -94,4 +94,243 @@ inline std::expected<LinuxRuntime, std::string> aarch64_linux_runtime(std::strin
   return runtime;
 }
 
+// What a hosted WebAssembly WASI executable or reactor links by default (#2548):
+// - wasm32-wasip1: sysroot CRT (`crt1-command.o` / `crt1-reactor.o`), libycxx archives (`-nostdlib++`
+//   omits them), then sysroot `libc-printscan-long-double.a`, `libm.a`, `libc.a`, and
+//   `libclang_rt.builtins.a`.
+// - wasm64-wasip1: libycxx archives and `libycxx-wasi-crt.a` (no C sysroot required), or a
+//   synthesized `_initialize` reactor startup object for `-mexec-model=reactor`.
+struct WasiRuntime {
+  std::vector<std::string> startup;     // CRT objects before user operands
+  std::vector<std::string> cxx;         // libycxx.a, libycxx-abi.a (omitted by -nostdlib++ / -nodefaultlibs)
+  std::vector<std::string> system;      // libc/libm/builtins (wasm32) or libycxx-wasi-crt.a (wasm64)
+  std::vector<std::string> undefined;   // -u symbols from link-options / ycxx-link-options
+  bool synthesize_reactor_init = false; // wasm64-wasip1 reactor mode when no crt1-reactor.o is present
+};
+
+struct WasiRuntimeOptions {
+  bool is_wasm64 = false;
+  std::string_view triple;
+  std::string_view multiarch;
+  std::string_view executable;
+  std::string_view sysroot;
+  std::string_view exec_model;
+  bool nostdlibxx = false;
+  bool nostartfiles = false;
+  bool nodefaultlibs = false;
+  bool has_explicit_libycxx = false;
+  bool has_explicit_libycxx_abi = false;
+  bool has_explicit_wasi_crt = false;
+  std::span<const std::string> library_dirs;
+  std::span<const std::string> explicit_cxx_dirs;
+};
+
+inline std::expected<WasiRuntime, std::string> wasi_runtime(const WasiRuntimeOptions& opt) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path own =
+      opt.executable.empty() ? fs::path{} : (fs::path(opt.executable).parent_path().parent_path() / "lib/ycxx" / opt.triple);
+  const bool has_own = !own.empty() && fs::is_directory(own, ec);
+  const bool reactor = opt.exec_model == "reactor";
+
+  auto find_in_dirs = [&](std::string_view name) -> std::optional<fs::path> {
+    for (const std::string& dir : opt.explicit_cxx_dirs) {
+      if (const fs::path p = fs::path(dir) / name; fs::is_regular_file(p, ec)) return p;
+    }
+    if (has_own) {
+      if (const fs::path p = own / name; fs::is_regular_file(p, ec)) return p;
+    }
+    for (const std::string& dir : opt.library_dirs) {
+      if (const fs::path p = fs::path(dir) / name; fs::is_regular_file(p, ec)) return p;
+    }
+    return std::nullopt;
+  };
+
+  auto find_sysroot = [&](std::string_view name) -> std::optional<fs::path> {
+    if (opt.sysroot.empty()) return std::nullopt;
+    const fs::path root(opt.sysroot);
+    if (!opt.multiarch.empty()) {
+      if (const fs::path p = root / "lib" / opt.multiarch / name; fs::is_regular_file(p, ec)) return p;
+    }
+    if (const fs::path p = root / "lib" / name; fs::is_regular_file(p, ec)) return p;
+    return std::nullopt;
+  };
+
+  auto read_link_options = [&](const fs::path& dir, std::vector<std::string>& out) {
+    fs::path path = dir / "link-options";
+    if (!fs::is_regular_file(path, ec)) path = dir / "ycxx-link-options";
+    if (!fs::is_regular_file(path, ec)) return;
+    std::ifstream in(path);
+    for (std::string line; std::getline(in, line);) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (line.starts_with("-Wl,-u,")) {
+        std::string sym = line.substr(7);
+        if (!sym.empty() && !std::ranges::contains(out, sym)) out.push_back(std::move(sym));
+      }
+    }
+  };
+
+  WasiRuntime runtime;
+
+  if (!opt.is_wasm64) {
+    if ((!opt.nostartfiles || !opt.nodefaultlibs) && opt.sysroot.empty()) {
+      return std::unexpected(std::format(
+          "hosted linking for '{}' requires '--sysroot=DIR' (a WASI sysroot); use '-nostdlib' for a freestanding executable",
+          opt.triple));
+    }
+    if (!opt.nostartfiles) {
+      std::optional<fs::path> crt;
+      if (reactor) {
+        crt = find_sysroot("crt1-reactor.o");
+      } else {
+        crt = find_sysroot("crt1-command.o");
+        if (!crt) crt = find_sysroot("crt1.o");
+      }
+      if (!crt) {
+        return std::unexpected(std::format(
+            "hosted linking for '{}' cannot find '{}' under '{}'; check '--sysroot' or use '-nostdlib' for a freestanding executable",
+            opt.triple, reactor ? "crt1-reactor.o" : "crt1-command.o", opt.sysroot));
+      }
+      runtime.startup.push_back(crt->native());
+    }
+    if (!opt.nostdlibxx && !opt.nodefaultlibs) {
+      for (const std::string& dir : opt.explicit_cxx_dirs) read_link_options(fs::path(dir), runtime.undefined);
+      if (opt.has_explicit_libycxx && opt.explicit_cxx_dirs.empty()) {
+        for (const std::string& dir : opt.library_dirs) {
+          if (fs::is_regular_file(fs::path(dir) / "libycxx.a", ec)) {
+            read_link_options(fs::path(dir), runtime.undefined);
+            break;
+          }
+        }
+        if (runtime.undefined.empty() && has_own) read_link_options(own, runtime.undefined);
+      }
+      if (!opt.has_explicit_libycxx) {
+        auto libycxx = find_in_dirs("libycxx.a");
+        if (!libycxx) {
+          return std::unexpected(std::format(
+              "hosted C++ linking for '{}' needs libycxx's runtime ('libycxx.a' and 'libycxx-abi.a') in '{}' or via '-L'; "
+              "pass '-nostdlib++' to link without libycxx",
+              opt.triple, own.native()));
+        }
+        read_link_options(libycxx->parent_path(), runtime.undefined);
+        runtime.cxx.push_back(libycxx->native());
+      }
+      if (!opt.has_explicit_libycxx_abi) {
+        auto libabi = find_in_dirs("libycxx-abi.a");
+        if (!libabi) {
+          return std::unexpected(std::format(
+              "hosted C++ linking for '{}' needs libycxx's runtime ('libycxx.a' and 'libycxx-abi.a') in '{}' or via '-L'; "
+              "pass '-nostdlib++' to link without libycxx",
+              opt.triple, own.native()));
+        }
+        runtime.cxx.push_back(libabi->native());
+      }
+    }
+    if (!opt.nodefaultlibs) {
+      if (auto ld = find_sysroot("libc-printscan-long-double.a")) runtime.system.push_back(ld->native());
+      if (auto libm = find_sysroot("libm.a")) runtime.system.push_back(libm->native());
+      auto libc = find_sysroot("libc.a");
+      if (!libc) {
+        return std::unexpected(std::format(
+            "hosted linking for '{}' cannot find 'libc.a' under '{}'; check '--sysroot' or use '-nostdlib' for a freestanding executable",
+            opt.triple, opt.sysroot));
+      }
+      runtime.system.push_back(libc->native());
+
+      auto find_builtins = [&]() -> std::optional<fs::path> {
+        for (std::string_view name : {"libclang_rt.builtins.a", "libclang_rt.builtins-wasm32.a"}) {
+          if (auto p = find_sysroot(name)) return p;
+        }
+        for (std::string_view name : {"libclang_rt.builtins.a", "libclang_rt.builtins-wasm32.a"}) {
+          if (auto p = find_in_dirs(name)) return p;
+        }
+        if (!opt.sysroot.empty()) {
+          fs::path norm = fs::path(opt.sysroot).lexically_normal();
+          if (norm.filename().empty()) norm = norm.parent_path();
+          const fs::path parent = norm.parent_path();
+          if (!parent.empty() && fs::is_directory(parent, ec)) {
+            std::vector<fs::path> rt_dirs;
+            for (const auto& entry : fs::directory_iterator(parent, ec)) {
+              if (!entry.is_directory(ec)) continue;
+              const std::string fname = entry.path().filename().generic_string<char>();
+              if (fname.starts_with("libclang_rt-")) rt_dirs.push_back(entry.path());
+            }
+            std::ranges::sort(rt_dirs);
+            for (auto it = rt_dirs.rbegin(); it != rt_dirs.rend(); ++it) {
+              for (std::string_view sub : {"wasm32-unknown-wasip1", "wasm32-unknown-wasi", "wasm32-wasip1"}) {
+                if (const fs::path p = *it / sub / "libclang_rt.builtins.a"; fs::is_regular_file(p, ec)) return p;
+              }
+            }
+          }
+        }
+        constexpr std::string_view configured = "@YCXXC_WASM32_BUILTINS_ESCAPED@";
+        if (!configured.empty()) {
+          if (const fs::path p(configured); fs::is_regular_file(p, ec)) return p;
+        }
+        return std::nullopt;
+      };
+      if (auto rt = find_builtins()) runtime.system.push_back(rt->native());
+    }
+    return runtime;
+  }
+
+  // wasm64-wasip1: no C sysroot required; uses libycxx raw WASI layers + libycxx-wasi-crt.a,
+  // or a synthesized reactor _initialize startup object for -mexec-model=reactor.
+  if (!opt.nostartfiles) {
+    if (reactor) {
+      if (auto crt = find_sysroot("crt1-reactor.o")) runtime.startup.push_back(crt->native());
+      else runtime.synthesize_reactor_init = true;
+    } else if (auto crt = find_sysroot("crt1-command.o")) {
+      runtime.startup.push_back(crt->native());
+    }
+  }
+  if (!opt.nostdlibxx && !opt.nodefaultlibs) {
+    for (const std::string& dir : opt.explicit_cxx_dirs) read_link_options(fs::path(dir), runtime.undefined);
+    if (opt.has_explicit_libycxx && opt.explicit_cxx_dirs.empty()) {
+      for (const std::string& dir : opt.library_dirs) {
+        if (fs::is_regular_file(fs::path(dir) / "libycxx.a", ec)) {
+          read_link_options(fs::path(dir), runtime.undefined);
+          break;
+        }
+      }
+      if (runtime.undefined.empty() && has_own) read_link_options(own, runtime.undefined);
+    }
+    if (!opt.has_explicit_libycxx) {
+      auto libycxx = find_in_dirs("libycxx.a");
+      if (!libycxx) {
+        return std::unexpected(std::format(
+            "hosted C++ linking for '{}' needs libycxx's runtime ('libycxx.a' and 'libycxx-abi.a') in '{}' or via '-L'; "
+            "pass '-nostdlib++' to link without libycxx",
+            opt.triple, own.native()));
+      }
+      read_link_options(libycxx->parent_path(), runtime.undefined);
+      runtime.cxx.push_back(libycxx->native());
+    }
+    if (!opt.has_explicit_libycxx_abi) {
+      auto libabi = find_in_dirs("libycxx-abi.a");
+      if (!libabi) {
+        return std::unexpected(std::format(
+            "hosted C++ linking for '{}' needs libycxx's runtime ('libycxx.a' and 'libycxx-abi.a') in '{}' or via '-L'; "
+            "pass '-nostdlib++' to link without libycxx",
+            opt.triple, own.native()));
+      }
+      runtime.cxx.push_back(libabi->native());
+    }
+  }
+  const bool need_crt_start = !opt.nostartfiles && !reactor && runtime.startup.empty();
+  if (!opt.has_explicit_wasi_crt && (!opt.nodefaultlibs || need_crt_start)) {
+    if (auto crt_ar = find_in_dirs("libycxx-wasi-crt.a")) {
+      runtime.system.push_back(crt_ar->native());
+    } else if (need_crt_start) {
+      return std::unexpected(std::format(
+          "hosted linking for '{}' needs 'libycxx-wasi-crt.a' in '{}' or via '-L'; use '-nostdlib' for a freestanding executable",
+          opt.triple, own.native()));
+    }
+  }
+  if (!opt.nodefaultlibs && !opt.sysroot.empty()) {
+    if (auto libc = find_sysroot("libc.a")) runtime.system.push_back(libc->native());
+  }
+  return runtime;
+}
+
 }  // namespace ycxx::pipeline

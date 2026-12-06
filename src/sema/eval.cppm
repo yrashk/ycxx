@@ -645,11 +645,15 @@ private:
     // An aggregate, a closure type, whose captures its lambda-expression initializes
     // ([expr.prim.lambda.capture]/15), or a class a constructor initializes ([class.ctor]): its
     // fields are its value whatever their access.
-    const bool aggregate = s_->is_aggregate(type);
+    const bool aggregate = record && s_->is_aggregate(type) &&
+        std::ranges::all_of(record->bases, [](const BaseRec& b) { return b.access == ast::Access::public_; }) &&
+        std::ranges::all_of(record->fields, [&](const FieldRec& f) { return record->access_of(f.entity) == ast::Access::public_; });
     // An unnamed union with a nontrivially destructible variant has a deleted destructor: only an
     // enclosing class, which manages the variant's lifetime itself, holds one (#2135).
     const bool unnamed_union = record && record->union_ && s_->ins().names.spelling(s_->world().entities.rec(entity).name).empty();
-    if (!record || (!aggregate && !record->closure && (!record->user_ctors || record->polymorphic)) ||
+    const bool has_ctors =
+        record && (record->user_ctors || record->implicit_default_ctor != EntityId::none || !record->default_deleted);
+    if (!record || (!aggregate && !record->closure && (!has_ctors || record->polymorphic)) ||
         (record->union_ && !aggregate) || record->dynamic || record->vbase_layout ||
         std::ranges::any_of(record->bases, &BaseRec::virtual_) || record->unapplied_layout ||
         q_->class_layout_uncertain(entity) ||
