@@ -5883,6 +5883,14 @@ def general_core_tests(world, _gxx):
     floating_underflow_warnings(world)
     over_width_bit_field_diagnostics(world)
     unnamed_bit_fields(world)
+    source = Path(__file__).resolve().parents[1] / 'own' / 'builtins' / 'launder-incomplete.accept.cpp'
+    for mode in MODES:
+        for target in (LINUX, DARWIN):
+            options = [target, '-fcompat=' + mode, '-fsyntax-only', str(source)]
+            cold, warm = (world.cxx(options, world.scope, env, timeout=40) for env in (world.cold, world.daemon))
+            assert cold == warm and warm[0] == int(mode == 'clang'), (mode, target, cold, warm)
+            if mode == 'clang':
+                assert b'incomplete type' in warm[2], warm
     compile_database(world)
     world.same_daemon('compatibility general core modes', pid)
 
