@@ -2082,8 +2082,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     process exit. Compare surprise failures on the oracle before treating them as compiler bugs.
   - Learned on #2712.
 
-- **Compile shared fixtures from their original paths.** The int128 CTest copied its sources
-  to a temporary directory and lost their relative include of the runtime check helper.
+- **Compile shared fixtures from their original paths.** The int128 and daemon compatibility
+  CTests copied fixtures to temporary directories and lost their relative includes of the
+  runtime check helper.
   - Do: keep objects and executables in the temporary directory and pass source paths
     from the fixture directory.
   - Learned on #2712.
