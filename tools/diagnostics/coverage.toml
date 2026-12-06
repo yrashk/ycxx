@@ -772,7 +772,17 @@ assertions = [
     '''assert built.returncode == 1 and not built.stdout and built.stderr.startswith(reported + 'Build failed'), built''',
     '''check_inspection_and_preview('appp', reported)''',
 ]
-surfaces = ["terminal", "json"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "be9db6bd76430693af6f0c3fc1d11d3c659db30b"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''check_target_terminal('appp', reported)''',
+    '''assert all(code in styled for code in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), styled''',
+    '''assert diagnostic.rstrip() in plain, plain''',
+]
+surfaces = ["terminal"]
 
 [[route]]
 name = "project.target.authored_dependency_typo"
@@ -791,7 +801,17 @@ assertions = [
     '''assert terminal.read_until(shows_dependency, timeout=15), plain_lines(terminal.last_frame())''',
     '''and any('\x1b[1;32m' in row and "did you mean 'library'?" in row for row in pane)''',
 ]
-surfaces = ["terminal", "json", "interactive"]
+surfaces = ["json", "interactive"]
+
+[[route.verification]]
+commit = "be9db6bd76430693af6f0c3fc1d11d3c659db30b"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''check_target_terminal('app', reported)''',
+    '''assert all(code in styled for code in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), styled''',
+    '''assert diagnostic.rstrip() in plain, plain''',
+]
+surfaces = ["terminal"]
 
 [[route]]
 name = "project.target.dependency_without_compatible_suggestion"
