@@ -15,11 +15,12 @@ bool group_waits_on_older_sibling() noexcept {
 #pragma omp parallel num_threads(1)
 #pragma omp single
     {
+        int& member_locator = key;
 #pragma omp task depend(out: key) shared(older_effect)
         older_effect = 29;
 #pragma omp taskgroup
         {
-#pragma omp task depend(in: key) shared(older_effect, member_effect)
+#pragma omp task depend(in: member_locator) shared(older_effect, member_effect)
             member_effect = older_effect + 7;
         }
         observed_at_exit = member_effect;
