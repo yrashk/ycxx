@@ -43,6 +43,10 @@ report can appear under more than one kind. Producers that use a different const
 an inferred value can escape the search rules. Only a reviewed path with a regression contributes
 to the coverage count.
 
+ELF and Mach-O linker helpers can return an error or collect an unresolved symbol before the
+caller renders it. The scan records these caller sites so their separate causes remain visible
+in the inventory.
+
 Run `tools/diagnostics/audit` to see unclassified baseline anchors and reporting paths that need
 verification. `--list-unclassified` includes the exact anchor keys. Use `--require-complete` to
 check that all anchors have a classification and all recorded paths have verification on `main`.

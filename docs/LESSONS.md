@@ -3947,6 +3947,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the source. Keep stdout and warning policy the same in regular, JSON, and interactive requests.
   - Learned on #2885.
 
+- **An unresolved C++ symbol needs its referring object and requested signature.** A link-time
+  failure may have no reliable source expression. Carry the raw symbol and referring object from
+  resolution, then render the demangled name, link output, and repair in the shared diagnostic.
+  - Do: link a mismatched declaration and definition, then repair the signature and link again.
+    Check the `Link` event and the reused `Build`, which owns the same report on a cache hit.
+  - Learned on #2873.
+
 - **A reused project failure can hide the query that reported it.** The final build summary
   still has the link errors even when the trace contains only the reused workspace query.
   - Do: keep the shared linker report on the failed workspace result. Let the trace select the

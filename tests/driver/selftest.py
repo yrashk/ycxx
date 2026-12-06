@@ -962,6 +962,32 @@ class DiagnosticInventory(unittest.TestCase):
             ('src/project_build/project.cppm', 2, 3, 'trace-event-error'),
         ])
 
+    def test_tracks_link_errors_returned_through_helpers(self):
+        scan = runpy.run_path(str(REPO / 'tools/diagnostics/inventory'))
+        sources = dict.fromkeys(scan['CATALOGS'], '')
+        sources['src/link/elf.cppm'] = (
+            'std::unexpected<std::string> object_error(Object o, std::string_view why);\n'
+            'if (!symbol) return object_error(object, "undefined symbol");\n'
+            '  return section_error(object, section, "bad relocation");\n'
+        )
+        sources['src/link/elf_hosted.cpp'] = (
+            '  return fail("malformed ELF input");\n'
+            '  else missing.push_back(std::format("undefined symbol {}", name));\n'
+        )
+        sources['src/link/link.cppm'] = (
+            'void fail(std::string reason);\n'
+            '  else fail(std::format("undefined symbol {}", name));\n'
+            '  // fail("this is a comment");\n'
+        )
+        sources['src/project_build/manifest.cppm'] = '  fail("unknown rule");\n'
+        found = [row[:3] for row in scan['inventory'](sources) if row[3] == 'link-error-helper']
+        self.assertEqual(found, [
+            ('src/link/elf.cppm', 2, 14),
+            ('src/link/elf.cppm', 3, 3),
+            ('src/link/elf_hosted.cpp', 1, 10),
+            ('src/link/elf_hosted.cpp', 2, 8),
+            ('src/link/link.cppm', 2, 8),
+        ])
 
     def test_tracks_worker_startup_in_scoped_sources(self):
         scan = runpy.run_path(str(REPO / 'tools/diagnostics/inventory'))

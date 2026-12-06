@@ -231,6 +231,8 @@ void diagnostics(const std::array<obj::object, 2>& good) {
   bad = good;
   bad[1].reference("undefined");
   rejects(bad, "compute.o: undefined symbol 'undefined'");
+  bad[1].name.clear();
+  rejects(bad, "ELF input: undefined symbol 'undefined'");
   bad = good;
   bad[0].add_symbol({"local_undef", binding::local, std::nullopt, 0, false});
   rejects(bad, "startup.o: invalid local symbol 'local_undef'");
