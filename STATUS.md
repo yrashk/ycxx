@@ -5666,6 +5666,10 @@ off compiler work. Ordinary include probes continue to use the daemon file table
 including missing candidates. The existing trace carries the native query tree,
 and reports external tool execution between workspace query attempts.
 
+Native linker failures use the individual shared diagnostic reports in the project terminal and
+watch request pane. A reused failure carries those reports on its `WorkspaceBuild` event
+(#2890, #2900).
+
 `ycxx build --watch` uses the compiler watch loop and live trace browser
 (#1263). The daemon watches native compiler inputs and reobserves the project
 plan between runs for changes to the definition, generator inputs, and glob
