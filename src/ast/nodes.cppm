@@ -614,6 +614,7 @@ struct OpenMpBarrier {
 struct OpenMpDependence {
   u32 local;
   bool writes;
+  constexpr bool operator==(const OpenMpDependence&) const = default;
 };
 
 struct OpenMpTask {
