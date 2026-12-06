@@ -24,6 +24,7 @@ reviewed = [
     "src/pipeline/executable.cppm:130:3 trace-error-callback",
     "src/trace/model.cppm:410:1 trace-json-encoder",
     "src/trace/model.cppm:730:9 trace-event-error",
+    "src/project_build/project.cppm:2050:14 error-result",
 ]
 
 [[route]]
@@ -1151,7 +1152,116 @@ anchors = ["src/project_build/action/action.cppm:356:61 direct-error-buffer", "s
 
 [[route]]
 name = "project.rule_witness.timeout"
-anchors = ["src/project_build/project.cppm:1994:7 direct-error-buffer"]
+anchors = [
+    "src/project_build/project.cppm:1994:7 direct-error-buffer",
+    "src/project_build/project.cppm:2010:9 trace-event-error",
+    "src/project_build/project.cppm:2053:14 error-result",
+]
+inapplicable = { lsp = "The C++ editor request does not run project rule witnesses." }
+
+[[route.verification]]
+commit = "99187fd067dc904b8ee0d9a5fe5622ce77f15877"
+regression = "tests/daemon/project_staged_witness.py"
+assertions = [
+    '''            check_witness_action_failures(ycxx, scope, env)''',
+    '''summary, events, watched = watch.build('witness deadline expires during a rebuild', succeeds=False)''',
+    """cause = 'did not finish within 10 seconds'""",
+    '''expected = check_witness_failure_report(summary, events, cause, timeout_help, 'analyzer still scanning')''',
+    '''assert [event for event in events if event.get('error_here')] == [witness], events''',
+    '''assert summary['diagnostics'] == [expected] and witness['errors'] == expected, (summary, witness)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "99187fd067dc904b8ee0d9a5fe5622ce77f15877"
+regression = "tests/daemon/project_staged_witness.py"
+assertions = [
+    '''            check_witness_action_failures(ycxx, scope, env)''',
+    '''check_witness_failure_terminal(ycxx, scope, env, expected, cause, timeout_help, 'analyzer still scanning')''',
+    '''assert b'\x1b[1;31merror' in colored and b'\x1b[1;31m^~~~~~~~~~' in colored, colored''',
+    '''assert b'\x1b[1;36mnote' in colored and b'\x1b[1;32mhelp' in colored, colored''',
+    '''assert expected in plain, plain''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "99187fd067dc904b8ee0d9a5fe5622ce77f15877"
+regression = "tests/daemon/project_staged_witness.py"
+assertions = [
+    '''            check_witness_action_failures(ycxx, scope, env)''',
+    '''check_witness_failure_terminal(ycxx, scope, env, expected, cause, timeout_help, 'analyzer still scanning')''',
+    '''assert terminal.read_until(witness_has_failed, timeout=35)''',
+    '''and '5 | tools.observe "observed" {}' in rows''',
+    '''and '|               ^~~~~~~~~~' in rows''',
+    '''and styled(pane, '1;36', f'note: tool stderr: "{child_stderr}"')''',
+    '''and styled(pane, '1;32', 'help: ' + help_text))''',
+    '''assert terminal.read_until(selected_witness, timeout=15)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.rule_witness.signal"
+anchors = [
+    "src/project_build/project.cppm:2010:9 trace-event-error",
+    "src/project_build/project.cppm:2053:14 error-result",
+]
+inapplicable = { lsp = "The C++ editor request does not run project rule witnesses." }
+
+[[route.verification]]
+commit = "99187fd067dc904b8ee0d9a5fe5622ce77f15877"
+regression = "tests/daemon/project_staged_witness.py"
+assertions = [
+    '''            check_witness_action_failures(ycxx, scope, env)''',
+    """cause = 'was terminated by SIGTERM'""",
+    '''expected = check_witness_failure_report(summary, events, cause, signal_help, child_stderr)''',
+    '''check_witness_failure_report(summary, events, 'was terminated by SIGTERM', signal_help, preview, truncated=True)''',
+    '''assert summary['diagnostics'] == [expected] and witness['errors'] == expected, (summary, witness)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "99187fd067dc904b8ee0d9a5fe5622ce77f15877"
+regression = "tests/daemon/project_staged_witness.py"
+assertions = [
+    '''            check_witness_action_failures(ycxx, scope, env)''',
+    """cause = 'was terminated by SIGTERM'""",
+    '''                check_witness_failure_terminal(ycxx, scope, env, expected, cause, signal_help, child_stderr)''',
+    '''assert b'\x1b[1;31merror' in colored and b'\x1b[1;31m^~~~~~~~~~' in colored, colored''',
+    '''assert expected in plain, plain''',
+    '''assert terminal.read_until(witness_has_failed, timeout=35)''',
+    '''and styled(pane, '1;31', f"build.ycxx:5:15: error: witness '{EXPORT}' {cause}")''',
+    '''and styled(pane, '1;36', f'note: tool stderr: "{child_stderr}"')''',
+    '''assert terminal.read_until(selected_witness, timeout=15)''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route]]
+name = "project.rule_witness.other_abnormal_completion"
+anchors = [
+    "src/project_build/project.cppm:2010:9 trace-event-error",
+    "src/project_build/project.cppm:2053:14 error-result",
+]
+inapplicable = { lsp = "The C++ editor request does not run project rule witnesses." }
+
+[[route]]
+name = "trace.project.rule_witness.superseded_failure"
+anchors = [
+    "src/project_build/project.cppm:2010:9 trace-event-error",
+    "src/project_build/project.cppm:2050:14 error-result",
+]
+inapplicable = { lsp = "The C++ editor request does not run project rule witnesses." }
+
+[[route.verification]]
+commit = "99187fd067dc904b8ee0d9a5fe5622ce77f15877"
+regression = "tests/daemon/project_staged_witness.py"
+assertions = [
+    '''            check_witness_action_failures(ycxx, scope, env)''',
+    '''        check_superseded_signal(ycxx, scope, env, original, mode, executable, published)''',
+    """assert client.wait(timeout=25) == 0, 'an obsolete witness failure became the build result'""",
+    '''assert witness['outcome'] == 'stopped' and 'errors' not in witness and not witness.get('error_here'), witness''',
+    '''assert not summary['diagnostics'] and not any(event.get('error_here') for event in events), summary''',
+]
+surfaces = ["json"]
 
 [[route]]
 name = "project.compiler_capability_probe.timeout"
