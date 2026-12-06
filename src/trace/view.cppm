@@ -937,7 +937,7 @@ class Browser {
         notice_ = "no source for this cell";
         return Action{};
       }
-      return copy(where, where);
+      return copy(where, diagnostics::display_diagnostic_text(where));
     }
     if (k == "S") {
       show_source_ = !show_source_;
@@ -1284,7 +1284,9 @@ class Browser {
       int priority;
     };
     std::vector<Want> want;
-    want.push_back({Toggle::filter, "/", filter_.empty() ? std::string("filter") : "filter: " + filter_, !filter_.empty(), 6});
+    want.push_back({Toggle::filter, "/", filter_.empty() ? std::string("filter")
+                                                        : "filter: " + diagnostics::display_diagnostic_text(filter_),
+                    !filter_.empty(), 6});
     want.push_back({Toggle::worker, "w", tree_.worker() ? "worker " + format_worker(*tree_.worker()) : std::string("all workers"), tree_.worker().has_value(), 5});
     if (view_ == View::tree) {
       want.push_back({Toggle::order, "o", tree_.newest_first() ? "newest first" : "oldest first", false, 3});
@@ -1506,14 +1508,14 @@ class Browser {
   // cursor).
   std::string prompt_shown() const {
     const std::size_t room = cols_ > prompt_label.size() + 1 ? cols_ - prompt_label.size() - 1 : 1;
-    const std::size_t n = columns(typed_);
-    if (n <= room) return typed_;
-    std::size_t at = typed_.size(), col = 0;
+    const auto visible = diagnostics::display_diagnostic_text(typed_);
+    if (columns(visible) <= room) return visible;
+    std::size_t at = visible.size(), col = 0;
     while (at > 0 && col + 1 < room) {
       --at;
-      if ((static_cast<unsigned char>(typed_[at]) & 0xc0) != 0x80) ++col;
+      if ((static_cast<unsigned char>(visible[at]) & 0xc0) != 0x80) ++col;
     }
-    return "…" + typed_.substr(at);
+    return "…" + visible.substr(at);
   }
 
   std::string metric(const Tree::Node& n, Column c) const {
@@ -1550,7 +1552,7 @@ class Browser {
                        width);
     }
     const std::string name = paint(event_sgr(e), state_glyph(e, true)) + ' ' +
-                             std::format("{}{}", paint(r.match ? "1" : "2", e.kind), e.key.empty() ? "" : std::format("({})", e.key));
+                             std::format("{}{}", paint(r.match ? "1" : "2", e.kind), e.key.empty() ? "" : std::format("({})", diagnostics::display_diagnostic_text(e.key)));
     const std::string state = ' ' + paint(event_sgr(e), state_name(e));
     std::string extra;
     if (e.repeat > 1) extra += paint("2", std::format(" ×{}", e.repeat));
@@ -1661,7 +1663,7 @@ class Browser {
     };
     const auto add = [&](std::string_view text) { wrapped(text, ""); };
     wrapped(e.kind, "1");
-    wrapped(e.key.empty() ? "(no key)" : e.key, "");
+    wrapped(e.key.empty() ? "(no key)" : diagnostics::display_diagnostic_text(e.key), "");
     add("");
     wrapped(std::format("{} {}", state_glyph(e, true), state_name(e)), event_sgr(e));
     wrapped(state_meaning(e), "2");
@@ -1920,7 +1922,8 @@ class Browser {
       for (std::size_t i = 0; i < metric_count; ++i) most[i] = std::max(most[i], g.v[i]);
     for (std::size_t i = bars_top_; i < gs.size() && i < bars_top_ + rows; ++i) {
       const Group& g = gs[i];
-      line = fit(ellipsize(std::format(" {} ×{}", g.name, g.cells), bar_name_width - 1), bar_name_width) + " ";
+      const auto name = diagnostics::display_diagnostic_text(g.name);
+      line = fit(ellipsize(std::format(" {} ×{}", name, g.cells), bar_name_width - 1), bar_name_width) + " ";
       for (const BarColumn& c : cols) {
         const std::size_t w = c.x1 - c.x0;
         line += paint("36", fit(bar(g.at(c.metric), most[std::to_underlying(c.metric)], c.bar_width), c.bar_width)) + " " +

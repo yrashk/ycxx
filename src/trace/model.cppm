@@ -6,6 +6,7 @@ export module ycxx.trace:model;
 
 import std;
 import ycxx.engine;
+import ycxx.lex;
 
 export namespace ycxx::trace {
 
@@ -438,7 +439,8 @@ std::string json_line(const Event& e, bool here = false, std::optional<std::uint
   if (!e.errors.empty()) out += std::format(R"(,"errors":{},"error_here":{})", json_string(e.errors), here);
   if (at) out += std::format(R"(,"error_at":{})", *at);
   if (e.repeat > 1) out += std::format(R"(,"repeat":{})", e.repeat);
-  if (!e.span.file.empty())
+  // POSIX filenames can contain bytes that JSON cannot represent as a path.
+  if (!e.span.file.empty() && lex::unicode::valid_utf8(e.span.file))
     out += std::format(R"(,"span":{{"file":{},"line":{},"column":{},"end_line":{},"end_column":{}}})", json_string(e.span.file), e.span.line,
                        e.span.column, e.span.end_line, e.span.end_column);
   return out + "}";

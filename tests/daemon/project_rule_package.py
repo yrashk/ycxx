@@ -1,5 +1,6 @@
 """Run bundled and project-owned C++ rule packages through the resident engine (#1257, #1281)."""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -379,9 +380,41 @@ def check_malformed_package(ycxx, scope, env, executable):
         assert event['span']['file'] == f'{tab_path}/build.ycxx', event
         visible_path = r'tools/with\u{9}tab/build.ycxx'
         assert f'{visible_path}:7:5: note: first assignment' in summary['diagnostics'][0], summary
+        terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR='', YCXX_CLIPBOARD=''),
+                       size=(42, 240), command=['build', 'app', '--trace-engine=interactive'])
+        try:
+            assert terminal.read_until(lambda output: b'ycxx trace' in output, timeout=15)
+            terminal.send(b'x')
+            assert terminal.read_until(lambda out: any(f'{visible_path}:8:5' in row for row in Tui.frame_of(out)),
+                                       timeout=15), plain_lines(terminal.last_frame())
+            terminal.send(b'p')
+            location = f'{tab_path}/build.ycxx:8:5'.encode()
+            assert terminal.read_until(lambda out: base64.b64encode(location) in out
+                                       and f'copied {visible_path}:8:5'.encode() in out, timeout=15)
+        finally:
+            terminal.send(b'q')
+            status, cooked = terminal.wait()
+            os.close(terminal.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
         tab_manifest.write_bytes(valid.replace(b'outputs =', b'outputs  '))
         summary, events = traced_build(ycxx, scope, env, 'missing assignment in a package with a tab', succeeds=False)
         assert f"help: insert '= ' at {visible_path}:7:" in summary['diagnostics'][0], (summary, events)
+
+        # by design: a Linux filesystem can store an invalid UTF-8 byte in a filename.
+        if sys.platform == 'linux':
+            raw_package = scope / os.fsdecode(b'tools/invalid_\xff')
+            raw_package.mkdir()
+            (raw_package / 'build.ycxx').write_bytes(
+                b'host_action "rules" {\r    outputs = {}\r    outputs = {}\r}\r')
+            workspace_manifest.write_bytes(workspace_definition.encode().replace(
+                f'{PACKAGE}/rules'.encode(), b'tools/invalid_\xff/rules'))
+            summary, events = traced_build(ycxx, scope, env, 'unrepresentable package path with CR', succeeds=False)
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            [report] = summary['diagnostics']
+            invalid_path = r'tools/invalid_\xff/build.ycxx'
+            assert f"{invalid_path}:3:5: error: duplicate field 'outputs'" in report, report
+            assert f'{invalid_path}:2:5: note: first assignment' in report, report
+            assert event['errors'] == report and 'span' not in event, event
     finally:
         workspace_manifest.write_text(workspace_definition, encoding='utf-8')
 

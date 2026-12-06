@@ -1827,13 +1827,6 @@ diagnostics::Message manifest_syntax_diagnostic(const ManifestError& error, std:
       .code = "build.manifest.syntax", .help = error.help};
   if (!std::in_range<std::uint32_t>(definition.size())) return message;
 
-  // JSON trace spans carry the real path when it has a UTF-8 representation.
-  auto remaining = path;
-  while (!remaining.empty()) {
-    const auto character = lex::unicode::decode_utf8(remaining);
-    if (!character) return message;
-    remaining.remove_prefix(character->length);
-  }
   const ManifestDiagnosticSource source{definition, path};
   message.offset = static_cast<std::uint32_t>(error.range.first);
   message.source = source.range(error.range);
