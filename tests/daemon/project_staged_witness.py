@@ -312,14 +312,19 @@ def check_superseded_signal(ycxx, scope, env, original, mode, executable, publis
         stdout=subprocess.DEVNULL, stderr=trace,
     ) as client:
         try:
-            deadline = time.monotonic() + 15
-            while not started.exists() and client.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.02)
-            assert started.exists(), 'the staged witness never started'
-            replace_analyzer(scope, original, mode)
+            try:
+                deadline = time.monotonic() + 15
+                while not started.exists() and client.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                assert started.exists(), 'the staged witness never started'
+                replace_analyzer(scope, original, mode)
+            finally:
+                finish.touch()
+            assert client.wait(timeout=25) == 0, 'an obsolete witness failure became the build result'
         finally:
-            finish.touch()
-        assert client.wait(timeout=25) == 0, 'an obsolete witness failure became the build result'
+            if client.poll() is None:
+                client.kill()
+                client.wait()
         trace.seek(0)
         *events, summary = [json.loads(row) for row in trace if row.strip()]
     [witness] = [row for row in events if row.get('kind') == 'RuleWitness' and row.get('key') == EXPORT]
