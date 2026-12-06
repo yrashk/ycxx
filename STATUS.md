@@ -6044,6 +6044,8 @@ request it serves.
   marked, with its message, and every cell above names it (`error below:`, JSON `error_at`).
   Preprocessing, front-end and back-end diagnostics include the source file, line and byte column
   where available (#404). The trace keeps error-severity messages only, so a `#warning` is no error.
+  Standalone `-E` failures appear as one selectable `Preprocess` event per failed input, including
+  missing primary inputs and warnings promoted to errors (#2885).
 - Values shown: L1 (`FunctionIr`), L2 (`Lower`), and assembly (`Codegen`, `Optimized`) from
   `aarch64::disassemble`, which decodes with the encoder's own form table.
 - `--trace-engine=json`: JSON Lines on stderr (events with values and errors, the diagnostics and
