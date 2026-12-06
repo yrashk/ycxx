@@ -1161,6 +1161,11 @@ def policy_capability_rights(env):
     assert editor.diagnostics(unit, 2, 'the token grants the corrected requirement') == []
     assert editor.finish() == 0
 
+    unit.write_text(source.replace('require<2>', 'require<0>'))
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert b'Required != 0' in colored and cause.encode() in colored, colored
+
 
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
