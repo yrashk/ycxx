@@ -964,8 +964,15 @@ struct DeletingRelease {
 };
 DeletingRelease deleting_release(const sema::World& world, const ast::BodySema& body, const ast::DeclSema& global) {
   const auto& tree = world.ins.ast;
-  if (body.tree == ast::NodeId::none || !tree.is<ast::Destructor>(body.tree)) return {global};
-  const auto destructor = tree.get<ast::Destructor>(body.tree);
+  ast::NodeId root = body.tree;
+  // A function-try-block's protected region holds the destructor body ([except.pre]).
+  if (root != ast::NodeId::none && tree.is<ast::Compound>(root)) {
+    const auto statements = tree.children(tree.get<ast::Compound>(root).stmts);
+    if (statements.size() == 1 && tree.is<ast::TryBlock>(statements.front().id))
+      root = tree.get<ast::TryBlock>(statements.front().id).body.id;
+  }
+  if (root == ast::NodeId::none || !tree.is<ast::Destructor>(root)) return {global};
+  const auto destructor = tree.get<ast::Destructor>(root);
   if (destructor.deallocation == EntityId::none) return {global};
   ast::DeclSema own{};
   own.kind = ast::DeclKind::function;

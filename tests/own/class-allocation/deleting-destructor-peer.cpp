@@ -17,14 +17,20 @@ struct Z {
 struct G {
   virtual ~G();
 };
+struct W {
+  virtual ~W();
+  static void operator delete(void*);
+};
 B* make_b();
 B* make_e();
 Z* make_z();
 G* make_g();
+W* make_w();
 
 void peer_delete() {
   delete make_b();
   delete make_e();
   delete make_z();
   delete make_g();
+  delete make_w();
 }
