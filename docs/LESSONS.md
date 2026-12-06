@@ -518,6 +518,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   since replay of an enclosing block can preserve only the innermost declaration of a name.
   - Learned on #2290.
 
+- **The train gate must run the CTests of every area the train touches.** #2502 asserted the
+  exact terminal stderr of a failed project build. #2658, already on `main`, appends a
+  `Build failed · <target>` summary to that stderr. Each PR was green on its own base. The train
+  gate ran `tools/test --fast` and core draft, which leave out the `daemon` CTests, and so it
+  merged a red `daemon.project_rule_package`. Four PRs that merged `main` then failed on it.
+  - Do: gate each train with `ctest -L daemon` as well as `--fast`. When a test compares a whole
+    output stream, compare the part it is about and let output added by other features follow.
+  - Learned on #2687.
+
 ## Working with Fable subagents
 
 - **Agree the contract between parts before splitting a design.** #1's engine part and C++ part
