@@ -3698,3 +3698,32 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and compare the unordered team sizes. A second round with two initial pthreads checks that
   the first reservation was released and that the groups have independent budgets.
   - Learned on #2747.
+
+- **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
+  paths can carry those bytes even if an invalid source span is omitted.
+  - Do: test the whole JSON Lines stream with a strict UTF-8 decoder. Preserve valid text and
+    show invalid bytes with visible hex escapes at the serialization boundary.
+  - Learned on #2777.
+
+- **A class constraint diagnostic spans the use and the declaration.** Both locations can move
+  while the editor keeps its buffers open.
+  - Do: observe the moved ranges at the specific editor version. Check the complete report at
+    the owning trace event and the written specialization and requirement in a real terminal.
+  - Learned on #2781.
+
+- **An orphaned barrier must bind to the caller's current team.** Exercise a barrier in
+  an ordinary helper and run two nested teams through different synchronization rounds.
+  Keep each team's barrier lifetime tied to formation and join.
+  - Learned on #2748.
+
+- **Explicit OpenMP data sharing follows the resolved object.** A shared name keeps
+  its original address. Each worker binds a private name to its own storage. Editing
+  only the clause macro should change the affected function and preserve cold and
+  resident artifact parity.
+  - Learned on #2753.
+
+- **An invisible manifest character needs a name and a visible landmark.** A caret at the end of
+  the line can mark a line break correctly and still leave the cause unclear.
+  - Do: name the offending character, point to the opening quote, and show a supported escape
+    when one exists. Check the same placed report in the terminal and the owning trace event.
+  - Learned on #2789.

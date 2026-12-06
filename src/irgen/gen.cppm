@@ -1640,6 +1640,8 @@ class Gen {
       if constexpr (!F::evaluating_constants && requires { facts_.array_type(facts_.void_pointer_type(), 1); })
         openmp_parallel(a);
       else unsupported(a, "an OpenMP region outside native compilation");
+    } else if (is<ast::OpenMpBarrier>(a)) {
+      call_fn(get<ast::OpenMpBarrier>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
     } else if (is<ast::StaticInit>(a)) {
       static_init(a);
     } else if (is<ast::Break>(a) || is<ast::Continue>(a)) {
@@ -2622,6 +2624,11 @@ class Gen {
     if (is<ast::OpenMpParallel>(region)) {
       const auto parallel = get<ast::OpenMpParallel>(region);
       openmp_bind_shared(environment, parallel.shared, 0);
+      for (const auto local : in_.seqs.elements(parallel.private_locals)) {
+        const auto object = begin_object(integer, ir::Init::indeterminate);
+        start_lifetime(object);
+        slots_[local] = object;
+      }
       substmt(child(region, parallel.body));
       if (live_) ret_(int_constant(integer, 0));
       return;

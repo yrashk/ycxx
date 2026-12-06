@@ -388,6 +388,49 @@ int main() {
 }
 '''
 
+BARRIER_SOURCE = '''\
+#include <omp.h>
+#include "barrier-config.h"
+
+void rendezvous() noexcept {
+#pragma omp barrier
+    EXTRA_BARRIER
+}
+
+int unchanged_barrier_neighbor() noexcept {
+    return 19;
+}
+
+int main() {
+    rendezvous();
+    int arrival[2] = {};
+    int compared[2] = {};
+#pragma omp parallel num_threads(2)
+    {
+        int rank = omp_get_thread_num();
+        arrival[rank] = rank + 3;
+        rendezvous();
+        compared[rank] = arrival[1 - rank];
+#pragma omp barrier
+        arrival[rank] = -1;
+    }
+    return compared[0] != 4 || compared[1] != 3 || unchanged_barrier_neighbor() != 19;
+}
+'''
+
+DATA_CLAUSE_SOURCE = '''\
+#include "attribute-config.h"
+
+int unchanged_data_neighbor() noexcept { return 11; }
+
+int main() {
+    int subject = 5;
+#pragma omp parallel num_threads(1) ATTRIBUTE(subject)
+    { subject = 9; }
+    return subject + unchanged_data_neighbor();
+}
+'''
+
 
 def build(world, env, *args):
     result = world.cxx([*HOSTED, *args], world.scope, env, timeout=60)
@@ -572,6 +615,59 @@ def check_contention_groups(world):
     run_program(world, 'default-controls', None, 0, processors, thread_limit=0, dynamic='invalid')
 
 
+def check_barrier_edit(world):
+    source = world.scope / 'barrier.cpp'
+    source.write_text(BARRIER_SOURCE)
+    header = world.scope / 'barrier-config.h'
+    output = world.scope / 'barrier-program'
+
+    def compile_barrier(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, OPENMP, *flags, source.name, '-o', output.name)
+
+    header.write_text('#define EXTRA_BARRIER\n')
+    compile_barrier(world.daemon)
+    run_program(world, output.name, 1, 0)
+    initial = output.read_bytes()
+    build(world, world.cold, OPENMP, '-c', source.name, '-o', 'barrier.o')
+    build(world, world.cold, OPENMP, 'barrier.o', '-o', 'split-barrier')
+    run_program(world, 'split-barrier', 1, 0)
+
+    header.write_text('#define EXTRA_BARRIER _Pragma("omp barrier")\n')
+    trace = compile_barrier(world.daemon, '--trace-engine=json')
+    assert 'executed' in codegen_outcomes(trace, 'rendezvous'), trace
+    neighbor = codegen_outcomes(trace, 'unchanged_barrier_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 1, 0)
+    edited = output.read_bytes()
+    assert edited != initial, 'adding a barrier left the executable unchanged'
+    compile_barrier(world.cold)
+    assert output.read_bytes() == edited, 'adding a barrier produced different warm and cold executables'
+
+
+def check_data_clause_edit(world):
+    source = world.scope / 'data-clause.cpp'
+    source.write_text(DATA_CLAUSE_SOURCE)
+    header = world.scope / 'attribute-config.h'
+    output = world.scope / 'data-clause-program'
+
+    def compile_data(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, OPENMP, *flags, source.name, '-o', output.name)
+
+    header.write_text('#define ATTRIBUTE shared\n')
+    compile_data(world.daemon)
+    run_program(world, output.name, 1, 20)
+    header.write_text('#define ATTRIBUTE private\n')
+    trace = compile_data(world.daemon, '--trace-engine=json')
+    neighbor = codegen_outcomes(trace, 'unchanged_data_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 1, 16)
+    private = output.read_bytes()
+    compile_data(world.cold)
+    assert output.read_bytes() == private, 'the private data clause produced different warm and cold executables'
+
+
 def main(ycxx, host):
     # PARITY: #2723. The first OpenMP CPU slice runs on hosted x86-64 Linux.
     if not NATIVE_LINUX:
@@ -586,6 +682,8 @@ def main(ycxx, host):
         check_team_controls(world)
         check_chunk_macro_edit(world)
         check_contention_groups(world)
+        check_barrier_edit(world)
+        check_data_clause_edit(world)
         check_diagnostic_range(world)
         world.same_daemon('OpenMP macro edit and diagnostics', pid)
     finally:

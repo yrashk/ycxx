@@ -2265,11 +2265,16 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     if (owner.body.tree == ast::NodeId::none) return;
     std::vector<FunctionDef> workers;
     const auto visit = [&](this auto&& self, const ast::Red& node) -> void {
-      const bool loop = node.is<ast::OpenMpFor>();
-      if (!loop && !node.is<ast::OpenMpParallel>()) {
-        node.for_each_child(self);
+      if (node.is<ast::OpenMpBarrier>()) {
+        ast::DeclSema d{};
+        d.entity = node.get<ast::OpenMpBarrier>().runtime;
+        d.type = world.entities.rec(d.entity).type;
+        declare(d, std::nullopt);
         return;
       }
+      node.for_each_child(self);
+      const bool loop = node.is<ast::OpenMpFor>();
+      if (!loop && !node.is<ast::OpenMpParallel>()) return;
       ast::DeclSema d{};
       d.entity = loop ? node.get<ast::OpenMpFor>().worker : node.get<ast::OpenMpParallel>().worker;
       d.type = world.entities.rec(d.entity).type;

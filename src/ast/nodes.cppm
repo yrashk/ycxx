@@ -550,8 +550,13 @@ struct OpenMpFor {
 struct OpenMpParallel {
   Child body;
   SeqId<u32> shared;
+  SeqId<u32> private_locals;
   EntityId worker;
   u32 threads;  // Zero uses the runtime's default request.
+};
+
+struct OpenMpBarrier {
+  EntityId runtime;
 };
 
 // The outlined definition reuses the enclosing part's local indices and source offsets.
@@ -839,7 +844,7 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop>;
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier>;
 
 static_assert(Nodes::size < max_node_kinds);
 

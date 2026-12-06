@@ -3536,3 +3536,29 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp accepts a nonliteral chunk expression and diagnoses a literal zero."
 limits = "General chunk expressions are tracked by #2723."
 evidence = ["tests/own/openmp/static-chunks.run.cpp", "tests/own/openmp/static-chunk-arguments.reject.cpp"]
+
+[[divergence]]
+id = "openmp-barrier-worksharing-nesting"
+status = "shared"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "OpenMP 6.1 §23.3.1 and Appendix C, https://www.openmp.org/spec-html/6.1/openmpsu141.html, #2748"
+spec = "Diagnose an explicit barrier closely nested in a supported worksharing loop."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts the test under -fsyntax-only and rejects it under -c."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp diagnoses the barrier under -fsyntax-only."
+limits = "All ycxx compatibility modes diagnose the invalid nesting during semantic checking."
+evidence = ["tests/own/openmp/barrier.reject.cpp"]
+
+[[divergence]]
+id = "openmp-repeated-data-sharing-attribute"
+status = "shared"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "OpenMP 6.1 §7.3, https://www.openmp.org/spec-html/6.1/openmpse36.html, #2753"
+spec = "Resolve automatic variables in standalone parallel data clauses. A repeated name with an identical attribute denotes one object. Diagnose conflicting attributes."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp rejects repeated variables in a shared or private list or in identical clauses, and rejects conflicting attributes."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp accepts repeated variables with an identical attribute and rejects conflicting attributes."
+limits = "The experimental subset applies in all compatibility modes."
+evidence = ["tests/own/openmp/data-clauses.run.cpp", "tests/own/openmp/data-clauses.reject.cpp"]

@@ -46,6 +46,7 @@ struct Team {
   ContentionGroup* group;
   pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
   pthread_cond_t formation = PTHREAD_COND_INITIALIZER;
+  pthread_barrier_t barrier{};
   bool formed = false;
   bool cancelled = false;
 };
@@ -189,6 +190,7 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   const Controls child{parent.threads.nested(), parent.max_active_level, parent.thread_limit, parent.dynamic};
   Team team{.environment = environment, .worker = worker, .size = size,
             .level = omp_get_level() + 1, .active_level = active_level + (size > 1), .group = &group};
+  if (size > 1) check(pthread_barrier_init(&team.barrier, nullptr, size), "creating the team barrier");
   auto* participants = static_cast<Participant*>(calloc(team.size, sizeof(Participant)));
   if (!participants) fail("allocating the team");
   participants[0].team = &team;
@@ -222,6 +224,7 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   }
   check(pthread_cond_destroy(&team.formation), "destroying the team condition variable");
   check(pthread_mutex_destroy(&team.mutex), "destroying the team mutex");
+  if (size > 1) check(pthread_barrier_destroy(&team.barrier), "destroying the team barrier");
   free(participants);
   if (!complete) fail("creating a worker");
 }
@@ -280,6 +283,12 @@ extern "C" void omp_set_dynamic(int dynamic_threads) noexcept {
 
 extern "C" int omp_get_dynamic() noexcept {
   return current_controls().dynamic;
+}
+
+extern "C" void __ycxx_omp_barrier_v1() noexcept {
+  if (!current_participant || current_participant->team->size == 1) return;
+  const int status = pthread_barrier_wait(&current_participant->team->barrier);
+  if (status != PTHREAD_BARRIER_SERIAL_THREAD) check(status, "waiting at the team barrier");
 }
 
 extern "C" void __ycxx_omp_parallel_v1(void* environment, Worker* worker, unsigned requested) noexcept {
