@@ -174,6 +174,14 @@ int main(int argc, char**) {
   moved.consume();
   if (argc == 11) moved.consume();
   if (argc == 12) inspect(owner);  // borrow through the moved-from owner
+  if (argc == 13) {
+    ycxx::ownership::linear_state unconsumed;
+    return 0;
+  }
+  if (argc == 14) {
+    [[maybe_unused]] auto transferred = static_cast<ycxx::ownership::linear_state&&>(moved);
+    return 0;
+  }
 
   auto reader = Store::reader(1);
   if (argc == 2) return Store::get(reader, 2);  // wrong resource scope
@@ -265,6 +273,8 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
         (("unwind", "with", "a", "live", "linear", "variant", "arm", "open"), 0, b"a live linear resource reached the end of its scope", b"every path out of the scope"),
         (("again",) * 10, 0, b"cannot consume or transfer a resource that is no longer live", b"consume the resource only once"),
         (("borrow",) * 11, 0, b"cannot observe a resource that is no longer live", b"the resource was moved or consumed"),
+        (("leave",) * 12, 0, b"a live linear resource reached the end of its scope", b"must be consumed exactly once"),
+        (("transfer",) * 13, 0, b"cannot consume or transfer a resource that is no longer live", b"a previous move or consumption"),
     )
 
     def terminal_guard(executable, args, env):
