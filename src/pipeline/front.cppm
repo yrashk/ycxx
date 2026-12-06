@@ -954,8 +954,36 @@ bool lower_derived_destructor_body(sema::World& world, FunctionDef& complete,
   return true;
 }
 
+// The deallocation function a virtual destructor's deleting entry calls ([class.dtor]/16): the
+// class's own usual one that sema recorded on the destructor's body, else the global sized one,
+// `global`. Whether it takes the size after the storage.
+struct DeletingRelease {
+  ast::DeclSema function;
+  bool sized = true;
+  bool global = true;
+};
+DeletingRelease deleting_release(const sema::World& world, const ast::BodySema& body, const ast::DeclSema& global) {
+  const auto& tree = world.ins.ast;
+  ast::NodeId root = body.tree;
+  // A function-try-block's protected region holds the destructor body ([except.pre]).
+  if (root != ast::NodeId::none && tree.is<ast::Compound>(root)) {
+    const auto statements = tree.children(tree.get<ast::Compound>(root).stmts);
+    if (statements.size() == 1 && tree.is<ast::TryBlock>(statements.front().id))
+      root = tree.get<ast::TryBlock>(statements.front().id).body.id;
+  }
+  if (root == ast::NodeId::none || !tree.is<ast::Destructor>(root)) return {global};
+  const auto destructor = tree.get<ast::Destructor>(root);
+  if (destructor.deallocation == EntityId::none) return {global};
+  ast::DeclSema own{};
+  own.kind = ast::DeclKind::function;
+  own.entity = destructor.deallocation;
+  own.type = world.entities.rec(destructor.deallocation).type;
+  return {own, destructor.deallocation_sized, false};
+}
+
 ast::BodySema deleting_destructor_body(sema::World& world, const FunctionDef& complete,
-                                      const ast::DeclSema& deallocator, std::uint64_t object_size) {
+                                      const DeletingRelease& deallocation, std::uint64_t object_size) {
+  const ast::DeclSema& deallocator = deallocation.function;
   ast::Builder b(world.ins);
   const auto prvalue = [](QualType type) { return ast::ExprInfo{type, ast::ValueCategory::prvalue, 0}; };
   const auto void_type = world.types.builtin(sema::Builtin::void_);
@@ -966,7 +994,8 @@ ast::BodySema deleting_destructor_body(sema::World& world, const FunctionDef& co
       ast::ConversionKind::pointer, EntityId::none, receiver}, 0), 0};
   const ast::Child size{b.add(ast::Literal{prvalue(size_type), world.values.integer(size_type, object_size)}, 0), 0};
   const ast::Child callee{b.add(ast::DeclRef{{deallocator.type, ast::ValueCategory::lvalue, 0}, deallocator.entity}, 0), 0};
-  const ast::Child release{b.add(ast::Call{prvalue(void_type), deallocator.entity, callee, b.list({address, size})}, 0), 0};
+  const ast::Child release{b.add(ast::Call{prvalue(void_type), deallocator.entity, callee,
+                                           deallocation.sized ? b.list({address, size}) : b.list({address})}, 0), 0};
   const ast::Child statements[] = {{b.add(ast::ExprStmt{destroy}, 0), 0}, {b.add(ast::ExprStmt{release}, 0), 0}};
   ast::BodySema body = complete.body;  // the certified definition has no parameters, locals or closures
   body.tree = b.commit(ast::Child{b.add(ast::Compound{b.list(statements)}, 0), 0}).id;
@@ -2432,12 +2461,14 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       block_virtual_emission(tu, program, owner);
       return false;
     }
-    if (!root_deallocator) root_deallocator = world.allocation_function(sema::AllocationFunction::deallocate_sized);
+    const auto global = world.allocation_function(sema::AllocationFunction::deallocate_sized);
+    const DeletingRelease release = deleting_release(world, f.body, global);
+    if (release.global) root_deallocator = global;
     const ast::Loc location{f.item, f.body_offset};
     ast::DeclSema deleting = f.decl;
     deleting.entity = destructor_variant(world, f.entity, sema::EntityKind::deleting_destructor);
     declare(deleting, location);
-    FunctionDef d0{deleting.entity, deleting, deleting_destructor_body(world, f, *root_deallocator, *size),
+    FunctionDef d0{deleting.entity, deleting, deleting_destructor_body(world, f, release, *size),
                    f.item, f.body_offset, f.this_type};
     d0.body.locals = ins.intern_seq(std::span<const ast::LocalRec>{});
     d0.body.closures = ins.intern_seq(std::span<const ast::ClosureDef>{});
@@ -2516,7 +2547,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       }
       if (changed) {
         const ast::Child body{b.adopt(destructor.body.id), destructor.body.at};
-        tu.functions[index].body.tree = b.commit(ast::Child{b.add(ast::Destructor{body, b.list(members)}, 0), 0}).id;
+        tu.functions[index].body.tree = b.commit(ast::Child{b.add(ast::Destructor{body, b.list(members),
+            destructor.deallocation, destructor.deallocation_sized}, 0), 0}).id;
       }
     }
     if (!f.decl.is_virtual) return true;
@@ -2653,6 +2685,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         auto& complete = tu.functions.back();
         const ast::Loc location{complete.item, complete.body_offset};
         std::uint64_t object_size = world.target.pointer_size;
+        // Read before the body is lowered: the class's own deallocation function, if any.
+        const DeletingRelease release =
+            deleting_release(world, complete.body, world.allocation_function(sema::AllocationFunction::deallocate_sized));
         if (derived_producer) {
           const auto base_entry = destructor_variant(world, derived->base_destructor, sema::EntityKind::base_object_destructor);
           if (!lower_derived_destructor_body(world, complete, *derived, base_entry)) {
@@ -2669,21 +2704,23 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
           block_virtual_emission(tu, program, classes.rec(entity.scope));
           return tu;
         }
-        root_deallocator = world.allocation_function(sema::AllocationFunction::deallocate_sized);
         // The peer can replace this ordinary implicit declaration. A written declaration in
         // the producer can instead carry ABI attributes erased by sema.
-        if (program.declaration(root_deallocator->entity, program.end()) ||
-            !program.asm_label(root_deallocator->entity).empty() ||
-            program.has_unapplied_declaration_attributes(root_deallocator->entity)) {
-          block_virtual_emission(tu, program, classes.rec(entity.scope));
-          return tu;
+        if (release.global) {
+          root_deallocator = release.function;
+          if (program.declaration(root_deallocator->entity, program.end()) ||
+              !program.asm_label(root_deallocator->entity).empty() ||
+              program.has_unapplied_declaration_attributes(root_deallocator->entity)) {
+            block_virtual_emission(tu, program, classes.rec(entity.scope));
+            return tu;
+          }
         }
         complete.destructor_table = sema::virtual_table_entity(world, entity.scope);
         tu.base_object_variants.insert(complete.entity);
         ast::DeclSema deleting = d;
         deleting.entity = destructor_variant(world, complete.entity, sema::EntityKind::deleting_destructor);
         declare(deleting, location);
-        tu.functions.push_back({deleting.entity, deleting, deleting_destructor_body(world, complete, *root_deallocator, object_size),
+        tu.functions.push_back({deleting.entity, deleting, deleting_destructor_body(world, complete, release, object_size),
                                 location.item, location.offset, complete.this_type});
         continue;
       }

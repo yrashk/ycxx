@@ -701,13 +701,15 @@ pipeline::Message unreadable_link_input(std::string_view kind, std::string_view 
 class Renderer {
  public:
   Renderer(std::string& err, std::string_view path, const Options& options, bool terminal,
-           std::vector<pipeline::Message>* diagnostics = nullptr)
+           std::vector<pipeline::Message>* diagnostics = nullptr, std::string* trace_errors = nullptr)
       : err_(err), path_(path), options_(options), diagnostics_(diagnostics),
-        colors_(!options.plain_diagnostics && options.color_diagnostics.value_or(terminal)) {}
+        colors_(!options.plain_diagnostics && options.color_diagnostics.value_or(terminal)),
+        trace_errors_(trace_errors) {}
 
   bool diagnostic(const pipeline::Message& m) {
     if (!options_.warnings.emits(m.error, m.warning)) return false;
     const bool error = options_.warnings.is_error(m.error, m.warning);
+    if (trace_errors_ && error) pipeline::render_diagnostic(*trace_errors_, m, path_, true, false, false);
     if (diagnostics_) {
       auto& out = diagnostics_->emplace_back(m);
       out.error = error;
@@ -727,6 +729,7 @@ class Renderer {
   const Options& options_;
   std::vector<pipeline::Message>* diagnostics_;
   bool colors_;
+  std::string* trace_errors_;
 };
 
 // The object a `-c` without `-o` writes: the source's file name with `.o`.
@@ -737,8 +740,8 @@ std::filesystem::path object_name(const std::string& source) {
 // Preprocesses one source to `d.out` (`-E`), with no engine work; false after reporting errors.
 bool preprocess_unit(Done& d, pp::Session& ps, pp::Host& host, const Options& options,
                      bool terminal, const std::string& path, const std::string& text,
-                     std::vector<pipeline::Message>* diagnostics) {
-  const bool rich_diagnostics = diagnostics || !options.plain_diagnostics;
+                     std::vector<pipeline::Message>* diagnostics, std::string* trace_errors) {
+  const bool rich_diagnostics = diagnostics || trace_errors || !options.plain_diagnostics;
   std::map<pp::FileId, pipeline::DiagnosticFile> files;
   auto [out, messages] = [&] {
     std::lock_guard lock(ps.mutex);
@@ -772,7 +775,7 @@ bool preprocess_unit(Done& d, pp::Session& ps, pp::Host& host, const Options& op
   };
   d.out += out;
   bool errors = false;
-  Renderer render(d.err, path, options, terminal, diagnostics);
+  Renderer render(d.err, path, options, terminal, diagnostics, trace_errors);
   for (auto& [message, kind, primary, definition] : messages) {
     pipeline::Message placed{primary.offset, message.error, std::move(message.text),
                              std::format("{}:{}:{}", message.file, message.line, message.column), 0, message.warning};
@@ -801,16 +804,25 @@ void fail_invocation(Done& d, const InvocationProblem& problem, bool terminal, b
 }
 
 void trace_driver_failure(pipeline::Session& session, engine::Tracer* tracer, std::string_view kind,
-                          std::string key, const pipeline::Message& message) {
-  if (!tracer) return;
+                          std::string key, std::string errors, engine::SourceSpan span = {}) {
+  if (!tracer || errors.empty()) return;
   engine::TraceEvent event;
   event.id = session.db().reserve_trace_id();
   event.kind = kind;
   event.key = std::move(key);
   event.start = event.end = std::chrono::steady_clock::now();
   event.outcome = engine::Outcome::failed;
-  message.append_trace_error(event.errors, tracer);
+  event.errors = std::move(errors);
+  event.span = std::move(span);
   tracer->event(std::move(event));
+}
+
+void trace_driver_failure(pipeline::Session& session, engine::Tracer* tracer, std::string_view kind,
+                          std::string key, const pipeline::Message& message) {
+  if (!tracer) return;
+  std::string errors;
+  message.append_trace_error(errors, tracer);
+  trace_driver_failure(session, tracer, kind, std::move(key), std::move(errors));
 }
 
 Done answer_query(const Options& options) {
@@ -1274,14 +1286,21 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   bool failed = false;
   if (opts->stop == Options::Stop::preprocess) {
     for (const std::string& s : opts->sources) {
+      std::string trace_errors;
+      auto* errors = tracer ? &trace_errors : nullptr;
       auto text = host.read(absolute_in(r, s));  // never through a host's working directory: requests run at once
       if (!text) {
-        Renderer(d.err, s, *opts, r.color_diagnostics, diagnostics)
+        Renderer(d.err, s, *opts, r.color_diagnostics, diagnostics, errors)
             .diagnostic(pipeline::unreadable_source_diagnostic(s));
         failed = true;
-        continue;
+      } else {
+        failed = !preprocess_unit(d, ps, host, *opts, r.color_diagnostics, s, *text, diagnostics, errors) || failed;
       }
-      failed = !preprocess_unit(d, ps, host, *opts, r.color_diagnostics, s, *text, diagnostics) || failed;
+      if (!trace_errors.empty()) {
+        engine::SourceSpan span;
+        if (text) span.file = s;
+        trace_driver_failure(session, tracer, "Preprocess", s, std::move(trace_errors), std::move(span));
+      }
     }
     count_regions();
     if (failed) d.exit_status = 1;
