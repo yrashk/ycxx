@@ -28,6 +28,8 @@ reviewed = [
     "src/link/elf.cppm:896:9 link-error-helper",
     "src/link/elf.cppm:899:22 link-error-helper",
     "src/link/link.cppm:639:12 link-error-helper",
+    "src/pipeline/front.cppm:170:3 trace-error-callback",
+    "src/pipeline/front.cppm:171:3 trace-error-callback",
 ]
 
 [[route]]
@@ -680,10 +682,47 @@ name = "trace.tu_front.errors"
 anchors = ["src/pipeline/front.cppm:170:3 trace-error-callback", "src/pipeline/front.cppm:171:3 trace-error-callback"]
 inapplicable = { lsp = "The editor consumes the placed diagnostic records without invoking the trace renderer." }
 
+[[route.verification]]
+commit = "b59eae6fe6a31ed02594ef47bdb219a7e5e2755f"
+regression = "tests/daemon/frontend_trace_callbacks.py"
+assertions = [
+    '''        check_frontend_callbacks(env)''',
+    '''(env.cold, 'TuFront', 'executed', '● executed'),''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == (kind, outcome, plain), origin''',
+    '''assert [line.lstrip() for line in lines[index + 1:index + 1 + len(expected_lines)]] == expected_lines, lines''',
+    '''assert trace.read_until(shows_report, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
 [[route]]
-name = "trace.build.errors"
+name = "trace.build.frontend_errors"
 anchors = ["src/pipeline/session.cppm:88:3 trace-error-callback", "src/pipeline/session.cppm:89:3 trace-error-callback"]
 inapplicable = { lsp = "The editor consumes the placed diagnostic records without invoking the trace renderer." }
+
+[[route.verification]]
+commit = "b59eae6fe6a31ed02594ef47bdb219a7e5e2755f"
+regression = "tests/daemon/frontend_trace_callbacks.py"
+assertions = [
+    '''        check_frontend_callbacks(env)''',
+    '''assert env.cxx(flags, scope, env.daemon) == (status, stdout, report)''',
+    '''(env.daemon, 'Build', 'reused', '○ reused'),''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == (kind, outcome, plain), origin''',
+    '''assert summary == {'exit_status': 1, 'diagnostics': plain}, summary''',
+    '''assert [line.lstrip() for line in lines[index + 1:index + 1 + len(expected_lines)]] == expected_lines, lines''',
+    '''assert trace.read_until(shows_report, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "trace.build.backend_errors"
+anchors = ["src/pipeline/session.cppm:88:3 trace-error-callback", "src/pipeline/session.cppm:89:3 trace-error-callback"]
+inapplicable = { lsp = "The editor does not run the compiler backend." }
+
+[[route]]
+name = "trace.build.link_errors"
+anchors = ["src/pipeline/session.cppm:88:3 trace-error-callback", "src/pipeline/session.cppm:89:3 trace-error-callback"]
+inapplicable = { lsp = "The editor does not link a binary." }
 
 [[route]]
 name = "trace.project.native_link_failure.cached_workspace"
