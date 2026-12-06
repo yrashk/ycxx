@@ -3777,3 +3777,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
   Compare cold and resident artifacts to catch missing call dependencies in the outline.
   - Learned on #2757.
+
+- **Inspect macro expansions before attributing an oracle failure to the feature under test.**
+  The OpenMP firstprivate example reached a glibc assertion that uses the GNU expression marker.
+  A one-line assertion reproduced the same parser failure without OpenMP. Keep assertions active
+  in the resulting libc fixture.
+  - Learned on #1913.

@@ -5382,8 +5382,9 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   `<wchar.h>`, `<strings.h>` and `bits/pthreadtypes.h` write them. The item splitter and parser
   use the declaration after the marker for lookup, scope and C linkage. The source token remains
   in the item and its identity (`Item::declaration_begin`).
-- A marker within a declaration or expression is diagnosed. Its expression-operand form is not
-  supported yet (#1913).
+- A leading `__extension__` before a cast-expression preserves its type and value category in
+  every compatibility mode. glibc's `assert` uses it before `__PRETTY_FUNCTION__`.
+  [#1913](https://github.com/yrashk/ycxx/issues/1913)
 - The lexer reads the GNU alternate spellings `__inline`, `__inline__`, `__const`, `__const__`,
   `__volatile`, `__volatile__`, `__signed`, `__signed__`, `__asm` and `__asm__` as the keywords
   they name (`lex::keyword`). See `docs/EXTENSIONS.md`.

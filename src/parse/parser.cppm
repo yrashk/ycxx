@@ -6129,6 +6129,11 @@ public:
     u32 begin = pos();
     std::optional<ast::UnaryOp> op;
     switch (kind()) {
+    case Tk::kw___extension__: {
+      bump();
+      const Ex operand = cast_expression();
+      return s_->paren(operand, begin, operand.end);
+    }
     case Tk::plusplus: op = ast::UnaryOp::pre_inc; break;
     case Tk::minusminus: op = ast::UnaryOp::pre_dec; break;
     case Tk::star: op = ast::UnaryOp::deref; break;
