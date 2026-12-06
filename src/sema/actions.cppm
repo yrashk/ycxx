@@ -6326,6 +6326,9 @@ public:
     return b && !declared(name) ? b : nullptr;
   }
   bool builtin_bit_cast(NameId name) { return ins().names.spelling(name) == lex::builtin_bit_cast_name; }
+  bool builtin_convertvector(NameId name) {
+    return ins().names.spelling(name) == lex::builtin_convertvector_name && !declared(name);
+  }
   bool builtin_offsetof(NameId name) {
     return ins().names.spelling(name) == lex::builtin_offsetof_name && !declared(name);
   }
@@ -7607,6 +7610,9 @@ public:
   bool bit_cast_int_pair(QualType to, QualType from, u64 size);
 
   Ex bit_cast(QualType destination, Ex source, u32 begin, u32 end, u32 type_at);
+  // `__builtin_convertvector(source, destination)` (docs/EXTENSIONS.md): dependent while both are
+  // unknown; otherwise diagnosed, as ycxx has no GNU vector types to convert (#2800).
+  Ex convert_vector(Ex source, QualType destination, u32 begin, u32 end, u32 type_at);
 
   // The supported direct-member slice of [support.types.layout]. Its result uses the
   // same target record offsets as code generation and the target's size_t.

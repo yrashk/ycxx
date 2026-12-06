@@ -805,6 +805,21 @@ limits = "Runtime zero has undefined behavior. The fallback forms of __builtin_c
 evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_ctz/zero-literal.cpp", "tests/daemon/builtin_ctz/zero-parameter.cpp", "tests/daemon/builtin_ctz/zero-ctzll.cpp", "tests/daemon/builtin_ctz/zero-generic.cpp", "tests/daemon/builtin_ctz/zero-generic-leading.cpp", "tests/own/builtins/builtin-ctzll-zero.reject.cpp", "tests/own/builtins/bit-generic-zero.reject.cpp"]
 
 [[divergence]]
+id = "convertvector-template-definition"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "GCC and Clang vector extensions (__builtin_convertvector), [temp.res.general]/6, [stmt.if]/2, #2785, #2800"
+prior = "__builtin_convertvector was an unknown name, so libycxx's <simd> failed to parse its discarded vector branches."
+spec = "ycxx has no GNU vector types (#2800), so a known operand or destination type is an error, also in a template's definition and in a discarded branch of if constexpr there. A use whose operand and destination types both depend on a template parameter is checked when instantiated."
+gcc = "Wait for an instantiation: a template's definition with a known non-vector operand or destination is accepted, and an instantiation is an error."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts `template<class C> C f(C) { long w = 1; return __builtin_convertvector(w, C); }` and the destination form `__builtin_convertvector(x, long)` until they are instantiated, including inside a discarded if constexpr branch. Outside templates and when instantiated it reports that the first argument must be an integer or floating vector."
+clang_observed = "Clang 23.1.6 rejects both forms in the template's definition, including in a discarded if constexpr branch: the first argument must be a vector, or the second argument must be of vector type."
+limits = "Both compilers reject a non-vector operand or destination outside templates and in instantiations, as ycxx does in every mode. Conversions of real vectors wait for #2800."
+probe = 'template<class C> C f(C) { long w = 1; return __builtin_convertvector(w, C); }'
+evidence = ["tests/daemon/compatibility.py", "tests/own/builtins/convertvector-non-vector.reject.cpp", "tests/own/builtins/convertvector-discarded.run.cpp"]
+
+[[divergence]]
 id = "gnu-generic-bit-builtins"
 status = "partial"
 mode_status = { spec = "supported", gcc = "partial", clang = "partial" }

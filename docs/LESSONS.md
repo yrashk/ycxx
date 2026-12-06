@@ -3702,3 +3702,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: observe the moved ranges at the specific editor version. Check the complete report at
     the owning trace event and the written specialization and requirement in a real terminal.
   - Learned on #2781.
+
+- **A discarded `if constexpr` branch in a template still has a definition to check.** Clang
+  rejects a non-dependent `__builtin_convertvector` operand or destination there; GCC waits for
+  an instantiation, which a discarded branch never has. A first fixture that widened through a
+  plain `long` passed GCC and failed Clang.
+  - Do: make every type a discarded-branch fixture relies on depend on a template parameter, as
+    `<simd>` does, and run both oracles before writing its marks. Record a split like this one in
+    docs/compatibility.toml with a `-fcompat=gcc` case.
+  - Learned on #2785.

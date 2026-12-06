@@ -4637,6 +4637,15 @@ gives those bytes the value zero and reads every source byte, as GCC 16 does
 compile-time check that every `ir::Flag` fits. The remaining constant-evaluation layouts stay in
 #330. The pinned x87 template branch parses when discarded.
 
+## Vector conversion builtin (#2785)
+
+`__builtin_convertvector(e, T)` parses an expression and a type-id. A use whose operand and
+destination types both depend on a template parameter is checked at instantiation, so libycxx's
+`<simd>` parses its vector-chunk branches, which stay discarded. ycxx has no GNU vector types
+(#2800), so a known operand or destination type is an error, in a template's definition as Clang
+does, or at instantiation as GCC does under `-fcompat=gcc` (docs/compatibility.toml,
+`convertvector-template-definition`). `__has_builtin` answers 0.
+
 ## String length builtin (#531)
 
 `__builtin_strlen` supports unqualified direct calls with one argument implicitly converted to
