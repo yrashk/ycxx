@@ -14,6 +14,10 @@ extern "C" {
 using Worker = int(void* environment, unsigned rank, unsigned team_size) noexcept;
 }
 
+struct __ycxx_omp_simple_lock {
+  pthread_mutex_t mutex;
+};
+
 namespace {
 
 struct ThreadRequests {
@@ -87,7 +91,7 @@ void check(int result, const char* operation) noexcept {
 }
 
 pthread_mutex_t* simple_mutex(omp_lock_t* lock) noexcept {
-  return static_cast<pthread_mutex_t*>(lock->__impl);
+  return &(*lock)->mutex;
 }
 
 void destroy_group(void* value) noexcept {
@@ -350,10 +354,10 @@ extern "C" int omp_get_dynamic() noexcept {
 }
 
 extern "C" void omp_init_lock(omp_lock_t* lock) noexcept {
-  auto* mutex = static_cast<pthread_mutex_t*>(malloc(sizeof(pthread_mutex_t)));
-  if (!mutex) fail("allocating a simple lock");
-  check(pthread_mutex_init(mutex, nullptr), "initializing a simple lock");
-  lock->__impl = mutex;
+  auto* handle = static_cast<omp_lock_t>(malloc(sizeof(__ycxx_omp_simple_lock)));
+  if (!handle) fail("allocating a simple lock");
+  check(pthread_mutex_init(&handle->mutex, nullptr), "initializing a simple lock");
+  *lock = handle;
 }
 
 extern "C" void omp_init_lock_with_hint(omp_lock_t* lock, omp_sync_hint_t) noexcept {
@@ -361,10 +365,9 @@ extern "C" void omp_init_lock_with_hint(omp_lock_t* lock, omp_sync_hint_t) noexc
 }
 
 extern "C" void omp_destroy_lock(omp_lock_t* lock) noexcept {
-  auto* mutex = simple_mutex(lock);
-  check(pthread_mutex_destroy(mutex), "destroying a simple lock");
-  free(mutex);
-  lock->__impl = nullptr;
+  check(pthread_mutex_destroy(simple_mutex(lock)), "destroying a simple lock");
+  free(*lock);
+  *lock = nullptr;
 }
 
 extern "C" void omp_set_lock(omp_lock_t* lock) noexcept {

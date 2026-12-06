@@ -18,9 +18,7 @@ typedef enum omp_sync_hint_t {
 
 typedef omp_sync_hint_t omp_lock_hint_t;
 
-typedef struct omp_lock_t {
-    void* __impl;
-} omp_lock_t;
+typedef struct __ycxx_omp_simple_lock* omp_lock_t;
 
 int omp_get_thread_num(void) __YCXX_OMP_NOTHROW;
 int omp_get_num_threads(void) __YCXX_OMP_NOTHROW;
