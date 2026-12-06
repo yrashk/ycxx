@@ -468,8 +468,21 @@ def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text):
     assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
     shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
     assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
-    terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 360),
-                   command=['build', 'app', '--trace-engine=interactive'])
+    terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+    for command in (['build', 'app'], ['show', 'app']):
+        terminal = Tui(str(ycxx), scope, terminal_env, command=command)
+        try:
+            status, cooked = terminal.wait()
+        finally:
+            os.close(terminal.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (command, status, cooked)
+        output = terminal.out
+        assert b'\x1b[1;31merror\x1b[0m: output from rule package' in output, output
+        assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output
+        if evidence:
+            assert b'\x1b[1;36mnote\x1b[0m: ' + evidence.encode() in output, output
+
+    terminal = Tui(str(ycxx), scope, terminal_env, size=(42, 360), command=['build', 'app', '--trace-engine=interactive'])
 
     def shows_rejection(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
