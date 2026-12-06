@@ -1,4 +1,4 @@
-"""Exercise OpenMP CPU teams and their resident inputs (#2722, #2739, #2741)."""
+"""Exercise OpenMP CPU teams and their resident inputs (#2722, #2739, #2741, #2746)."""
 
 import json
 import os
@@ -248,6 +248,38 @@ int main(int argc, char** argv) {
 }
 '''
 
+CHUNK_SOURCE = '''\
+#include <omp.h>
+#include "chunk.h"
+
+int unchanged_chunk_neighbor(int x) { return x + 2; }
+
+int chunk_owners(int bound) {
+    int owner[7] = {-1, -1, -1, -1, -1, -1, -1};
+    int total = 7;
+#pragma omp parallel for schedule(static, CHUNK) reduction(+:total)
+    for (int i = 0; i < bound; ++i) {
+        owner[i] = omp_get_thread_num();
+        total += i;
+    }
+    if (total != 28)
+        return 8;
+    int signature = 0;
+    for (int i = 0; i < 7; ++i) {
+        if (owner[i] < 0 || owner[i] >= 2)
+            return 9;
+        signature = signature * 2 + owner[i];
+    }
+    return signature;
+}
+
+int main() {
+    if (unchanged_chunk_neighbor(1) != 3)
+        return 7;
+    return chunk_owners(7);
+}
+'''
+
 
 def build(world, env, *args):
     result = world.cxx([*HOSTED, *args], world.scope, env, timeout=60)
@@ -398,6 +430,30 @@ def check_team_controls(world):
     run_program(world, 'default-controls', '3,', 0, processors)
 
 
+def check_chunk_macro_edit(world):
+    (world.scope / 'chunk.cpp').write_text(CHUNK_SOURCE)
+    header = world.scope / 'chunk.h'
+    output = world.scope / 'chunk-program'
+
+    def compile_chunk(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, OPENMP, *flags, 'chunk.cpp', '-o', output.name)
+
+    header.write_text('#define CHUNK 1\n')
+    trace = compile_chunk(world.daemon, '--trace-engine=json')
+    assert 'executed' in codegen_outcomes(trace, 'unchanged_chunk_neighbor'), trace
+    run_program(world, output.name, 2, 42)  # Owners are 0101010.
+
+    header.write_text('#define CHUNK 3\n')
+    trace = compile_chunk(world.daemon, '--trace-engine=json')
+    neighbor = codegen_outcomes(trace, 'unchanged_chunk_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 2, 14)  # Owners are 0001110.
+    warm = output.read_bytes()
+    compile_chunk(world.cold)
+    assert output.read_bytes() == warm, 'the chunk size produced different warm and cold executables'
+
+
 def main(ycxx, host):
     # PARITY: #2723. The first OpenMP CPU slice runs on hosted x86-64 Linux.
     if not NATIVE_LINUX:
@@ -410,6 +466,7 @@ def main(ycxx, host):
         pid = check_macro_edit(world)
         check_parallel_macro_edit(world)
         check_team_controls(world)
+        check_chunk_macro_edit(world)
         check_diagnostic_range(world)
         world.same_daemon('OpenMP macro edit and diagnostics', pid)
     finally:

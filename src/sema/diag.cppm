@@ -86,7 +86,7 @@ enum class Diag : std::uint32_t {
   not_supported [[=message{Severity::error, "'{0:k}' is not supported yet"}]],
   not_supported_name [[=message{Severity::error, "'{0:n}' is not supported yet"}]],
   openmp_directive [[=message{Severity::error, "this OpenMP directive is not supported yet"}]],
-  openmp_clause [[=message{Severity::error, "the experimental OpenMP loop requires schedule(static) and one integer reduction(+:variable)"}]],
+  openmp_clause [[=message{Severity::error, "the experimental OpenMP loop requires a static schedule and one integer reduction(+:variable)"}]],
   openmp_loop [[=message{Severity::error, "expected a canonical OpenMP loop of the form 'for (int i = 0; i < bound; ++i)'"}]],
   openmp_reduction [[=message{Severity::error, "the OpenMP reduction variable must be a mutable automatic 'int'"}]],
   openmp_context [[=message{Severity::error, "experimental OpenMP regions require an ordinary non-constexpr free function"}]],

@@ -2343,16 +2343,18 @@ class Gen {
   }
 
   void openmp_parallel_for(At a) {
-    const auto loop = get<ast::OpenMpFor>(a);
+    const auto directive = get<ast::OpenMpFor>(a);
+    const At control = child(a, directive.loop);
+    const auto loop = get<ast::OpenMpLoop>(control);
     const auto integer = facts_.int_type();
     push_scope();
     const auto trip = begin_object(integer, ir::Init::indeterminate);
-    store(trip, full_expression([&] { return rvalue(child(a, loop.bound)); }));
+    store(trip, full_expression([&] { return rvalue(child(control, loop.bound)); }));
     start_lifetime(trip);
-    const auto environment = openmp_environment(a, loop.shared, trip);
+    const auto environment = openmp_environment(a, directive.shared, trip);
     if (!slots_[loop.reduction] || fn_.openmp_runtime == ast::EntityId::none)
       unsupported(a, "an OpenMP reduction without a runtime binding");
-    const ValueId args[] = {environment, pure(ir::Op::func_addr, facts_.void_pointer_type(), {}, {word(loop.worker)}),
+    const ValueId args[] = {environment, pure(ir::Op::func_addr, facts_.void_pointer_type(), {}, {word(directive.worker)}),
                             slots_[loop.reduction]->ptr};
     call_fn(fn_.openmp_runtime, integer, args, ImplicitObject::none, true);
     pop_scope();
@@ -2385,6 +2387,47 @@ class Gen {
     }
   }
 
+  ValueId openmp_less(ValueId lhs, ValueId rhs) {
+    return pure(ir::Op::icmp, facts_.bool_type(), {lhs, rhs}, {std::to_underlying(ir::Pred::slt)});
+  }
+
+  void openmp_iterations(At statement, Place index, ValueId begin, ValueId end) {
+    const auto integer = facts_.int_type();
+    store(index, pure(ir::Op::iconv, integer, {begin}));
+    end = pure(ir::Op::iconv, integer, {end});
+    const auto head = new_block(), body = new_block(), next = new_block(), exit = new_block();
+    br(head);
+    enter(head);
+    cond_br(openmp_less(load(index), end), edge(body), edge(exit));
+    enter(body);
+    loops_.push_back({next, exit, scopes_.size(), scopes_.size()});
+    substmt(statement);
+    loops_.pop_back();
+    if (live_) br(next);
+    enter(next);
+    store(index, arith(ast::BinaryOp::add, integer, load(index), int_constant(integer, 1)));
+    br(head);
+    enter(exit);
+  }
+
+  void openmp_cyclic_chunks(At statement, Place index, ValueId count, ValueId rank, ValueId threads,
+                            std::uint32_t chunk_size) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto chunk = int_constant(wide, chunk_size);
+    const auto stride = arith(ast::BinaryOp::mul, wide, threads, chunk);
+    const auto head = new_block({wide}), body = new_block(), exit = new_block();
+    br(head, {arith(ast::BinaryOp::mul, wide, rank, chunk)});
+    enter(head);
+    const auto begin = b_.param(head, 1);
+    cond_br(openmp_less(begin, count), edge(body), edge(exit));
+    enter(body);
+    const auto past_chunk = arith(ast::BinaryOp::add, wide, begin, chunk);
+    const auto end = pure(ir::Op::select, wide, {openmp_less(count, past_chunk), count, past_chunk});
+    openmp_iterations(statement, index, begin, end);
+    br(head, {arith(ast::BinaryOp::add, wide, begin, stride)});
+    enter(exit);
+  }
+
   void openmp_worker(At a, std::uint32_t first) {
     const At region = child(a, get<ast::OpenMpWorker>(a).region);
     const auto opaque = facts_.void_pointer_type();
@@ -2397,47 +2440,36 @@ class Gen {
       if (live_) ret_(int_constant(integer, 0));
       return;
     }
-    const auto loop = get<ast::OpenMpFor>(region);
+    const auto directive = get<ast::OpenMpFor>(region);
+    const auto loop = get<ast::OpenMpLoop>(child(region, directive.loop));
     const auto wide = facts_.ptrdiff_type();
-    const auto boolean = facts_.bool_type();
     const auto rank = pure(ir::Op::iconv, wide, {b_.param(block_, first + 1)});
     const auto threads = pure(ir::Op::iconv, wide, {b_.param(block_, first + 2)});
     const auto bound = pure(ir::Op::iconv, wide, {load(openmp_capture(environment, 0, integer))});
     const auto zero = int_constant(wide, 0);
-    const auto less = [&](ValueId x, ValueId y) {
-      return pure(ir::Op::icmp, boolean, {x, y}, {std::to_underlying(ir::Pred::slt)});
-    };
-    const auto count = pure(ir::Op::select, wide, {less(bound, zero), zero, bound});
-    const auto quotient = arith(ast::BinaryOp::div, wide, count, threads);
-    const auto remainder = arith(ast::BinaryOp::rem, wide, count, threads);
-    const auto extra = less(rank, remainder);
-    const auto tail = pure(ir::Op::select, wide, {extra, rank, remainder});
-    const auto begin = arith(ast::BinaryOp::add, wide, arith(ast::BinaryOp::mul, wide, rank, quotient), tail);
-    const auto length = arith(ast::BinaryOp::add, wide, quotient, pure(ir::Op::iconv, wide, {extra}));
-    const auto end = pure(ir::Op::iconv, integer, {arith(ast::BinaryOp::add, wide, begin, length)});
-    openmp_bind_shared(environment, loop.shared, 1);
-    const auto bind = [&](std::uint32_t index, ValueId value) {
+    const auto count = pure(ir::Op::select, wide, {openmp_less(bound, zero), zero, bound});
+    openmp_bind_shared(environment, directive.shared, 1);
+    const auto bind = [&](std::uint32_t index) {
       const auto place = begin_object(integer, ir::Init::indeterminate);
-      store(place, value);
+      store(place, int_constant(integer, 0));
       start_lifetime(place);
       slots_[index] = place;
       return place;
     };
-    const auto reduction = bind(loop.reduction, int_constant(integer, 0));
-    const auto index = bind(loop.induction, pure(ir::Op::iconv, integer, {begin}));
-    const auto head = new_block(), body = new_block(), next = new_block(), exit = new_block();
-    br(head);
-    enter(head);
-    cond_br(less(load(index), end), edge(body), edge(exit));
-    enter(body);
-    loops_.push_back({next, exit, scopes_.size(), scopes_.size()});
-    substmt(child(region, loop.body));
-    loops_.pop_back();
-    if (live_) br(next);
-    enter(next);
-    store(index, arith(ast::BinaryOp::add, integer, load(index), int_constant(integer, 1)));
-    br(head);
-    enter(exit);
+    const auto reduction = bind(loop.reduction);
+    const auto index = bind(loop.induction);
+    const At body = child(region, directive.body);
+    if (loop.chunk != 0) {
+      openmp_cyclic_chunks(body, index, count, rank, threads, loop.chunk);
+    } else {
+      const auto quotient = arith(ast::BinaryOp::div, wide, count, threads);
+      const auto remainder = arith(ast::BinaryOp::rem, wide, count, threads);
+      const auto extra = openmp_less(rank, remainder);
+      const auto tail = pure(ir::Op::select, wide, {extra, rank, remainder});
+      const auto begin = arith(ast::BinaryOp::add, wide, arith(ast::BinaryOp::mul, wide, rank, quotient), tail);
+      const auto length = arith(ast::BinaryOp::add, wide, quotient, pure(ir::Op::iconv, wide, {extra}));
+      openmp_iterations(body, index, begin, arith(ast::BinaryOp::add, wide, begin, length));
+    }
     ret_(load(reduction));
   }
 
