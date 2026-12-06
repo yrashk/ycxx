@@ -106,8 +106,11 @@ DiagnosticStyle diagnostic_style(std::span<const std::string> argv);
 struct Threads {
   unsigned count = 1;
   std::optional<std::uint64_t> chaos_seed;
+  std::vector<pipeline::Message> warnings;
 };
 Threads threads();
+// With a request, honor its diagnostic options. Daemon startup logs use plain terminal text.
+std::string render_worker_warnings(const Threads& t, const Request* request = nullptr);
 
 // Where a request's units are (daemon design §6.1): the view their files are read through. A unit
 // is named by what it is (`pipeline::Session::unit`), view included, so the editor view's units
@@ -538,6 +541,12 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
   }
   // Without '-nostdlib', a Linux executable links the target C runtime (#390, #1991).
   o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared;
+  if (o.pp.openmp && (o.stop == Options::Stop::object || o.stop == Options::Stop::link) &&
+      o.pp.target != &ast::x86_64_linux)
+    return bad_target_mode("native experimental OpenMP requires x86-64 Linux",
+                           "select '--target=x86_64-pc-linux-gnu' or use '-fsyntax-only'");
+  if (o.pp.openmp && o.stop == Options::Stop::link && !o.hosted_linux)
+    return bad("experimental OpenMP requires a hosted executable link");
   if (o.hosted_linux && linux_link && !o.sysroot.empty())
     return bad("'--sysroot' is not supported for hosted x86-64 Linux links yet; their C runtime is the one "
                            "ycxx was built with");
@@ -817,24 +826,48 @@ DiagnosticStyle diagnostic_style(std::span<const std::string> argv) {
 }
 
 Threads threads() {
-  // A value that is not a decimal number is ignored, with a warning: a test that asks for chaos
-  // must not silently run without it.
-  auto number = [](const char* name) -> std::optional<std::uint64_t> {
+  Threads t;
+  t.count = std::max(1u, std::thread::hardware_concurrency());
+  // Tests that request a perturbed schedule must see when their setting was rejected.
+  const auto number = [&](const char* name, const char* code, const char* fallback,
+                          const char* help) -> std::optional<std::uint64_t> {
     const char* v = std::getenv(name);
     if (!v || !*v) return std::nullopt;
     std::uint64_t n = 0;
     auto [p, ec] = std::from_chars(v, v + std::strlen(v), n);
-    if (ec != std::errc{} || *p != '\0') {
-      std::println(std::cerr, "ycxx: warning: ignoring {}='{}': not a decimal number", name, v);
-      return std::nullopt;
-    }
-    return n;
+    if (ec == std::errc{} && *p == '\0') return n;
+    const auto why = ec == std::errc::result_out_of_range ? "the value does not fit in an unsigned 64-bit integer"
+                                                         : "expected an unsigned decimal integer";
+    t.warnings.push_back({.offset = std::nullopt, .error = false,
+                          .text = std::format("ignoring {}={:?}: {}", name, std::string_view(v), why),
+                          .where = "ycxx", .notes = {{fallback}}, .code = code, .help = help});
+    return std::nullopt;
   };
-  Threads t;
-  t.count = std::max(1u, std::thread::hardware_concurrency());
-  if (auto n = number("YCXX_THREADS"); n && *n > 0) t.count = static_cast<unsigned>(std::min<std::uint64_t>(*n, 256));
-  t.chaos_seed = number("YCXX_CHAOS_SEED");
+  if (auto n = number("YCXX_THREADS", "driver.worker_count",
+                      "choosing the worker count from the available CPUs",
+                      "set YCXX_THREADS to a number from 1 to 256, or unset it to use the default"); n && *n > 0)
+    t.count = static_cast<unsigned>(std::min<std::uint64_t>(*n, 256));
+  t.chaos_seed = number("YCXX_CHAOS_SEED", "driver.chaos_seed", "using the usual worker scheduling",
+                        "set YCXX_CHAOS_SEED to an unsigned decimal seed, or unset it to use the default scheduling");
   return t;
+}
+
+std::string render_worker_warnings(const Threads& t, const Request* request) {
+  std::string out;
+  if (t.warnings.empty()) return out;
+  bool plain = false;
+  bool colors = false;
+  if (request) {
+    if (auto options = parse_options(views(request->argv))) {
+      plain = options->plain_diagnostics;
+      colors = options->color_diagnostics.value_or(request->color_diagnostics);
+    } else {
+      // An invalid invocation may have requested plain output before its options were rejected.
+      plain = true;
+    }
+  }
+  for (const auto& warning : t.warnings) pipeline::render_diagnostic(out, warning, "ycxx", false, plain, !plain && colors);
+  return out;
 }
 
 std::optional<std::string> first_input(std::span<const std::string> argv) {
@@ -1300,6 +1333,15 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         else ok = add(kind == Kind::object ? opts->objects[index] : opts->archives[index], false, false, 0);
       }
       for (const auto& path : opts->libraries) ok = ok && add(path, false, false, 0);
+      if (ok && config.openmp) {
+        auto path = pipeline::openmp_runtime_archive(pp::detail::executable_path().value_or(""));
+        if (path.empty()) {
+          bad_input = "this build of ycxx has no OpenMP runtime archive";
+          ok = false;
+        } else {
+          ok = add(path, true, false, 0);
+        }
+      }
       if (!opts->nostdlibxx)
         for (const auto& path : runtime.cxx) ok = ok && add(path, true, false, 0);
       for (const auto& path : runtime.system) ok = ok && add(path, true, false, 0);

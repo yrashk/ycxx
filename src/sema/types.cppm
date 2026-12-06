@@ -1085,6 +1085,10 @@ struct ClassRec {
   // (/11). Lookup finds them as members of this class ([class.member.lookup]); access is the
   // using-declaration's (/16), in `access`.
   std::vector<MemberDeclRec> introduced;
+  // The direct bases whose constructors its using-declarations inherit (`using B::B;`,
+  // [namespace.udecl]/3, [class.qual]/2). They are candidates when this class is constructed
+  // ([over.match.funcs.general]/8), and the class is not an aggregate ([dcl.init.aggr]/1).
+  std::vector<EntityId> inheriting_bases;
   // The enumerations its using-enum-declarations name ([enum.udecl]/2): their enumerators are
   // found as members of this class. A non-member enumeration's entry in `access` is the
   // declaration's.

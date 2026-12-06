@@ -106,6 +106,7 @@ struct FunctionInput {
   ast::EntityId terminate = ast::EntityId::none;
   bool exceptions_enabled = true;  // native lowering's language mode
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
+  ast::EntityId openmp_runtime = ast::EntityId::none;
   ast::EntityId destructor_table = ast::EntityId::none;
   // The table a dynamic class's constructor installs once its base subobject is initialized (#309).
   ast::EntityId constructor_table = ast::EntityId::none;
@@ -584,6 +585,12 @@ class Gen {
     push_scope();
     // The parameters are the first body locals (#41), named by `LocalRef` like the others.
     slots_.assign(in_.seqs.size(fn_.body.locals), std::nullopt);
+    if (ast_.is<ast::OpenMpWorker>(fn_.body.tree)) {
+      if constexpr (!F::evaluating_constants && requires { facts_.void_pointer_type(); }) {
+        openmp_worker({fn_.body.tree, fn_.body_offset}, first);
+        return;
+      } else throw Unsupported{"an OpenMP worker outside native compilation"};
+    }
     if (slots_.size() < params.size()) throw Unsupported{"a body whose locals do not start with the parameters"};
     for (uint32_t i = 0; i < params.size(); ++i) {
       if (facts_.is_reference(params[i].type)) {
@@ -1438,6 +1445,10 @@ class Gen {
     } else if (is<ast::For>(a)) {
       auto f = get<ast::For>(a);
       loop(a, f.init, f.condition, f.increment, f.body, false);
+    } else if (is<ast::OpenMpFor>(a)) {
+      if constexpr (!F::evaluating_constants && requires { facts_.array_type(facts_.void_pointer_type(), 1); })
+        openmp_parallel_for(a);
+      else unsupported(a, "an OpenMP region outside native compilation");
     } else if (is<ast::StaticInit>(a)) {
       static_init(a);
     } else if (is<ast::Break>(a) || is<ast::Continue>(a)) {
@@ -2302,6 +2313,95 @@ class Gen {
     std::size_t continue_depth; // the scopes `continue` leaves open
     bool in_loop = true;        // false for a switch outside every loop: no `continue`
   };
+
+  ValueId openmp_pointer(ValueId value, ast::QualType pointee) {
+    const auto pointer = facts_.pointer_to(pointee);
+    return pure(ir::Op::ptr_cast, pointer, {value}, {word(ty(pointer))});
+  }
+
+  void openmp_parallel_for(At a) {
+    const auto loop = get<ast::OpenMpFor>(a);
+    const auto captures = in_.seqs.elements(loop.shared);
+    const auto opaque = facts_.void_pointer_type();
+    const auto opaque_pointee = facts_.pointee(opaque);
+    const auto integer = facts_.int_type();
+    push_scope();
+    const auto trip = begin_object(integer, ir::Init::indeterminate);
+    store(trip, full_expression([&] { return rvalue(child(a, loop.bound)); }));
+    start_lifetime(trip);
+    const auto environment = begin_object(facts_.array_type(opaque, captures.size() + 1), ir::Init::indeterminate);
+    start_lifetime(environment);
+    const auto first = subobject(environment, ir::Step::elem, 0, opaque);
+    store(first, openmp_pointer(trip.ptr, opaque_pointee));
+    for (std::uint32_t i = 0; i < captures.size(); ++i) {
+      if (!slots_[captures[i]]) unsupported(a, "an OpenMP shared variable without storage");
+      const auto entry = subobject(environment, ir::Step::elem, i + 1, opaque);
+      store(entry, openmp_pointer(slots_[captures[i]]->ptr, opaque_pointee));
+    }
+    if (!slots_[loop.reduction] || fn_.openmp_runtime == ast::EntityId::none)
+      unsupported(a, "an OpenMP reduction without a runtime binding");
+    const ValueId args[] = {openmp_pointer(first.ptr, opaque_pointee),
+                            pure(ir::Op::func_addr, opaque, {}, {word(loop.worker)}), slots_[loop.reduction]->ptr};
+    call_fn(fn_.openmp_runtime, integer, args, ImplicitObject::none, true);
+    pop_scope();
+  }
+
+  void openmp_worker(At a, std::uint32_t first) {
+    const At region = child(a, get<ast::OpenMpWorker>(a).loop);
+    const auto loop = get<ast::OpenMpFor>(region);
+    const auto opaque = facts_.void_pointer_type();
+    const auto integer = facts_.int_type();
+    const auto wide = facts_.ptrdiff_type();
+    const auto boolean = facts_.bool_type();
+    const Place environment{openmp_pointer(b_.param(block_, first), opaque), opaque};
+    const auto rank = pure(ir::Op::iconv, wide, {b_.param(block_, first + 1)});
+    const auto threads = pure(ir::Op::iconv, wide, {b_.param(block_, first + 2)});
+    const auto captured = [&](std::uint32_t index, ast::QualType type) {
+      const auto position = indexed_element(environment, int_constant(wide, index));
+      return Place{openmp_pointer(load(position), type), type};
+    };
+    const auto bound = pure(ir::Op::iconv, wide, {load(captured(0, integer))});
+    const auto zero = int_constant(wide, 0);
+    const auto less = [&](ValueId x, ValueId y) {
+      return pure(ir::Op::icmp, boolean, {x, y}, {std::to_underlying(ir::Pred::slt)});
+    };
+    const auto count = pure(ir::Op::select, wide, {less(bound, zero), zero, bound});
+    const auto quotient = arith(ast::BinaryOp::div, wide, count, threads);
+    const auto remainder = arith(ast::BinaryOp::rem, wide, count, threads);
+    const auto extra = less(rank, remainder);
+    const auto tail = pure(ir::Op::select, wide, {extra, rank, remainder});
+    const auto begin = arith(ast::BinaryOp::add, wide, arith(ast::BinaryOp::mul, wide, rank, quotient), tail);
+    const auto length = arith(ast::BinaryOp::add, wide, quotient, pure(ir::Op::iconv, wide, {extra}));
+    const auto end = pure(ir::Op::iconv, integer, {arith(ast::BinaryOp::add, wide, begin, length)});
+    const auto captures = in_.seqs.elements(loop.shared);
+    for (std::uint32_t i = 0; i < captures.size(); ++i) {
+      const auto type = in_.seqs.at(fn_.body.locals, captures[i]).type;
+      slots_[captures[i]] = captured(i + 1, facts_.is_reference(type) ? facts_.referee(type) : type);
+    }
+    const auto bind = [&](std::uint32_t index, ValueId value) {
+      const auto place = begin_object(integer, ir::Init::indeterminate);
+      store(place, value);
+      start_lifetime(place);
+      slots_[index] = place;
+      return place;
+    };
+    const auto reduction = bind(loop.reduction, int_constant(integer, 0));
+    const auto index = bind(loop.induction, pure(ir::Op::iconv, integer, {begin}));
+    const auto head = new_block(), body = new_block(), next = new_block(), exit = new_block();
+    br(head);
+    enter(head);
+    cond_br(less(load(index), end), edge(body), edge(exit));
+    enter(body);
+    loops_.push_back({next, exit, scopes_.size(), scopes_.size()});
+    substmt(child(region, loop.body));
+    loops_.pop_back();
+    if (live_) br(next);
+    enter(next);
+    store(index, arith(ast::BinaryOp::add, integer, load(index), int_constant(integer, 1)));
+    br(head);
+    enter(exit);
+    ret_(load(reduction));
+  }
 
   // `while`, `do` and `for` ([stmt.iter]): the condition block, the body, then for `for` the
   // increment block, which `continue` reaches. A variable the condition declares lives for one

@@ -1608,7 +1608,8 @@ public:
   }
 
   // The implicitly defined special members needed by the unit ([special]).
-  enum class SpecialMember { destructor, copy_constructor, copy_assignment, move_constructor, default_constructor, move_assignment };
+  enum class SpecialMember { destructor, copy_constructor, copy_assignment, move_constructor, default_constructor, move_assignment,
+                             inheriting_constructor };
   struct Synthesized {
     u32 item;  // the class's
     ast::DeclSema decl;
@@ -1878,6 +1879,42 @@ public:
   std::optional<ast::DeclSema> member_declaration(EntityId member);
   ast::DeclSema implicit_constructor_declaration(EntityId cls, bool copy, bool nonthrowing, bool const_source);
   EntityId synthesize_constructor(u32 item, EntityId cls, bool copy, bool nonthrowing, bool const_source);
+  // [class.inhctor.init]: the constructor of `cls` that inherits `base_ctor` of its direct base
+  // `base`, declared on first use with the base constructor's function type and defined as a
+  // defaulted constructor is (`defaulted_constructors_`).
+  EntityId inheriting_constructor(EntityId cls, EntityId base, EntityId base_ctor, QualType type);
+  // Whether the inheriting constructor `ctor` is ill-formed: its definition, analysed now, has an
+  // error, such as a member with no default constructor. Its use reports it, so the definition's
+  // own diagnostics, which have no location of their own, are dropped.
+  bool inheriting_constructor_deleted(EntityId ctor) {
+    const auto found = defaulted_constructors_.find(ctor);
+    if (found == defaulted_constructors_.end()) return false;
+    defaulted_constructor_body(found->second);
+    auto& body = *found->second.body;
+    if (body.value.tree != NodeId::none) return false;
+    body.diags.clear();
+    return true;
+  }
+  struct InheritedConstructor {
+    EntityId base = EntityId::none;
+    EntityId base_ctor = EntityId::none;
+  };
+  std::map<std::pair<EntityId, EntityId>, EntityId> inheriting_ctors_;  // by (class, base constructor)
+  std::map<EntityId, InheritedConstructor> inherited_ctor_targets_;      // by inheriting constructor
+  // The base class whose constructor `ctor` inherits, or none.
+  EntityId inheriting_constructor_base(EntityId ctor) const {
+    const auto found = inherited_ctor_targets_.find(ctor);
+    return found == inherited_ctor_targets_.end() ? EntityId::none : found->second.base;
+  }
+  // The constructor a base declares that `ctor` inherits, through bases that inherit it in
+  // turn, or none: what its name encodes (Itanium C++ ABI §5.1.4.3).
+  EntityId inherited_constructor_origin(EntityId ctor) const {
+    EntityId origin = EntityId::none;
+    for (auto found = inherited_ctor_targets_.find(ctor); found != inherited_ctor_targets_.end();
+         found = inherited_ctor_targets_.find(origin))
+      origin = found->second.base_ctor;
+    return origin;
+  }
   // The implicit default constructor of a class with a default member initializer of class type,
   // defined as a defaulted one is, on first use (#118).
   void default_member_constructor(u32 item, EntityId cls, sema::ClassRec& rec);
@@ -2109,6 +2146,9 @@ public:
     return found->second.specifiers;
   }
   const ast::BodySema* analysed_body(u32 k) const { return body_cells_[k] ? &body_cells_[k]->value : nullptr; }
+  bool has_direct_instantiation_site(Fp128 specialization) const {
+    return direct_instantiation_sites_.contains(specialization);
+  }
   std::vector<engine::Diagnostic> diagnostics() const { return diagnostics(0, static_cast<u32>(items_->items.size())); }
   // Those of a group (#947): its items' cells, and every instance and END check its Program made
   // (another group making the same one reports the same diagnostics).
@@ -2328,6 +2368,9 @@ private:
   // ([namespace.udecl]), as lookup in its nominated base found them; for a specialization, as
   // its instantiation of the item found them. `introduce_members` filters them.
   std::map<std::pair<u32, u32>, std::vector<sema::MemberDeclRec>> member_usings_;
+  // By (member item, class entity): the direct bases whose constructors a member
+  // using-declaration inherits ([namespace.udecl]/3). `introduce_members` records them on the class.
+  std::map<std::pair<u32, u32>, std::vector<EntityId>> member_inheriting_ctors_;
   // By (member item, class entity): the base data members, static data members and enumerators
   // a member using-declaration names (#1425), with the nominated base and the declaration lookup
   // found there (`Found::access_entity`). `introduce_members` makes them members of the class.
@@ -2435,6 +2478,7 @@ private:
   std::deque<Instance> instances_;               // a deque: instances are referred to as they are added
   std::vector<const Instance*> instance_order_;  // the completed ones, in order of instantiation
   std::map<EntityId, std::vector<engine::DiagnosticNote>> instantiation_sites_;
+  std::set<Fp128> direct_instantiation_sites_;  // Specializations whose notes start at their own written demand.
   std::set<EntityId> type_only_instances_;  // specializations instantiated for type checking
   std::set<EntityId> pattern_probe_instances_;  // checked for immediate status in an uninstantiated body
   std::map<u32, std::size_t> instance_index_;    // by specialization: its slot in `instances_`
@@ -3020,6 +3064,10 @@ public:
     }
     return true;
   }
+  EntityId inheriting_constructor(EntityId cls, EntityId base, EntityId base_ctor, QualType type) override {
+    return p_->inheriting_constructor(cls, base, base_ctor, type);
+  }
+  bool inheriting_constructor_deleted(EntityId ctor) override { return p_->inheriting_constructor_deleted(ctor); }
   bool defaults_pending(EntityId f, std::size_t parameter) override {
     const EntityId templ = p_->world().entities.rec(f).templ;
     auto tokens = p_->member_default_tokens_.find(f);
@@ -4305,6 +4353,10 @@ public:
     return at_.check_member_default_order(caller, function, parameter, at);
   }
   bool defaults_pending(EntityId f, std::size_t parameter) override { return at_.defaults_pending(f, parameter); }
+  EntityId inheriting_constructor(EntityId cls, EntityId base, EntityId base_ctor, QualType type) override {
+    return at_.inheriting_constructor(cls, base, base_ctor, type);
+  }
+  bool inheriting_constructor_deleted(EntityId ctor) override { return at_.inheriting_constructor_deleted(ctor); }
   std::optional<bool> replay_destructor_exception(sema::Sema& caller, EntityId cls, u32 at) override {
     return at_.replay_destructor_exception(caller, cls, at);
   }
@@ -6347,6 +6399,9 @@ void Program::introduce_members(EntityId cls, sema::ClassRec& rec, std::span<con
     return false;
   };
   for (const auto& [m, access] : usings) {
+    if (const auto inherits = member_inheriting_ctors_.find({m, std::to_underlying(cls)}); inherits != member_inheriting_ctors_.end())
+      for (const EntityId base : inherits->second)
+        if (!std::ranges::contains(rec.inheriting_bases, base)) rec.inheriting_bases.push_back(base);
     if (const auto e = member_using_enums_.find({m, std::to_underlying(cls)}); e != member_using_enums_.end()) {
       if (std::ranges::contains(rec.using_enums, e->second)) continue;
       const sema::EnumRec* er = classes_.find_enum(e->second);
@@ -7131,6 +7186,50 @@ EntityId Program::synthesize_constructor(u32 item, EntityId cls, bool copy, bool
   synth_.push_back({item, implicit_constructor_declaration(cls, copy, nonthrowing, const_source),
                     copy ? SpecialMember::copy_constructor : SpecialMember::default_constructor});
   return synth_.back().decl.entity;
+}
+
+EntityId Program::inheriting_constructor(EntityId cls, EntityId base, EntityId base_ctor, QualType type) {
+  if (const auto found = inheriting_ctors_.find({cls, base_ctor}); found != inheriting_ctors_.end()) return found->second;
+  const auto key = std::to_underlying(cls);
+  const auto written = class_items_.find(key);
+  const auto pattern = class_patterns_.find(key);
+  if (written == class_items_.end() && pattern == class_patterns_.end()) return EntityId::none;
+  const u32 item = pattern != class_patterns_.end() ? pattern->second : written->second;
+  sema::Types& types = w_->types;
+  const sema::TypeRec fn = types.rec(type);
+  // A C variadic constructor's arguments cannot be forwarded ([class.inhctor.init]/1), and a
+  // virtual base's constructor is not supported yet (#2690).
+  if (fn.variadic) return EntityId::none;
+  if (const auto* record = classes_.find(cls)) {
+    const auto direct = std::ranges::find(record->bases, base, &sema::BaseRec::cls);
+    if (direct == record->bases.end() || direct->virtual_) return EntityId::none;
+  }
+  ast::Builder b(w_->ins, &arena_);
+  std::vector<ast::ParamSema> params;
+  for (std::size_t i = 0; i < fn.params.size(); ++i)
+    params.push_back({EntityId::none, fn.params[i], w_->ins.names.intern(std::format("__p{}", i)), NodeId::none, 0});
+  ast::DeclSema d{};
+  d.kind = ast::DeclKind::function;
+  d.type = types.function(types.builtin(sema::Builtin::void_), fn.params, false, LangLinkage::cxx, sema::Cv::none,
+                          ast::RefQual::none, fn.fn_noexcept);
+  d.linkage = ast::Linkage::external;
+  d.storage = ast::Storage::none;
+  d.access = ast::Access::public_;
+  d.flags = sema::decl_flag::member | sema::decl_flag::implicit | sema::decl_flag::definition | sema::decl_flag::inline_ |
+            sema::decl_flag::constructor;
+  d.attributes = b.seq(std::span<const NodeId>{});
+  d.annotations = b.seq(std::span<const ast::AnnotationSema>{});
+  d.constraint = NodeId::none;
+  d.constraints = ast::ConstId::none;
+  d.contracts = NodeId::none;
+  d.params = b.seq(std::span<const ast::ParamSema>(params));
+  d.template_params = b.seq(std::span<const ast::TemplateParamSema>{});
+  d.entity = w_->entities.entity({sema::EntityKind::constructor, w_->entities.rec(cls).name, d.type, LangLinkage::cxx,
+                                  ast::Linkage::external, {}, cls});
+  defaulted_constructors_.insert_or_assign(d.entity, DefaultedConstructor{{item, b.commit(d), SpecialMember::inheriting_constructor}});
+  inherited_ctor_targets_.emplace(d.entity, InheritedConstructor{base, base_ctor});
+  inheriting_ctors_.emplace(std::pair{cls, base_ctor}, d.entity);
+  return d.entity;
 }
 
 // [class.default.ctor]/4, [class.base.init]/9: the implicit default constructor runs each default
@@ -8774,7 +8873,9 @@ public:
   // default member initializers are analysed here, in the complete class (#309).
   // The default constructor defaulted on its first declaration is defined the same way: its item is a
   // member of its class, whose head encloses it. The arguments of a specialization are bound.
-  Result<ast::BodySema> implicit_default_constructor(const ast::DeclSema& ctor);
+  // With `inherited_from`, an inheriting constructor's ([class.inhctor.init]): that base is
+  // initialized from the parameters.
+  Result<ast::BodySema> implicit_default_constructor(const ast::DeclSema& ctor, EntityId inherited_from = EntityId::none);
 
   // A generic lambda's body as its operator's specialization: the enclosing function's constants
   // it names are this context's locals; the closure's frame, the head's arguments and the
@@ -9152,11 +9253,12 @@ const Result<ast::BodySema>& Program::defaulted_constructor_body(DefaultedConstr
   if (constructor.body) return *constructor.body;
   const Synthesized& s = constructor.definition;
   const EntityId cls = w_->entities.rec(s.decl.entity).scope;
-  if (s.kind == SpecialMember::default_constructor) {
+  if (s.kind == SpecialMember::default_constructor || s.kind == SpecialMember::inheriting_constructor) {
     std::optional<Instantiation> instantiation;
     if (const auto args = class_args_.find(std::to_underlying(cls)); args != class_args_.end())
       instantiation = Instantiation{s.decl, args->second};
-    auto body = BodyAnalysis(*this, s.item, std::move(instantiation)).implicit_default_constructor(s.decl);
+    const EntityId base = inheriting_constructor_base(s.decl.entity);
+    auto body = BodyAnalysis(*this, s.item, std::move(instantiation)).implicit_default_constructor(s.decl, base);
     return constructor.body.emplace(std::move(body));
   }
   Result<ast::BodySema> out;
@@ -11552,8 +11654,11 @@ void Program::instantiate_all(u32 first) {
   // required_part, walk_synthesized, and promotions may have no written call.
   std::vector<std::optional<std::size_t>> parent;
   auto record_instantiation = [&](std::size_t i, const Instance& instance) {
-    if (instance.body.diags.empty() || !work[i].call || instantiation_sites_.contains(instance.spec)) return;
-    std::vector<engine::DiagnosticNote>& notes = instantiation_sites_[instance.spec];
+    if (instance.body.diags.empty()) return;
+    const bool direct = work[i].call.has_value();
+    const auto specialization = w_->ins.entities.fp(instance.spec);
+    if (instantiation_sites_.contains(instance.spec) && (!direct || has_direct_instantiation_site(specialization))) return;
+    std::vector<engine::DiagnosticNote> notes;
     constexpr std::size_t inner_limit = 4;
     std::size_t count = 0;
     std::size_t last = i;
@@ -11584,6 +11689,11 @@ void Program::instantiate_all(u32 first) {
         notes.push_back({{}, sema::diag_id(Diag::instantiation_sites_omitted),
                          {engine::diag_arg(count - inner_limit - 1)}});
       notes.push_back(note(last));
+    }
+    if (!notes.empty()) {
+      instantiation_sites_.insert_or_assign(instance.spec, std::move(notes));
+      // A direct written demand can replace earlier notes that only named an ancestor.
+      if (direct) direct_instantiation_sites_.insert(specialization);
     }
   };
   const u32 limit = instantiation_limit;

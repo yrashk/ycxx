@@ -558,6 +558,78 @@ assertion = '''assert f"while planning rule package '{PACKAGE}' required by rule
 surfaces = ["json"]
 
 [[route]]
+name = "policy.effect_budget.missing_callee_limit"
+anchors = ["src/pipeline/policies.cppm:2012:16 policy-finding"]
+
+[[route.verification]]
+commit = "22e2990fe6273b0b0a19ee85e7618268983ecae2"
+regression = "tests/unit/pipeline/policies_grades.py"
+assertion = '''assert f"{callee}:2:3: note: the called function's contract lists this effect without a per-call limit" in message, message'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "22e2990fe6273b0b0a19ee85e7618268983ecae2"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert f'uncapped.hpp:{header_line + blank_lines}:3: note:' in cold, cold'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "22e2990fe6273b0b0a19ee85e7618268983ecae2"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert finding['code'] == 'policy.effect_budget' and "'send' declares no limit" in finding['message'], finding'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''caller and callee contracts are shown in the budget trace'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.effect_budget.switch_control_flow"
+anchors = ["src/pipeline/policies.cppm:2019:14 policy-finding"]
+
+[[route.verification]]
+commit = "22e2990fe6273b0b0a19ee85e7618268983ecae2"
+regression = "tests/unit/pipeline/policies_grades.py"
+assertion = '''('switch', 'switch (n) { case 0: return send(n); } return 0;', 'selection with if and else'),'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''('switch', '  switch (n) { case 0: return send(n); }', 2, 'express the selection with if and else'),'''
+surfaces = ["json", "lsp"]
+
+[[route.verification]]
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''for source, headline, location, evidence, help_text, underline in (*arithmetic_cases, *budget_control_reports()):'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.effect_budget.goto_control_flow"
+anchors = ["src/pipeline/policies.cppm:2019:14 policy-finding"]
+
+[[route.verification]]
+commit = "22e2990fe6273b0b0a19ee85e7618268983ecae2"
+regression = "tests/unit/pipeline/policies_grades.py"
+assertion = '''('goto', 'if (n) goto done; send(n); done: return 0;', 'use conditionals, loops, or early returns'),'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''('goto', '  if (n) goto done;', 9, 'use conditionals, loops, or early returns'),'''
+surfaces = ["json", "lsp"]
+
+[[route.verification]]
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''for source, headline, location, evidence, help_text, underline in (*arithmetic_cases, *budget_control_reports()):'''
+surfaces = ["interactive"]
+
+[[route]]
 name = "policy.link.missing_coverage"
 anchors = ["src/pipeline/policy_objects.cppm:180:28 error-result", "src/pipeline/policy_objects.cppm:180:28 policy-object-metadata"]
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
@@ -606,10 +678,22 @@ name = "policy.link.weak_definition"
 anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
 
+[[route.verification]]
+commit = "c68085e94ef86fcc1c0760c3e883b1f642dd2763"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"'{weak_object.name}' defines the symbol as weak",'''
+surfaces = ["terminal", "json", "interactive"]
+
 [[route]]
 name = "policy.link.additional_definitions_omitted"
 anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "c68085e94ef86fcc1c0760c3e883b1f642dd2763"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''"2 further definitions were found"),'''
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "policy.link.provider_without_guarantee"
@@ -648,6 +732,12 @@ surfaces = ["terminal", "json", "interactive"]
 name = "policy.link.detached_guarantee"
 anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/policy_objects.cppm:200:7 policy-object-metadata"]
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "c68085e94ef86fcc1c0760c3e883b1f642dd2763"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"the guarantee in '{detached_object.name}' points at a different function location",'''
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "policy.package.runtime.capability_scope"
