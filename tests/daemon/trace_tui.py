@@ -671,8 +671,17 @@ def main(ycxx):
         (world.scope / 'a.cpp').write_text(SOURCE)
         (world.scope / 'blocked.d').mkdir()
         watch_env = dict(world.daemon, TERM='xterm-256color', NO_COLOR='', YCXX_THREADS='2')
-        t = Tui(ycxx, world.scope, watch_env, size=(42, 220), options=('--watch', '-MD', '-MF', 'blocked.d'))
+        t = Tui(ycxx, world.scope, watch_env, size=(42, 360), options=('--watch', '-MD', '-MF', 'blocked.d'))
         check(t.read_until(lambda o: b'OutputPublication' in o), 'the watch trace shows a failed output node')
+
+        def compiler_watch_shows_summary(out):
+            tree = [row.partition('│')[0] for row in Tui.frame_of(out)]
+            return any('request(build 1)' in plain and "cannot write dependency file 'blocked.d': it is a directory" in plain
+                       and '(error below: ' in plain and '\x1b[1;31m' in row
+                       for plain, row in zip(plain_lines(tree), tree))
+
+        check(t.read_until(compiler_watch_shows_summary, timeout=15),
+              f'the compiler watch request names the output failure: {plain_lines(t.last_frame())}')
         t.send(b'x')
         check(t.read_until(publication_is_visible, timeout=15),
               f'watch error-origin navigation shows the publication failure in color: {plain_lines(t.last_frame())}')
