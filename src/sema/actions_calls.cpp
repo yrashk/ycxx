@@ -747,7 +747,8 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
   return node(ast::Call{info, fe, at(callee, begin), b_->list(*children)}, begin, end, info);
 }
 
-auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation) -> Ex {
+auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation,
+                       bool implicit_allocation_size) -> Ex {
   if (std::ranges::any_of(bound_.at(std::to_underlying(callee.id)).cands, &MemberDeclRec::explicit_object))
     return explicit_object_call(std::move(callee), std::move(args), end, paren_at);
   u32 begin = callee.begin;
@@ -783,6 +784,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   std::vector<const MemberDeclRec*> recs;
   std::deque<ast::DeclSema> patterns;
   CandidateRejections evidence;
+  evidence.implicit_allocation_size = implicit_allocation_size;
   std::vector<std::vector<TemplateArg>> deduced;  // a generic lambda operator's arguments, by candidate
   const bool lvalue_assignment = object && (m.arrow || object->cat() == ValueCategory::lvalue) &&
                                  ins().names.spelling(bound.cands.front()->name) == "operator=";
@@ -1466,8 +1468,7 @@ void Sema::record_deduction_rejection(CandidateRejections& report, EntityId enti
     record_rejection(report, {entity, reason, {arg(name), arg(details)...}, ConstId::none, source});
   };
   const auto written_count = [&](std::size_t count) {
-    const bool has_leading_argument = report.explicit_object || report.implicit_allocation_size;
-    return u64(count - (count != 0 && has_leading_argument ? 1 : 0));
+    return u64(report.written_arguments(count));
   };
   const bool object = report.explicit_object && failure.index == 0;
   using enum CallDeductionFailure::Kind;

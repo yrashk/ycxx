@@ -5632,7 +5632,8 @@ public:
   // A call of a member function ([expr.call], [over.match.funcs]): a static one is an ordinary
   // call; a non-static one passes its object, which must be at least as cv-qualified as the
   // function ([class.this]).
-  Ex member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation = false);
+  Ex member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation = false,
+                 bool implicit_allocation_size = false);
   // A call of explicit object member functions ([dcl.fct]/6): the object expression is the first
   // argument ([over.match.funcs.general]/4, [expr.call]/7), an ordinary call otherwise.
   Ex explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at);
@@ -5911,6 +5912,10 @@ public:
     bool explicit_object = false;
     bool implicit_allocation_size = false;
     static constexpr std::size_t limit = 6;
+
+    std::size_t written_arguments(std::size_t count) const {
+      return count - (count != 0 && (explicit_object || implicit_allocation_size) ? 1 : 0);
+    }
   };
 
   template <class... A>
@@ -6024,15 +6029,16 @@ public:
           record_rejection(*rejections, {cands[i].guide_entity, reason, {arg(candidate), arg(details)...},
                                          ConstId::none, cands[i].guide_source});
       };
-      // The explicit object parameter participates in ranking before the written arguments.
-      const std::size_t object_parameters = rejections && rejections->explicit_object ? 1 : 0;
+      const auto written_count = [&](std::size_t count) {
+        return u64(rejections ? rejections->written_arguments(count) : count);
+      };
       const std::size_t required = cands[i].required(fixed);
       if (args.size() < required) {
-        record(Diag::candidate_too_few, u64(required - object_parameters), u64(args.size() - object_parameters));
+        record(Diag::candidate_too_few, written_count(required), written_count(args.size()));
         continue;
       }
       if (args.size() > fixed && !fr.variadic && !pack) {
-        record(Diag::candidate_too_many, u64(fixed - object_parameters), u64(args.size() - object_parameters));
+        record(Diag::candidate_too_many, written_count(fixed), written_count(args.size()));
         continue;
       }
       std::vector<Ics> seq;
@@ -6061,10 +6067,13 @@ public:
         }
         ok = c.viable;
         if (!ok) {
-          if (k < object_parameters)
+          const auto argument = written_count(k + 1);
+          if (argument)
+            record(Diag::candidate_conversion, argument, args[k].type(), fr.params[k]);
+          else if (rejections->explicit_object)
             record(Diag::candidate_object);
           else
-            record(Diag::candidate_conversion, u64(k + 1 - object_parameters), args[k].type(), fr.params[k]);
+            record(Diag::candidate_allocation_size_conversion, args[k].type(), fr.params[k]);
         }
         seq.push_back(c);
       }
@@ -6078,7 +6087,7 @@ public:
           auto c = list_ics(*lists[k], fr.params[k]);
           if (c) {
             ok = c->viable;
-            if (!ok) record(Diag::candidate_list_conversion, u64(k + 1), fr.params[k]);
+            if (!ok) record(Diag::candidate_list_conversion, written_count(k + 1), fr.params[k]);
             seq[k + 1] = *c;
           } else if (!unknown) {
             unknown = lists[k];
@@ -8442,7 +8451,8 @@ public:
     bool dependent_args = any_dependent(args);
     // So is one whose member set has a dependent type ([temp.dep.expr]/3).
     if (is_bound_member(callee) && !dependent_args) {
-      if (!dependent_member_set(callee)) return member_call(callee, std::move(args), end, paren_at);
+      if (!dependent_member_set(callee))
+        return member_call(callee, std::move(args), end, paren_at, /*assignment_notation=*/false, implicit_allocation_size);
       dependent_args = true;
     }
     // [temp.dep.candidate]: an unqualified call with a type-dependent argument is resolved when the

@@ -518,6 +518,7 @@ int short_call(const Wire& wire) { return wire.send_from(1); }
     unit.write_text('''\
 struct Memory {
   template<class T> static void* operator new(decltype(sizeof(0)), T, T);
+  static void* operator new(decltype(sizeof(0)), float*, char);
   static void* named() { return operator new(sizeof(Memory), 1, 'x'); }
 };
 void* placement() { return new (1, 'x') Memory; }
@@ -529,6 +530,8 @@ int calls(const Receiver<int, char>& value) { return value.same(); }
     status, _, report = env.cxx(flags, scope, env.daemon)
     assert status == 1 and f"candidate 'operator new': {conflict}".encode() in report, report
     assert f"candidate 'operator new': {conflict.replace('argument 2', 'argument 3')}".encode() in report, report
+    for position in (1, 2):
+        assert f"candidate 'operator new': argument {position} of type 'int' cannot convert to 'float *'".encode() in report, report
     assert b"candidate 'same': the object deduces both 'int' and 'char' for the same template parameter" in report, report
 
 
