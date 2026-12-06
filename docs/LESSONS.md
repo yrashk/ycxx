@@ -3777,3 +3777,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
   Compare cold and resident artifacts to catch missing call dependencies in the outline.
   - Learned on #2757.
+
+- **A draft example can state its verdict only in the surrounding prose.** The extractor treated
+  [cpp.pre]'s alias named `module` example as an acceptance case because its code block has no
+  error marker. The prose says it is an invalid preprocessing file. GCC also accepts it in an
+  invocation with modules disabled.
+  - Do: use the surrounding prose for the expected verdict and compare the peers with modules
+    enabled through the ordered translation-unit harness.
+  - Learned on #319.

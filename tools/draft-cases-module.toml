@@ -64,6 +64,11 @@ xfail = 'Named module and header-unit compilation are unsupported (#319).'
 fingerprint = "d4ac06a850903e38"
 skip = "The comment beside export void f(S) says OK. [basic.link] forbids exposing the unnamed-namespace type S. GCC rejects M at that declaration. Clang accepts M and reaches the intended incomplete-type diagnostic in the importer (#78)."
 
+['module.interface-6']
+fingerprint = "7407175325e6d0ad"
+reason = "Compile the named interface and diagnose the exported using-declaration that names a module-linkage variable."
+translation_units = [{ blocks = [1], module = 'M' }]
+
 ['module.unit-2']
 fingerprint = "e8cac2581b74e6d7"
 reason = 'Build B:Y before B. Check that B:X1 rejects the name without an import, while B:X2 with an explicit import and the implementation unit with an implicit import both accept it.'

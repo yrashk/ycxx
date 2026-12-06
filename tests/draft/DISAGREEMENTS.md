@@ -12,7 +12,7 @@ filed against the subclause (`cwg-issues.tsv`): an open one is often the cause, 
 can mean the example or the compiler predates the resolution. Triage notes go in the issue
 that fixes the test or the compiler, not here.
 
-164 tests; both oracles disagree on 71.
+161 tests; both oracles disagree on 71.
 
 | test | draft | Clang 23 | GCC 16 | CWG issues on the subclause |
 |---|---|---|---|---|
@@ -96,7 +96,6 @@ that fixes the test or the compiler, not here.
 | [dcl.init.list-14](dcl/dcl.init.list-14.reject.cpp) | reject | agrees | accepts | open: [1565](https://wg21.link/cwg1565), [1864](https://wg21.link/cwg1864), [1984](https://wg21.link/cwg1984), [1996](https://wg21.link/cwg1996), [2168](https://wg21.link/cwg2168), [2742](https://wg21.link/cwg2742) (+8); 32 resolved |
 | [dcl.fct.def.general-2](dcl/dcl.fct.def.general-2.reject.cpp) | reject | accepts | agrees | open: [1962](https://wg21.link/cwg1962), [2362](https://wg21.link/cwg2362), [2993](https://wg21.link/cwg2993); 4 resolved |
 | [enum.udecl-1](dcl/enum.udecl-1.accept.cpp) | accept | agrees | rejects: error at unannotated line 4 — 4: 'E' is not a type | 2 resolved |
-| [basic.namespace.general-1](dcl/basic.namespace.general-1.accept.cpp) | accept | agrees | rejects: error at unannotated line 1 — 1: 'module' does not name a type |  |
 | [namespace.udecl-5](dcl/namespace.udecl-5.reject.cpp) | reject | no error at line 11 — 10: redeclaration of using declaration | agrees | open: [109](https://wg21.link/cwg109), [169](https://wg21.link/cwg169), [813](https://wg21.link/cwg813), [1960](https://wg21.link/cwg1960), [3028](https://wg21.link/cwg3028), [3037](https://wg21.link/cwg3037); 15 resolved |
 | [dcl.link-4](dcl/dcl.link-4.reject.cpp) | reject | agrees | accepts | open: [168](https://wg21.link/cwg168), [358](https://wg21.link/cwg358), [1703](https://wg21.link/cwg1703), [1713](https://wg21.link/cwg1713), [1817](https://wg21.link/cwg1817), [1869](https://wg21.link/cwg1869) (+3); 10 resolved |
 | [dcl.align-4](dcl/dcl.align-4.reject.cpp) | reject | no error at line 5; error at unannotated line 4 — 1: 'alignas' attribute only applies to variables, data members and tag types; 4: redeclaration has different alignment requirement (4 vs 8) | no error at line 5 — 1: 'alignas' on function declaration [-Wattributes] | open: [1039](https://wg21.link/cwg1039), [1617](https://wg21.link/cwg1617), [1627](https://wg21.link/cwg1627), [2223](https://wg21.link/cwg2223), [3024](https://wg21.link/cwg3024); 5 resolved |
@@ -106,7 +105,6 @@ that fixes the test or the compiler, not here.
 | [dcl.attr.annotation-4](dcl/dcl.attr.annotation-4.reject.cpp) | reject | no error at line 8; error at unannotated line 2 — 2: expected ']'; 2: expected unqualified-id | accepts | 3 resolved |
 | [module.interface-3](module/module.interface-3.accept.cpp) | accept | agrees | rejects: error at unannotated line 1 — 1: 'module' does not name a type | open: [2607](https://wg21.link/cwg2607), [3185](https://wg21.link/cwg3185); 5 resolved |
 | [module.interface-4](module/module.interface-4.reject.cpp) | reject | agrees | no error at line 5; error at unannotated line 1 — 1: 'module' does not name a type | open: [2607](https://wg21.link/cwg2607), [3185](https://wg21.link/cwg3185); 5 resolved |
-| [module.interface-6](module/module.interface-6.reject.cpp) | reject | agrees | no error at line 5; error at unannotated line 1 — 1: 'module' does not name a type | open: [2607](https://wg21.link/cwg2607), [3185](https://wg21.link/cwg3185); 5 resolved |
 | [module.private.frag-1](module/module.private.frag-1.reject.cpp) | reject | agrees | no error at line 2, 4; error at unannotated line 1, 12 — 1: 'module' does not name a type; 12: 'module' does not name a type |  |
 | [module.reach-1](module/module.reach-1.reject.cpp) | reject | no error at line 10; error at unannotated line 1 — 1: 'meta' file not found | agrees |  |
 | [class.pre-1](class/class.pre-1.accept.cpp) | accept | agrees | rejects: error at unannotated line 9 — 9: explicit specialization of 'template&lt;class&gt; struct N::A' outside its namespace must use a nested-name-specifier [-fpermissive] | 1 resolved |
@@ -179,4 +177,3 @@ that fixes the test or the compiler, not here.
 | [temp.deduct.type-13](temp/temp.deduct.type-13.reject.cpp) | reject | error at unannotated line 52 — 5: no matching function for call to 'f'; 32: no matching function for call to 'f' | no error at line 32; error at unannotated line 52 — 5: no matching function for call to 'f(A&lt;1&gt;&amp;)'; 52: cannot convert 'short int*' to 'long int*' in return | open: [469](https://wg21.link/cwg469), [586](https://wg21.link/cwg586), [1371](https://wg21.link/cwg1371), [1763](https://wg21.link/cwg1763), [2328](https://wg21.link/cwg2328); 16 resolved |
 | [except.pre-1](except/except.pre-1.reject.cpp) | reject | agrees | no error at line 2, 3, 6, 10; error at unannotated line 7, 9 — 7: jump to label 'l1'; 9: jump to label 'l2' |  |
 | [except.spec-2](except/except.spec-2.reject.cpp) | reject | error at unannotated line 10 — 8: exception specification of overriding function is more lax than base version; 10: exception specification of overriding function is more lax than base version | agrees | open: [1934](https://wg21.link/cwg1934), [2183](https://wg21.link/cwg2183), [2216](https://wg21.link/cwg2216), [2417](https://wg21.link/cwg2417), [2420](https://wg21.link/cwg2420), [3181](https://wg21.link/cwg3181) (+6); 26 resolved |
-| [cpp.pre-2](cpp/cpp.pre-2.accept.cpp) | accept | rejects: error at unannotated line 2 — 2: module declaration must occur at the start of the translation unit; 2: module 'i' not found | agrees | open: [2002](https://wg21.link/cwg2002); 4 resolved |
