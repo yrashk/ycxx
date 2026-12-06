@@ -96,6 +96,7 @@ def check_cli(env, scope, case, flags):
 
     status, colored = terminal(env, args)
     assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
+    assert b'\x1b[1;31m' + (b'^' + b'~' * (length - 1)) in colored, colored
     if case.note:
         assert b'\x1b[1;36mnote' in colored, colored
     assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
@@ -108,11 +109,26 @@ def check_cli(env, scope, case, flags):
 
         def shows_report(out):
             pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-            plain = ' '.join(row.strip() for row in plain_lines(pane))
+            rows = [row.strip() for row in plain_lines(pane)]
+            plain = ' '.join(rows)
+
+            def colored_excerpt(row, col, size, color, label):
+                excerpt = f'{row} | {case.source.splitlines()[row - 1]}'
+                for i in range(1, len(rows) - 1):
+                    if rows[i] != excerpt or rows[i + 1] != marker(col, size) or color not in pane[i + 1]:
+                        continue
+                    heading = next((pane[j] for j in range(i - 1, -1, -1)
+                                    if ': error:' in rows[j] or ': note:' in rows[j]), '')
+                    return label in heading and color in heading
+                return False
+
+            if case.related:
+                row, col, size, note = case.related
+                if note not in plain or not colored_excerpt(row, col, size, '\x1b[1;36m', f'{case.filename}:{row}:{col}:'):
+                    return False
             return (case.cause in plain and case.note in plain and case.repair in plain
-                    and any(anchor in row and '\x1b[1;31m' in row for row in pane)
-                    and any('help' in row and '\x1b[1;32m' in row for row in pane)
-                    and (not case.related or any(case.related[3] in row and '\x1b[1;36m' in row for row in pane)))
+                    and colored_excerpt(line, column, length, '\x1b[1;31m', anchor)
+                    and any('help' in row and '\x1b[1;32m' in row for row in pane))
 
         assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())
     finally:
