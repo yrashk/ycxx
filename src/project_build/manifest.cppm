@@ -273,6 +273,7 @@ class Parser {
   }
 
   std::string string() {
+    const auto opening = next_point();
     expect('"');
     std::string result;
     while (pos_ < text_.size()) {
@@ -280,7 +281,19 @@ class Parser {
       const auto first = pos_;
       const char c = advance();
       if (c == '"') return result;
-      if (static_cast<unsigned char>(c) < 0x20) fail({at, first, pos_}, "control character in string");
+      if (static_cast<unsigned char>(c) < 0x20) {
+        const SourceRange range{at, first, pos_};
+        const ManifestNote start{{opening.location, opening.first, opening.first + 1},
+                                 "this string starts here"};
+        if (c == '\n' || c == '\r')
+          fail(range, "line break inside a quoted string", start,
+               R"(close the string before the line break or use \n or \r to write it as an escape)");
+        if (c == '\t')
+          fail(range, "tab inside a quoted string", start, R"(use \t for a tab in the string)");
+        fail(range, std::format("control character 0x{:02X} inside a quoted string",
+                                static_cast<unsigned char>(c)),
+             start, "remove this character or replace it with the intended text");
+      }
       if (c != '\\') {
         result += c;
         continue;

@@ -3713,3 +3713,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   only the clause macro should change the affected function and preserve cold and
   resident artifact parity.
   - Learned on #2753.
+
+- **An invisible manifest character needs a name and a visible landmark.** A caret at the end of
+  the line can mark a line break correctly and still leave the cause unclear.
+  - Do: name the offending character, point to the opening quote, and show a supported escape
+    when one exists. Check the same placed report in the terminal and the owning trace event.
+  - Learned on #2789.
