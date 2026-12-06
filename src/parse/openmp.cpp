@@ -682,8 +682,13 @@ std::optional<Parser::OpenMpTaskloopControl> Parser::openmp_taskloop_control(Nod
   const auto& tree = s_->ins().ast;
   if (!tree.is<ast::For>(root)) return std::nullopt;
   const auto loop = tree.get<ast::For>(root);
-  if (!tree.is<ast::DeclStmt>(loop.init.id) || !tree.is<ast::Binary>(loop.condition.id) ||
-      loop.body.id == NodeId::none) return std::nullopt;
+  auto comparison = loop.condition;
+  while (tree.is<ast::Paren>(comparison.id)) {
+    const auto inner = tree.get<ast::Paren>(comparison.id).operand;
+    comparison = {inner.id, comparison.at + inner.at};
+  }
+  if (!tree.is<ast::DeclStmt>(loop.init.id) || !tree.is<ast::Binary>(comparison.id) || loop.body.id == NodeId::none)
+    return std::nullopt;
   const auto declarations = tree.children(tree.get<ast::DeclStmt>(loop.init.id).decls);
   if (declarations.size() != 1 || !tree.is<ast::LocalVar>(declarations.front().id)) return std::nullopt;
   const auto object = tree.get<ast::LocalVar>(declarations.front().id);
@@ -691,7 +696,7 @@ std::optional<Parser::OpenMpTaskloopControl> Parser::openmp_taskloop_control(Nod
   if (object.local != first_local || s_->local(object.local).entity != EntityId::none ||
       s_->types().canonical(s_->local(object.local).type) != integer || object.init.id == NodeId::none)
     return std::nullopt;
-  const auto condition = tree.get<ast::Binary>(loop.condition.id);
+  const auto condition = tree.get<ast::Binary>(comparison.id);
   const bool inclusive = condition.op == ast::BinaryOp::le;
   if ((!inclusive && condition.op != ast::BinaryOp::lt) || openmp_local_ref(condition.lhs.id) != object.local ||
       s_->types().canonical(s_->expression_info(condition.rhs.id).type) != integer) return std::nullopt;
@@ -705,7 +710,7 @@ std::optional<Parser::OpenMpTaskloopControl> Parser::openmp_taskloop_control(Nod
       std::ranges::contains(inputs, object.local)) return std::nullopt;
   auto& builder = s_->builder();
   const ast::Child initial{builder.adopt(object.init.id), loop.init.at + declarations.front().at + object.init.at};
-  const ast::Child bound{builder.adopt(condition.rhs.id), loop.condition.at + condition.rhs.at};
+  const ast::Child bound{builder.adopt(condition.rhs.id), comparison.at + condition.rhs.at};
   const auto bounds = s_->node(ast::OpenMpLoopBounds{initial, bound}, statement.begin, statement.end);
   const auto canonical = s_->node(ast::OpenMpLoop{sema::Sema::at(bounds, statement.begin), object.local,
                                                 ast::OpenMpLoop::no_reduction, 0, 0, inclusive},
@@ -740,7 +745,7 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
   if (!body.ok()) return body;
   auto& builder = s_->builder();
   const auto root = builder.commit(body.id);
-  const auto control = taskloop ? openmp_taskloop_control(root, body, first_local) : std::nullopt;
+  auto control = taskloop ? openmp_taskloop_control(root, body, first_local) : std::nullopt;
   if (taskloop && !control) {
     s_->diag(begin, Diag::openmp_taskloop_loop);
     return body;
@@ -749,6 +754,16 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
     s_->diag(begin, Diag::openmp_task_body);
     return body;
   }
+  const auto shared_capture = [&](u32 local) {
+    const bool explicit_shared = std::ranges::binary_search(data->shared_locals, local);
+    const bool explicit_copy = std::ranges::binary_search(data->firstprivate_locals, local);
+    const bool explicit_private = std::ranges::binary_search(data->private_locals, local);
+    return explicit_shared || (!explicit_copy && !explicit_private && openmp_task_shared(local));
+  };
+  if (control) {
+    // A worker's private copy is distinct from the bound object evaluated by the encounterer.
+    std::erase_if(control->inputs, [&](u32 local) { return !shared_capture(local); });
+  }
   const auto loop_locals = control ? std::optional(OpenMpLoopLocals{control->induction, std::nullopt, control->inputs})
                                    : std::nullopt;
   const auto task_body = control ? s_->ins().ast.get<ast::For>(root).body : ast::Child{root, 0};
@@ -756,9 +771,7 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
                                         data->private_locals, OpenMpRegion::task);
   std::vector<u32> shared, firstprivate;
   for (const auto local : captures) {
-    const bool explicit_shared = std::ranges::binary_search(data->shared_locals, local);
-    const bool explicit_copy = std::ranges::binary_search(data->firstprivate_locals, local);
-    if (explicit_shared || (!explicit_copy && openmp_task_shared(local))) {
+    if (shared_capture(local)) {
       shared.push_back(local);
       continue;
     }
