@@ -225,6 +225,18 @@ It returns after joining every worker. A loop with an addition reduction still c
 entry point and combines one private integer per participant.
 [Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
 
+## Standalone CPU worksharing
+
+[#2758](https://github.com/yrashk/ycxx/issues/2758) adds `omp for` to the canonical integer
+loop subset. Each encountering thread partitions the range using its current rank and team size.
+This works both in the body of `parallel` and in a helper called by the team. The encountering
+thread allocates its own induction storage and executes its assigned iterations in the same
+function. The worksharing region ends at the existing team barrier. The initial slice supports
+the default and static schedules and one positive literal chunk size. The iteration variable
+may be declared in the loop initializer or refer to an existing automatic `int` assigned zero
+there. Its enclosing storage remains available after the worksharing statement.
+[Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
+
 ## Unbraced structured statements
 
 [#2755](https://github.com/yrashk/ycxx/issues/2755) accepts expression, iteration, and selection

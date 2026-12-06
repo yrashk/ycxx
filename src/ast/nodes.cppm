@@ -549,6 +549,14 @@ struct OpenMpFor {
   EntityId worker;
 };
 
+struct OpenMpWorkshare {
+  Child loop;
+  Child body;
+  EntityId rank;
+  EntityId threads;
+  EntityId barrier;
+};
+
 struct OpenMpParallel {
   Child body;
   SeqId<u32> shared;
@@ -846,7 +854,7 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier>;
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpWorkshare>;
 
 static_assert(Nodes::size < max_node_kinds);
 
