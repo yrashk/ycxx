@@ -206,6 +206,10 @@ export enum class Op : std::uint16_t {
   br [[=control({}, 1)]],
   cond_br [[=control({V}, 2)]],  // true, false
   ret [[=control({S, Vs}, 0)]],
+  // A guaranteed tail call of a `void(void*)` function: the callee's address, then its pointer
+  // argument. The frame is released and control jumps to the callee, which returns to this
+  // function's caller (coroutine symmetric transfer, [expr.await]/5; docs/design/coroutines.md).
+  tail_call_ind [[=control({S, V, V}, 0)]],
   unreachable [[=control({}, 0)]],
 
   // Variadic cursors. Start sets the cursor at its operand to the enclosing function's first
@@ -236,6 +240,11 @@ export enum class Op : std::uint16_t {
   bitcast [[=pure({V}, {V})]],
   // Orders reads and writes through selection. Emits no instruction.
   compiler_memory_barrier [[=state({S}, {S})]],
+  // The frame record the u32's count of frames above this function's (System V AMD64's RBP chain,
+  // AAPCS64 §6.4.6's x29 chain), or the return address saved in it, as a ptr. Each function keeps
+  // its frame record, so the chain is complete through ycxx's frames.
+  frame_address [[=state({S}, {V}).imms({u32})]],
+  return_address [[=state({S}, {V}).imms({u32})]],
 };
 
 export constexpr std::size_t op_count = std::meta::enumerators_of(^^Op).size();
@@ -585,7 +594,7 @@ std::expected<void, std::string> verify(const Function& f) {
         case Op::int2ptr:
           if (r != Type::ptr || t(0) != Type::i64) return at("converts an i64 to ptr");
           break;
-        case Op::symbol: case Op::alloca:
+        case Op::symbol: case Op::alloca: case Op::frame_address: case Op::return_address:
           if (r != Type::ptr) return at("yields a ptr");
           break;
         case Op::load: case Op::store:
@@ -638,6 +647,10 @@ std::expected<void, std::string> verify(const Function& f) {
           unwinding.push_back({*call, f.succs_of(n)[1].target});
           break;
         }
+        case Op::tail_call_ind:
+          if (t(1) != Type::ptr || t(2) != Type::ptr) return at("a tail call takes a callee and an argument, both ptr");
+          if (!f.results.empty() || f.indirect_result) return at("a tail call ends a function that returns nothing");
+          break;
         case Op::ret: {
           if (ops.size() - 1 != f.results.size()) return at("returns the wrong number of values");
           for (std::size_t i = 1; i < ops.size(); ++i)

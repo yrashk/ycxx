@@ -8,6 +8,7 @@ import ycxx.items;
 import ycxx.pp;
 import ycxx.sema;
 import :back;
+import :diagnostic;
 import :front;
 import :lines;
 import :policy_registry;
@@ -1594,9 +1595,29 @@ struct EffectBody {
   bool operator==(const EffectBody&) const = default;
 };
 
+struct EffectUse {
+  ast::u32 offset;
+  ast::u32 width;
+  ast::u64 limit;
+};
+
+// Keep the first and last contributing calls on a path without retaining a path per AST node.
+struct EffectBudgetEvidence {
+  std::optional<EffectUse> first;
+  std::optional<EffectUse> last;
+};
+
+struct EffectBudgetDetails {
+  std::string help;
+  std::optional<EffectUse> first = std::nullopt;
+  EntityId callee = EntityId::none;
+};
+
 struct EffectFinding {
   ast::u32 offset;
   std::string message;
+  ast::u32 width = 1;
+  std::optional<EffectBudgetDetails> budget = std::nullopt;
 };
 
 struct EffectHandlerBinding {
@@ -1744,12 +1765,21 @@ static std::optional<ast::u32> effect_handler_receiver(const ast::Red& node, ast
 }
 
 struct EffectCalls {
-  std::vector<std::pair<EntityId, ast::u32>> calls;
+  struct Call {
+    EntityId target;
+    ast::u32 offset;
+    ast::u32 width;
+  };
+  struct Jump {
+    ast::u32 offset;
+    bool is_switch;
+  };
+  std::vector<Call> calls;
   std::vector<std::pair<EntityId, ast::u32>> handler_operations;
   std::map<ast::NodeId, EntityId> handler_calls;
   std::map<ast::NodeId, ast::u64> loop_limits;
   std::optional<EffectFinding> unsupported;
-  std::optional<ast::u32> grade_jump;
+  std::optional<Jump> grade_jump;
 };
 
 struct EffectBodyCheck {
@@ -1769,8 +1799,8 @@ struct EffectCallsFor {
     Value result;
     std::set<EntityId> seen;
     std::map<ast::u32, EffectHandlerBinding> handlers;
-    const auto record_call = [&](EntityId target, ast::u32 offset) {
-      if (seen.insert(target).second) result.calls.emplace_back(target, offset);
+    const auto record_call = [&](EntityId target, const ast::Red& node) {
+      if (seen.insert(target).second) result.calls.push_back({target, node.offset(), node.width()});
     };
     auto visit = [&](auto&& self, const ast::Red& node) -> void {
       if (result.unsupported || node.is<ast::StaticAssert>()) return;
@@ -1793,7 +1823,7 @@ struct EffectCallsFor {
           const auto* method = world.entities.find(call.function);
           if (binding != handlers.end() && method && !sema::Types::is_volatile(call.info.type) &&
               world.ins.names.spelling(method->name) == "perform") {
-            record_call(binding->second.implementation, node.offset());
+            record_call(binding->second.implementation, node);
             result.handler_operations.emplace_back(call.function, node.offset());
             result.handler_calls.emplace(node.id(), binding->second.implementation);
             for (auto argument : node.ast().children(call.args)) self(self, effect_child(node, argument));
@@ -1806,7 +1836,7 @@ struct EffectCallsFor {
         return;
       }
       if (!result.grade_jump && (node.is<ast::Goto>() || node.is<ast::Switch>()))
-        result.grade_jump = node.offset();
+        result.grade_jump = EffectCalls::Jump{node.offset(), node.is<ast::Switch>()};
       if (node.is<ast::For>()) {
         if (const auto limit = effect_loop_limit(world, node)) result.loop_limits.emplace(node.id(), *limit);
       }
@@ -1819,7 +1849,7 @@ struct EffectCallsFor {
         if constexpr (std::is_same_v<T, Call>) {
           const auto target = node.get<T>().function;
           if (target == EntityId::none) return "indirect call has no verified effect bound";
-          record_call(target, node.offset());
+          record_call(target, node);
         } else if constexpr (std::is_same_v<T, LocalVar>) {
           const auto local = node.get<T>();
           const auto type = locals[local.local].type;
@@ -1882,7 +1912,11 @@ struct EffectBoundFor {
 struct EffectCost {
   bool unbounded = false;
   ast::u64 uses = 0;
-  auto operator<=>(const EffectCost&) const = default;
+  EffectBudgetEvidence evidence{};
+
+  auto operator<=>(const EffectCost& other) const {
+    return std::tie(unbounded, uses) <=> std::tie(other.unbounded, other.uses);
+  }
 };
 
 struct EffectPaths {
@@ -1895,9 +1929,14 @@ struct EffectPaths {
 static EffectPaths sequence(EffectPaths first, EffectPaths second) {
   const auto add = [](std::optional<EffectCost> a, std::optional<EffectCost> b) -> std::optional<EffectCost> {
     if (!a || !b) return std::nullopt;
-    if (a->unbounded || b->unbounded || a->uses > std::numeric_limits<ast::u64>::max() - b->uses)
-      return EffectCost{true};
-    return EffectCost{false, a->uses + b->uses};
+    // Once a part is unbounded, keep that part's evidence through surrounding statements.
+    if (a->unbounded) return a;
+    if (b->unbounded) return b;
+    const EffectBudgetEvidence evidence{a->evidence.first ? a->evidence.first : b->evidence.first,
+                                        b->evidence.last ? b->evidence.last : a->evidence.last};
+    if (a->uses > std::numeric_limits<ast::u64>::max() - b->uses)
+      return EffectCost{true, 0, evidence};
+    return EffectCost{false, a->uses + b->uses, evidence};
   };
   return {add(first.next, second.next),
           std::max(first.returns, add(first.next, second.returns)),
@@ -1916,16 +1955,22 @@ static EffectCost maximum(EffectPaths paths) {
 
 static EffectPaths effect_loop(EffectPaths iteration, EffectPaths tail,
                                std::optional<EffectCost> entry_exit, bool may_repeat) {
-  const auto again = sequence({std::max(iteration.next, iteration.continues)}, tail).next;
-  if (may_repeat && again && *again > EffectCost{}) return {EffectCost{true}};
+  auto again = sequence({std::max(iteration.next, iteration.continues)}, tail).next;
+  if (may_repeat && again && *again > EffectCost{}) {
+    again->unbounded = true;
+    again->uses = 0;
+    return {again};
+  }
   return {std::max({entry_exit, iteration.breaks, again}), iteration.returns};
 }
 
 static std::optional<EffectCost> repeat_effect_cost(std::optional<EffectCost> cost, ast::u64 count) {
   if (count == 0) return EffectCost{};
   if (!cost) return std::nullopt;
-  if (cost->unbounded || cost->uses > std::numeric_limits<ast::u64>::max() / count) return EffectCost{true};
-  return EffectCost{false, cost->uses * count};
+  if (cost->unbounded || cost->uses > std::numeric_limits<ast::u64>::max() / count)
+    return EffectCost{true, 0, cost->evidence};
+  cost->uses *= count;
+  return cost;
 }
 
 static EffectPaths counted_effect_loop(EffectPaths iteration, ast::u64 limit) {
@@ -1993,8 +2038,10 @@ static EffectPaths effect_usage(const sema::World& world, const ast::Red& node, 
   EntityId target = EntityId::none;
   if (node.is<ast::Call>()) target = node.get<ast::Call>().function;
   if (node.is<ast::MemberCall>()) target = calls.handler_calls.at(node.id());
-  if (const auto found = costs.find(target); found != costs.end())
-    return sequence(paths, {EffectCost{false, found->second}, {}});
+  if (const auto found = costs.find(target); found != costs.end()) {
+    const EffectUse use{node.offset(), node.width(), found->second};
+    return sequence(paths, {EffectCost{false, found->second, {use, use}}, {}});
+  }
   return paths;
 }
 
@@ -2002,26 +2049,47 @@ static std::optional<EffectFinding> check_usage_grades(const sema::World& world,
                                                        const EffectCalls& calls, const EffectBound& caller,
                                                        const std::map<EntityId, const EffectBound*>& bounds) {
   for (const auto& [tag, limit] : caller.grades) {
+    const auto allowed = [&] {
+      return std::format("contract allows at most {} {} of effect '{}' per call",
+                         limit, limit == 1 ? "use" : "uses", world.types.spell(tag));
+    };
     std::map<EntityId, ast::u64> costs;
-    for (const auto& [target, offset] : calls.calls) {
+    for (const auto& [target, offset, width] : calls.calls) {
       const auto& callee = *bounds.at(target);
       if (!std::ranges::binary_search(callee.tags, tag)) continue;
       const auto grade = std::ranges::lower_bound(callee.grades, tag, {}, &decltype(callee.grades)::value_type::first);
       if (grade == callee.grades.end() || grade->first != tag) {
         const auto name = world.ins.names.spelling(world.entities.rec(target).name);
-        return EffectFinding{offset, std::format("call to '{}' has no finite usage grade for effect '{}'",
-                                                 name, world.types.spell(tag))};
+        return EffectFinding{
+            .offset = offset, .message = allowed() + std::format(", but '{}' declares no limit for this effect", name),
+            .width = width, .budget = EffectBudgetDetails{
+                .help = "declare a finite limit on the called function if it can guarantee one, or call a bounded alternative",
+                .callee = target}};
       }
       costs.emplace(target, grade->second);
     }
     if (costs.empty()) continue;
-    if (calls.grade_jump)
-      return EffectFinding{*calls.grade_jump, "a finite usage grade with effectful calls requires control flow without goto or switch"};
+    if (const auto& jump = calls.grade_jump) {
+      const auto keyword = jump->is_switch ? "switch" : "goto";
+      return EffectFinding{
+          .offset = jump->offset,
+          .message = allowed() + std::format(", but the checker cannot verify that limit through '{}'", keyword),
+          .budget = EffectBudgetDetails{.help = jump->is_switch
+              ? "express the selection with if and else so the checker can count the effect uses along each branch"
+              : "use conditionals, loops, or early returns so the checker can count the effect uses along each path"}};
+    }
     const auto use = maximum(effect_usage(world, body, costs, calls));
-    if (use.unbounded || use.uses > limit)
-      return EffectFinding{body.offset(), std::format("effect '{}' exceeds its usage grade of {}{}",
-                                                     world.types.spell(tag), limit,
-                                                     use.unbounded ? " (unbounded usage)" : "")};
+    if (!use.unbounded && use.uses <= limit) continue;
+    const auto& last = use.evidence.last;
+    auto text = use.unbounded
+        ? allowed() + ", but the checker cannot establish a finite usage bound"
+        : std::format("{}, but a checked path may use it up to {} times", allowed(), use.uses);
+    return EffectFinding{
+        .offset = last ? last->offset : body.offset(), .message = std::move(text), .width = last ? last->width : 1,
+        .budget = EffectBudgetDetails{
+            .help = use.unbounded ? "bound the number of effect uses on each path, including calls in loops"
+                                  : "reduce the effect uses along the path, or raise the contract limit if callers can allow it",
+            .first = use.evidence.first}};
   }
   return std::nullopt;
 }
@@ -2136,19 +2204,19 @@ struct CheckEffectBody {
         co_return Value{EffectFinding{offset, "scoped handler wrapper must bind and forward to its function without other operations"}, {}};
     Value out;
     std::map<EntityId, const EffectBound*> bounds;
-    for (const auto& [target, offset] : calls.calls) {
-      const auto& callee = co_await cx.fetch<EffectBoundFor>({key.sources, key.tu, target});
-      const auto name = world.ins.names.spelling(world.entities.rec(target).name);
+    for (const auto& call : calls.calls) {
+      const auto& callee = co_await cx.fetch<EffectBoundFor>({key.sources, key.tu, call.target});
+      const auto name = world.ins.names.spelling(world.entities.rec(call.target).name);
       if (!callee)
-        co_return Value{EffectFinding{offset, std::format("call to '{}' has no declared effect bound", name)}, {}};
+        co_return Value{EffectFinding{call.offset, std::format("call to '{}' has no declared effect bound", name)}, {}};
       const auto missing = std::ranges::find_if(callee->tags, [&](QualType tag) {
         return !std::ranges::binary_search(caller->tags, tag);
       });
       if (missing != callee->tags.end())
-        co_return Value{EffectFinding{offset, std::format("effect bound of '{}' exceeds the caller's declared bound (effect '{}')",
-                                                         name, world.types.spell(*missing))}, {}};
-      if (!caller->grades.empty()) bounds.emplace(target, &*callee);
-      if (!policy_operation(world, target, key.tu.n).second) out.callees.push_back(target);
+        co_return Value{EffectFinding{call.offset, std::format("effect bound of '{}' exceeds the caller's declared bound (effect '{}')",
+                                                              name, world.types.spell(*missing))}, {}};
+      if (!caller->grades.empty()) bounds.emplace(call.target, &*callee);
+      if (!policy_operation(world, call.target, key.tu.n).second) out.callees.push_back(call.target);
     }
     if (!caller->grades.empty())
       out.finding = check_usage_grades(world, ast::Red(world.ins.ast, key.body.tree), calls, *caller, bounds);
@@ -2157,6 +2225,7 @@ struct CheckEffectBody {
 };
 
 enum class EffectVerification { complete_sources, deferred_objects, unavailable };
+inline constexpr std::string_view unsupported_effect_link_code = "policy.link.unsupported_effects";
 
 struct PolicyCheckUnit {
   PolicySources sources;
@@ -2184,7 +2253,8 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   const auto& registry = co_await cx.fetch<PolicyRegistryFor>(key.sources);
   if (registry.ownership.resources.empty() && registry.effects.empty() && registry.problems.empty()) co_return Value{};
   if (key.effect_verification == EffectVerification::unavailable && !registry.effects.empty() && registry.problems.empty())
-    co_return Value{{{std::nullopt, true, "checked effect bounds currently require explicit objects or sources at link", {}}}, {}};
+    co_return Value{{{.offset = std::nullopt, .text = "this link mode cannot verify checked effect bounds",
+                      .where = "ycxx", .code = std::string(unsupported_effect_link_code)}}, {}};
   if (analysis.unit.virtual_emission_blocked && !registry.ownership.resources.empty() && registry.problems.empty())
     co_return Value{{{std::nullopt, true, "ownership analysis is unavailable for this unit's virtual declarations", {}}}, {}};
   std::vector<PolicyProblem> problems;
@@ -2286,35 +2356,61 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   SourceLocations locations(cx, source, file, region, items);
   auto& in = *universe().in;
   auto& messages = result.messages;
-  std::map<ast::u32, SourceLocations> related_units;
-  const auto declaration_token = [&](SourceLocations& source_locations, ast::Loc at) {
-    return source_locations.tokens(in, {{std::to_underlying(at.item), at.offset}, 1});
+  const auto effect_origin = [&](EntityId function) {
+    return registry.effect_origins.at(policy_operation(world, function, tu.n));
+  };
+  std::set<ast::u32> related_units;
+  for (const auto& problem : problems)
+    for (const auto& note : problem.notes)
+      if (note.origin && note.origin->unit != tu.n) related_units.insert(note.origin->unit);
+  const auto include_effect_origin = [&](EntityId function) {
+    if (const auto origin = effect_origin(function); origin.unit != tu.n) related_units.insert(origin.unit);
+  };
+  for (std::size_t i = 0; i < effect_findings.size(); ++i)
+    if (const auto& finding = effect_findings[i].get().finding; finding && finding->budget) {
+      include_effect_origin(effect_definitions[i]->entity);
+      if (finding->budget->callee != EntityId::none) include_effect_origin(finding->budget->callee);
+    }
+  std::map<ast::u32, SourceLocations> related_locations;
+  for (const auto unit : related_units) {
+    const pp::FileId other{unit};
+    const auto& other_source = cx.fetch<pp::SourceOf>(other);
+    const auto& other_region = co_await cx.fetch<pp::Pp>(other);
+    const auto& other_items = co_await cx.fetch<items::RegionItems>(other);
+    related_locations.try_emplace(unit, cx, other_source, other, other_region, other_items);
+  }
+  const auto origin_locations = [&](PolicyOrigin origin) -> SourceLocations& {
+    return origin.unit == tu.n ? locations : related_locations.at(origin.unit);
+  };
+  const auto range = [&](SourceLocations& source, ast::Loc at, ast::u32 width = 1) {
+    return source.tokens(in, {{std::to_underlying(at.item), at.offset}, width});
+  };
+  const auto related = [&](SourceLocations& source, ast::Loc at, ast::u32 width, std::string text) {
+    auto source_range = range(source, at, width);
+    if (!source_range)
+      if (const auto point = source.at(in, at); point && !point->where.empty())
+        text += std::format(" ({})", point->where);
+    return DiagnosticNote{std::move(text), std::move(source_range)};
+  };
+  const auto body_message = [&](const FunctionDef& def, ast::u32 offset, ast::u32 width, std::string text) {
+    const ast::Loc loc{def.item, def.body_offset + offset};
+    const auto at = locations.at(in, loc);
+    return Message{.offset = at ? std::optional(at->offset) : std::nullopt, .text = std::move(text),
+                   .where = at ? at->where : "", .source = range(locations, loc, width)};
   };
   for (const auto& problem : problems) {
     const auto at = locations.at(in, problem.origin.at);
     Message message{at ? std::optional(at->offset) : std::nullopt, true, problem.message, at ? at->where : ""};
-    message.source = declaration_token(locations, problem.origin.at);
+    message.source = range(locations, problem.origin.at);
     message.code = problem.code;
     message.help = problem.help;
     for (const auto& note : problem.notes) {
       DiagnosticNote placed{note.text};
       if (note.origin) {
-        const auto origin = *note.origin;
-        SourceLocations* note_locations = &locations;
-        if (origin.unit != tu.n) {
-          auto it = related_units.find(origin.unit);
-          if (it == related_units.end()) {
-            const pp::FileId other{origin.unit};
-            const auto& other_source = cx.fetch<pp::SourceOf>(other);
-            const auto& other_region = co_await cx.fetch<pp::Pp>(other);
-            const auto& other_items = co_await cx.fetch<items::RegionItems>(other);
-            it = related_units.try_emplace(origin.unit, cx, other_source, other, other_region, other_items).first;
-          }
-          note_locations = &it->second;
-        }
-        placed.source = declaration_token(*note_locations, origin.at);
+        auto& source = origin_locations(*note.origin);
+        placed.source = range(source, note.origin->at);
         if (!placed.source)
-          if (const auto point = note_locations->at(in, origin.at); point && !point->where.empty())
+          if (const auto point = source.at(in, note.origin->at); point && !point->where.empty())
             placed.text += std::format(" (at {})", point->where);
       }
       message.notes.push_back(std::move(placed));
@@ -2326,23 +2422,55 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
     if (!found) continue;
     const auto& finding = *found;
     const auto& def = *definitions[i];
-    const auto at = locations.at(in, {def.item, def.body_offset + finding.offset});
-    std::string text = finding.message;
-    if (finding.previous)
-      if (const auto previous = locations.at(in, {def.item, def.body_offset + *finding.previous})) {
-        std::string_view event = "consumption";
-        if (finding.previous_event == Event::transfer) event = "transfer";
-        if (finding.previous_event == Event::borrow) event = "borrow";
-        text += std::format(" (previous {} at {})", event, previous->where);
-      }
-    messages.push_back({at ? std::optional(at->offset) : std::nullopt, true, std::move(text), at ? at->where : ""});
+    const ast::Red body(in.ast, def.body.tree);
+    const auto width = [&](ast::u32 offset) {
+      ast::u32 tokens = 1;
+      body.find(offset, [&](const ast::Red& node) {
+        for (auto cursor = &node; cursor && cursor->offset() == offset; cursor = cursor->parent())
+          if (cursor->is<ast::Call>() || cursor->is<ast::MemberCall>()) {
+            tokens = cursor->width();
+            break;
+          }
+      });
+      return tokens;
+    };
+    auto message = body_message(def, finding.offset, width(finding.offset), finding.message);
+    message.code = "policy.ownership";
+    if (const auto previous = finding.previous) {
+      const auto note = [&] {
+        if (finding.previous_event == Event::transfer) return "the resource may have been transferred here";
+        if (finding.previous_event == Event::borrow) return "the borrow begins here";
+        return "the resource may have been consumed here";
+      };
+      message.notes.push_back(related(locations, {def.item, def.body_offset + *previous}, width(*previous), note()));
+      message.help = finding.previous_event == Event::borrow
+          ? "finish using the borrow before consuming, transferring, or dropping its owner"
+          : "make the later operation reachable only while the resource is still live";
+    }
+    messages.push_back(std::move(message));
   }
   for (std::size_t i = 0; i < effect_findings.size(); ++i) {
     const auto& finding = effect_findings[i].get().finding;
     if (!finding) continue;
     const auto& def = *effect_definitions[i];
-    const auto at = locations.at(in, {def.item, def.body_offset + finding->offset});
-    messages.push_back({at ? std::optional(at->offset) : std::nullopt, true, finding->message, at ? at->where : ""});
+    auto message = body_message(def, finding->offset, finding->width, finding->message);
+    if (const auto& budget = finding->budget) {
+      message.code = "policy.effect_budget";
+      const auto contract = effect_origin(def.entity);
+      message.notes.push_back(related(origin_locations(contract), contract.at, 1,
+                                      "the limit comes from this effect contract"));
+      if (budget->callee != EntityId::none) {
+        const auto callee = effect_origin(budget->callee);
+        message.notes.push_back(related(origin_locations(callee), callee.at, 1,
+                                        "the called function's contract lists this effect without a per-call limit"));
+      }
+      if (const auto& call = budget->first; call && call->offset != finding->offset)
+        message.notes.push_back(related(locations, {def.item, def.body_offset + call->offset}, call->width,
+                                        std::format("this call may use the effect up to {} {}",
+                                                    call->limit, call->limit == 1 ? "time" : "times")));
+      message.help = budget->help;
+    }
+    messages.push_back(std::move(message));
   }
   co_return result;
 }

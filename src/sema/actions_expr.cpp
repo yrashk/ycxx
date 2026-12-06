@@ -266,9 +266,12 @@ auto Sema::dynamic_cast_to(Ex e, QualType to, u32 begin, u32 end) -> Ex {
   const auto base = src != dst ? base_path(src, dst, paths) : std::nullopt;
   if (src == dst || base) {
     if (pointer) return convert(e, target, begin);
-    if (base && !check_base_path(source, dst, base, paths, begin)) return fail;
-    diag(begin, Diag::not_supported, lex::Tk::kw_dynamic_cast);
-    return fail;
+    if (!check_enclosing_locals(e)) return fail;
+    const bool rvalue_reference = types().rec(target).rvalue_ref;
+    if (base) e = to_base(e, dst, begin, /*binding_lvalue_reference=*/!rvalue_reference);
+    if (!e.ok()) return e;
+    const auto category = rvalue_reference ? ValueCategory::xvalue : ValueCategory::lvalue;
+    return convert_node(e, ast::ConversionKind::qualification, destination, category);
   }
   const auto* record = class_rec(src);
   if (!record || !record->polymorphic) {
@@ -1456,12 +1459,35 @@ auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_
   }
   if (!require_complete(object, at_) || !require_supported_virtual_layout(object, at_)) return std::nullopt;
   EntityId entity = types().class_of(object);
-  const ClassRec* record = class_rec(entity);
-  if (!record || record->union_ || record->closure || record->layout_requires_virtual_support || !record->bases.empty() ||
-      w_->entities.rec(entity).templ != EntityId::none) {
+  const ClassRec* derived = class_rec(entity);
+  if (!derived || derived->union_ || derived->closure || derived->layout_requires_virtual_support) {
     diag(at_, Diag::binding_unsupported_type, object);
     return std::nullopt;
   }
+  // [dcl.struct.bind]/6: E's non-static data members are all direct members of E or of one
+  // unambiguous base class of E; the bindings name that class's members.
+  std::vector<EntityId> owners;
+  const auto collect = [&](this auto&& self, EntityId c) -> bool {
+    const ClassRec* r = class_rec(c);
+    if (!r || r->union_) return false;
+    if (!r->fields.empty() && !std::ranges::contains(owners, c)) owners.push_back(c);
+    return std::ranges::all_of(r->bases, [&](const BaseRec& b) { return self(b.cls); });
+  };
+  if (!collect(entity)) {
+    diag(at_, Diag::binding_unsupported_type, object);
+    return std::nullopt;
+  }
+  if (owners.size() > 1) {
+    diag(at_, Diag::binding_members_in_bases, object);
+    return std::nullopt;
+  }
+  const EntityId owner = owners.empty() ? entity : owners.front();
+  if (owner != entity) {
+    int paths = 0;
+    const auto path = base_path(entity, owner, paths);
+    if (!check_base_path(object, owner, path, paths, at_)) return std::nullopt;
+  }
+  const ClassRec* record = class_rec(owner);
   if (names != record->fields.size()) {
     diag(at_, Diag::binding_member_arity, names, object, u64(record->fields.size()));
     return std::nullopt;
@@ -1700,9 +1726,20 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
   // ([over.match.oper]/3). Where `joint_operator_choice` does not model the candidates, compound
   // assignment ranks them where `ordinary_binary_choice` models their conversions, and elsewhere
   // the member comes first (#219).
+  // The member candidates are what qualified lookup of the operator's name finds in the left
+  // operand's class: its own member functions or a base's ([over.match.oper]/3.1,
+  // [class.member.lookup]). `member` reports an ambiguous lookup.
+  EntityId member_owner = EntityId::none;
+  bool member_ambiguous = false;
+  if (types().is_class(lt))
+    if (const auto found = find_member(types().class_of(lt), name); found && found->member && found->member->is_function) {
+      member_owner = found->owner;
+      member_ambiguous = found->ambiguous;
+    }
   std::optional<ast::DeclSema> compound_choice;
   bool joint_member = false;
-  if (operands.size() == 2 && types().is_class(lt) && !member_functions(types().class_of(lt), name).empty()) {
+  if (operands.size() == 2 && member_owner != EntityId::none && !member_ambiguous &&
+      !member_functions(member_owner, name).empty()) {
     using Kind = JointOperatorChoice::Kind;
     const auto joint = joint_operator_choice(name, operands, set, op_at);
     if (joint.kind == Kind::failed) return Ex{NodeId::none, begin, end};
@@ -1717,12 +1754,12 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
       if (choice.nonmember) compound_choice = *choice.nonmember;
     }
   }
-  if (types().is_class(lt) && !unary_friends && !compound_choice)
-    if (const ClassRec* c = class_rec(types().class_of(lt));
-        c && std::ranges::any_of(std::array{std::span(c->members), std::span(c->introduced)} | std::views::join,
+  if (member_owner != EntityId::none && !unary_friends && !compound_choice)
+    if (const ClassRec* c = class_rec(member_owner);
+        c && (member_ambiguous || std::ranges::any_of(std::array{std::span(c->members), std::span(c->introduced)} | std::views::join,
                                  [&](const MemberDeclRec& m) {
                                    return m.name == name && m.is_function && (!m.is_static || m.explicit_object);
-                                 })) {
+                                 }))) {
       Ex m = member(operands[0], false, name, operands[0].end, op_at, op_at);
       Ex r = m.ok() ? call(m, std::vector<Ex>(operands.begin() + 1, operands.end()), end, op_at) : m;
       // The member the joint ranking selected is the best among the members too.
@@ -1738,7 +1775,9 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
           return Ex{NodeId::none, begin, end};  // an immediate operand conversion failed ([expr.const])
         member_only_failure = std::ranges::any_of(reported, [](const auto& d) {
           return d.id == diag_id(Diag::deleted_function) || d.id == diag_id(Diag::ambiguous_call) ||
-                 d.id == diag_id(Diag::private_member) || d.id == diag_id(Diag::protected_member);
+                 d.id == diag_id(Diag::private_member) || d.id == diag_id(Diag::protected_member) ||
+                 d.id == diag_id(Diag::ambiguous_member) || d.id == diag_id(Diag::inaccessible_base) ||
+                 d.id == diag_id(Diag::ambiguous_base);
         });
         if (member_only_failure && !rank_failed_member) return Ex{NodeId::none, begin, end};
         if (!member_only_failure) truncate_diags(n);
@@ -3030,6 +3069,15 @@ auto Sema::conditional(Ex cond, Ex t, Ex f, u32 q_at, bool retain_class_paramete
     else if (base_depth(f.type(), t.type()) && cv_within(object_cv(f.type()), object_cv(t.type())))
       f = to_base(f, types().class_of(t.type()), q_at);
     if (!t.ok() || !f.ok()) return {NodeId::none, begin, end};
+    // [expr.cond]/4.1, /5: glvalues of one class differing in cv-qualification: the less
+    // qualified binds to a reference to the more qualified, and the result is that glvalue, so
+    // `c ? const_pos : pos` copies nothing until a prvalue is needed.
+    if (t.type() != f.type() && same_unqualified(t.type(), f.type())) {
+      if (cv_within(object_cv(f.type()), object_cv(t.type())))
+        f = convert_node(f, ast::ConversionKind::qualification, t.type(), f.cat());
+      else if (cv_within(object_cv(t.type()), object_cv(f.type())))
+        t = convert_node(t, ast::ConversionKind::qualification, f.type(), t.cat());
+    }
   }
   if (t.glvalue() && t.cat() == f.cat() && t.type() == f.type()) {
     if (t.info.bit_width || f.info.bit_width) {

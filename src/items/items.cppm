@@ -129,6 +129,9 @@ struct Item {
   u32 brace_end = 0;
   u32 template_depth = 0;  // the number of template-heads
   bool specialization = false;  // `template<>`: an explicit specialization ([temp.expl.spec])
+  // `extern template declaration` or `template declaration`, with no template-head: an explicit
+  // instantiation ([temp.explicit]). It introduces no name ([temp.explicit]/5).
+  bool explicit_instantiation = false;
   // A deduction-guide ([temp.deduct.guide]): the template-name it is for. It declares no name
   // lookup finds; empty for any other item.
   std::string deduction_guide;
@@ -139,8 +142,8 @@ struct Item {
   std::vector<DeclName> names;
   std::vector<u32> members;  // nested items, by index
   u32 parent = none;
-  // A local class ([class.local]): the item whose function body or declaration's initializer
-  // holds its class-specifier, which is also its parent. Its tokens stay inside that item's, and
+  // A local class or enumeration: the item whose body or initializer holds its definition,
+  // which is also its parent. Its tokens stay inside that item's, and
   // the declarators after its `}` belong to that item (docs/design/local-classes.md).
   u32 local_owner = none;
   std::string scope;  // the syntactic scope path: enclosing namespaces and classes, `::`-joined
@@ -309,7 +312,7 @@ private:
 
   u32 item(u32 parent, const std::string& scope, u32& unnamed_types);
   void general(u32 k, u32& unnamed_types);
-  void local_classes(u32 k, u32 from, u32 to);
+  void local_types(u32 k, u32 from, u32 to);
   // The `{` of a class-specifier whose class-key is at `key`, before `to`, or `none`: attributes,
   // an unqualified name or none, `final`, then the braces or a base-clause ([class.pre]). An
   // elaborated-type-specifier (`struct S s{1};`, `struct S* p;`) is none.
@@ -508,7 +511,7 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
     at(k).kind = ItemKind::consteval_block;
     at(k).body_begin = j + 1;
     at(k).body_end = at(k).end = i_ = match(j + 1);
-    local_classes(k, at(k).body_begin, at(k).body_end);
+    local_types(k, at(k).body_begin, at(k).body_end);
     return k;
   }
   if ((kind(j) == Tk::kw_public || kind(j) == Tk::kw_protected || kind(j) == Tk::kw_private) &&
@@ -519,6 +522,9 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
     at(k).end = i_ = j + 2;
     return k;
   }
+  if ((kind(j) == Tk::kw_template && kind(j + 1) != Tk::less) ||
+      (kind(j) == Tk::kw_extern && kind(j + 1) == Tk::kw_template && kind(j + 2) != Tk::less))
+    at(k).explicit_instantiation = true;
   // Template heads; `template<>` begins an explicit specialization, which is no template
   // ([temp.expl.spec]/1).
   while (kind(j) == Tk::kw_template && kind(j + 1) == Tk::less) {
@@ -529,20 +535,20 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
   i_ = j;
   general(k, unnamed_types);
   if (at(k).kind == ItemKind::function) {
-    local_classes(k, at(k).body_begin, at(k).body_end);
+    local_types(k, at(k).body_begin, at(k).body_end);
   } else if (at(k).kind == ItemKind::declaration) {
-    local_classes(k, at(k).begin, at(k).end);  // in a lambda of an initializer or default argument
+    local_types(k, at(k).begin, at(k).end);  // in a lambda of an initializer or default argument
   }
   return k;
 }
 
-// The class-specifiers in tokens [from, to) of item `k`, in blocks ([class.local]): items of their
-// own, `k`'s members. A class's own members are split by `nested`, so a class in one of its member
-// functions is that function's.
-void Splitter::local_classes(u32 k, u32 from, u32 to) {
+// Block-scope type definitions are items of their own. A class's members are split by `nested`,
+// so a local type in one of its member functions belongs to that function.
+void Splitter::local_types(u32 k, u32 from, u32 to) {
   const u32 saved = i_;
   for (u32 j = from; j < to; ++j) {
-    if (!is_class_key(kind(j))) continue;
+    const bool enumeration = kind(j) == Tk::kw_enum && at(k).kind == ItemKind::function;
+    if (!enumeration && !is_class_key(kind(j))) continue;
     // `enum class E`, a trailing return type `-> struct S {…}`, `new struct S{…}`: no class-head.
     u32 before = j;  // past cv-qualifiers: `-> const struct S {`
     while (before > from && (kind(before - 1) == Tk::kw_const || kind(before - 1) == Tk::kw_volatile)) --before;
@@ -550,9 +556,24 @@ void Splitter::local_classes(u32 k, u32 from, u32 to) {
       continue;
     const u32 open = local_class_open(j, to);
     if (open == none) continue;
+    const u32 name = class_name_token(j, open);
+    if (enumeration) {
+      if (name != 0) continue;  // The ordinary unnamed form ([dcl.enum]).
+      const u32 end = match(open, /*require_close=*/true);
+      if (end == none || end > to || kind(end - 1) != Tk::r_brace) continue;
+      const std::string scope = at(k).scope + (at(k).scope.empty() ? "" : "::") + "(local)";
+      const u32 e = add(k, scope);
+      at(e).kind = ItemKind::enum_def;
+      at(e).begin = j;
+      at(e).brace_begin = open;
+      at(e).brace_end = at(e).end = end;
+      at(e).local_owner = k;
+      at(k).members.push_back(e);
+      j = end - 1;
+      continue;
+    }
     // An anonymous union or struct in a block declares its members in the block
     // ([class.union.anon]): not a local class of its own (#117).
-    const u32 name = class_name_token(j, open);
     if (name == 0 && kind(match(open)) == Tk::semi) {
       j = match(open) - 1;
       continue;
@@ -928,7 +949,9 @@ private:
     Item& it = out_.items[k];
     if (it.template_depth > 0 && (flags & name_flag::enumerator) == 0) flags |= name_flag::template_;
     // `template<…> class-key X<args>`, `template<…> T v<args>`: a partial specialization's name.
-    if (it.specialization || (it.template_depth > 0 && kind(at + 1) == Tk::less && !n.starts_with("operator")))
+    // An explicit instantiation's names are no declarations lookup finds either.
+    if (it.specialization || it.explicit_instantiation ||
+        (it.template_depth > 0 && kind(at + 1) == Tk::less && !n.starts_with("operator")))
       flags |= name_flag::specialization;
     it.names.push_back({std::move(n), at - it.begin, static_cast<u32>(it.names.size()), flags});
   }

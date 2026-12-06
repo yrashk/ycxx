@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory(prefix="ycxx-variant-flow-") as tmp:
     capability = pathlib.Path(__file__).with_name("policies_variant_capability.cpp").read_text()
     check("capability", capability)
     check("capability_grade_exceeded", capability.replace("fx::at_most<Read, 2>", "fx::at_most<Read, 1>"),
-          "exceeds its usage grade of 1")
+          "contract allows at most 1 use of effect")
 
     chosen = root / "chosen.cpp"
     guarded = root / "capability.cpp"

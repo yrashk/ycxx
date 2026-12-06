@@ -624,6 +624,10 @@ class Server {
         return;
       }
     }
+    if (r.dry_run && (r.watch || r.trace || r.probe_toolchain)) {
+      send(fd, Kind::project_build_done, ProjectBuildDone{1, {}, {"invalid dry-run options"}, 0});
+      return;
+    }
     auto& sess = session();
     auto mode = compile::Trace::off;
     if (r.trace) mode = r.trace_live ? compile::Trace::live : r.trace_values ? compile::Trace::values : compile::Trace::events;
@@ -661,9 +665,18 @@ class Server {
     auto tick = [&] {
       if (traced && !cancelled()) traced->pump(), traced->flush_client();
     };
-    auto report = build_->run(*cwd, r.target, r.tool_path, r.watch, r.probe_toolchain,
-                              refresh, cancelled, apply, publish, tick, traced ? traced->tracer() : nullptr,
-                              native_target);
+    std::function<void(build::BuildPhase)> progress;
+    auto phase = build::BuildPhase::checking;
+    if (r.progress) progress = [&](build::BuildPhase next) {
+      if (phase != next && !cancelled()) {
+        phase = next;
+        send(fd, Kind::project_build_progress, ProjectBuildProgress{phase});
+      }
+    };
+    auto report = r.dry_run ? build_->preview(*cwd, r.target, r.tool_path, refresh, publish, native_target)
+                           : build_->run(*cwd, r.target, r.tool_path, r.watch, r.probe_toolchain,
+                                         refresh, cancelled, apply, publish, tick, traced ? traced->tracer() : nullptr,
+                                         native_target, progress);
     if (watched && report.watch_stamp) watched->stamp = *report.watch_stamp;
     if (traced) {
       traced->finish();
@@ -671,7 +684,9 @@ class Server {
     }
     if (!cancelled()) send(fd, Kind::project_build_done, ProjectBuildDone{
         report.status, std::move(report.output), std::move(report.diagnostics), report.actions_executed,
-        started_at.value_or(0), std::move(watched)});
+        started_at.value_or(0), std::move(watched), std::move(report.planning_diagnostic),
+        std::move(report.action_diagnostic), report.queries_executed, report.outputs_published,
+        std::move(report.preview)});
   }
 
   void serve_compile(int fd, const compile::Request& r) {

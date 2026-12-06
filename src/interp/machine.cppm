@@ -131,6 +131,7 @@ struct GlobalVar {
   std::optional<ConstId> value;   // its value when constant-initialized; else zero
   bool usable = false;            // usable in constant expressions ([expr.const])
   std::optional<ConstantRecordLayout> record{};  // the record itself or the array's leaf element
+  bool reference = false;         // a reference, `type` the pointer to its referee ([dcl.ref])
 };
 
 // A callee, as the host answers for it (in the engine, a fetch of `function_ir(F, ctx)`).
@@ -214,7 +215,7 @@ private:
   enum class Life : u8 { before, alive, after };
   // `constant`: a global's initial value, the ConstId in `v.bits`, decoded when first read.
   enum class Fill : u8 { indeterminate, erroneous, value, constant };
-  enum class Origin : u8 { automatic, global, literal };
+  enum class Origin : u8 { automatic, dynamic, global, literal };
   enum class Use : u8 { read, callee_read, write, callee_write, initialize, lifetime, gcc_member_receiver };
   enum class Kind : u8 { integer, pointer, array, function, floating, other };
 
@@ -362,6 +363,8 @@ private:
   Flow constant(ConstId c, QualType type, Value& out);
   std::optional<u32> literal_object(ConstId s);
   Flow global_object(EntityId e, u32& out);
+  Flow unknown_global_object(EntityId e, QualType type, u32& out);
+  Flow unknown_global_reference(EntityId e, QualType pointer, u32& out);
   Flow address(u32 obj, QualType pointee, i64 offset, Value& out);
   Flow address_from_path(u32 obj, QualType pointee, std::span<const u32> indices, i64 offset, Value& out);
   u64 complete_size(const Object& object);
@@ -777,6 +780,9 @@ std::optional<Machine::Place> Machine::resolve(const Value& p, std::span<const u
   for (u64 w : extra) path.push_back(ir::decode_step(w));
   for (std::size_t i = 0; i < path.size(); ++i) {
     if (past) return std::nullopt;  // a step below a past-the-end place
+    // No constant evaluation reaches a virtual base: its class has no constexpr constructor
+    // ([dcl.constexpr]/3).
+    if (path[i].step == ir::Step::vbase) return std::nullopt;
     if (i == 0 && path[i].step == ir::Step::base && ob.record && ob.record->primary_base) {
       const auto& base = *ob.record->primary_base;
       if (path[i].index != std::to_underlying(base.entity) || path.size() != 1) return std::nullopt;
@@ -1136,6 +1142,11 @@ Machine::Flow Machine::global_object(EntityId e, u32& out) {
   }
   if (!info->second) return fail(Reason::ill_formed, 0, e);
   const GlobalVar& g = *info->second;
+  if (config_.mode == Mode::constant && !g.usable && !g.record) {
+    if (in_->types.is<ast::TClass>(in_->canonical(g.type))) return unknown_global_object(e, g.type, out);
+    if (g.reference && in_->types.is<ast::TClass>(in_->canonical(shape(g.type).inner)))
+      return unknown_global_reference(e, g.type, out);
+  }
   const Shape s = shape(g.type);
   const RecordStorage* layout = nullptr;
   if (g.record) {
@@ -1170,6 +1181,58 @@ Machine::Flow Machine::global_object(EntityId e, u32& out) {
     if (config_.mode == Mode::runtime || !g.usable)
       fill_zero(ob);  // static storage is zero-initialized ([basic.start.static])
   }
+  globals_.emplace(std::to_underlying(e), o);
+  out = o;
+  return Flow::next;
+}
+
+// [expr.const]: a class object whose lifetime began outside the evaluation and that is not usable
+// in constant expressions is one specific object, alive throughout the evaluation, whose dynamic
+// type is constexpr-unknown. Its address and its non-virtual member functions can be used; an
+// lvalue-to-rvalue conversion of any of its subobjects cannot (`Object::usable`), nor can a
+// virtual call or a write (`Object::outside`).
+Machine::Flow Machine::unknown_global_object(EntityId e, QualType type, u32& out) {
+  const RecordStorage* record = record_storage(type);
+  if (!record || !can_allocate(record->ncells)) return fail(Reason::unsupported_constant);
+  const u32 o = make_object(type, Origin::global, record);
+  Object& ob = objects_[o];
+  ob.entity = e;
+  ob.outside = true;
+  ob.usable = false;
+  for (u32 c = ob.cell0; c < ob.cell0 + ob.ncells; ++c) cells_[c].life = Life::alive;
+  fill_zero(ob);
+  ob.record_life = Life::alive;
+  ob.primary_base_life = Life::alive;
+  globals_.emplace(std::to_underlying(e), o);
+  out = o;
+  return Flow::next;
+}
+
+// [expr.const]: a reference not usable in constant expressions binds an unspecified object of its
+// referenced type, alive throughout the evaluation, whose dynamic type is constexpr-unknown. The
+// reference's own cell holds that object's address.
+Machine::Flow Machine::unknown_global_reference(EntityId e, QualType pointer, u32& out) {
+  const QualType referee = shape(pointer).inner;
+  const RecordStorage* record = record_storage(referee);
+  if (!record || !can_allocate(record->ncells + 1)) return fail(Reason::unsupported_constant);
+  const u32 target = make_object(referee, Origin::global, record);
+  {
+    Object& ob = objects_[target];
+    ob.outside = true;
+    ob.usable = false;
+    ob.unknown_reference = true;
+    for (u32 c = ob.cell0; c < ob.cell0 + ob.ncells; ++c) cells_[c].life = Life::alive;
+    fill_zero(ob);
+    ob.record_life = Life::alive;
+    ob.primary_base_life = Life::alive;
+  }
+  Value address_value;
+  if (Flow fl = address(target, referee, 0, address_value); fl != Flow::next) return fl;
+  const u32 o = make_object(pointer, Origin::global);
+  Object& ob = objects_[o];
+  ob.entity = e;
+  ob.outside = true;
+  cells_[ob.cell0] = {Life::alive, Fill::value, address_value};
   globals_.emplace(std::to_underlying(e), o);
   out = o;
   return Flow::next;
@@ -1885,6 +1948,7 @@ i64 Machine::offset_of(const Value& p) {
   QualType cur = object.type;
   i64 off = 0;
   for (PathStep st : steps_of(u32(p.bits))) {
+    if (st.step == ir::Step::vbase) return 0;  // `resolve` rejects the path
     if (st.step == ir::Step::base && record && !record->bases.empty()) {
       const auto base = std::ranges::find(record->bases, st.index,
                                           [](const auto& b) { return std::to_underlying(b.layout.entity); });
