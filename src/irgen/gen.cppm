@@ -607,7 +607,8 @@ class Gen {
     for (uint32_t i = 0; fn_.thunk && i < slots_.size(); ++i) {
       if (slots_[i]) continue;
       const ast::LocalRec rec = in_.seqs.at(fn_.body.locals, i);
-      if (rec.flags & ast::local_flag::requires_parameter) continue;
+      // A block-scope static keeps its identity when the thunk evaluates an initializer.
+      if (rec.entity != ast::EntityId::none || (rec.flags & ast::local_flag::requires_parameter)) continue;
       ast::QualType t = rec.type;
       if (std::ranges::binary_search(fn_.opaque_record_locals, i)) {
         const bool reference = facts_.is_reference(t);
@@ -638,7 +639,7 @@ class Gen {
         continue;
       // An enclosing automatic nullptr_t can be converted without reading its object (CWG 2907).
       // Give that synthetic object ordinary automatic storage's initial fill ([basic.indet]).
-      bool automatic_nullptr = rec.entity == ast::EntityId::none && is_nullptr(t);
+      bool automatic_nullptr = is_nullptr(t);
       Place p = begin_object(t, automatic_nullptr ? ir::Init::erroneous : ir::Init::indeterminate);
       if (i < fn_.local_values.size() && fn_.local_values[i]) {
         store(initializing_place(p), constant(t, *fn_.local_values[i]));
@@ -3693,6 +3694,17 @@ class Gen {
     auto n = get<ast::NewObject>(a);
     At init = child(a, n.init);
     ast::QualType p = n.info.type;
+    ast::QualType t = facts_.pointee(p);
+    if constexpr (F::evaluating_constants) {
+      // [expr.const.core]: a non-placement scalar new-expression omits the call
+      // to the selected replaceable allocator during constant evaluation.
+      if (!n.placement && cls(t) != TypeClass::record) {
+        Place object = begin_object(t, ir::Init::indeterminate, ir::Storage::dynamic);
+        initialize(object, init, false);
+        begin_lifetime(object);
+        return object.ptr;
+      }
+    }
     // The initialization may throw, and [expr.new]/28 then calls the deallocation function: an
     // `Obligation` while the object is initialized, in a frame with landing pads (#1932, #1135).
     // Elsewhere the frame has no unwind information, so such an exception terminates the
@@ -3723,7 +3735,6 @@ class Gen {
     // Evaluation stops at an ordinary allocator or at storage reuse. A namespace-scope
     // initializer can then fall back to runtime without evaluating the new-initializer.
     if (fn_.thunk) return object;
-    ast::QualType t = facts_.pointee(p);
     // [expr.new]/20: an allocation function with a non-throwing exception specification reports
     // failure by returning null; the object is then not initialized and the result is null.
     std::optional<ir::BlockId> join;
@@ -3860,9 +3871,21 @@ class Gen {
   }
 
   void delete_object(At a) {
-    if (fn_.thunk) unsupported(a, "in constant evaluation");
     auto d = get<ast::DeleteObject>(a);
     At operand = child(a, d.address);
+    if constexpr (F::evaluating_constants) {
+      if (cls(facts_.pointee(info(operand).type)) != TypeClass::record) {
+        ValueId object = rvalue(operand);
+        if_nonnull(object, [&] {
+          ValueId operands[] = {object};
+          stateful(ir::Op::obj__end, {}, operands);
+          std::uint64_t storage[] = {std::to_underlying(ir::Storage::dynamic)};
+          stateful(ir::Op::dealloc, {}, operands, storage);
+        });
+        return;
+      }
+    }
+    if (fn_.thunk) unsupported(a, "in constant evaluation");
     ValueId object = rvalue(operand);
     if_nonnull(object, [&] {
       // [expr.delete]/6: the destructor ends the object, then its storage is released.
@@ -4518,7 +4541,7 @@ class Gen {
       if (i >= slots_.size()) unsupported(a, "naming a local that is not declared yet");
       if (!slots_[i]) {
         const ast::LocalRec rec = in_.seqs.at(fn_.body.locals, i);
-        if (!fn_.thunk && rec.entity != ast::EntityId::none && !facts_.is_reference(rec.type))
+        if (rec.entity != ast::EntityId::none && !facts_.is_reference(rec.type))
           return static_place(rec);
         unsupported(a, "naming a local that is not declared yet");
       }
