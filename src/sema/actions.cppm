@@ -660,6 +660,11 @@ struct Demand {
   std::optional<engine::DiagnosticRange> call = std::nullopt;
 };
 
+struct WrittenTemplateArgument {
+  u32 begin;
+  u32 end;
+};
+
 class Sema {
 public:
   Sema(World& w, ast::Builder& b, Questions& q, std::vector<engine::Diagnostic>& diags, ast::ItemId item,
@@ -1109,7 +1114,8 @@ public:
   std::optional<QualType> class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at,
                                            std::optional<u32> written_end = std::nullopt, bool directly_named = true,
                                            bool* alias_constraint_failed = nullptr, bool replay_partial_alias = false,
-                                           bool record_spelling = true);
+                                           bool record_spelling = true,
+                                           std::span<const WrittenTemplateArgument> written = {});
 
   std::optional<QualType> substitute_alias(const ast::DeclSema& tmpl, std::span<const TemplateArg> args,
                                            const Bindings& bindings, u32 at, AliasSubstitution use,
@@ -1158,10 +1164,12 @@ public:
   // `v<args>` naming a variable template specialization ([temp.pre], [temp.inst]/7): an lvalue of
   // the specialization, of the template's type with the arguments substituted. Its entity is the
   // template and the canonical arguments (§B1.5), as a function template specialization's is.
-  Ex variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end);
+  Ex variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
+                          std::span<const WrittenTemplateArgument> written = {});
   Ex dependent_variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
-                                    bool qualified = false, bool global = false, std::span<const NameId> qualifier = {}) {
-    auto full = template_arguments(tmpl, args, begin);
+                                    bool qualified = false, bool global = false, std::span<const NameId> qualifier = {},
+                                    std::span<const WrittenTemplateArgument> written = {}) {
+    auto full = template_arguments(tmpl, args, begin, end, written);
     if (!full) return {NodeId::none, begin, end};
     const auto converted = ins().intern_seq(std::span<const TemplateArg>(*full));
     const bool gcc = compatibility() == ast::Compatibility::gcc;
@@ -1173,16 +1181,27 @@ public:
   // The initializer is replayed with bound arguments. Check the written arguments here without
   // forming a specialization while an argument's integral expression still needs evaluation.
   Ex replayed_variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args,
-                                   std::span<const Ex> deferred, u32 begin, u32 end) {
+                                   std::span<const Ex> deferred, u32 begin, u32 end,
+                                   std::span<const WrittenTemplateArgument> written = {}) {
     const NameId name = w_->entities.rec(tmpl.entity).name;
     const auto params = ins().seqs.elements(tmpl.template_params);
     Templates t = templates();
     if (!check_template_expansions(t, params, args, begin)) return {NodeId::none, begin, end};
     std::vector<std::optional<TemplateArg>> out(params.size());
-    const auto omitted = std::span(params).subspan(std::min(args.size(), params.size()));
-    if (!t.explicit_into(params, args, out, /*defer_values=*/true) ||
-        std::ranges::any_of(omitted, [](const auto& p) { return !p.pack && !p.has_default; })) {
-      diag(begin, Diag::template_args_mismatch, name);
+    const auto first_omitted = std::min(args.size(), params.size());
+    const auto omitted = std::span(params).subspan(first_omitted);
+    std::optional<TemplateArgumentFailure> failure;
+    const auto before = diag_count();
+    if (!t.explicit_into(params, args, out, /*defer_values=*/true, &failure)) {
+      if (!has_error_since(before))
+        report_template_argument_failure(name, tmpl.entity, params, args, begin, end, written, failure);
+      return {NodeId::none, begin, end};
+    }
+    const auto missing = std::ranges::find_if(omitted, [](const auto& p) { return !p.pack && !p.has_default; });
+    if (missing != omitted.end()) {
+      failure = TemplateArgumentFailure{TemplateArgumentFailure::Reason::missing, 0,
+                                        first_omitted + std::size_t(missing - omitted.begin())};
+      report_template_argument_failure(name, tmpl.entity, params, args, begin, end, written, failure);
       return {NodeId::none, begin, end};
     }
     return dependent_node(deferred, begin, end, std::nullopt, ValueCategory::lvalue, expr_flag::type_dependent);
@@ -1194,25 +1213,35 @@ public:
 
   // The arguments of a template-id for `tmpl` ([temp.arg]): each of its parameter's kind, values
   // converted to the parameter's type, defaults for the rest; none, diagnosed, if they do not fit.
-  std::optional<std::vector<TemplateArg>> template_arguments(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at) {
+  std::optional<std::vector<TemplateArg>> template_arguments(const ast::DeclSema& tmpl, std::span<const TemplateArg> args,
+                                                            u32 at, u32 end = 0,
+                                                            std::span<const WrittenTemplateArgument> written = {}) {
     std::vector<ast::TemplateParamSema> params = ins().seqs.elements(tmpl.template_params);
     NameId name = w_->entities.rec(tmpl.entity).name;
     bool type_template = tmpl.kind == ast::DeclKind::type_alias || tmpl.kind == ast::DeclKind::class_;
     Templates t = type_template ? templates_for_use(at) : templates();
     if (!check_template_expansions(t, params, args, at)) return std::nullopt;
     std::vector<std::optional<TemplateArg>> out(params.size());
-    if (!t.explicit_into(params, args, out)) {
-      diag(at, Diag::template_args_mismatch, name);
+    std::optional<TemplateArgumentFailure> failure;
+    const auto before = diag_count();
+    if (!t.explicit_into(params, args, out, /*defer_values=*/false, &failure)) {
+      if (!has_error_since(before))
+        report_template_argument_failure(name, tmpl.entity, params, args, at, end, written, failure);
       return std::nullopt;
     }
     t.immediate_default_constant = [this, at](EntityId function, std::span<const TemplateArg> operands, QualType target) {
       return evaluate_immediate_template_default(function, operands, target, at);
     };
-    const auto before = diag_count();
-    auto full = t.complete(tmpl, params, out);
-    if (!full && !has_error_since(before)) diag(at, Diag::template_args_mismatch, name);
+    auto full = t.complete(tmpl, params, out, &failure);
+    if (!full && !has_error_since(before))
+      report_template_argument_failure(name, tmpl.entity, params, args, at, end, written, failure);
     return full;
   }
+
+  void report_template_argument_failure(NameId name, EntityId entity, std::span<const ast::TemplateParamSema> params,
+                                        std::span<const TemplateArg> args, u32 at, u32 end,
+                                        std::span<const WrittenTemplateArgument> written,
+                                        const std::optional<TemplateArgumentFailure>& failure);
 
   bool check_template_expansions(Templates& t, std::span<const ast::TemplateParamSema> params,
                                  std::span<const TemplateArg> args, u32 at) {
@@ -3465,7 +3494,8 @@ public:
   }
   // `TT<args>` of template template parameter `p` ([temp.names]): bound, the specialization of its
   // argument; otherwise a dependent type.
-  std::optional<QualType> template_param_id(const ast::TemplateParamSema& p, std::span<const TemplateArg> args, u32 at);
+  std::optional<QualType> template_param_id(const ast::TemplateParamSema& p, std::span<const TemplateArg> args, u32 at,
+                                           u32 end = 0, std::span<const WrittenTemplateArgument> written = {});
   // The template template parameter `name` names here, if it does.
   const ast::TemplateParamSema* template_template_param(NameId name) {
     const ast::TemplateParamSema* p = template_param(name);
@@ -3917,10 +3947,11 @@ public:
 
   // A template-id naming a function template ([temp.names]): the overload set of `name`, with its
   // explicitly specified template arguments ([temp.arg.explicit]).
-  Ex template_id(NameId name, std::vector<TemplateArg> args, u32 begin, u32 end) {
+  Ex template_id(NameId name, std::vector<TemplateArg> args, u32 begin, u32 end,
+                 std::span<const WrittenTemplateArgument> written = {}) {
     if (auto v = variable_template(name)) {
       unqualified_variable_template_access(*v, name, begin);
-      return variable_template_id(*v, args, begin, end);
+      return variable_template_id(*v, args, begin, end, written);
     }
     if (auto c = concept_named(name)) return concept_id_expr(*c, args, begin, end);
     Ex r = name_expr(name, begin, end);

@@ -1,0 +1,18 @@
+template<class T, int Count> constexpr int cells = Count;
+int missing = cells<long>;                 //! error: template 'cells' requires an argument for parameter 2
+int extra = cells<long, 3, 4>;            //! error: template 'cells' accepts at most 2 arguments, but 3 were supplied
+int type_as_value = cells<long, char>;    //! error: argument 2 to template 'cells' must be a constant value
+int value_as_type = cells<7, 3>;          //! error: argument 1 to template 'cells' must be a type
+int wrong_constant = cells<long, nullptr>; //! error: which cannot be used as a constant of type 'int'
+
+template<template<class> class Make, class T> constexpr int bound = sizeof(Make<T>);
+template<class First, class Second> struct Pair {};
+int wrong_template = bound<Pair, long>;   //! error: the template supplied as argument 1 to 'bound' has incompatible parameters or constraints
+
+template<class T, int Count = 4> constexpr int with_default = Count;
+static_assert(with_default<long> == 4);
+template<class... T> constexpr int items = sizeof...(T);
+static_assert(items<int, short, long> == 3);
+
+template<class T, int Count> struct Grid {};
+Grid<long, 3, 4>* wrong_grid;             //! error: template 'Grid' accepts at most 2 arguments, but 3 were supplied

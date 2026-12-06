@@ -65,6 +65,16 @@ struct Allowance {
 
 enum class AliasSubstitution { ordinary, type_default, signature };
 
+// The explicit binder can return evidence to a caller that will report a committed failure.
+// The indices refer to the original argument list and the template's parameter list.
+struct TemplateArgumentFailure {
+  enum class Reason { extra, missing, kind, template_head, value, conversion };
+  Reason reason;
+  std::size_t argument;
+  std::size_t parameter;
+  QualType target{};
+};
+
 class Templates {
   // `substitute_constraint`'s results for the bindings it is substituting now.
   const Bindings* constraint_bindings_ = nullptr;
@@ -2336,28 +2346,42 @@ public:
   // When checking a replayable variable initializer, a value with no constant is checked for
   // kind and type but left unbound. The caller does not complete or use these bindings as a key.
   bool explicit_into(std::span<const ast::TemplateParamSema> params, std::span<const TemplateArg> written,
-                     std::vector<std::optional<TemplateArg>>& out, bool defer_values = false) {
+                     std::vector<std::optional<TemplateArg>>& out, bool defer_values = false,
+                     std::optional<TemplateArgumentFailure>* failure = nullptr) {
+    using Reason = TemplateArgumentFailure::Reason;
     u16 depth = params.empty() ? 0 : params[0].depth;
     auto deferred = [defer_values](const TemplateArg& a) {
       return defer_values && a.kind == TemplateArgKind::value && a.value == ConstId::none;
     };
-    auto one = [&](const ast::TemplateParamSema& p, TemplateArg a) -> std::optional<TemplateArg> {
+    auto reject = [&](Reason reason, std::size_t argument, std::size_t parameter,
+                      QualType target = {}) -> std::optional<TemplateArg> {
+      if (failure) *failure = TemplateArgumentFailure{reason, argument, parameter, target};
+      return std::nullopt;
+    };
+    auto one = [&](std::size_t i, std::size_t j) -> std::optional<TemplateArg> {
+      const auto& p = params[i];
+      auto a = written[j];
       // The injected-class-name names the class for a type parameter, the template for a template
       // template parameter ([temp.local]/1).
       if (a.kind == TemplateArgKind::template_ && p.kind == TemplateArgKind::type && a.templ != EntityId::none &&
           types().is_class(a.type))
         a = type_arg(a.type);
-      if (a.kind != p.kind) return std::nullopt;
+      if (a.kind != p.kind) return reject(Reason::kind, j, i);
       if (p.kind == TemplateArgKind::type) return a;
-      if (p.kind == TemplateArgKind::template_) return template_matches(p, a) ? std::optional(a) : std::nullopt;
+      if (p.kind == TemplateArgKind::template_)
+        return template_matches(p, a) ? std::optional(a) : reject(Reason::template_head, j, i);
       if (p.placeholder != ast::Placeholder::none) {
-        if (deferred(a)) return types().is_integral(a.type) || types().is_dependent(a.type) ? std::optional(a) : std::nullopt;
-        return placeholder_value(a);
+        if (deferred(a))
+          return types().is_integral(a.type) || types().is_dependent(a.type) ? std::optional(a) : reject(Reason::value, j, i);
+        const auto placed = placeholder_value(a);
+        return placed ? placed : reject(Reason::value, j, i);
       }
       auto pt = substitute(p.type, bindings(depth, out));
-      if (pt && types().is_class(*pt) && types().is_dependent(p.type)) return std::nullopt;
-      if (deferred(a)) return pt && (types().is_integral(*pt) || types().is_dependent(*pt)) ? std::optional(a) : std::nullopt;
-      return pt ? converted_value(a, *pt) : std::nullopt;
+      if (!pt || (types().is_class(*pt) && types().is_dependent(p.type))) return reject(Reason::value, j, i);
+      if (deferred(a))
+        return types().is_integral(*pt) || types().is_dependent(*pt) ? std::optional(a) : reject(Reason::value, j, i);
+      const auto converted = converted_value(a, *pt);
+      return converted ? converted : reject(Reason::conversion, j, i, *pt);
     };
     std::size_t j = 0;
     for (std::size_t i = 0; i < params.size() && j < written.size(); ++i) {
@@ -2365,7 +2389,7 @@ public:
         std::vector<TemplateArg> es;
         bool deferred_pack = false;
         for (; j < written.size(); ++j) {
-          auto v = one(params[i], written[j]);
+          auto v = one(i, j);
           if (!v) return false;
           if (deferred(*v)) deferred_pack = true;
           else es.push_back(*v);
@@ -2376,11 +2400,13 @@ public:
         }
         break;
       }
-      auto v = one(params[i], written[j++]);
+      auto v = one(i, j++);
       if (!v) return false;
       if (!deferred(*v)) out[i] = *v;
     }
-    return j == written.size();
+    if (j == written.size()) return true;
+    reject(Reason::extra, j, params.size());
+    return false;
   }
 
   // Whether template `a`'s template-head is equivalent to template template parameter `p`'s:
@@ -2635,7 +2661,8 @@ public:
   // Default template arguments for what deduction left ([temp.deduct.general]/5), then every
   // parameter must have an argument.
   std::optional<std::vector<TemplateArg>> complete(const ast::DeclSema&, std::span<const ast::TemplateParamSema> params,
-                                                    std::vector<std::optional<TemplateArg>> out) {
+                                                    std::vector<std::optional<TemplateArg>> out,
+                                                    std::optional<TemplateArgumentFailure>* failure = nullptr) {
     if (params.empty()) return std::vector<TemplateArg>{};
     u16 depth = params[0].depth;
     for (std::size_t i = 0; i < params.size(); ++i) {
@@ -2652,7 +2679,10 @@ public:
         out[i] = pack({});
         continue;
       }
-      if (!params[i].has_default) return std::nullopt;
+      if (!params[i].has_default) {
+        if (failure) *failure = TemplateArgumentFailure{TemplateArgumentFailure::Reason::missing, 0, i};
+        return std::nullopt;
+      }
       TemplateArg d = params[i].default_;
       if (d.kind == TemplateArgKind::type) {
         auto s = substitute(d.type, bindings(depth, out));
