@@ -304,6 +304,23 @@ The native atomic operation has identical semantics for each accepted hint.
 [Hint clause](https://www.openmp.org/spec-html/6.1/openmpse144.html) ·
 [Synchronization hint type](https://www.openmp.org/spec-html/6.1/openmpsu186.html)
 
+## Host floating atomic updates
+
+[#2790](https://github.com/yrashk/ycxx/issues/2790) extends host addition and subtraction
+updates to naturally aligned `float` and `double` objects. The frontend retains the
+C++ arithmetic type and the position of the accessed object in a simple assignment.
+Evaluate the address and non-atomic operand once. Read the old representation with a
+relaxed integer atomic load. Compute and convert the new value in the ordinary
+floating-point types, then attempt an integer compare-and-exchange with the requested
+success order. Use the returned representation for retries with relaxed failure order.
+The existing native atomic operations supply ordering and compare the representation
+even for NaNs and signed zero.
+This path uses the ordinary floating environment. An observable strict floating
+environment needs a model for flags raised by unsuccessful CAS attempts. The
+frontend currently matches repeated locators by their typed syntax after peeling
+parentheses and implicit conversions.
+[OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
+
 ## Host critical regions
 
 Each initial pthread owns one contention group through a POSIX thread-specific key.

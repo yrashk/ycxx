@@ -100,7 +100,7 @@ enum class Diag : std::uint32_t {
   openmp_index_data [[=message{Severity::error, "the OpenMP loop index is private and cannot be shared or reduced"}]],
   openmp_atomic_clause [[=message{Severity::error, "expected atomic read, write, or update and at most one memory-order clause"}]],
   openmp_atomic_assignment [[=message{Severity::error, "expected a scalar assignment for OpenMP atomic read or write"}]],
-  openmp_atomic_update [[=message{Severity::error, "expected a supported integral update expression for OpenMP atomic"}]],
+  openmp_atomic_update [[=message{Severity::error, "expected a supported scalar update expression for OpenMP atomic"}]],
   openmp_atomic_order [[=message{Severity::error, "the memory-order clause is invalid for this OpenMP atomic operation"}]],
   openmp_atomic_hint [[=message{Severity::error, "expected one OpenMP atomic hint with a valid constant synchronization hint"}]],
   openmp_critical_clause [[=message{Severity::error, "expected an optional OpenMP critical name and one hint clause"}]],
