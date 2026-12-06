@@ -1,3 +1,5 @@
+// CHECKS: initial reading-value reading-offset
+#include "../coverage-checks.h"
 // [meta.reflection.define.aggregate]. Complete a class with ordered public members.
 // FLAGS: -freflection
 // XFAIL: clang Clang 23 does not implement C++26 reflection.
@@ -12,9 +14,21 @@ consteval {
   });
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   Reading reading{17, 4};
   const int initial = reading.value * 10 + reading.offset;
   ++reading.offset;
-  return initial != 174 || reading.value != 17 || reading.offset != 5;
+  checks.fail_if("initial", bool(initial != 174));
+  checks.fail_if("reading-value", bool(reading.value != 17));
+  checks.fail_if("reading-offset", bool(reading.offset != 5));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

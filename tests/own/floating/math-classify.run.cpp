@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: positive-zero negative-zero normal-double subnormal-double infinity nan normal-float subnormal-float
 // [c.math.fpclass], [cmath.syn]: <math.h>'s classification macros isinf, isnan, isfinite,
 // isnormal and signbit on zero, negative zero, a normal value, a subnormal, an infinity and a NaN,
 // for double and float arguments. Each row prints inf nan finite normal sign.

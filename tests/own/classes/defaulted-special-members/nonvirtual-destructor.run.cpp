@@ -1,3 +1,5 @@
+// CHECKS: count-1 count-1-2 count-2 count-1-3 count-1-4 count-1-5 base-f
+#include "../../coverage-checks.h"
 // #157 [class.dtor]: a defaulted destructor that is not virtual, in a class with virtual functions,
 // is defined once and destroys its subobjects, in ordinary classes and class templates.
 // EXIT: 0
@@ -25,14 +27,25 @@ template <class T> int count() noexcept {
   return ends;
 }
 
-int main() {
-  if (count<Ordinary>() != 1) return 1;
-  if (count<Derived>() != 1) return 2;
-  if (count<FromPolymorphic>() != 2) return 3;
-  if (count<Templated<N>>() != 1) return 4;
-  if (count<FromBase<N>>() != 1) return 5;
-  if (count<Holder>() != 1) return 6;
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("count-1", (count<Ordinary>() != 1) ? true : false);
+  checks.fail_if("count-1-2", (count<Derived>() != 1) ? true : false);
+  checks.fail_if("count-2", (count<FromPolymorphic>() != 2) ? true : false);
+  checks.fail_if("count-1-3", (count<Templated<N>>() != 1) ? true : false);
+  checks.fail_if("count-1-4", (count<FromBase<N>>() != 1) ? true : false);
+  checks.fail_if("count-1-5", (count<Holder>() != 1) ? true : false);
   FromPolymorphic p;
   Polymorphic& base = p;
-  return base.f() == 2 ? 0 : 7;
+  const int final_status = base.f() == 2 ? 0 : 7;
+  checks.check("base-f", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: ordinary hidden
+#include "../coverage-checks.h"
 // REQUIRES: run linux
 // PARITY: by design: .hidden sets ELF symbol visibility
 // [dcl.asm]/1, [stmt.if]/5, [expr.const.core]
@@ -43,11 +45,20 @@ int runtime_value(int input) {
   return consteval_array_spec::Table::value(input);
 }
 
-int main(int argc, char**) {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks, int argc, char**) {
   int input = argc > 1 ? 6 : 3;
   int ordinary = runtime_value(input);
   int hidden = separate_target(input);
-  if (ordinary != input + 5) return 1;
-  if (hidden != input + 19) return 2;
+  checks.fail_if("ordinary", (ordinary != input + 5) ? true : false);
+  checks.fail_if("hidden", (hidden != input + 19) ? true : false);
   return 0;
+}
+
+int main(int argc, char** argument_values) {
+  Coverage checks;
+  const int status = exercise(checks, argc, argument_values);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

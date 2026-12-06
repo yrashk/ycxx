@@ -1,3 +1,5 @@
+// CHECKS: explicit-argument-override default-evaluated-per-call
+#include "../coverage-checks.h"
 // [dcl.fct.default], [expr.prim.lambda]: bind the closure in the complete class (#2236).
 struct Defaults {
   constexpr int sum(int a = [] { return value; }(),
@@ -19,9 +21,20 @@ static_assert(Defaults{}.sum(1) == 10);
 static_assert(Defaults::composed() == 16);
 static_assert(Defaults::generic() == 11);
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+int exercise(Coverage& checks) {
   Defaults d;
-  if (d.next(17) != 17 || Defaults::calls != 0) return 1;
-  if (d.next() != 1 || d.next() != 2) return 2;
+  if (checks.fail_if("explicit-argument-override", d.next(17) != 17 || Defaults::calls != 0))
+    return 1;
+  if (checks.fail_if("default-evaluated-per-call", d.next() != 1 || d.next() != 2))
+    return 2;
   return Defaults::generic() != 11 || d.through_pointer() != 19;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

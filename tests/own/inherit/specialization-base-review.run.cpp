@@ -1,3 +1,5 @@
+// CHECKS: q-u p-u r-1 r-3
+#include "../coverage-checks.h"
 // Specialization bases meet the neighbouring rules: a primary template or a partial
 // specialization whose base is another specialization of the same template, and unqualified
 // lookup that skips a dependent base ([class.derived.general], [temp.dep]/3) (#1134).
@@ -16,8 +18,21 @@ template<class T> struct R<T*> : Box<T> {
   static int h() { return R::f(); }                 // the qualified name finds it
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   Q<char> q;
   Q<long*> p;
-  return q.u == 1 && p.u == 1 && R<int*>::g() == 1 && R<int*>::h() == 3 ? 0 : 1;
+  checks.check("q-u", bool(q.u == 1));
+  checks.check("p-u", bool(p.u == 1));
+  checks.check("r-1", bool(R<int*>::g() == 1));
+  checks.check("r-3", bool(R<int*>::h() == 3));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

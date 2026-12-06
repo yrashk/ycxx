@@ -1,3 +1,5 @@
+// CHECKS: unsigned-byte signed-byte halfword enum-atomics
+#include "../coverage-checks.h"
 // GNU __atomic builtins on naturally aligned 1- and 2-byte integers and enumerations, with each
 // memory order ([atomics.order]; docs/EXTENSIONS.md). Single-threaded: the old and new values,
 // the expected-value update of a failed compare-exchange, wrapping at the object width, signed
@@ -93,9 +95,19 @@ int enum_status() {
   return 0;
 }
 
+using Coverage = ycxx_test::Checks<4>;
+
+int exercise(Coverage& checks) {
+  if (int code = byte_status(); !checks.check("unsigned-byte", code == 0)) return code;
+  if (int code = signed_byte_status(); !checks.check("signed-byte", code == 0)) return code;
+  if (int code = halfword_status(); !checks.check("halfword", code == 0)) return code;
+  if (int code = enum_status(); !checks.check("enum-atomics", code == 0)) return code;
+  return 0;
+}
+
 int main() {
-  if (int r = byte_status()) return r;
-  if (int r = signed_byte_status()) return r;
-  if (int r = halfword_status()) return r;
-  return enum_status();
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

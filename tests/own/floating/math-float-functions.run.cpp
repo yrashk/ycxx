@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: float-square-root float-exponent-and-remainder
 // [c.math], [cmath.syn]: the float versions of <math.h> functions (sqrtf, floorf, ceilf, powf,
 // fmodf) take and return float, so their results are float values.
 // PARITY: #349 x86-64 Linux compiles glibc's <math.h> since #1625, #1722 and #2117

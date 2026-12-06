@@ -1,3 +1,6 @@
+// CHECKS: length compare find absolute infinity probe compare-two typed outer through-lambda
+// CHECKS: bound-0 bound-0-2 bound offset lengths generic
+#include "../coverage-checks.h"
 // #1099: a builtin's argument list is an expression-list ([expr.call]), so an argument may be a
 // pack expansion ([temp.variadic]/5), as in any call. The call stays dependent until the pack is
 // expanded; the expanded arguments are then checked and converted as written ones are.
@@ -49,24 +52,33 @@ template <class... A> Size lengths(A... a) { return sum(__builtin_strlen(a)...);
 template <int... N> constexpr int constant = __builtin_constant_p(N...);
 static_assert(constant<3> == 1);
 
-int main() {
-  if (length("abc") != 3) return 1;
-  if (compare("ab", "ab", Size{2}) != 0 || compare("ab", "ac", Size{2}) >= 0) return 2;
+using Coverage = ycxx_test::Checks<16>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("length", (length("abc") != 3) ? true : false);
+  checks.fail_if("compare", (compare("ab", "ab", Size{2}) != 0 || compare("ab", "ac", Size{2}) >= 0) ? true : false);
   const char s[] = "xyz";
-  if (find(s, 'y', Size{3}) != s + 1) return 3;
-  if (absolute(-2.0) != 2.0 || absolute_float(-1.5f) != 1.5f) return 4;
-  if (infinity() <= 1e300 || huge() <= 1e300) return 5;
-  if (probe(1) > 1) return 7;  // a parameter: 0 or, folded after inlining, 1
+  checks.fail_if("find", (find(s, 'y', Size{3}) != s + 1) ? true : false);
+  checks.fail_if("absolute", (absolute(-2.0) != 2.0 || absolute_float(-1.5f) != 1.5f) ? true : false);
+  checks.fail_if("infinity", (infinity() <= 1e300 || huge() <= 1e300) ? true : false);
+  checks.fail_if("probe", (probe(1) > 1) ? true : false);  // a parameter: 0 or, folded after inlining, 1
   trap_if_any();
-  if (compare_two("ab", "ab") != 0 || compare_with("ab", "ab", Size{2}) != 0) return 8;
-  if (typed("ab") != 2) return 9;
-  if (Outer<int>::inner("abcd") != 4) return 10;
-  if (through_lambda("ab") != 2) return 11;
-  if (Bound<const char*, const char*>::compare("ab", "ab", Size{2}) != 0) return 12;
-  if (Bound<const char*, const char*>::skip("xab", "yab", 1, 1) != 0) return 15;
-  if (Bound<const char*, const char*>::skip("xab", "yac", 2, 2) >= 0) return 16;
-  if (offset("abc") != 2) return 13;
-  if (lengths("a", "bc", "def") != 6) return 14;
-  if (generic("ab") != 0) return 17;
+  checks.fail_if("compare-two", (compare_two("ab", "ab") != 0 || compare_with("ab", "ab", Size{2}) != 0) ? true : false);
+  checks.fail_if("typed", (typed("ab") != 2) ? true : false);
+  checks.fail_if("outer", (Outer<int>::inner("abcd") != 4) ? true : false);
+  checks.fail_if("through-lambda", (through_lambda("ab") != 2) ? true : false);
+  checks.fail_if("bound-0", (Bound<const char*, const char*>::compare("ab", "ab", Size{2}) != 0) ? true : false);
+  checks.fail_if("bound-0-2", (Bound<const char*, const char*>::skip("xab", "yab", 1, 1) != 0) ? true : false);
+  checks.fail_if("bound", (Bound<const char*, const char*>::skip("xab", "yac", 2, 2) >= 0) ? true : false);
+  checks.fail_if("offset", (offset("abc") != 2) ? true : false);
+  checks.fail_if("lengths", (lengths("a", "bc", "def") != 6) ? true : false);
+  checks.fail_if("generic", (generic("ab") != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

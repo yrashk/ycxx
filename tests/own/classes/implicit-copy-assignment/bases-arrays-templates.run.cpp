@@ -1,3 +1,5 @@
+// CHECKS: n-v q-arr-1-v b2-value-v d2-v f1-c-v o2-i-a-v r-value
+#include "../../coverage-checks.h"
 // The implicit copy assignment assigns each direct base, then each member, with the operator
 // overload resolution selects for it; an array element by element ([class.copy.assign]/12, #360).
 struct A {
@@ -37,41 +39,50 @@ constexpr int assigned() {
 }
 static_assert(assigned() == 6);
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   M m, n;
   m.v = 1;
   n = m;
   N x, y;
   x.a.v = 1;
   y = x;
-  if (n.v + y.a.v != 2002) return 1;
+  checks.fail_if("n-v", (n.v + y.a.v != 2002) ? true : false);
   Arrays p, q;
   p.arr[1].v = 5;
   p.k[2] = 7;
   q = p;
-  if (q.arr[1].v != 1005 || q.arr[0].n != 1 || q.k[2] != 7) return 2;
+  checks.fail_if("q-arr-1-v", (q.arr[1].v != 1005 || q.arr[0].n != 1 || q.k[2] != 7) ? true : false);
   Box<A> b1, b2;
   b1.value.v = 3;
   b2 = b1;
-  if (b2.value.v != 1003) return 3;
+  checks.fail_if("b2-value-v", (b2.value.v != 1003) ? true : false);
   Derived<A> d1, d2;
   d1.v = 3;
   d1.w = 4;
   d2 = d1;
-  if (d2.v != 1003 || d2.w != 4) return 4;
+  checks.fail_if("d2-v", (d2.v != 1003 || d2.w != 4) ? true : false);
   F f1, f2;
   f2.c.v = 2;
   f1 = f2;
-  if (f1.c.v != 2) return 5;
+  checks.fail_if("f1-c-v", (f1.c.v != 2) ? true : false);
   Outer o1, o2;
   o1.i.a.v = 1;
   o2 = o1;
-  if (o2.i.a.v != 1001) return 6;
+  checks.fail_if("o2-i-a-v", (o2.i.a.v != 1001) ? true : false);
   // The result is the left operand.
   Derived<A> r1, r2, r3;
   r3.w = 9;
   Derived<A>& r = (r1 = r2 = r3);
-  if (&r != &r1 || r1.w != 9) return 7;
+  checks.fail_if("r-value", (&r != &r1 || r1.w != 9) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
 // EXIT: 0

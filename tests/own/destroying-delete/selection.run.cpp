@@ -1,3 +1,5 @@
+// CHECKS: destroying-calls ordinary-calls destructions saw-live-object
+#include "../coverage-checks.h"
 // [expr.delete], [basic.stc.dynamic.deallocation]. A destroying member wins
 // overload selection and is responsible for invoking the destructor.
 // XFAIL: ycxx does not support class destroying deallocation (#293).
@@ -25,8 +27,21 @@ struct Payload {
   }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   auto* payload = ::new Payload;
   delete payload;
-  return destroying_calls != 1 || ordinary_calls != 0 || destructions != 1 || !saw_live_object;
+  checks.fail_if("destroying-calls", bool(destroying_calls != 1));
+  checks.fail_if("ordinary-calls", bool(ordinary_calls != 0));
+  checks.fail_if("destructions", bool(destructions != 1));
+  checks.fail_if("saw-live-object", bool(!saw_live_object));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: initialize-before-exit static-destruction-at-exit
 // ι (#94), spec-only: calling `exit` from main destroys the namespace-scope objects in reverse
 // order of construction, as returning from main does, and the program's exit status is the
 // argument ([basic.start.term], [basic.start.main], [support.start.term]).

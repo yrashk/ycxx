@@ -1,3 +1,5 @@
+// CHECKS: e-swap-with a-f a-g
+#include "../coverage-checks.h"
 // #2564: a constant condition in a class template's member function whose parameters are of the
 // current instantiation ([stmt.if]/2, [temp.dep.type]). The condition names none of them, so the
 // evaluation imports no object for them; libycxx's expected::__swap_value_with_error has this
@@ -22,11 +24,20 @@ template <class T> struct Field {
     return 0;
   }
 };
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   Empty<int> e;
   Field<int> a{1};
-  if (e.swap_with(e) != 1) return 1;
-  if (a.f(a, a, a) != 3) return 2;
-  if (a.g(a) != 1) return 3;
+  checks.fail_if("e-swap-with", (e.swap_with(e) != 1) ? true : false);
+  checks.fail_if("a-f", (a.f(a, a, a) != 3) ? true : false);
+  checks.fail_if("a-g", (a.g(a) != 1) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

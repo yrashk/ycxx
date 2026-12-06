@@ -1,3 +1,5 @@
+// CHECKS: select-null select select-reference
+#include "../coverage-checks.h"
 // The conditional's value operand does not require a definition of Constant::value.
 // The reference passed to observe uses the defined object.
 struct Constant {
@@ -27,11 +29,18 @@ const int& select_reference(bool read_member) {
   return read_member ? Referenced::value : alternative;
 }
 
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("select-null", (select(true) != 17 || observed != nullptr || evaluations != 1) ? true : false);
+  checks.fail_if("select", (select(false) != 29 || observed != &Referenced::value || evaluations != 1) ? true : false);
+  checks.fail_if("select-reference", (&select_reference(true) != &Referenced::value || &select_reference(false) != &alternative) ? true : false);
+  return 0;
+}
+
 int main() {
-  if (select(true) != 17 || observed != nullptr || evaluations != 1)
-    return 1;
-  if (select(false) != 29 || observed != &Referenced::value || evaluations != 1)
-    return 2;
-  if (&select_reference(true) != &Referenced::value || &select_reference(false) != &alternative)
-    return 3;
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

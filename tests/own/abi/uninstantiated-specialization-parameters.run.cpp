@@ -1,3 +1,5 @@
+// CHECKS: sum pair-sum big-sum
+#include "../coverage-checks.h"
 // [dcl.fct.def.general]/2, [temp.inst]/2: a function definition's class parameter and return
 // types are complete in its body, so a by-value specialization that nothing else uses is
 // instantiated there and passes by the System V calling convention (#2165).
@@ -28,9 +30,18 @@ int sum(std::initializer_list<unsigned> l) {
 int pair_sum(Pair<unsigned char> p) { return p.a + p.b; }
 long big_sum(Big<unsigned long> b) { return long(b.v[0] + b.v[4]); }
 
-int main() {
-  if (sum({1, 2, 3}) != 6) return 1;
-  if (pair_sum({4, 5}) != 9) return 2;
-  if (big_sum({{1, 0, 0, 0, 6}}) != 7) return 3;
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("sum", (sum({1, 2, 3}) != 6) ? true : false);
+  checks.fail_if("pair-sum", (pair_sum({4, 5}) != 9) ? true : false);
+  checks.fail_if("big-sum", (big_sum({{1, 0, 0, 0, 6}}) != 7) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

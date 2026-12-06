@@ -1,3 +1,5 @@
+// CHECKS: a-operator p-operator
+#include "../coverage-checks.h"
 // [expr.ref], [over.oper.general]: a class member access can name an operator function by its
 // operator-function-id, `x.operator<=>(y)` or `p->operator==(y)`.
 #include "inputs/compare.hpp"
@@ -15,8 +17,19 @@ static_assert(!Member<int>);
 static_assert(A{1}.operator<=>(A{2}) < 0);
 static_assert(A{3}.operator()(4) == 7);
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
     A a{1}, b{1};
     const A* p = &a;
-    return a.operator==(b) && p->operator<=>(b) == 0 ? 0 : 1;
+    checks.check("a-operator", bool(a.operator==(b)));
+    checks.check("p-operator", bool(p->operator<=>(b) == 0));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

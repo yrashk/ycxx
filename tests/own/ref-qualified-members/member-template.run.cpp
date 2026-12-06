@@ -1,3 +1,5 @@
+// CHECKS: lvalue-template-member rvalue-template-member
+#include "../coverage-checks.h"
 // [dcl.fct], [over.match.funcs], [temp.mem]
 // EXIT: 12
 struct Select {
@@ -9,5 +11,11 @@ struct Select {
 
 int main() {
   Select s;
-  return s.f<int>() * 10 + Select{}.f<int>();
+  const int lvalue = s.f<int>();
+  const int rvalue = Select{}.f<int>();
+  ycxx_test::Checks<2> checks;
+  checks.check("lvalue-template-member", lvalue == 1);
+  checks.check("rvalue-template-member", rvalue == 2);
+  checks.report();
+  return checks.passed() ? lvalue * 10 + rvalue : 1;
 }

@@ -1,3 +1,6 @@
+// CHECKS: surviving-overload const-member static-member member-template
+// CHECKS: specialization-member implicit-conversion rvalue-member
+#include "../coverage-checks.h"
 // #1716: any member function can have a deleted definition ([dcl.fct.def.delete]): ordinary,
 // static, const- or ref-qualified, a member template, a conversion function, an assignment
 // operator that is not a copy or move one, and members of a class template. A deleted overload
@@ -42,5 +45,14 @@ int main() {
   const B<int>& cb = b;
   cb.k();
   long l = a;
-  return a.g(1) + a.h(2L) + A::s(0) + a.t(0) + b.f(1) + int(l) + A{}.r() == 28 ? 0 : 1;
+  ycxx_test::Checks<7> checks;
+  checks.check("surviving-overload", a.g(1) == 1);
+  checks.check("const-member", a.h(2L) == 2);
+  checks.check("static-member", A::s(0) == 3);
+  checks.check("member-template", a.t(0) == 4);
+  checks.check("specialization-member", b.f(1) == 5);
+  checks.check("implicit-conversion", int(l) == 7);
+  checks.check("rvalue-member", A{}.r() == 6);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }

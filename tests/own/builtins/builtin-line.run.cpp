@@ -1,3 +1,5 @@
+// CHECKS: successive-default-lines explicit-argument nested-default-line
+#include "../coverage-checks.h"
 // #327 [cpp.line], [dcl.fct.default]
 #include "builtin-line-defaults.hpp"
 
@@ -30,12 +32,20 @@ static_assert(leaf(17) == 17 && outer(23) == 23);
 static_assert(wrapper() == 80);
 static_assert(noexcept(__builtin_LINE()) && noexcept(outer()));
 
+using Coverage = ycxx_test::Checks<3>;
 #line 150
+int exercise(Coverage& checks) {
+  if (checks.fail_if("successive-default-lines", reported() != 151)) return 1;
+  if (checks.fail_if("successive-default-lines", reported() != 152)) return 2;
+  if (checks.fail_if("explicit-argument", reported(7) != 7)) return 3;
+  return checks.fail_if("nested-default-line", outer() != 154 || wrapper() != 80);
+}
+
 int main() {
-  if (reported() != 151) return 1;
-  if (reported() != 152) return 2;
-  if (reported(7) != 7) return 3;
-  return outer() != 154 || wrapper() != 80;
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }
 
 struct S { constexpr unsigned leaf(unsigned n = __builtin_LINE()) const { return n; } };

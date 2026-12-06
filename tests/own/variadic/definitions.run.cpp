@@ -1,3 +1,7 @@
+// CHECKS: integer-arguments empty-argument-pack floating-arguments stack-and-register-mix
+// CHECKS: copied-argument-list forwarded-argument-list repeated-argument-list stack-floats
+// CHECKS: aggregate-result
+#include "../coverage-checks.h"
 // [cstdarg.syn], [support.runtime], [expr.call]/12: variadic definitions on Apple arm64 (#647).
 // The va_list is a `char*` to the first 8-byte slot after the named stack arguments. ycxx's
 // definitions are called from ycxx and from a Clang peer, and a cursor ycxx starts is read by
@@ -120,18 +124,35 @@ long ycxx_forward(int n, ...) {
   return r;
 }
 
-int main() {
-  if (ycxx_sum(4, 1L, -2L, 3000000000L, 4L) != 3000000003L) return 1;
-  if (ycxx_sum(0) != 0) return 2;
-  if (ycxx_doubles(3, 1.0, 2.5, -3.0) != 122.0) return 3;
+using Coverage = ycxx_test::Checks<9>;
+
+int exercise(Coverage& checks) {
+  if (checks.fail_if("integer-arguments", ycxx_sum(4, 1L, -2L, 3000000000L, 4L) != 3000000003L))
+    return 1;
+  if (checks.fail_if("empty-argument-pack", ycxx_sum(0) != 0))
+    return 2;
+  if (checks.fail_if("floating-arguments", ycxx_doubles(3, 1.0, 2.5, -3.0) != 122.0))
+    return 3;
   char text[] = "yes";
-  if (ycxx_stacked(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, -7, 2.25, text, 0xfedcba9876543210ul) != 55000 - 700 + 22 + 1)
+  if (checks.fail_if("stack-and-register-mix", ycxx_stacked(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, -7, 2.25, text, 0xfedcba9876543210ul) != 55000 - 700 + 22 + 1))
     return 4;
-  if (ycxx_copied(3, 1, -2, 30) != 29 * 1000 + 58) return 5;
-  if (ycxx_forward(3, 10L, 20L, -5L) != 25) return 6;
-  if (sum_twice(3, 1L, 2L, 3L) != 606) return 7;
-  if (ycxx_fstack(1, 2, 3, 4, 5, 6, 7, 8, 0.5f, 0.25, 3, 0.125) != 36.75 + 300 + 125) return 8;
+  if (checks.fail_if("copied-argument-list", ycxx_copied(3, 1, -2, 30) != 29 * 1000 + 58))
+    return 5;
+  if (checks.fail_if("forwarded-argument-list", ycxx_forward(3, 10L, 20L, -5L) != 25))
+    return 6;
+  if (checks.fail_if("repeated-argument-list", sum_twice(3, 1L, 2L, 3L) != 606))
+    return 7;
+  if (checks.fail_if("stack-floats", ycxx_fstack(1, 2, 3, 4, 5, 6, 7, 8, 0.5f, 0.25, 3, 0.125) != 36.75 + 300 + 125))
+    return 8;
   Big b = ycxx_big(2, 7L, 8L, 9L);
-  if (b.a != 7 || b.b != 16 || b.c != 7) return 9;
+  if (checks.fail_if("aggregate-result", b.a != 7 || b.b != 16 || b.c != 7))
+    return 9;
   return peer_calls();
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

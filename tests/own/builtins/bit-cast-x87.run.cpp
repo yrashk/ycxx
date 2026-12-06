@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: extended-one-bits extended-negative-bits round-trip
 // #1911, [bit.cast]: native code reads and writes the 10 bytes of an x87 long double's
 // encoding. Its 6 padding bytes may hold anything, so the test never reads them.
 // REQUIRES: linux-x86_64

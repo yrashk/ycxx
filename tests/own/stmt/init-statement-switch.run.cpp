@@ -1,3 +1,5 @@
+// CHECKS: classify-4 classify-8 classify-negative-9 a-value
+#include "../coverage-checks.h"
 // #337 (ι): a switch statement with an init-statement ([stmt.switch]/3, C++17): the declared name
 // is in scope in the condition and the body.
 // EXIT: 0
@@ -12,10 +14,12 @@ int classify(int x) {
   }
 }
 
-int main() {
-  if (classify(1) != 4) return 1;
-  if (classify(2) != 8) return 2;
-  if (classify(3) != -9) return 3;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("classify-4", (classify(1) != 4) ? true : false);
+  checks.fail_if("classify-8", (classify(2) != 8) ? true : false);
+  checks.fail_if("classify-negative-9", (classify(3) != -9) ? true : false);
 
   switch (bump(); counter) {
     case 1: break;
@@ -24,10 +28,17 @@ int main() {
 
   switch (int a = 5; int b = a - 3) {
     case 2:
-      if (a != 5 || b != 2) return 5;
+      checks.fail_if("a-value", (a != 5 || b != 2) ? true : false);
       break;
     default:
       return 6;
   }
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
