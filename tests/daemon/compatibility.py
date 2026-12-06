@@ -5387,6 +5387,42 @@ def skipped_quote_diagnostics(world):
                 assert (b'missing terminating' in warm[2]) == diagnosed, (mode, target, warning, source, warm)
 
 
+def global_module_fragment(world):
+    scope = world.scope
+    source = scope / 'global-module.cppm'
+    source.write_text('module;\nint visible();\nexport module example;\nexport int value();\n')
+    for mode in (*MODES, 'spec'):
+        for flag in ((), ('-Wno-global-module',), ('-Werror=global-module',)):
+            args = [LINUX, '-fcompat=' + mode, '-fsyntax-only', *flag, source.name]
+            cold, resident = (world.cxx(args, scope, env, timeout=40) for env in (world.cold, world.daemon))
+            failed = mode == 'spec' or (mode == 'gcc' and flag == ('-Werror=global-module',))
+            diagnosed = mode == 'spec' or (mode == 'gcc' and flag != ('-Wno-global-module',))
+            assert cold == resident and resident[0] == int(failed), (mode, flag, cold, resident)
+            assert (b'global module fragment' in resident[2]) == diagnosed, (mode, flag, resident)
+    source.write_text('module;\n#define EMPTY\nEMPTY\nexport module example;\nexport int value();\n')
+    for env in (world.cold, world.daemon):
+        result = world.cxx([LINUX, '-E', '-fcompat=spec', source.name], scope, env, timeout=40)
+        assert result[0] == 1 and b'global module fragment' in result[2], result
+
+
+def named_module_identity(world):
+    scope = world.scope
+    source = scope / 'module-identity.cppm'
+    output = scope / 'module-identity.o'
+    cmd = [LINUX, '-c', source.name, '-o', output.name]
+    definitions = ('', 'export module first;\n', 'export module second;\n', '')
+    names = (b'_Z5valuev', b'_ZW5first5valuev', b'_ZW6second5valuev')
+    for declaration, expected in zip(definitions, (*names, names[0]), strict=True):
+        source.write_text(declaration + 'int value() { return 42; }\n')
+        objects = []
+        for env in (world.cold, world.daemon):
+            result = world.cxx(cmd, scope, env, timeout=40)
+            assert result == (0, b'', b''), (declaration, result)
+            objects.append(output.read_bytes())
+        assert objects[0] == objects[1], declaration
+        assert [name for name in names if name in objects[1]] == [expected], declaration
+
+
 def flat_record_array_lifetime(world):
     scope = world.scope
     fixtures = Path(__file__).with_name('flat_record_array')
@@ -5822,6 +5858,8 @@ def general_syntax_tests(world, gxx):
     flat_record_array_lifetime(world)
     historical_syntax_modes(world, gxx)
     skipped_quote_diagnostics(world)
+    global_module_fragment(world)
+    named_module_identity(world)
     has_builtin_expressions(world)
     using_enum_lookup(world)
     indirect_delegating_constructor_cycles(world)

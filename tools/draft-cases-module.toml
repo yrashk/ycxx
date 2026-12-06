@@ -45,7 +45,6 @@ translation_units = [
         { from = '#include "a.h"', to = '#include "module.interface-1.a.h"' },
     ], errors = [5, 7, 9] },
 ]
-xfail = 'Named module compilation is unsupported (#319).'
 
 ['module.interface-2']
 fingerprint = "fa590d9669d66e99"

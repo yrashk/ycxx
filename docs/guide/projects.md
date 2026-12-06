@@ -158,7 +158,8 @@ ambiguity, and cycles for the selected target.
 - Run `ycxx show app --against before.json --format=html > changes.html` to compare module
   dependencies with a saved JSON plan and follow links into the current graph.
 
-Named-module compilation and BMI support are tracked in
+Object compilation for import-free interfaces and partitions is described in the
+[language guide](language.md#named-module-interfaces). Native dependency wiring and BMI support are tracked in
 [#319](https://github.com/yrashk/ycxx/issues/319).
 
 ## Compatibility and proposals per target

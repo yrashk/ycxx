@@ -2116,6 +2116,13 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   // `T a[] = {…}`: the bound from the list ([dcl.array]/8), parsed here and used below.
   std::unique_ptr<sema::Braced> early;
   const bool fn = types.is_function(d.type);
+  const auto module = explicit_lang ? std::string_view{} : p_->module_name(k_);
+  const auto named_module = module.empty() ? std::optional<NameId>{} : std::optional{s_.ins().names.intern(module)};
+  const bool exported = p_->is_module_interface(k_) && p_->exported(k_);
+  if (named_module && fn && name == "main" && ns_entity() == EntityId::none) {
+    s_.diag(d.name_at, Diag::module_main);
+    return false;
+  }
   // [dcl.type.class.deduct]/3: a deduced class type is no function's return type or parameter.
   if (fn && types.deduced_class_in(types.rec(d.type).inner) != EntityId::none) {
     s_.diag(d.name_at, Diag::class_deduction_context,
@@ -2125,14 +2132,20 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   // [basic.link]/3–4: static, certain const declarations, and names in unnamed namespaces.
   const auto has_internal_linkage = [&] {
     return spec.is_static || Program::unnamed(p_->ns_of(k_)) ||
-           (!fn && sema::Types::is_const(d.type) && !effective_extern && !spec.is_inline && !template_ && !explicit_);
+           (!fn && sema::Types::is_const(d.type) && !effective_extern && !spec.is_inline &&
+            !template_ && !explicit_ && !p_->is_module_interface(k_) && !p_->is_module_partition(k_));
   };
+  if (exported && has_internal_linkage()) {
+    s_.diag(d.name_at, Diag::module_export_internal);
+    return false;
+  }
   const auto declaration_entity = [&](sema::EntityKind kind, QualType type, ast::Linkage linkage, sema::Fp128 head) {
     sema::EntityRec record{kind, d.name, type, lang, linkage,
         {p_->id(k_), ast::make_decl_ord(ast::DeclClass::syntactic, ord)},
         lang == LangLinkage::c ? EntityId::none : ns_entity()};
     record.head = head;
     record.constraints = constraints_fp_;
+    if (linkage != ast::Linkage::internal && lang == LangLinkage::cxx) record.named_module = named_module;
     return record;
   };
   // What owns the closure types of the initializer's lambdas, where the initializer is read before
@@ -2215,7 +2228,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   sem.has_written_noexcept = fn && d.has_noexcept;
   sem.has_trailing_return = fn && d.trailing_return;
   sem.storage = spec.is_static ? ast::Storage::static_ : spec.is_extern ? ast::Storage::extern_ : ast::Storage::none;
-  sem.linkage = has_internal_linkage() ? ast::Linkage::internal : ast::Linkage::external;
+  sem.linkage = has_internal_linkage() ? ast::Linkage::internal
+      : named_module && !exported ? ast::Linkage::module : ast::Linkage::external;
   sem.access = ast::Access::none;
   sem.constraint = NodeId::none;
   sem.constraints = ast::ConstId::none;
@@ -2562,6 +2576,11 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         s_.diag(d.name_at, Diag::linkage_conflict, d.name);
         return false;
       }
+      if (p.linkage != ast::Linkage::internal && lang != LangLinkage::c &&
+          s_.world().entities.rec(p.entity).named_module != named_module) {
+        s_.diag(d.name_at, Diag::module_attachment_conflict, d.name);
+        return false;
+      }
       const bool canonical_match = fn && (allocation || ordinary_friend ||
                                           (p.flags & (sema::decl_flag::friend_ | sema::decl_flag::lang_c)) ||
                                           lang == LangLinkage::c);
@@ -2592,8 +2611,12 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         return false;
       }
       // [dcl.stc]: a later declaration may not give internal linkage to a name with external.
-      if (spec.is_static && p.linkage == ast::Linkage::external) {
+      if (spec.is_static && p.linkage != ast::Linkage::internal) {
         s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+        return false;
+      }
+      if (exported && p.linkage == ast::Linkage::module) {
+        s_.diag(d.name_at, Diag::module_export_redeclaration, d.name);
         return false;
       }
       sem.linkage = p.linkage;
