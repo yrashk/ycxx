@@ -332,8 +332,11 @@ The facts in this section apply on macOS unless they name another platform.
 ### GNU markers and keyword spellings
 
 Programs can use the leading GNU `__extension__` marker on declarations and class members, as
-glibc writes it on `typedef struct`, `extern` functions, members and C-linkage blocks. They can
-also use the GNU alternate keyword spellings `__inline`, `__inline__`, `__const`,
+glibc writes it on `typedef struct`, `extern` functions, members and C-linkage blocks. The marker
+also accepts a cast-expression operand, as in glibc's `<assert.h>`.
+[#1913](https://github.com/yrashk/ycxx/issues/1913)
+
+Programs can also use the GNU alternate keyword spellings `__inline`, `__inline__`, `__const`,
 `__volatile__`, `__signed__`, `__asm__` and their siblings.
 [#791](https://github.com/yrashk/ycxx/issues/791) · [#1904](https://github.com/yrashk/ycxx/issues/1904)
 
