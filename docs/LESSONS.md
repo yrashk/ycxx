@@ -209,6 +209,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   allocator differs from the omitted primary's allocator. Keep that distinction, and check that
   the explicit alias and deduced primary calls both compile. Learned on #2242.
 
+- **Resolve ordinary deductions before applying an array bound's type fallback.** Binding the
+  bound's type while matching one argument makes the result depend on argument order. Keep the
+  bound with its deduction candidate, then convert it to the selected type before comparing
+  values. Check both argument orders and an independently deduced conflict. Learned on #1407.
+
 - **Give draft examples the scope their syntax requires.** The lambda return deduction example's
   successful capture-default needs block scope. A reviewed harness can provide it, preserve the
   braced-return diagnostic, and check the two intended return types. Learned on #2239.
@@ -1270,6 +1275,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   A ycxx link with `-nostdlib++` exposed the dependency. Build this runtime with
   `-fno-exceptions`. Verify the archive in a native link with `-nostdlib++`. Learned on #2722.
 
+- **OpenMP parallel depth and active depth answer different questions.** A size-one region
+  increases the parallel depth. The active-level limit compares against enclosing teams with
+  more than one participant. Test both an active team entered from a size-one region and
+  nested serialization from an active region. Check the caller's inquiries after each join.
+  Learned on #2739.
+
+- **An OpenMP worker inherits controls for its implicit task.** The thread that encounters a
+  region also executes a child task, so thread-local settings alone can leak changes back to
+  the encountering task. Test a setter on rank zero, a sibling inquiry, and the caller's
+  inquiry after the join. Use a list of thread counts to test both inheritance and the request
+  for the next nesting level. Learned on #2741.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
@@ -2107,6 +2124,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and check that each typedef name becomes visible after its declarator. Replace tests that
     expected this spelling to be unsupported with a matching cold and incremental accept case.
   - Learned on #180.
+
+- **A function-try-block can protect work outside the written compound statement.** Its handlers
+  also cover a constructor's member initializers or a destructor's subobject destruction.
+  - Do: keep those operations inside the protected region, and verify that the handler sees
+    the function's parameters and obeys its separate return and rethrow rules.
+  - Learned on #2651.
 
 - **A partial feature can pick a different overload without any error.** The first version of
   inherited constructors added only the nominated base's own constructors. `struct C : B { using
@@ -3386,6 +3409,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     each applicable surface before counting the path as verified.
   - Learned on #2556.
 
+- **A public diagnostics example should be reproducible on main.** The compiler, editor, and
+  engine trace develop at different rates.
+  - Do: use verified reports in the guide, explain which view shows which evidence, and link
+    readers to the coverage issue for gaps.
+  - Learned on #2763.
+
 - **Effect budget checks can stop before counting calls.** A callee can supply no finite limit,
   and the checker can encounter a `goto` or `switch` before it can verify the caller's limit.
   - Do: carry the limiting contract into both reports. Point at the callee contract or the
@@ -3499,6 +3528,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
   - Learned on #2587.
 
+- **Settle an ABI classification with a mismatched prototype, not with the oracle's code.** For
+  #641 the question was which empty classes take a register or stack slot on x86-64. Reading the
+  code GCC or Clang emit is not allowed for that, so each shape went through an `extern "C"`
+  callee that omits the empty parameter while the caller declares it: if the later arguments
+  still arrive, the class takes no slot. Six shapes in both directions, and one aarch64 run under
+  `qemu-aarch64`, settled it in minutes. The answer was wider than the old one-byte rule: any
+  class whose bases and members are all such classes is NO_CLASS up to two eightbytes. Review
+  then found that past two eightbytes the oracles split (Clang: MEMORY; GCC: still NO_CLASS),
+  and that the new rule had made `struct { E e[17]; }` match neither: no probe had a shape that
+  big, or one whose only content is an unnamed bit-field.
+  - Do: for a calling-convention question, write a caller and a callee that disagree on purpose
+    about one parameter, build them with each oracle and with ycxx, and run every pairing. Probe
+    each size class boundary (1, 2, 8, 16, 17 and 64 bytes) and every member kind that layout
+    stores apart (unnamed bit-fields, `[[no_unique_address]]`), not just the shapes the issue
+    names. Then keep the agreed shapes as a `// PEER:` run test, which checks both directions in
+    CI, and record any split in docs/compatibility.toml.
+  - Learned on #641.
+
 - **A temporary path on macOS is not its resolved path.** macOS's temporary directory
   `/var/folders/...` is a symlink to `/private/var/folders/...`. A selftest built its expected
   message from the `tempfile` name while the driver resolves companion paths, so it passed on
@@ -3525,6 +3572,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and the resulting infinity or zero, and check each compatibility mode's warning controls.
   The `f32` and `f64` suffixes have their own types even when they share storage formats with
   `float` and `double`. Keep those names in preprocessor diagnostics too.
+- **A trace summary can repeat a preprocessing error from its child (#2708).** Check the
+  Pp event that owns the report and its excerpt in the text stream and interactive trace.
+  Verify related notes in the same event when the report has them.
+
+- **A worker may fail before it can produce a diagnostic (#2709).** Inventory thread and pool
+  construction even when the source contains no error result. Follow the exception through each
+  caller before recording where it becomes observable.
 
 - **The trace detail pane wraps a report independently of the full terminal width.** A budget
   headline crossed rows even in a 240-column terminal because the tree occupies most of the width.
@@ -3575,3 +3629,26 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: report an unknown command target with invocation context and instructions to list targets.
     Underline a written dependency name where its spelling survives rule lowering.
   - Learned on #2730.
+- **An engine cell can carry the same diagnostic as its error and its value.** Lowering can
+  attach the failed result to both fields in the trace.
+  - Do: render the identical text once in the error pane, where the source and help receive
+    diagnostic colors. Exercise error navigation against the actual terminal frame.
+  - Learned on #2742.
+
+- **CI can run the test driver from a shallow checkout.** The inventory scanner's regression
+  originally needed a historical commit that the ARM job's two-commit checkout lacked.
+  - Do: exercise scanner rules with self-contained input in unit tests. Use the pinned inventory
+    audit in a checkout that contains the baseline to verify the source anchors.
+  - Learned on #2709.
+
+- **A readable function signature can represent several linker names.** The Itanium ABI gives
+  constructor and destructor variants distinct names even when they demangle to the same signature.
+  - Do: place the readable name first in a native link error and retain the exact linker name
+    as context. Use the object format when removing its external-name prefix.
+  - Learned on #2754.
+
+- **Project trace regressions can wait for the diagnostic itself.** The compiler trace's
+  completion sentence failed to synchronize the project-build browser in the generated-rule test.
+  - Do: wait for the trace to open, navigate to the error origin and check the rule failure,
+    its source evidence and the repair in the detail pane.
+  - Learned on #2733.

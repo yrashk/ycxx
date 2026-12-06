@@ -1,6 +1,7 @@
-"""Exercise the first OpenMP CPU slice and its resident inputs (#2722)."""
+"""Exercise OpenMP CPU teams and their resident inputs (#2722, #2739, #2741)."""
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -58,8 +59,7 @@ extern "C" int check_thread(int rank, int team_size) noexcept {
 '''
 
 WORKERS = '''\
-extern "C" int omp_get_thread_num() noexcept;
-extern "C" int omp_get_num_threads() noexcept;
+#include <omp.h>
 extern "C" void begin_thread_check() noexcept;
 extern "C" int check_thread(int rank, int team_size) noexcept;
 
@@ -111,6 +111,41 @@ int main(int argc, char** argv) {
 }
 '''
 
+PARALLEL_SOURCE = '''\
+#include <omp.h>
+#include "team.h"
+
+extern "C" void begin_thread_check() noexcept;
+extern "C" int check_thread(int rank, int team_size) noexcept;
+
+int unchanged_parallel_neighbor(int x) { return x * 2 + 1; }
+
+int main() {
+    if (unchanged_parallel_neighbor(2) != 5)
+        return 7;
+    begin_thread_check();
+    int observed[2] = {};
+#pragma omp parallel num_threads(REQUEST)
+    {
+        int rank = omp_get_thread_num();
+        int size = omp_get_num_threads();
+        if (rank >= 0 && rank < 2 && size <= 2 && omp_get_level() == 1 &&
+            omp_get_active_level() == (size > 1) && (omp_in_parallel() != 0) == (size > 1) &&
+            check_thread(rank, size))
+            observed[rank] = size;
+    }
+    if (omp_get_level() != 0 || omp_in_parallel())
+        return 8;
+    if (observed[0] == 2 && observed[1] == 2)
+        return 2;
+    if (observed[0] == 1 && observed[1] == 0)
+        return 1;
+    if (observed[0] == 0 && observed[1] == 0)
+        return 0;
+    return 9;
+}
+'''
+
 MACRO_SOURCE = '''\
 #include "result.h"
 
@@ -157,6 +192,62 @@ void diagnose(int bound) {
 }
 '''
 
+TEAM_CONTROLS = '''\
+#include <omp.h>
+
+void inner(int* observed) noexcept {
+    int visited[3] = {};
+#pragma omp parallel
+    {
+        int rank = omp_get_thread_num();
+        if (rank >= 0 && rank < 3)
+            visited[rank] = 1;
+        if (rank == 0) {
+            observed[4] = omp_get_num_threads();
+            observed[5] = omp_get_max_threads();
+            observed[6] = omp_get_active_level();
+        }
+    }
+    observed[7] = visited[0] + visited[1] + visited[2];
+}
+
+int main(int argc, char** argv) {
+    if (argc != 2)
+        return 1;
+    int observed[8] = {};
+    observed[0] = omp_get_max_threads();
+    int cap = omp_get_max_active_levels();
+    observed[1] = cap == omp_get_supported_active_levels() ? 9 : cap;
+#pragma omp parallel
+    {
+        if (omp_get_thread_num() == 0) {
+            observed[2] = omp_get_num_threads();
+            observed[3] = omp_get_max_threads();
+            inner(observed);
+        }
+    }
+    if (omp_get_level() != 0 || omp_get_max_threads() != observed[0] || omp_get_max_active_levels() != cap)
+        return 2;
+    for (int i = 0; i < 8; ++i)
+        if (observed[i] != argv[1][i] - '0')
+            return 3 + i;
+    return 0;
+}
+'''
+
+DEFAULT_CONTROLS = '''\
+#include <omp.h>
+
+int main(int argc, char** argv) {
+    if (argc != 2)
+        return 1;
+    int processors = 0;
+    for (const char* digit = argv[1]; *digit; ++digit)
+        processors = processors * 10 + *digit - '0';
+    return omp_get_max_threads() != processors || omp_get_max_active_levels() != 1;
+}
+'''
+
 
 def build(world, env, *args):
     result = world.cxx([*HOSTED, *args], world.scope, env, timeout=60)
@@ -164,8 +255,14 @@ def build(world, env, *args):
     return result[2]
 
 
-def run_program(world, output, workers, expected, *args):
-    env = dict(world.cold, OMP_NUM_THREADS=str(workers))
+def run_program(world, output, workers, expected, *args, max_active_levels=None):
+    env = dict(world.cold)
+    env.pop('OMP_NUM_THREADS', None)
+    if workers is not None:
+        env['OMP_NUM_THREADS'] = str(workers)
+    env.pop('OMP_MAX_ACTIVE_LEVELS', None)
+    if max_active_levels is not None:
+        env['OMP_MAX_ACTIVE_LEVELS'] = str(max_active_levels)
     result = subprocess.run([world.scope / output, *args], cwd=world.scope, env=env,
                             capture_output=True, timeout=15)
     assert result.returncode == expected, (output, workers, expected, result)
@@ -227,6 +324,44 @@ def check_macro_edit(world):
     return pid
 
 
+def check_parallel_macro_edit(world):
+    (world.scope / 'parallel.cpp').write_text(PARALLEL_SOURCE)
+    header = world.scope / 'team.h'
+    output = world.scope / 'parallel-program'
+
+    def compile_parallel(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, OPENMP, *flags, 'parallel.cpp', 'probe.o', '-o', output.name)
+
+    header.write_text('#define REQUEST 2\n')
+    first_trace = compile_parallel(world.daemon, '--trace-engine=json')
+    assert 'executed' in codegen_outcomes(first_trace, 'unchanged_parallel_neighbor'), first_trace
+    # Two workers must form even when the environment requests one. The POSIX helper
+    # checks that both ranks are live on distinct threads before either can report success.
+    run_program(world, output.name, 1, 2)
+    build(world, world.cold, OPENMP, '-c', 'parallel.cpp', '-o', 'parallel.o')
+    build(world, world.cold, OPENMP, 'parallel.o', 'probe.o', '-o', 'split-parallel')
+    run_program(world, 'split-parallel', 1, 2)
+
+    header.write_text('#define REQUEST 1\n')
+    edited_trace = compile_parallel(world.daemon, '--trace-engine=json')
+    neighbor = codegen_outcomes(edited_trace, 'unchanged_parallel_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 3, 1)
+    warm = output.read_bytes()
+    compile_parallel(world.cold)
+    assert output.read_bytes() == warm, 'the team request produced different warm and cold executables'
+
+    # The linked program can call the inquiry routines even when this object was compiled
+    # with its pragma ignored. Select the runtime at the separate link.
+    build(world, world.daemon, OPENMP, '-fno-openmp', '-c', 'parallel.cpp', '-o', 'serial.o')
+    build(world, world.daemon, OPENMP, 'serial.o', 'probe.o', '-o', 'serial-parallel')
+    run_program(world, 'serial-parallel', 3, 0)
+    compile_parallel(world.daemon)
+    run_program(world, output.name, 3, 1)
+    assert output.read_bytes() == warm, 'restoring the experimental mode changed the team executable'
+
+
 def check_diagnostic_range(world):
     source = world.scope / 'diagnose.cpp'
     args = (*HOSTED, OPENMP, '-fsyntax-only', source.name)
@@ -245,6 +380,24 @@ def check_diagnostic_range(world):
         assert column == expected_column, warm
 
 
+def check_team_controls(world):
+    (world.scope / 'team-controls.cpp').write_text(TEAM_CONTROLS)
+    build(world, world.cold, OPENMP, 'team-controls.cpp', '-o', 'team-controls')
+    # Observations encode the initial request and cap, the outer size and next request,
+    # and the inner size, next request, active depth and visited ranks.
+    run_program(world, 'team-controls', ' 2 , 3 , 4 ', 0, '29233423')
+    run_program(world, 'team-controls', '2,3,4', 0, '21231411', max_active_levels=1)
+    run_program(world, 'team-controls', '1,2,4', 0, '11122412', max_active_levels=1)
+    run_program(world, 'team-controls', '2,3', 0, '29233323')
+    run_program(world, 'team-controls', '2,3,4', 0, '20131401', max_active_levels=0)
+    (world.scope / 'default-controls.cpp').write_text(DEFAULT_CONTROLS)
+    build(world, world.cold, OPENMP, 'default-controls.cpp', '-o', 'default-controls')
+    processors = str(max(1, os.sysconf('SC_NPROCESSORS_ONLN')))
+    run_program(world, 'default-controls', None, 0, processors)
+    run_program(world, 'default-controls', '3,0', 0, processors, max_active_levels=-1)
+    run_program(world, 'default-controls', '3,', 0, processors)
+
+
 def main(ycxx, host):
     # PARITY: #2723. The first OpenMP CPU slice runs on hosted x86-64 Linux.
     if not NATIVE_LINUX:
@@ -255,6 +408,8 @@ def main(ycxx, host):
     try:
         check_workers(world, host)
         pid = check_macro_edit(world)
+        check_parallel_macro_edit(world)
+        check_team_controls(world)
         check_diagnostic_range(world)
         world.same_daemon('OpenMP macro edit and diagnostics', pid)
     finally:

@@ -154,6 +154,7 @@ Work that never reaches `main` is lost. Twice, finished and reviewed work landed
 
 ## Compiler diagnostics
 
+Follow the examples and reporting expectations in the [diagnostics guide](docs/guide/diagnostics.md).
 Use the existing diagnostic catalogs and shared path in
 [the diagnostics design](docs/design/diagnostics.md). Record a diagnostic where the compiler can
 name its actual cause, and attach notes and source edits to that diagnostic. A headline must

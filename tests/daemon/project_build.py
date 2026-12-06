@@ -471,6 +471,47 @@ def check_missing_project_targets(ycxx):
             preview = run_client(ycxx, scope, env, 'build', target, '--dry-run')
             assert preview.returncode == 1 and not preview.stdout and preview.stderr == diagnostic, preview
 
+        def check_target_terminal(target, diagnostic, related=True):
+            terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''),
+                           command=['build', target])
+            try:
+                status, cooked = terminal.wait()
+            finally:
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+            styled = terminal.out
+            if related:
+                assert all(code in styled for code in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), styled
+            else:
+                assert b'\x1b[1;31merror' in styled and b'\x1b[1;32mhelp' in styled, styled
+                assert b'\x1b[1;36mnote' not in styled, styled
+            plain = '\n'.join(plain_lines(styled.decode().splitlines()))
+            assert diagnostic.rstrip() in plain, plain
+
+        def check_target_trace(target, diagnostic, underline=None, related=True):
+            terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(43, 255),
+                           command=['build', target, '--trace-engine=interactive'])
+
+            def shows_target_failure(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                plain = ' '.join(' '.join(plain_lines(pane)).split())
+                return (' '.join(diagnostic.split()) in plain
+                        and any('\x1b[1;31m' in row and 'unknown target' in row for row in pane)
+                        and any('\x1b[1;32m' in row and 'help' in row for row in pane)
+                        and (underline is None or any('\x1b[1;31m' in row and underline in row for row in pane))
+                        and any('\x1b[1;36m' in row and 'this target is declared here' in row
+                                for row in pane) == related)
+
+            try:
+                assert terminal.read_until(lambda out: b'ycxx trace' in out, timeout=15), plain_lines(terminal.last_frame())
+                terminal.send(b'x')
+                assert terminal.read_until(shows_target_failure, timeout=15), plain_lines(terminal.last_frame())
+            finally:
+                terminal.send(b'q')
+                status, cooked = terminal.wait()
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
         try:
             missing = run_client(ycxx, scope, env, 'build', 'appp', '--trace-engine=json')
             assert missing.returncode == 1 and not missing.stdout, missing
@@ -485,6 +526,8 @@ def check_missing_project_targets(ycxx):
             built = run_client(ycxx, scope, env, 'build', 'appp')
             assert built.returncode == 1 and not built.stdout and built.stderr.startswith(reported + 'Build failed'), built
             check_inspection_and_preview('appp', reported)
+            check_target_terminal('appp', reported)
+            check_target_trace('appp', reported)
             raw = subprocess.run([os.fsencode(ycxx), b'build', b'bad-\xff', b'--trace-engine=json'],
                                  cwd=scope, env=env, capture_output=True, timeout=30)
             assert raw.returncode == 1 and not raw.stdout, raw
@@ -503,6 +546,8 @@ def check_missing_project_targets(ycxx):
             [reported] = summary['diagnostics']
             assert reported.endswith('help: refer to a declared library or add a library declaration for this dependency\n')
             assert 'note:' not in reported and 'did you mean' not in reported, reported
+            check_target_terminal('app', reported, related=False)
+            check_target_trace('app', reported, '^~~~~', related=False)
 
             manifest.write_text(app.replace('}\n', '    deps = ["libary"]\n}\n')
                                 + 'cpp.library\n    "library" {\n    sources = ["core.cpp"]\n}\n'
@@ -523,6 +568,7 @@ def check_missing_project_targets(ycxx):
             cached, events = traced_build(ycxx, scope, env, 'cached authored dependency', succeeds=False)
             assert cached['diagnostics'] == [reported] and not action_keys(events, 'RuleWorker'), (cached, events)
             check_inspection_and_preview('app', reported)
+            check_target_terminal('app', reported)
 
             terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 220),
                            command=['build', 'app', '--trace-engine=interactive'])

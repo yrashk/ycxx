@@ -105,7 +105,7 @@ int main(int argc, char* argv[]) {
         compile(target, '-nostdlib', 'start.cpp', 'bad_alias.cpp', '-o', 'explicit-with-main')
 
         reject('bias.cpp', error="ELF entry symbol 'main' is undefined")
-        reject('main.cpp', error="undefined symbol '_Z8add_biasi'")
+        reject('main.cpp', error="undefined symbol 'add_bias(int)' (linker name '_Z8add_biasi')")
         reject('trivial.cpp', 'main.cpp', 'bias.cpp', error="duplicate symbol 'main'")
         source('init-first.cpp', """extern "C" int __cxa_atexit(void (*)(void*), void*, void*);
 extern "C" char __dso_handle;
