@@ -173,6 +173,7 @@ int main(int argc, char**) {
   inspect(moved);
   moved.consume();
   if (argc == 11) moved.consume();
+  if (argc == 12) inspect(owner);  // borrow through the moved-from owner
 
   auto reader = Store::reader(1);
   if (argc == 2) return Store::get(reader, 2);  // wrong resource scope
@@ -263,22 +264,25 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
         (("read", "a", "variant", "after", "taking", "its", "owner"), None, b"cannot access a variant after its active value was taken", b"value returned by take_first() or take_second()"),
         (("unwind", "with", "a", "live", "linear", "variant", "arm", "open"), 0, b"a live linear resource reached the end of its scope", b"every path out of the scope"),
         (("again",) * 10, 0, b"cannot consume or transfer a resource that is no longer live", b"consume the resource only once"),
+        (("borrow",) * 11, 0, b"cannot observe a resource that is no longer live", b"the resource was moved or consumed"),
     )
 
-    def terminal_budget(executable, env):
+    def terminal_guard(executable, args, env):
         master, terminal = pty.openpty()
         try:
-            result = subprocess.run([executable, *budget_args], stderr=terminal, env=env, timeout=10)
+            result = subprocess.run([executable, *args], stderr=terminal, env=env, timeout=10)
             assert result.returncode in (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP), result
             output = b""
             while select.select([master], [], [], 0)[0]:
                 output += os.read(master, 4096)
-            return output
+            return output.replace(b"\r\n", b"\n")
         finally:
             os.close(master)
             os.close(terminal)
 
     layout = None
+    terminal_env = dict(os.environ, TERM="xterm-256color")
+    terminal_env.pop("NO_COLOR", None)
     for checks in (True, False):
         mode = root / ("guarded" if checks else "unguarded")
         settings = () if checks else ("-DYCXX_POLICIES_RUNTIME_CHECKS=OFF",)
@@ -319,6 +323,13 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
                     if checks and hosted:
                         assert result.stderr.startswith(b"ycxx policies: error: " + headline), result
                         assert detail in result.stderr and b"help: " in result.stderr and b"\x1b" not in result.stderr, result
+                        if name == "installed":
+                            colored = terminal_guard(executable, args, terminal_env)
+                            colored_report = (result.stderr
+                                              .replace(b"ycxx policies: error:", b"ycxx policies: \x1b[1;31merror\x1b[0m:")
+                                              .replace(b"\nnote:", b"\n\x1b[1;36mnote\x1b[0m:")
+                                              .replace(b"\nhelp:", b"\n\x1b[1;32mhelp\x1b[0m:"))
+                            assert colored == colored_report, (args, colored, colored_report)
                     else:
                         assert not result.stderr, result
                 if checks and hosted and name == "installed":
@@ -327,12 +338,6 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
                     with os.fdopen(writer, "wb") as closed_pipe:
                         broken = subprocess.run([executable, *budget_args], stderr=closed_pipe, timeout=10)
                     assert broken.returncode in (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP), broken
-                    env = {**os.environ, "TERM": "xterm-256color"}
-                    env.pop("NO_COLOR", None)
-                    colored = terminal_budget(executable, env)
-                    assert b"\x1b[1;31merror\x1b[0m: effect budget exhausted" in colored, colored
-                    assert b"\x1b[1;36mnote\x1b[0m: this budget allows at most 2 uses" in colored, colored
-                    assert b"\x1b[1;32mhelp\x1b[0m: reduce the number of calls" in colored, colored
                     for setting in ({"NO_COLOR": "1"}, {"TERM": "dumb"}):
-                        plain = terminal_budget(executable, {**env, **setting})
+                        plain = terminal_guard(executable, budget_args, {**terminal_env, **setting})
                         assert b"error: effect budget exhausted" in plain and b"\x1b" not in plain, plain
