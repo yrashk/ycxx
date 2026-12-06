@@ -111,8 +111,9 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
                                        std::optional<OpenMpLoopLocals> loop, std::span<const u32> private_locals,
                                        OpenMpRegion region, std::optional<NameId> critical) {
   std::set<u32> captures;
-  const bool restrict_team = loop || region == OpenMpRegion::single || critical;
-  const bool restrict_masked = (loop || region == OpenMpRegion::single) &&
+  const bool worksharing = loop && region != OpenMpRegion::unroll;
+  const bool restrict_team = worksharing || region == OpenMpRegion::single || critical;
+  const bool restrict_masked = (worksharing || region == OpenMpRegion::single) &&
                                s_->compatibility() != ast::Compatibility::spec;
   const auto writes_loop_input = [&](NodeId operand) {
     if (!loop) return false;
@@ -772,6 +773,29 @@ std::optional<Parser::OpenMpUnrollClauses> Parser::openmp_unroll_clauses(
   return std::nullopt;
 }
 
+bool Parser::openmp_unroll_budget(const ast::Red& node, u32 copies) {
+  // An outlined worker is compiled once even if the enclosing construct calls it from several copies.
+  if (node.is<ast::OpenMpTask>() || node.is<ast::OpenMpFor>() || node.is<ast::OpenMpParallel>()) return true;
+  const auto& tree = s_->ins().ast;
+  u32 factor = 1;
+  if (node.is<ast::OpenMpUnroll>()) {
+    const auto transform = node.get<ast::OpenMpUnroll>();
+    factor = transform.full ? transform.full_count : tree.get<ast::OpenMpLoop>(transform.loop.id).unroll_factor;
+  } else if (node.is<ast::OpenMpWorkshare>()) {
+    factor = tree.get<ast::OpenMpLoop>(node.get<ast::OpenMpWorkshare>().loop.id).unroll_factor;
+  }
+  if (factor == 0) return true;
+  if (copies > max_openmp_unroll_copies / factor) {
+    s_->diag(node.offset(), Diag::openmp_unroll_expansion);
+    return false;
+  }
+  bool good = true;
+  node.for_each_child([&](const ast::Red& child) {
+    good = good && openmp_unroll_budget(child, copies * factor);
+  });
+  return good;
+}
+
 Ex Parser::openmp_statement() {
   const u32 begin = pos();
   const auto& directive = r_->openmp_directives[tok().payload];
@@ -1026,7 +1050,8 @@ Ex Parser::openmp_statement() {
   const auto captures = openmp_captures(f.body.id, loop.begin + f.body.at,
                                         combined ? std::optional(first_local) : std::nullopt,
                                         OpenMpLoopLocals{*induction, reduction, bound_inputs}, data->private_locals,
-                                        combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary);
+                                        serial_unroll ? OpenMpRegion::unroll
+                                                      : combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary);
   const u32 bound_at = loop.begin + f.condition.at + condition.rhs.at;
   if (serial_unroll && unroll->mode == OpenMpUnrollMode::bare) return loop;
   if (serial_unroll && !tree.is<ast::DeclStmt>(f.init.id)) return canonical_error();
@@ -1049,6 +1074,11 @@ Ex Parser::openmp_statement() {
       return loop;
     }
     full_count = static_cast<u32>(count);
+  }
+  if (unroll) {
+    const auto copies = full ? full_count : unroll->factor;
+    if (copies > 1 && !openmp_unroll_budget(ast::Red(tree, f.body.id, loop.begin + f.body.at), copies))
+      return loop;
   }
   const Ex loop_control = s_->node(ast::OpenMpLoop{{bound_expr, 0}, *induction,
                                                  reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,

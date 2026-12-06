@@ -8933,7 +8933,7 @@ public:
     std::optional<u32> reduction;
     std::span<const u32> bound_inputs;
   };
-  enum class OpenMpRegion { ordinary, single, masked, task, combined_loop };
+  enum class OpenMpRegion { ordinary, single, masked, task, combined_loop, unroll };
   NodeId openmp_value_operand(NodeId id);
   std::optional<u32> openmp_local_ref(NodeId id);
   bool openmp_bound_inputs(NodeId id, std::vector<u32>& inputs);
@@ -8974,6 +8974,7 @@ public:
     bool fully_unroll = true;
   };
   std::optional<OpenMpUnrollClauses> openmp_unroll_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  bool openmp_unroll_budget(const ast::Red& node, u32 copies);
   std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                                      OpenMpDataConstruct construct);
   bool openmp_task_shared(u32 local) const;

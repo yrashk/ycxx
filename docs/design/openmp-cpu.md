@@ -466,7 +466,9 @@ parallel exit uses the same rule.
 loop. Full unroll emits one body copy for each constant logical iteration. Partial unroll
 uses the stated factor or four by default. It produces an outer group loop with guarded
 body copies for the final group. Standalone transformed forms use an index declared in
-the loop initializer. The experimental expansion supports up to 1,024 copies per group.
+the loop initializer. The experimental expansion supports up to 1,024 copies along a
+nest of transforms. A standalone transform inside a parallel region preserves the team's
+ability to synchronize between logical iterations.
 
 Worksharing can consume the groups produced by partial unroll. Its static schedule and
 chunk size apply to those groups. Each body still observes the index value of the original
