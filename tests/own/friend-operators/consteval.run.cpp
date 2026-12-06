@@ -1,3 +1,5 @@
+// CHECKS: n-c sum neg-v sizeof-array
+#include "../coverage-checks.h"
 // #1178, [dcl.constexpr], [expr.const], [class.friend]/6: consteval hidden friends.
 // EXIT: 0
 namespace n {
@@ -25,10 +27,21 @@ static_assert(*~n::C{4} == -4 && !n::C{0} && sum() == 13);
 constexpr n::C neg = ~n::C{8};
 static_assert(~n::C::E::a == n::C::E::b);
 
-int main() {
-    if (*n::C{3} != 3) return 1;
-    if (sum() != 13) return 2;
-    if (neg.v != -8) return 3;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+    checks.fail_if("n-c", (*n::C{3} != 3) ? true : false);
+    checks.fail_if("sum", (sum() != 13) ? true : false);
+    checks.fail_if("neg-v", (neg.v != -8) ? true : false);
     int array[+n::D<int>{2}];
-    return sizeof(array) == 3 * sizeof(int) ? 0 : 4;
+    const int final_status = sizeof(array) == 3 * sizeof(int) ? 0 : 4;
+    checks.check("sizeof-array", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

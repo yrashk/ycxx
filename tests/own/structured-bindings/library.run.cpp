@@ -1,3 +1,5 @@
+// CHECKS: a-value p-first cx e0 total sum
+#include "../coverage-checks.h"
 // #285. Structured bindings over the library's tuple-like types ([dcl.struct.bind]/4, [pairs],
 // [array]).
 #include <array>
@@ -13,23 +15,33 @@ template <class P> auto total(const P& p) {
   return a + b;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   auto [a, b] = make(3);
   static_assert(same<decltype(a), int> && same<decltype(b), long>);
-  if (a != 3 || b != 4) return 1;
+  checks.fail_if("a-value", (a != 3 || b != 4) ? true : false);
   std::pair<int, int> p{5, 6};
   auto& [x, y] = p;
   x = 7;
-  if (p.first != 7 || &y != &p.second) return 2;
+  checks.fail_if("p-first", (p.first != 7 || &y != &p.second) ? true : false);
   const auto& [cx, cy] = p;
   static_assert(same<decltype(cx), const int>);
-  if (cx + cy != 13) return 3;
+  checks.fail_if("cx", (cx + cy != 13) ? true : false);
   std::array<int, 3> arr{1, 2, 3};
   auto [e0, e1, e2] = arr;
-  if (e0 + e1 + e2 != 6) return 6;
-  if (total(p) != 13 || total(std::pair<long, long>{2, 3}) != 5) return 7;
+  checks.fail_if("e0", (e0 + e1 + e2 != 6) ? true : false);
+  checks.fail_if("total", (total(p) != 13 || total(std::pair<long, long>{2, 3}) != 5) ? true : false);
   std::pair<int, int> pairs[] = {{1, 2}, {3, 4}};
   int sum = 0;
   for (const auto& [k, v] : pairs) sum += k * v;
-  if (sum != 14) return 8;
+  checks.fail_if("sum", (sum != 14) ? true : false);
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: input product
+#include "../coverage-checks.h"
 struct Factor { int value; };
 
 int product;
@@ -18,7 +20,18 @@ int multiply(int i) {
   return *retained;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   const int input = multiply<Values>(3);
-  return input != 3 || product != 21;
+  checks.fail_if("input", bool(input != 3));
+  checks.fail_if("product", bool(product != 21));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

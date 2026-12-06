@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: global-varargs-values global-function-pointer repeated-variadic-call
 // Variables with static storage duration passed through a C ellipsis are passed by value, after
 // the lvalue-to-rvalue and array-to-pointer conversions ([expr.call]/12; #184), and so is a data
 // member read inside a member function.

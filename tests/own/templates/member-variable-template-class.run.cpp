@@ -1,3 +1,6 @@
+// CHECKS: qualified-specialization static-member-body member-template-default-argument
+// CHECKS: explicit-default-override if-constexpr-selection nonstatic-member-body
+#include "../coverage-checks.h"
 // #340: a static data member template of a non-template class, named unqualified inside the
 // class (a later static member's initializer, member function bodies, default arguments,
 // `if constexpr`) and as `C::v<args>` from outside ([temp.mem], [temp.pre]/2,
@@ -19,8 +22,13 @@ static_assert(C::v<double> == 3.0);
 static_assert(C::sum == 6);
 int main() {
   C c;
-  int r = C::v<int> + C::body() + C::defaulted() + C::defaulted(10) + C::pick<int>()
-          + c.member();
-  // 3 + 6 + 3 + 10 + 1 + 4
-  return r == 27 ? 0 : 1;
+  ycxx_test::Checks<6> checks;
+  checks.check("qualified-specialization", C::v<int> == 3);
+  checks.check("static-member-body", C::body() == 6);
+  checks.check("member-template-default-argument", C::defaulted() == 3);
+  checks.check("explicit-default-override", C::defaulted(10) == 10);
+  checks.check("if-constexpr-selection", C::pick<int>() == 1);
+  checks.check("nonstatic-member-body", c.member() == 4);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }

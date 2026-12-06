@@ -1493,7 +1493,8 @@ private:
       report(f, d, lex::LexDiag::cond_empty);
       return false;
     }
-    Condition c(toks, s_->spellings, s_->config.target->char_signed, [&](const PTok& at, lex::LexDiag k) { report(f, at, k); });
+    Condition c(toks, s_->spellings, s_->config.target->char_signed,
+                [&](const PTok& at, lex::LexDiag k, u64 a, u64 b) { report(f, at, k, a, b); });
     return c.run().value_or(false);
   }
 
@@ -1770,7 +1771,7 @@ private:
           argument = with_operators;
         }
         Condition expression(argument, s_->spellings, s_->config.target->char_signed,
-                             [&](const PTok& token, lex::LexDiag k) { report(f, token, k); });
+                             [&](const PTok& token, lex::LexDiag k, u64 a, u64 b) { report(f, token, k, a, b); });
         auto value = expression.value();
         if (!value) return std::nullopt;
         if (!value->uns && static_cast<std::int64_t>(value->bits) < 0) {

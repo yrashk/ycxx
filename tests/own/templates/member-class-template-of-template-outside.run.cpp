@@ -1,3 +1,5 @@
+// CHECKS: l-first-scale s-scale e pair-size m-value b-t destroyed peer
+#include "../coverage-checks.h"
 // #340: a member class template of a class template, declared in the class and defined outside
 // it after both template-heads ([temp.mem]/1, [temp.mem.class]), as libycxx's <mdspan> defines
 // `layout_left_padded<P>::mapping`. The definition sees both heads' parameters and the class's
@@ -66,24 +68,35 @@ long use(L<1>::mapping<int> m) { return m.scale() + m.twice(); }
 int pair_size(const L<2>::Pair<char>& p) { return p.size() + p.v[1]; }
 int peer();
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   L<1> l;
   L<1>::mapping<int> m{4};
   l.first = &m;
-  if (l.first->scale() != 40 || m.twice() != 80 || L<1>::mapping<int>::count != 4) return 1;
+  checks.fail_if("l-first-scale", (l.first->scale() != 40 || m.twice() != 80 || L<1>::mapping<int>::count != 4) ? true : false);
   L<3>::mapping<short> s{2};
-  if (s.scale() != 60 || s.plus(5) != 10 || L<3>::mapping<short>::padding != 3) return 2;
+  checks.fail_if("s-scale", (s.scale() != 60 || s.plus(5) != 10 || L<3>::mapping<short>::padding != 3) ? true : false);
   L<1>::mapping<int>::extents_type e = 5;
-  if (e != 5 || sizeof(L<2>::mapping<char>) != 1) return 3;
+  checks.fail_if("e", (e != 5 || sizeof(L<2>::mapping<char>) != 1) ? true : false);
   L<2>::Pair<char> p{{1, 2}};
-  if (pair_size(p) != 6 || sizeof(L<1>::Pair<int, 3>) != 3 * sizeof(int)) return 4;
+  checks.fail_if("pair-size", (pair_size(p) != 6 || sizeof(L<1>::Pair<int, 3>) != 3 * sizeof(int)) ? true : false);
   L<1>::mapping<int> m2{4};
   L<1>::mapping<char> c{1};
-  if (!(m == m2) || m == L<1>::mapping<int>{5} || convert(m, c) != 6) return 5;
+  checks.fail_if("m-value", (!(m == m2) || m == L<1>::mapping<int>{5} || convert(m, c) != 6) ? true : false);
   {
     L<2>::Box<int> b(5);
-    if (b.t != 7) return 6;
+    checks.fail_if("b-t", (b.t != 7) ? true : false);
   }
-  if (destroyed != 1) return 7;
-  return peer() == 120 + 4 ? 0 : 8;
+  checks.fail_if("destroyed", (destroyed != 1) ? true : false);
+  const int final_status = peer() == 120 + 4 ? 0 : 8;
+  checks.check("peer", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

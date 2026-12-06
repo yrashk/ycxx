@@ -1,3 +1,5 @@
+// CHECKS: wrap-result-int wrap-result-int-2
+#include "../coverage-checks.h"
 // [temp.friend], [temp.constr.decl]/3: a friend function template a class template defines may
 // have a trailing requires-clause naming its own and the class template's parameters; it is part
 // of the template's associated constraints, checked at deduction ([temp.deduct.general]/5).
@@ -20,4 +22,15 @@ static_assert(!less<long long, Wrap<int>>);
 static_assert(!less<int, Wrap<long long>>);
 static_assert(pick(1, Wrap<int>{}) == 1 && pick(1LL, Wrap<int>{}) == 2);
 
-int main() { return (3 < Wrap<int>{5}) && !(7 < Wrap<int>{5}) ? 0 : 1; }
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) { checks.check("wrap-result-int", bool((3 < Wrap<int>{5})));
+  checks.check("wrap-result-int-2", bool(!(7 < Wrap<int>{5})));
+  return 0; }
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
+}

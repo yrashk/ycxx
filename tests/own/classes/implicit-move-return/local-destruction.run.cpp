@@ -1,3 +1,5 @@
+// CHECKS: result-value moves result-destructions moved-from-destructions
+#include "../../coverage-checks.h"
 // [stmt.return], [class.copy.elision]: the local has a different class type
 // from the result, so initialization moves its base subobject before cleanup.
 // EXIT: 0
@@ -29,12 +31,23 @@ Result make_result() {
   return local;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   {
     Result result = make_result();
-    if (result.value != 47) return 1;
-    if (moves != 1 || moved_from_destructions != 1) return 2;
-    if (result_destructions != 0) return 3;
+    checks.fail_if("result-value", (result.value != 47) ? true : false);
+    checks.fail_if("moves", (moves != 1 || moved_from_destructions != 1) ? true : false);
+    checks.fail_if("result-destructions", (result_destructions != 0) ? true : false);
   }
-  return moved_from_destructions != 1 || result_destructions != 1;
+  const int final_status = moved_from_destructions != 1 || result_destructions != 1;
+  checks.check("moved-from-destructions", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

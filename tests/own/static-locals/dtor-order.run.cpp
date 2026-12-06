@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: initialization-order*5 main-completion reverse-destruction-order*5
 // ι (#291): static block variables are destroyed after main returns in the reverse order of the
 // completion of their constructors ([basic.start.term]/1), whatever the order of the
 // functions in the source. A static constructed inside another static's constructor completes

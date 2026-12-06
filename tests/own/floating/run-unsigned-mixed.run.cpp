@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: unsigned-arithmetic unsigned-comparison unsigned-floating-conversion
 // [expr.arith.conv]: an unsigned or 64-bit operand with a floating one converts to the floating
 // type (no unsigned wrap-around): -1 compared to 0.5 is -1.0 < 0.5, and 4294967295u + 1.0f is
 // 2^32 in float.

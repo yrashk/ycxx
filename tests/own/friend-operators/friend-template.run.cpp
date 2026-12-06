@@ -1,3 +1,5 @@
+// CHECKS: l-get-20 l-get-51 l-get-55 l-get-1055 l-value w-v q-v w-value n-result a-value
+#include "../coverage-checks.h"
 // #1178, [temp.friend]/1, [temp.friend]/4, [over.match.best]: friend function templates defined in
 // a class and in a class template, found only by argument-dependent lookup.
 // EXIT: 0
@@ -28,31 +30,38 @@ struct Any {
 struct Derived : Any { char pad[3]; };
 }
 
-constexpr int check() {
+using Coverage = ycxx_test::Checks<10>;
+
+constexpr int check(Coverage* checks = nullptr) {
     n::Log l;
     l <<= 2;
-    if (l.get() != 20) return 1;
+    if (Coverage::fail_if(checks, "l-get-20", bool(l.get() != 20)) && !checks) return 1;
     (l <<= 'c') <<= 3L;
-    if (l.get() != 51) return 2;
+    if (Coverage::fail_if(checks, "l-get-51", bool(l.get() != 51)) && !checks) return 2;
     int i = 4;
     l += &i;
-    if (l.get() != 55) return 3;
+    if (Coverage::fail_if(checks, "l-get-55", bool(l.get() != 55)) && !checks) return 3;
     l += i;
-    if (l.get() != 1055) return 4;
+    if (Coverage::fail_if(checks, "l-get-1055", bool(l.get() != 1055)) && !checks) return 4;
     int arr[6] = {};
-    if ((l -= arr) != 6) return 5;
+    if (Coverage::fail_if(checks, "l-value", bool((l -= arr) != 6)) && !checks) return 5;
 
     n::Wrap<int> w{2};
     n::Wrap<long> q{5};
     (w += q) += w;
-    if (w.v != 14) return 6;
+    if (Coverage::fail_if(checks, "w-v", bool(w.v != 14)) && !checks) return 6;
     q += w;
-    if (q.v != 19) return 7;
-    if (((w *= 2) *= 1.0).v != 28) return 8;
+    if (Coverage::fail_if(checks, "q-v", bool(q.v != 19)) && !checks) return 7;
+    if (Coverage::fail_if(checks, "w-value", bool(((w *= 2) *= 1.0).v != 28)) && !checks) return 8;
 
-    if (~n::Any{} != 41 || ~n::Derived{} != 43) return 9;
+    if (Coverage::fail_if(checks, "n-result", bool(~n::Any{} != 41 || ~n::Derived{} != 43)) && !checks) return 9;
     n::Any a;
-    if (++a != 1 || ++n::Any{} != 2) return 10;
+    if (Coverage::fail_if(checks, "a-value", bool(++a != 1 || ++n::Any{} != 2)) && !checks) return 10;
     return 0;
 }
-int main() { return check(); }
+int main() {
+  Coverage checks;
+  const int status = check(&checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
+}

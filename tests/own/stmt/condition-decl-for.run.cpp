@@ -1,3 +1,5 @@
+// CHECKS: sum steps total constructed-destroyed seen constructed-4 destroyed
+#include "../coverage-checks.h"
 // #337 (ι): a declaration as the condition of a for statement ([stmt.for]/1, [stmt.pre]/4): it
 // is initialized before each test, its name is in scope in the body, and a class object there is
 // destroyed at the end of each iteration.
@@ -14,28 +16,37 @@ struct Guard {
   explicit operator bool() const { return v > 0; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   int sum = 0;
   int steps = 0;
   for (; int x = h(); ++steps) {
     sum += x;
   }
-  if (sum != 10) return 1;
-  if (steps != 4) return 2;
+  checks.fail_if("sum", (sum != 10) ? true : false);
+  checks.fail_if("steps", (steps != 4) ? true : false);
 
   int total = 0;
   for (int i = 3; int left = i; --i) {
     total += left * 10;
   }
-  if (total != 60) return 3;
+  checks.fail_if("total", (total != 60) ? true : false);
 
   int seen = 0;
   for (int i = 3; Guard g = Guard(i); --i) {
-    if (constructed != destroyed + 1) return 4;
+    checks.fail_if("constructed-destroyed", (constructed != destroyed + 1) ? true : false);
     seen += g.v;
   }
-  if (seen != 6) return 5;
-  if (constructed != 4) return 6;
-  if (destroyed != 4) return 7;
+  checks.fail_if("seen", (seen != 6) ? true : false);
+  checks.fail_if("constructed-4", (constructed != 4) ? true : false);
+  checks.fail_if("destroyed", (destroyed != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

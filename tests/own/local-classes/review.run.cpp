@@ -1,3 +1,5 @@
+// CHECKS: plain directive nested declared-first
+#include "../coverage-checks.h"
 // #117, from the review: local classes of the same shape in a function and a function template
 // are distinct items; a block's using-directive and namespace alias reach the members; a class
 // nested in a local class is complete in the block; `struct A;` declares a local class that a
@@ -51,10 +53,19 @@ int declared_first() {
   return p->v;
 }
 
-int main() {
-  if (plain() != 2 || templ<int>() != 3) return 1;
-  if (directive() != 84) return 2;
-  if (nested() != 3) return 3;
-  if (declared_first() != 5) return 4;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("plain", (plain() != 2 || templ<int>() != 3) ? true : false);
+  checks.fail_if("directive", (directive() != 84) ? true : false);
+  checks.fail_if("nested", (nested() != 3) ? true : false);
+  checks.fail_if("declared-first", (declared_first() != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

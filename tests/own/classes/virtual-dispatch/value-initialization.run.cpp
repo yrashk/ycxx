@@ -1,3 +1,5 @@
+// CHECKS: b1-a b2-a d1-a call-107 d2-a call-107-2 b d
+#include "../../coverage-checks.h"
 // #309 [dcl.init.general] (value-initialization), [class.default.ctor]: `T()` and `T{}` of a
 // polymorphic class without a user-provided constructor zero-initialize members without an
 // initializer, and the object still dispatches to its class.
@@ -21,22 +23,31 @@ void scribble() {
   for (int i = 0; i < 32; ++i) junk[i] = 0x5a5a + i;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   scribble();
   B b1 = B();
-  if (b1.a != 0 || b1.b != 7) return 1;
+  checks.fail_if("b1-a", (b1.a != 0 || b1.b != 7) ? true : false);
   scribble();
   B b2 = B{};
-  if (b2.a != 0 || call(b2) != 7) return 2;
+  checks.fail_if("b2-a", (b2.a != 0 || call(b2) != 7) ? true : false);
   scribble();
   D d1 = D();
-  if (d1.a != 0 || d1.c != 0 || d1.b != 7) return 3;
-  if (call(d1) != 107) return 4;
+  checks.fail_if("d1-a", (d1.a != 0 || d1.c != 0 || d1.b != 7) ? true : false);
+  checks.fail_if("call-107", (call(d1) != 107) ? true : false);
   scribble();
   D d2{};
-  if (d2.a != 0 || d2.c != 0) return 5;
-  if (call(d2) != 107) return 6;
-  if (B().sum() != 7) return 7;
-  if (D{}.sum() != 107) return 8;
+  checks.fail_if("d2-a", (d2.a != 0 || d2.c != 0) ? true : false);
+  checks.fail_if("call-107-2", (call(d2) != 107) ? true : false);
+  checks.fail_if("b", (B().sum() != 7) ? true : false);
+  checks.fail_if("d", (D{}.sum() != 107) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

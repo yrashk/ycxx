@@ -1,3 +1,6 @@
+// CHECKS: integral-less integral-equal integral-greater float-less float-equivalent float-greater
+// CHECKS: float-unordered enum-order pointer-order single-evaluation unsigned-and-long-order
+#include "../coverage-checks.h"
 // [expr.spaceship]: the built-in three-way comparison of arithmetic, enumeration and pointer
 // operands yields a comparison category type of <compare> ([cmp.categories]).
 #include "inputs/compare.hpp"
@@ -54,21 +57,30 @@ std::partial_ordering compare(double a, double b) { return a <=> b; }
 std::strong_ordering compare(E a, E b) { return a <=> b; }
 std::strong_ordering compare(const int* a, const int* b) { return a <=> b; }
 
-int main() {
-    if (compare(1, 2) != std::strong_ordering::less) return 1;
-    if (compare(2, 2) != std::strong_ordering::equal) return 2;
-    if (compare(3, 2) != std::strong_ordering::greater) return 3;
-    if (compare(-1.5, 2.0) != std::partial_ordering::less) return 4;
-    if (compare(2.0, 2.0) != std::partial_ordering::equivalent) return 5;
-    if (compare(4.0, 2.0) != std::partial_ordering::greater) return 6;
+using Coverage = ycxx_test::Checks<11>;
+
+int exercise(Coverage& checks) {
+    checks.check("integral-less", !(compare(1, 2) != std::strong_ordering::less));
+    checks.check("integral-equal", !(compare(2, 2) != std::strong_ordering::equal));
+    checks.check("integral-greater", !(compare(3, 2) != std::strong_ordering::greater));
+    checks.check("float-less", !(compare(-1.5, 2.0) != std::partial_ordering::less));
+    checks.check("float-equivalent", !(compare(2.0, 2.0) != std::partial_ordering::equivalent));
+    checks.check("float-greater", !(compare(4.0, 2.0) != std::partial_ordering::greater));
     double zero = 0.0;
-    if (compare(zero / zero, 2.0) != std::partial_ordering::unordered) return 7;
-    if (compare(e2, e1) <= 0) return 8;
-    if (compare(&array[1], &array[0]) <= 0) return 9;
+    checks.check("float-unordered", !(compare(zero / zero, 2.0) != std::partial_ordering::unordered));
+    checks.check("enum-order", !(compare(e2, e1) <= 0));
+    checks.check("pointer-order", !(compare(&array[1], &array[0]) <= 0));
     // Each operand is evaluated once.
-    if ((next() <=> 100) >= 0 || (100 <=> next()) <= 0 || count != 2) return 10;
+    checks.check("single-evaluation", !((next() <=> 100) >= 0 || (100 <=> next()) <= 0 || count != 2));
     unsigned u = 7;
     long l = -1;
-    if ((u <=> 7u) != 0 || (l <=> 0L) >= 0) return 11;
+    checks.check("unsigned-and-long-order", !((u <=> 7u) != 0 || (l <=> 0L) >= 0));
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,6 @@
+// CHECKS: inline-first-call inline-second-call initialize-once function-pointer-identity
+// CHECKS: shared-storage member-first-call member-second-call member-initialize-once
+#include "../coverage-checks.h"
 // ι (#291): a static block variable in an inline function, or in a member function defined in
 // its class (implicitly inline, [class.mfct]/1), is one variable, initialized once like any
 // other ([dcl.inline], [stmt.dcl]/3).
@@ -26,17 +29,34 @@ struct S {
   }
 };
 
-int main() {
-  if (bump() != 1) return 1;
-  if (bump() != 2) return 2;
-  if (inits != 1) return 3;
+using Coverage = ycxx_test::Checks<8>;
+
+int exercise(Coverage& checks) {
+  if (checks.fail_if("inline-first-call", bump() != 1))
+    return 1;
+  if (checks.fail_if("inline-second-call", bump() != 2))
+    return 2;
+  if (checks.fail_if("initialize-once", inits != 1))
+    return 3;
   int* (*fp)() = storage;
-  if (fp() != storage()) return 4;
+  if (checks.fail_if("function-pointer-identity", fp() != storage()))
+    return 4;
   *fp() = 11;
-  if (*storage() != 11) return 5;
+  if (checks.fail_if("shared-storage", *storage() != 11))
+    return 5;
   S s;
-  if (s.get() != 30) return 6;
-  if (S().get() != 31) return 7;
-  if (inits != 2) return 8;
+  if (checks.fail_if("member-first-call", s.get() != 30))
+    return 6;
+  if (checks.fail_if("member-second-call", S().get() != 31))
+    return 7;
+  if (checks.fail_if("member-initialize-once", inits != 2))
+    return 8;
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

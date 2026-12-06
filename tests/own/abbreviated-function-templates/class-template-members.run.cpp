@@ -1,3 +1,5 @@
+// CHECKS: w w-f w-g s-f
+#include "../coverage-checks.h"
 // A class template's abbreviated member, defined outside the class after only the class's
 // template-head: its invented parameters make the member template's own head, a second one
 // ([dcl.fct]/22, [temp.mem]/1, #286). With an explicit second head, they extend it.
@@ -37,13 +39,22 @@ template <Small T> int S::g(T) { return 1; }
 int S::h(Small auto) { return 1; }
 int S::h(auto) { return 2; }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   W<char> w;
-  if (W<char>(1.0).n != 9 || w.f(1) != 5 || w.count(1, 2) != 3) return 1;
-  if (w.f(1, 'c') != 1 || w.f(1.0, 'c') != 2) return 2;
-  if (w.g(1, 2.0) != 12 || W<int>::s(2L) != 3) return 3;
+  checks.fail_if("w", (W<char>(1.0).n != 9 || w.f(1) != 5 || w.count(1, 2) != 3) ? true : false);
+  checks.fail_if("w-f", (w.f(1, 'c') != 1 || w.f(1.0, 'c') != 2) ? true : false);
+  checks.fail_if("w-g", (w.g(1, 2.0) != 12 || W<int>::s(2L) != 3) ? true : false);
   S s;
-  if (s.f(1) != 1 || s.f(1.0) != 2 || s.g(1) != 1 || s.g(1.0) != 2 || s.h(1) != 1 || s.h(1.0) != 2) return 4;
+  checks.fail_if("s-f", (s.f(1) != 1 || s.f(1.0) != 2 || s.g(1) != 1 || s.g(1.0) != 2 || s.h(1) != 1 || s.h(1.0) != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
 // EXIT: 0

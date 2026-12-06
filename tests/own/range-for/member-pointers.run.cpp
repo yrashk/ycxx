@@ -1,3 +1,5 @@
+// CHECKS: sum-6 b-nonconst-calls-1 b-a-0 sum-36 b-nonconst-calls-2 sum-15 c-calls
+#include "../coverage-checks.h"
 // ι (#298): range-based for over a class whose member begin() and end() return pointers; a
 // const object uses the const overloads, a non-const one the non-const overloads, chosen by the
 // object expression of `__range.begin()`; begin and end are each called once, not once per
@@ -30,26 +32,35 @@ struct Counted {
   const int* end() const { ++calls; return a + 2; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   Buf b;
   int sum = 0;
   for (int x : b) sum += x;
-  if (sum != 6) return 1;
-  if (b.nonconst_calls != 1) return 2;
+  checks.fail_if("sum-6", (sum != 6) ? true : false);
+  checks.fail_if("b-nonconst-calls-1", (b.nonconst_calls != 1) ? true : false);
 
   for (int& x : b) x += 10;
-  if (b.a[0] != 11 || b.a[2] != 13 || b.a[3] != 99) return 3;
+  checks.fail_if("b-a-0", (b.a[0] != 11 || b.a[2] != 13 || b.a[3] != 99) ? true : false);
 
   const Buf& cb = b;
   sum = 0;
   for (const int& x : cb) sum += x;
-  if (sum != 36) return 4;
-  if (b.nonconst_calls != 2) return 5;
+  checks.fail_if("sum-36", (sum != 36) ? true : false);
+  checks.fail_if("b-nonconst-calls-2", (b.nonconst_calls != 2) ? true : false);
 
   const Counted c;
   sum = 0;
   for (auto x : c) sum += x;
-  if (sum != 15) return 6;
-  if (c.calls != 2) return 7;
+  checks.fail_if("sum-15", (sum != 15) ? true : false);
+  checks.fail_if("c-calls", (c.calls != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

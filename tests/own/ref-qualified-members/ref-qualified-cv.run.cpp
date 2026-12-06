@@ -1,3 +1,6 @@
+// CHECKS: lvalue const-lvalue volatile-lvalue cv-lvalue rvalue const-rvalue volatile-rvalue
+// CHECKS: cv-rvalue unqualified-fallback mixed-overload const-mixed-overload
+#include "../coverage-checks.h"
 // EXIT: 0
 namespace fixture {
 struct Box {
@@ -16,21 +19,30 @@ struct Box {
 };
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<11>;
+
+int exercise(Coverage& checks) {
   fixture::Box plain;
   const fixture::Box constant{};
   volatile fixture::Box changing;
   const volatile fixture::Box both{};
-  if (plain.select() != 1) return 1;
-  if (constant.select() != 2) return 2;
-  if (changing.select() != 3) return 3;
-  if (both.select() != 4) return 4;
-  if (static_cast<fixture::Box&&>(plain).select() != 5) return 5;
-  if (static_cast<const fixture::Box&&>(constant).select() != 6) return 6;
-  if (static_cast<volatile fixture::Box&&>(changing).select() != 7) return 7;
-  if (static_cast<const volatile fixture::Box&&>(both).select() != 8) return 8;
-  if (fixture::Box{}.fallback() != 9) return 9;
-  if (fixture::Box{}.mixed() != 10) return 10;
-  if (constant.mixed() != 11) return 11;
+  checks.check("lvalue", !(plain.select() != 1));
+  checks.check("const-lvalue", !(constant.select() != 2));
+  checks.check("volatile-lvalue", !(changing.select() != 3));
+  checks.check("cv-lvalue", !(both.select() != 4));
+  checks.check("rvalue", !(static_cast<fixture::Box&&>(plain).select() != 5));
+  checks.check("const-rvalue", !(static_cast<const fixture::Box&&>(constant).select() != 6));
+  checks.check("volatile-rvalue", !(static_cast<volatile fixture::Box&&>(changing).select() != 7));
+  checks.check("cv-rvalue", !(static_cast<const volatile fixture::Box&&>(both).select() != 8));
+  checks.check("unqualified-fallback", !(fixture::Box{}.fallback() != 9));
+  checks.check("mixed-overload", !(fixture::Box{}.mixed() != 10));
+  checks.check("const-mixed-overload", !(constant.mixed() != 11));
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

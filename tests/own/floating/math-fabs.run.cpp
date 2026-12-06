@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: double-absolute-value float-absolute-value cleared-zero-sign
 // [c.math.abs], [cmath.syn]: <math.h>'s fabs and fabsf clear the sign: of a negative value, of
 // negative zero and of negative infinity; a positive value is unchanged.
 // PARITY: #349 x86-64 Linux compiles glibc's <math.h> since #1625, #1722 and #2117

@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: conditional-values conditional-conversion
 // [expr.cond]/7.2, [expr.arith.conv]: ?: with an int and a double operand has type double whichever
 // branch is taken, so the int operand is converted (and printed as a double).
 // STDOUT: 1 2.5 3 0.5

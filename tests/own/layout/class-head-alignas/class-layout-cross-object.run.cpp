@@ -1,3 +1,5 @@
+// CHECKS: int-global int-automatic
+#include "../../coverage-checks.h"
 // [basic.align], [expr.sizeof]
 // PEER: layout-provider.cpp
 struct alignas(16) Cell { char tag; };
@@ -18,11 +20,28 @@ void fill(Envelope& value) {
   value.tail = 9;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Envelope automatic;
   fill(global);
   fill(automatic);
-  if (int error = inspect(&global)) return error;
-  if (int error = inspect(&automatic)) return 10 + error;
+  if (int error = inspect(&global)) {
+    checks.check("int-global", false);
+    return error;
+  }
+  checks.check("int-global", true);
+  if (int error = inspect(&automatic)) {
+    checks.check("int-automatic", false);
+    return 10 + error;
+  }
+  checks.check("int-automatic", true);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

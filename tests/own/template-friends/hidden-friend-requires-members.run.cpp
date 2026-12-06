@@ -1,3 +1,5 @@
+// CHECKS: before-data-member before-member-function last-friend
+#include "../coverage-checks.h"
 // AGENTS.md (item splitter): a friend's trailing requires-clause in a class template, followed by
 // each kind of member that can come next ([class.mem.general], [dcl.decl.general]/4).
 template <class T> concept any = true;
@@ -24,4 +26,12 @@ static_assert(a(S<int>{}) == 1 && S<int>{}.data == 2 && b(S<int>{}) == 3 && S<in
 static_assert(c(S<int>{}) == 5 && S<int>::Inner{}.x == 6 && d(S<int>{}) == 7 && e(S<int>{}) == 8);
 static_assert(f(S<int>{}, 0) == 9 && g(S<int>{}) == 10 && S<int>::h(0) == 11 && i(S<int>{}) == 12);
 static_assert(noexcept(g(S<int>{})));
-int main() { S<long> s{}; return a(s) + b(s) + i(s) - 16; }
+int main() {
+  S<long> s{};
+  ycxx_test::Checks<3> checks;
+  checks.check("before-data-member", a(s) == 1);
+  checks.check("before-member-function", b(s) == 3);
+  checks.check("last-friend", i(s) == 12);
+  checks.report();
+  return checks.passed() ? 0 : 1;
+}

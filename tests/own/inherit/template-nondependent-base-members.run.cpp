@@ -1,3 +1,5 @@
+// CHECKS: d-n d-r-7 d-r-6 d-ov d d-lambda d-out-51 d-out-93 d2-g e-g
+#include "../coverage-checks.h"
 // #1793: inside a class template, an unqualified name that finds a member of a non-dependent
 // base is bound at the definition ([temp.res.general], [class.member.lookup]). A non-static
 // member takes the implicit `(*this).` ([class.mfct.non.static]/2), in member functions,
@@ -44,21 +46,30 @@ template <class T> struct E : Mid<T> {
   int g() const { return this->load() + Mid<T>::s; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<10>;
+
+static int exercise(Coverage& checks) {
   D<int> d;
-  if (d.n != 8 || d.k != 14) return 1;
-  if (d.r() != 7) return 2;
+  checks.fail_if("d-n", (d.n != 8 || d.k != 14) ? true : false);
+  checks.fail_if("d-r-7", (d.r() != 7) ? true : false);
   d.w(5);
-  if (d.r() != 6 || d.s != 5) return 3;
-  if (d.ov() != 6 || d.cov() != 3) return 4;
-  if (D<int>::sf() != 42) return 5;
-  if (d.lambda() != 10) return 6;
-  if (d.out() != 51) return 7;
+  checks.fail_if("d-r-6", (d.r() != 6 || d.s != 5) ? true : false);
+  checks.fail_if("d-ov", (d.ov() != 6 || d.cov() != 3) ? true : false);
+  checks.fail_if("d", (D<int>::sf() != 42) ? true : false);
+  checks.fail_if("d-lambda", (d.lambda() != 10) ? true : false);
+  checks.fail_if("d-out-51", (d.out() != 51) ? true : false);
   d.outw();
-  if (d.out() != 93) return 8;
+  checks.fail_if("d-out-93", (d.out() != 93) ? true : false);
   D2<long> d2;
-  if (d2.g() != 21) return 9;
+  checks.fail_if("d2-g", (d2.g() != 21) ? true : false);
   E<int> e;
-  if (e.g() != 14) return 10;
+  checks.fail_if("e-g", (e.g() != 14) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

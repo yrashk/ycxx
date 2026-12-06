@@ -1,3 +1,5 @@
+// CHECKS: check-conditional-true check-conditional-false check-comma
+#include "../coverage-checks.h"
 // #740 [expr.cond], [expr.comma], [class.copy.elision], [class.temporary].
 // EXIT: 0
 int events;
@@ -54,8 +56,19 @@ int check_comma() {
   return events != 12389;
 }
 
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("check-conditional-true", (check_conditional(true)) ? true : false);
+  checks.fail_if("check-conditional-false", (check_conditional(false)) ? true : false);
+  const int final_status = check_comma() ? 3 : 0;
+  checks.check("check-comma", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (check_conditional(true)) return 1;
-  if (check_conditional(false)) return 2;
-  return check_comma() ? 3 : 0;
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

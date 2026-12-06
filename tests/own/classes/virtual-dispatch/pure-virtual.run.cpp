@@ -1,3 +1,5 @@
+// CHECKS: run-3 run-9 run-84 p-next p-step
+#include "../../coverage-checks.h"
 // #309 [class.abstract], [class.virtual]: pure virtual functions in an abstract base, overridden
 // in concrete derived classes; the abstract class is used only as a base, pointer and reference.
 // EXIT: 0
@@ -30,15 +32,24 @@ struct Whole : Half {
 
 int run(Counter& c) { return c.twice(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   Linear l;
   ByThree t;
   Whole w;
-  if (run(l) != 3) return 1;
-  if (run(t) != 9) return 2;
-  if (run(w) != 84) return 3;
+  checks.fail_if("run-3", (run(l) != 3) ? true : false);
+  checks.fail_if("run-9", (run(t) != 9) ? true : false);
+  checks.fail_if("run-84", (run(w) != 84) ? true : false);
   Counter* p = &t;
-  if (p->next() != 9) return 4;
-  if (p->step() != 3) return 5;
+  checks.fail_if("p-next", (p->next() != 9) ? true : false);
+  checks.fail_if("p-step", (p->step() != 3) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

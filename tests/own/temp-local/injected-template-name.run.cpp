@@ -1,3 +1,5 @@
+// CHECKS: b-v a-add a-add-value c-v a-same a-8 a-cast a-twice a-int a-int-2 y-v q-p d-small
+#include "../coverage-checks.h"
 // #1567, #1177: in a class template, its injected-class-name followed by `<` is the template's
 // name ([temp.local]/1), so `A<U>` names the specialization `A<U>`. The class's constructors share
 // its name but are not found by lookup ([class.ctor]/1) and do not hide it. Without arguments the
@@ -52,31 +54,40 @@ template <class T> struct D {
   bool small() const { return D < 2; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<13>;
+
+static int exercise(Coverage& checks) {
   A<int> a(3);
   A<long> b(a);
-  if (b.v != 4) return 1;
-  if (a.add(b) != 7) return 2;
-  if (a.add_value(b) != 70) return 3;
+  checks.fail_if("b-v", (b.v != 4) ? true : false);
+  checks.fail_if("a-add", (a.add(b) != 7) ? true : false);
+  checks.fail_if("a-add-value", (a.add_value(b) != 70) ? true : false);
   A<char> c = a.to<char>();
-  if (c.v != 3) return 4;
-  if (a.same().v != 3) return 5;
-  if (A<int>::tag_of<long long>() != 8) return 6;
-  if (a.cast<double>() != 3.0) return 7;
-  if (a.twice().v != 6) return 8;
-  if (!A<int>::plain_is_current || !A<short>::plain_is_current) return 9;
-  if (!A<int>::local(1) || A<int>::local(5)) return 10;
+  checks.fail_if("c-v", (c.v != 3) ? true : false);
+  checks.fail_if("a-same", (a.same().v != 3) ? true : false);
+  checks.fail_if("a-8", (A<int>::tag_of<long long>() != 8) ? true : false);
+  checks.fail_if("a-cast", (a.cast<double>() != 3.0) ? true : false);
+  checks.fail_if("a-twice", (a.twice().v != 6) ? true : false);
+  checks.fail_if("a-int", (!A<int>::plain_is_current || !A<short>::plain_is_current) ? true : false);
+  checks.fail_if("a-int-2", (!A<int>::local(1) || A<int>::local(5)) ? true : false);
   B<int> x;
   x.v = 1;
   B<long> y(x);
-  if (y.v != 11 || !x.less(y)) return 11;
+  checks.fail_if("y-v", (y.v != 11 || !x.less(y)) ? true : false);
   int i = 0;
   P<int*> p;
   p.p = &i;
   P<const int*> q(p);
-  if (q.p != &i) return 12;
+  checks.fail_if("q-p", (q.p != &i) ? true : false);
   ::D<int> d;
   d.D = 1;
-  if (!d.small()) return 13;
+  checks.fail_if("d-small", (!d.small()) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

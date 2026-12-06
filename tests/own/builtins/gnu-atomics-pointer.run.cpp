@@ -1,3 +1,6 @@
+// CHECKS: list-front-null atomic-fetch-add atomic-add-fetch atomic-fetch-sub atomic-sub-fetch
+// CHECKS: bytes atomic-compare-exchange-n atomic-exchange-n atomic-compare-exchange-n-nonnull was
+#include "../coverage-checks.h"
 // #2630 GNU __atomic builtins on pointer objects: load, store, exchange and compare-exchange of
 // object and function pointers, and address arithmetic that counts bytes, not elements, as GCC
 // and Clang do (docs/EXTENSIONS.md). Single-threaded. The list push is libycxx's `tzdb_list`.
@@ -21,36 +24,45 @@ int other() { return 7; }
 
 int elements[8];
 
-int main() {
+using Coverage = ycxx_test::Checks<10>;
+
+static int exercise(Coverage& checks) {
   Node a{nullptr, 1}, b{nullptr, 2};
   List list;
   list.push_front(&a);
   list.push_front(&b);
-  if (list.front() != &b || list.front()->next != &a || a.next != nullptr) return 1;
+  checks.fail_if("list-front-null", (list.front() != &b || list.front()->next != &a || a.next != nullptr) ? true : false);
 
   // Arithmetic in bytes; the *_fetch forms return the new value.
   int* p = elements;
-  if (__atomic_fetch_add(&p, sizeof(int), __ATOMIC_SEQ_CST) != elements || p != elements + 1) return 2;
-  if (__atomic_add_fetch(&p, 2 * sizeof(int), __ATOMIC_RELAXED) != elements + 3) return 3;
-  if (__atomic_fetch_sub(&p, 3 * sizeof(int), __ATOMIC_ACQ_REL) != elements + 3 || p != elements) return 4;
-  if (__atomic_sub_fetch(&p, -3 * long(sizeof(int)), __ATOMIC_RELAXED) != elements + 3) return 5;
+  checks.fail_if("atomic-fetch-add", (__atomic_fetch_add(&p, sizeof(int), __ATOMIC_SEQ_CST) != elements || p != elements + 1) ? true : false);
+  checks.fail_if("atomic-add-fetch", (__atomic_add_fetch(&p, 2 * sizeof(int), __ATOMIC_RELAXED) != elements + 3) ? true : false);
+  checks.fail_if("atomic-fetch-sub", (__atomic_fetch_sub(&p, 3 * sizeof(int), __ATOMIC_ACQ_REL) != elements + 3 || p != elements) ? true : false);
+  checks.fail_if("atomic-sub-fetch", (__atomic_sub_fetch(&p, -3 * long(sizeof(int)), __ATOMIC_RELAXED) != elements + 3) ? true : false);
   char text[4] = {};
   void* bytes = text;
   __atomic_fetch_add(&bytes, 1, __ATOMIC_RELAXED);
-  if (bytes != static_cast<void*>(text + 1)) return 6;
+  checks.fail_if("bytes", (bytes != static_cast<void*>(text + 1)) ? true : false);
 
   // Exchange and compare-exchange; a failed compare-exchange updates the expected pointer.
   Node* q = nullptr;
   Node* expected = nullptr;
-  if (!__atomic_compare_exchange_n(&q, &expected, &a, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) || q != &a)
-    return 7;
-  if (__atomic_exchange_n(&q, &b, __ATOMIC_RELAXED) != &a || q != &b) return 8;
-  if (__atomic_compare_exchange_n(&q, &expected, nullptr, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ||
-      expected != &b || q != &b)
-    return 9;
+  checks.fail_if("atomic-compare-exchange-n", (!__atomic_compare_exchange_n(&q, &expected, &a, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) || q != &a) ? true : false);
+  checks.fail_if("atomic-exchange-n", (__atomic_exchange_n(&q, &b, __ATOMIC_RELAXED) != &a || q != &b) ? true : false);
+  checks.fail_if("atomic-compare-exchange-n-nonnull", (__atomic_compare_exchange_n(&q, &expected, nullptr, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ||
+      expected != &b || q != &b) ? true : false);
 
   // Function pointers.
   int (*f)() = answer;
   int (*was)() = __atomic_exchange_n(&f, &other, __ATOMIC_SEQ_CST);
-  return was() == 42 && __atomic_load_n(&f, __ATOMIC_RELAXED)() == 7 ? 0 : 10;
+  const int final_status = was() == 42 && __atomic_load_n(&f, __ATOMIC_RELAXED)() == 7 ? 0 : 10;
+  checks.check("was", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
