@@ -2158,6 +2158,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     tu.entities.push_back({e, std::move(id), d.type, fn, r.lang, linkage, false, at, r.scope, special});
     Entity& emitted = tu.entities.back();
     emitted.explicit_object = fn && d.explicit_object;
+    // An inheriting constructor ([class.inhctor.init]) is named with the class that declares the
+    // constructor it inherits, and that constructor's template arguments and signature (Itanium
+    // C++ ABI §5.1.4.3).
+    const EntityId inherited_origin = special == Special::constructor ? program.inherited_constructor_origin(e) : EntityId::none;
+    if (inherited_origin != EntityId::none) emitted.inherited_base = world.entities.rec(inherited_origin).scope;
     if (fn) {
       const auto* owner = r.scope == EntityId::none ? nullptr : world.entities.find(r.scope);
       emitted.namespace_static = program.is_namespace(r.scope) &&
@@ -2192,25 +2197,26 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     }
     // A non-template member's trailing requires-clause is part of its name (#1417).
     if (fn && r.templ == EntityId::none && d.constraints != ConstId::none) tu.entities.back().trailing_constraint = d.trailing_constraint;
-    if (r.templ != EntityId::none) {
-      const auto& pattern = world.entities.rec(r.templ);
+    const auto& tr = world.entities.rec(inherited_origin != EntityId::none ? inherited_origin : e);
+    if (tr.templ != EntityId::none) {
+      const auto& pattern = world.entities.rec(tr.templ);
       emitted.template_type = pattern.type;
       emitted.generic_invoker_head = pattern.generic_invoker_head;
       emitted.template_trailing_constraint = pattern.lambda_trailing_constraint;
       const bool invoker = ins.seqs.size(pattern.generic_invoker_head) != 0;
       // A generic lambda's operator: its closure's record has the type with the head at depth 0.
-      if (!invoker && sema::Sema::closure_member(world, r.templ))
+      if (!invoker && sema::Sema::closure_member(world, tr.templ))
         emitted.template_type = world.entities.rec(pattern.scope).type;
-      emitted.template_args = r.args;
+      emitted.template_args = tr.args;
       // Only a function template's own arguments carry Clang's <template-param-decl> prefixes.
       if (!invoker && pattern.kind == sema::EntityKind::function_template)
-        if (auto td = program.declaration(r.templ, program.end())) {
+        if (auto td = program.declaration(tr.templ, program.end())) {
           std::vector<ast::TemplateParamSema> ps = ins.seqs.elements(td->template_params);
           sema::Templates t = program.templates();
           std::vector<std::uint8_t> same;
-          for (std::size_t i = 0; i < r.args.size(); ++i) {
+          for (std::size_t i = 0; i < tr.args.size(); ++i) {
             // A pack's first element stands for it.
-            ast::TemplateArg a = r.args[i];
+            ast::TemplateArg a = tr.args[i];
             if (a.kind == ast::TemplateArgKind::pack && ins.seqs.size(a.elems) > 0) a = ins.seqs.at(a.elems, 0);
             same.push_back(i < ps.size() && ps[i].kind == ast::TemplateArgKind::template_ && a.templ != EntityId::none &&
                            t.heads_equivalent(ps[i], a.templ));

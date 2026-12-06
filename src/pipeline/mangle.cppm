@@ -121,15 +121,19 @@ std::expected<std::string, std::string> mangled_function(const ast::Interners& i
                                                     ast::Compatibility compatibility = ast::Compatibility::spec,
                                                     const ast::Target& target = ast::aarch64_darwin,
                                                     const ast::WrittenConstraint& trailing = {},
-                                                    bool explicit_object = false);
+                                                    bool explicit_object = false,
+                                                    ast::EntityId inherited = ast::EntityId::none);
 
 // `special`: `name` is a <ctor-dtor-name> (`C1`), a constructor template's specialization.
+// `inherited`: the class whose constructor an inheriting constructor inherits; `name` is then
+// `CI1` or `CI2`, which that class's type follows (§5.1.4.3).
 std::expected<std::string, std::string> mangled_specialization(const ast::Interners& in, std::string_view name,
                                                                const TemplateSpec& spec, const ClassNames& classes = {},
                                                                ast::EntityId scope = ast::EntityId::none, bool special = false,
                                                                const FunctionNames& functions = {}, const ObjectNames& objects = {},
                                                     ast::Compatibility compatibility = ast::Compatibility::spec,
-                                                    const ast::Target& target = ast::aarch64_darwin);
+                                                    const ast::Target& target = ast::aarch64_darwin,
+                                                    ast::EntityId inherited = ast::EntityId::none);
 
 // <substitution> for the candidate at `index`: `S_`, then `S0_` … `SZ_`, `S10_` … (§5.1.10).
 std::string substitution(std::size_t index);
@@ -148,7 +152,8 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
                                                     ast::Compatibility compatibility = ast::Compatibility::spec,
                                                     const ast::Target& target = ast::aarch64_darwin,
                                                     const ast::WrittenConstraint& trailing = {},
-                                                    bool explicit_object = false);
+                                                    bool explicit_object = false,
+                                                    ast::EntityId inherited = ast::EntityId::none);
 
 }  // namespace ycxx::pipeline
 
@@ -738,7 +743,12 @@ class Mangler {
       }
       const std::string cv = explicit_object ? "H" : member_qualifiers(f);
       // A <ctor-dtor-name> (`C1`, `D1`) stands as it is; other names are <source-name>s.
-      out = local + delimit_name(cv + *p + (special ? std::string(name) : unqualified), scope) + disc;
+      if (special) {
+        auto n = ctor_dtor_name(name);
+        if (!n) return n;
+        unqualified = *n;
+      }
+      out = local + delimit_name(cv + *p + unqualified, scope) + disc;
     }
     auto sig = signature(f, false);
     if (!sig) return sig;
@@ -1954,13 +1964,18 @@ class Mangler {
       r = *p;
     }
     if (internal_name) r += "L";
-    if (special) r += name;
-    else if (name.starts_with(lex::literal_operator_prefix)) r += "li" + source_name(name.substr(lex::literal_operator_prefix.size()));
+    if (special) {
+      auto n = ctor_dtor_name(name);
+      if (!n) return n;
+      r += *n;
+    } else if (name.starts_with(lex::literal_operator_prefix)) r += "li" + source_name(name.substr(lex::literal_operator_prefix.size()));
     else if (auto code = arity && name.starts_with("operator") && name.size() > 8 ? operator_code(name.substr(8), *arity)
                                                                                     : std::nullopt)
       r += *code;
     else r += source_name(name);
-    candidates_.push_back((std::uint64_t{2} << 32) | candidates_.size());
+    // Clang makes an inheriting constructor template's <template-prefix> no candidate either.
+    if (!special || inherited_ == ast::EntityId::none || compatibility_ != ast::Compatibility::clang)
+      candidates_.push_back((std::uint64_t{2} << 32) | candidates_.size());
     return r;
   }
 
@@ -2096,6 +2111,21 @@ class Mangler {
   bool written_decltype_ = false;  // in a function template's written trailing `decltype` (#1884)
   bool template_head_constraint_ = false;
   std::vector<std::uint64_t> candidates_;  // in order of completion
+ public:
+  // The class whose constructor the inheriting constructor being named inherits (§5.1.4.3).
+  ast::EntityId inherited_ = ast::EntityId::none;
+ private:
+  // A <ctor-dtor-name>: `C1` as it is, or `CI1 <base class type>` for an inheriting constructor.
+  // GCC makes the type a substitution candidate, as the ABI's <type> is. Clang does not, though
+  // it keeps the candidates within it (a template-name, a namespace); the type is the last one.
+  std::expected<std::string, std::string> ctor_dtor_name(std::string_view name) {
+    if (inherited_ == ast::EntityId::none) return std::string(name);
+    const std::size_t before = candidates_.size();
+    auto base = type(const_cast<ast::Interners&>(in_).intern_type(ast::TClass{inherited_}));
+    if (!base) return base;
+    if (compatibility_ == ast::Compatibility::clang && candidates_.size() > before) candidates_.pop_back();
+    return std::string(name) + *base;
+  }
 };
 
 // Itanium §5.1.5.1 <operator-name>: the code of `operator<op>` taking `arity` operands.
@@ -2142,8 +2172,9 @@ std::expected<std::string, std::string> mangled_function(const ast::Interners& i
                                                          ast::EntityId scope, bool special, const FunctionNames& functions,
                                                          const ObjectNames& objects, ast::Compatibility compatibility,
                                                          const ast::Target& target, const ast::WrittenConstraint& trailing,
-                                                         bool explicit_object) {
+                                                         bool explicit_object, ast::EntityId inherited) {
   Mangler m(in, classes, functions, objects, compatibility, target);
+  m.inherited_ = inherited;
   auto e = m.encoding(name, type, scope, special, false, trailing, explicit_object);
   if (!e) return e;
   return "_Z" + *e;
@@ -2153,8 +2184,9 @@ std::expected<std::string, std::string> mangled_specialization(const ast::Intern
                                                                const TemplateSpec& spec, const ClassNames& classes,
                                                                ast::EntityId scope, bool special, const FunctionNames& functions,
                                                                const ObjectNames& objects, ast::Compatibility compatibility,
-                                                               const ast::Target& target) {
+                                                               const ast::Target& target, ast::EntityId inherited) {
   Mangler m(in, classes, functions, objects, compatibility, target);
+  m.inherited_ = inherited;
   auto e = m.specialization_encoding(name, spec, scope, special);
   if (!e) return e;
   return "_Z" + *e;
@@ -2166,10 +2198,12 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
                                                     bool special, const TemplateSpec* spec, bool leading_underscore,
                                                     const FunctionNames& functions, const ObjectNames& objects,
                                                     ast::Compatibility compatibility, const ast::Target& target,
-                                                    const ast::WrittenConstraint& trailing, bool explicit_object) {
+                                                    const ast::WrittenConstraint& trailing, bool explicit_object,
+                                                    ast::EntityId inherited) {
   const std::string prefix = leading_underscore ? "_" : "";
   if (spec) {
-    auto m = mangled_specialization(in, name, *spec, classes, scope, special, functions, objects, compatibility, target);
+    auto m = mangled_specialization(in, name, *spec, classes, scope, special, functions, objects, compatibility, target,
+                                    inherited);
     if (!m) return m;
     return prefix + *m;
   }
@@ -2184,7 +2218,7 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
   if (!is_function || (name == "main" && scope == ast::EntityId::none) || lang == ast::LangLinkage::c)
     return prefix + std::string(name);
   auto m = mangled_function(in, name, type, classes, scope, special, functions, objects, compatibility, target, trailing,
-                            explicit_object);
+                            explicit_object, inherited);
   if (!m) return m;
   return prefix + *m;
 }

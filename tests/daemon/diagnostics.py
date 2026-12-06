@@ -57,6 +57,39 @@ using One = fx::set<fx::at_most<Send, 1>>;
 }
 '''
 POLICY_BUDGET_LOOP = POLICY_BUDGET.replace('  send(n);\n', '  while (n-- > 0) send(n);\n')
+POLICY_BUDGET_CONTROL_CASES = (
+    ('switch', '  switch (n) { case 0: return send(n); }', 2, 'express the selection with if and else'),
+    ('goto', '  if (n) goto done;', 9, 'use conditionals, loops, or early returns'),
+)
+
+
+def budget_control_source(statement, keyword):
+    remainder = '  send(n);\ndone:\n  return 0;' if keyword == 'goto' else '  return 0;'
+    return POLICY_BUDGET.replace('  send(n);\n  return send(n);', statement + '\n' + remainder)
+
+
+def budget_control_reports():
+    return tuple(
+        (budget_control_source(statement, keyword), f"cannot verify that limit through '{keyword}'",
+         f'budget.cpp:7:{column + 1}', (f'7 | {statement}',), help_text, '^' + '~' * (len(keyword) - 1))
+        for keyword, statement, column, help_text in POLICY_BUDGET_CONTROL_CASES
+    )
+
+
+POLICY_BUDGET_UNCAPPED_DECLARATION = '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+struct Send;
+using One = fx::set<fx::at_most<Send, 1>>;
+using Unbounded = fx::set<Send>;
+[[=fx::trusted_contract<Unbounded>{}]] int send(int) noexcept;
+'''
+POLICY_BUDGET_UNCAPPED_CALL = '''\
+#include "uncapped.hpp"
+[[=fx::contract<One>{}]] int run(int n) noexcept {
+  return send(n);
+}
+'''
 
 
 def terminal(env, args, *, front='cxx', **variables):
@@ -352,6 +385,96 @@ def instantiation_paths(env):
     assert deep.count('required here') == 5 and '2 intermediate instantiation sites omitted' in deep, deep
     assert 'return f5(Request{})' in deep and 'leaf<' in deep, deep
 
+    member_source = ('struct Mailbox {\n  template<class T> int send(T value) { return value.count(); }\n};\n'
+                     'template<class T> int send_all(T value) { return Mailbox{}.send(value); }\n')
+    member_call = 'int run() { return send_all(Request{}); }\n'
+    written_member = 'Mailbox{}.send(value)'
+    member_column = member_source.splitlines()[3].index(written_member)
+    member_underline = '    | ' + ' ' * member_column + '^' + '~' * (len(written_member) - 1) + '\n'
+    for blank in ('', '\n'):
+        header.write_text(blank + member_source)
+        member = report(prefix + blank + member_call)
+        member_line = 4 + len(blank)
+        outer_line = 3 + len(blank)
+        assert member.count(': error:') == 1 and member.count('required here') == 2, member
+        assert 'Mailbox::send<::Request>' in member and 'send_all<::Request>' in member, member
+        assert f'template.hpp:{member_line}:{member_column + 1}: note:' in member and member_underline in member, member
+        assert f'instantiate.cpp:{outer_line}:' in member and 'send_all(Request{})' in member, member
+        assert '[temp.inst]' in member, member
+
+    traced = env.cxx(['--trace-engine=json', '-ffreestanding', '-fsyntax-only', source.name], env.scope, env.cold)
+    events = [json.loads(line) for line in traced[2].splitlines()]
+    assert any('Mailbox{}.send(value)' in e.get('errors', '') and 'send_all(Request{})' in e.get('errors', '')
+               for e in events if e.get('kind') == 'TuFront'), events
+
+    editor = Editor(env, env.scope.resolve())
+    # An editor's names: the scope resolved, as macOS's /var is /private/var.
+    opened_header, opened_source = header.resolve(), source.resolve()
+    header_uri = opened_header.as_uri()
+    source_uri = opened_source.as_uri()
+    editor.open(opened_header, member_source)
+    editor.open(opened_source, prefix + member_call)
+
+    def editor_member(header_line, outer_line):
+        def current(message):
+            if message.get('method') != 'textDocument/publishDiagnostics' or message['params']['uri'] != header_uri:
+                return False
+            for diagnostic in message['params']['diagnostics']:
+                related = diagnostic.get('relatedInformation', [])
+                if related and related[-1]['location']['range']['start']['line'] == outer_line:
+                    return True
+            return False
+
+        published = editor.wait(current, 'member-template instantiation with both written calls')
+        [diagnostic] = published['params']['diagnostics']
+        assert "no member named 'count'" in diagnostic['message'], diagnostic
+        first, second = diagnostic['relatedInformation']
+        for note, uri, line, column, width in (
+            (first, header_uri, header_line, member_column, len(written_member)),
+            (second, source_uri, outer_line, member_call.index('send_all'), len('send_all(Request{})')),
+        ):
+            assert note['location'] == {'uri': uri, 'range': {
+                'start': {'line': line, 'character': column},
+                'end': {'line': line, 'character': column + width},
+            }}, diagnostic
+
+    editor_member(3, 2)
+    editor.change(opened_header, '\n' + member_source, 2)
+    editor.change(opened_source, prefix + '\n' + member_call, 2)
+    editor_member(4, 3)
+    assert editor.finish() == 0
+
+    address = report('template<class T> int leaf(T value) { return value.count(); }\n'
+                     'template<class T> int dispatch(T value) {\n  auto call = &leaf<T>;\n  return call(value);\n}\n'
+                     'struct Request {};\nint run() { return dispatch(Request{}); }\n')
+    assert address.count('required here') == 1 and 'dispatch<::Request>' in address, address
+    assert 'instantiate.cpp:7:' in address and 'dispatch(Request{})' in address and '[temp.inst]' in address, address
+
+    header.write_text('template<class T> int leaf(T value) { return value.count(); }\n'
+                      'template<class T> int dispatch(T value) {\n  auto call = &leaf<T>;\n  return call(value);\n}\n'
+                      'struct Request {};\nint first() { return dispatch(Request{}); }\n')
+    split = report('#include "template.hpp"\nint second() { return leaf(Request{}); }\n')
+    assert split.count(': error:') == 1 and split.count('required here') == 1, split
+    assert 'instantiate.cpp:2:' in split and 'return leaf(Request{});' in split and 'leaf<::Request>' in split, split
+    assert 'dispatch<::Request>' not in split, split
+
+    unevaluated = report('struct Request {};\nint run() {\n'
+                         '  auto action = [](auto value) -> int { return value.count(); };\n'
+                         '  using Result = decltype(action(Request{}));\n'
+                         '  return action(Request{});\n}\n')
+    assert unevaluated.count('required here') == 1 and 'instantiate.cpp:5:' in unevaluated, unevaluated
+    assert 'instantiate.cpp:4:' not in unevaluated, unevaluated
+
+    nested_unevaluated = report('struct Request {};\n'
+                                'template<class T> int run(T value) {\n'
+                                '  auto action = [](auto x) -> int { return x.count(); };\n'
+                                '  using Result = decltype(action(value));\n'
+                                '  return action(value);\n}\n'
+                                'int outer() { return run(Request{}); }\n')
+    assert nested_unevaluated.count('required here') == 2, nested_unevaluated
+    assert 'instantiate.cpp:5:' in nested_unevaluated and 'instantiate.cpp:7:' in nested_unevaluated, nested_unevaluated
+    assert 'instantiate.cpp:4:' not in nested_unevaluated, nested_unevaluated
+
 
 def editor_snapshot(env):
     scope = env.scope.resolve()
@@ -537,14 +660,15 @@ def policy_budget(env):
         'directory': str(scope), 'file': unit.name,
         'arguments': ['c++', *flags, '-c', unit.name, '-o', 'budget.o'],
     }]))
-    for source, headline, location, evidence, help_text in (
+    arithmetic_cases = (
         (POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10',
          ('8 |   return send(n);', 'budget.cpp:7:3: note: this call may use the effect up to 1 time'),
-         'reduce the effect uses along the path'),
+         'reduce the effect uses along the path', '^~~~~~~'),
         (POLICY_BUDGET_LOOP, 'cannot establish a finite usage bound', 'budget.cpp:7:19',
          ('7 |   while (n-- > 0) send(n);',),
-         'bound the number of effect uses on each path, including calls in loops'),
-    ):
+         'bound the number of effect uses on each path, including calls in loops', '^~~~~~~'),
+    )
+    for source, headline, location, evidence, help_text, underline in (*arithmetic_cases, *budget_control_reports()):
         unit.write_text(source)
         args = ['--trace-engine=json', '-fsyntax-only', *flags, unit.name]
         reports = []
@@ -558,11 +682,13 @@ def policy_budget(env):
         report = reports[0]
         assert all(result == report for result in reports), reports
         assert report.startswith(f'{location}: error: contract allows at most 1 use') and headline in report, report
-        assert all(detail in report for detail in evidence) and '^~~~~~~' in report, report
+        column = int(location.rsplit(':', 1)[1])
+        marker = f'    | {" " * (column - 1)}{underline}'
+        assert all(detail in report for detail in evidence) and marker in report.splitlines(), report
         assert 'budget.cpp:6:3: note: the limit comes from this effect contract' in report, report
         assert f'help: {help_text}' in report and '\x1b' not in report, report
         status, output = terminal(env, ['-fsyntax-only', *flags, unit.name])
-        assert status == 1 and b'\x1b[1;31merror' in output and b'\x1b[1;31m^~~~~~~' in output, output
+        assert status == 1 and b'\x1b[1;31merror' in output and b'\x1b[1;31m' + underline.encode() in output, output
         assert b'\x1b[1;36mnote' in output and b'\x1b[1;32mhelp' in output, output
         assert re.sub(rb'\x1b\[[0-9;]*m', b'', output).decode() == report, (output, report)
 
@@ -588,8 +714,19 @@ def policy_budget(env):
     assert unbounded['range'] == {'start': {'line': 6, 'character': 18}, 'end': {'line': 6, 'character': 25}}, unbounded
     [contract] = unbounded['relatedInformation']
     assert contract['location']['range']['start'] == {'line': 5, 'character': 2}, contract
-    editor.change(unit, POLICY_BUDGET.replace('  send(n);\n', ''), 3)
-    assert diagnostics(3) == []
+    for version, (keyword, statement, column, help_text) in enumerate(POLICY_BUDGET_CONTROL_CASES, 3):
+        editor.change(unit, budget_control_source(statement, keyword), version)
+        [blocked] = diagnostics(version)
+        assert blocked['code'] == 'policy.effect_budget', blocked
+        assert f"cannot verify that limit through '{keyword}'" in blocked['message'] and help_text in blocked['message'], blocked
+        assert blocked['range'] == {'start': {'line': 6, 'character': column},
+                                    'end': {'line': 6, 'character': column + len(keyword)}}, blocked
+        [note] = blocked['relatedInformation']
+        assert note['location']['uri'] == unit.as_uri(), note
+        assert note['location']['range']['start'] == {'line': 5, 'character': 2}, note
+        assert 'the limit comes from this effect contract' in note['message'], note
+    editor.change(unit, POLICY_BUDGET.replace('  send(n);\n', ''), 5)
+    assert diagnostics(5) == []
     assert editor.finish() == 0
 
 
@@ -671,20 +808,8 @@ def policy_budget_missing_limit(env):
     scope = env.scope.resolve()
     unit = scope / 'missing-limit.cpp'
     header = scope / 'uncapped.hpp'
-    declaration = '''\
-#include <ycxx/effects.hpp>
-namespace fx = ycxx::effects;
-struct Send;
-using One = fx::set<fx::at_most<Send, 1>>;
-using Unbounded = fx::set<Send>;
-[[=fx::trusted_contract<Unbounded>{}]] int send(int) noexcept;
-'''
-    body = '''\
-#include "uncapped.hpp"
-[[=fx::contract<One>{}]] int run(int n) noexcept {
-  return send(n);
-}
-'''
+    declaration = POLICY_BUDGET_UNCAPPED_DECLARATION
+    body = POLICY_BUDGET_UNCAPPED_CALL
     unit.write_text(body)
     flags = ['-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
     (scope / 'compile_commands.json').write_text(json.dumps([{

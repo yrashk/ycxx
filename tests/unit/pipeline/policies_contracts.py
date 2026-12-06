@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import platform
+import re
 import resource
 import signal
 import subprocess
@@ -1147,6 +1148,35 @@ with tempfile.TemporaryDirectory() as directory:
         assert b"__ycxx_policy.1.need." in contents
         incomplete.write_bytes(contents.replace(b"__ycxx_policy.1.need.", b"__ycxx_otherx.1.need.", 1))
 
+        weak_source = observer_source.replace("[[=own::operation::verified_observes]] ",
+            "[[gnu::weak]] [[=own::operation::verified_observes]] ")
+        weak_object = compile_object(write("checked_weak_observer.cpp", mode.read_text() + weak_source))
+        extra_providers = tuple(compile_object(write(f"extra_observer_{index}.cpp", checked_observer.read_text()))
+                                for index in range(1, 5))
+        competing_providers = (observer_object, stale_object, *extra_providers)
+
+        paired_source = checked_observer.read_text() + """\
+            namespace checkout {
+            [[=own::operation::verified_observes]] void another(const Ticket&) noexcept {}
+            }
+        """
+        paired_object = compile_object(write("paired_observers.cpp", paired_source))
+        intact = checked_link((caller_object, paired_object, *other_objects), native)
+        assert intact.returncode == 0 and not intact.stderr, intact
+        assert subprocess.run([native], timeout=10).returncode == 0
+
+        # Swap the equal-length names in two valid ELF records so each points at the other function.
+        symbols = (b"_ZN8checkout7inspectERKNS_6TicketE", b"_ZN8checkout7anotherERKNS_6TicketE")
+        assert len(symbols[0]) == len(symbols[1])
+        contents = paired_object.read_bytes()
+        detached = bytearray(contents)
+        for symbol, replacement in zip(symbols, reversed(symbols)):
+            [record] = re.finditer(rb"__ycxx_policy\.1\.have\.[0-9a-f]{32}\.(" + symbol + rb")\x00", contents)
+            begin, end = record.span(1)
+            detached[begin:end] = replacement
+        detached_object = root / "detached_observer.o"
+        detached_object.write_bytes(detached)
+
         forward_run = checked_link((caller_object, forwarding_object, leaf_object, *other_objects), native)
         assert forward_run.returncode == 0, forward_run.stderr
         assert subprocess.run([native], timeout=10).returncode == 0
@@ -1166,6 +1196,13 @@ with tempfile.TemporaryDirectory() as directory:
              "requires one strong definition", (f"'{observer_object.name}' defines the symbol as strong",
                                                  f"'{stale_object.name}' defines the symbol as strong"),
              "link exactly one object that provides a strong definition with a matching checked contract"),
+            ((caller_object, weak_object, *other_objects), caller_object.name, "requires one strong definition",
+             (f"'{weak_object.name}' defines the symbol as weak",),
+             "link exactly one object that provides a strong definition with a matching checked contract"),
+            ((caller_object, *competing_providers, *other_objects), caller_object.name, "requires one strong definition",
+             (*(f"'{obj.name}' defines the symbol as strong" for obj in competing_providers[:4]),
+              "2 further definitions were found"),
+             "link exactly one object that provides a strong definition with a matching checked contract"),
             ((caller_object, covered_without_proof, *other_objects), caller_object.name, "has no matching guarantee",
              (f"'{covered_without_proof.name}' defines the symbol without a guarantee",),
              "verify the definition against the required contract and rebuild its object with -fcheck-policies"),
@@ -1175,12 +1212,17 @@ with tempfile.TemporaryDirectory() as directory:
             ((caller_object, stale_object, *other_objects), caller_object.name, "has no matching guarantee",
              (f"the checked signature or contract in '{stale_object.name}' differs",),
              "use the same declaration and policy contract in both inputs and rebuild them"),
+            ((caller_object, detached_object, *other_objects), caller_object.name, "has no matching guarantee",
+             (f"the guarantee in '{detached_object.name}' points at a different function location",),
+             f"recompile '{detached_object.name}' from source with -fcheck-policies"),
         ):
             rejected = checked_link(inputs, rejected_output)
             assert rejected.returncode == 1 and not rejected.stdout and not rejected_output.exists(), rejected
             headline = rejected.stderr.splitlines()[0]
             assert headline.startswith(f"ycxx: error: {origin}: ") and cause in headline, rejected.stderr
-            assert all(f"note: {note}" in rejected.stderr for note in notes), rejected.stderr
+            actual_notes = [line.removeprefix("note: ") for line in rejected.stderr.splitlines() if line.startswith("note: ")]
+            assert len(actual_notes) == len(notes), rejected.stderr
+            assert all(actual.startswith(expected) for actual, expected in zip(actual_notes, notes)), rejected.stderr
             assert f"help: {help_text}" in rejected.stderr, rejected.stderr
             traced = checked_link(inputs, rejected_output, flags=("--trace-engine=json",))
             assert traced.returncode == 1 and not traced.stdout and not rejected_output.exists(), traced
