@@ -28,6 +28,11 @@ struct Defaulted {
 constexpr Defaulted defaulted;
 static_assert(defaulted.k() == 2);
 
+struct Constructed {
+  int x;
+  constexpr Constructed() : x(11) {}
+};
+
 int main() {
   ignore = 42;
   constexpr Ignore local;
@@ -35,5 +40,7 @@ int main() {
   constexpr Inner local_inner;
   static_assert(local_inner.x == 3);
   static constexpr Defaulted local_defaulted;
-  return local.k() + local_inner.x + local_defaulted.k() + outer.sum() == 17 ? 0 : 1;
+  constexpr Constructed local_constructed;
+  static_assert(local_constructed.x == 11);
+  return local.k() + local_inner.x + local_defaulted.k() + outer.sum() == 17 && local_constructed.x == 11 ? 0 : 1;
 }

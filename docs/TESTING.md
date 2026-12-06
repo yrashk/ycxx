@@ -226,6 +226,11 @@ or reject test with any warning marker must get warnings exactly at its warning 
   file lists the units and reports their one shared result. List a sibling `.h` with
   `@include` for a textual header or `@header` for a user header unit built before its importer.
   Textual headers are checked through their including source file.
+- `DRAFT-DIAGNOSTICS: importer.cpp provider.cpp` assigns the provider's `//! error` markers
+  to the importer's compile step in an ordered reject test. Both files must be listed as
+  `DRAFT-UNIT`s, with the provider first. The diagnostics must name the provider's original
+  source locations. A generated case can set `diagnostics_from = [2]` on the reporting unit
+  to use markers from the second translation unit in its ordered list.
 - Proposal tests: with `FLAGS: -fproposal=<list>`, an oracle compiles the output of
   `ycxx rewrite --keep-lines` (which keeps lines and names the test in `#line` directives) with
   `-I` the support headers, and GCC also gets `-freflection` (docs/design/p2688-match.md).

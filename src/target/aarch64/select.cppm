@@ -473,6 +473,7 @@ class Selector {
         return;
       }
       case l2::Op::ret: ret(n); return;
+      case l2::Op::tail_call_ind: tail_call(n); return;
       case l2::Op::va_start: va_start(n); return;
       case l2::Op::atomic_load:
       case l2::Op::atomic_store:
@@ -598,6 +599,16 @@ class Selector {
       emit(mov(MOp::preg(result_regs(t)[i++]), MOp::vreg(vreg(ops[r]))));
     }
     emit({Form::RETp, true, 3, 0, {}});
+  }
+
+  // A tail call of a `void(void*)` function (coroutine symmetric transfer): the argument in x0,
+  // the callee in x17, which neither the slot allocator nor frame layout uses (`abi.cppm`); then
+  // the epilogue and `br x17`.
+  void tail_call(NodeId n) {
+    auto ops = f_.operands_of(n);
+    emit(mov(MOp::preg(R::x0), MOp::vreg(vreg(ops[2]))));
+    emit(mov(MOp::preg(R::x17), MOp::vreg(vreg(ops[1]))));
+    emit({Form::TAILp, true, 3, 0, {}});
   }
 
   // --- Matching --------------------------------------------------------------------------------

@@ -93,9 +93,7 @@ struct Build {
       for (const Message& m : u.messages) m.append_trace_error(out, tracer);
       for (const Message& m : u.errors) m.append_trace_error(out, tracer);
     }
-    if (v.linked) {
-      for (const std::string& e : v.linked->errors) out += e + "\n";
-    }
+    if (v.linked) out += Link::errors(*v.linked);
     return out;
   }
 };
@@ -492,10 +490,17 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
     });
     policies = co_await cx.par_map<CheckPolicies>(units);
     std::size_t j = 0;
+    bool reported_unsupported_mode = false;
     for (UnitBuilt& u : out.units) {
       if (!u.readable || u.front_failed) continue;
       const auto& messages = policies[j++].get().messages;
-      u.messages.append_range(messages);
+      for (const Message& message : messages) {
+        if (message.code != unsupported_effect_link_code) u.messages.push_back(message);
+        else if (!std::exchange(reported_unsupported_mode, true)) {
+          // The mode applies to the whole link. CheckPolicies only sees the verification status.
+          u.messages.push_back(unsupported_policy_link_diagnostic(cx.fetch<ProgramIn>(k.program)));
+        }
+      }
       u.front_failed = !messages.empty();
       all = all && !u.front_failed;
     }

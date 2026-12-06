@@ -24,6 +24,8 @@ static_assert(choose(0) == 2);
 """
 AMBIGUOUS = 'void choose(int, long);\nvoid choose(long, int);\nvoid f() { choose(0, 0); }\n'
 SYNTAX = "auto tag() { return 'az'; }\nstruct Record { int value; }\n"
+MISSING_CLASS_SEMICOLON = 'struct Record { int value; }\n'
+MISSING_MACRO_SEMICOLON = '#define RECORD struct Record { int value; }\nRECORD\n'
 POLICIES_INCLUDE = Path(__file__).resolve().parents[2] / 'packages' / 'ycxx-policies' / 'include'
 POLICY_BUDGET = '''\
 #include <ycxx/effects.hpp>
@@ -100,6 +102,11 @@ def command_line(env):
     (env.scope / 'fixed.cpp').write_text(SYNTAX[:-1] + ';\n')
     assert compile_file('fixed.cpp', '-Wno-multichar', status=0) == b''
 
+    (env.scope / 'macro-semicolon.cpp').write_text(MISSING_MACRO_SEMICOLON)
+    macro = compile_file('macro-semicolon.cpp')
+    assert b"macro-semicolon.cpp:2:1: error: expected ';'" in macro and b'2 | RECORD\n    | ^~~~~~' in macro, macro
+    assert b'help: insert' not in macro and b'[dcl.pre]' in macro, macro
+
     flags = ('-ffreestanding', '-fsyntax-only', 'syntax.cpp')
     status, colored = terminal(env, flags)
     assert status == 1 and b'\x1b[1;33mwarning' in colored and b'\x1b[1;31m^' in colored, colored
@@ -124,6 +131,110 @@ def command_line(env):
     details = [r['errors'] for r in records if r.get('kind') == 'TuFront' and 'errors' in r]
     assert details and 'Number<Point>' in details[0] and '^~~~~' in details[0], details
     assert '\x1b' not in details[0], details
+
+
+def class_semicolon_trace(env):
+    source = MISSING_CLASS_SEMICOLON.rstrip('\n')
+    brace = len(source)
+    examples = (
+        ('missing-semicolon.cpp', MISSING_CLASS_SEMICOLON,
+         f"missing-semicolon.cpp:1:{brace}: error: expected ';'\n"
+         f"  1 | {source}\n"
+         f"    | {' ' * (brace - 1)}^\n"
+         f"help: insert ';' at missing-semicolon.cpp:1:{brace + 1}\n"),
+        ('generated-semicolon.cpp', MISSING_MACRO_SEMICOLON,
+         "generated-semicolon.cpp:2:1: error: expected ';'\n"
+         "  2 | RECORD\n"
+         "    | ^~~~~~\n"),
+    )
+    clause = "see: C++ working draft [dcl.pre] (https://eel.is/c++draft/dcl.pre)\n"
+    for name, text, detail in examples:
+        unit = env.scope / name
+        unit.write_text(text)
+        before = detail + clause
+        args = ['--trace-engine=json', '-ffreestanding', '-fsyntax-only', name]
+        for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+            status, _, stderr = env.cxx(args, env.scope, execution)
+            records = [json.loads(line) for line in stderr.splitlines()]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and final == {'exit_status': 1, 'diagnostics': before}, final
+            [build] = [event for event in records if event.get('kind') == 'Build']
+            assert build['outcome'] == outcome and build['errors'] == before, build
+            if outcome == 'executed':
+                assert any(event.get('kind') == 'TuFront' and event.get('errors') == before for event in records), records
+
+        unit.write_text(text.rstrip('\n') + ';\n')
+        status, _, stderr = env.cxx(args, env.scope, env.daemon)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [final] = [record for record in records if 'exit_status' in record]
+        assert status == 0 and final == {'exit_status': 0, 'diagnostics': ''}, final
+
+
+def driver_invocations(env):
+    scope = env.scope
+    (scope / 'driver.cpp').write_text('int main() { return 0; }\n')
+    target = '--target=x86_64-pc-linux-gnu'
+
+    def rejected(*args):
+        cold = env.cxx([target, *args], scope, env.cold)
+        resident = env.cxx([target, *args], scope, env.daemon)
+        assert cold == resident and cold[0] == 1 and not cold[1], (args, cold, resident)
+        return cold[2]
+
+    for flags, message in (
+        (('-MF', 'deps.d'), b"'-MF' requires '-MD'"),
+        (('-MTdecorated',), b"'-MT' requires '-MD'"),
+        (('-MFdeps.d', '-MT', 'decorated'), b"'-MF' and '-MT' require '-MD'"),
+    ):
+        report = rejected('-fsyntax-only', *flags, 'driver.cpp')
+        assert report.startswith(b'ycxx: error: ' + message + b'\n'), report
+        assert b"help: generate dependencies by compiling one source with '-c -MD'" in report, report
+    assert not (scope / 'deps.d').exists()
+    report = rejected('-E', '-MD', '-MF', 'deps.d', 'driver.cpp')
+    assert report.startswith(b"ycxx: error: '-MD' requires an object-producing '-c' invocation\n"), report
+    assert b"help: compile a source with '-c'" in report and b'remove the dependency-file options' in report, report
+    report = rejected('-fsyntax-only', 'driver.cpp', '-o')
+    assert b"argument to '-o' is missing\nhelp: supply the output file path" in report, report
+    report = rejected('-dynamiclib', 'driver.cpp')
+    assert b"'-dynamiclib' requires an arm64 Darwin link" in report, report
+    assert b"note: this invocation targets 'x86_64-pc-linux-gnu'" in report and b'help:' in report, report
+    report = rejected('--target=arm64-apple-darwin', '-dynamiclib', 'driver.cpp')
+    assert report.startswith(b"ycxx: error: '-dynamiclib' requires '-nostdlib'\n"), report
+    report = rejected('--target=arm64-apple-darwin', '-dynamiclib', '-nostdlib', '-fno-pic', 'driver.cpp')
+    assert report.startswith(b"ycxx: error: '-dynamiclib' source compilation requires '-fPIC' or '-fpic'\n"), report
+    report = rejected('--target=invalid-triple', '-fsyntax-only', 'driver.cpp')
+    assert b"unsupported target 'invalid-triple'\nhelp:" in report and b'arm64-apple-darwin' in report, report
+
+    flags = (target, '-fsyntax-only', '-fcheck-policy', 'driver.cpp')
+    headline = b"ycxx: error: unsupported option '-fcheck-policy'\n"
+    help_text = b"use '-fcheck-policies' to enable YCXX policy checks"
+    text = headline + b'help: ' + help_text + b'\n'
+    assert rejected(*flags[1:], '-also-unknown') == text
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
+    assert terminal(env, [*flags, '-fdiagnostics-color=never']) == (1, text)
+    assert terminal(env, [*flags, '-fdiagnostics-plain-output']) == (1, headline)
+    # The last token is the name requested by '-o', even on an already rejected invocation.
+    status, color_operand = terminal(env, [*flags, '-o', '-fdiagnostics-color=never'])
+    assert status == 1 and color_operand == colored, color_operand
+    (scope / 'flags.rsp').write_text('-fcheck-policy -fdiagnostics-plain-output')
+    assert rejected('-fsyntax-only', '@flags.rsp', 'driver.cpp') == headline
+
+    for mode in (env.cold, env.daemon):
+        status, stdout, stderr = env.cxx(['--trace-engine=json', *flags, '-o', '-dumpmachine'], scope, mode)
+        assert status == 1 and not stdout, (status, stdout, stderr)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [event] = [record for record in records if record.get('kind') == 'Invocation']
+        assert event['outcome'] == 'failed' and event['errors'] == text.decode() and 'span' not in event, event
+        [result] = [record for record in records if 'exit_status' in record]
+        assert result == {'exit_status': 1, 'diagnostics': text.decode()}, result
+        assert records[-1]['summary']['executed'] == 0, records[-1]
+
+    accepted = env.cxx([target, '-fsyntax-only', '-fcheck-policies', 'driver.cpp'], scope, env.cold)
+    assert accepted == (0, b'', b''), accepted
+    accepted = env.cxx([target, '-c', '-MD', '-MF', 'deps.d', '-o', 'driver.o', 'driver.cpp'], scope, env.cold)
+    assert accepted == (0, b'', b'') and (scope / 'driver.o').is_file(), accepted
+    assert 'driver.cpp' in (scope / 'deps.d').read_text()
 
 
 def instantiation_paths(env):
@@ -201,6 +312,53 @@ def editor_snapshot(env):
     assert editor.finish() == 0
 
 
+def editor_multicharacter_literal(env):
+    scope = env.scope.resolve()
+    source = "auto tag() { /* 🌱 */ return 'az'; }\n"
+    cases = (
+        ('warning.cpp', [], 2),
+        ('promoted.cpp', ['-Werror'], 1),
+        ('suppressed.cpp', ['-Werror', '-Wno-multichar'], None),
+    )
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, '-c', name]}
+        for name, flags, _ in cases
+    ]))
+    editor = Editor(env, scope)
+
+    def diagnostics(unit, version):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             'multicharacter literal diagnostics')
+        assert report is not None
+        return report['params']['diagnostics']
+
+    start = len(source[:source.index("'az'")].encode('utf-16-le')) // 2
+    for name, _, severity in cases:
+        unit = scope / name
+        unit.write_text(source, encoding='utf-8')
+        editor.open(unit, source)
+        published = diagnostics(unit, 1)
+        if severity is None:
+            assert published == [], published
+            continue
+        [warning] = published
+        assert warning['code'] == 'lex.multichar' and warning['severity'] == severity, warning
+        assert warning['range'] == {
+            'start': {'line': 0, 'character': start},
+            'end': {'line': 0, 'character': start + len("'az'")},
+        }, warning
+        assert warning['codeDescription']['href'].endswith('/lex.ccon'), warning
+        assert 'multicharacter literal has an implementation-defined value' in warning['message'], warning
+        assert 'help: use a string literal for text' in warning['message'], warning
+        assert '\x1b' not in warning['message'], warning
+
+    unit = scope / 'warning.cpp'
+    editor.change(unit, source.replace("'az'", "'a'"), 2)
+    assert diagnostics(unit, 2) == []
+    assert editor.finish() == 0
+
+
 def policy_budget(env):
     scope = env.scope.resolve()
     unit = scope / 'budget.cpp'
@@ -226,6 +384,69 @@ def policy_budget(env):
     assert [note['location']['range']['start']['line'] for note in diagnostic['relatedInformation']] == [5, 6], diagnostic
     editor.change(unit, POLICY_BUDGET.replace('  send(n);\n', ''), 2)
     assert editor.diagnostics(unit, 2, 'effect budget after removing the extra call') == []
+    assert editor.finish() == 0
+
+
+def policy_budget_missing_limit(env):
+    scope = env.scope.resolve()
+    unit = scope / 'missing-limit.cpp'
+    header = scope / 'uncapped.hpp'
+    declaration = '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+struct Send;
+using One = fx::set<fx::at_most<Send, 1>>;
+using Unbounded = fx::set<Send>;
+[[=fx::trusted_contract<Unbounded>{}]] int send(int) noexcept;
+'''
+    body = '''\
+#include "uncapped.hpp"
+[[=fx::contract<One>{}]] int run(int n) noexcept {
+  return send(n);
+}
+'''
+    unit.write_text(body)
+    flags = ['-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name,
+        'arguments': ['c++', *flags, '-c', unit.name, '-o', 'missing-limit.o'],
+    }]))
+    header_line = declaration.count('\n')
+    for blank_lines in (0, 2):
+        header.write_text('\n' * blank_lines + declaration)
+        args = ['--trace-engine=json', '-fsyntax-only', *flags, unit.name]
+        details = []
+        for mode in (env.cold, env.daemon):
+            status, _, stderr = env.cxx(args, scope, mode)
+            assert status == 1, stderr
+            [origin] = [event for event in map(json.loads, stderr.splitlines())
+                        if event.get('kind') == 'Build' and event.get('errors')]
+            details.append(origin['errors'])
+        cold, resident = details
+        assert cold == resident, details
+        assert 'missing-limit.cpp:3:10: error:' in cold and '^~~~~~~' in cold, cold
+        assert f'uncapped.hpp:{header_line + blank_lines}:3: note:' in cold, cold
+        assert '\x1b' not in cold, cold
+
+    editor = Editor(env, scope)
+    editor.open(header, declaration)
+    editor.open(unit, body)
+
+    def diagnostic(version, callee_line):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             'effect budget diagnostic with a related callee contract')
+        [finding] = report['params']['diagnostics']
+        assert finding['code'] == 'policy.effect_budget' and "'send' declares no limit" in finding['message'], finding
+        assert finding['range'] == {'start': {'line': 2, 'character': 9}, 'end': {'line': 2, 'character': 16}}, finding
+        caller, callee = [note['location'] for note in finding['relatedInformation']]
+        assert caller['uri'] == unit.as_uri() and caller['range']['start'] == {'line': 1, 'character': 2}, caller
+        assert callee['uri'] == header.as_uri() and callee['range']['start'] == {'line': callee_line, 'character': 2}, callee
+
+    diagnostic(1, header_line - 1)
+    editor.change(header, '\n\n' + declaration, 2)
+    editor.change(unit, body + '\n', 2)
+    diagnostic(2, header_line + 1)
     assert editor.finish() == 0
 
 
@@ -278,8 +499,10 @@ def editor_quick_fix(env):
     assert diagnostics(3) == []
     assert actions(moved) == []
 
-    editor.change(unit, '#define RECORD struct Record { int value; }\nRECORD\n', 4)
+    editor.change(unit, MISSING_MACRO_SEMICOLON, 4)
     [macro] = diagnostics(4)
+    assert macro['code'] == 'syntax.missing_class_semicolon' and macro['message'] == "expected ';'", macro
+    assert macro['range'] == {'start': {'line': 1, 'character': 0}, 'end': {'line': 1, 'character': 6}}, macro
     assert actions(macro) == []
 
     # The real path's unsaved text wins in the shared overlay. Its edit cannot target the
@@ -318,15 +541,19 @@ def main():
     try:
         for name, source in (('number.hpp', HEADER), ('call.cpp', CALL), ('fallback.cpp', FALLBACK),
                              ('ambiguous.cpp', AMBIGUOUS), ('syntax.cpp', SYNTAX)):
-            (env.scope / name).write_text(source)
+            (env.scope / name).write_text(source, encoding='utf-8')
         if sys.argv[2:] == ['instantiations']:
             instantiation_paths(env)
         else:
             command_line(env)
+            class_semicolon_trace(env)
+            driver_invocations(env)
             editor_snapshot(env)
             instantiation_paths(env)
             editor_quick_fix(env)
             policy_budget(env)
+            editor_multicharacter_literal(env)
+            policy_budget_missing_limit(env)
     finally:
         env.close()
 

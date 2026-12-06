@@ -645,6 +645,7 @@ coverage_tests = [
   'own/static-locals/dtor-order.run.cpp',
   'own/static-locals/inline.run.cpp',
   'own/static-locals/mixed.run.cpp',
+  'own/static-locals/constexpr-static-address.run.cpp',
 ]
 probe = '''
 int calls = 0;
@@ -652,7 +653,7 @@ int init() { return ++calls; }
 int get() { static int v = init(); return v; }
 int main() { get(); return (get() == 1 && calls == 1) ? 0 : 1; }
 '''
-issues = [124, 372]
+issues = [124, 372, 374]
 note = "inline functions' statics are per unit; the guard is always called"
 
 [[feature]]
@@ -690,6 +691,13 @@ thread_local int t = 3;
 int main() { return t == 3 ? 0 : 1; }
 '''
 issues = [292, 73]
+coverage_tests = [
+  'own/thread-local/namespace-initialization.run.cpp',
+  'own/thread-local/block-initialization.run.cpp',
+  'own/thread-local/static-member.run.cpp',
+  'own/thread-local/extern-redeclaration.run.cpp',
+]
+note = 'Source declarations are rejected before thread storage is lowered. Cases cover namespace and block initialization, static data members, and extern redeclarations.'
 
 [[feature]]
 id = 'basic-new-delete'
@@ -810,7 +818,15 @@ group = 'expr'
 clauses = ['expr.dynamic.cast', 'expr.typeid']
 std = 'C++98'
 detect = '\b(?:dynamic_cast|typeid)\b'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/rtti/dynamic-pointer-upcast.run.cpp',
+  'own/rtti/dynamic-reference-upcast.run.cpp',
+  'own/rtti/dynamic-reference-upcast.reject.cpp',
+  'own/rtti/runtime-downcast.run.cpp',
+  'own/rtti/polymorphic-typeid.run.cpp',
+]
+note = 'Pointer and reference upcasts work for accessible unambiguous nonvirtual bases. Linux x86-64 supports some borrowed-pointer RTTI profiles. Standalone runtime downcasts and polymorphic typeid remain unsupported.'
 probe = '''
 struct B { virtual ~B() {} }; struct D : B {};
 int main() { D d; B* b = &d; return dynamic_cast<D*>(b) == &d ? 0 : 1; }
@@ -957,6 +973,9 @@ note = 'Closures can be called in declaration-scope static_assert conditions, no
 issues = [338]
 coverage_tests = [
   'own/lambda/sort-comparator.run.cpp',
+  'own/lambda/dependent-parameter-record-value.run.cpp',
+  'own/lambda/dependent-parameter-record-reference.reject.cpp',
+  'own/lambda/front-attributes.accept.cpp',
   'own/lambda/p2-capture-ref.run.cpp',
   'own/lambda/constexpr-record-copy-capture.accept.cpp',
                   'own/lambda-capture-consteval/returned-closure.run.cpp',
@@ -970,6 +989,8 @@ coverage_tests = [
   'own/default-args/member-lambda-capture.reject.cpp',
   'own/lambda/generic-parameter-forms.run.cpp',
   'own/explicit-object/lambda-call.run.cpp',
+  'own/consteval/if-consteval-template-closure/captured-lambda-reference.run.cpp',
+  'own/lambda/block-using-enum.run.cpp',
 ]
 probe = '''
 int main() { int k = 2; int s = 0; [&] { ++s; }(); return ([k](int x) { return x + k; }(1) == 3 && s == 1) ? 0 : 1; }
@@ -1055,9 +1076,10 @@ status = 'partial'
 coverage_tests = [
   'own/lambda/p3-template-lambda.run.cpp',
   'own/lambda/p3-template-explicit-args.run.cpp',
+  'own/lambda/p3-dependent-template-defaults.run.cpp',
   'own/lambda/p3-review-requires.run.cpp',
 ]
-note = 'not yet explicit template arguments or requires-clauses'
+note = 'Explicit call operators and dependent template defaults are covered. Generic lambda requires-clauses remain a gap.'
 issues = [347, 350]
 probe = '''
 int main() { auto f = []<class T>(T x) { return sizeof(T) + x; }; return f(0) == sizeof(int) ? 0 : 1; }
@@ -1141,7 +1163,8 @@ int main() { int s = 0; for (int i = 0; i < 5; ++i) { if (i == 3) continue; s +=
 '''
 status = 'partial'
 issues = [477]
-note = 'jumps past vacuously initialized locals work for objects with trivial destruction'
+note = 'Jumps past vacuously initialized locals work for objects with trivial destruction. A grouped class declarator can take a parenthesized initializer in a block.'
+coverage_tests = ['own/stmt/grouped-parenthesized-initializer.run.cpp']
 
 [[feature]]
 id = 'stmt-range-for'
@@ -1210,8 +1233,9 @@ clauses = ['dcl', 'dcl.pre', 'dcl.spec', 'dcl.spec.general', 'dcl.stc', 'dcl.fct
 std = 'C++98'
 core = true
 status = 'done'
-issues = [179, 180, 222, 433, 449]
-note = 'includes grouped function-pointer declarations with qualified names and nested pointer parameters'
+coverage_tests = ['own/declarators/functional-cast-multiplication.run.cpp']
+issues = [179, 180, 222, 433, 449, 1881]
+note = 'Includes grouped function-pointer declarations with qualified names and nested pointer parameters, and multiplication after a functional cast in a direct initializer.'
 probe = '''
 typedef unsigned long ul; const volatile int cv = 1; char s[] = "ab";
 int main() { ul x = cv; int* const p = nullptr; return (x == 1 && sizeof s == 3 && !p) ? 0 : 1; }
@@ -1470,8 +1494,9 @@ std = 'C++20'
 ftm = '__cpp_using_enum'
 detect = '\busing\s+enum\b'
 status = 'partial'
-issues = [157]
-note = 'in class scope'
+coverage_tests = ['own/lambda/block-using-enum.run.cpp']
+issues = [157, 1744]
+note = 'Class-scope imports and block-scope enumerator lookup in generic lambda specializations are covered. Qualified block-scope type lookup remains partial.'
 probe = '''
 enum class E { a, b };
 struct S { using enum E; };
@@ -1502,6 +1527,8 @@ clauses = ['namespace.def']
 std = 'C++11'
 detect = '\binline\s+namespace\b'
 status = 'done'
+coverage_tests = ['own/namespaces/inline-using-directive-templates.run.cpp']
+issues = [2373]
 probe = '''
 namespace lib { inline namespace v1 { int f() { return 0; } } }
 int main() { return lib::f(); }
@@ -1992,8 +2019,13 @@ group = 'class'
 clauses = ['class.union']
 std = 'C++26'
 ftm = '__cpp_trivial_union'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/unions/named-trivial-default.run.cpp',
+  'own/unions/anonymous-trivial-default.accept.cpp',
+]
 issues = [203]
+note = 'Spec mode supports an implicit default constructor for a named union with no variant initializer, including when it is a class member. Anonymous union constructors and the C++26 destructor rules remain open.'
 
 [[feature]]
 id = 'class-local'
@@ -2332,7 +2364,10 @@ std = 'C++98'
 core = true
 status = 'partial'
 issues = [263, 241, 209]
-coverage_tests = ['own/temp-local/namespace-qualified-template-name.reject.cpp']
+coverage_tests = [
+  'own/temp-local/namespace-qualified-template-name.reject.cpp',
+  'own/temp-local/class-template-parameter-name.reject.cpp',
+]
 probe = '''
 template<class T> struct H { using type = int; };
 template<class T> typename H<T>::type g(T) { return 0; }
@@ -2605,9 +2640,9 @@ clauses = ['dcl.fct.def.coroutine', 'expr.await', 'expr.yield', 'stmt.return.cor
 std = 'C++20'
 ftm = '__cpp_impl_coroutine'
 detect = '\bco_(?:await|yield|return)\b'
-status = 'missing'
+status = 'partial'
 coverage_tests = ['own/coroutines/co-return.run.cpp', 'own/coroutines/co-await.run.cpp', 'own/coroutines/co-yield.run.cpp']
-note = 'Completion, awaiting, and yielding have runtime cases. The compiler cannot yet parse coroutine bodies, select a promise, or generate a resumable frame. Its standard-library coroutine header also needs the frame built-ins tracked in #318.'
+note = 'Non-template coroutines with `co_await` and `co_return` compile, and their frames interoperate with GCC and Clang. Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates, and exceptions inside a coroutine (#318).'
 probe = '''
 #include <coroutine>
 struct T { struct promise_type { int v = 0; T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
@@ -2664,6 +2699,7 @@ id = 'const-constexpr'
 name = '`constexpr` functions and variables (with C++14 relaxations)'
 group = 'const'
 clauses = ['dcl.constexpr', 'expr.const', 'expr.const.general', 'expr.const.core', 'expr.const.const', 'expr.const.init', 'expr.const.defns']
+coverage_tests = ['draft/dcl/dcl.constexpr-1.reject.cpp', 'own/consteval/constructor-members/defined-reference-helper.accept.cpp']
 std = 'C++11'
 ftm = '__cpp_constexpr'
 detect = '\bconstexpr\b'
@@ -2735,7 +2771,14 @@ group = 'const'
 clauses = ['expr.const.core']
 std = 'C++20'
 ftm = '__cpp_constexpr_dynamic_alloc'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/consteval/scalar-allocation/scalar.run.cpp',
+  'own/consteval/scalar-allocation/invalid-lifetimes.reject.cpp',
+  'own/consteval/scalar-allocation/array.accept.cpp',
+  'own/consteval/scalar-allocation/class.accept.cpp',
+]
+note = 'Scalar new and delete work within a constant evaluation. Array and class allocation and library allocators remain open in #321.'
 probe = '''
 constexpr int f() { int* p = new int(3); int v = *p; delete p; return v; }
 static_assert(f() == 3);
@@ -2891,10 +2934,16 @@ issues = [324, 80]
 id = 'reflect-meta'
 name = '`std::meta` queries and `define_static_array`/`string`'
 group = 'reflect'
-clauses = ['meta.reflection']
+clauses = ['meta.reflection', 'meta.define.static']
 std = 'C++26'
 detect = '\bstd::meta::|\bmeta::\w+(?:_of)?\s*\(|\bdefine_static_(?:array|string|object)\b'
 status = 'missing'
+coverage_tests = [
+  'own/reflection/member-queries.accept.cpp',
+  'own/reflection/define-static-array.run.cpp',
+  'own/reflection/define-static-string.run.cpp',
+]
+note = 'Member queries require compiler support for reflection values. Static array and string materialization require support for promoting compile-time storage to static storage.'
 probe = '''
 #include <meta>
 struct S { int a, b; };
