@@ -1,6 +1,8 @@
 // #740 [except.ctor]/2, [class.temporary]/4: an exception from a later operand destroys the
 // temporaries that conditionally evaluated operands created, and only those.
 // EXIT: 0
+// REQUIRES: linux
+// PARITY: #72
 int events[8];
 int count;
 
