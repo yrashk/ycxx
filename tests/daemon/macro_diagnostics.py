@@ -109,14 +109,14 @@ def nested_recovery(env):
         assert "nested.cpp:6:25: error: use of undeclared identifier 'missing'" in errors, report
 
     for execution in (env.cold, env.daemon):
-        plain = env.cxx(flags, env.scope, execution)
-        assert plain[0] == 1 and not plain[1], plain
-        check_report(plain[2].decode())
         traced = env.cxx(['--trace-engine=json', *flags], env.scope, execution)
         assert traced[0] == 1 and not traced[1], traced
         events = [json.loads(line) for line in traced[2].splitlines()]
         [front] = [event for event in events if event.get('kind') == 'TuFront' and event.get('errors')]
         [final] = [event for event in events if 'exit_status' in event]
+        plain = env.cxx(flags, env.scope, execution)
+        assert plain[0] == 1 and not plain[1], plain
+        check_report(plain[2].decode())
         assert front['errors'] == final['diagnostics'] == plain[2].decode(), (front, final, plain)
     status, colored = terminal(env, flags)
     assert status == 1 and b'\x1b[1;31m^~~' in colored and b'\x1b[1;36mnote' in colored, colored
