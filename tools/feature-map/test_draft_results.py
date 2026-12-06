@@ -1,8 +1,10 @@
 """The draft metric requires actual results for the whole pinned inventory."""
 import json
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import draft_results
 
@@ -140,6 +142,32 @@ class DraftResults(unittest.TestCase):
         outcomes = {test: 'PASS' for test in self.tests}
         report = self.report('release.json', outcomes.items(), ycxx='/bin/ycxx: ycxx 0.0.1')
         self.assertEqual(self.collect(report)['results'], outcomes)
+
+
+
+class FeatureMeasurements(unittest.TestCase):
+    def test_compiler_revision_must_match_even_when_all_verdicts_match(self):
+        read = runpy.run_path(str(Path(__file__).with_name('feature-map')))['read_measurements']
+        revision = '1' * 40
+        host = 'linux-x86_64'
+        test_id = 'draft/basic/basic-1.accept.cpp'
+        outcomes = {test_id: 'PASS'}
+        report = {'commit': revision, 'host': host, 'plan': 'plan digest', 'cases': outcomes}
+        with tempfile.TemporaryDirectory() as directory, patch.dict(read.__globals__, {
+                'git_head': lambda _: revision, 'plan_digest': lambda _: report['plan'],
+                'measurement_plan': lambda features, target: {test_id: (None, 'PASS')},
+        }):
+            path = Path(directory) / 'measurement.json'
+            for compiler in ({}, {'compiler': 'ycxx 0.0.1'},
+                             {'compiler': f'ycxx 0.0.1 (git {revision[:9]}, 2026-12-05)'}):
+                with self.subTest(compiler=compiler):
+                    path.write_text(json.dumps(report | compiler))
+                    self.assertEqual(read(path, [], host), outcomes)
+            for build, reason in (('2' * 9, 'compiler revision .* does not match'),
+                                  (revision[:9] + '-dirty', 'compiler was built from a dirty checkout')):
+                with self.subTest(build=build), self.assertRaisesRegex(ValueError, reason):
+                    path.write_text(json.dumps(report | {'compiler': f'ycxx 0.0.1 (git {build}, 2026-12-05)'}))
+                    read(path, [], host)
 
 
 if __name__ == '__main__':

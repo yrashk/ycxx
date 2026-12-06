@@ -38,6 +38,9 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 
 ## In progress
 
+- OpenMP 6.1 for C++. Work starts with native CPU parallel loops and reductions. The next
+  milestone is `omp target` device offload. [#2720](https://github.com/yrashk/ycxx/issues/2720)
+
 - Compiler diagnostics across parsing, preprocessing, templates, constant evaluation and the
   driver. The rollout tracks representative reports and their regressions.
   [#2196](https://github.com/yrashk/ycxx/issues/2196)

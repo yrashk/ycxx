@@ -2084,6 +2084,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     by-value argument, a return). For a new name component, probe a signature that repeats it,
     with a namespaced and a template base, in every `-fcompat` mode.
   - Learned on #308.
+- **A directive may change a function with every C++ token preserved.** In the OpenMP design,
+  `-E` retained pragmas separately while item identity hashed C++ body tokens. An edit to a
+  reduction clause could therefore leave a cached body eligible for reuse. Hash the expanded
+  directive and its placement in the body, and test a macro edit whose only use is in the
+  directive. Keep its source range on the diagnostic and debug paths. Learned on #2721.
 
 ## Evidence and tests
 
@@ -2317,6 +2322,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     keep the hosted build of the same source with exceptions.
   - Learned on #1932.
 
+- **A by-value catch parameter is initialized before its handler becomes active.**
+  `__cxa_get_exception_ptr` supplies the adjusted address to copy from, and `__cxa_begin_catch`
+  activates the exception and decrements the uncaught count. A base-class handler supplies a
+  mandatory copy witness even when an exact-class handler could elide the copy.
+  - Do: check the uncaught count in the copy and in the body separately. Check the order of
+    body-local, parameter, and exception-object destruction after the handler exits. Keep the
+    scalar-handler rejection checks in sync when the diagnostic names the supported forms.
+  - Learned on #2555.
+
 - **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
   offset check. Test a request above and below the element type’s natural alignment, and
   check the buffer’s size and offset as well as the enclosing type’s alignment. Verify that
@@ -2353,8 +2367,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and the compiler's version separately. A warm build can replace the binary at the same path.
   A report from a run that builds and tests must capture the compiler version after the build.
   - Do: rebuild the compiler at the measured revision and compare its reported revision against
-    each shard's checkout revision. A clean test checkout can still use a stale or dirty binary.
-  - Learned on #2486 and #2524.
+    the checkout revision in each shard and feature measurement. Matching verdicts can also come
+    from a stale binary, including when feature measurements supply the draft coverage fallback.
+  - Learned on #2486, #2524, and #2664.
 
 - **An example can name the diagnostic line in another comment.** In [basic.scope.class]/1,
   `error at #1` appears on the line that instantiates a template, and `#1` labels the declaration
@@ -2422,6 +2437,23 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     sizes. Check an unlisted specialization's diagnostic at the private access and verify that
     adding it to the pack makes the program compile.
   - Learned on #2319.
+
+- **Return-reference lifetime checks start at the initialized result.** A static lvalue
+  can create a temporary during reference binding. A call returning a reference can also
+  contain a temporary argument while its result still refers to a retained object.
+  - Do: trace the existing lifetime-preserving expression paths after return conversion.
+    Include both a converted lvalue rejection and a call with a temporary argument that
+    returns a stable reference.
+  - Learned on #2334.
+
+- **A new check that rejects valid code may be reporting a wrong binding.** On #2352, the
+  returned-reference check rejected `S s; return s;` through `operator const int&()`, which GCC
+  and Clang accept. The check read the tree correctly: ycxx copied the conversion function's
+  result into a temporary and bound the reference to that, so `main` returned a dangling
+  reference ([dcl.init.ref]/5.1.2 binds to the function's result directly).
+  - Do: when a new diagnostic fires on code both oracles accept, compare at run time the address
+    the old build binds with the oracles' before exempting the path from the check.
+  - Learned on #2352.
 
 - **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
   alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
@@ -3036,6 +3068,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   snapshot and related ranges through build and watch as well as inspection. Compare the
   diagnostic text inside each command's output format, and test that repair resumes the build.
 
+- **A rule package has its own authored manifest (#2700).** Render parser spans against the
+  package's workspace-relative filename and mention the rule that required the package. Check
+  both an imported rule and a package used as a compiler probe when testing watch recovery.
+
+- **Rule expansion failures need both sides of the invocation (#2617).** Point to the rule call
+  in the workspace and label the offending output using the exact generated text. Reuse the failed
+  plan report when replaying a saved expansion and test that watch preserves the earlier executable.
+
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call
@@ -3044,6 +3084,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Report the stage that failed when replacing an archive (#2527).** Capture the filesystem
   reason before cleaning up staging files. Use the user's destination path when reporting the
   error and name the operation that failed.
+- **Resolve the output mode before reporting launcher settings (#2526).** Carry option and
+  environment diagnostics through mode selection so an invocation can report the effective setting
+  and keep every stderr record parseable in JSON mode.
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 - **An unreadable input still has an origin.** Keep the operand as written in the per-input build
@@ -3406,3 +3449,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: underline the construct and name a resource only when the known incoming state supports
     the note. Keep the diagnostic tied to verification of that construct.
   - Learned on #2634.
+
+- **An object-only policy report can show the function signature.** The checked link has the
+  ABI symbol and the object format even after the written declaration is unavailable.
+  - Do: decode Itanium C++ names for display only, accounting for Mach-O's extra underscore.
+    Keep the raw symbol as a quoted fallback when the name has no supported decoding.
+  - Learned on #2718.
