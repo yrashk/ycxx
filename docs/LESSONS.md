@@ -2191,6 +2191,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `ClosureDef`), never rebuild it by name, and test an init-capture that shadows the constant.
   - Learned on #2783.
 
+- **Macro recovery follows the rejected token through argument substitution.** Distinct tokens
+  in one expansion can share an outer source location. Matching that location can miss the
+  recovered name or suppress an independent error.
+  - Do: carry the recovery mark with the token that survives the rejected call. Check an
+    independent use of the same name inside the same outer expansion.
+  - Learned on #2232.
+
 ## Evidence and tests
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
