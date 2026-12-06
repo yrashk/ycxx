@@ -73,6 +73,27 @@ class NamedRuntimeChecks(unittest.TestCase):
         with self.assertRaisesRegex(kinds.Unresolved, 'line counts'):
             kinds.verify_run(test, Transcript(), 0, 'a\nb\nc\n')
 
+    def test_host_specific_checks_and_expected_failures_keep_other_results(self):
+        test = discover.Test('own/group.run.cpp', Path('own/group.run.cpp'), 'own', 'run', {
+            'CHECKS': ['common aligned@x86_64'],
+            'CHECK-XFAIL': ['aligned ycxx@linux-x86_64 #2712 alignment gap'],
+        })
+        results = {}
+        common = 'YCXX-CHECK common PASS\n'
+        kinds.verify_run(test, Transcript(), 0, common, results, host='darwin-arm64')
+        self.assertEqual(results, {'common': 'PASS'})
+        kinds.verify_run(test, Transcript(), 1, common + 'YCXX-CHECK aligned FAIL\n',
+                         results, host='linux-x86_64')
+        self.assertEqual(results, {'common': 'PASS', 'aligned': 'XFAIL'})
+        with self.assertRaisesRegex(kinds.Failed, 'named checks unexpectedly passed: aligned'):
+            kinds.verify_run(test, Transcript(), 0, common + 'YCXX-CHECK aligned PASS\n',
+                             results, host='linux-x86_64')
+        self.assertEqual(results['aligned'], 'XPASS')
+        with self.assertRaisesRegex(kinds.Unresolved, 'missing named checks: aligned'):
+            kinds.verify_run(test, Transcript(), 1, common, host='linux-x86_64')
+        with self.assertRaisesRegex(kinds.Failed, 'exit status 2'):
+            kinds.verify_run(test, Transcript(), 2, common + 'YCXX-CHECK aligned FAIL\n', host='linux-x86_64')
+
 
 class Fixtures(unittest.TestCase):
     @classmethod

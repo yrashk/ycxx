@@ -98,6 +98,8 @@ def index(fm, root):
     n = len(fm['features'])
     jobs = inventory.get('distinct_driver_tests', inventory['distinct_tests'])
     job_count = f' from {jobs} driver tests' if jobs != inventory['distinct_tests'] else ''
+    named = inventory.get('unattributed_named_checks', 0)
+    attribution = f' · {named} named checks without feature attribution' if named else ''
     return f'''<div class="label">Features</div>
 <h1>Every C++ language feature, and how far ycxx has come</h1>
 <p class="lede">{n} features of the pinned C++26 draft at the grain a user names them, ranked older and more used
@@ -105,7 +107,7 @@ first, with their status on <code>main</code>: {counts["done"]} done, {counts["p
 The impact-weighted map score is {cov["weighted"]:.1%}, with a range of {cov["low"]:.1%} to
 {cov["high"]:.1%} depending on the unmeasured partial features.</p>
 <p class="note">{data_state} for <code>{escape(fm["host"])}</code> at <code>{escape(inventory["commit"][:12])}</code> ·
-{inventory["distinct_tests"]} distinct cases{job_count} · {inventory["draft_skipped"]} draft examples skipped in extraction.</p>
+{inventory["distinct_tests"]} distinct cases{job_count}{attribution} · {inventory["draft_skipped"]} draft examples skipped in extraction.</p>
 {map_figure(fm)}
 <div class="fb" id="fb">
   <aside class="fb-filters">

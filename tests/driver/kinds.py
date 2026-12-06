@@ -532,13 +532,16 @@ def run_run(test, ctx, tr, flags, timeout, work, named_results):
     ok, st, out = build_and_run(ctx.cut, src, ctx, tr, flags, timeout, work)
     if not ok:
         raise Failed(f'did not compile (exit {st})')
-    verify_run(test, tr, st, out, named_results)
+    verify_run(test, tr, st, out, named_results, cut=ctx.cut.name, host=ctx.host)
 
 
-def verify_run(test, tr, st, out, named_results=None):
+def verify_run(test, tr, st, out, named_results=None, *, cut='ycxx', host=None):
     want = int(test.one('EXIT', '0'))
     stdout = expected_stdout(test)
-    if checks := test.named_checks():
+    if test.named_checks():
+        checks = test.named_checks(host or toolchain.HOST)
+        xfails = check_xfails(test, cut, host)
+        missing = []
         if 'STDOUT-CHECKS' in test.directives:
             wanted = stdout.splitlines(keepends=True) if stdout is not None else []
             groups = test.check_groups()
@@ -565,13 +568,23 @@ def verify_run(test, tr, st, out, named_results=None):
                     raise Unresolved(f'invalid or repeated named check: {line.strip()}')
                 results[words[1]] = words[2]
             missing = [check for check in checks if check not in results]
-            if st == want and missing:
-                raise Unresolved('missing named checks: ' + ', '.join(missing))
             out = ''.join(ordinary)
+        for check in xfails:
+            if check in results:
+                results[check] = 'XFAIL' if results[check] == 'FAIL' else 'XPASS'
+                tr.note(f'YCXX-CHECK {check} {results[check]}')
         if named_results is not None:
             named_results.update(results)
+        if missing and (st == want or xfails):
+            raise Unresolved('missing named checks: ' + ', '.join(missing))
         if failed := [check for check, verdict in results.items() if verdict == 'FAIL']:
             raise Failed('named checks failed: ' + ', '.join(failed))
+        if unexpected := [check for check, verdict in results.items() if verdict == 'XPASS']:
+            raise Failed('named checks unexpectedly passed: ' + ', '.join(unexpected))
+        # A grouped program can return 1 to indicate a failed observation. Accept
+        # that aggregate status only when every check ran with its expected result.
+        if xfails and want == 0 and st == 1:
+            st = 0
     tr.check(f'exit status {st}, expected {want}' + ('' if stdout is None else '; stdout compared'))
     if st != want:
         raise Failed(f'exit status {st}, expected {want}')
@@ -628,16 +641,44 @@ def run_diff(test, ctx, tr, flags, timeout, work):
 
 # --- one test ---------------------------------------------------------------------------------
 
+def compiler_matches(spec, cut, host):
+    for item in spec.split(','):
+        name, _, only = item.partition('@')
+        if name in ('*', cut) and (not only or only == host):
+            return True
+    return False
+
+
+def check_xfails(test, cut, host=None):
+    host = host or toolchain.HOST
+    checks = test.named_checks()
+    active = set(test.named_checks(host))
+    xfails = {}
+    for value in test.directives.get('CHECK-XFAIL', ()):
+        parts = value.split(maxsplit=2)
+        if (len(parts) != 3 or 'CHECKS' not in test.directives or parts[0] not in checks
+                or not re.search(r'#\d+\b', parts[2])):
+            raise Unresolved('CHECK-XFAIL needs a CHECKS name, compiler selector and issue')
+        check, compiler, reason = parts
+        for selector in compiler.split(','):
+            name, at, only = selector.partition('@')
+            if name not in ('*', 'ycxx', *toolchain.ORACLES) or at and only not in toolchain.TARGETS.values():
+                raise Unresolved(f'unknown CHECK-XFAIL compiler selector {selector}')
+        if check in active and compiler_matches(compiler, cut, host):
+            if check in xfails:
+                raise Unresolved(f'repeated CHECK-XFAIL for {check}')
+            xfails[check] = reason
+    return xfails
+
+
 def xfail_reason(test, cut, host=None):
     """The reason test is expected to fail with compiler cut: `XFAIL: gcc,clang <why>`, `*` for any
     compiler, and `gcc@darwin-arm64` to expect it only on that host (toolchain.HOST's names)."""
     host = host or toolchain.HOST
     for v in test.directives.get('XFAIL', []):
         who, _, why = v.partition(' ')
-        for item in who.split(','):
-            name, _, only = item.partition('@')
-            if name in ('*', cut) and (not only or only == host):
-                return why.strip() or '(no reason given)'
+        if compiler_matches(who, cut, host):
+            return why.strip() or '(no reason given)'
     return None
 
 
@@ -665,9 +706,11 @@ def execute(test, ctx, *, named_results=None):
     timeout = int(test.one('TIMEOUT', ctx.timeout))
     tr.note(f'# {test.kind} test {test.id} with {ctx.cut.name}')
     try:
-        if checks := test.named_checks():
+        if checks := test.named_checks(ctx.host):
             if named_results is not None:
                 named_results.update(dict.fromkeys(checks, 'NOTRUN'))
+        if 'CHECK-XFAIL' in test.directives:
+            check_xfails(test, ctx.cut.name, ctx.host)
         if 'DRAFT-PART' in test.directives and test.kind not in ('accept', 'reject', 'preprocess'):
             raise Unresolved('DRAFT-PART needs an accept, reject or preprocess test')
         if 'DRAFT-DIAGNOSTICS' in test.directives and ('DRAFT-UNIT' not in test.directives or test.kind != 'reject'):

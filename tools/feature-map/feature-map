@@ -453,12 +453,14 @@ def coverage_tests(feats, host, results=None):
                     or kind not in ('accept', 'reject', 'run') or not path.is_file()):
                 raise ValueError(f'{f["id"]}: unknown conformance case {case_id}')
             test = case_from_path(path, kind)
-            names = test.named_checks()
-            if separator and (not check or check not in names):
+            names = test.named_checks(host)
+            if separator and (not check or check not in test.named_checks()):
                 raise ValueError(f'{f["id"]}: unknown named check {case_id}')
             if test.one('TIER') == 'nightly':
                 raise ValueError(f'{f["id"]}: coverage test is nightly-only: {test_id}')
             if not case_applies(test, host, capabilities):
+                continue
+            if separator and check not in names:
                 continue
             expected = expected_case(test, host, xfails)
             if names and expected != 'PASS':
@@ -466,14 +468,33 @@ def coverage_tests(feats, host, results=None):
                 if separator:
                     continue
                 names = ()
+            named_xfails = kinds.check_xfails(test, 'ycxx', host)
             for name in (check,) if separator else names or ('',):
                 case = CoverageCase(test, name)
                 if case.id in seen:
                     raise ValueError(f'{f["id"]}: duplicate coverage test {case.id}')
                 seen.add(case.id)
-                cases.append((case, results[case.id] if results is not None else expected))
+                verdict = 'XFAIL' if name in named_xfails else expected
+                cases.append((case, results[case.id] if results is not None else verdict))
         out[f['id']] = cases
     return out
+
+
+def grouped_runtime_cases(host, results=None):
+    """Named runtime observations also contribute to the inventory without feature attribution."""
+    xfails = ycxx_xfails(REPO, host)
+    capabilities = toolchain.ycxx_features(REPO, host)
+    cases = {}
+    for test in discover.discover(REPO / 'tests'):
+        if test.kind != 'run' or not (names := test.named_checks(host)) or not case_applies(test, host, capabilities):
+            continue
+        expected = expected_case(test, host, xfails)
+        named_xfails = kinds.check_xfails(test, 'ycxx', host)
+        for name in names if expected == 'PASS' else ('',):
+            case = CoverageCase(test, name)
+            verdict = 'XFAIL' if name in named_xfails else expected
+            cases[case.id] = (case, results[case.id] if results is not None else verdict)
+    return cases
 
 
 def measurement_plan(feats, host):
@@ -483,6 +504,7 @@ def measurement_plan(feats, host):
              if case_applies(t, host, capabilities)}
     for tests in coverage_tests(feats, host).values():
         cases.update({t.id: (t, verdict) for t, verdict in tests})
+    cases.update(grouped_runtime_cases(host))
     return cases
 
 
@@ -523,62 +545,98 @@ def read_measurements(path, feats, host):
     return report['cases']
 
 
-def cmd_measure(args):
-    """Run the current draft and conformance inventory with the normal test driver."""
+def reported_programs(paths, host, commit, programs):
+    """Read an exact suite run, with each planned program reported by one shard."""
+    compiler = None
+    observed = {}
+    for path in paths:
+        report = json.loads(path.read_text())
+        meta = report['meta']
+        if (meta.get('compiler under test'), meta.get('target host'), meta.get('revision'), meta.get('dirty')) != (
+                'ycxx', host, commit, False):
+            raise ValueError(f'{path}: expected a clean ycxx run for {host} at {commit}')
+        _, _, detail = meta.get('ycxx', '').partition(': ')
+        version = detail.partition('; features: ')[0]
+        if not version or compiler is not None and version != compiler:
+            raise ValueError(f'{path}: missing or inconsistent compiler version')
+        draft_results.verify_compiler_revision(path, version, commit)
+        compiler = version
+        for result in report['tests']:
+            test_id = result['name']
+            if test_id not in programs:
+                continue
+            if test_id in observed:
+                raise ValueError(f'{path}: duplicate outcome for {test_id}')
+            observed[test_id] = result['code'], result['output'], result.get('checks', {})
+    if missing := programs.keys() - observed.keys():
+        raise ValueError(f'test reports omit {len(missing)} programs, starting with {min(missing)}')
+    return compiler, observed
+
+
+def run_programs(args, commit, programs):
     if args.host != HOST:
-        sys.exit(f'measure: use the native host ({HOST}) to run the conformance cases')
-    _, feats = load_features()
-    by_feature = coverage_tests(feats, HOST)
-    cases = measurement_plan(feats, HOST)
-    if not cases:
-        sys.exit('measure: no applicable conformance cases')
-    commit, digest = git_head(REPO), plan_digest(cases)
+        raise ValueError(f'use the native host ({HOST}) or supply --test-report for {args.host}')
     if args.ycxx is not None:
         os.environ['YCXX'] = str(Path(args.ycxx).resolve())
     compilers = toolchain.discover(REPO)
     cut = compilers['ycxx']
     if not cut.available or not os.access(cut.exe, os.X_OK):
-        sys.exit(f'measure: build ycxx or supply --ycxx ({cut.why_missing or cut.exe})')
+        raise ValueError(f'build ycxx or supply --ycxx ({cut.why_missing or cut.exe})')
     draft_results.verify_compiler_revision(cut.exe, cut.version, commit)
+    with tempfile.TemporaryDirectory(prefix='ycxx-feature-map-') as tmp:
+        ctx = kinds.Ctx(REPO, cut, compilers, 'clang', Path(tmp), timeout=60)
+
+        def measure_program(test_id):
+            named = {}
+            code, transcript, _ = kinds.execute(programs[test_id][0][0].test, ctx, named_results=named)
+            return code, transcript, named
+
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            return cut.version, dict(zip(programs, pool.map(measure_program, programs)))
+
+
+def cmd_measure(args):
+    """Measure the inventory by running each program once or reusing the test-suite results."""
+    _, feats = load_features()
+    by_feature = coverage_tests(feats, args.host)
+    cases = measurement_plan(feats, args.host)
+    if not cases:
+        sys.exit('measure: no applicable conformance cases')
+    commit, digest = git_head(REPO), plan_digest(cases)
     outcomes = {}
     unexpected = 0
     failed_programs = {}
     programs = {}
     for case, expected in cases.values():
         programs.setdefault(case.test.id, []).append((case, expected))
-    with tempfile.TemporaryDirectory(prefix='ycxx-feature-map-') as tmp:
-        ctx = kinds.Ctx(REPO, cut, compilers, 'clang', Path(tmp), timeout=60)
-
-        def measure_program(group):
-            named = {}
-            code, transcript, _ = kinds.execute(group[0][0].test, ctx, named_results=named)
-            return code, transcript, named
-
-        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-            for group, (code, transcript, named) in zip(programs.values(), pool.map(measure_program, programs.values())):
-                mismatches = []
-                for case, expected in group:
-                    actual = named.get(case.check, 'NOTRUN') if case.check else code
-                    outcomes[case.id] = actual
-                    if actual != expected:
-                        mismatches.append(f'{case.id}: {actual}, expected {expected}')
-                if code != 'PASS' and group[0][0].check and not mismatches:
-                    case, _ = group[0]
-                    failed_programs[case.test.id] = code
-                    mismatches.append(f'{case.test.id}: {code} outside the selected checks')
-                if mismatches:
-                    unexpected += len(mismatches)
-                    print('\n'.join(mismatches) + '\n' + transcript, file=sys.stderr)
+    if args.test_report:
+        compiler, observations = reported_programs(args.test_report, args.host, commit, programs)
+    else:
+        compiler, observations = run_programs(args, commit, programs)
+    for test_id, group in programs.items():
+        code, transcript, named = observations[test_id]
+        mismatches = []
+        for case, expected in group:
+            actual = named.get(case.check, 'NOTRUN') if case.check else code
+            outcomes[case.id] = actual
+            if actual != expected:
+                mismatches.append(f'{case.id}: {actual}, expected {expected}')
+        if code != 'PASS' and any(case.check for case, _ in group) and not mismatches:
+            failed_programs[test_id] = code
+            mismatches.append(f'{test_id}: {code} outside the selected checks')
+        if mismatches:
+            unexpected += len(mismatches)
+            print('\n'.join(mismatches) + '\n' + transcript, file=sys.stderr)
     for fid, tests in by_feature.items():
         if tests:
             passed = sum(outcomes[test.id] == 'PASS' for test, _ in tests)
             print(f'{fid}: {passed}/{len(tests)} conformance cases passed')
-    print(f'{len(cases)} distinct cases on {HOST}: '
+    print(f'{len(cases)} distinct cases on {args.host}: '
           + ', '.join(f'{n} {result}' for result, n in sorted(Counter(outcomes.values()).items()))
           + f' ({len(programs)} driver tests)')
     if commit != git_head(REPO) or digest != plan_digest(cases):
         sys.exit('measure: the checkout or case inventory changed during the run')
-    report = {'commit': commit, 'host': HOST, 'compiler': cut.version, 'plan': digest,
+    report = {'commit': commit, 'host': args.host, 'compiler': compiler, 'plan': digest,
               'cases': outcomes, 'failed_programs': failed_programs}
     destination = Path(args.measurements) if args.measurements else OUT / 'measurements.json'
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -767,19 +825,22 @@ def build(host=HOST, measurements=None):
     return groups, feats, ranks, owned, examples, cases, lines, corpus_line, results
 
 
-def coverage_inventory(owned, examples, cases, measurements):
+def coverage_inventory(owned, examples, cases, host, results):
     draft = read_tsv(REPO / 'tests/draft/examples.tsv')
     skipped = [r for r in draft if r['result'] == 'skip']
     generated = len(draft) - len(skipped)
     applicable = sum(total for _, total in examples.values())
     attributed = sum(total for clause, (_, total) in examples.items() if clause in owned)
-    targeted = {t.id: (t.test.suite, result) for selected in cases.values() for t, result in selected}
-    own_cases = [result for suite, result in targeted.values() if suite != 'draft']
+    targeted = {t.id: (t, result) for selected in cases.values() for t, result in selected}
+    grouped = grouped_runtime_cases(host, results)
+    named = {case.id for case, _ in grouped.values() if case.check}
+    own_cases = {case_id: (t, result) for case_id, (t, result) in (targeted | grouped).items()
+                 if t.test.suite != 'draft'}
     draft_passed = sum(passed for passed, _ in examples.values())
     distinct = applicable + len(own_cases)
-    passed = draft_passed + own_cases.count('PASS')
-    targeted_programs = {t.test.id for selected in cases.values() for t, _ in selected if t.test.suite != 'draft'}
-    return {'state': 'measured' if measurements else 'expected',
+    passed = draft_passed + sum(result == 'PASS' for _, result in own_cases.values())
+    own_programs = {t.test.id for t, _ in own_cases.values()}
+    return {'state': 'measured' if results is not None else 'expected',
             'draft': draft_pin(), 'commit': git_head(REPO),
             'draft_examples': len(draft), 'draft_tests': generated,
             'draft_passed': draft_passed,
@@ -789,22 +850,26 @@ def coverage_inventory(owned, examples, cases, measurements):
             'skip_reasons': dict(Counter(r['reason'].partition(':')[0] for r in skipped)),
             'targeted_tests': len(targeted),
             'targeted_passed': sum(result == 'PASS' for _, result in targeted.values()),
-            'distinct_driver_tests': applicable + len(targeted_programs),
+            'named_checks': len(named),
+            'unattributed_named_checks': len(named - targeted.keys()),
+            'distinct_driver_tests': applicable + len(own_programs),
             'distinct_tests': distinct, 'distinct_passed': passed, 'distinct_failing': distinct - passed}
 
 
 def cmd_audit(args):
-    _, feats, ranks, owned, examples, cases, _, _, _ = build(args.host, args.measurements)
-    inventory = coverage_inventory(owned, examples, cases, args.measurements)
+    _, feats, ranks, owned, examples, cases, _, _, results = build(args.host, args.measurements)
+    inventory = coverage_inventory(owned, examples, cases, args.host, results)
     print(f'{args.host} · {inventory["commit"][:12]} · {inventory["state"]} results')
     print(f'{inventory["draft_examples"]} draft examples · {inventory["draft_tests"]} generated tests '
           f'({inventory["draft_passed"]} pass, {inventory["draft_not_applicable"]} not applicable) '
           f'· {inventory["draft_skipped"]} skipped in extraction')
     print(f'{inventory["draft_unattributed"]} generated tests have no exclusive feature owner')
     print(f'{inventory["targeted_tests"]} selected conformance cases ({inventory["targeted_passed"]} pass) · '
-          f'{inventory["distinct_tests"]} distinct tests across both sources '
+          f'{inventory["distinct_tests"]} distinct cases '
           f'({inventory["distinct_passed"]} pass, {inventory["distinct_failing"]} fail)')
     print(f'{inventory["distinct_driver_tests"]} driver tests execute this inventory')
+    print(f'{inventory["named_checks"]} named runtime checks '
+          f'({inventory["unattributed_named_checks"]} without feature attribution)')
     for row in map_rows(feats, ranks, owned, examples, cases):
         if row['status'] != 'partial':
             continue
@@ -828,7 +893,7 @@ def cmd_groups(args):
     for test in discover.discover(REPO / 'tests'):
         names, lines, returns = (), 0, 0
         if test.kind == 'run':
-            names = test.named_checks()
+            names = test.named_checks(args.host)
             lines = len((kinds.expected_stdout(test) or '').splitlines())
             # These are leads for review, since several exits may test the same behavior.
             returns = len(set(re.findall(r'\breturn\s+([1-9][0-9]*)\s*;', strip(test.path.read_text()))))
@@ -1199,9 +1264,9 @@ def map_picture(base, rows):
 
 
 def cmd_issue(args):
-    groups, feats, ranks, owned, examples, cases, lines, corpus_line, _ = build(args.host, args.measurements)
+    groups, feats, ranks, owned, examples, cases, lines, corpus_line, results = build(args.host, args.measurements)
     rows = map_rows(feats, ranks, owned, examples, cases)
-    inventory = coverage_inventory(owned, examples, cases, args.measurements)
+    inventory = coverage_inventory(owned, examples, cases, args.host, results)
     out = [*(map_picture(args.map_base.rstrip('/'), rows) if args.map_base else []), 'The path to full C++26: every language feature ycxx must support, ranked (older and more used',
            'first), with its status on `main` and its issue. **CI rewrites this body on every push to `main`**',
            '(`tools/feature-map/feature-map issue`, from `tools/feature-map/features.toml`); do not edit it by hand.',
@@ -1211,11 +1276,12 @@ def cmd_issue(args):
            'fails when a status contradicts its probe (DECISIONS §6.9).**', '',
            summary(feats) + f' Usage over {lines:,} lines of {len(read_tsv(CORPUS_TSV))} projects. '
            f'Impact-weighted coverage: {fmt_coverage(rows)}; the map\'s method is in tools/feature-map/feature-map.', '',
-           f'Case inventory ({inventory["state"]}, {args.host}): {inventory["distinct_tests"]} distinct tests, '
+           f'Case inventory ({inventory["state"]}, {args.host}): {inventory["distinct_tests"]} distinct cases, '
            f'{inventory["draft_skipped"]} draft examples skipped during extraction. '
            f'Revision `{inventory["commit"][:12]}`.', '',
            *([f'{inventory["distinct_driver_tests"]} driver tests execute these cases. Named checks in one program '
-              'share its build and execution.', '']
+              'share its build and execution. '
+              f'{inventory["unattributed_named_checks"]} named checks have no feature attribution.', '']
              if inventory['distinct_driver_tests'] != inventory['distinct_tests'] else []),
            *tables(groups, feats, ranks, owned, examples, cases, link=False, clause_limit=3)]
     print('\n'.join(out).rstrip())
@@ -1227,7 +1293,7 @@ def cmd_json(args):
     rows = {x['id']: x for x in map_rows(feats, ranks, owned, examples, cases)}
     cov, lo, hi = weighted_coverage(list(rows.values()))
     corpus = read_tsv(CORPUS_TSV)
-    inventory = coverage_inventory(owned, examples, cases, args.measurements)
+    inventory = coverage_inventory(owned, examples, cases, args.host, results)
     draft_counts, draft_measurement = draft_results.site_results(
         REPO, args.draft_results, args.host, results, inventory['commit'])
     skipped = Counter(e['clause'] for e in draft_measurement['example_results'] if e['kind'] == 'skip')
@@ -1335,6 +1401,8 @@ def main():
     ap.add_argument('--map-base', help='issue: embed the map from this URL (a directory holding feature-map-*.svg)')
     ap.add_argument('--site-map', action='store_true', help='json: include the linked SVG for ycxx.org')
     ap.add_argument('--measurements', help='measurement JSON to write with measure or read when rendering or auditing')
+    ap.add_argument('--test-report', type=Path, action='append',
+                    help='measure from an existing tools/test report.json (repeat for each shard)')
     ap.add_argument('--draft-results', type=Path, help='complete CI draft results for the per-example JSON report')
     args = ap.parse_args()
     try:
