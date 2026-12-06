@@ -50,7 +50,7 @@ On hosted x86-64 Linux, compile and link with `ycxx cxx -fopenmp=experimental` t
 `#pragma omp parallel` with an optional positive decimal `num_threads` literal. Include
 `<omp.h>` for team and parallel level inquiries and to adjust the current task's thread request
 or active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and `OMP_MAX_ACTIVE_LEVELS`.
-The same mode supports the initial combined `parallel for` with static scheduling and an integer
+The same mode supports combined `parallel for` with static scheduling and an optional integer
 addition reduction. A positive decimal chunk size selects cyclic distribution of chunks.
 [Experimental host coverage](../design/openmp-host-coverage.md)
 
