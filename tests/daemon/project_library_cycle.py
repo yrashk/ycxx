@@ -51,16 +51,19 @@ def check_report(summary, events):
     assert summary['diagnostics'] == [REPORT] and not any(event.get('kind') == 'Link' for event in events), summary
 
 
-def check_terminal_and_trace(ycxx, scope, env):
+def check_terminal_and_trace(ycxx, scope, env, report, colored_lines, *args):
     terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
-    status, stdout, ansi = terminal_build(ycxx, scope, terminal_env)
+    status, stdout, ansi = terminal_build(ycxx, scope, terminal_env, *args)
     assert status == 1 and not stdout, (status, stdout, ansi)
     assert all(style in ansi for style in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), ansi
-    assert b'\x1b[1;31m^~~~~~\x1b[0m' in ansi and b'\x1b[1;36m^~~~~~~\x1b[0m' in ansi, ansi
-    assert REPORT.rstrip() in '\n'.join(plain_lines(ansi.decode().splitlines())), ansi
+    for style, line in colored_lines:
+        if '|' in line:
+            caret = line.partition('|')[2].strip()
+            assert f'\x1b[1;{style}m{caret}\x1b[0m'.encode() in ansi, ansi
+    assert report.rstrip() in '\n'.join(plain_lines(ansi.decode().splitlines())), ansi
 
     browser = Tui(str(ycxx), scope, terminal_env, size=(39, 340),
-                  command=['build', 'app', '--trace-engine=interactive'])
+                  command=['build', 'app', '--trace-engine=interactive', *args])
 
     def plan_has_failed(output):
         tree = [row.partition('│')[0] for row in Tui.frame_of(output)]
@@ -71,9 +74,7 @@ def check_terminal_and_trace(ycxx, scope, env):
         text = [row.strip() for row in plain_lines(pane)]
         return ('ProjectPlan' in text
                 and all(any(f'\x1b[1;{style}m{line}\x1b[0m' in row for row in pane)
-                        for style, line in (('31', HEADLINE), ('36', NOTE), ('32', HELP)))
-                and any('\x1b[1;31m     |             ^~~~~~\x1b[0m' in row for row in pane)
-                and any('\x1b[1;36m    |             ^~~~~~~\x1b[0m' in row for row in pane))
+                        for style, line in colored_lines))
 
     try:
         assert browser.read_until(plan_has_failed, timeout=15), plain_lines(browser.last_frame())
@@ -104,7 +105,10 @@ def check_cycle(ycxx, scope, env):
         watch.close()
 
     check_report(*traced_build(ycxx, scope, env, 'reject the same cycle again', succeeds=False))
-    check_terminal_and_trace(ycxx, scope, env)
+    check_terminal_and_trace(ycxx, scope, env, REPORT, (
+        ('31', HEADLINE), ('31', '     |             ^~~~~~'),
+        ('36', NOTE), ('36', '    |             ^~~~~~~'), ('32', HELP),
+    ))
     for args in (('show', 'app'), ('show', 'app', '--tree'), ('build', 'app', '--dry-run')):
         result = run_client(ycxx, scope, env, *args)
         assert result.returncode == 1 and not result.stdout and result.stderr == REPORT, result
@@ -162,6 +166,10 @@ extern "C" int ycxx_rule_plan_v1(const ycxx_rule_host_v1* host) {
                    prefix + 'generated.library "right" { deps = ["left"] }\n')
     summary, _ = traced_build(ycxx, scope, env, 'the rule output retains an authored dependency', succeeds=False)
     assert summary['diagnostics'] == [report], summary
+    headline, note, _, note_caret, help_line = report.splitlines()
+    check_terminal_and_trace(ycxx, scope, env, report, (
+        ('31', headline), ('36', note), ('36', note_caret), ('32', help_line),
+    ))
 
 
 def main():
