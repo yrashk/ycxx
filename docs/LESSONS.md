@@ -3344,3 +3344,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: name the selected alternative and both obligations. Test throwing construction,
     throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
   - Learned on #2546.
+
+- **A compiler can fail before its first query starts.** Starting the worker pool can throw
+  before there is an engine result to render.
+  - Do: report the requested worker count and host failure through the compiler diagnostic.
+    Emit a failed trace event for the startup step, and test color and JSON with a process-local limit.
+  - Learned on #2624.
