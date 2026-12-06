@@ -80,6 +80,9 @@ struct Done {
 // Answers a driver query without a project or a build session, if argv asks for one.
 std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal);
 
+// Render a command diagnostic when a compiler session could not start.
+Done startup_failure(const Request& request, const pipeline::Message& message, bool json = false);
+
 // Polled while the request runs (every 50 ms or so, on the calling thread); true cancels it, and
 // its answer is then meaningless. The daemon also applies batches from it, which restart the
 // request where it stopped (daemon design §4.1).
@@ -88,6 +91,13 @@ using Stop = std::function<bool()>;
 // The variables of `environment` this process has.
 std::vector<std::pair<std::string, std::string>> environment_now();
 bool diagnostic_terminal();
+
+struct DiagnosticStyle {
+  bool plain;
+  bool colors;
+};
+// The compiler's display options, including their command-line operand rules.
+DiagnosticStyle diagnostic_style(std::span<const std::string> argv);
 
 // The worker pool a session runs on (daemon design §8.2), the same in-process and in the daemon:
 // `YCXX_THREADS` workers (default: the hardware's concurrency) and the chaos seed
@@ -162,7 +172,7 @@ namespace {
 // silently. Tests pass `-Wno-pedantic` so that the oracles accept them under `-pedantic-errors`.
 enum class WarningFlag : std::uint8_t {
   all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large,
-  bit_field_width, overflow, literal_range, pedantic, count
+  bit_field_width, overflow, literal_range, unused_variable, unused_label, pedantic, count
 };
 
 struct WarningSelection {
@@ -186,10 +196,12 @@ std::optional<WarningSelection> warning_option(std::string_view arg) {
       {"bitfield-width", WarningFlag::bit_field_width},
       {"overflow", WarningFlag::overflow},
       {"literal-range", WarningFlag::literal_range},
+      {"unused-variable", WarningFlag::unused_variable}, {"unused-label", WarningFlag::unused_label},
       {"pedantic", WarningFlag::pedantic}};
   for (const auto& [name, flag] : names)
     if (arg == name && (!as_error || flag == WarningFlag::enum_too_large || flag == WarningFlag::overflow ||
-                        flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width))
+                        flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width ||
+                        flag == WarningFlag::unused_variable || flag == WarningFlag::unused_label))
       return WarningSelection{flag, enabled, as_error};
   return std::nullopt;
 }
@@ -218,6 +230,8 @@ class WarningOptions {
       case lex::Warning::bit_field_width: return promoted(WarningFlag::bit_field_width);
       case lex::Warning::overflow: return promoted(WarningFlag::overflow);
       case lex::Warning::literal_range: return promoted(WarningFlag::literal_range);
+      case lex::Warning::unused_variable: return promoted(WarningFlag::unused_variable);
+      case lex::Warning::unused_label: return promoted(WarningFlag::unused_label);
       default: return warnings_as_errors_;
     }
   }
@@ -239,6 +253,10 @@ class WarningOptions {
       case lex::Warning::bit_field_width: return selected(WarningFlag::bit_field_width).value_or(true);
       case lex::Warning::overflow: return selected(WarningFlag::overflow).value_or(true);
       case lex::Warning::literal_range: return selected(WarningFlag::literal_range).value_or(true);
+      case lex::Warning::unused_variable:
+        return selected(WarningFlag::unused_variable).value_or(selected(WarningFlag::all).value_or(false));
+      case lex::Warning::unused_label:
+        return selected(WarningFlag::unused_label).value_or(selected(WarningFlag::all).value_or(false));
     }
     std::unreachable();
   }
@@ -325,7 +343,7 @@ struct InvocationProblem {
 };
 
 // Parses the arguments, or says why it cannot.
-std::expected<Options, InvocationProblem> parse_options(std::span<const std::string_view> args) {
+std::expected<Options, InvocationProblem> parse_options(std::span<const std::string_view> args, bool validate_invocation = true) {
   Options o;
   o.pp.target = pp::native_target;
   std::vector<std::string_view> other_inputs;
@@ -463,6 +481,7 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
     problem->colors = o.color_diagnostics;
     return std::unexpected(std::move(*problem));
   }
+  if (!validate_invocation) return o;
   if (o.pp.compatibility == ast::Compatibility::gcc && !clang_bit_field_warning.empty())
     return bad(std::format("unsupported option '{}'", clang_bit_field_warning));
   o.warnings.compatibility(o.pp.compatibility);
@@ -764,6 +783,22 @@ std::optional<Done> driver_query(std::span<const std::string> argv, bool termina
   return answer_query(*opts);
 }
 
+Done startup_failure(const Request& request, const pipeline::Message& message, bool json) {
+  auto parsed = parse_options(views(request.argv));
+  Options options;
+  if (parsed) {
+    options = std::move(*parsed);
+  } else {
+    options.plain_diagnostics = parsed.error().plain;
+    options.color_diagnostics = parsed.error().colors;
+  }
+  if (json) options.color_diagnostics = false;
+  Done failure;
+  failure.exit_status = 2;
+  Renderer(failure.err, "ycxx", options, request.color_diagnostics).diagnostic(message);
+  return failure;
+}
+
 std::vector<std::pair<std::string, std::string>> environment_now() {
   std::vector<std::pair<std::string, std::string>> env;
   for (std::string_view name : environment)
@@ -775,6 +810,13 @@ bool diagnostic_terminal() {
   const char* term = std::getenv("TERM");
   const char* no_color = std::getenv("NO_COLOR");
   return ::isatty(STDERR_FILENO) && (!term || std::string_view(term) != "dumb") && (!no_color || !*no_color);
+}
+
+DiagnosticStyle diagnostic_style(std::span<const std::string> argv) {
+  // Launcher checks can fail before the invocation would need any compiler input.
+  if (auto options = parse_options(views(argv), /*validate_invocation=*/false))
+    return {options->plain_diagnostics, options->color_diagnostics.value_or(diagnostic_terminal())};
+  return {.plain = true, .colors = false};
 }
 
 Threads threads() {

@@ -1444,7 +1444,7 @@ std::expected<void, std::string> prepare_project(
     const BuildHostTools& build_host_tools, FindActionReceipt receipt,
     const AdmitRuleValue& admit_value, const UseRuleCompiler& use_compiler,
     const ResolveRuleArguments& resolve_arguments, PreparedProject& prepared, bool watch, bool& superseded,
-    std::optional<UnknownManifestField>& planning_diagnostic) {
+    std::optional<UnknownManifestField>& planning_diagnostic, std::optional<ManifestParseEvidence>& syntax) {
   const auto native_triple = prepared.native_triple;
   std::vector<RuleDemand> deferred;
   std::optional<RuleDemand> next;
@@ -1458,7 +1458,7 @@ std::expected<void, std::string> prepare_project(
       std::optional<Fp128> definition;
       ProjectWatchState observed;
       auto attempt = plan_with_rules(cwd, target, prepared.rules.expansions, &definition,
-                                     watch ? &observed : nullptr, native_triple, &planning_diagnostic);
+                                     watch ? &observed : nullptr, native_triple, &planning_diagnostic, &syntax);
       // All expansions in one attempt must belong to a single workspace definition.
       if (definition != prepared.manifest) {
         superseded = true;
@@ -2585,9 +2585,10 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       else if (!cancelled() && !superseded) report.diagnostics.push_back(std::move(measured.error()));
     };
     std::optional<UnknownManifestField> planning_diagnostic;
+    std::optional<ManifestParseEvidence> syntax;
     auto prepared = prepare_project(cwd, target, toolchain, run_rule, run_package, run_witness, build_host_tools,
                                     receipt, admit_value,
-                                    use_compiler, resolve_arguments, planned, watch, superseded, planning_diagnostic);
+                                    use_compiler, resolve_arguments, planned, watch, superseded, planning_diagnostic, syntax);
     if (cancelled()) return fail("build cancelled");
     if (superseded || !current_rules(cwd, toolchain, planned)) continue;
     write_rule_snapshot(cwd, target, planned.rules, native_triple);
@@ -2599,35 +2600,40 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       watch_snapshots_.insert_or_assign(WatchKey{cwd, target, tool_path, native_triple}, std::move(snapshot));
     }
     if (!prepared) {
-      if (!planning_diagnostic) return fail(prepared.error());
-      auto& field = *planning_diagnostic;
-      pipeline::Message message{
-          .offset = std::nullopt, .text = std::move(field.message), .where = "ycxx", .code = "build.unknown_field"};
-      if (field.snapshot) {
-        const pipeline::LineTable lines(*field.snapshot);
-        const auto offset = static_cast<std::uint32_t>(field.range ? field.range->first : field.location.offset);
-        const auto first = lines.line_column(offset);
-        const auto end = field.range ? lines.line_column(static_cast<std::uint32_t>(field.range->end)) : first;
-        const auto line_begin = lines.start_of(first.line);
-        const auto line_end = field.snapshot->find_first_of("\r\n", line_begin);
-        message.offset = offset;
-        message.where = std::format("{}:{}:{}", field.path, first.line, first.column);
-        message.source = pipeline::DiagnosticSource{
-            field.path, first, end, field.snapshot->substr(line_begin, line_end - line_begin)};
-        message.help = std::move(field.help);
-        if (!field.range) message.notes.push_back({"this field was emitted by the rule invoked here"});
-      }
-      if (!field.context.empty()) message.notes.push_back({std::move(field.context)});
+      if (!planning_diagnostic && !syntax) return fail(prepared.error());
+      auto message = [&] {
+        if (syntax) return manifest_syntax_diagnostic(syntax->error, syntax->definition);
+        auto& field = *planning_diagnostic;
+        pipeline::Message unknown{
+            .offset = std::nullopt, .text = std::move(field.message), .where = "ycxx", .code = "build.unknown_field"};
+        if (field.snapshot) {
+          const pipeline::LineTable lines(*field.snapshot);
+          const auto offset = static_cast<std::uint32_t>(field.range ? field.range->first : field.location.offset);
+          const auto first = lines.line_column(offset);
+          const auto end = field.range ? lines.line_column(static_cast<std::uint32_t>(field.range->end)) : first;
+          const auto line_begin = lines.start_of(first.line);
+          const auto line_end = field.snapshot->find_first_of("\r\n", line_begin);
+          unknown.offset = offset;
+          unknown.where = std::format("{}:{}:{}", field.path, first.line, first.column);
+          unknown.source = pipeline::DiagnosticSource{
+              field.path, first, end, field.snapshot->substr(line_begin, line_end - line_begin)};
+          unknown.help = std::move(field.help);
+          if (!field.range) unknown.notes.push_back({"this field was emitted by the rule invoked here"});
+        }
+        if (!field.context.empty()) unknown.notes.push_back({std::move(field.context)});
+        return unknown;
+      }();
       if (tracer) {
         engine::TraceEvent event;
         event.id = session_.db().reserve_trace_id();
         event.kind = "ProjectPlan";
         event.key = target;
         event.start = event.end = std::chrono::steady_clock::now();
-        event.outcome = engine::Outcome::executed;
+        event.outcome = syntax ? engine::Outcome::failed : engine::Outcome::executed;
         if (const auto& source = message.source) {
           const auto& first = source->first;
-          event.span = {source->file, first.line, first.column, first.line, first.column};
+          const auto& end = syntax ? source->end : first;
+          event.span = {source->file, first.line, first.column, end.line, end.column};
         }
         message.append_trace_error(event.errors, tracer);
         tracer->event(std::move(event));

@@ -356,6 +356,8 @@ auto Sema::outer_block_here() -> OuterBlock {
       }
       n.local = ctx == lambdas_.size() ? locals_[p->second] : lambdas_[ctx].outer_locals[p->second];
       n.local.decl = NodeId::none;
+      if (auto tracked = unused_locals_.find({ctx, p->second}); tracked != unused_locals_.end())
+        n.unused_local = diagnostic_location(tracked->second);
       const auto& values = ctx == lambdas_.size() ? local_values_ : lambdas_[ctx].outer_values;
       if (p->second < values.size()) n.value = values[p->second];
       const auto& referents = ctx == lambdas_.size() ? local_referents_ : lambdas_[ctx].outer_referents;
@@ -447,6 +449,7 @@ auto Sema::outer_block_expr(const OuterBlock& b, NameId name, u32 begin, u32 end
       continue;
     case OuterBlock::Name::Kind::local: break;
     }
+    if (n.unused_local) q_->use_outer_local(*n.unused_local);
     const ast::LocalRec& l = n.local;
     if (l.flags & local_flag::ambiguous_binding) {
       diag(begin, Diag::ambiguous_name, name);
@@ -600,6 +603,15 @@ auto Sema::qualified_class_prefix_value(EntityId cls, NameId name, u32 begin, u3
   return std::nullopt;
 }
 
+auto Sema::member_call_defaults(const MemberDeclRec& member, std::size_t supplied) -> std::vector<NodeId> {
+  const auto& parameters = types().rec(member.type).params;
+  if (!member.is_template && !member.is_ctor && supplied < parameters.size() &&
+      (supplied >= member.defaults.size() || member.defaults[supplied] == NodeId::none)) {
+    if (const auto definition = q_->visible_member_definition(member.entity)) return defaults_of(*definition);
+  }
+  return member.defaults;
+}
+
 bool Sema::overload_constraints_satisfied(Templates& t, const ast::DeclSema& pattern,
                                           std::span<const TemplateArg> args, CandidateRejections& evidence) {
   if (pattern.constraints == ConstId::none) return true;
@@ -660,7 +672,7 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
         rejected(&evidence, c->entity, Diag::candidate_constraints, c->constraints, c->name);
         continue;
       }
-      cands.push_back({c->entity, c->type, true, c->is_deleted, nullptr, c->defaults});
+      cands.push_back({c->entity, c->type, true, c->is_deleted, nullptr, member_call_defaults(*c, all.size())});
       cands.back().constraints = c->constraints;
       recs.push_back(c);
       continue;
@@ -794,7 +806,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       // no candidate.
       if (c->explicit_defaulted_assignment && types().rec(types().rec(c->type).params.front()).rvalue_ref &&
           (c->copy_assignment == CopyAssignment::deleted || c->copy_assignment == CopyAssignment::const_member)) continue;
-      cands.push_back({c->entity, c->type, c->is_static, c->is_deleted, nullptr, c->defaults});
+      cands.push_back({c->entity, c->type, c->is_static, c->is_deleted, nullptr, member_call_defaults(*c, args.size())});
       cands.back().constraints = c->constraints;
       recs.push_back(c);
       deduced.emplace_back();
@@ -3446,10 +3458,9 @@ auto Sema::rvalue(Ex e) -> Ex {
   }
   if (!e.ok() || !e.glvalue() || dependent(e)) return e;
   QualType t = e.type();
-  // A static data member usable in constant expressions is read as its value, which is no
-  // odr-use ([basic.def.odr]), so it needs no definition; through an object (`a.x`, the comma
-  // `member` built), the object is still evaluated.
-  if (auto v = static_constant(e)) return literal(Types::unqualified(t), *v, ValueCategory::prvalue, e.begin, e.end);
+  // Reading an integral potential result usable in constant expressions does not odr-use it.
+  if (types().is_integral(t) && !Types::is_volatile(types().canonical(t)))
+    if (auto value = non_odr_use_read(e, Types::unqualified(t), /*fold_static_members=*/true)) return *value;
   if (!unevaluated && is_data_member_pointer(t) && object_cv(t) == Cv::const_) {
     NodeId id = e.id;
     while (ast::kind_of(id) == ast::Nodes::index_of<ast::Paren>()) id = b_->get<ast::Paren>(id).operand.id;
@@ -3459,14 +3470,6 @@ auto Sema::rvalue(Ex e) -> Ex {
     if (auto decl = as<ast::DeclRef>(object); decl && !decl->reference) v = q_->constant_value(decl->entity);
     if (v && ins().values.is<ast::VMemberPtr>(*v))
       return literal(object_unqualified(t), *v, ValueCategory::prvalue, e.begin, e.end);
-  }
-  if (auto c = as<ast::OrderedBinary>(e); c && c->op == ast::OrderedOp::comma && types().is_integral(t)) {
-    Ex rhs{c->rhs.id, e.begin + c->rhs.at, e.end, c->info};
-    if (auto v = static_constant(rhs)) {
-      Ex lit = literal(Types::unqualified(t), *v, ValueCategory::prvalue, rhs.begin, rhs.end);
-      ExprInfo info{Types::unqualified(t), ValueCategory::prvalue, 0};
-      return node(ast::OrderedBinary{info, ast::OrderedOp::comma, c->lhs, at(lit, e.begin)}, e.begin, e.end, info);
-    }
   }
   if (types().is_array(t)) {
     QualType p = types().pointer(types().rec(t).inner);

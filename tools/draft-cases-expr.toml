@@ -204,7 +204,6 @@ prepend = "#include <type_traits>\n"
 replace = [{ from = '... &B::i ...', to = 'static_assert(std::is_same_v<decltype(&B::i), int A::*>);' },
            { from = 'int a;', to = "int main() {\nint a;" }]
 append = "return !b;\n}"
-xfail = 'this use of a pointer-to-member value is not supported yet'
 
 ['expr.new-1']
 fingerprint = "be696884de85654d"
@@ -228,6 +227,29 @@ xfail = "The valid parenthesized allocation reports 'new' is not supported yet."
 fingerprint = "246f4d1d428ad5a2"
 reason = 'Declare the callee that consumes the allocated buffers. Both allocation examples can then be syntax-checked.'
 prepend = "void g(char*, char*, char*);\n"
+
+['expr.mptr.oper-1']
+fingerprint = "8d5fddd8f501963a"
+reason = 'Supply a receiver and a pointer to its member function, then check which object the call updates.'
+kind = 'run'
+xfail = 'forming and applying the member-function pointer is unsupported (#411)'
+prepend = '''
+struct T {
+  int value;
+  void add(int n) { value += n; }
+};
+
+int main() {
+  T object{7};
+  T other{11};
+  T* ptr_to_obj = &object;
+  void (T::*ptr_to_mfct)(int) = &T::add;
+'''
+replace = [{ from = '(ptr_to_obj->*ptr_to_mfct)(10);', to = '  (ptr_to_obj->*ptr_to_mfct)(10);' }]
+append = '''
+  return object.value == 17 && other.value == 11 ? 0 : 1;
+}
+'''
 
 ['expr.yield-1']
 fingerprint = "42ad4f7ca0c6ecd6"
