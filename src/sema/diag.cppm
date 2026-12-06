@@ -98,6 +98,8 @@ enum class Diag : std::uint32_t {
   openmp_private_type [[=message{Severity::error, "the experimental OpenMP private clause requires a variable of type int"}]],
   openmp_barrier_operands [[=message{Severity::error, "the OpenMP barrier directive takes no operands"}]],
   openmp_barrier_nesting [[=message{Severity::error, "an OpenMP barrier cannot be closely nested in a worksharing loop"}]],
+  openmp_workshare_clause [[=message{Severity::error, "the experimental OpenMP worksharing directive accepts a static schedule"}]],
+  openmp_workshare_nesting [[=message{Severity::error, "an OpenMP worksharing loop cannot be closely nested in another worksharing loop"}]],
   extended_float_not_supported [[=message{Severity::error, "extended floating-point types are not supported yet"}]],
   float_literal_out_of_range [[=message{Severity::warning, "floating-point literal overflows '{0:t}' and becomes infinity"}]],
   float_literal_underflow_gcc [[=message{Severity::warning, "floating-point literal is too small for '{0:t}' and rounds to zero", lex::Warning::overflow}]],

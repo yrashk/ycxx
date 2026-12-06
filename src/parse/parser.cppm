@@ -6129,6 +6129,11 @@ public:
     u32 begin = pos();
     std::optional<ast::UnaryOp> op;
     switch (kind()) {
+    case Tk::kw___extension__: {
+      bump();
+      const Ex operand = cast_expression();
+      return s_->paren(operand, begin, operand.end);
+    }
     case Tk::plusplus: op = ast::UnaryOp::pre_inc; break;
     case Tk::minusminus: op = ast::UnaryOp::pre_dec; break;
     case Tk::star: op = ast::UnaryOp::deref; break;
@@ -8884,10 +8889,11 @@ public:
     std::optional<u32> bound;
   };
   std::optional<u32> openmp_local_ref(NodeId id);
-  ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, u32 first_local,
+  ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, std::optional<u32> first_local,
                                 std::optional<OpenMpLoopLocals> loop = std::nullopt,
                                 std::span<const u32> private_locals = {});
   EntityId openmp_worker_entity();
+  EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
   struct OpenMpParallelClauses {
     u32 threads = 0;
     std::vector<u32> private_locals;
