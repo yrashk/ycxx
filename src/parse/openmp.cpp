@@ -1220,11 +1220,32 @@ std::optional<Parser::OpenMpCanonicalControl> Parser::openmp_canonical_control(
   return OpenMpCanonicalControl{parts->induction, std::move(parts->inputs), sema::Sema::at(canonical, begin), parts->body};
 }
 
+bool Parser::openmp_aligned_items(u32 begin, std::span<const pp::OpenMpToken> operands, std::set<NameId>& aligned) {
+  const auto separator = std::ranges::find(operands, Tk::colon, &pp::OpenMpToken::kind);
+  if (separator != operands.end()) {
+    if (operands.end() - separator != 2 || !positive_decimal(separator[1].spelling)) return false;
+    operands = operands.first(static_cast<std::size_t>(separator - operands.begin()));
+  }
+  if (operands.empty() || operands.size() % 2 == 0) return false;
+  for (std::size_t i = 0; i < operands.size(); i += 2) {
+    if (operands[i].kind != Tk::identifier || (i && operands[i - 1].kind != Tk::comma)) return false;
+    const auto name = s_->ins().names.intern(operands[i].spelling);
+    if (!aligned.insert(name).second) return false;
+    const auto object = s_->name_expr(name, begin, begin + 1);
+    if (!object.ok() || !object.glvalue()) return false;
+    auto type = s_->types().canonical(object.type());
+    if (s_->types().is_reference(type)) type = s_->types().canonical(s_->types().referee(type));
+    if (!s_->types().is_pointer(type) && !s_->types().is_array(type)) return false;
+  }
+  return true;
+}
+
 Ex Parser::openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
   Ex condition;
   std::optional<u32> simdlen, safelen;
   std::optional<u32> reduction;
   std::vector<pp::OpenMpToken> data_clauses;
+  std::set<NameId> aligned;
   bool concurrent = false, nontemporal = false;
   const auto before = s_->diag_count();
   const bool valid = [&] {
@@ -1262,6 +1283,11 @@ Ex Parser::openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> cla
             (type != s_->builtin(sema::Builtin::int_) && type != s_->builtin(sema::Builtin::float_) &&
              type != s_->builtin(sema::Builtin::double_))) return bad_reduction();
         reduction = local->local;
+      } else if (name == "aligned") {
+        if (!openmp_aligned_items(begin, operands, aligned)) {
+          if (!s_->has_error_since(before)) s_->diag(begin, Diag::openmp_simd_alignment);
+          return false;
+        }
       } else if (name == "simdlen" && !simdlen && operands.size() == 1) {
         simdlen = positive_decimal(operands.front().spelling);
         if (!simdlen) return false;
@@ -2558,6 +2584,8 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   const OpenMpIntegralReduction* reduction_operator = nullptr;
   std::vector<std::string_view> lastprivate_names;
   std::vector<pp::OpenMpToken> data_clauses;
+  std::set<NameId> aligned;
+  std::optional<u32> simdlen, safelen;
   u32 chunk = 0;
   bool schedule = false;
   bool nowait = false;
@@ -2595,6 +2623,27 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
       if (clauses_ok && word("1")) collapse = 1;
       else if (clauses_ok && word("2")) collapse = 2;
       clauses_ok = collapse && word(")");
+    } else if (simd && word("aligned")) {
+      clauses_ok = word("(");
+      if (clauses_ok) {
+        const auto remaining = std::span(directive).subspan(next);
+        const auto end = std::ranges::find(remaining, Tk::r_paren, &pp::OpenMpToken::kind);
+        if (end == remaining.end()) clauses_ok = false;
+        else {
+          const auto count = static_cast<std::size_t>(end - remaining.begin());
+          clauses_ok = openmp_aligned_items(begin, remaining.first(count), aligned);
+          next += count + 1;
+        }
+      }
+      if (!clauses_ok) clause_error = Diag::openmp_simd_alignment;
+    } else if (simd && ((!simdlen && word("simdlen")) || (!safelen && word("safelen")))) {
+      const bool preferred = directive[next - 1].spelling == "simdlen";
+      clauses_ok = word("(") && next < directive.size();
+      if (clauses_ok) {
+        auto& length = preferred ? simdlen : safelen;
+        length = positive_decimal(directive[next++].spelling);
+        clauses_ok = length.has_value() && word(")");
+      }
     } else if (!generic && !schedule && word("schedule")) {
       auto remaining = std::span(directive).subspan(next);
       const auto count = openmp_static_chunk(remaining);
@@ -2724,6 +2773,14 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   }
   if (!s_->openmp_function()) {
     s_->diag(begin, Diag::openmp_context);
+    return for_statement();
+  }
+  if (simdlen && safelen && *simdlen > *safelen) {
+    s_->diag(begin, Diag::openmp_simd_length);
+    return for_statement();
+  }
+  if (order_concurrent && safelen && s_->compatibility() == ast::Compatibility::spec) {
+    s_->diag(begin, Diag::openmp_simd_concurrent_safelen);
     return for_statement();
   }
   if (generic && binding == OpenMpLoopBinding::none) binding = default_binding;

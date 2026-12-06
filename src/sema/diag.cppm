@@ -152,6 +152,7 @@ enum class Diag : std::uint32_t {
   openmp_simd_reduction_conflict [[=message{Severity::error, "an OpenMP SIMD reduction item cannot be an index, a loop bound, or another private item"}]],
   openmp_simd_lastprivate_type [[=message{Severity::error, "the experimental OpenMP SIMD lastprivate clause requires an unqualified supported scalar type"}]],
   openmp_simd_lastprivate_conflict [[=message{Severity::error, "an OpenMP SIMD lastprivate variable cannot also be private"}]],
+  openmp_simd_alignment [[=message{Severity::error, "expected distinct pointer or array items and an optional positive literal OpenMP alignment"}]],
   openmp_simd_length [[=message{Severity::error, "OpenMP simdlen must not exceed safelen"}]],
   openmp_simd_concurrent_safelen [[=message{Severity::error, "OpenMP order(concurrent) cannot be combined with safelen on SIMD"}]],
   openmp_simd_loop [[=message{Severity::error, "expected an OpenMP SIMD loop with an automatic int index and a canonical positive step"}]],
