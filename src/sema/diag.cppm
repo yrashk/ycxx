@@ -141,6 +141,7 @@ enum class Diag : std::uint32_t {
   openmp_assume_extra_tokens [[=message{Severity::warning, "extra tokens at the end of '#pragma omp assume' are ignored"}]],
   openmp_assume_body [[=message{Severity::error, "expected a structured statement after OpenMP assume"}]],
   openmp_assume_exit [[=message{Severity::error, "a return is not permitted in this OpenMP assumed region"}]],
+  openmp_parallel_condition [[=message{Severity::error, "expected one supported scalar if expression on OpenMP parallel"}]],
   openmp_teams_clause [[=message{Severity::error, "expected supported data sharing, num_teams, or thread_limit on OpenMP teams"}]],
   openmp_teams_body [[=message{Severity::error, "expected a structured statement after OpenMP teams"}]],
   openmp_teams_nesting [[=message{Severity::error, "host OpenMP teams requires the initial task outside other OpenMP regions"}]],

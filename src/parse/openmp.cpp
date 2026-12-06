@@ -244,6 +244,11 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
       const auto parallel = node.get<ast::OpenMpParallel>();
       for (const auto locals : {parallel.shared, parallel.firstprivate_locals})
         for (const auto local : s_->ins().seqs.elements(locals)) capture(local);
+      const auto& tree = s_->ins().ast;
+      if (tree.is<ast::OpenMpParallelConditionBody>(parallel.body.id)) {
+        const auto condition = tree.get<ast::OpenMpParallelConditionBody>(parallel.body.id).condition;
+        walk(ast::Red(tree, condition.id, node.offset() + parallel.body.at + condition.at));
+      }
       return;
     }
     const bool nested_worksharing = node.is<ast::OpenMpWorkshare>() || node.is<ast::OpenMpSingle>() ||
@@ -585,6 +590,25 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
       result.nowait = true;
       continue;
     }
+    if ((construct == OpenMpDataConstruct::parallel || combined_sections) && take("if")) {
+      const auto invalid = [&] {
+        s_->diag(begin, Diag::openmp_parallel_condition);
+        return std::nullopt;
+      };
+      if (result.parallel_condition || !take("(") || (take("parallel") && !take(":"))) return invalid();
+      const auto close = std::ranges::find(clauses, Tk::r_paren, &pp::OpenMpToken::kind);
+      if (close == clauses.end()) return invalid();
+      const auto end = static_cast<std::size_t>(close - clauses.begin());
+      const auto before = s_->diag_count();
+      const auto expression = openmp_scalar_condition(begin, clauses.first(end));
+      if (!expression.ok()) {
+        if (!s_->has_error_since(before)) s_->diag(begin, Diag::openmp_parallel_condition);
+        return std::nullopt;
+      }
+      result.parallel_condition = expression;
+      clauses = clauses.subspan(end + 1);
+      continue;
+    }
     if (taskloop && take("nogroup")) {
       if (result.taskloop_nogroup) return malformed();
       result.taskloop_nogroup = true;
@@ -900,8 +924,22 @@ Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken>
   const auto shared = builder.seq(std::span<const u32>(shared_locals));
   const auto private_locals = builder.seq(std::span<const u32>(parsed->private_locals));
   const auto firstprivate_locals = builder.seq(std::span<const u32>(copied_locals));
-  return s_->node(ast::OpenMpParallel{{builder.adopt(root), body.begin - begin}, shared, private_locals,
-                                      firstprivate_locals, openmp_worker_entity(), parsed->threads}, begin, pos());
+  const auto worker = openmp_worker_entity();
+  ast::Child worker_body{builder.adopt(root), body.begin - begin};
+  if (parsed->parallel_condition) {
+    auto runtime = EntityId::none;
+    if (s_->compatibility() == ast::Compatibility::clang) {
+      const auto void_type = s_->builtin(sema::Builtin::void_);
+      const QualType params[] = {s_->types().pointer(void_type), s_->types().pointer(s_->world().entities.rec(worker).type),
+                                 s_->builtin(sema::Builtin::unsigned_int), s_->builtin(sema::Builtin::bool_)};
+      runtime = openmp_runtime_entity("__ycxx_omp_parallel_if_clang_v1", void_type, params);
+    }
+    const auto configured = s_->node(ast::OpenMpParallelConditionBody{
+        worker_body, sema::Sema::at(*parsed->parallel_condition, begin), runtime}, begin, pos());
+    worker_body = sema::Sema::at(configured, begin);
+  }
+  return s_->node(ast::OpenMpParallel{worker_body, shared, private_locals,
+                                      firstprivate_locals, worker, parsed->threads}, begin, pos());
 }
 
 EntityId Parser::openmp_runtime_entity(std::string_view name, sema::Builtin result) {

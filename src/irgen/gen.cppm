@@ -2585,21 +2585,37 @@ class Gen {
     pop_scope();
   }
 
-  void openmp_launch(At a, ValueId environment, ast::EntityId worker, std::uint32_t threads) {
+  void openmp_launch(At a, ValueId environment, ast::EntityId worker, std::uint32_t threads,
+                     std::optional<ValueId> enabled = std::nullopt, ast::EntityId conditional = ast::EntityId::none) {
     if (fn_.openmp_parallel_runtime == ast::EntityId::none)
       unsupported(a, "an OpenMP parallel region without a runtime binding");
     const auto number_type = ast::builtin(facts_.interners(), ast::Builtin::unsigned_int);
-    const ValueId args[] = {environment, pure(ir::Op::func_addr, facts_.void_pointer_type(), {}, {word(worker)}),
-                            int_constant(number_type, threads)};
+    const auto entry = pure(ir::Op::func_addr, facts_.void_pointer_type(), {}, {word(worker)});
+    auto requested = int_constant(number_type, threads);
+    if (conditional != ast::EntityId::none) {
+      const ValueId args[] = {environment, entry, requested, *enabled};
+      call_fn(conditional, facts_.int_type(), args, ImplicitObject::none, true);
+      return;
+    }
+    if (enabled) requested = pure(ir::Op::select, number_type, {*enabled, requested, int_constant(number_type, 1)});
+    const ValueId args[] = {environment, entry, requested};
     call_fn(fn_.openmp_parallel_runtime, facts_.int_type(), args, ImplicitObject::none, true);
   }
 
   void openmp_parallel(At a) {
     const auto region = get<ast::OpenMpParallel>(a);
     push_scope();
+    std::optional<ValueId> enabled;
+    auto runtime = ast::EntityId::none;
+    const auto body = child(a, region.body);
+    if (is<ast::OpenMpParallelConditionBody>(body)) {
+      const auto configured = get<ast::OpenMpParallelConditionBody>(body);
+      enabled = full_expression([&] { return condition(child(body, configured.condition)); });
+      runtime = configured.runtime;
+    }
     const auto environment = openmp_environment(a, in_.seqs.elements(region.shared), std::nullopt,
                                                 in_.seqs.elements(region.firstprivate_locals));
-    openmp_launch(a, environment, region.worker, region.threads);
+    openmp_launch(a, environment, region.worker, region.threads, enabled, runtime);
     pop_scope();
   }
 
@@ -3400,7 +3416,10 @@ class Gen {
         start_lifetime(object);
         slots_[local] = object;
       }
-      substmt(child(region, parallel.body));
+      auto body = child(region, parallel.body);
+      if (is<ast::OpenMpParallelConditionBody>(body))
+        body = child(body, get<ast::OpenMpParallelConditionBody>(body).body);
+      substmt(body);
       if (live_) ret_(int_constant(integer, 0));
       return;
     }

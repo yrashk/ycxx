@@ -963,6 +963,20 @@ extern "C" void __ycxx_omp_parallel_clang_v1(void* environment, Worker* worker, 
   run_team(environment, worker, requested, nullptr, true);
 }
 
+extern "C" void __ycxx_omp_parallel_if_clang_v1(void* environment, Worker* worker, unsigned requested,
+                                                 bool enabled) noexcept {
+  if (!enabled && current_league) {
+    const auto* previous = current_league;
+    auto serialized = *previous;
+    serialized.number = 0;
+    current_league = &serialized;
+    run_team(environment, worker, 1, nullptr, true);
+    current_league = previous;
+    return;
+  }
+  run_team(environment, worker, enabled ? requested : 1, nullptr, true);
+}
+
 extern "C" void __ycxx_omp_parallel_reduce_add_int_v1(void* environment, Worker* worker,
                                                       int* original) noexcept {
   run_team(environment, worker, 0, original);

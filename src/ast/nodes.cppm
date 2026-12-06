@@ -643,6 +643,12 @@ struct OpenMpParallel {
   u32 threads;  // Zero uses the runtime's default request.
 };
 
+struct OpenMpParallelConditionBody {
+  Child body;
+  Child condition;
+  EntityId runtime;
+};
+
 struct OpenMpTeams {
   Child body;
   SeqId<u32> shared;
@@ -1031,7 +1037,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
                           OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
-                          OpenMpSimdData, OpenMpTeams>;
+                          OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);
