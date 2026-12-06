@@ -828,20 +828,40 @@ def check_cached_link_diagnostic(ycxx):
             browser = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, columns),
                           command=['build', 'app', '--trace-engine=interactive', *args])
 
-            def reused_report_is_visible(out):
+            def report_is_visible(out, kind):
                 pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-                return ('WorkspaceBuild' in [row.strip() for row in plain_lines(pane)]
+                return (kind in [row.strip() for row in plain_lines(pane)]
                         and all(any(f'\x1b[1;31m{line}\x1b[0m' in row for row in pane) for line in lines))
 
             try:
                 assert browser.read_until(lambda out: b'ycxx trace' in out and out.endswith(b'\x1b[?25l'), timeout=15)
                 browser.send(b'x')
-                assert browser.read_until(reused_report_is_visible, timeout=15), plain_lines(browser.last_frame())
+                assert browser.read_until(lambda out: report_is_visible(out, 'WorkspaceBuild'), timeout=15), \
+                    plain_lines(browser.last_frame())
             finally:
                 browser.send(b'q')
                 status, cooked = browser.wait()
                 os.close(browser.fd)
             assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            watch = Tui(str(ycxx), scope, terminal_env, size=(42, columns),
+                        command=['build', 'app', '--watch', '--trace-engine=interactive', *args])
+
+            def request_finished(out):
+                return out.endswith(b'\x1b[?25l') and any(
+                    'request(build 1)' in row and (') executed' in row or ') reused' in row)
+                    for row in plain_lines(Tui.frame_of(out)))
+
+            try:
+                assert watch.read_until(request_finished, timeout=15), plain_lines(watch.last_frame())
+                watch.send(b'g')
+                assert watch.read_until(lambda out: report_is_visible(out, 'request'), timeout=15), \
+                    plain_lines(watch.last_frame())
+            finally:
+                watch.send(b'q')
+                status, cooked = watch.wait()
+                os.close(watch.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
 
             other.write_text('int alpha() { return 6; }\nint beta() { return 7; }\n')
             status, stdout, stderr = terminal_build(ycxx, scope, terminal_env, *args)
