@@ -2442,6 +2442,11 @@ class Gen {
     if (is<ast::OpenMpParallel>(region)) {
       const auto parallel = get<ast::OpenMpParallel>(region);
       openmp_bind_shared(environment, parallel.shared, 0);
+      for (const auto local : in_.seqs.elements(parallel.private_locals)) {
+        const auto object = begin_object(integer, ir::Init::indeterminate);
+        start_lifetime(object);
+        slots_[local] = object;
+      }
       substmt(child(region, parallel.body));
       if (live_) ret_(int_constant(integer, 0));
       return;

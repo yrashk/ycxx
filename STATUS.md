@@ -19,6 +19,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   [#2747](https://github.com/yrashk/ycxx/issues/2747)
 - `#pragma omp barrier` synchronizes the current team, including when encountered by a helper
   called from the parallel region. [#2748](https://github.com/yrashk/ycxx/issues/2748)
+- Standalone `parallel` accepts named automatic variables in `shared` and unqualified `int`
+  variables in `private`. Each implicit task gets its own private storage. [#2753](https://github.com/yrashk/ycxx/issues/2753)
 - The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
   implementation choices, and the remaining OpenMP 6.1 work under #2723.
 
@@ -162,7 +164,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   catch (...) runs it in a link with GCC's driver, and aborts in ycxx's own link, as through any
   cleanup there (yrashk/libycxx#174).
 - `own/block-try-catch/catch-all.run.cpp` covers libycxx's `__guarded_io` and ostream sentry
-  shapes; `noexcept-escape.run.cpp` the terminating noexcept frame.
+  shapes; `noexcept-escape.run.cpp` the terminating noexcept frame; `catch-all-rethrow-cleanups.run.cpp`
+  a coroutine replacement body's shape in an ordinary function (#2608): many throwing calls and
+  locals, a flag-guarded `throw;`, and a handler call whose exception leaves the handler.
 
 ## Unnamed bit-fields (#307, 2026-12-03)
 
@@ -470,8 +474,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   reference in GCC's code, a union constructor's cleanup, `pthread_exit` through a constructor's
   and a partly built aggregate's frames, and std::terminate's message for an uncaught exception
   and at a noexcept frame. `unit.aarch64` checks Mach-O's refusal.
-- Not yet, as on x86-64 Linux: `try`/`catch` beyond the hosted profile and class exceptions from
-  ycxx's code (#89).
+- Not yet, as on x86-64 Linux: the handlers the catch (...) and typed class handler sections list
+  as not yet (#89, #2184, #2454).
 
 ## AArch64 Linux: hosted executables and binary128 (#1991, slice 3; #2025, 2026-12-02)
 
