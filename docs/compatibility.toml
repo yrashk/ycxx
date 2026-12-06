@@ -3763,4 +3763,4 @@ gcc_observed = "GCC 16.2 with -fopenmp diagnoses a repeated item across shared a
 clang = "Same as GCC."
 clang_observed = "Clang 23.1 with -fopenmp-version=61 diagnoses a repeated item across shared and private on parallel for."
 limits = "This support covers the experimental combined loop and automatic int private variables."
-evidence = ["tests/own/openmp/combined-private.run.cpp", "tests/own/openmp/combined-private-split.run.cpp"]
+evidence = ["tests/own/openmp/combined-private.run.cpp", "tests/own/openmp/combined-shared-private.run.cpp"]

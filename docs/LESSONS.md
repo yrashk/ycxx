@@ -4016,3 +4016,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   class-array allocation requirements even though the underlying object is allocated by the runtime.
   Test the published array-based lock examples with the project's public header.
   - Learned on #2792 and #2794.
+
+- **A combined OpenMP directive can apply data clauses to different constituents.**
+  Check which directives receive each clause before diagnosing a duplicate attribute.
+  Probe the equivalent nested spelling separately when an oracle rejects the combined
+  spelling.
+  - Learned on #2794.
