@@ -122,11 +122,17 @@ def check_native_link(ycxx, scope, target, link_options, prefix):
     assert duplicate in plain.stderr and 'second.o' in plain.stderr, plain
     if prefix:
         assert 'in first.o and second.o' in plain.stderr, plain
-    traced = invoke(*args, '--trace-engine=json')
-    assert traced.returncode == 1 and not traced.stdout, traced
-    events = [json.loads(line) for line in traced.stderr.splitlines()]
-    [link] = [event for event in events if event.get('kind') == 'Link' and event.get('error_here')]
-    assert link['errors'] == plain.stderr, (link, plain)
+
+    def check_json(expected, *link_args):
+        traced = invoke(*link_args, '--trace-engine=json', '-fcolor-diagnostics')
+        assert traced.returncode == 1 and not traced.stdout, traced
+        events = [json.loads(line) for line in traced.stderr.splitlines()]
+        [link] = [event for event in events if event.get('kind') == 'Link' and event.get('error_here')]
+        [final] = [event for event in events if 'exit_status' in event]
+        assert link['errors'] == final['diagnostics'] == expected, (link, final, expected)
+        assert final['exit_status'] == 1 and '\x1b' not in final['diagnostics'], final
+
+    check_json(plain.stderr, *args)
 
     direct = Tui(ycxx, scope, env, command=[*options, *args])
     try:
@@ -162,6 +168,20 @@ def check_native_link(ycxx, scope, target, link_options, prefix):
     c_symbol = prefix + 'Z3foov' if prefix else "'Z3foov'"
     assert f'duplicate symbol {c_symbol}' in plain.stderr and 'linker name' not in plain.stderr, plain
 
+    # Foreign object symbol tables can contain terminal controls and non-UTF-8 bytes.
+    original = prefix.encode() + b'Z3foov\0'
+    malformed = prefix.encode() + b'Z\x1b\xffoov\0'
+    assert len(original) == len(malformed)
+    for name in ('first', 'second'):
+        contents = (scope / (name + '.o')).read_bytes()
+        assert original in contents
+        (scope / ('raw-' + name + '.o')).write_bytes(contents.replace(original, malformed))
+    raw_args = [*link_options, 'raw-first.o', 'raw-second.o', '-o', 'app']
+    raw = invoke(*raw_args)
+    assert raw.returncode == 1 and not raw.stdout and not (scope / 'app').exists(), raw
+    assert r'Z\u{1b}\xffoov' in raw.stderr and '\x1b' not in raw.stderr, raw
+    check_json(raw.stderr, *raw_args)
+
     (scope / 'missing.cpp').write_text('namespace outbound { int publish(int) noexcept; }\n'
                                       'extern "C" int use() { return outbound::publish(1); }\n'
                                       'int main() { return use(); }\n')
@@ -171,6 +191,7 @@ def check_native_link(ycxx, scope, target, link_options, prefix):
     assert missing.returncode == 1 and not missing.stdout and not (scope / missing_output).exists(), missing
     assert f"undefined symbol 'outbound::publish(int)' (linker name {linker_name})" in missing.stderr, missing
     assert 'missing.o' in missing.stderr, missing
+    check_json(missing.stderr, '-ffreestanding', *missing_flags, 'missing.cpp', '-o', missing_output)
 
 
 def main():

@@ -337,7 +337,7 @@ std::expected<compile::Done, std::string> through_daemon(const compile::Request&
 // as one JSON line after publication has finished.
 int finish_json(const compile::Done& d) {
   std::cout << d.out << std::flush;
-  std::println(std::cerr, R"({{"exit_status":{},"diagnostics":{}}})", d.exit_status, trace::json_string(d.err));
+  std::println(std::cerr, R"({{"exit_status":{},"diagnostics":{}}})", d.exit_status, trace::json_string(trace::strip_sgr(d.err)));
   return d.exit_status;
 }
 

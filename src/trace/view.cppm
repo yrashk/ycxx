@@ -217,8 +217,8 @@ std::string strip_sgr(std::string_view s) {
   std::string out;
   for (std::size_t i = 0; i < s.size(); ++i) {
     if (s[i] == '\x1b' && i + 1 < s.size() && s[i + 1] == '[') {
-      const std::size_t j = s.find('m', i);
-      if (j != std::string_view::npos) {
+      const std::size_t j = s.find_first_not_of("0123456789;:", i + 2);
+      if (j != std::string_view::npos && s[j] == 'm') {
         i = j;
         continue;
       }

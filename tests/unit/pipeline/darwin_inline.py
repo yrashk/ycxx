@@ -20,7 +20,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='ycxx-inline-', dir='.') as temp:
         def run(*args, status=0, error=''):
             result = subprocess.run(args, cwd=temp, env=env, capture_output=True, text=True, timeout=60)
-            if result.returncode != status or error not in result.stderr:
+            expected_errors = (error,) if isinstance(error, str) else error
+            if result.returncode != status or any(fragment not in result.stderr for fragment in expected_errors):
                 raise AssertionError(f'{args} exited {result.returncode}, expected {status}'
                                      f' and stderr containing {error!r}\n{result.stdout}{result.stderr}')
             return result.stdout
@@ -172,7 +173,7 @@ int main() { return g() - 2; }
             assert table.get(strong_ctor) == ('external', name == 'main'), (name, table.get(strong_ctor))
         compile(constructors / 'peer.cpp', 'duplicate-ctor.o', '-DDUPLICATE_CONSTRUCTOR')
         for objects in (('ctor-main.o', 'duplicate-ctor.o'), ('duplicate-ctor.o', 'ctor-main.o')):
-            run(ycxx, 'cxx', *objects, '-o', 'program', status=1, error=f'linker name {strong_ctor}')
+            run(ycxx, 'cxx', *objects, '-o', 'program', status=1, error=("duplicate symbol", f'linker name {strong_ctor}'))
 
         destructors = fixtures / 'inline-destructors'
         for fixture, binding, names in (
@@ -220,7 +221,7 @@ int main() { return g() - 2; }
                 assert entry == binding, (obj, symbol, entry)
             if binding == strong:
                 run(ycxx, 'cxx', main_obj, peer_obj, '-o', 'program', status=1,
-                    error=f'linker name {symbol}')
+                    error=("duplicate symbol", f'linker name {symbol}'))
             else:
                 links(main_obj, peer_obj)
 
@@ -304,7 +305,7 @@ int use() { return with_static() + with_lambda(1) + twice(2) + int(twice(2L)) + 
                 for name, binding in expected.items():
                     assert table.get(name) == binding, (obj, name, table.get(name))
             if case == 'strong-member':
-                run(ycxx, 'cxx', *objects, '-o', 'program', status=1, error='linker name __ZN7ProfileILj2EE5limitE')
+                run(ycxx, 'cxx', *objects, '-o', 'program', status=1, error=("duplicate symbol", 'linker name __ZN7ProfileILj2EE5limitE'))
             else:
                 links(*objects)
 
@@ -333,7 +334,7 @@ int use() { return with_static() + with_lambda(1) + twice(2) + int(twice(2L)) + 
                     assert table.get(name) == binding, (obj, name, table.get(name))
             if case == 'strong':
                 for order in (objects, objects[::-1]):
-                    run(ycxx, 'cxx', *order, '-o', 'program', status=1, error=f'linker name {public_spend}')
+                    run(ycxx, 'cxx', *order, '-o', 'program', status=1, error=("duplicate symbol", f'linker name {public_spend}'))
             else:
                 links(*objects)
 

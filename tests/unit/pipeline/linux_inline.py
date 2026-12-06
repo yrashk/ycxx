@@ -69,7 +69,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='ycxx-inline-', dir='.') as temp:
         def run(*args, status=0, error=''):
             result = subprocess.run(args, cwd=temp, env=env, capture_output=True, text=True, timeout=30)
-            if result.returncode != status or error not in result.stderr:
+            expected_errors = (error,) if isinstance(error, str) else error
+            if result.returncode != status or any(fragment not in result.stderr for fragment in expected_errors):
                 raise AssertionError(f'{args} exited {result.returncode}, expected {status}'
                                      f' and stderr containing {error!r}\n{result.stdout}{result.stderr}')
             return result.stdout
@@ -292,7 +293,7 @@ int main() { return demand(33) - 42; }
             assert entry[4] == 'GLOBAL' and (entry[6] != 'UND') == (name == 'main'), (name, entry)
         compile(constructors / 'peer.cpp', 'duplicate-ctor.o', '-DDUPLICATE_CONSTRUCTOR')
         for objects in (('ctor-main.o', 'duplicate-ctor.o'), ('duplicate-ctor.o', 'ctor-main.o')):
-            link(*objects, status=1, error=f"linker name '{strong_ctor}'")
+            link(*objects, status=1, error=("duplicate symbol", f"linker name '{strong_ctor}'"))
 
         destructors = fixtures / 'inline-destructors'
         for fixture, binding, names in (
@@ -342,7 +343,7 @@ int main() { return demand(33) - 42; }
                 entry = symbols(obj)[symbol]
                 assert entry[4] == binding and entry[6] != 'UND', (obj, entry)
             if binding == 'GLOBAL':
-                link(main_obj, peer_obj, status=1, error=f"linker name '{symbol}'")
+                link(main_obj, peer_obj, status=1, error=("duplicate symbol", f"linker name '{symbol}'"))
             else:
                 for objects in ((main_obj, peer_obj), (peer_obj, main_obj)):
                     link(*objects)
@@ -373,7 +374,7 @@ int main() { return demand(33) - 42; }
                     entry = table[name]
                     assert entry[4] == binding and entry[6] != 'UND', entry
             if case == 'strong-member':
-                link(*objects, status=1, error="linker name '_ZN7ProfileILj2EE5limitE'")
+                link(*objects, status=1, error=("duplicate symbol", "linker name '_ZN7ProfileILj2EE5limitE'"))
             else:
                 for order in (objects, objects[::-1]):
                     link(*order)
@@ -411,7 +412,7 @@ int main() { return demand(33) - 42; }
                     assert entry[4] == binding and entry[6] != 'UND', entry
             for order in (objects, objects[::-1]):
                 if case == 'strong':
-                    link(*order, status=1, error=f"linker name '{public_spend}'")
+                    link(*order, status=1, error=("duplicate symbol", f"linker name '{public_spend}'"))
                 else:
                     link(*order)
                     run('./program')

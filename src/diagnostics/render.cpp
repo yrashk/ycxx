@@ -207,9 +207,10 @@ std::optional<std::string> demangle_cxx_symbol(std::string_view symbol, CxxSymbo
 }
 
 std::string linker_symbol_text(std::string_view symbol, CxxSymbolFormat format) {
-  const auto linkage_name = format == CxxSymbolFormat::elf ? std::format("'{}'", symbol) : std::string(symbol);
+  auto linkage_name = display_diagnostic_text(symbol);
+  if (format == CxxSymbolFormat::elf) linkage_name = std::format("'{}'", linkage_name);
   if (const auto decoded = demangle_cxx_symbol(symbol, format))
-    return std::format("'{}' (linker name {})", *decoded, linkage_name);
+    return std::format("'{}' (linker name {})", display_diagnostic_text(*decoded), linkage_name);
   return linkage_name;
 }
 
