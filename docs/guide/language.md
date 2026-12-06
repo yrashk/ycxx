@@ -290,6 +290,26 @@ placement argument and a visible written reserved allocation function.
   placement deallocation function receives the storage and the same arguments
   ([#1135](https://github.com/yrashk/ycxx/issues/1135)).
 
+### Class-specific allocation functions
+
+A class can declare its own `operator new` and `operator delete`, which are static members even
+without `static`. They can be templates or carry constraints. `new T` and `delete p` of a class
+type use them, from the class or a base, before the global ones. `::new` and `::delete` skip
+them.
+- A new-placement's arguments follow the size.
+- A throwing constructor releases the storage through the class's matching deallocation function.
+- With both `operator delete(void*)` and `operator delete(void*, std::size_t)`, `delete` calls
+  the one without the size.
+- In a member function, an unqualified `operator new(n)` or `operator delete(p)` calls the
+  class's own, as other names are found in the class first.
+- A virtual destructor's deleting entry, which a `delete` compiled by GCC or Clang calls,
+  releases the storage through the class's own `operator delete`.
+
+Not yet: a destroying `operator delete`, `delete` through a virtual destructor in code ycxx
+compiles ([#931](https://github.com/yrashk/ycxx/issues/931)), a qualified call such as
+`Base::operator new(n)` ([#2719](https://github.com/yrashk/ycxx/issues/2719)), class arrays and
+over-aligned classes.
+
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
 
 ## Namespaces and declarations
@@ -503,13 +523,18 @@ member functions, function templates, lambdas and generic lambdas, with:
 - the global `operator new` and `operator delete` for the frame;
 - frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
 
+A promise's own `operator new` and `operator delete` allocate and release the frame: the
+`operator new` that takes the coroutine's arguments after the size when there is one. When the
+promise declares `get_return_object_on_allocation_failure`, the allocation must not throw (the
+global one is `operator new(std::size_t, const std::nothrow_t&)`), and a null frame makes the
+coroutine return that function's result without running.
+
 A lambda's closure is passed to its promise's constructor, as the draft says and GCC does;
 `-fcompat=clang` leaves it out, as Clang does.
 
 Not yet: a function parameter pack among a coroutine's parameters
-([#2685](https://github.com/yrashk/ycxx/issues/2685)); a promise's own `operator new`
-([#293](https://github.com/yrashk/ycxx/issues/293)), which `std::generator` needs; exceptions
-inside a coroutine, which terminate for now.
+([#2685](https://github.com/yrashk/ycxx/issues/2685)); exceptions inside a coroutine, which
+terminate for now.
 
 ## Casts and conversions
 

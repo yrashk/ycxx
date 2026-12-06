@@ -1301,6 +1301,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   inquiry after the join. Use a list of thread counts to test both inheritance and the request
   for the next nesting level. Learned on #2741.
 
+- **After merging main, grep for the names you added before you spend a build turn.** On #293,
+  the review fixes added a `Sema::class_scope_declares` helper. Main had meanwhile added a member
+  with the same name and meaning, the merge was clean, and the build failed on the redefinition.
+  An earlier turn had already failed on a diagnostic message over the 119-character limit. While
+  the build-turn queue and the merge trains were busy, each failed turn cost one to two hours of
+  waiting for a 5-minute build.
+  - Do: after merging main, run `git grep -n '<name>('` for each function you added, and check
+    new `diag.cppm` messages against the `message` length limit. Build with `-- -k 0` so one turn
+    reports every error.
+  - Learned on #293.
+
 - **A cyclic OpenMP chunk starts beyond the range on some workers.** Keep the candidate start
   and stride wider than the induction variable. Test the start against the trip count before
   narrowing it, and clamp the chunk end before the body. A short loop with an `INT_MAX` chunk
@@ -1338,6 +1349,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: print the failing condition (`YCXX_NO_DAEMON=1` so the print reaches the terminal) before
     editing a compound gate. (`is_aggregate` looks at access since #2531.)
   - Learned on #2530.
+
+- **An AST node's payload is at most 32 bytes: say "absent" with a none child, not a flag.** On
+  #293, `DeleteObject` needed to know whether the class's `operator delete` takes the size. A
+  new `bool sized` pushed the node past the limit, and `nodes.cppm`'s static assertion stopped the
+  build after a full rebuild of everything that imports it. The size child set to `Child{}` when
+  no size is passed carries the same fact for free. In `NewObject`, the new flag fit only next to
+  the other flags, before the `EntityId`.
+  - Do: before adding a field to a node in `src/ast/nodes.cppm`, add up its payload (an
+    `ExprInfo` and a `Child` are 8 bytes each, a handle 4). Encode an optional operand as a none
+    child, and keep `bool` fields together.
+  - Learned on #293.
 
 - **A fact that bails out on a case may be computed before the data for that case exists.**
   `class_trivial_copyability` gave up on constrained special members, so `std::pair`'s trivial

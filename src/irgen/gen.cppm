@@ -719,6 +719,24 @@ class Gen {
     coroutine_.emplace();
     coroutine_->originals = slots_;
     const ValueId memory = full_expression([&] { return rvalue(part(ast::CoroutinePart::allocation)); });
+    const ast::QualType rt = facts_.return_type(fn_.decl.type);
+    // /10: when the allocation returns null, the coroutine returns at once with
+    // get_return_object_on_allocation_failure()'s result, before any frame object exists.
+    if (const At failure = part(ast::CoroutinePart::allocation_failure); failure.id != NodeId::none) {
+      const ir::BlockId failed = new_block(), allocated = new_block();
+      cond_br(pure(ir::Op::tobool, facts_.bool_type(), {memory}), edge(allocated), edge(failed));
+      enter(failed);
+      if (cls(rt) == TypeClass::void_) {
+        full_expression([&] { discard(failure); return 0; });
+        ret_(std::nullopt);
+      } else if (result_) {
+        full_expression([&] { initialize(*result_, failure, false); return 0; });
+        ret_(std::nullopt);
+      } else {
+        ret_(full_expression([&] { return rvalue(failure); }));
+      }
+      enter(allocated);
+    }
     // The frame's own objects: the copies (/13), which the body names instead of the parameters,
     // and the promise (/5).
     push_scope();
@@ -735,7 +753,6 @@ class Gen {
     drop_scope();
     // /7: get_return_object() initializes the result directly, or is kept for the conversion.
     push_scope();
-    const ast::QualType rt = facts_.return_type(fn_.decl.type);
     const At gro = part(ast::CoroutinePart::get_return_object);
     std::optional<ValueId> result;
     if (is<ast::LocalVar>(gro)) local_var(gro);
@@ -3994,7 +4011,7 @@ class Gen {
       if (!n.placement && n.deallocation != ast::EntityId::none && recording()) {
         const At size = child(child(a, n.allocation), ast_.children(get<ast::Call>(child(a, n.allocation)).args).front());
         const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(child(a, n.allocation))))};
-        allocated.release(n.deallocation, args);
+        allocated.release(n.deallocation, std::span(args, n.deallocation_sized ? 2 : 1));
       } else if (placement_release && placement_args.size() > 1) {
         // The allocation's first argument is the size; the deallocation's is the storage.
         placement_args.front() = storage;
@@ -4130,7 +4147,10 @@ class Gen {
       // [expr.delete]/6: the destructor ends the object, then its storage is released.
       ast::QualType void_pointer = facts_.pointer_to(d.info.type);
       ValueId address = pure(ir::Op::ptr_cast, void_pointer, {object}, {word(ty(void_pointer))});
-      ValueId args[] = {address, rvalue(child(a, d.size))};
+      // A class's own `operator delete(void*)` takes the storage alone ([class.free]).
+      const bool sized = d.size.id != ast::NodeId::none;
+      ValueId sized_args[] = {address, sized ? rvalue(child(a, d.size)) : address};
+      const std::span<const ValueId> args(sized_args, sized ? 2 : 1);
       if (d.destructor != ast::EntityId::none) {
         // The storage is released even if the destructor throws ([expr.delete]/7).
         Obligation released(*this);
