@@ -431,6 +431,35 @@ int main() {
 }
 '''
 
+WORKSHARING_SOURCE = '''\
+#include <omp.h>
+#include "schedule-config.h"
+
+int unchanged_schedule_neighbor() noexcept { return 1; }
+
+int main() {
+    int owner[7] = {-1, -1, -1, -1, -1, -1, -1};
+#pragma omp parallel for PARTITION
+    for (int i = 0; i < 7; ++i) {
+        owner[i] = omp_get_thread_num();
+    }
+    int total = 0;
+#pragma omp parallel for reduction(+:total)
+    for (int i = 0; i < 7; ++i) {
+        total += i;
+    }
+    if (total != 21)
+        return 99;
+    int signature = unchanged_schedule_neighbor();
+    for (int i = 0; i < 7; ++i) {
+        if (owner[i] < 0 || owner[i] > 1)
+            return 98;
+        signature += owner[i] << i;
+    }
+    return signature;
+}
+'''
+
 
 def build(world, env, *args):
     result = world.cxx([*HOSTED, *args], world.scope, env, timeout=60)
@@ -668,6 +697,33 @@ def check_data_clause_edit(world):
     assert output.read_bytes() == private, 'the private data clause produced different warm and cold executables'
 
 
+def check_schedule_edit(world):
+    source = world.scope / 'worksharing.cpp'
+    source.write_text(WORKSHARING_SOURCE)
+    header = world.scope / 'schedule-config.h'
+    output = world.scope / 'worksharing-program'
+
+    def compile_schedule(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, OPENMP, *flags, source.name, '-o', output.name)
+
+    header.write_text('#define PARTITION\n')
+    compile_schedule(world.daemon)
+    run_program(world, output.name, 2, 113)  # Owners are 0000111.
+    build(world, world.cold, OPENMP, '-c', source.name, '-o', 'worksharing.o')
+    build(world, world.cold, OPENMP, 'worksharing.o', '-o', 'split-worksharing')
+    run_program(world, 'split-worksharing', 2, 113)
+
+    header.write_text('#define PARTITION schedule(static, 3)\n')
+    trace = compile_schedule(world.daemon, '--trace-engine=json')
+    neighbor = codegen_outcomes(trace, 'unchanged_schedule_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 2, 57)  # Owners are 0001110.
+    edited = output.read_bytes()
+    compile_schedule(world.cold)
+    assert output.read_bytes() == edited, 'the schedule edit produced different warm and cold executables'
+
+
 def main(ycxx, host):
     # PARITY: #2723. The first OpenMP CPU slice runs on hosted x86-64 Linux.
     if not NATIVE_LINUX:
@@ -684,6 +740,7 @@ def main(ycxx, host):
         check_contention_groups(world)
         check_barrier_edit(world)
         check_data_clause_edit(world)
+        check_schedule_edit(world)
         check_diagnostic_range(world)
         world.same_daemon('OpenMP macro edit and diagnostics', pid)
     finally:

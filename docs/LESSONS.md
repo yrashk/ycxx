@@ -3720,6 +3720,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     when one exists. Check the same placed report in the terminal and the owning trace event.
   - Learned on #2789.
 
+- **Team launch and reduction completion are separate effects.** Exercise combined loops
+  with and without the accumulator in one linked program. Compare the same logical iteration
+  ownership after a schedule-only edit in cold and resident compilation.
+  - Learned on #2752.
+
 - **Macro recovery follows the rejected token through argument substitution.** Distinct tokens
   in one expansion can share an outer source location. Matching that location can miss the
   recovered name or suppress an independent error.
