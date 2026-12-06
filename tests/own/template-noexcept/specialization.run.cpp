@@ -1,3 +1,6 @@
+// CHECKS: noexcept-bare noexcept-value noexcept-sized noexcept-param noexcept-wi noexcept-w
+// CHECKS: noexcept-wi-2 noexcept-outer pointer first noexcept-invoke noexcept-adl noexcept-mi
+#include "../coverage-checks.h"
 // #828: a function template specialization, and a member of a class template specialization,
 // has the exception specification its declaration gives, with a dependent condition evaluated
 // with the specialization's arguments when it is needed ([except.spec]/13, [temp.inst]). The
@@ -46,32 +49,41 @@ template<class T> struct M {
 // A condition naming another specialization's.
 template<class T> void outer() noexcept(noexcept(sized<T>())) {}
 
-int main() {
-  if (!noexcept(bare(1)) || noexcept(plain(1))) return 1;
-  if (!noexcept(value<true>()) || noexcept(value<false>())) return 2;
-  if (!noexcept(sized<char>()) || noexcept(sized<int>())) return 3;
-  if (!noexcept(param(1))) return 4;
+using Coverage = ycxx_test::Checks<13>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("noexcept-bare", (!noexcept(bare(1)) || noexcept(plain(1))) ? true : false);
+  checks.fail_if("noexcept-value", (!noexcept(value<true>()) || noexcept(value<false>())) ? true : false);
+  checks.fail_if("noexcept-sized", (!noexcept(sized<char>()) || noexcept(sized<int>())) ? true : false);
+  checks.fail_if("noexcept-param", (!noexcept(param(1))) ? true : false);
   W<int> wi;
   W<char> wc;
-  if (!noexcept(wi.f()) || noexcept(wc.f())) return 5;
-  if (!noexcept(W<char>::g()) || noexcept(W<int>::g())) return 6;
-  if (!noexcept(wi.h()) || noexcept(wi.k())) return 7;
-  if (!noexcept(outer<char>()) || noexcept(outer<int>())) return 8;
-  if (pointer<int>() != 1) return 9;
+  checks.fail_if("noexcept-wi", (!noexcept(wi.f()) || noexcept(wc.f())) ? true : false);
+  checks.fail_if("noexcept-w", (!noexcept(W<char>::g()) || noexcept(W<int>::g())) ? true : false);
+  checks.fail_if("noexcept-wi-2", (!noexcept(wi.h()) || noexcept(wi.k())) ? true : false);
+  checks.fail_if("noexcept-outer", (!noexcept(outer<char>()) || noexcept(outer<int>())) ? true : false);
+  checks.fail_if("pointer", (pointer<int>() != 1) ? true : false);
   int first = counted(1);
   int (*count)(int) = counted;
-  if (first != 1 || count(1) != 2) return 10;
-  if (!noexcept(invoke(nothrow_call, 1, 2L)) || noexcept(invoke(may_throw_call))) return 11;
+  checks.fail_if("first", (first != 1 || count(1) != 2) ? true : false);
+  checks.fail_if("noexcept-invoke", (!noexcept(invoke(nothrow_call, 1, 2L)) || noexcept(invoke(may_throw_call))) ? true : false);
   user::Good good;
   user::Bad bad;
-  if (!noexcept(adl(good)) || noexcept(adl(bad))) return 12;
+  checks.fail_if("noexcept-adl", (!noexcept(adl(good)) || noexcept(adl(bad))) ? true : false);
   M<int> mi;
   M<char> mc;
-  if (!noexcept(mi.a()) || noexcept(mc.a()) || !noexcept(mi.d()) || noexcept(mc.d())) return 13;
+  checks.fail_if("noexcept-mi", (!noexcept(mi.a()) || noexcept(mc.a()) || !noexcept(mi.d()) || noexcept(mc.d())) ? true : false);
   // The pointer to a non-throwing specialization is a pointer to noexcept function.
   void (*p)() noexcept = sized<char>;
   void (*q)() noexcept = value<true>;
   p();
   q();
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

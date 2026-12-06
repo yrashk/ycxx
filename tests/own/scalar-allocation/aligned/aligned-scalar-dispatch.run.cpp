@@ -1,3 +1,5 @@
+// CHECKS: check-ordinary-value aligned-scalar-status
+#include "../../coverage-checks.h"
 // [basic.stc.dynamic], [new.delete.single], [expr.new], [expr.delete]
 // PEER: aligned-scalar-provider.cpp
 using Count = decltype(sizeof(0));
@@ -19,7 +21,9 @@ void operator delete(void*, Count, std::align_val_t) noexcept;
 extern "C" int check_ordinary_value(int* address);
 extern "C" int aligned_scalar_status();
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Alignment first_alignment = static_cast<Alignment>(alignof(unsigned long));
   void* first = allocate_before_redeclaration(17, first_alignment);
   release_before_redeclaration(first, first_alignment);
@@ -29,7 +33,16 @@ int main() {
   ::operator delete(second, 29, second_alignment);
 
   int* ordinary = new int(73);
-  if (check_ordinary_value(ordinary) != 73) return 91;
+  checks.fail_if("check-ordinary-value", (check_ordinary_value(ordinary) != 73) ? true : false);
   delete ordinary;
-  return aligned_scalar_status();
+  const int final_status = aligned_scalar_status();
+  checks.check("aligned-scalar-status", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

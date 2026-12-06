@@ -1,3 +1,5 @@
+// CHECKS: f-result h-result m-result p deduce
+#include "../../coverage-checks.h"
 // #774: non-type template parameters of enumeration type ([temp.param]/7: an enumeration is a
 // structural type). Scoped and unscoped, with a fixed underlying type and in a namespace;
 // explicit and partial specializations on enumerator values, a default argument, deduction from
@@ -17,11 +19,20 @@ template<K k, U u = u1> struct P { static constexpr int v = 0; };
 template<U u> struct P<K::b, u> { static constexpr int v = u; };
 template<K k> int deduce(I<k>) { return k == K::b ? 20 : 10; }
 
-int main() {
-  if (f<K::a>() != 1 || f<K::b>() != 2) return 1;
-  if (h<u1>() != -3 || h<static_cast<U>(5)>() != 5) return 2;
-  if (m<n::N::x>() != 200) return 3;
-  if (P<K::b>::v != -3 || P<K::a>::v != 0 || P<K::b, u0>::v != 0) return 4;
-  if (deduce(I<K::b>{}) != 20 || deduce(I<K::a>{}) != 10) return 5;
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("f-result", (f<K::a>() != 1 || f<K::b>() != 2) ? true : false);
+  checks.fail_if("h-result", (h<u1>() != -3 || h<static_cast<U>(5)>() != 5) ? true : false);
+  checks.fail_if("m-result", (m<n::N::x>() != 200) ? true : false);
+  checks.fail_if("p", (P<K::b>::v != -3 || P<K::a>::v != 0 || P<K::b, u0>::v != 0) ? true : false);
+  checks.fail_if("deduce", (deduce(I<K::b>{}) != 20 || deduce(I<K::a>{}) != 10) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

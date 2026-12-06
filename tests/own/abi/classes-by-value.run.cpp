@@ -1,3 +1,5 @@
+// CHECKS: a-a b-a c-a d-a e-a peer-nt m-v peer-calls-back
+#include "../coverage-checks.h"
 // #116: classes by value across objects of ycxx and Clang (AAPCS64 §6.8.2 C.10–C.12, §6.9;
 // Itanium C++ ABI §3.1.2): trivially copyable classes of 3, 8, 12 and 16 bytes in x0/x1 both
 // ways, a 24-byte one through x8, a class with a non-trivial copy constructor and destructor by
@@ -20,21 +22,30 @@ NT peer_make_nt(int v);
 int peer_calls_back();
 S12 main_s12(S12 x) { return {x.a * 3, x.b * 3, x.c * 3}; }
 S24 main_s24(S24 x, int k) { return {x.a + k, x.b + k, x.c + k}; }
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   S8 a = peer_s8({1, 2}, 5);
-  if (a.a != 6 || a.b != 7) return 1;
+  checks.fail_if("a-a", (a.a != 6 || a.b != 7) ? true : false);
   S12 b = peer_s12({1, 2, 3});
-  if (b.a != 3 || b.b != 2 || b.c != 1) return 2;
+  checks.fail_if("b-a", (b.a != 3 || b.b != 2 || b.c != 1) ? true : false);
   S16 c = peer_s16({1, 2}, {10, 20});
-  if (c.a != 21 || c.b != 12) return 3;
+  checks.fail_if("c-a", (c.a != 21 || c.b != 12) ? true : false);
   S24 d = peer_s24({1, 2, 3});
-  if (d.a != 2 || d.b != 4 || d.c != 6) return 4;
+  checks.fail_if("d-a", (d.a != 2 || d.b != 4 || d.c != 6) ? true : false);
   S3 e = peer_s3({'a', 'b', 'c'});
-  if (e.a != 'c' || e.c != 'a') return 5;
+  checks.fail_if("e-a", (e.a != 'c' || e.c != 'a') ? true : false);
   NT n(7);
-  if (peer_nt(n) != 107) return 6;
+  checks.fail_if("peer-nt", (peer_nt(n) != 107) ? true : false);
   NT m = peer_make_nt(9);
-  if (m.v != 9) return 7;
-  if (peer_calls_back() != 3 * 1 + 6 * 10 + 9 * 100 + 36) return 8;
+  checks.fail_if("m-v", (m.v != 9) ? true : false);
+  checks.fail_if("peer-calls-back", (peer_calls_back() != 3 * 1 + 6 * 10 + 9 * 100 + 36) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

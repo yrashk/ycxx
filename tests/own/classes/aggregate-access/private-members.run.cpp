@@ -1,3 +1,5 @@
+// CHECKS: a-get z-get p-get u-a r-get h-get x-get s-i
+#include "../../coverage-checks.h"
 // [dcl.init.aggr]/1: a class with a private or protected direct non-static data member, or a
 // private or protected direct base, is not an aggregate. Without a user-declared constructor,
 // `{}` value-initializes it and `{x}` copies it ([dcl.init.list]/3.5, /3.7) (#2531).
@@ -51,28 +53,37 @@ constexpr int copied() {
 }
 static_assert(copied() == 7);
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   N a{};
   N b;
   N c = N();
   N d{a};
   N e = {b};
   N f{N{}};
-  if (a.get() + b.get() + c.get() + d.get() + e.get() + f.get() != 42) return 1;
+  checks.fail_if("a-get", (a.get() + b.get() + c.get() + d.get() + e.get() + f.get() != 42) ? true : false);
   Z z{};
-  if (z.get() != 0) return 2;
+  checks.fail_if("z-get", (z.get() != 0) ? true : false);
   P p{};
-  if (p.get() != 0) return 3;
+  checks.fail_if("p-get", (p.get() != 0) ? true : false);
   Pub u{4};
-  if (u.a != 4) return 4;
+  checks.fail_if("u-a", (u.a != 4) ? true : false);
   Private r{};
-  if (r.get() != 0) return 5;
+  checks.fail_if("r-get", (r.get() != 0) ? true : false);
   Holder h{{}, 2};
   Holder g{N{}, 3};
-  if (h.get() + h.y + g.get() + g.y != 19) return 6;
+  checks.fail_if("h-get", (h.get() + h.y + g.get() + g.y != 19) ? true : false);
   Hidden x{};
-  if (x.get() != 0) return 7;
+  checks.fail_if("x-get", (x.get() != 0) ? true : false);
   Shown s{5};
-  if (s.i != 5) return 8;
+  checks.fail_if("s-i", (s.i != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

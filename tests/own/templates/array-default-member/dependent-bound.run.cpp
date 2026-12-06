@@ -1,3 +1,5 @@
+// CHECKS: in-template made-w-0
+#include "../../coverage-checks.h"
 // #1418 [class.mem.general], [dcl.init.aggr], [class.base.init]/9, [temp.inst]/3: a default member
 // initializer of an array member whose bound or element type depends on a template parameter
 // initializes the member wherever a specialization is default- or aggregate-initialized. An empty
@@ -96,13 +98,22 @@ template <int N> unsigned long long in_template() {
   return sum;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   if (int r = default_initialized()) return r;
   if (int r = typed()) return r;
   if (int r = nested_and_mixed()) return r;
   if (int r = aggregate_initialized()) return r;
-  if (in_template<5>() != 0) return 40;
+  checks.fail_if("in-template", (in_template<5>() != 0) ? true : false);
   const Wd<2> made = make(1.0);
-  if (made.w[0] != 1 || made.w[1] != 0) return 41;
+  checks.fail_if("made-w-0", (made.w[0] != 1 || made.w[1] != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

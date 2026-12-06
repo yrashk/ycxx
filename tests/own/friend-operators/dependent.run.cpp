@@ -1,3 +1,5 @@
+// CHECKS: plus-7 inv-negative-7 no x-get addr inc-22 apply twice plus-a inc-7 inv-later
+#include "../coverage-checks.h"
 // #1178, [temp.dep.candidate], [temp.point], [basic.lookup.argdep]: dependent operands in function
 // templates; the friends of classes defined after the template are found at instantiation.
 // EXIT: 0
@@ -56,29 +58,36 @@ struct Host {
 };
 }
 
-constexpr int check() {
+using Coverage = ycxx_test::Checks<11>;
+
+constexpr int check(Coverage* checks = nullptr) {
     later::Int x(6);
-    if (plus(x) != 7) return 1;
-    if (inv(x).get() != -7) return 2;
-    if (no(x) || !no(later::Int(0))) return 3;
+    if (Coverage::fail_if(checks, "plus-7", bool(plus(x) != 7)) && !checks) return 1;
+    if (Coverage::fail_if(checks, "inv-negative-7", bool(inv(x).get() != -7)) && !checks) return 2;
+    if (Coverage::fail_if(checks, "no", bool(no(x) || !no(later::Int(0)))) && !checks) return 3;
     deref(x) = 20;
-    if (x.get() != 20) return 4;
-    if (addr(x) != 'a') return 5;
-    if (inc(inc(x)).get() != 22 || dec(x).get() != 21) return 6;
+    if (Coverage::fail_if(checks, "x-get", bool(x.get() != 20)) && !checks) return 4;
+    if (Coverage::fail_if(checks, "addr", bool(addr(x) != 'a')) && !checks) return 5;
+    if (Coverage::fail_if(checks, "inc-22", bool(inc(inc(x)).get() != 22 || dec(x).get() != 21)) && !checks) return 6;
     const int want[] = {24, 18, 63, 7, 0, 168, 2, 1, 23, 22};
     for (int op = 0; op < 10; ++op) {
         later::Int t(21);
-        if (apply(op, t, later::Int(3)).get() != want[op]) return 10 + op;
+        if (Coverage::fail_if(checks, "apply", bool(apply(op, t, later::Int(3)).get() != want[op])) && !checks) return 10 + op;
     }
-    if (twice(x).get() != 43) return 7;
+    if (Coverage::fail_if(checks, "twice", bool(twice(x).get() != 43)) && !checks) return 7;
     // The same templates with arithmetic operands use the built-in operators.
     int i = 6, *p = &i;
-    if (plus('a') != 'a' || inv(5) != -6 || no(1) || deref(p) != 6 || addr(i) != p) return 8;
-    if (inc(i) != 7 || twice(4) != 9) return 9;
+    if (Coverage::fail_if(checks, "plus-a", bool(plus('a') != 'a' || inv(5) != -6 || no(1) || deref(p) != 6 || addr(i) != p)) && !checks) return 8;
+    if (Coverage::fail_if(checks, "inc-7", bool(inc(i) != 7 || twice(4) != 9)) && !checks) return 9;
     auto e = later::Host::E::a;
-    if (inv(e) != later::Host::E::c || inc(e) != later::Host::E::b) return 30;
+    if (Coverage::fail_if(checks, "inv-later", bool(inv(e) != later::Host::E::c || inc(e) != later::Host::E::b)) && !checks) return 30;
     return 0;
 }
 static_assert(check() == 0);
 
-int main() { return check(); }
+int main() {
+  Coverage checks;
+  const int status = check(&checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
+}

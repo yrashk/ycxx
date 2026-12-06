@@ -1,3 +1,5 @@
+// CHECKS: p-v destroyed-3 q-v a-a m-a k-x destroyed-7 released destroyed-7-2 constructed
+#include "../coverage-checks.h"
 // [expr.new], [expr.delete]: single objects of class type through the usual global allocation
 // and sized deallocation functions, with each form of initialization ([dcl.init.general]).
 // PEER: class-allocation-provider.cpp
@@ -46,39 +48,38 @@ static bool released(int count, const void* object, Size size) {
   return release_count() == count && release_address(i) == object && release_size(i) == size;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<10>;
+
+static int exercise(Coverage& checks) {
   S* p = new S(3);  // direct-initialization by a constructor
-  if (p->v != 3 || constructed != 1 || !allocated(p, sizeof(S))) return 1;
+  checks.fail_if("p-v", (p->v != 3 || constructed != 1 || !allocated(p, sizeof(S))) ? true : false);
   delete p;
-  if (destroyed != 3 || !released(1, allocation_address(0), sizeof(S))) return 2;
+  checks.fail_if("destroyed-3", (destroyed != 3 || !released(1, allocation_address(0), sizeof(S))) ? true : false);
 
   S* q = new S{4};  // direct-list-initialization
   Pair* d = new Pair;  // default-initialization: the default constructor
   Pair* r = new Pair(8, 9);
   Pair* s = new Pair{10, 11};
-  if (q->v != 4 || !allocated(q, sizeof(S)) || d->x != 1 || d->y != 2 || !allocated(d, sizeof(Pair)) ||
+  checks.fail_if("q-v", (q->v != 4 || !allocated(q, sizeof(S)) || d->x != 1 || d->y != 2 || !allocated(d, sizeof(Pair)) ||
       r->x != 8 || r->y != 9 || !allocated(r, sizeof(Pair)) || s->x != 10 || s->y != 11 ||
-      !allocated(s, sizeof(Pair)))
-    return 3;
+      !allocated(s, sizeof(Pair))) ? true : false);
 
   Aggregate* a = new Aggregate{5, 6};  // aggregate initialization
   Aggregate* z = new Aggregate();      // value-initialization: zero
   Aggregate* c = new Aggregate(*a);    // the implicit copy constructor
-  if (a->a != 5 || a->b != 6 || !allocated(a, sizeof(Aggregate)) || z->a != 0 || z->b != 0 ||
-      !allocated(z, sizeof(Aggregate)) || c->a != 5 || c->b != 6 || !allocated(c, sizeof(Aggregate)))
-    return 4;
+  checks.fail_if("a-a", (a->a != 5 || a->b != 6 || !allocated(a, sizeof(Aggregate)) || z->a != 0 || z->b != 0 ||
+      !allocated(z, sizeof(Aggregate)) || c->a != 5 || c->b != 6 || !allocated(c, sizeof(Aggregate))) ? true : false);
 
   Defaults* m = new Defaults();  // value-initialization: zero, then the default member initializer
   Defaults* n = new Defaults{};
   Holder* h = new Holder();  // zero-initialized before its implicit default constructor runs
-  if (m->a != 7 || m->b != 0 || !allocated(m, sizeof(Defaults)) || n->a != 7 || n->b != 0 ||
-      !allocated(n, sizeof(Defaults)) || h->p.x != 1 || h->p.y != 2 || h->n != 0 || !allocated(h, sizeof(Holder)))
-    return 5;
+  checks.fail_if("m-a", (m->a != 7 || m->b != 0 || !allocated(m, sizeof(Defaults)) || n->a != 7 || n->b != 0 ||
+      !allocated(n, sizeof(Defaults)) || h->p.x != 1 || h->p.y != 2 || h->n != 0 || !allocated(h, sizeof(Holder))) ? true : false);
   const Pair* k = new const Pair;  // const: the user-provided default constructor initializes it
-  if (k->x != 1 || !allocated(k, sizeof(Pair)) || allocation_count() != 12) return 6;
+  checks.fail_if("k-x", (k->x != 1 || !allocated(k, sizeof(Pair)) || allocation_count() != 12) ? true : false);
 
   delete q;
-  if (destroyed != 7 || !released(2, q, sizeof(S))) return 7;
+  checks.fail_if("destroyed-7", (destroyed != 7 || !released(2, q, sizeof(S))) ? true : false);
   delete d;
   delete r;
   delete s;
@@ -89,10 +90,19 @@ int main() {
   delete n;
   delete h;
   delete k;  // through a pointer to const
-  if (!released(12, k, sizeof(Pair))) return 8;
+  checks.fail_if("released", (!released(12, k, sizeof(Pair))) ? true : false);
 
   S* none = nullptr;
   delete none;  // a null pointer: no destructor and no deallocation call
-  if (destroyed != 7 || release_count() != 12 || unsized_releases() != 0) return 9;
-  return constructed == 2 ? 0 : 10;
+  checks.fail_if("destroyed-7-2", (destroyed != 7 || release_count() != 12 || unsized_releases() != 0) ? true : false);
+  const int final_status = constructed == 2 ? 0 : 10;
+  checks.check("constructed", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

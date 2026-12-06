@@ -235,6 +235,35 @@ or reject test with any warning marker must get warnings exactly at its warning 
   `ycxx rewrite --keep-lines` (which keeps lines and names the test in `#line` directives) with
   `-I` the support headers, and GCC also gets `-freflection` (docs/design/p2688-match.md).
 - Run tests: `EXIT: 3` (default 0); `STDOUT: line` (repeatable), or a `<test>.stdout` file.
+  When one executable tests multiple behaviors, give each independent observation a name.
+  Use `CHECKS: first second` for an executable that reports those observations on
+  lines `YCXX-CHECK first PASS` or `YCXX-CHECK first FAIL`. Declare each name once.
+  `tests/own/coverage-checks.h` buffers these results so output cannot affect the checks.
+  `tools/test` enables this output with `-DYCXX_TEST_REPORT_CHECKS=1`. Direct freestanding
+  runs still enforce the program's exit verdict without needing a stdout library.
+  For an existing stdout comparison, `STDOUT-CHECKS: setup*2 result` assigns its first
+  two expected lines to `setup` and the third to `result`. The complete stdout and exit
+  status still have to match. Each program builds and runs once per measurement.
+  Keep independent observations running after a mismatch. A check that protects a later
+  dereference or another unsafe step may stop that step. The driver reports any declared
+  checks it never reaches as `NOTRUN`.
+  A feature-map entry for the test path includes all named checks. Add `#check-name`
+  to select one observation for a particular feature.
+  On hosts where the program is expected to fail, the map records a single XFAIL for the
+  program. Its individual checks may not be reached.
+  Append `@host` or `@architecture` to a `CHECKS` name for an observation compiled only
+  on that host or architecture. Emit the plain name from the executable.
+  `CHECK-XFAIL: check-name ycxx@linux-x86_64 #123 reason` records an expected failure for
+  one observation and keeps the other results. A missing or unexpectedly passing check
+  still fails the test. Use an exit status of 1 when a named observation fails.
+  When termination is itself an observation, `EXIT-CHECK: check-name` uses the process
+  status for that declared name. The fixture emits its other results before terminating.
+  Named checks without feature attribution count towards the overall case inventory.
+  CI builds that inventory from the suite's `report.json` files. Use
+  `tools/feature-map/feature-map measure --test-report report.json` to reuse a complete,
+  clean run from the same revision, repeating the option for each shard.
+  Run `tools/feature-map/feature-map groups` to survey the suite's named checks, stdout
+  snapshots, numbered return values and feature-map attribution.
   `PEER: name.cpp` (repeatable): the oracle Clang compiles `name.cpp`, next to the test and not a
   test itself, to an object linked with the test: a mixed-object ABI test (DECISIONS §5.4). The
   peer can call back into the test's functions. `PEER-WITH: apple-clang` compiles the peers with

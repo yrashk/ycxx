@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: integer-and-floating-members mixed-aggregate floating-member-updates
 // [class.mem], [dcl.init.aggr], [expr.call]: structs with double and float members, passed and
 // returned by value and through pointers within one program.
 // STDOUT: 4 6

@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: float-rounding double-precision precision-boundaries mixed-expression
 // [basic.fundamental], [expr.arith.conv]: float arithmetic rounds to float at each operation and
 // double to double; the same sums differ in the last places, and mixing promotes to double.
 // STDOUT: 0x1.000002p+0 1.0000001192092896

@@ -1,3 +1,6 @@
+// CHECKS: a-doubled a-doubled-explicit a-widened a-self-peek a-scaled l-doubled l-self-peek
+// CHECKS: arr-total
+#include "../coverage-checks.h"
 // ζ c2 (#88): member functions of a class template call function templates, deducing from a
 // member of dependent type, with an explicit argument that is the class's own parameter, and
 // with *this, which deduces T from the class template itself (Box<T> declared before the
@@ -35,17 +38,26 @@ struct Arr {
   int total() const { return scale<N>(1); }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   Box<int> a{5};
-  if (a.doubled() != 10) return 1;
-  if (a.doubled_explicit() != 10) return 2;
-  if (a.widened() != 5L) return 3;
-  if (a.self_peek() != 5) return 4;
-  if (a.scaled() != 15) return 5;
+  checks.fail_if("a-doubled", (a.doubled() != 10) ? true : false);
+  checks.fail_if("a-doubled-explicit", (a.doubled_explicit() != 10) ? true : false);
+  checks.fail_if("a-widened", (a.widened() != 5L) ? true : false);
+  checks.fail_if("a-self-peek", (a.self_peek() != 5) ? true : false);
+  checks.fail_if("a-scaled", (a.scaled() != 15) ? true : false);
   Box<long> l{-2L};
-  if (l.doubled() != -4L) return 6;
-  if (l.self_peek() != -2L) return 7;
+  checks.fail_if("l-doubled", (l.doubled() != -4L) ? true : false);
+  checks.fail_if("l-self-peek", (l.self_peek() != -2L) ? true : false);
   Arr<char, 4> arr{};
-  if (arr.total() != 4) return 8;
+  checks.fail_if("arr-total", (arr.total() != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

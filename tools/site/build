@@ -264,7 +264,7 @@ def main():
     data = out / 'data'
     data.mkdir(exist_ok=True)
     data_files = [('features.json', 'the feature map: every feature with rank, status, usage, coverage, clauses, issues and probe program, '
-                   'and the draft\'s clauses with their examples (tools/feature-map/feature-map json)'),
+                   'the complete coverage case inventory, and the draft\'s clauses with their examples (tools/feature-map/feature-map json)'),
                   ('draft-coverage.json', 'every clause of the draft\'s core chapters with the examples ycxx passes, own and in its subtree'),
                   ('compatibility.json', 'docs/compatibility.toml as JSON: each divergence between the draft, GCC and Clang, and what each -fcompat mode does')]
     (data / 'features.json').write_text(json.dumps(fm, separators=(',', ':')))

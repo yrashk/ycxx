@@ -1,3 +1,6 @@
+// CHECKS: r-value-1 c-value-2 ref-3 static-cast r-result ref-result r-value-6 ref-7 r-value-8
+// CHECKS: r-value-9 r-value-10 c-value-11 ref-12 named k-value counted copies
+#include "../coverage-checks.h"
 // #1178, [over.match.oper], [over.ics.rank]: hidden friends taking class operands by value and by
 // reference; the operand's value category and cv-qualification choose among them.
 // EXIT: 0
@@ -24,30 +27,39 @@ struct Counted {
     friend Counted operator+=(Counted a, Counted b) { return Counted(a.copies); }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<17>;
+
+static int exercise(Coverage& checks) {
     Ref r;
     const Ref c{};
-    if (+r != 1) return 1;
-    if (+c != 2) return 2;
-    if (+Ref{} != 3) return 3;
-    if (+static_cast<Ref&&>(r) != 3) return 4;
-    if (~r != 5 || ~c != 5) return 5;
-    if (~Ref{} != 4 || ~static_cast<const Ref&&>(c) != 4) return 6;
-    if (++r != 6) return 7;
-    if (++Ref{} != 7) return 8;
-    if ((r *= r) != 8) return 9;
-    if ((r *= c) != 9) return 10;
-    if ((r *= Ref{}) != 10) return 11;
-    if ((c *= Ref{}) != 11) return 12;
-    if ((Ref{} *= c) != 12) return 13;
+    checks.fail_if("r-value-1", (+r != 1) ? true : false);
+    checks.fail_if("c-value-2", (+c != 2) ? true : false);
+    checks.fail_if("ref-3", (+Ref{} != 3) ? true : false);
+    checks.fail_if("static-cast", (+static_cast<Ref&&>(r) != 3) ? true : false);
+    checks.fail_if("r-result", (~r != 5 || ~c != 5) ? true : false);
+    checks.fail_if("ref-result", (~Ref{} != 4 || ~static_cast<const Ref&&>(c) != 4) ? true : false);
+    checks.fail_if("r-value-6", (++r != 6) ? true : false);
+    checks.fail_if("ref-7", (++Ref{} != 7) ? true : false);
+    checks.fail_if("r-value-8", ((r *= r) != 8) ? true : false);
+    checks.fail_if("r-value-9", ((r *= c) != 9) ? true : false);
+    checks.fail_if("r-value-10", ((r *= Ref{}) != 10) ? true : false);
+    checks.fail_if("c-value-11", ((c *= Ref{}) != 11) ? true : false);
+    checks.fail_if("ref-12", ((Ref{} *= c) != 12) ? true : false);
     Ref&& named = Ref{};
-    if (+named != 1) return 14;
+    checks.fail_if("named", (+named != 1) ? true : false);
 
     int copies = 0;
     Counted k(&copies);
-    if (!k != 1) return 15;
-    if (!Counted(&copies) != 1) return 16;  // elided
+    checks.fail_if("k-value", (!k != 1) ? true : false);
+    checks.fail_if("counted", (!Counted(&copies) != 1) ? true : false);  // elided
     Counted sum = k += k;
-    if (copies != 3) return 17;
+    checks.fail_if("copies", (copies != 3) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,6 @@
+// CHECKS: c-value-1 c-value-red red i-value weight created gone all perms c-value-3 d counts-1
+// CHECKS: l-value
+#include "../coverage-checks.h"
 // δ s4 (#86): unscoped enumerations: implicit values counting up from 0 or from the previous
 // enumerator, explicit values, an enumerator used in a later enumerator's value, conversion to
 // int by integral promotion, comparison, enumerators in constant expressions
@@ -12,27 +15,36 @@ static_assert(accepted == 202);
 
 int weight(int v) { return v * 10; }
 
-int main() {
+using Coverage = ycxx_test::Checks<13>;
+
+static int exercise(Coverage& checks) {
   Color c = green;
-  if (c != 1) return 1;
-  if (c == red || c == blue) return 2;
-  if (!(red < green && green < blue)) return 3;
+  checks.fail_if("c-value-1", (c != 1) ? true : false);
+  checks.fail_if("c-value-red", (c == red || c == blue) ? true : false);
+  checks.fail_if("red", (!(red < green && green < blue)) ? true : false);
   int i = blue;
-  if (i != 2) return 4;
-  if (weight(c) != 10) return 5;
-  if (created != 201) return 6;
-  if (gone != 410) return 7;
-  if (all != 7) return 8;
+  checks.fail_if("i-value", (i != 2) ? true : false);
+  checks.fail_if("weight", (weight(c) != 10) ? true : false);
+  checks.fail_if("created", (created != 201) ? true : false);
+  checks.fail_if("gone", (gone != 410) ? true : false);
+  checks.fail_if("all", (all != 7) ? true : false);
   int perms = read | exec;
-  if ((perms & write) != 0 || (perms & exec) == 0) return 9;
+  checks.fail_if("perms", ((perms & write) != 0 || (perms & exec) == 0) ? true : false);
   c = blue;
-  if (c + 1 != 3) return 10;
+  checks.fail_if("c-value-3", (c + 1 != 3) ? true : false);
   Color d = c;
-  if (d != blue) return 11;
+  checks.fail_if("d", (d != blue) ? true : false);
   int counts[3] = {};
   counts[green] = 5;
-  if (counts[1] != 5) return 12;
+  checks.fail_if("counts-1", (counts[1] != 5) ? true : false);
   long l = not_found;
-  if (l != 404) return 13;
+  checks.fail_if("l-value", (l != 404) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

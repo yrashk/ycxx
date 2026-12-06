@@ -11,6 +11,9 @@ import sys
 import tempfile
 import textwrap
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "daemon"))
+from trace_tui import Tui, plain_lines
+
 
 compiler, host, include, examples = sys.argv[1:]
 with tempfile.TemporaryDirectory() as directory:
@@ -1116,7 +1119,8 @@ with tempfile.TemporaryDirectory() as directory:
 
         def checked_link(inputs, output, daemon="--no-daemon", env=None, flags=()):
             command = [option for option in args if option != "--no-daemon"]
-            return subprocess.run([*command, daemon, "-fcheck-policies", *flags, *map(str, inputs), "-o", str(output)],
+            return subprocess.run([*command, daemon, "-fcheck-policies", *flags, *(obj.name for obj in inputs),
+                                   "-o", str(output)],
                                   cwd=root, env=env, text=True, capture_output=True, timeout=30)
 
         objects = (caller_object, observer_object, *other_objects)
@@ -1144,36 +1148,66 @@ with tempfile.TemporaryDirectory() as directory:
         forward_run = checked_link((caller_object, forwarding_object, leaf_object, *other_objects), native)
         assert forward_run.returncode == 0, forward_run.stderr
         assert subprocess.run([native], timeout=10).returncode == 0
-        for inputs, error, explanation in (
-            ((caller_object, forwarding_object, unchecked_leaf_object, *other_objects), "no matching guarantee",
-             f"'{unchecked_leaf_object}' defines the symbol without a guarantee"),
-            ((caller_object, *other_objects), "requires one strong definition",
-             "no supplied object provides an externally visible function definition"),
-            ((caller_object, covered_without_proof, *other_objects), "no matching guarantee",
-             f"'{covered_without_proof}' defines the symbol without a guarantee"),
-            ((caller_object, stale_object, *other_objects), "no matching guarantee",
-             f"the checked signature or contract in '{stale_object}' differs from the caller's requirement"),
-            ((unmarked_caller, observer_object, *other_objects), "missing checked policy coverage",
-             "help: recompile this object from source with -fcheck-policies"),
-            ((incomplete, observer_object, *other_objects), "incomplete checked policy metadata",
-             "expected 1 contract record, found 0"),
-            ((caller_object, observer_object, stale_object, *other_objects), "requires one strong definition",
-             f"'{observer_object}' defines the symbol as strong"),
+        terminal_env = dict(os.environ, TERM="xterm-256color", YCXX_THREADS="2")
+        terminal_env.pop("NO_COLOR", None)
+        rejected_output = root / "rejected-link"
+        for inputs, origin, cause, notes, help_text in (
+            ((unmarked_caller, observer_object, *other_objects), unmarked_caller.name, "missing checked policy coverage",
+             ("every explicit object in a checked link must carry a coverage record",),
+             "recompile this object from source with -fcheck-policies"),
+            ((incomplete, observer_object, *other_objects), incomplete.name, "incomplete checked policy metadata",
+             ("expected 1 contract record, found 0",), "recompile this object from source with -fcheck-policies"),
+            ((caller_object, *other_objects), caller_object.name, "requires one strong definition",
+             ("no supplied object provides an externally visible function definition",),
+             "link exactly one object that provides a strong definition with a matching checked contract"),
+            ((caller_object, observer_object, stale_object, *other_objects), caller_object.name,
+             "requires one strong definition", (f"'{observer_object.name}' defines the symbol as strong",
+                                                 f"'{stale_object.name}' defines the symbol as strong"),
+             "link exactly one object that provides a strong definition with a matching checked contract"),
+            ((caller_object, covered_without_proof, *other_objects), caller_object.name, "has no matching guarantee",
+             (f"'{covered_without_proof.name}' defines the symbol without a guarantee",),
+             "verify the definition against the required contract and rebuild its object with -fcheck-policies"),
+            ((caller_object, forwarding_object, unchecked_leaf_object, *other_objects), forwarding_object.name,
+             "has no matching guarantee", (f"'{unchecked_leaf_object.name}' defines the symbol without a guarantee",),
+             "verify the definition against the required contract and rebuild its object with -fcheck-policies"),
+            ((caller_object, stale_object, *other_objects), caller_object.name, "has no matching guarantee",
+             (f"the checked signature or contract in '{stale_object.name}' differs",),
+             "use the same declaration and policy contract in both inputs and rebuild them"),
         ):
-            rejected_output = root / "rejected-link"
             rejected = checked_link(inputs, rejected_output)
-            assert rejected.returncode == 1 and error in rejected.stderr, (inputs, rejected.returncode, rejected.stderr)
-            assert explanation in rejected.stderr, (inputs, rejected.stderr)
-            assert not rejected_output.exists()
+            assert rejected.returncode == 1 and not rejected.stdout and not rejected_output.exists(), rejected
+            headline = rejected.stderr.splitlines()[0]
+            assert headline.startswith(f"ycxx: error: {origin}: ") and cause in headline, rejected.stderr
+            assert all(f"note: {note}" in rejected.stderr for note in notes), rejected.stderr
+            assert f"help: {help_text}" in rejected.stderr, rejected.stderr
+            traced = checked_link(inputs, rejected_output, flags=("--trace-engine=json",))
+            assert traced.returncode == 1 and not traced.stdout and not rejected_output.exists(), traced
+            trace = [json.loads(line) for line in traced.stderr.splitlines()]
+            assert any(event.get("diagnostics") == rejected.stderr for event in trace), traced.stderr
+            [event] = [event for event in trace if event.get("kind") == "Link" and event.get("error_here")]
+            assert event["errors"] == rejected.stderr and not event.get("span"), event
 
-        traced = checked_link((unmarked_caller, observer_object, *other_objects), rejected_output,
-                              flags=("--trace-engine=json",))
-        trace = [json.loads(line) for line in traced.stderr.splitlines()]
-        help_text = "help: recompile this object from source with -fcheck-policies"
-        assert traced.returncode == 1 and any(help_text in event.get("diagnostics", "") for event in trace), traced.stderr
-        assert any(event.get("kind") == "Link" and event.get("error_here") and
-                   help_text in event.get("errors", "") for event in trace), traced.stderr
-        assert not rejected_output.exists()
+            command = [*args[1:], "-fcheck-policies", "--trace-engine=interactive",
+                       *(obj.name for obj in inputs), "-o", rejected_output.name]
+            terminal = Tui(compiler, root, terminal_env, size=(42, 320), command=command)
+
+            def colored_link_failure(output):
+                pane = [row.partition("│")[2] for row in Tui.frame_of(output)]
+                visible = " ".join(row.strip() for row in plain_lines(pane))
+                return (cause in visible and any("\x1b[1;31m" in row and origin in row and "error:" in row for row in pane)
+                        and all(any("\x1b[1;36m" in row and note in row for row in pane) for note in notes)
+                        and any("\x1b[1;32m" in row and help_text in row for row in pane))
+
+            try:
+                assert terminal.read_until(lambda output: b"the build has ended" in output, timeout=15)
+                terminal.send(b"x")
+                assert terminal.read_until(colored_link_failure, timeout=15), plain_lines(terminal.last_frame())
+            finally:
+                terminal.send(b"q")
+                status, cooked = terminal.wait()
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+            assert not rejected_output.exists()
 
         # Replacing a provider at the same path must not reuse the daemon's previous link verdict.
         snapshot = root / "provider-snapshot.o"

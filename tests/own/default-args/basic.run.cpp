@@ -1,3 +1,6 @@
+// CHECKS: one-11 one-3 three-4321 three-4303 three-4006 three-10 all-12 all-52 all-56 pick flag
+// CHECKS: wide
+#include "../coverage-checks.h"
 // ι (#300): non-member functions with one and with several trailing default arguments, called
 // with none, some and all of the defaulted arguments supplied; a supplied argument replaces the
 // default, the omitted ones are taken from the defaults left to right ([dcl.fct.default]/1,
@@ -10,18 +13,27 @@ char pick(char c = 'z') { return c; }
 bool flag(bool b = true) { return b; }
 unsigned long wide(unsigned long x = 7ul) { return x; }
 
-int main() {
-  if (one(1) != 11) return 1;
-  if (one(1, 2) != 3) return 2;
-  if (three(1) != 4321) return 3;
-  if (three(1, 2) != 4303) return 4;
-  if (three(1, 2, 3) != 4006) return 5;
-  if (three(1, 2, 3, 4) != 10) return 6;
-  if (all() != 12) return 7;
-  if (all(5) != 52) return 8;
-  if (all(5, 6) != 56) return 9;
-  if (pick() != 'z' || pick('a') != 'a') return 10;
-  if (!flag() || flag(false)) return 11;
-  if (wide() != 7ul || wide(9ul) != 9ul) return 12;
+using Coverage = ycxx_test::Checks<12>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("one-11", (one(1) != 11) ? true : false);
+  checks.fail_if("one-3", (one(1, 2) != 3) ? true : false);
+  checks.fail_if("three-4321", (three(1) != 4321) ? true : false);
+  checks.fail_if("three-4303", (three(1, 2) != 4303) ? true : false);
+  checks.fail_if("three-4006", (three(1, 2, 3) != 4006) ? true : false);
+  checks.fail_if("three-10", (three(1, 2, 3, 4) != 10) ? true : false);
+  checks.fail_if("all-12", (all() != 12) ? true : false);
+  checks.fail_if("all-52", (all(5) != 52) ? true : false);
+  checks.fail_if("all-56", (all(5, 6) != 56) ? true : false);
+  checks.fail_if("pick", (pick() != 'z' || pick('a') != 'a') ? true : false);
+  checks.fail_if("flag", (!flag() || flag(false)) ? true : false);
+  checks.fail_if("wide", (wide() != 7ul || wide(9ul) != 9ul) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

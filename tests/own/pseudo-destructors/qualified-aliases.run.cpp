@@ -1,3 +1,5 @@
+// CHECKS: evaluations destroyed
+#include "../coverage-checks.h"
 // #2121, [basic.lookup.qual.general]/4 and [expr.prim.id.dtor]
 // EXIT: 0
 using Size = decltype(sizeof(0));
@@ -31,7 +33,9 @@ template<class T> void destroy(T& value) { value.T::~T(); }
 template<class T> void destroy_scalar(int* value) { value->Left::~T(); }
 template<class T> void destroy_nested_scalar(int* value) { value->T::Scalar::~Scalar(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   int first = 1;
   once(first)->Scope::Scalar::~Scalar();
   int second = 2;
@@ -49,5 +53,14 @@ int main() {
   item = new (storage.bytes) Objects::Item{5};
   destroy(*item);
 
-  return evaluations == 1 && destroyed == 45 ? 0 : 1;
+  checks.check("evaluations", bool(evaluations == 1));
+  checks.check("destroyed", bool(destroyed == 45));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

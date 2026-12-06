@@ -1,3 +1,5 @@
+// CHECKS: a-get b-get c-get d-get o-use e-g hidden-make
+#include "../coverage-checks.h"
 // #340 item 1: a member class template of a non-template class ([temp.mem]/1), defined in its
 // class, named as `O::M<T>` and as `M<T>` in the class, instantiated per argument list.
 struct O {
@@ -40,19 +42,28 @@ public:
 
 template <class T> int deduce(O::M<T> m) { return int(m.u) + 10; }
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   O::M<int> a{2};
-  if (a.get() != 3 || a.twice() != 4) return 1;
+  checks.fail_if("a-get", (a.get() != 3 || a.twice() != 4) ? true : false);
   O::M<char> b{'\x05'};
-  if (b.get() != 6) return 2;
+  checks.fail_if("b-get", (b.get() != 6) ? true : false);
   O::Scaled<int> c{3};
-  if (c.get() != 6) return 3;
+  checks.fail_if("c-get", (c.get() != 6) ? true : false);
   O::Scaled<int, 5> d{3};
-  if (d.get() != 15) return 4;
+  checks.fail_if("d-get", (d.get() != 15) ? true : false);
   O o;
-  if (o.use() != 5 || o.local() != 7) return 5;
+  checks.fail_if("o-use", (o.use() != 5 || o.local() != 7) ? true : false);
   O::Derived e{{2}};
-  if (e.g() != 6 || e.get() != 3) return 6;
-  if (Hidden::make() != 9 || deduce(O::M<long>{1}) != 11) return 7;
+  checks.fail_if("e-g", (e.g() != 6 || e.get() != 3) ? true : false);
+  checks.fail_if("hidden-make", (Hidden::make() != 9 || deduce(O::M<long>{1}) != 11) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

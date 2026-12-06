@@ -1,3 +1,5 @@
+// CHECKS: m-reader constant
+#include "../coverage-checks.h"
 // [temp.friend]/1, [dcl.type.elab]/4, [namespace.udecl]: a friend class template's unqualified
 // name is looked up in the innermost enclosing namespace, which includes what its
 // using-declarations introduce; a template it first declares, from a class template and with a
@@ -38,8 +40,17 @@ struct Constant {
     int read(const H& h) { return h.value + int(N); }
 };
 
-int main() {
-    if (m::Reader<int>{}.peek(Account{}) != 1) return 1;
-    if (Constant<int, 3>{}.read(Holder<long>{}) != 5) return 2;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+    checks.fail_if("m-reader", (m::Reader<int>{}.peek(Account{}) != 1) ? true : false);
+    checks.fail_if("constant", (Constant<int, 3>{}.read(Holder<long>{}) != 5) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

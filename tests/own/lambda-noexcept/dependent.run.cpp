@@ -1,3 +1,6 @@
+// CHECKS: noexcept-none noexcept-param sized same base-of generic holder asserted converted plain
+// CHECKS: pick noexcept-init outer x-value
+#include "../coverage-checks.h"
 // #807: a lambda's noexcept-specifier applies to its function call operator
 // ([expr.prim.lambda.closure]/4); one that depends on an enclosing template's parameters is
 // evaluated with each specialization's arguments ([except.spec], [temp.inst]). The unary
@@ -52,37 +55,48 @@ template<class T> int converted() {
 int pick(int (*)() noexcept) { return 1; }
 int pick(int (*)()) { return 2; }
 
-int main() {
+using Coverage = ycxx_test::Checks<14>;
+
+static int exercise(Coverage& checks) {
   // Outside templates: no specifier, bare, true and false.
   auto none = [] { return 0; };
   auto bare = []() noexcept { return 0; };
   auto yes = []() noexcept(true) { return 0; };
   auto no = []() noexcept(false) { return 0; };
-  if (noexcept(none()) || !noexcept(bare()) || !noexcept(yes()) || noexcept(no())) return 1;
+  checks.fail_if("noexcept-none", (noexcept(none()) || !noexcept(bare()) || !noexcept(yes()) || noexcept(no())) ? true : false);
   // A condition in the scope of the parameters.
   auto param = [](int x) noexcept(noexcept(x + 1)) { return x; };
-  if (!noexcept(param(1))) return 2;
-  if (sized<char>() != 1 || sized<int>() != 0) return 3;
-  if (same<int, int>() != 1 || same<int, long>() != 0) return 4;
-  if (base_of<Derived>() != 1 || base_of<int>() != 0) return 5;
-  if (generic<char>() != 1 || generic<int>() != 0) return 6;
-  if (Holder<char>::get() != 1 || Holder<int>::get() != 0) return 7;
-  if (asserted<char>() + asserted<int>() != 0) return 8;
-  if (converted<char>() != 6 || converted<int>() != 6) return 9;
+  checks.fail_if("noexcept-param", (!noexcept(param(1))) ? true : false);
+  checks.fail_if("sized", (sized<char>() != 1 || sized<int>() != 0) ? true : false);
+  checks.fail_if("same", (same<int, int>() != 1 || same<int, long>() != 0) ? true : false);
+  checks.fail_if("base-of", (base_of<Derived>() != 1 || base_of<int>() != 0) ? true : false);
+  checks.fail_if("generic", (generic<char>() != 1 || generic<int>() != 0) ? true : false);
+  checks.fail_if("holder", (Holder<char>::get() != 1 || Holder<int>::get() != 0) ? true : false);
+  checks.fail_if("asserted", (asserted<char>() + asserted<int>() != 0) ? true : false);
+  checks.fail_if("converted", (converted<char>() != 6 || converted<int>() != 6) ? true : false);
   // The conversion to a pointer to noexcept function ([expr.prim.lambda.closure]/8).
   int (*plain)() noexcept = yes;
   int (*throwing)() = yes;
-  if (plain() != 0 || throwing() != 0 || !noexcept(plain()) || !noexcept((+yes)())) return 10;
-  if (pick(yes) != 1 || pick(no) != 2) return 11;
+  checks.fail_if("plain", (plain() != 0 || throwing() != 0 || !noexcept(plain()) || !noexcept((+yes)())) ? true : false);
+  checks.fail_if("pick", (pick(yes) != 1 || pick(no) != 2) ? true : false);
   // An init-capture is in scope in the declarator ([basic.scope.lambda]), hiding an outer name.
   char x = 0;
   auto init = [x = 1L]() noexcept(sizeof(x) == sizeof(long)) -> decltype(x) { return x; };
-  if (!noexcept(init()) || sizeof(init()) != sizeof(long)) return 12;
+  checks.fail_if("noexcept-init", (!noexcept(init()) || sizeof(init()) != sizeof(long)) ? true : false);
   // A condition naming an enclosing generic lambda's parameter, decided per specialization.
   auto outer = [](auto y) {
     auto l = []() noexcept(sizeof(y) == 1) { return 0; };
     return noexcept(l()) ? 1 : 0;
   };
-  if (outer('a') != 1 || outer(0) != 0) return 13;
-  return x;
+  checks.fail_if("outer", (outer('a') != 1 || outer(0) != 0) ? true : false);
+  const int final_status = x;
+  checks.check("x-value", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

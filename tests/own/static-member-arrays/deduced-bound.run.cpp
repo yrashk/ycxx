@@ -1,3 +1,5 @@
+// CHECKS: p-0 s q-0
+#include "../coverage-checks.h"
 // #1783: a static constexpr data member of array type with a braced initializer, in a class
 // template, a nested class and a class with a base; an omitted bound comes from the
 // initializer ([dcl.array]/8, [class.static.data]/4, [dcl.init.aggr]). In a class template the
@@ -37,10 +39,21 @@ static_assert(sizeof(Q<P>::e) == 2 * sizeof(P) && Q<long>::e[1] == 2);
 static_assert(K<int>::arr[1] == 2 && K<int>::arr[3] == 0);
 static_assert(N::I::a[2] == 3 && sizeof(D::a) == 2 * sizeof(int));
 static_assert(Str::s4[2] == 'z' && sizeof(Str::s) == 6 && Str::s[4] == 'o');
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   const unsigned long* p = S<int, char>::z;  // an odr-use: the member is defined
-  if (p[0] != sizeof(int) || p[1] != 1 || p[2] != 0) return 1;
-  if (S<int, char>::count() != 3 || S<>::count() != 1 || S<char, int>{}.get(1) != sizeof(int)) return 2;
+  checks.fail_if("p-0", (p[0] != sizeof(int) || p[1] != 1 || p[2] != 0) ? true : false);
+  checks.fail_if("s", (S<int, char>::count() != 3 || S<>::count() != 1 || S<char, int>{}.get(1) != sizeof(int)) ? true : false);
   const int* q = K<int>::arr;
-  return q[0] == 1 && q[2] == 0 && S<int>::name[2] == 'c' ? 0 : 3;
+  const int final_status = q[0] == 1 && q[2] == 0 && S<int>::name[2] == 'c' ? 0 : 3;
+  checks.check("q-0", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

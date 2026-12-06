@@ -1,3 +1,5 @@
+// CHECKS: g-head put-g put-g-2 take-1 take-2 put-g-3 g-data-0 s-value g-data-2
+#include "../coverage-checks.h"
 // δ s1 (#86): a ring buffer: an array member, indexing through `.` and `->`, a zero-initialized
 // global of struct type ([class.mem], [expr.sub], [expr.ref], [basic.start.static]).
 // EXIT: 0
@@ -23,20 +25,29 @@ int take(Ring* r) {
   return v;
 }
 
-int main() {
-  if (g.head != 0 || g.count != 0 || g.data[3] != 0) return 1;
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("g-head", (g.head != 0 || g.count != 0 || g.data[3] != 0) ? true : false);
   for (int i = 1; i <= 4; i++)
-    if (!put(&g, i)) return 2;
-  if (put(&g, 5)) return 3;
-  if (take(&g) != 1) return 4;
-  if (take(&g) != 2) return 5;
-  if (!put(&g, 6)) return 6;
-  if (g.data[0] != 6) return 7;
+    checks.fail_if("put-g", (!put(&g, i)) ? true : false);
+  checks.fail_if("put-g-2", (put(&g, 5)) ? true : false);
+  checks.fail_if("take-1", (take(&g) != 1) ? true : false);
+  checks.fail_if("take-2", (take(&g) != 2) ? true : false);
+  checks.fail_if("put-g-3", (!put(&g, 6)) ? true : false);
+  checks.fail_if("g-data-0", (g.data[0] != 6) ? true : false);
   int s = 0;
   while (g.count > 0) s += take(&g);
-  if (s != 3 + 4 + 6) return 8;
+  checks.fail_if("s-value", (s != 3 + 4 + 6) ? true : false);
   int* p = &g.data[1];
   p[1] = 42;
-  if (g.data[2] != 42) return 9;
+  checks.fail_if("g-data-2", (g.data[2] != 42) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

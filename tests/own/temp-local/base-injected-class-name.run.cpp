@@ -1,3 +1,6 @@
+// CHECKS: d-self-v der-v der-make der-trailing der-out-of-line der-local-class-test dt-out
+// CHECKS: dt-out-qual
+#include "../coverage-checks.h"
 // #1590: [temp.local]/1, [class.pre]/2, [class.member.lookup], [class.base.init]/2:
 // A derived class inherits a nondependent base class template specialization's injected-class-name
 // as a type (without `<`) and as a template-name (with `<` or as a template template argument).
@@ -250,19 +253,28 @@ struct HiddenByAlias : N::Box<int> {
 };
 static_assert(__is_same(decltype(HiddenByAlias{}.d), double));
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   D d;
   d.self.v = 3;
   Derived der;
   DT<long> dt;
-  if (d.self.v != 3) return 1;
-  if (der.v != 42) return 2;
-  if (der.make().v != 6) return 3;
-  if (der.trailing().v != 7) return 4;
-  if (der.out_of_line().v != 9) return 5;
-  if (der.local_class_test() != 6) return 6;
-  if (dt.out().v != 13) return 7;
-  if (dt.out_qual().v != 14) return 8;
+  checks.fail_if("d-self-v", (d.self.v != 3) ? true : false);
+  checks.fail_if("der-v", (der.v != 42) ? true : false);
+  checks.fail_if("der-make", (der.make().v != 6) ? true : false);
+  checks.fail_if("der-trailing", (der.trailing().v != 7) ? true : false);
+  checks.fail_if("der-out-of-line", (der.out_of_line().v != 9) ? true : false);
+  checks.fail_if("der-local-class-test", (der.local_class_test() != 6) ? true : false);
+  checks.fail_if("dt-out", (dt.out().v != 13) ? true : false);
+  checks.fail_if("dt-out-qual", (dt.out_qual().v != 14) ? true : false);
   dt.take_qual(N::Box<int>(1));
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

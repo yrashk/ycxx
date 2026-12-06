@@ -1,3 +1,5 @@
+// CHECKS: size-3 sum size-1 last-20-l last-c bound flag-7 flag-8 count
+#include "../coverage-checks.h"
 // ζ c2 (#88): function templates deduce a non-type parameter from the argument list of a class
 // template specialization (template<int N> int size(const Arr<N>&)), together with a type
 // parameter, and of a non-int type (bool, unsigned); the deduced value is usable as a constant
@@ -45,22 +47,31 @@ int flag(Flag<B>&) { return B ? 7 : 8; }
 template<unsigned N>
 unsigned count(Count<N>*) { return N; }
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
   Arr<3> a{{1, 2, 3}};
-  if (size(a) != 3) return 1;
-  if (sum(a) != 6) return 2;
+  checks.fail_if("size-3", (size(a) != 3) ? true : false);
+  checks.fail_if("sum", (sum(a) != 6) ? true : false);
   Arr<1> one{{5}};
-  if (size(one) != 1) return 3;
+  checks.fail_if("size-1", (size(one) != 1) ? true : false);
   Buf<long, 2> b{{10L, 20L}};
-  if (last(b) != 20L) return 4;
+  checks.fail_if("last-20-l", (last(b) != 20L) ? true : false);
   Buf<char, 3> c{{'a', 'b', 'c'}};
-  if (last(c) != 'c') return 5;
-  if (bound(a) != 3) return 6;
+  checks.fail_if("last-c", (last(c) != 'c') ? true : false);
+  checks.fail_if("bound", (bound(a) != 3) ? true : false);
   Flag<true> t{};
   Flag<false> f{};
-  if (flag(t) != 7) return 7;
-  if (flag(f) != 8) return 8;
+  checks.fail_if("flag-7", (flag(t) != 7) ? true : false);
+  checks.fail_if("flag-8", (flag(f) != 8) ? true : false);
   Count<12u> k{};
-  if (count(&k) != 12u) return 9;
+  checks.fail_if("count", (count(&k) != 12u) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

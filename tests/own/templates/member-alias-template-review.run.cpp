@@ -1,3 +1,5 @@
+// CHECKS: r y-f-nonnull y-g-nonnull
+#include "../coverage-checks.h"
 // #340 item 2, from the review: a class template's member defined outside the class names a
 // member alias template through the current instantiation, with and without `template`
 // ([temp.dep.type]/1, [temp.names]/3), and the definition matches the member's declaration. A
@@ -15,9 +17,20 @@ struct R {
   template <class Tag = void> R(int v) : value(v) {}
   R& self() { return *this; }
 };
-int main() {
-  if (R(3).self().value != 3) return 2;
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("r", bool(R(3).self().value != 3));
   Y<int> y;
   int i = 0;
-  return y.f() == nullptr && y.g(&i) == nullptr ? 0 : 1;
+  checks.check("y-f-nonnull", bool(y.f() == nullptr));
+  checks.check("y-g-nonnull", bool(y.g(&i) == nullptr));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

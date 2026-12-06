@@ -1,3 +1,5 @@
+// CHECKS: length h-result forwarded p-result q-result
+#include "../coverage-checks.h"
 // ζ p4 (#88): deducing packs: a trailing function parameter pack from the remaining arguments,
 // forwarding references in it, an explicitly specified prefix extended by deduction, a pack in
 // a class template specialization's arguments, and partial ordering, where a template without
@@ -13,13 +15,22 @@ template<class T> int p(T) { return 1; }
 template<class... Ts> int p(Ts...) { return 2; }
 template<class T> int q(T) { return 1; }
 template<class T, class... Us> int q(T, Us...) { return 2; }
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   List<int, char, long> l;
-  if (length(l) != 3 || rest(l) != 2 || length(List<>{}) != 0) return 1;
-  if (h<char>(1, 2, 3) != 36) return 2;
+  checks.fail_if("length", (length(l) != 3 || rest(l) != 2 || length(List<>{}) != 0) ? true : false);
+  checks.fail_if("h-result", (h<char>(1, 2, 3) != 36) ? true : false);
   int x = 1;
-  if (forwarded(x, 2, x) != 3) return 3;
-  if (p(1) != 1 || p(1, 2) != 2 || p() != 2) return 4;
-  if (q(1) != 1 || q(1, 2) != 2) return 5;
+  checks.fail_if("forwarded", (forwarded(x, 2, x) != 3) ? true : false);
+  checks.fail_if("p-result", (p(1) != 1 || p(1, 2) != 2 || p() != 2) ? true : false);
+  checks.fail_if("q-result", (q(1) != 1 || q(1, 2) != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
