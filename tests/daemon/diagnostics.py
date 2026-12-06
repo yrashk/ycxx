@@ -312,6 +312,9 @@ Choice(int, long) -> Choice<int>;
 Choice(long, int) -> Choice<long>;
 template<class T, class U> struct Same {};
 template<class T> struct Nested { Nested(const Same<T,T>&) {} };
+template<class... T> struct Spread { Spread(T...) {} };
+void select(int);
+void select(long);
 '''
     prefix = '#include "guides.hpp"\n'
     conflict = "Pair conflicting(1, 'x');"
@@ -394,6 +397,7 @@ Direct copy = {1};
 Choice ambiguous(1, 2);
 Same<int, char> unequal;
 Nested nested(unequal);
+Spread unresolved(select);
 ''')
     status, _, detail = env.cxx(flags, scope, env.daemon)
     assert status == 1 and b"argument 1 of type 'char' cannot convert to 'int *'" in detail, detail
@@ -404,6 +408,7 @@ Nested nested(unequal);
     assert b"deduction for class template 'Choice' is ambiguous" in detail, detail
     assert detail.count(b'note: viable candidate') == 2 and b'better than every other candidate' in detail, detail
     assert b"argument 1 deduces 'char', which conflicts with the earlier deduction of 'int'" in detail, detail
+    assert b"candidate 'Spread': template arguments could not be deduced from argument 1\n" in detail, detail
     unit.write_text(prefix + '''\
 int i;
 Wire valid(&i);
@@ -413,6 +418,7 @@ Direct direct{1};
 Choice selected(1, 2L);
 Same<int, int> equal;
 Nested nested(equal);
+Spread resolved(1, 2L);
 ''')
     assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
 

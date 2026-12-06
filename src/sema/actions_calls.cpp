@@ -1569,8 +1569,11 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
           case too_few: reject(Diag::candidate_too_few, ConstId::none, u64(deduction.index), u64(args.size())); break;
           case too_many: reject(Diag::candidate_too_many, ConstId::none, u64(deduction.index), u64(args.size())); break;
           case argument:
-            reject(Diag::guide_deduction_argument, ConstId::none, u64(deduction.index + 1),
-                   shapes[deduction.index].type);
+            if (shapes[deduction.index].deducible)
+              reject(Diag::guide_deduction_argument, ConstId::none, u64(deduction.index + 1),
+                     shapes[deduction.index].type);
+            else
+              reject(Diag::guide_deduction_untyped_argument, ConstId::none, u64(deduction.index + 1));
             break;
           case conflicting_types:
             reject(Diag::guide_deduction_conflict, ConstId::none, u64(deduction.index + 1),
