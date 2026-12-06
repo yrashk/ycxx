@@ -2401,12 +2401,13 @@ class Gen {
     return pure(ir::Op::ptr_cast, pointer, {value}, {word(ty(pointer))});
   }
 
-  ValueId openmp_environment(At a, ast::SeqId<std::uint32_t> shared, std::optional<Place> trip = std::nullopt) {
+  ValueId openmp_environment(At a, ast::SeqId<std::uint32_t> shared, std::optional<Place> trip = std::nullopt,
+                             std::span<const std::uint32_t> firstprivate = {}) {
     const auto captures = in_.seqs.elements(shared);
     const auto opaque = facts_.void_pointer_type();
     const auto opaque_pointee = facts_.pointee(opaque);
     const std::uint32_t prefix = trip ? 1 : 0;
-    const auto size = std::max<std::size_t>(1, captures.size() + prefix);
+    const auto size = std::max<std::size_t>(1, captures.size() + firstprivate.size() + prefix);
     const auto environment = begin_object(facts_.array_type(opaque, size), ir::Init::indeterminate);
     start_lifetime(environment);
     const auto first = subobject(environment, ir::Step::elem, 0, opaque);
@@ -2415,6 +2416,15 @@ class Gen {
       if (!slots_[captures[i]]) unsupported(a, "an OpenMP shared variable without storage");
       const auto entry = subobject(environment, ir::Step::elem, i + prefix, opaque);
       store(entry, openmp_pointer(slots_[captures[i]]->ptr, opaque_pointee));
+    }
+    for (std::uint32_t i = 0; i < firstprivate.size(); ++i) {
+      const auto original = slots_[firstprivate[i]];
+      if (!original) unsupported(a, "an OpenMP firstprivate variable without original storage");
+      const auto snapshot = begin_object(original->type, ir::Init::indeterminate);
+      store(snapshot, load(*original));
+      start_lifetime(snapshot);
+      const auto entry = subobject(environment, ir::Step::elem, i + captures.size() + prefix, opaque);
+      store(entry, openmp_pointer(snapshot.ptr, opaque_pointee));
     }
     return openmp_pointer(first.ptr, opaque_pointee);
   }
@@ -2453,7 +2463,9 @@ class Gen {
   void openmp_parallel(At a) {
     const auto region = get<ast::OpenMpParallel>(a);
     push_scope();
-    openmp_launch(a, openmp_environment(a, region.shared), region.worker, region.threads);
+    const auto environment = openmp_environment(a, region.shared, std::nullopt,
+                                                in_.seqs.elements(region.firstprivate_locals));
+    openmp_launch(a, environment, region.worker, region.threads);
     pop_scope();
   }
 
@@ -2675,6 +2687,14 @@ class Gen {
       const auto parallel = get<ast::OpenMpParallel>(region);
       openmp_bind_shared(environment, parallel.shared, 0);
       openmp_bind_private(parallel.private_locals);
+      auto index = static_cast<std::uint32_t>(in_.seqs.elements(parallel.shared).size());
+      for (const auto local : in_.seqs.elements(parallel.firstprivate_locals)) {
+        const auto type = in_.seqs.at(fn_.body.locals, local).type;
+        const auto object = begin_object(type, ir::Init::indeterminate);
+        store(object, load(openmp_capture(environment, index++, type)));
+        start_lifetime(object);
+        slots_[local] = object;
+      }
       substmt(child(region, parallel.body));
       if (live_) ret_(int_constant(integer, 0));
       return;
