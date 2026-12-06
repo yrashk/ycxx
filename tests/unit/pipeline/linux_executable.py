@@ -237,7 +237,7 @@ int main() { static int base = 20; return base + outer::tick() + outer::tick(); 
         compile(darwin, 'trivial.cpp', 'main.o', status=1, error='main.o: not a 64-bit Mach-O file')
         (scope / 'malformed.o').write_bytes(b'\x7fELF')
         reject('malformed.o', error='malformed.o: truncated ELF header')
-        reject('missing.o', error="cannot read 'missing.o'")
+        reject('missing.o', error="cannot read object file 'missing.o'")
         reject('bad_main.cpp', 'malformed.o', error="'main' must return 'int'")
         compile(darwin, '-nostdlib', 'trivial.cpp', status=1, error="unsupported option '-nostdlib'")
 

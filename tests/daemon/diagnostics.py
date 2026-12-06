@@ -345,6 +345,74 @@ def driver_invocations(env):
     assert 'driver.cpp' in (scope / 'deps.d').read_text()
 
 
+def unreadable_link_inputs(env):
+    scope = env.scope
+    target = '--target=x86_64-pc-linux-gnu'
+    flags = (target, '-nostdlib', '-o', 'link-app')
+    (scope / 'directory.o').mkdir()
+    (scope / 'link-source.cpp').write_text('int main() { return 0; }\n')
+    status, _, stderr = env.cxx([target, '-c', 'link-source.cpp', '-o', 'present.o'], scope, env.cold)
+    assert status == 0 and not stderr, stderr
+
+    for args, message, repair in (
+        (('missing.o',), "cannot read object file 'missing.o': No such file or directory",
+         'check the input path, or build the file before linking'),
+        (('directory.o',), "cannot read object file 'directory.o': the path is a directory",
+         'replace the directory with the path to the file you want to link'),
+        (('present.o', 'missing.a'), "cannot read archive 'missing.a': No such file or directory",
+         'check the input path, or build the file before linking'),
+    ):
+        headline = f'ycxx: error: {message}\n'
+        report = headline + f"note: this invocation links to 'link-app'\nhelp: {repair}\n"
+        status, colored = terminal(env, [*flags, *args], LC_ALL='C')
+        assert status == 1 and all(style in colored for style in
+                                   (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report.encode(), colored
+        for mode in (env.cold, env.daemon):
+            env_vars = dict(mode, LC_ALL='C')
+            assert env.cxx([*flags, *args], scope, env_vars) == (1, b'', report.encode())
+            assert env.cxx([*flags, *args, '-fdiagnostics-plain-output'], scope, env_vars) == (1, b'', headline.encode())
+            status, stdout, stderr = env.cxx(['--trace-engine=json', *flags, *args], scope, env_vars)
+            assert status == 1 and not stdout, (status, stdout, stderr)
+            records = [json.loads(line) for line in stderr.splitlines()]
+            [inputs] = [event for event in records if event.get('kind') == 'LinkInputs']
+            assert inputs['key'] == 'link-app' and inputs['outcome'] == 'failed' and 'span' not in inputs, inputs
+            assert inputs['errors'] == report and '\x1b' not in inputs['errors'], inputs
+            [result] = [record for record in records if 'exit_status' in record]
+            assert result == {'exit_status': 1, 'diagnostics': report}, result
+        assert not (scope / 'link-app').exists()
+
+    status, _, stderr = env.cxx(['--trace-engine=stream', target, '-nostdlib', '-o',
+                               'link\napp', 'missing\x1b.o'], scope, dict(env.cold, LC_ALL='C'))
+    assert status == 1 and b'LinkInputs(link\\u{a}app)' in stderr and b'link\napp' not in stderr, stderr
+    assert b"object file 'missing\\u{1b}.o'" in stderr and b'\x1b' not in stderr, stderr
+
+    (scope / 'bad\nformat.o').write_bytes(b'\x7fELF')
+    status, colored = terminal(env, [*flags, 'bad\nformat.o'], LC_ALL='C')
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'bad\\u{a}format.o: truncated ELF header' in colored, colored
+    status, _, stderr = env.cxx(['--trace-engine=stream', *flags, 'bad\nformat.o'], scope, env.cold)
+    assert status == 1 and b'bad\\u{a}format.o: truncated ELF header' in stderr, stderr
+    assert b'bad\nformat.o' not in stderr and b'LinkInputs(link-app)' in stderr, stderr
+
+    (scope / 'bad-link-source.cpp').write_text('int main() { return unknown; }\n')
+    status, _, stderr = env.cxx(['--trace-engine=json', *flags, 'bad-link-source.cpp', 'missing.o'],
+                               scope, env.daemon)
+    records = [json.loads(line) for line in stderr.splitlines()]
+    assert status == 1 and any(event.get('kind') == 'TuFront' and 'unknown' in event.get('errors', '')
+                               for event in records), records
+    assert not any(event.get('kind') == 'LinkInputs' for event in records), records
+
+    # Replace the directory operand with a valid file and rerun the same invocation.
+    (scope / 'directory.o').rmdir()
+    (scope / 'present.o').rename(scope / 'directory.o')
+    status, stdout, stderr = env.cxx(['--trace-engine=json', *flags, 'directory.o'], scope, env.daemon)
+    assert status == 0 and not stdout and (scope / 'link-app').is_file(), (status, stdout, stderr)
+    records = [json.loads(line) for line in stderr.splitlines()]
+    [result] = [record for record in records if 'exit_status' in record]
+    assert result == {'exit_status': 0, 'diagnostics': ''}, result
+    assert not any(event.get('kind') == 'LinkInputs' for event in records), records
+
+
 def instantiation_paths(env):
     header = env.scope / 'template.hpp'
     header.write_text(
@@ -1186,6 +1254,7 @@ def main():
             class_semicolon_trace(env)
             named_class_constraints(env)
             driver_invocations(env)
+            unreadable_link_inputs(env)
             archive_invocation(env)
             editor_snapshot(env)
             instantiation_paths(env)
