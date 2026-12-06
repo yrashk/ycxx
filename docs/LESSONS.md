@@ -3937,3 +3937,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   unchanged, diagnose invalid bit combinations in spec mode, and record the legacy cases
   that reference compilers accept.
   - Learned on #2773.
+
+- **Oracle syntax checks can miss invalid data-sharing attributes.** GCC accepted a reduction
+  on the predetermined private loop index in syntax-only mode and diagnosed it when compiling
+  an object. Probe the object stage and check the enclosing object's value when an oracle accepts
+  an explicit `shared` clause.
+  - Learned on #2775.
