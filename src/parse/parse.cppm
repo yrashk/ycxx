@@ -9638,6 +9638,24 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
   if (implicit_copy)
     for (QualType t : subobjects)
       if (!types.is_reference(t)) rec.copy_deleted_by_class_subobject |= classes_.copy_of(t).second;
+  // A volatile class member deletes the implicit copy ([class.copy.ctor]/10), and so does a
+  // subobject whose copy it deletes; GCC copies such a member as if it were not volatile. Its
+  // rule then needs every other subobject's copy trivial and usable (volatile-member-call-abi).
+  if (implicit_copy && rec.copy_deleted && !rec.closure && !rec.union_ && !types.is_dependent(ct)) {
+    bool volatile_cause = false, other_cause = false;
+    for (QualType t : subobjects) {
+      if (types.is_reference(t)) {
+        other_cause |= types.rec(t).rvalue_ref;
+        continue;
+      }
+      const QualType element = types.canonical(types.innermost_array_element(t));
+      const sema::ClassRec* sub = types.is_class(element) ? classes_.find(types.class_of(element)) : nullptr;
+      const auto [nontrivial, deleted] = classes_.copy_of(t);
+      if (nontrivial || (deleted && !(sub && sub->copy_deleted_by_volatile_subobject))) other_cause = true;
+      else volatile_cause |= volatile_class(t) || deleted;
+    }
+    rec.copy_deleted_by_volatile_subobject = volatile_cause && !other_cause;
+  }
   if (implicit_copy && rec.defaulted_copy == sema::CopyState::ordinary) {
     bool nontrivial = false;
     for (QualType t : subobjects) {

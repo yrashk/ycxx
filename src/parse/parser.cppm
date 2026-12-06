@@ -6305,6 +6305,19 @@ public:
     return result;
   }
 
+  // `__builtin_convertvector(assignment-expression, type-id)` (docs/EXTENSIONS.md).
+  Ex convertvector_expression(u32 begin) {
+    bump();  // builtin name
+    bump();  // '('
+    Unangle unangle{angle_};
+    Ex source = assignment_expression();
+    if (!expect(Tk::comma)) return {NodeId::none, begin, pos()};
+    const u32 type_at = pos();
+    const auto destination = type_id();
+    if (!destination || !expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
+    return s_->convert_vector(source, *destination, begin, pos(), type_at);
+  }
+
   // [support.types.layout]: a type-id and a direct non-static data member.
   Ex offsetof_expression(u32 begin) {
     const NameId name = name_of(tok());
@@ -6790,6 +6803,7 @@ public:
           return {r.id, begin, pos(), r.info};
         }
       if (kind(1) == Tk::l_paren && s_->builtin_bit_cast(n)) return bit_cast_expression(begin);
+      if (kind(1) == Tk::l_paren && s_->builtin_convertvector(n)) return convertvector_expression(begin);
       if (kind(1) == Tk::l_paren && s_->builtin_offsetof(n)) return offsetof_expression(begin);
       // A type-testing built-in, `__is_same(T, U)` (docs/EXTENSIONS.md).
       if (kind(1) == Tk::l_paren)

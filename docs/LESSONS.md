@@ -3725,6 +3725,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     its source evidence and the repair in the detail pane.
   - Learned on #2733.
 
+- **A variadic callee can disagree with its own compiler's callers.** GCC 16.2's callers omit a
+  24-byte class of empty classes through an ellipsis, but its variadic definition with such a
+  fixed parameter starts the ellipsis three words further on the stack. A probe that pairs only
+  a caller with a callee of the other compiler misses it.
+  - Do: run every caller–callee pairing of each compiler, itself included, with enough leading
+    arguments to exhaust the registers. Have the callee read the values back rather than
+    returning a pass flag, so a skipped slot shows which side moved.
+  - Learned on #641.
+
+- **A compatibility mode's trait and its call rule are separate facts.** Under `-fcompat=gcc`,
+  `__is_trivially_copyable` of a class with a volatile class member already matched GCC, so the
+  mode looked done. Its call rule still read the deleted copy, and x86-64 Linux refused the class
+  by value. A class holding such a class, which GCC also passes in registers, needed the rule
+  carried through its subobjects.
+  - Do: for an ABI divergence, probe the trait, the call (registers or address, by a callee
+    that reads the first argument register) and a class that contains the shape, in every mode.
+  - Learned on #641.
+
 - **A lambda coroutine does not copy its closure.** The closure is the call operator's object
   parameter, a reference, so [dcl.fct.def.coroutine]/13 copies only the other parameters into the
   frame. #318's lambda test first called a lazy generator lambda as a temporary inside a function
@@ -3758,6 +3776,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and compare the unordered team sizes. A second round with two initial pthreads checks that
   the first reservation was released and that the groups have independent budgets.
   - Learned on #2747.
+
+- **An ignored once directive can be written as a pragma or a pragma operator.** Both spellings
+  need the same advice during preprocessing and compilation. A `.cpp` can be compiled directly
+  and included in a unity build, which still uses the directive to suppress repeated inclusion.
+  - Learned on #2850.
 
 - **A linker input can fail before a Link event exists.** A directory named like an object file
   once reached the ELF parser and produced a truncated-header error. A missing object failed the
@@ -3805,6 +3828,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   with and without the accumulator in one linked program. Compare the same logical iteration
   ownership after a schedule-only edit in cold and resident compilation.
   - Learned on #2752.
+
+- **A discarded `if constexpr` branch in a template still has a definition to check.** Clang
+  rejects a non-dependent `__builtin_convertvector` operand or destination there; GCC waits for
+  an instantiation, which a discarded branch never has. A first fixture that widened through a
+  plain `long` passed GCC and failed Clang.
+  - Do: make every type a discarded-branch fixture relies on depend on a template parameter, as
+    `<simd>` does, and run both oracles before writing its marks. Record a split like this one in
+    docs/compatibility.toml with a `-fcompat=gcc` case.
+  - Learned on #2785.
 
 - **A parallel structured block can be a single statement.** Use distinct observable effects
   in an expression, a selection, and an iteration statement. Verify that associated statement
