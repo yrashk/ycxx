@@ -1149,7 +1149,7 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
       if (by_constructor && by_constructor->viable) return *by_constructor;
       if (!by_constructor)
         if (const Ics trial = converting_constructor_ics(a, to); trial.viable) return trial;
-      if (select_conversion(a, to, a.begin)) return {true, Ics::user_defined, 0};
+      if (auto choice = select_conversion(a, to, a.begin)) return conversion_function_ics(*choice);
     }
     return {};
   }
@@ -1170,8 +1170,8 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
     return {true, Ics::user_defined, exact ? 0 : 1};
   }
   QualType from = value_type(a);
-  if (constructor_conversion && types().is_class(from) && select_conversion(a, to, a.begin))
-    return {true, Ics::user_defined, 0};  // through a conversion function ([over.best.ics]/2, /4)
+  if (constructor_conversion && types().is_class(from))
+    if (auto choice = select_conversion(a, to, a.begin)) return conversion_function_ics(*choice);
   if (types().is_class(from) || types().is_void(from)) return {};
   if (types().canonical(from) == types().canonical(to)) return {true, 0, 0};
   if (types().is_enum(to)) return {};
@@ -2307,16 +2307,10 @@ auto Sema::bind_through_conversion(Ex e, QualType r, u32 at_, bool extend) -> st
 auto Sema::reference_conversion_ics(const Ex& e, QualType r) -> std::optional<Ics> {
   const TypeRec rr = types().rec(r);
   const bool function = types().is_function(rr.inner);
-  // The second standard conversion is the binding to the result ([over.ics.rank]/3.2.3, /3.2.6).
-  const auto bound = [&](const ConversionChoice& c, bool to_rvalue) {
-    int cv = cv_bits(object_cv(rr.inner));
-    if (c.member && !c.member->is_template) cv -= cv_bits(object_cv(types().referee(types().rec(c.member->type).inner)));
-    return binding({true, Ics::user_defined, 0}, rr.rvalue_ref, to_rvalue, cv);
-  };
   if (!rr.rvalue_ref || function)
-    if (auto c = select_conversion(e, r, e.begin, false, Yield::lvalue)) return bound(*c, false);
+    if (auto c = select_conversion(e, r, e.begin, false, Yield::lvalue)) return conversion_function_ics(*c);
   if (!function && (rr.rvalue_ref || object_cv(rr.inner) == Cv::const_))
-    if (auto c = select_conversion(e, r, e.begin, false, Yield::rvalue)) return bound(*c, true);
+    if (auto c = select_conversion(e, r, e.begin, false, Yield::rvalue)) return conversion_function_ics(*c);
   return std::nullopt;
 }
 
@@ -4083,7 +4077,18 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct,
   if (!best) return ConversionChoice{.member = nullptr, .args = {}, .ambiguous = true};
   Viable& chosen = viable[*best];
   return ConversionChoice{.member = chosen.member, .args = std::move(chosen.args), .ambiguous = false,
-                          .owner = chosen.owner, .ambiguous_lookup = chosen.ambiguous_lookup};
+                          .owner = chosen.owner, .ambiguous_lookup = chosen.ambiguous_lookup, .second = chosen.second};
+}
+
+auto Sema::conversion_function_ics(const ConversionChoice& choice) -> Ics {
+  // An ambiguous sequence is still viable ([over.best.ics]/10).
+  if (choice.ambiguous || choice.ambiguous_lookup) return {true, Ics::user_defined};
+  Ics ics = choice.second;
+  ics.result_rank = u8(ics.rank);
+  ics.rank = Ics::user_defined;
+  ics.conversion_function = choice.member->entity;
+  if (choice.member->is_template) ics.conversion_arguments = ins().intern_seq(std::span<const TemplateArg>(choice.args));
+  return ics;
 }
 
 // `__builtin_coro_done(p)`, `__builtin_coro_resume(p)`, `__builtin_coro_destroy(p)` and
