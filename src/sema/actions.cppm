@@ -4537,9 +4537,9 @@ public:
     return convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
   }
 
-  // [stmt.return], [expr.prim.id.unqual]: copy-initialize an explicit class result from an
-  // eligible local name as an xvalue.
-  Ex init_explicit_return(Ex e, QualType type) {
+  // [stmt.return], [expr.prim.id.unqual]: copy-initialize a class result from an eligible local
+  // name as an xvalue.
+  Ex init_return(Ex e, QualType type) {
     if (types().is_class(type) && implicitly_movable_local(e)) e = implicitly_moved(e);
     return convert(e, type, e.begin);
   }
@@ -4553,7 +4553,7 @@ public:
         return e;
       }
     }
-    return convert(e, type, e.begin);
+    return init_return(e, type);
   }
 
   // What `return e;` (`e` none for `return;` or the end of the body) deduces: the return type,
