@@ -80,6 +80,9 @@ struct Done {
 // Answers a driver query without a project or a build session, if argv asks for one.
 std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal);
 
+// Render a command diagnostic when a compiler session could not start.
+Done startup_failure(const Request& request, const pipeline::Message& message, bool json = false);
+
 // Polled while the request runs (every 50 ms or so, on the calling thread); true cancels it, and
 // its answer is then meaningless. The daemon also applies batches from it, which restart the
 // request where it stopped (daemon design §4.1).
@@ -759,6 +762,22 @@ std::optional<Done> driver_query(std::span<const std::string> argv, bool termina
   }
   if (opts->query == Options::Query::none) return std::nullopt;
   return answer_query(*opts);
+}
+
+Done startup_failure(const Request& request, const pipeline::Message& message, bool json) {
+  auto parsed = parse_options(views(request.argv));
+  Options options;
+  if (parsed) {
+    options = std::move(*parsed);
+  } else {
+    options.plain_diagnostics = parsed.error().plain;
+    options.color_diagnostics = parsed.error().colors;
+  }
+  if (json) options.color_diagnostics = false;
+  Done failure;
+  failure.exit_status = 2;
+  Renderer(failure.err, "ycxx", options, request.color_diagnostics).diagnostic(message);
+  return failure;
 }
 
 std::vector<std::pair<std::string, std::string>> environment_now() {
