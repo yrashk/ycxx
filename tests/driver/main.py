@@ -31,6 +31,8 @@ a person or an agent), report.md, report.tsv and report.json. docs/TESTING.md ha
                                  policy build unit failed affected core, stopping on first failure
   tools/test --tier pr           a CI tier, stopping at the first failing stage
   tools/test core own/smoke      stages and path filters, in any order
+  tools/test --openmp-arb DIR    report on the pinned OpenMP ARB examples with ycxx, Clang and GCC
+  tools/test --openmp-vv DIR     report on host cases in the pinned OpenMP VV suite
   tools/test --target aarch64-unknown-linux-gnu --sysroot DIR --emulator 'qemu-aarch64 -L DIR' core
                                  the suites for another target, its programs run by an emulator
 
@@ -89,6 +91,19 @@ def parse_args(argv):
     p.add_argument('--no-state', action='store_true', help='do not update the state')
     p.add_argument('--merge-state', nargs='+', metavar='DIR', help='merge shard state DIRs into --state, then exit')
     p.add_argument('--list', action='store_true', help='list the selected tests by stage, with durations, and exit')
+    external_openmp = p.add_mutually_exclusive_group()
+    external_openmp.add_argument('--openmp-arb', type=Path, metavar='DIR',
+                                help='probe the pinned OpenMP 6.1 ARB examples in an external source directory')
+    external_openmp.add_argument('--openmp-vv', type=Path, metavar='DIR',
+                                help='probe host cases in the pinned OpenMP VV source directory')
+    p.add_argument('--openmp-baseline', type=Path, metavar='REPORT',
+                   help='fail an external OpenMP run if a previously passing ycxx case regresses')
+    p.add_argument('--openmp-case', action='append', default=[], metavar='PATH',
+                   help='select an exact suite-relative OpenMP case path (repeatable)')
+    p.add_argument('--openmp-compat', choices=('spec', 'gcc', 'clang'),
+                   help='select ycxx compatibility mode for external OpenMP cases (default: spec)')
+    p.add_argument('--openmp-vv-host-probes', action='store_true',
+                   help='include VV host cases with an offload logging probe, with offload disabled')
     p.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 4)
     p.add_argument('--timeout', type=int, default=60, help='seconds per command (TIMEOUT: overrides)')
     p.add_argument('-v', '--verbose', action='store_true', help='print every test\'s transcript')
@@ -395,6 +410,41 @@ def _main(argv):
     if not use_private_daemon and os.environ.get('YCXX_TEST_DAEMON') != '1':
         os.environ['YCXX_NO_DAEMON'] = '1'
     ui = UI()
+    if args.openmp_vv_host_probes and not args.openmp_vv:
+        ui.fail('OpenMP oracles', '--openmp-vv-host-probes requires --openmp-vv')
+        return EXIT_USAGE
+    if (args.openmp_baseline or args.openmp_case or args.openmp_compat) and not (args.openmp_arb or args.openmp_vv):
+        ui.fail('OpenMP oracles', 'OpenMP report options require --openmp-arb or --openmp-vv')
+        return EXIT_USAGE
+    if args.openmp_arb or args.openmp_vv:
+        from . import openmp_oracles
+        suite = 'arb' if args.openmp_arb else 'vv'
+        label = f'OpenMP {suite.upper()}'
+        if args.what or args.quick or args.fast or args.tier or args.target or args.sysroot or args.emulator:
+            ui.fail(label, 'run the host oracle report separately from test stages and cross targets')
+            return EXIT_USAGE
+        try:
+            compilers = toolchain.discover(REPO)
+            if not args.list and args.require_oracles:
+                missing = [name for name, compiler in compilers.items() if not compiler.available]
+                if missing:
+                    ui.fail(label, 'required compilers unavailable: ' + ', '.join(missing))
+                    return EXIT_USAGE
+            daemon = _PrivateDaemon(REPO) if use_private_daemon and not args.list else None
+            try:
+                if daemon:
+                    os.environ['YCXX_DAEMON'] = 'require'
+                regressed = openmp_oracles.run(args.openmp_arb or args.openmp_vv, REPO, compilers, ui,
+                                              args.jobs, args.timeout, args.list, suite, args.require_oracles,
+                                              args.openmp_baseline, args.openmp_case, args.openmp_compat or 'spec',
+                                              args.openmp_vv_host_probes)
+            finally:
+                if daemon:
+                    daemon.close(compilers['ycxx'].exe)
+            return EXIT_FAIL if regressed else EXIT_OK
+        except (ValueError, OSError) as e:
+            ui.fail(label, str(e))
+            return EXIT_USAGE
     started = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     t_start = time.monotonic()
     if args.merge_state:

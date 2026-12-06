@@ -3458,3 +3458,16 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp accepts a nonliteral expression and diagnoses a literal zero. The libomp inquiry declarations lack noexcept."
 limits = "The same experimental OpenMP subset and runtime header apply in all compatibility modes."
 evidence = ["tests/own/openmp/parallel-region.run.cpp", "tests/own/openmp/parallel-region.reject.cpp"]
+
+[[divergence]]
+id = "openmp-active-limit-below-current-depth"
+status = "shared"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "OpenMP 6.1 §27.12, https://www.openmp.org/spec-html/6.1/openmpse184.html, #2741"
+spec = "When omp_set_max_active_levels requests a limit below the current active level, store the current level. The specification allows any value in the inclusive interval."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp stores zero on a request of zero at active levels one and two."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp and libomp stores zero on a request of zero at active levels one and two."
+limits = "OpenMP is independent of the C++ compatibility mode."
+evidence = ["tests/own/openmp/team-controls.run.cpp"]
