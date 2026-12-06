@@ -3467,7 +3467,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
   return std::move(out_);
 }
 
-auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor) -> Result<ast::BodySema> {
+auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor, EntityId inherited_from) -> Result<ast::BodySema> {
   at_->own_class_complete = true;
   if (inst_) {
     for (auto& head : p_->enclosing_heads(k_)) s_.template_scopes.push_back(std::move(head));
@@ -3481,8 +3481,33 @@ auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor) -> Re
   s_.function_inline = true;
   s_.this_type = p_->this_type(ctor);
   s_.push_scope();
+  ConstructorInitializers inits;
+  if (inherited_from != EntityId::none) {
+    // [class.inhctor.init]/1: the base is initialized from the parameters, each forwarded as the
+    // inherited constructor's own parameter would be.
+    sema::Types& types = s_.types();
+    std::vector<Ex> args;
+    for (const ast::ParamSema& param : p_->world().ins.seqs.elements(ctor.params)) {
+      s_.declare_local(param.name, param.type, sema::local_flag::parameter, 0, false);
+      const Ex name = s_.name_expr(param.name, 0, 0);
+      args.push_back(s_.static_cast_to(name, types.is_reference(param.type) ? param.type : types.rvalue_ref(param.type), 0));
+    }
+    const sema::ClassRec& rec = p_->classes_.rec(s_.current_class);
+    const auto direct = std::ranges::find(rec.bases, inherited_from, &sema::BaseRec::cls);
+    if (direct == rec.bases.end() || (direct->virtual_ && rec.vbase_layout)) {
+      s_.diag(0, Diag::not_supported, Tk::kw_using);
+    } else {
+      const QualType bt = types.class_type(inherited_from);
+      const auto* record = p_->classes_.find(inherited_from);
+      s_.inherited_target_ = {p_->inherited_ctor_targets_.at(ctor.entity).base_ctor, p_->inherited_constructor_origin(ctor.entity)};
+      const Ex init = s_.construct(bt, std::move(args), 0, 0, sema::Construction::direct,
+                                   record && record->dynamic ? sema::ConstructorDestination::polymorphic_base
+                                                             : sema::ConstructorDestination::object);
+      inits.subobjects.emplace(u32(rec.fields.size() + (direct - rec.bases.begin())), init);
+    }
+  }
   Ex body = s_.node(ast::Compound{b_.list({})}, 0, 0);
-  Ex root = constructor_body({}, body, s_.types().rec(ctor.type).fn_noexcept);
+  Ex root = constructor_body(std::move(inits), body, s_.types().rec(ctor.type).fn_noexcept);
   s_.pop_scope();
   if (s_.has_error_since(0)) root = {};  // a deleted constructor (`validate_dynamic_constructors`)
   std::vector<ast::LocalRec> locals(s_.locals().begin(), s_.locals().end());

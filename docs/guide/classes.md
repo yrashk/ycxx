@@ -456,6 +456,12 @@ parameters hide the base's. [#1150](https://github.com/yrashk/ycxx/issues/1150)
 A using-declarator can be a pack expansion, naming the member of every base in a pack
 (`template<class... Fs> struct O : Fs... { using Fs::operator()...; };`).
 [#2587](https://github.com/yrashk/ycxx/issues/2587)
+A using-declaration can inherit a non-virtual direct base's constructors (`using B::B;`), also
+through a member alias (`using base = B<T>; using base::base;`), and constructor templates are
+inherited too. A derived constructor with the same parameters hides an inherited one.
+Constructors of virtual bases and C-variadic constructors can't be inherited yet, and a by-value
+class argument is moved once more than it should be.
+[#308](https://github.com/yrashk/ycxx/issues/308) · [#2690](https://github.com/yrashk/ycxx/issues/2690)
 A using-declaration also names a base's member types (`using typename base::size_type;`), data
 members, static data members and enumerators, with the using-declaration's access.
 [#1425](https://github.com/yrashk/ycxx/issues/1425)
