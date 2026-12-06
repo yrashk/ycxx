@@ -413,6 +413,37 @@ def main(ycxx):
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the rejected invocation returns the error and restores the terminal')
 
+    link_target = '--target=x86_64-pc-linux-gnu'
+    subprocess.run([ycxx, 'cxx', link_target, '-c', 'a.cpp', '-o', 'link-entry.o'], cwd=scope, env=env,
+                   check=True, timeout=30)
+    for operands, headline in (
+        (('unreadable.o',), "cannot read object file 'unreadable.o'"),
+        (('link-entry.o', 'unreadable.a'), "cannot read archive 'unreadable.a'"),
+    ):
+        t = Tui(ycxx, scope, dict(env, LC_ALL='C'), size=(40, 180),
+                command=['cxx', '--trace-engine=interactive', link_target, '-nostdlib', *operands, '-o', 'link-app'])
+
+        def unreadable_link_input_is_visible(out):
+            pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            fragments = (('31', headline),
+                         ('36', "this invocation links to 'link-app'"),
+                         ('32', 'build the file before linking'))
+            return (any(line.strip() == 'LinkInputs' for line in plain_lines(pane))
+                    and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(fragment), line) for line in pane)
+                            for color, fragment in fragments))
+
+        try:
+            check(t.read_until(lambda o: b'the build has ended' in o), 'link input validation ends the trace')
+            t.send(b'x')
+            check(t.read_until(unreadable_link_input_is_visible, timeout=15),
+                  f'error navigation shows the link input, invocation and repair in color: {plain_lines(t.last_frame())}')
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              'the rejected link input returns the error and restores the terminal')
+
     (scope / 'promoted.cpp').write_text("int value = 'az';\n")
     t = Tui(ycxx, scope, env, 'promoted.cpp', size=(40, 150), options=('-Werror',))
     check(t.read_until(lambda o: b'the build has ended' in o), 'the promoted warning ends the build')

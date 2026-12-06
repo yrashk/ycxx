@@ -3746,6 +3746,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the first reservation was released and that the groups have independent budgets.
   - Learned on #2747.
 
+- **A linker input can fail before a Link event exists.** A directory named like an object file
+  once reached the ELF parser and produced a truncated-header error. A missing object failed the
+  command while the compilation events all appeared successful.
+  - Do: preserve the file-system cause while opening the input and report the output named by the
+    invocation. Put the same report in a failed trace event once the source files have compiled.
+  - Learned on #2832.
+
 - **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
   paths can carry those bytes even if an invalid source span is omitted.
   - Do: test the whole JSON Lines stream with a strict UTF-8 decoder. Preserve valid text and
