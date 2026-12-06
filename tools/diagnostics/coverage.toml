@@ -546,3 +546,33 @@ commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
 regression = "tests/daemon/project_capability_header.py"
 assertion = '''assert f"while planning rule package '{PACKAGE}' required by rule 'profile'" in failure['errors'], failure'''
 surfaces = ["json"]
+
+[[route]]
+name = "policy.effect_signature"
+anchors = ["src/pipeline/policy_registry.cppm:643:7 policy-declaration"]
+
+[[route.verification]]
+commit = "ac853c6d50d8de139d6f150884cd225cb3ee5038"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertion = '''assert "'publish' has type 'Payload (int)'" in signature, signature'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.variant_owners.cv_qualified"
+anchors = ["src/pipeline/policy_registry.cppm:658:7 policy-declaration"]
+
+[[route.verification]]
+commit = "ac853c6d50d8de139d6f150884cd225cb3ee5038"
+regression = "tests/unit/pipeline/policies_variants.py"
+assertion = '''assert "note: alternative 'const Receipt' is cv-qualified" in qualified_owner, qualified_owner'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.effect_bound_conflict.other_differences_omitted"
+anchors = ["src/pipeline/policy_registry.cppm:638:9 policy-declaration"]
+
+[[route.verification]]
+commit = "ac853c6d50d8de139d6f150884cd225cb3ee5038"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertion = '''assert "allows no uses for effect 'file::Read' (2 other effect differences omitted)" in differences, differences'''
+surfaces = ["terminal"]
