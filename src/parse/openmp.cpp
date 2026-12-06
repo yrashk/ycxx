@@ -500,7 +500,7 @@ Ex Parser::openmp_statement() {
     if (local.local != first_local) return canonical_error();
     induction = local.local;
     initializer = local.init.id;
-  } else if (!combined && tree.is<ast::ExprStmt>(f.init.id)) {
+  } else if (tree.is<ast::ExprStmt>(f.init.id)) {
     auto assignment = tree.get<ast::ExprStmt>(f.init.id).expr.id;
     if (assignment != NodeId::none && tree.is<ast::ImplicitConversion>(assignment))
       assignment = tree.get<ast::ImplicitConversion>(assignment).operand.id;
@@ -517,6 +517,12 @@ Ex Parser::openmp_statement() {
   if (!s_->ins().values.is<ast::VInt>(initial)) return canonical_error();
   const auto start = ast::int_bits(s_->ins(), initial);
   if (start.hi != 0 || start.lo > static_cast<u64>(std::numeric_limits<int>::max())) return canonical_error();
+  if (reduction == induction ||
+      (s_->compatibility() != ast::Compatibility::gcc &&
+       std::ranges::binary_search(parallel->shared_locals, *induction))) {
+    s_->diag(loop.begin, Diag::openmp_index_data);
+    return loop;
+  }
   const auto condition = tree.get<ast::Binary>(f.condition.id);
   const bool inclusive = condition.op == ast::BinaryOp::le;
   const auto bound = s_->expression_info(condition.rhs.id);

@@ -106,8 +106,6 @@ draft/dcl/dcl.type.auto.deduct-1.reject.cpp errors elsewhere: preprocessing dire
 draft/dcl/dcl.type.auto.deduct-3.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.type.decltype-1.accept.cpp '&&' not supported yet
 draft/dcl/dcl.type.splice-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/dcl/dcl.typedef-4.accept.cpp 'typedef' not supported yet
-draft/dcl/dcl.typedef-5.reject.cpp errors elsewhere: 'typedef' not supported yet
 draft/dcl/enum.udecl-1.accept.cpp 'enum' not supported yet
 draft/dcl/enum.udecl-3.reject.cpp errors elsewhere: 'enum' not supported yet
 draft/dcl/namespace.udecl-1.accept.cpp 'enum' not supported yet

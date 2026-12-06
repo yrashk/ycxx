@@ -3651,7 +3651,7 @@ auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at,
     return static_member(current_class, m->entity, m->type, begin, end);
   }
   if (!bases.empty()) {
-    if (w_->entities.rec(current_class).name == name) {
+    if (w_->entities.rec(current_class).has_class_tag(name)) {
       diag(begin, Diag::type_as_expression, name);
       return Ex{NodeId::none, begin, end};
     }
