@@ -500,7 +500,7 @@ enum class Diag : std::uint32_t {
   coroutine_in_handler [[=message{Severity::error, "'{0:k}' cannot appear in an exception handler"}]],
   coroutine_unevaluated [[=message{Severity::error, "'{0:k}' cannot appear in an unevaluated operand"}]],
   coroutine_outside_function [[=message{Severity::error, "'{0:k}' can appear only in a function body"}]],
-  coroutine_static_init [[=message{Severity::error, "'co_await' cannot appear in the initializer of a static or thread-local variable"}]],
+  coroutine_static_init [[=message{Severity::error, "'{0:k}' cannot appear in the initializer of a static or thread-local variable"}]],
   coroutine_variadic [[=message{Severity::error, "a coroutine cannot have a parameter list that ends in an ellipsis"}]],
   coroutine_constexpr [[=message{Severity::error, "a '{0:k}' function cannot be a coroutine"}]],
   coroutine_special [[=message{Severity::error, "a constructor or destructor cannot be a coroutine"}]],
