@@ -582,16 +582,55 @@ Ex Parser::openmp_barrier_statement(u32 begin, bool has_operands) {
   return s_->node(ast::OpenMpBarrier{runtime}, begin, pos());
 }
 
+bool Parser::openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  const auto invalid = [&] {
+    s_->diag(begin, Diag::openmp_flush_list);
+    return false;
+  };
+  if (clauses.size() < 3 || clauses.back().kind != Tk::r_paren) return invalid();
+  auto items = clauses.subspan(1, clauses.size() - 2);
+  while (!items.empty()) {
+    if (items.front().kind != Tk::identifier) return invalid();
+    const auto item = s_->name_expr(s_->ins().names.intern(items.front().spelling), begin, begin + 1);
+    if (!item.ok()) return false;
+    if (s_->types().is_function(item.type()) ? s_->compatibility() == ast::Compatibility::spec : !item.glvalue())
+      return invalid();
+    items = items.subspan(1);
+    if (items.empty()) break;
+    if (items.front().kind != Tk::comma || items.size() == 1) return invalid();
+    items = items.subspan(1);
+  }
+  return true;
+}
+
 Ex Parser::openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
   using ir::MemOrder;
+  const auto empty = [&] { return s_->node(ast::ExprStmt{}, begin, pos()); };
+  if (!clauses.empty() && clauses.front().kind == Tk::l_paren) {
+    if (!s_->openmp_function()) {
+      s_->diag(begin, Diag::openmp_context);
+      return empty();
+    }
+    if (!openmp_flush_list(begin, clauses)) return empty();
+    // The specification permits a list flush to use the list-free seq_cst operation.
+    return s_->openmp_flush(MemOrder::seq_cst, begin, pos());
+  }
   auto order = std::optional(MemOrder::seq_cst);
   if (!clauses.empty()) {
     if (clauses.front().spelling == ",") clauses = clauses.subspan(1);
-    order = clauses.size() == 1 ? openmp_memory_order(clauses.front().spelling) : std::nullopt;
+    order = clauses.empty() ? std::nullopt : openmp_memory_order(clauses.front().spelling);
+    if (order && clauses.size() > 1) {
+      if (*order != MemOrder::relaxed && s_->compatibility() == ast::Compatibility::clang &&
+          clauses[1].kind == Tk::l_paren) {
+        s_->diag(begin, Diag::openmp_flush_extra_tokens);
+      } else {
+        order.reset();
+      }
+    }
   }
   if (!order || *order == MemOrder::relaxed || !s_->openmp_function()) {
     s_->diag(begin, !order || *order == MemOrder::relaxed ? Diag::openmp_flush_clause : Diag::openmp_context);
-    return s_->node(ast::ExprStmt{}, begin, pos());
+    return empty();
   }
   return s_->openmp_flush(*order, begin, pos());
 }

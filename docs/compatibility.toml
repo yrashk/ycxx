@@ -3999,3 +3999,31 @@ clang = "Allow the atomic construct as in spec mode."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles and executes the tested nested atomic update."
 limits = "Standalone parallel-bound generic loops."
 evidence = ["tests/own/openmp/loop-order-atomic.run.cpp", "tests/own/openmp/loop-order-atomic-gcc.reject.cpp", "tests/own/openmp/loop-order-nesting.reject.cpp"]
+
+[[divergence]]
+id = "openmp-flush-list-function-name"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §5.2.1 and §23.8.6, https://www.openmp.org/spec-html/6.1/openmpsu149.html, #2866"
+prior = "The host supported list-free flush."
+spec = "Require named variables in the supported flush list."
+gcc = "Accept a unique function name in a flush list."
+gcc_observed = "GCC 16.2 accepts a unique function name in a flush list."
+clang = "Accept a unique function name in a flush list."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts a unique function name in a flush list."
+limits = "Unqualified names in the hosted flush subset."
+evidence = ["tests/own/openmp/flush-list-extensions-spec.reject.cpp", "tests/own/openmp/flush-list-function-gcc.accept.cpp", "tests/own/openmp/flush-list-extensions-clang.accept.cpp"]
+
+[[divergence]]
+id = "openmp-flush-order-trailing-list"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §23.8.6, https://www.openmp.org/spec-html/6.1/openmpsu149.html, #2866"
+prior = "The host supported list-free flush."
+spec = "Reject a variable list combined with a memory-order clause."
+gcc = "Reject the tested variable list that follows a memory order."
+gcc_observed = "GCC 16.2 diagnoses an order followed by a parenthesized variable name."
+clang = "Warn and ignore a parenthesis-led suffix following a supported memory order."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 ignores such a suffix after seq_cst, acquire, release, or acq_rel and warns."
+limits = "Hosted flush with the supported named list and standalone order spellings."
+evidence = ["tests/own/openmp/flush-list-extensions-spec.reject.cpp", "tests/own/openmp/flush-list-suffix-gcc.reject.cpp", "tests/own/openmp/flush-list-extensions-clang.accept.cpp"]

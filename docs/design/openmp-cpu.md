@@ -450,6 +450,11 @@ existing native thread fence with the same order. The default is sequentially
 consistent. On x86-64, a sequentially consistent fence emits `mfence`. Acquire
 and release orders retain compiler memory ordering and use the ordering the
 CPU already provides.
+[#2866](https://github.com/yrashk/ycxx/issues/2866) also recognizes a nonempty list
+of named objects. The parser resolves the names. The implementation uses the
+sequentially consistent fence for this strong flush, as OpenMP permits. GCC and
+Clang modes accept a named function in the list. Clang mode warns about and
+ignores a parenthesized suffix that follows a memory-order clause.
 [Flush construct](https://www.openmp.org/spec-html/6.1/openmpsu149.html)
 
 ## Tied tasks and taskwait
