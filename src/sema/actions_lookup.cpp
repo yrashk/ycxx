@@ -2145,7 +2145,7 @@ auto Sema::trait_operation(TraitOperation kind, std::span<const QualType> operan
     switch (kind) {
       case TraitOperation::construct:
         if (ts.is_reference(target))
-          e = bind_reference(args.front(), target, at_);
+          e = bind_reference(args.front(), target, at_, false, ReferenceInit::direct);
         else if (ts.is_class(target))
           e = new_class_initializer(object, args, nullptr, at_, at_);
         else

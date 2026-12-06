@@ -1314,6 +1314,26 @@ limits = "The two peers both accept the direct-binding controls int* to const in
 evidence = ["tests/own/builtins/pointer_reference_related_temporary.accept.cpp", "tests/own/builtins/pointer_reference_convertibility.accept.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "reference-list-explicit-conversion"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[dcl.init.list]/3, [over.match.ref]/1.1, #2694"
+spec = "Reject the list-initialization of int& from an unrelated class whose only conversion to int& is explicit. The result object is copy-list-initialized."
+gcc = "Same as spec. GCC 16.2 accepts the direct-list spelling with an explicit conversion function."
+clang = "Same as spec. Clang 23.1.6 rejects the direct-list spelling."
+evidence = ["tests/own/reference-binding/conversion-function-list-init.reject.cpp"]
+
+[[divergence]]
+id = "reference-conversion-unrelated-lvalue"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[dcl.init.ref]/5.4.1, /5.4.2, /5.4.4, #2694"
+spec = "An operator short&() result can initialize an int&& after a standard conversion to an int temporary. The source lvalue has an unrelated type."
+gcc = "Same as spec. GCC 16.2 accepts the conversion and binds a temporary."
+clang = "Same as spec. Clang 23.1.6 rejects the example."
+evidence = ["tests/own/reference-binding/conversion-function-unrelated-lvalue.run.cpp"]
+
+[[divergence]]
 id = "reference-conversion-function-ranking"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "pending" }

@@ -2921,7 +2921,9 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       if (ordinary_reference) s_.diag(d.name_at, Diag::reference_uninitialized);
       else if (reference) s_.diag(open, Diag::not_supported, Tk::l_paren);
       else init = s_.value_init(d.type, open, ps_.pos());
-    } else if (args.size() == 1 && (!reference || ordinary_reference)) {
+    } else if (args.size() == 1 && ordinary_reference) {
+      init = s_.bind_reference(args[0], d.type, open, false, sema::ReferenceInit::direct);
+    } else if (args.size() == 1 && !reference) {
       init = s_.convert(args[0], d.type, open);
     } else {
       s_.diag(open, Diag::not_supported, Tk::l_paren);  // a list for a scalar or an array
