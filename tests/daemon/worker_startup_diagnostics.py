@@ -6,7 +6,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
+from diagnostics import terminal as compiler_terminal
 from trace_tui import Tui, plain_lines
 
 
@@ -46,6 +48,12 @@ os.execv(compiler, [compiler, *sys.argv[1:]])
         assert colored.returncode == 2 and '\x1b[1;31merror' in colored.stderr and '\x1b[1;32mhelp' in colored.stderr, colored
         terse = invoke('8', '-fcolor-diagnostics', '-fdiagnostics-plain-output')
         assert terse.returncode == 2 and terse.stderr.startswith(headline) and terse.stderr.count('\n') == 1, terse
+
+        invalid = invoke('8', '-fcheck-policy', '-fcolor-diagnostics', '-fdiagnostics-plain-output')
+        assert (invalid.returncode, invalid.stdout, invalid.stderr) == (2, '', terse.stderr), invalid
+        client = SimpleNamespace(ycxx=launcher, scope=scope, daemon=env)
+        assert compiler_terminal(client, [*args[1:], '-fcheck-policy', '-fdiagnostics-color=never']) == (
+            2, plain.stderr.encode())
 
         traced = invoke('8', '--trace-engine=json', '-fcolor-diagnostics')
         assert traced.returncode == 2 and not traced.stdout, traced

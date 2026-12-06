@@ -765,7 +765,14 @@ std::optional<Done> driver_query(std::span<const std::string> argv, bool termina
 }
 
 Done startup_failure(const Request& request, const pipeline::Message& message, bool json) {
-  auto options = parse_options(views(request.argv)).value_or(Options{});
+  auto parsed = parse_options(views(request.argv));
+  Options options;
+  if (parsed) {
+    options = std::move(*parsed);
+  } else {
+    options.plain_diagnostics = parsed.error().plain;
+    options.color_diagnostics = parsed.error().colors;
+  }
   if (json) options.color_diagnostics = false;
   Done failure;
   failure.exit_status = 2;
