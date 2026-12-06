@@ -849,6 +849,8 @@ def check_cached_link_diagnostic(ycxx):
                 status, cooked = browser.wait()
                 os.close(browser.fd)
             assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+            _, restored, final_report = browser.out.rpartition(b'\x1b[?1049l')
+            assert restored and [row for row in final_report.splitlines() if row in styled] == styled, final_report
 
             watch = Tui(str(ycxx), scope, terminal_env, size=(42, columns),
                         command=['build', 'app', '--watch', '--trace-engine=interactive', *args])
