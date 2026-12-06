@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
+import re
 import signal
 import subprocess
 import sys
@@ -114,18 +115,31 @@ def check_imported_manifest_watch(ycxx, scope, env, manifest, invalid, duplicate
     earlier = 'first assignment of this field'
     earlier_note = f'{manifest}:{duplicate_line - 1}:5: note: {earlier}'
     repair = 'keep one assignment for this field and combine the values if needed'
-    rejected_source = invalid.splitlines()[duplicate_line - 1].strip()
+    assignments = invalid.splitlines()
+
+    def has_excerpt(styled_rows, number, color, margin=''):
+        source = assignments[number - 1]
+        source_row = f'  {number} | {source}'
+        offset = source.index('outputs')
+        caret_row = ' ' * (len(str(number)) + 3) + '| ' + ' ' * offset + '^~~~~~~'
+        caret_color = re.compile(rf'\x1b\[1;{color}m[^\x1b]*\^~~~~~~\x1b\[0m')
+        rows = [row.removeprefix(margin).rstrip() for row in plain_lines(styled_rows)]
+        return any(before == source_row and marker == caret_row and caret_color.search(styled)
+                   for before, marker, styled in zip(rows, rows[1:], styled_rows[1:]))
 
     terminal = Tui(str(ycxx), scope, options, command=['build', 'app', '--watch'])
     try:
         assert terminal.read_until(lambda out: b'Ctrl-C to stop' in out, timeout=15), terminal.out
         replace_source(scope, manifest, invalid)
         assert terminal.read_until(lambda out: b'Build failed' in out, timeout=15), terminal.out
-        colored = [b"\x1b[1;31merror\x1b[0m: duplicate field 'outputs'", b'\x1b[1;31m^~~~~~~\x1b[0m',
+        colored = [b"\x1b[1;31merror\x1b[0m: duplicate field 'outputs'",
                    b'\x1b[1;36mnote\x1b[0m: ' + earlier.encode(), b'\x1b[1;32mhelp\x1b[0m: ' + repair.encode()]
         assert all(piece in terminal.out for piece in colored), terminal.out
-        output = '\n'.join(plain_lines(terminal.out.decode().splitlines()))
-        assert headline in output and earlier_note in output and context in output and rejected_source in output, output
+        styled_rows = terminal.out.decode().splitlines()
+        output = '\n'.join(plain_lines(styled_rows))
+        assert headline in output and earlier_note in output and context in output, output
+        assert has_excerpt(styled_rows, duplicate_line, '31'), output
+        assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output
         assert executable.read_bytes() == previous, output
         start = len(terminal.out)
         replace_source(scope, manifest, valid)
@@ -162,10 +176,11 @@ def check_imported_manifest_watch(ycxx, scope, env, manifest, invalid, duplicate
         rows = [row.strip() for row in plain_lines(pane)]
         return (out.endswith(b'\x1b[?25l') and 'request' in rows and any(row.startswith('build 2,') for row in rows)
                 and any(headline in row and '\x1b[1;31m' in row for row in pane)
-                and any('^~~~~~~' in row and '\x1b[1;31m' in row for row in pane)
+                and has_excerpt(pane, duplicate_line, '31', ' ')
+                and has_excerpt(pane, duplicate_line - 1, '36', ' ')
                 and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)
                 and any(repair in row and '\x1b[1;32m' in row for row in pane)
-                and any(context in row for row in rows) and any(rejected_source in row for row in rows))
+                and any(context in row for row in rows))
 
     try:
         assert browser.read_until(lambda out: request_ready(out, 'build 1)'), timeout=15), plain_lines(browser.last_frame())
