@@ -46,6 +46,9 @@ On macOS, statements include:
 On macOS, ranges can be arrays or classes with member `begin` and `end` or free `begin` and `end`
 found by argument-dependent lookup.
 
+`template for` supports enumerating lists and packs and destructuring arrays and records with
+public data members. Each element has its own scope. [#325](https://github.com/yrashk/ycxx/issues/325)
+
 ## Functions, overloading and lookup
 
 The facts in this section apply on macOS.

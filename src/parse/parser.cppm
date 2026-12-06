@@ -8532,14 +8532,15 @@ public:
     if (!expect(Tk::semi)) skip_to_semi();
     if (!cond.ok() || !ok) return {NodeId::none, begin, pos()};
     sema::Evaluated v = sema::Evaluator(*s_, questions()).evaluate(cond);
-    if (v.dependent && (s_->templated() || questions().instantiation_gave_up())) {
+    const bool template_definition = expansion_body_ == ExpansionBody::pattern || s_->in_template_definition();
+    if (v.dependent && (template_definition || s_->templated() || questions().instantiation_gave_up())) {
       // The instantiation checks a dependent condition ([dcl.pre]). Exceeding the nesting limit
       // has already produced a diagnostic.
     } else if (v.dependent) {
       s_->diag(e.begin, Diag::not_constant, sema::reason_unsupported);  // nothing outside a template depends
     } else if (!v.value) {
       if (!v.diagnosed_failure()) s_->diag(e.begin, Diag::not_constant, v.reason);
-    } else if (!s_->in_template_definition() && s_->world().values.rec(*v.value).bits == 0) {
+    } else if (!template_definition && s_->world().values.rec(*v.value).bits == 0) {
       if (message == sema::ConstId::none) s_->diag(begin, Diag::static_assert_failed);
       else s_->diag(begin, Diag::static_assert_failed_message, message);
     }

@@ -139,6 +139,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   temporary unwind fixture needs Darwin exception lowering and Mach-O handler linking
   (#1930, #72). Learned on #2727.
 
+- **Check expansion patterns and their concrete instances.** Concrete element types determine
+  which `if constexpr` arm survives, while non-dependent errors belong to the pattern.
+  - Do: check a type-dependent discarded arm, a non-dependent error, and a nested expansion
+    in the discarded arm. Learned on #325.
+
 - **Call the closure when checking a draft example of pack capture.** A function template that
   only defines a closure does not exercise initializer replay or the expanded call arguments.
   Use the empty and nonempty specializations. For a move init-capture, make the move constructor
