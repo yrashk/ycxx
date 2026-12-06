@@ -1446,3 +1446,46 @@ commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
 regression = "tests/unit/pipeline/policies_package.py"
 assertion = '''assert broken.returncode in guard_traps, broken'''
 surfaces = ["terminal"]
+
+[[route]]
+name = "sema.template.named_class_constraint"
+anchors = ["src/sema/actions_lookup.cpp:727:46 catalog-use"]
+
+[[route.verification]]
+commit = "eedfde8be6686996660921f692d4cb7e3336a024"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''assert 'this specialization supplies Limit = 0' in report and '[temp.constr]' in report, report''',
+    '''assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "eedfde8be6686996660921f692d4cb7e3336a024"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''[front] = [e for e in events if e.get('kind') == 'TuFront' and e.get('error_here')]''',
+    '''assert front['errors'] == final['diagnostics'] == report, (front, final, report)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "eedfde8be6686996660921f692d4cb7e3336a024"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''assert binding['location'] == {'uri': source.as_uri(), 'range': diagnostic['range']}, diagnostic''',
+    '''        editor_constraint(2, 1)''',
+]
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "eedfde8be6686996660921f692d4cb7e3336a024"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    ''''TuFront' in rows''',
+    '''and any('8 | template<class Tag, unsigned long long Maximum> requires (Maximum > 0)' == rows[i]''',
+    '''and any('this specialization supplies Maximum = 0' in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and rejected_budget_visible(out), timeout=15)''',
+]
+surfaces = ["interactive"]
