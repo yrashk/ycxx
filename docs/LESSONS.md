@@ -3611,6 +3611,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     as context. Use the object format when removing its external-name prefix.
   - Learned on #2754.
 
+- **Project trace regressions can wait for the diagnostic itself.** The compiler trace's
+  completion sentence failed to synchronize the project-build browser in the generated-rule test.
+  - Do: wait for the trace to open, navigate to the error origin and check the rule failure,
+    its source evidence and the repair in the detail pane.
+  - Learned on #2733.
+
 - **Macro recovery follows the rejected token through argument substitution.** Distinct tokens
   in one expansion can share an outer source location. Matching that location can miss the
   recovered name or suppress an independent error.
