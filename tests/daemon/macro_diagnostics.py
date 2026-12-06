@@ -453,8 +453,11 @@ def missing_headers(env):
                 traced = env.cxx(['--trace-engine=json', *preprocess_flags], scope, execution)
                 records = [json.loads(row) for row in traced[2].splitlines()]
                 [final] = [record for record in records if 'exit_status' in record]
+                [preprocess] = [record for record in records if record.get('error_here')]
+                assert preprocess['kind'] == 'Preprocess' and preprocess['key'] == name, preprocess
                 assert traced[:2] == (status, output) and final['exit_status'] == status, final
                 assert final['diagnostics'].encode() == stderr, final
+                assert preprocess['errors'] == final['diagnostics'], preprocess
             report = cold[2].decode()
             assert report.startswith(headline + '\n') and f'| {line_text}\n' in report, report
             assert f'| {" " * column}{underline}\n' in report and f'help: {help_text}' in report, report
@@ -488,27 +491,28 @@ def missing_headers(env):
 
             # The details pane occupies less than half the terminal. Leave room for TMPDIR in absolute paths.
             columns = max(360, 3 * max(len(row.encode()) for row in report.splitlines()))
-            trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(40, columns),
-                        command=['cxx', '--trace-engine=interactive', *flags])
-            try:
-                assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
-                trace.send(b'x')
+            for trace_flags, owner in ((flags, 'Pp'), (preprocess_flags, 'Preprocess')):
+                trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(40, columns),
+                            command=['cxx', '--trace-engine=interactive', *trace_flags])
+                try:
+                    assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+                    trace.send(b'x')
 
-                def shows_header(out):
-                    pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-                    visible = [row.strip() for row in plain_lines(pane)]
-                    caret = f'    | {" " * column}{underline}'
-                    return ('Pp' in visible and f'{line} | {line_text}' in visible
-                            and any(f'\x1b[1;31m{headline}\x1b[0m' in row for row in pane)
-                            and any(f'\x1b[1;31m{caret}\x1b[0m' in row for row in pane)
-                            and any(f'\x1b[1;32mhelp: {help_text}\x1b[0m' in row for row in pane))
+                    def shows_header(out):
+                        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+                        visible = [row.strip() for row in plain_lines(pane)]
+                        caret = f'    | {" " * column}{underline}'
+                        return (owner in visible and f'{line} | {line_text}' in visible
+                                and any(f'\x1b[1;31m{headline}\x1b[0m' in row for row in pane)
+                                and any(f'\x1b[1;31m{caret}\x1b[0m' in row for row in pane)
+                                and any(f'\x1b[1;32mhelp: {help_text}\x1b[0m' in row for row in pane))
 
-                assert trace.read_until(shows_header, timeout=15), plain_lines(trace.last_frame())
-            finally:
-                trace.send(b'q')
-                status, cooked = trace.wait()
-                os.close(trace.fd)
-            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+                    assert trace.read_until(shows_header, timeout=15), plain_lines(trace.last_frame())
+                finally:
+                    trace.send(b'q')
+                    status, cooked = trace.wait()
+                    os.close(trace.fd)
+                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
         (scope / 'generated.hpp').rmdir()
         for header in ('generated.hpp', 'absolute.hpp', 'fallback/vendor.hpp', 'fallback/chain.hpp'):
