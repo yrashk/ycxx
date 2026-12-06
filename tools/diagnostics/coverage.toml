@@ -1310,12 +1310,173 @@ assertions = [
 surfaces = ["interactive"]
 
 [[inapplicable]]
+anchors = [
+    "src/sema/diag.cppm:650:13 catalog-use",
+]
+reason = "is_limit classifies a previously constructed diagnostic so callers can retain a compiler limitation during substitution."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/diag.cppm:655:24 catalog-use",
+    "src/sema/diag.cppm:655:79 catalog-use",
+    "src/sema/diag.cppm:656:24 catalog-use",
+    "src/sema/diag.cppm:656:76 catalog-use",
+    "src/sema/diag.cppm:657:24 catalog-use",
+    "src/sema/diag.cppm:658:24 catalog-use",
+    "src/sema/diag.cppm:658:85 catalog-use",
+    "src/sema/diag.cppm:659:24 catalog-use",
+    "src/sema/diag.cppm:659:75 catalog-use",
+    "src/sema/diag.cppm:660:24 catalog-use",
+    "src/sema/diag.cppm:660:68 catalog-use",
+    "src/sema/diag.cppm:661:24 catalog-use",
+    "src/sema/diag.cppm:661:75 catalog-use",
+    "src/sema/diag.cppm:662:24 catalog-use",
+    "src/sema/diag.cppm:662:66 catalog-use",
+    "src/sema/diag.cppm:663:24 catalog-use",
+    "src/sema/diag.cppm:663:75 catalog-use",
+    "src/sema/diag.cppm:664:24 catalog-use",
+    "src/sema/diag.cppm:664:79 catalog-use",
+    "src/sema/diag.cppm:665:24 catalog-use",
+    "src/sema/diag.cppm:665:76 catalog-use",
+    "src/sema/diag.cppm:666:24 catalog-use",
+    "src/sema/diag.cppm:667:24 catalog-use",
+    "src/sema/diag.cppm:668:24 catalog-use",
+    "src/sema/diag.cppm:669:24 catalog-use",
+    "src/sema/diag.cppm:669:74 catalog-use",
+]
+reason = "is_type_trait_failure tests the ID of a previously constructed diagnostic. The trait checks originate their own diagnostics."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/diag.cppm:676:40 catalog-use",
+    "src/sema/diag.cppm:676:84 catalog-use",
+    "src/sema/diag.cppm:677:24 catalog-use",
+    "src/sema/diag.cppm:677:62 catalog-use",
+    "src/sema/diag.cppm:678:24 catalog-use",
+    "src/sema/diag.cppm:678:68 catalog-use",
+    "src/sema/diag.cppm:679:24 catalog-use",
+    "src/sema/diag.cppm:680:24 catalog-use",
+    "src/sema/diag.cppm:680:76 catalog-use",
+    "src/sema/diag.cppm:681:24 catalog-use",
+    "src/sema/diag.cppm:681:74 catalog-use",
+    "src/sema/diag.cppm:682:24 catalog-use",
+    "src/sema/diag.cppm:683:24 catalog-use",
+    "src/sema/diag.cppm:683:75 catalog-use",
+    "src/sema/diag.cppm:684:24 catalog-use",
+    "src/sema/diag.cppm:684:75 catalog-use",
+    "src/sema/diag.cppm:685:24 catalog-use",
+    "src/sema/diag.cppm:685:89 catalog-use",
+]
+reason = "survives_substitution decides whether to retain a diagnostic already recorded for a failed substitution."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/actions.cppm:691:43 catalog-use",
+    "src/sema/actions.cppm:692:12 catalog-use",
+    "src/sema/actions.cppm:692:39 catalog-use",
+    "src/sema/actions.cppm:692:71 catalog-use",
+    "src/sema/actions.cppm:693:12 catalog-use",
+    "src/sema/actions.cppm:693:43 catalog-use",
+    "src/sema/actions.cppm:693:76 catalog-use",
+    "src/sema/actions.cppm:694:12 catalog-use",
+    "src/sema/actions.cppm:694:44 catalog-use",
+    "src/sema/actions.cppm:694:80 catalog-use",
+    "src/sema/actions.cppm:695:12 catalog-use",
+    "src/sema/actions.cppm:695:46 catalog-use",
+]
+reason = "has_syntax_error_since examines existing diagnostics when deciding whether to abandon a tentative parse."
+
+[[inapplicable]]
+anchors = [
+    "src/parse/parser.cppm:2387:44 catalog-use",
+]
+reason = "The template-id probe checks an already reported constraint diagnostic when deciding whether to keep a failed qualifier."
+
+[[inapplicable]]
+anchors = [
+    "src/pp/region.cppm:157:83 catalog-use",
+]
+reason = "hidden_in_system_header controls visibility of an existing warning. The warning directive reports at its own producer."
+
+[[inapplicable]]
+anchors = [
+    "src/lex/source.cppm:197:19 catalog-use",
+]
+reason = "Snapshot reading validates the kind of an already recorded lexical finding before accepting cached source data."
+
+[[inapplicable]]
+anchors = ["src/lex/source.cppm:111:47 catalog-use"]
+reason = "The source reader compares the previous invalid UTF-8 finding to coalesce adjacent bytes. The following push_back is the producer."
+
+[[inapplicable]]
+anchors = ["src/parse/parse.cppm:9780:36 catalog-use", "src/parse/parse.cppm:9780:96 catalog-use"]
+reason = "Copy-assignment completion tests diagnostics already collected from the synthesized body to choose an internal unsupported or deleted state."
+
+[[inapplicable]]
+anchors = ["src/parse/parse.cppm:9952:55 catalog-use"]
+reason = "The synthesized comparison discards an existing failed conversion to a scalar. This catalog use does not issue a diagnostic."
+
+[[inapplicable]]
+anchors = ["src/sema/actions_calls.cpp:1598:72 catalog-use"]
+reason = "Constructor resolution uses the previous deleted-constructor finding to decide whether to replace it. The replacement is emitted by the separate defaulted_copy_unsupported call."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/actions_expr.cpp:1668:86 catalog-use",
+    "src/sema/actions_expr.cpp:1671:34 catalog-use",
+    "src/sema/actions_expr.cpp:1671:77 catalog-use",
+    "src/sema/actions_expr.cpp:1672:34 catalog-use",
+    "src/sema/actions_expr.cpp:1672:75 catalog-use",
+]
+reason = "Member-operator resolution inspects existing diagnostics to keep a failing conversion or discard speculative overload reports. The inspected references do not publish a report."
+
+[[inapplicable]]
+anchors = ["src/pp/pp.cppm:366:23 catalog-use", "src/pp/pp.cppm:366:64 catalog-use"]
+reason = "has_directive_text classifies stored directive findings for text lookup. The directive processor and its renderer produce the report."
+
+[[inapplicable]]
 anchors = ["src/parse/parse.cppm:11882:5 diagnostic-stream", "src/parse/parse.cppm:11897:5 diagnostic-stream"]
 reason = "The parse::check_file helper has no in-tree caller and is not invoked by the installed ycxx command."
 
 [[inapplicable]]
 anchors = ["src/engine/engine.cppm:2809:7 trace-event-error", "src/trace/trace.cppm:33:3 trace-event-error"]
 reason = "These assignments forward existing error text from a query or engine event. The emitting callbacks and distinct presentation paths have separate anchors."
+
+[[inapplicable]]
+anchors = [
+    "src/parse/parse.cppm:10060:45 catalog-use",
+    "src/parse/parse.cppm:10060:69 catalog-use",
+    "src/parse/parse.cppm:10060:91 catalog-use",
+    "src/parse/parse.cppm:10061:45 catalog-use",
+    "src/parse/parse.cppm:10061:67 catalog-use",
+    "src/parse/parse.cppm:10061:91 catalog-use",
+    "src/parse/parse.cppm:10062:45 catalog-use",
+    "src/parse/parse.cppm:10062:67 catalog-use",
+]
+reason = "Defaulted comparison analysis reads existing subobject findings to determine whether it must delete the comparison."
+
+[[inapplicable]]
+anchors = [
+    "src/pp/unit.cppm:1404:32 catalog-use",
+    "src/pp/unit.cppm:1404:77 catalog-use",
+    "src/pp/unit.cppm:1411:37 catalog-use",
+]
+reason = "The comparisons identify previously collected unmatched-quote findings inside skipped source. The suppressed result and the distinct skipped warnings are handled by the surrounding code."
+
+[[inapplicable]]
+anchors = ["src/sema/actions.cppm:5557:54 catalog-use"]
+reason = "Candidate notes inspect the existing constraint result to decide whether to attach separate requirement help. The note emission and help have their own sites."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/actions_expr.cpp:1879:46 catalog-use",
+    "src/sema/actions_expr.cpp:1880:46 catalog-use",
+    "src/sema/actions_expr.cpp:1880:98 catalog-use",
+    "src/sema/actions_expr.cpp:1892:38 catalog-use",
+    "src/sema/actions_expr.cpp:1892:92 catalog-use",
+    "src/sema/actions_expr.cpp:1893:38 catalog-use",
+]
+reason = "Operator resolution reads previously produced failures when determining whether a nonmember candidate competed with a member or the built-in fallback."
 
 [[route]]
 name = "policy.effect_budget.excess"
