@@ -1193,7 +1193,8 @@ with tempfile.TemporaryDirectory() as directory:
 
             def colored_link_failure(output):
                 pane = [row.partition("│")[2] for row in Tui.frame_of(output)]
-                return (any("\x1b[1;31m" in row and origin in row and cause in row for row in pane)
+                visible = " ".join(row.strip() for row in plain_lines(pane))
+                return (cause in visible and any("\x1b[1;31m" in row and origin in row and "error:" in row for row in pane)
                         and all(any("\x1b[1;36m" in row and note in row for row in pane) for note in notes)
                         and any("\x1b[1;32m" in row and help_text in row for row in pane))
 

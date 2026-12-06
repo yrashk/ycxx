@@ -3442,6 +3442,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   JSON line missed valid reports when parallel trace work finished later.
   - Do: find the diagnostics record by its field and the origin by its failed `Link` event.
     Compare both with plain stderr, including which object and evidence the report names.
+    The detail pane can wrap a demangled function name and the cause across lines. Check the
+    full cause across those lines and check the red label on the line naming the input object.
   - Learned on #2717.
 
 - **A standalone policy guard has its own reporting surface.** Run the consuming program to
