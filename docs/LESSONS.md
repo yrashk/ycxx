@@ -4098,3 +4098,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   distinct from the initializer and verify both static ownership and the completed sequential
   value. The OpenMP induction-specific rule applies even when the first condition is false.
   - Learned on #2812.
+
+- **Atomic extrema checks need signed values and both comparison orientations.** Use disjoint
+  candidate data and a join before checking the result. Include an update whose condition
+  fails and separate that unchanged value from successful compare-and-exchange cases.
+  - Learned on #2817.

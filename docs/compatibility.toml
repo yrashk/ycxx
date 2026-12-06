@@ -3860,3 +3860,17 @@ clang = "Same as GCC."
 clang_observed = "Clang 23.1 with -fopenmp-version=61 leaves the original sentinel on both tested empty loops and copies the final index on nonempty loops."
 limits = "The supported form is one predeclared shared int induction variable on a standalone static worksharing loop."
 evidence = ["tests/own/openmp/lastprivate-index.run.cpp", "tests/own/openmp/lastprivate-index-empty-spec.run.cpp", "tests/own/openmp/lastprivate-index-empty-gcc.run.cpp", "tests/own/openmp/lastprivate-index-empty-clang.run.cpp"]
+
+[[divergence]]
+id = "openmp-atomic-compare-source-forms"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§6.3.3 and 23.8.5, https://www.openmp.org/spec-html/6.1/openmpsu47.html, #2817"
+prior = "OpenMP atomic ordered comparisons were unsupported."
+spec = "Accept signed int minimum and maximum with braced or unbraced if assignments and conditional assignments. Allow an explicit update clause alongside compare."
+gcc = "Require braces around the if assignment and accept explicit update with compare."
+gcc_observed = "GCC 16.2 accepts braced and conditional forms and explicit update with compare. It diagnoses a missing brace around the assignment."
+clang = "Accept an unbraced if assignment and diagnose an explicit update together with compare."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 accepts unbraced if, braced if, and conditional assignment. It diagnoses both orders of explicit update with compare."
+limits = "The current experimental subset supports signed int ordered extrema. Equality, capture, weak, and fail remain tracked under #2723."
+evidence = ["tests/own/openmp/atomic-extrema.run.cpp", "tests/own/openmp/atomic-extrema-unbraced.run.cpp", "tests/own/openmp/atomic-extrema-unbraced-gcc.reject.cpp", "tests/own/openmp/atomic-extrema-shapes.reject.cpp"]
