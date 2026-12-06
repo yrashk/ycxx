@@ -353,8 +353,9 @@ def named_class_constraints(env):
                for e in events if e.get('kind') == 'TuFront'), events
 
     editor = Editor(env, env.scope.resolve())
-    editor.open(header, definition)
-    editor.open(source, prefix + written)
+    # An editor's names: the scope resolved, as macOS's /var is /private/var.
+    editor.open(header.resolve(), definition)
+    editor.open(source.resolve(), prefix + written)
     published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
                             m['params']['uri'] == source.resolve().as_uri() and m['params']['diagnostics'],
                             'failed concrete class template and its constraint source')
