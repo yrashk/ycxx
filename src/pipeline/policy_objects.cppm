@@ -5,6 +5,7 @@ import std;
 import ycxx.ast;
 import ycxx.obj;
 import :back;
+import :front;
 import :policies;
 
 namespace ycxx::pipeline {
@@ -41,6 +42,14 @@ bool text_symbol(const obj::object& object, const obj::symbol& symbol) {
   const auto& section = object.sections[*symbol.section];
   return section.segment == "__TEXT" && section.name == "__text" && symbol.offset < section.size();
 }
+
+Message object_policy_error(std::string_view object, std::string_view code, std::string text,
+                            std::vector<DiagnosticNote> notes = {}, std::string help = {}) {
+  return {.offset = std::nullopt, .text = std::format("{}: {}", object, text), .where = "ycxx",
+          .notes = std::move(notes), .code = std::string(code), .help = std::move(help)};
+}
+
+constexpr std::string_view rebuild_checked_object = "recompile this object from source with -fcheck-policies";
 
 }  // namespace
 
@@ -92,7 +101,7 @@ std::optional<std::string> embed_policy_contracts(obj::object& object, const TuV
   return std::nullopt;
 }
 
-std::vector<std::string> check_object_policies(std::span<const obj::object> objects, std::size_t ordinary_objects) {
+std::vector<Message> check_object_policies(std::span<const obj::object> objects, std::size_t ordinary_objects) {
   using Location = std::pair<std::uint32_t, std::uint64_t>;
   struct Record {
     std::size_t object;
@@ -106,7 +115,7 @@ std::vector<std::string> check_object_policies(std::span<const obj::object> obje
   std::map<std::string_view, Record> trusted_effects;
   std::map<std::string_view, Record> verified_effects;
   std::map<std::string_view, std::vector<std::pair<std::size_t, const obj::symbol*>>> definitions;
-  std::vector<std::string> errors;
+  std::vector<Message> errors;
   for (std::size_t i = 0; i < objects.size(); ++i) {
     const auto& object = objects[i];
     const bool ordinary = i < ordinary_objects;
@@ -125,18 +134,22 @@ std::vector<std::string> check_object_policies(std::span<const obj::object> obje
       auto name = symbol.name_view();
       if (!name.starts_with(prefix)) continue;
       name.remove_prefix(prefix.size());
-      auto malformed = [&] { errors.push_back(std::format("{}: invalid policy contract metadata", object.name)); };
+      auto malformed = [&](std::string why) {
+        errors.push_back(object_policy_error(object.name, "policy.link.invalid_metadata",
+            "invalid policy contract metadata", {{std::move(why)}}, std::string(rebuild_checked_object)));
+      };
       if (symbol.bind != obj::binding::local || !symbol.defined() || symbol.weak ||
           *symbol.section >= object.sections.size()) {
-        malformed();
+        malformed("a policy record must be a local, non-weak definition in a valid section");
         continue;
       }
       if (name.starts_with(coverage)) {
         name.remove_prefix(coverage.size());
         std::size_t count = 0;
         const auto parsed = std::from_chars(name.data(), name.data() + name.size(), count);
-        if (expected_records || symbol.offset != 0 || parsed.ec != std::errc{} ||
-            parsed.ptr != name.data() + name.size()) malformed();
+        if (expected_records) malformed("the object contains more than one coverage record");
+        else if (symbol.offset != 0 || parsed.ec != std::errc{} || parsed.ptr != name.data() + name.size())
+          malformed("the coverage record must start at offset zero and encode a valid record count");
         else expected_records = count;
         continue;
       }
@@ -149,15 +162,19 @@ std::vector<std::string> check_object_policies(std::span<const obj::object> obje
       const auto kind = std::ranges::find_if(record_kinds, [&](const RecordKind& kind) {
         return name.starts_with(kind.prefix);
       });
-      if (kind == std::ranges::end(record_kinds) || !functions.contains({*symbol.section, symbol.offset})) {
-        malformed();
+      if (kind == std::ranges::end(record_kinds)) {
+        malformed("the object contains an unrecognized policy record kind");
+        continue;
+      }
+      if (!functions.contains({*symbol.section, symbol.offset})) {
+        malformed("a policy record does not point to the start of a function definition");
         continue;
       }
       name.remove_prefix(kind->prefix.size());
       const auto digest = name.substr(0, digest_size);
       if (name.size() <= digest_size + 1 || name[digest_size] != '.' ||
           digest.find_first_not_of("0123456789abcdef") != std::string_view::npos) {
-        malformed();
+        malformed("a contract record must contain a valid signature and a nonempty symbol name");
         continue;
       }
       const Record record{i, name.substr(digest_size + 1), digest, {*symbol.section, symbol.offset}, kind->contract};
@@ -165,40 +182,80 @@ std::vector<std::string> check_object_policies(std::span<const obj::object> obje
       if (record.kind == PolicyContractKind::trusted_effect) {
         const auto [prior, fresh] = trusted_effects.try_emplace(record.name, record);
         if (!fresh && prior->second.digest != record.digest)
-          errors.push_back(std::format("{}: conflicting trusted effect bound for '{}' (previous declaration in {})",
-                                       object.name, record.name, objects[prior->second.object].name));
+          errors.push_back(object_policy_error(object.name, "policy.link.trusted_bound_conflict",
+              std::format("conflicting trusted effect bound for '{}'", record.name),
+              {{std::format("'{}' records a different trusted bound", objects[prior->second.object].name)}},
+              "use the same trusted effect bound in both objects and rebuild them"));
         continue;
       }
       if (record.kind == PolicyContractKind::effect) verified_effects.try_emplace(record.name, record);
       if (kind->provides) {
-        if (!guarantees.try_emplace(std::tuple{record.kind, i, record.name}, record).second) malformed();
+        if (!guarantees.try_emplace(std::tuple{record.kind, i, record.name}, record).second)
+          malformed(std::format("the object records more than one {} guarantee for '{}'",
+                                description(record.kind), record.name));
       } else requirements.push_back(record);
     }
     if (has_legacy_effect)
-      errors.push_back(std::format("{}: legacy checked effect metadata requires rebuilding this object with -fcheck-policies",
-                                   object.name));
-    if (!expected_records) errors.push_back(std::format("{}: missing checked policy coverage", object.name));
+      errors.push_back(object_policy_error(object.name, "policy.link.legacy_effect",
+          "legacy checked effect metadata requires rebuilding",
+          {{"these records do not establish a stable cross-object identity for the effect tags"}},
+          "recompile this object from source with this version of ycxx and -fcheck-policies"));
+    if (!expected_records)
+      errors.push_back(object_policy_error(object.name, "policy.link.missing_coverage",
+          "missing checked policy coverage",
+          {{"every explicit object in a checked link must carry a coverage record, even if it has no contracts"}},
+          std::string(rebuild_checked_object)));
     else if (*expected_records != records)
-      errors.push_back(std::format("{}: incomplete checked policy metadata", object.name));
+      errors.push_back(object_policy_error(object.name, "policy.link.incomplete_metadata",
+          "incomplete checked policy metadata",
+          {{std::format("expected {} contract record{}, found {}", *expected_records,
+                        *expected_records == 1 ? "" : "s", records)}},
+          std::string(rebuild_checked_object)));
   }
   for (const auto& [name, trusted] : trusted_effects) {
     if (const auto verified = verified_effects.find(name); verified != verified_effects.end())
-      errors.push_back(std::format("{}: trusted effect bound for '{}' conflicts with a verified bound in {}",
-                                   objects[trusted.object].name, name, objects[verified->second.object].name));
+      errors.push_back(object_policy_error(objects[trusted.object].name, "policy.link.trusted_verified_conflict",
+          std::format("trusted effect bound for '{}' conflicts with a verified bound", name),
+          {{std::format("'{}' records a verified effect bound for the same symbol", objects[verified->second.object].name)}},
+          "make the caller require the verified bound and rebuild the caller"));
   }
   for (const auto& call : requirements) {
     const auto kind = description(call.kind);
     const auto it = definitions.find(call.name);
     if (it == definitions.end() || it->second.size() != 1 || it->second.front().second->weak) {
-      errors.push_back(std::format("{}: {} '{}' requires one strong definition", objects[call.object].name, kind, call.name));
+      std::vector<DiagnosticNote> notes;
+      if (it == definitions.end())
+        notes.push_back({"no supplied object provides an externally visible function definition for this symbol"});
+      else {
+        for (const auto& [i, symbol] : it->second | std::views::take(4))
+          notes.push_back({std::format("'{}' defines the symbol as {}",
+                                      objects[i].name, symbol->weak ? "weak" : "strong")});
+        if (it->second.size() > notes.size())
+          notes.push_back({std::format("{} further definitions were found", it->second.size() - notes.size())});
+      }
+      errors.push_back(object_policy_error(objects[call.object].name, "policy.link.definition",
+          std::format("{} '{}' requires one strong definition", kind, call.name),
+          std::move(notes), "link exactly one object that provides a strong definition with a matching checked contract"));
       continue;
     }
     const auto [owner, definition] = it->second.front();
     const auto proof = guarantees.find({call.kind, owner, call.name});
-    if (proof == guarantees.end() || proof->second.at != Location{*definition->section, definition->offset} ||
-        proof->second.digest != call.digest)
-      errors.push_back(std::format("{}: {} '{}' has no matching guarantee in {}",
-                                   objects[call.object].name, kind, call.name, objects[owner].name));
+    const auto& provider = objects[owner].name;
+    const auto headline = [&] {
+      return std::format("{} '{}' has no matching guarantee in {}", kind, call.name, provider);
+    };
+    if (proof == guarantees.end())
+      errors.push_back(object_policy_error(objects[call.object].name, "policy.link.missing_guarantee", headline(),
+          {{std::format("'{}' defines the symbol without a guarantee of the required kind", provider)}},
+          "verify the definition against the required contract and rebuild its object with -fcheck-policies"));
+    else if (proof->second.at != Location{*definition->section, definition->offset})
+      errors.push_back(object_policy_error(objects[call.object].name, "policy.link.detached_guarantee", headline(),
+          {{std::format("the guarantee in '{}' points at a different function location", provider)}},
+          std::format("recompile '{}' from source with -fcheck-policies", provider)));
+    else if (proof->second.digest != call.digest)
+      errors.push_back(object_policy_error(objects[call.object].name, "policy.link.contract_mismatch", headline(),
+          {{std::format("the checked signature or contract in '{}' differs from the caller's requirement", provider)}},
+          "use the same declaration and policy contract in both inputs and rebuild them"));
   }
   return errors;
 }

@@ -1,4 +1,10 @@
 @PACKAGE_INIT@
 
-include("${CMAKE_CURRENT_LIST_DIR}/YCXXPoliciesTargets.cmake")
+if(NOT TARGET YCXXPolicies::hosted_diagnostics)
+  include("${CMAKE_CURRENT_LIST_DIR}/YCXXPoliciesTargets.cmake")
+  if(UNIX AND @YCXX_POLICIES_RUNTIME_CHECKS@)
+    find_package(Threads QUIET)
+    set_property(TARGET YCXXPolicies::hosted_diagnostics APPEND PROPERTY INTERFACE_LINK_LIBRARIES Threads::Threads)
+  endif()
+endif()
 check_required_components(YCXXPolicies)

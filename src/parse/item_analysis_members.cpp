@@ -404,12 +404,23 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> vo
   }
   s_.current_class = c;
   q_.from = p_->namespace_path(owner);
+  // A member class template's constructor or destructor, defined outside it and its class
+  // template after both their heads, is not a template of its own ([temp.mem]/1).
+  const bool nested_class_heads = [&] {
+    if (!two_heads_ || second_head_invented_ || s_.template_scopes.size() != 2) return false;
+    const EntityId templ = s_.world().entities.rec(c).templ;
+    if (templ == EntityId::none) return false;
+    const EntityId outer = s_.world().entities.rec(templ).scope;
+    return outer != EntityId::none && s_.world().entities.rec(outer).kind == sema::EntityKind::class_ &&
+           s_.world().entities.rec(outer).templ != EntityId::none;
+  }();
+  if (nested_class_heads) member_template_ = false;
   bool ok = true;
   parse::Parser::Suffix fs;
   // An abbreviated constructor template's definition ([dcl.fct]/22): its invented parameters
   // extend its own head, or make one. After only a class template's head, a second one.
   const bool class_template = s_.world().entities.rec(c).templ != EntityId::none;
-  const bool own_head = template_ && (!class_template || two_heads_);
+  const bool own_head = template_ && (!class_template || (two_heads_ && !nested_class_heads));
   if (abbreviated_parameters(own_head, [&] { fs = ps_.function_suffix(ok); })) {
     if (!ctor) {
       s_.diag(name_at, Diag::auto_not_allowed);
@@ -599,7 +610,7 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> vo
   // A class template's constructor or destructor defined outside it: the head is its body's; a
   // constructor template's, its own.
   if (member_template) sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
-  else if (template_) sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.front()));
+  else if (template_) sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
   p_->declared(sem, k_);
   declarators_.push_back(s_.node(ast::Declarator{u32(decls_.size()), {}, ConstId::none}, name_at, ps_.pos()));
   decls_.push_back(sem);
@@ -2283,11 +2294,27 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     // ([temp.mem.func]), not a template of its own; the head is its body's. The qualifier names
     // the current instantiation: X's own parameters, in order, as its arguments ([temp.dep.type]).
     bool class_member = false;
+    // `template<int P> template<class E> R L<P>::mapping<E>::f()`: a member of a member class
+    // template of a class template, defined outside both; the heads are the classes', outermost
+    // first, and a third is a member template's own ([temp.mem]/1).
+    const EntityId enclosing_template = [&] {
+      if (!two_heads_ || second_head_invented_ || !d.qualified || !d.scope.type || !s_.types().is_class(*d.scope.type))
+        return EntityId::none;
+      const sema::EntityRec& c = s_.world().entities.rec(s_.types().class_of(*d.scope.type));
+      if (c.templ == EntityId::none) return EntityId::none;
+      const EntityId outer = s_.world().entities.rec(c.templ).scope;
+      if (outer == EntityId::none || s_.world().entities.rec(outer).kind != sema::EntityKind::class_ ||
+          s_.world().entities.rec(outer).templ == EntityId::none)
+        return EntityId::none;
+      return outer;
+    }();
+    if (enclosing_template != EntityId::none && s_.template_scopes.size() == 2) member_template_ = false;
     // [temp.mem]/1: two heads only before a member template of a class template.
     // A static data member template's definition (#256) is one such member template too.
-    if (two_heads_ && !(d.qualified && d.scope.type && s_.types().is_class(*d.scope.type) &&
-                        s_.world().entities.rec(s_.types().class_of(*d.scope.type)).templ != EntityId::none &&
-                        (fn || s_.member_variable_template(s_.types().class_of(*d.scope.type), d.name)))) {
+    if (two_heads_ && enclosing_template == EntityId::none &&
+        !(d.qualified && d.scope.type && s_.types().is_class(*d.scope.type) &&
+          s_.world().entities.rec(s_.types().class_of(*d.scope.type)).templ != EntityId::none &&
+          (fn || s_.member_variable_template(s_.types().class_of(*d.scope.type), d.name)))) {
       s_.diag(d.name_at, Diag::extraneous_template_head);
       return false;
     }
@@ -2298,8 +2325,14 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         // a class defined outside it ([temp.mem]).
         member_template_ = true;
       } else {
-        const std::vector<ast::TemplateParamSema>& head = s_.template_scopes.front();
+        // The class's own head: the innermost one that is not a member template's.
+        const std::size_t level = enclosing_template != EntityId::none ? 1 : 0;
+        const std::vector<ast::TemplateParamSema>& head = s_.template_scopes[level];
         bool current = c.args == s_.templates().own_args(head);
+        // Its enclosing class is the current instantiation of the outermost head ([temp.dep.type]/1).
+        if (enclosing_template != EntityId::none)
+          current = current && p_->primary_current_instantiation(enclosing_template) &&
+                    s_.world().entities.rec(enclosing_template).args == s_.templates().own_args(s_.template_scopes.front());
         // Or a partial specialization's pattern, whose members are its own ([temp.spec.partial.member]).
         if (!current && !p_->partial_pattern(s_.types().class_of(*d.scope.type), k_)) {
           s_.diag(d.qualifier_at, Diag::template_args_mismatch, c.name);
@@ -2329,7 +2362,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       }
       class_member = true;
     } else if (class_member) {
-      sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.front()));
+      // The class's head; the outer ones are the item's enclosing heads (`set_outer_heads`).
+      sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
     } else if (template_) {
       // [temp.local]/6: neither the template nor its parameters may take a parameter's name.
       if (s_.declared_template_param(d.name)) {
@@ -3245,6 +3279,16 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       require_complete_class(signature.inner);
       for (const QualType t : signature.params) require_complete_class(t);
     }
+    // Its first `co_await` or `co_return` makes it a coroutine ([dcl.fct.def.coroutine]/1).
+    s_.coroutine_function = sema::Sema::CoroutineFunction{
+        .flags = f->flags,
+        .main = !(f->flags & (sema::decl_flag::member | sema::decl_flag::friend_)) &&
+                (scope == EntityId::none || (p_->world().entities.rec(scope).scope == EntityId::none &&
+                                             s_.ins().names.spelling(p_->world().entities.rec(scope).name).empty())) &&
+                s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "main",
+        .variadic = signature.variadic,
+        .params = param_locals,
+        .param_types = {signature.params.begin(), signature.params.end()}};
     bool ctor = f->flags & sema::decl_flag::constructor;
     ConstructorInitializers inits;
     if (ctor && ps_.is(lex::Tk::colon)) inits = mem_initializers();
@@ -3274,6 +3318,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       ps_.dependent_decay_copy_body = false;
       if (!ps_.at_end()) s_.diag(ps_.pos(), sema::Diag::unexpected_token, ps_.kind());
       s_.check_labels();  // labels have function scope ([stmt.label]/2)
+      root = s_.finish_coroutine(root, ps_.pos());
       // No return statement deduces the placeholder as `return;` would ([dcl.type.auto.deduct]/2).
       if (root.ok() && s_.deduces_return() && !s_.return_deduced() && !s_.return_seen() && !templated_pattern())
         if (!s_.deduce_return(nullptr, ps_.pos() > 0 ? ps_.pos() - 1 : 0)) root = {};
@@ -3359,9 +3404,13 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
   for (std::size_t d : gi.g.const_depths) depths.insert(d);
   for (std::size_t d : gi.g.alias_depths) depths.insert(d);
   for (const auto& u : gi.g.usings) depths.insert(u.depth);
+  for (const auto& u : gi.g.using_enums) depths.insert(u.depth);
+  for (const auto& pack : gi.g.pack_extents) depths.insert(pack.depth);
   const std::size_t const_count = std::min(gi.g.consts.size(), gi.g.const_values.size());
   for (std::size_t d : depths) {
     s_.push_scope();
+    for (const auto& pack : gi.g.pack_extents)
+      if (pack.depth == d) s_.replay_pack_extent(pack.name, pack.count);
     for (std::size_t i = 0; i < gi.g.aliases.size(); ++i)
       if ((i < gi.g.alias_depths.size() ? gi.g.alias_depths[i] : 0) == d) {
         if (i < gi.g.alias_is_tag.size() && gi.g.alias_is_tag[i])
@@ -3370,6 +3419,8 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
       }
     for (const auto& u : gi.g.usings)
       if (u.depth == d) s_.replay_block_using(u.name, u.decls, u.type_index);
+    for (const auto& u : gi.g.using_enums)
+      if (u.depth == d) s_.replay_block_using_enum(u.enumeration);
     // Innermost first in `consts`: reverse keeps declaration order at the same depth.
     for (std::size_t i = const_count; i-- > 0;)
       if ((i < gi.g.const_depths.size() ? gi.g.const_depths[i] : 0) == d) {

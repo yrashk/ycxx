@@ -28,7 +28,7 @@ basic.scope.scope-3	basic.scope.scope	6	source/basic.tex:1202	reject
 basic.scope.scope-4	basic.scope.scope	7	source/basic.tex:1240	accept	
 basic.scope.pdecl-1	basic.scope.pdecl	1	source/basic.tex:1273	accept	Place the compound statement in a function for syntax checking. The draft describes undefined behavior, so the test does not execute it.
 basic.scope.pdecl-2	basic.scope.pdecl	2	source/basic.tex:1288	accept	Place the declarations in block scope and check the array bound given in the draft.
-basic.scope.pdecl-3	basic.scope.pdecl	5	source/basic.tex:1316	accept	Put the enum in a nested block and check that its initializer finds the outer x.
+basic.scope.pdecl-3	basic.scope.pdecl	5	source/basic.tex:1316	accept	Check the initialized enumerator and the restored outer variable in nested block scope.
 basic.scope.pdecl-4	basic.scope.pdecl	6	source/basic.tex:1331	accept	
 basic.scope.pdecl-5	basic.scope.pdecl	12	source/basic.tex:1370	accept	
 basic.scope.block-1	basic.scope.block	1	source/basic.tex:1443	run	Run the statements in a function and check the values produced with the two scopes of i.
@@ -44,7 +44,7 @@ class.member.lookup-5	class.member.lookup	11	source/basic.tex:1978	reject
 basic.lookup.unqual-1	basic.lookup.unqual	5	source/basic.tex:2062	accept	
 basic.lookup.unqual-2	basic.lookup.unqual	6	source/basic.tex:2099	reject	
 basic.lookup.argdep-1	basic.lookup.argdep	1	source/basic.tex:2156	reject	
-basic.lookup.argdep-2	basic.lookup.argdep	5	source/basic.tex:2321	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+basic.lookup.argdep-2	basic.lookup.argdep	5	source/basic.tex:2321	reject	Supply Q’s omitted primary interface. Check positive ADL, two importer diagnostics, and the instantiation diagnostic in N.
 basic.lookup.argdep-3	basic.lookup.argdep	6	source/basic.tex:2367	accept	
 basic.lookup.qual.general-1	basic.lookup.qual.general	1	source/basic.tex:2407	reject	
 basic.lookup.qual.general-2	basic.lookup.qual.general	2	source/basic.tex:2469	accept	Provide the declarations for the member-qualified expression shown in the draft.
@@ -58,9 +58,9 @@ namespace.qual-4	namespace.qual	4	source/basic.tex:2756	reject
 basic.lookup.elab-1	basic.lookup.elab	3	source/basic.tex:2804	reject	
 basic.splice-1	basic.splice	3	source/basic.tex:2888	reject	
 basic.link-1	basic.link	6	source/basic.tex:3044	run	Call the functions and read the nested extern variable to verify which declarations refer to the same entity.
-basic.link-2	basic.link	10	source/basic.tex:3106	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+basic.link-2	basic.link	10	source/basic.tex:3106	reject	Check the invalid module interface, then build its valid subset to verify the re-export and both conflicts in importers.
 basic.link-3	basic.link	11	source/basic.tex:3173	reject	
-basic.link-4	basic.link	19	source/basic.tex:3330	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
+basic.link-4	basic.link	19	source/basic.tex:3330	skip	Needs TU-local exposure across a module interface and implementation (#319) and reflection (#324). Clang lacks <meta> and accepts the non-reflection violations. GCC accepts the annotated decltype, lambda-initializer, and reflection exposures.
 intro.memory-1	intro.memory	5	source/basic.tex:3444	accept	
 intro.object-1	intro.object	3	source/basic.tex:3549	accept	Provide the max overload used by the example’s two-type AlignedUnion instantiation.
 intro.object-2	intro.object	10	source/basic.tex:3680	accept	
@@ -90,8 +90,8 @@ basic.type.qualifier-2	basic.type.qualifier	6	source/basic.tex:6273	accept	Check
 intro.execution-1	intro.execution	2	source/basic.tex:6427	accept	
 intro.execution-2	intro.execution	5	source/basic.tex:6509	accept	
 intro.execution-3	intro.execution	10	source/basic.tex:6652	accept	
-intro.execution-4	intro.execution	13	source/basic.tex:6705	skip	no code: the example is prose
-intro.progress-1	intro.progress	4	source/basic.tex:7169	skip	no code: the example is prose
+intro.execution-4	intro.execution	13	source/basic.tex:6705	run	Record the tagged placement allocation, construction, and implicit conversion in order. An aligned byte-array member supplies storage for the object.
+intro.progress-1	intro.progress	4	source/basic.tex:7169	skip	The draft attributes abstract execution steps to blocking I/O while waiting, without a portable check count or time bound.
 basic.start.main-1	basic.start.main	3	source/basic.tex:7383	run	Use main as a class name, enumeration name, member function name, and namespace function name in a runnable program.
 basic.start.dynamic-1	basic.start.dynamic	5	source/basic.tex:7580	skip	includes a file the example does not provide
 basic.start.term-1	basic.start.term	4	source/basic.tex:7706	accept	
@@ -118,13 +118,13 @@ expr.prim.id.unqual-2	expr.prim.id.unqual	8	source/expressions.tex:1733	reject
 expr.prim.id.qual-1	expr.prim.id.qual	2	source/expressions.tex:1920	reject	
 expr.prim.id.dtor-1	expr.prim.id.dtor	3	source/expressions.tex:2122	reject	
 expr.prim.lambda.general-1	expr.prim.lambda.general	1	source/expressions.tex:2180	accept	
-expr.prim.lambda.general-2	expr.prim.lambda.general	3	source/expressions.tex:2210	accept	
-expr.prim.lambda.general-3	expr.prim.lambda.general	5	source/expressions.tex:2245	reject	
-expr.prim.lambda.general-4	expr.prim.lambda.general	6	source/expressions.tex:2259	accept	
+expr.prim.lambda.general-2	expr.prim.lambda.general	3	source/expressions.tex:2210	accept	Terminate the declaration so the syntax test reaches the lambda front-attribute disambiguation.
+expr.prim.lambda.general-3	expr.prim.lambda.general	5	source/expressions.tex:2245	reject	Provide the block scope assumed by the capture-default and check both valid return types.
+expr.prim.lambda.general-4	expr.prim.lambda.general	6	source/expressions.tex:2259	accept	Place the three original declarations in block scope to check how the lambdas become generic.
 expr.prim.lambda.closure-1	expr.prim.lambda.closure	5	source/expressions.tex:2329	run	Run the two standalone calls in main and check both printer calls and the recursive factorial result.
 expr.prim.lambda.closure-2	expr.prim.lambda.closure	6	source/expressions.tex:2369	reject	
 expr.prim.lambda.closure-3	expr.prim.lambda.closure	7	source/expressions.tex:2415	reject	
-expr.prim.lambda.closure-4	expr.prim.lambda.closure	8	source/expressions.tex:2429	reject	Place the runtime assertion in a function and preserve the constant-expression rejection. GCC also diagnoses the lvalue read in the lambda body.
+expr.prim.lambda.closure-4	expr.prim.lambda.closure	8	source/expressions.tex:2429	reject	Make the stateless providers constexpr, check the runtime condition without a header, and keep the non-constexpr captured value. GCC diagnoses the invalid read in the lambda body as well.
 expr.prim.lambda.closure-5	expr.prim.lambda.closure	9	source/expressions.tex:2462	accept	Define the three illustrative concepts and exercise combinations of accepted and constrained arguments.
 expr.prim.lambda.closure-6	expr.prim.lambda.closure	10	source/expressions.tex:2490	reject	
 expr.prim.lambda.closure-7	expr.prim.lambda.closure	13	source/expressions.tex:2589	reject	
@@ -135,7 +135,7 @@ expr.prim.lambda.capture-1	expr.prim.lambda.capture	2	source/expressions.tex:276
 expr.prim.lambda.capture-2	expr.prim.lambda.capture	5	source/expressions.tex:2815	reject	
 expr.prim.lambda.capture-3	expr.prim.lambda.capture	6	source/expressions.tex:2846	reject	
 expr.prim.lambda.capture-4	expr.prim.lambda.capture	7	source/expressions.tex:2896	accept	
-expr.prim.lambda.capture-5	expr.prim.lambda.capture	7	source/expressions.tex:2928	accept	
+expr.prim.lambda.capture-5	expr.prim.lambda.capture	7	source/expressions.tex:2928	run	Instantiate both boolean specializations and observe the captured value for the entered branch and the fallback for both discarded branches.
 expr.prim.lambda.capture-6	expr.prim.lambda.capture	8	source/expressions.tex:2951	reject	
 expr.prim.lambda.capture-7	expr.prim.lambda.capture	9	source/expressions.tex:3011	reject	
 expr.prim.lambda.capture-8	expr.prim.lambda.capture	11	source/expressions.tex:3060	accept	
@@ -157,7 +157,7 @@ expr.prim.splice-1	expr.prim.splice	1	source/expressions.tex:3622	reject
 expr.call-1	expr.call	5	source/expressions.tex:3957	skip	Requires contracts on virtual functions and a reflection splice. GCC rejects virtual contracts and Clang lacks the syntax used by the example.
 expr.call-2	expr.call	7	source/expressions.tex:4017	reject	
 expr.call-3	expr.call	7	source/expressions.tex:4052	run	Exercise the prose’s access checks at the call site and verify that the callee’s function-try-block handles neither parameter construction nor destruction.
-expr.call-4	expr.call	8	source/expressions.tex:4090	accept	
+expr.call-4	expr.call	8	source/expressions.tex:4090	run	Run the chained string replacements and check the original assertion as the exit status.
 expr.call-5	expr.call	8	source/expressions.tex:4106	accept	
 expr.type.conv-1	expr.type.conv	1	source/expressions.tex:4285	accept	
 expr.ref-1	expr.ref	8	source/expressions.tex:4481	accept	
@@ -216,7 +216,7 @@ expr.const.reflect-1	expr.const.reflect	4	source/expressions.tex:9671	skip	The r
 expr.const.reflect-2	expr.const.reflect	5	source/expressions.tex:9790	accept	
 expr.const.defns-1	expr.const.defns	1	source/expressions.tex:9843	reject	
 stmt.if-1	stmt.if	2	source/statements.tex:338	accept	Put the constexpr if in a function so the array size can be tested as a condition.
-stmt.if-2	stmt.if	2	source/statements.tex:347	accept	
+stmt.if-2	stmt.if	2	source/statements.tex:347	run	Run the pack recursion in order and link the function whose discarded branch names an undefined variable.
 stmt.if-3	stmt.if	4	source/statements.tex:400	reject	
 stmt.iter.general-1	stmt.iter.general	2	source/statements.tex:560	run	Supply the loop counter and check both forms leave it at the same value without leaking the local declaration.
 stmt.while-1	stmt.while	2	source/statements.tex:629	run	Put the loop in a function and count construction and destruction on both condition evaluations.
@@ -231,7 +231,7 @@ stmt.contract.assert-1	stmt.contract.assert	3	source/statements.tex:1268	accept
 stmt.dcl-1	stmt.dcl	2	source/statements.tex:1327	reject	Declare the example's non-trivial class. GCC diagnoses the destination label of the same invalid jump.
 stmt.dcl-2	stmt.dcl	3	source/statements.tex:1369	accept	
 stmt.ambig-1	stmt.ambig	2	source/statements.tex:1408	reject	Supply the type and operators, and mark the pointer initialization that the draft prose says is ill-formed.
-stmt.ambig-2	stmt.ambig	2	source/statements.tex:1429	accept	
+stmt.ambig-2	stmt.ambig	2	source/statements.tex:1429	accept	Put the statements in a block, keep h visible, and verify each declaration by its type.
 stmt.ambig-3	stmt.ambig	3	source/statements.tex:1461	skip	ill-formed, no diagnostic required: a lookup in a template argument binds to part of the declaration being parsed
 stmt.ambig-4	stmt.ambig	4	source/statements.tex:1486	accept	
 dcl.pre-1	dcl.pre	4	source/declarations.tex:169	accept	
@@ -251,8 +251,8 @@ dcl.typedef-2	dcl.typedef	2	source/declarations.tex:797	reject
 dcl.typedef-3	dcl.typedef	3	source/declarations.tex:825	reject	
 dcl.typedef-4	dcl.typedef	4	source/declarations.tex:852	accept	
 dcl.typedef-5	dcl.typedef	5	source/declarations.tex:871	reject	
-dcl.constexpr-1	dcl.constexpr	1	source/declarations.tex:911	reject	
-dcl.constexpr-2	dcl.constexpr	3	source/declarations.tex:958	reject	
+dcl.constexpr-1	dcl.constexpr	1	source/declarations.tex:911	reject	Give constructor checks a valid class and test the invalid class specifier on its own declaration.
+dcl.constexpr-2	dcl.constexpr	3	source/declarations.tex:958	reject	Force the uninitialized read in constant evaluation and check the valid constexpr calls. GCC diagnoses the read and ycxx and Clang diagnose the required initializer.
 dcl.constexpr-3	dcl.constexpr	5	source/declarations.tex:1016	reject	
 dcl.constexpr-4	dcl.constexpr	6	source/declarations.tex:1036	reject	
 dcl.constinit-1	dcl.constinit	3	source/declarations.tex:1083	reject	
@@ -373,8 +373,8 @@ dcl.fct.def.delete-1	dcl.fct.def.delete	3	source/declarations.tex:7367	accept
 dcl.fct.def.delete-2	dcl.fct.def.delete	3	source/declarations.tex:7380	reject	
 dcl.fct.def.delete-3	dcl.fct.def.delete	3	source/declarations.tex:7394	reject	
 dcl.fct.def.delete-4	dcl.fct.def.delete	4	source/declarations.tex:7423	reject	
-dcl.fct.def.coroutine-1	dcl.fct.def.coroutine	2	source/declarations.tex:7446	skip	fragment: both oracles report errors an incomplete example produces (line 2: no template named 'task')
-dcl.fct.def.coroutine-2	dcl.fct.def.coroutine	10	source/declarations.tex:7631	accept	
+dcl.fct.def.coroutine-1	dcl.fct.def.coroutine	2	source/declarations.tex:7446	reject	Supply the task and promise declarations, instantiate the accepted parameter pack, and check the C variadic coroutine at its await expression.
+dcl.fct.def.coroutine-2	dcl.fct.def.coroutine	10	source/declarations.tex:7631	run	Declare the nothrow allocation overload, check the two yielded values, and observe the empty generator if frame allocation is attempted and fails.
 dcl.struct.bind-1	dcl.struct.bind	3	source/declarations.tex:7861	reject	
 dcl.struct.bind-2	dcl.struct.bind	6	source/declarations.tex:7896	skip	fragment: both oracles report errors an incomplete example produces (line 7: unknown type name 'size_t')
 dcl.struct.bind-3	dcl.struct.bind	8	source/declarations.tex:7985	accept	
@@ -417,16 +417,16 @@ dcl.align-4	dcl.align	8	source/declarations.tex:9888	reject
 dcl.attr.assume-1	dcl.attr.assume	3	source/declarations.tex:9932	accept	
 dcl.attr.fallthrough-1	dcl.attr.fallthrough	3	source/declarations.tex:10039	reject	
 dcl.attr.likelihood-1	dcl.attr.likelihood	3	source/declarations.tex:10157	accept	
-dcl.attr.unused-1	dcl.attr.unused	5	source/declarations.tex:10224	skip	fragment: both oracles report errors an incomplete example produces (line 4: use of undeclared identifier 'assert')
+dcl.attr.unused-1	dcl.attr.unused	5	source/declarations.tex:10224	accept	Check suppression with assertions enabled and disabled. Each translation includes an unmarked control that must warn.
 dcl.attr.nodiscard-1	dcl.attr.nodiscard	5	source/declarations.tex:10308	accept	
 dcl.attr.noreturn-1	dcl.attr.noreturn	4	source/declarations.tex:10366	accept	
 dcl.attr.nouniqueaddr-1	dcl.attr.nouniqueaddr	2	source/declarations.tex:10406	accept	Declare the omitted Bucket type used only through a pointer.
-dcl.attr.annotation-1	dcl.attr.annotation	1	source/declarations.tex:10455	skip	fragment: both oracles report errors an incomplete example produces (line 1: expected unqualified-id)
+dcl.attr.annotation-1	dcl.attr.annotation	1	source/declarations.tex:10455	accept	Include the reflection declarations so the draft's assertions check parameter and variable annotation identity.
 dcl.attr.annotation-2	dcl.attr.annotation	3	source/declarations.tex:10480	accept	
 dcl.attr.annotation-3	dcl.attr.annotation	3	source/declarations.tex:10491	accept	
 dcl.attr.annotation-4	dcl.attr.annotation	4	source/declarations.tex:10501	reject	
 module.unit-1	module.unit	4	source/modules.tex:79	accept	Compile both partitions before the primary interface and its implementation unit.
-module.unit-2	module.unit	8	source/modules.tex:169	skip	5 translation unit(s) (codeblocktu): needs a multi-unit test
+module.unit-2	module.unit	8	source/modules.tex:169	reject	Build B:Y before B. Check that B:X1 rejects the name without an import, while B:X2 with an explicit import and the implementation unit with an implicit import both accept it.
 module.interface-1	module.interface	4	source/modules.tex:244	reject	Check the export in the textual header and all three invalid exports within the interface unit.
 module.interface-2	module.interface	5	source/modules.tex:272	reject	Build the header unit and X before checking which imported declarations can be re-exported from M.
 module.interface-3	module.interface	5	source/modules.tex:305	accept	
@@ -437,11 +437,11 @@ module.import-1	module.import	8	source/modules.tex:539	skip	Pinned Clang rejects
 module.import-2	module.import	9	source/modules.tex:555	reject	Compile a primary interface for M before checking the explicit self-import in its implementation unit.
 module.import-3	module.import	10	source/modules.tex:568	skip	Pinned dependency scans show M1 imports M2, M2 imports M3, and M3 imports M1. Testing the required cycle diagnostic needs a module dependency graph. An ordered compile stops at a missing provider (#319).
 module.global.frag-1	module.global.frag	4	source/modules.tex:733	accept	
-module.global.frag-2	module.global.frag	5	source/modules.tex:753	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+module.global.frag-2	module.global.frag	5	source/modules.tex:753	skip	GCC diagnoses g and h in their template bodies when the importer instantiates them. Clang accepts the importer. The original foo.h block needs a generated header companion (#2379).
 module.private.frag-1	module.private.frag	3	source/modules.tex:853	reject	
-module.context-1	module.context	9	source/modules.tex:943	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
+module.context-1	module.context	9	source/modules.tex:943	skip	The ordered harness cannot prepare defn.h and decl.h as header units (#76, #320). Both pinned oracles accept f(0) after preparing them. Only Clang rejects the unspecified g(0) call.
 module.reach-1	module.reach	3	source/modules.tex:1051	reject	
-module.reach-2	module.reach	5	source/modules.tex:1092	skip	5 translation unit(s) (codeblocktu): needs a multi-unit test
+module.reach-2	module.reach	5	source/modules.tex:1092	reject	Check the incomplete B in M:C and the complete B in M. The final importer checks the exported type and function without depending on the unspecified reachability of M:B. GCC accepts B b3 and f() in the original importer. Clang rejects B b3 there and accepts f() in isolation.
 module.reach-3	module.reach	6	source/modules.tex:1132	reject	Compile A before checking the importer. The exported alias works and its underlying name is hidden.
 class.pre-1	class.pre	3	source/classes.tex:105	accept	
 class.pre-2	class.pre	5	source/classes.tex:134	accept	
@@ -592,9 +592,9 @@ over.match.best.general-1	over.match.best.general	2	source/overloading.tex:1888	
 over.match.best.general-2	over.match.best.general	2	source/overloading.tex:1907	accept	
 over.match.best.general-3	over.match.best.general	2	source/overloading.tex:1947	accept	
 over.match.best.general-4	over.match.best.general	2	source/overloading.tex:1968	accept	
-over.match.best.general-5	over.match.best.general	2	source/overloading.tex:1989	accept	
+over.match.best.general-5	over.match.best.general	2	source/overloading.tex:1989	run	Supply the comparison category and check that the written operator< wins over the rewritten candidate.
 over.match.best.general-6	over.match.best.general	2	source/overloading.tex:2005	accept	
-over.match.best.general-7	over.match.best.general	2	source/overloading.tex:2040	accept	
+over.match.best.general-7	over.match.best.general	2	source/overloading.tex:2040	run	Check the deduced types and run the selected constructors with distinct observable results.
 over.match.best.general-8	over.match.best.general	3	source/overloading.tex:2108	reject	
 over.best.ics.general-1	over.best.ics.general	4	source/overloading.tex:2203	reject	
 over.best.ics.general-2	over.best.ics.general	7	source/overloading.tex:2247	reject	Make the by-value overload win on its second argument. The call must then fail to copy the const object.
@@ -679,7 +679,7 @@ temp.constr.normal-2	temp.constr.normal	3	source/templates.tex:2325	accept
 temp.constr.normal-3	temp.constr.normal	3	source/templates.tex:2344	accept	
 temp.constr.normal-4	temp.constr.normal	3	source/templates.tex:2363	accept	
 temp.constr.normal-5	temp.constr.normal	3	source/templates.tex:2391	reject	
-temp.constr.order-1	temp.constr.order	1	source/templates.tex:2451	skip	no code: the example is prose
+temp.constr.order-1	temp.constr.order	1	source/templates.tex:2451	accept	Check strict subsumption in both overload pairs and self-subsumption of the repeated normalized constraints.
 temp.constr.order-2	temp.constr.order	5	source/templates.tex:2502	accept	Put the illustrative calls in a function.
 temp.constr.order-3	temp.constr.order	5	source/templates.tex:2518	run	Run the illustrative call and check the return value of the overload named by the pinned example.
 temp.type-1	temp.type	3	source/templates.tex:2635	accept	Compile the three code blocks independently and assert their stated type identities.
@@ -702,9 +702,9 @@ temp.variadic-2	temp.variadic	2	source/templates.tex:3224	accept	Put the three p
 temp.variadic-3	temp.variadic	3	source/templates.tex:3238	run	Provide bar, invoke the closure, and check zero and one captured arguments separately.
 temp.variadic-4	temp.variadic	4	source/templates.tex:3255	accept	
 temp.variadic-5	temp.variadic	6	source/templates.tex:3364	accept	
-temp.variadic-6	temp.variadic	8	source/templates.tex:3389	skip	an error annotation on a line without code
+temp.variadic-6	temp.variadic	8	source/templates.tex:3389	reject	Require the three pack diagnostics, instantiate the unexpanded-pack case, and check the valid zip and nested expansion.
 temp.variadic-7	temp.variadic	15	source/templates.tex:3537	accept	
-temp.variadic-8	temp.variadic	17	source/templates.tex:3577	accept	
+temp.variadic-8	temp.variadic	17	source/templates.tex:3577	accept	Keep the explicit empty-pack instantiation and verify that x remains a variable of the instantiated class type.
 temp.friend-1	temp.friend	1	source/templates.tex:3596	accept	
 temp.friend-2	temp.friend	3	source/templates.tex:3674	accept	
 temp.friend-3	temp.friend	4	source/templates.tex:3688	accept	
@@ -724,9 +724,9 @@ temp.spec.partial.member-1	temp.spec.partial.member	1	source/templates.tex:4120	
 temp.spec.partial.member-2	temp.spec.partial.member	2	source/templates.tex:4170	accept	
 temp.fct.general-1	temp.fct.general	1	source/templates.tex:4191	accept	
 temp.over.link-1	temp.over.link	1	source/templates.tex:4226	run	Link the two translation units and check that each calls its own specialization.
-temp.over.link-2	temp.over.link	4	source/templates.tex:4284	skip	fragment: both oracles report errors an incomplete example produces (line 1: no template named 'A')
+temp.over.link-2	temp.over.link	4	source/templates.tex:4284	run	Supply A and call both specializations through function pointers with their distinct return types.
 temp.over.link-3	temp.over.link	5	source/templates.tex:4331	skip	ill-formed, no diagnostic required: no verdict to test
-temp.over.link-4	temp.over.link	5	source/templates.tex:4364	accept	
+temp.over.link-4	temp.over.link	5	source/templates.tex:4364	accept	Define both members and instantiate the class so merging the written constraints would produce a duplicate definition.
 temp.func.order-1	temp.func.order	5	source/templates.tex:4547	accept	
 temp.func.order-2	temp.func.order	6	source/templates.tex:4571	reject	
 temp.func.order-3	temp.func.order	7	source/templates.tex:4604	accept	
@@ -743,28 +743,28 @@ temp.res.general-2	temp.res.general	1	source/templates.tex:4924	reject	The diagn
 temp.res.general-3	temp.res.general	1	source/templates.tex:4945	accept	
 temp.res.general-4	temp.res.general	3	source/templates.tex:4998	reject	The hiding member causes a type error in the instantiated declaration.
 temp.res.general-5	temp.res.general	4	source/templates.tex:5075	skip	ill-formed, no diagnostic required: no verdict to test
-temp.res.general-6	temp.res.general	5	source/templates.tex:5107	reject	
-temp.res.general-7	temp.res.general	6	source/templates.tex:5218	skip	fragment: both oracles report errors an incomplete example produces (line 11: expected expression)
+temp.res.general-6	temp.res.general	5	source/templates.tex:5107	reject	Put the expression in its own scope to distinguish illegal use of a type from parameter redeclaration.
+temp.res.general-7	temp.res.general	6	source/templates.tex:5218	skip	ill-formed, no diagnostic required: the example illustrates optional diagnostics before template instantiation under [temp.res.general]/6.
 temp.local-1	temp.local	2	source/templates.tex:5280	accept	
 temp.local-2	temp.local	3	source/templates.tex:5300	accept	
 temp.local-3	temp.local	4	source/templates.tex:5325	reject	
 temp.local-4	temp.local	5	source/templates.tex:5341	reject	
 temp.local-5	temp.local	6	source/templates.tex:5358	reject	
 temp.local-6	temp.local	7	source/templates.tex:5383	accept	
-temp.dep.general-1	temp.dep.general	3	source/templates.tex:5475	accept	
+temp.dep.general-1	temp.dep.general	3	source/templates.tex:5475	run	Supply the dependent base, check the nested type, and run the increment through a dependent pointer.
 temp.dep.type-1	temp.dep.type	2	source/templates.tex:5551	accept	
 temp.dep.type-2	temp.dep.type	3	source/templates.tex:5595	accept	
 temp.dep.type-3	temp.dep.type	4	source/templates.tex:5624	accept	
 temp.dep.type-4	temp.dep.type	5	source/templates.tex:5669	reject	
-temp.dep.type-5	temp.dep.type	6	source/templates.tex:5691	reject	
+temp.dep.type-5	temp.dep.type	6	source/templates.tex:5691	reject	Instantiate both member functions with calls, check the unambiguous base in a constant expression, and mark the error at the ambiguous access.
 temp.dep.type-6	temp.dep.type	9	source/templates.tex:5737	accept	
 temp.dep.expr-1	temp.dep.expr	3	source/templates.tex:5842	accept	
 temp.dep.splice-1	temp.dep.splice	2	source/templates.tex:6136	accept	
 temp.dep.splice-2	temp.dep.splice	3	source/templates.tex:6155	reject	
 temp.dep.namespace-1	temp.dep.namespace	2	source/templates.tex:6182	accept	
-temp.dep.candidate-1	temp.dep.candidate	2	source/templates.tex:6348	skip	4 translation unit(s) (codeblocktu): needs a multi-unit test
-temp.dep.candidate-2	temp.dep.candidate	3	source/templates.tex:6384	skip	2 translation unit(s) (codeblocktu): needs a multi-unit test
-temp.dep.candidate-3	temp.dep.candidate	4	source/templates.tex:6409	skip	3 translation unit(s) (codeblocktu): needs a multi-unit test
+temp.dep.candidate-1	temp.dep.candidate	2	source/templates.tex:6348	accept	Build both module interfaces with the draft headers and check lookup in the definition context.
+temp.dep.candidate-2	temp.dep.candidate	3	source/templates.tex:6384	accept	Build Std before M, whose dependent call finds swap in the instantiation context.
+temp.dep.candidate-3	temp.dep.candidate	4	source/templates.tex:6409	accept	Build F before its importer, which includes the operator declaration used during instantiation.
 temp.dep.candidate-4	temp.dep.candidate	5	source/templates.tex:6436	skip	8 translation unit(s) (codeblocktu): needs a multi-unit test
 temp.spec.general-1	temp.spec.general	3	source/templates.tex:6548	accept	
 temp.spec.general-2	temp.spec.general	7	source/templates.tex:6610	accept	
