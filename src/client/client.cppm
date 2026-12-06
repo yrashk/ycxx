@@ -340,9 +340,9 @@ int finish_json(const compile::Done& d) {
   return d.exit_status;
 }
 
-std::string project_action_text(const daemon::ProjectBuildDone& d, bool colors) {
+std::string project_execution_text(const daemon::ProjectBuildDone& d, bool colors) {
   std::string text;
-  if (d.action_diagnostic) pipeline::render_diagnostic(text, *d.action_diagnostic, "ycxx", true, false, colors);
+  if (d.execution_diagnostic) pipeline::render_diagnostic(text, *d.execution_diagnostic, "ycxx", true, false, colors);
   return text;
 }
 
@@ -424,7 +424,7 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::strin
   if (d.planning_diagnostic)
     pipeline::render_diagnostic(planning, *d.planning_diagnostic, "ycxx", true, false,
                                 mode != TraceMode::json && compile::diagnostic_terminal());
-  const auto action = project_action_text(d, mode != TraceMode::json && compile::diagnostic_terminal());
+  const auto execution = project_execution_text(d, mode != TraceMode::json && compile::diagnostic_terminal());
   if (mode == TraceMode::json) {
     std::string diagnostics;
     for (const std::string& message : d.diagnostics) {
@@ -435,9 +435,9 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::strin
       if (!diagnostics.empty()) diagnostics += ',';
       diagnostics += trace::json_string(planning);
     }
-    if (!action.empty()) {
+    if (!execution.empty()) {
       if (!diagnostics.empty()) diagnostics += ',';
-      diagnostics += trace::json_string(action);
+      diagnostics += trace::json_string(execution);
     }
     std::println(std::cerr, R"({{"status":{},"output":{},"actions_executed":{},"diagnostics":[{}]}})",
                  d.status, trace::json_string(d.output), d.actions_executed, diagnostics);
@@ -445,7 +445,7 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::strin
     for (const std::string& diagnostic : d.diagnostics)
       std::print(std::cerr, "{}{}", diagnostic, diagnostic.ends_with('\n') ? "" : "\n");
     if (!planning.empty()) std::cerr << planning;
-    if (!action.empty()) std::cerr << action;
+    if (!execution.empty()) std::cerr << execution;
     if (dry_run) std::print("{}", d.preview);
     else if (mode == TraceMode::off)
       std::println(std::cerr, "{}", project_summary(d, target, elapsed, compile::diagnostic_terminal(), previous));
@@ -966,7 +966,7 @@ int cxx(std::span<const std::string_view> args) {
   if (trace_mode == TraceMode::off) memory::disable();
 
   const bool diagnostic_terminal = compile::diagnostic_terminal();
-  if (auto query = compile::driver_query(argv, diagnostic_terminal))
+  if (auto query = compile::driver_query(argv, diagnostic_terminal, trace_mode == TraceMode::json))
     return query->exit_status != 0 && trace_mode == TraceMode::json ? finish_json(*query) : compile::finish(*query);
 
   if (watch && use == Use::off) {
@@ -985,6 +985,7 @@ int cxx(std::span<const std::string_view> args) {
 
   compile::Request r{std::move(argv), cwd_now(), compile::environment_now(), now_seconds()};
   r.color_diagnostics = diagnostic_terminal;
+  r.json_diagnostics = trace_mode == TraceMode::json;
   if (watch) {
     if (trace_mode != TraceMode::off)
       r.trace = trace_mode == TraceMode::stream ? compile::Trace::events : compile::Trace::values;
@@ -1049,7 +1050,7 @@ int cxx(std::span<const std::string_view> args) {
       const auto event = worker_failure_event(workers.error());
       traced->events(std::span(&event, 1));
     }
-    auto failed = compile::startup_failure(r, workers.error(), trace_mode == TraceMode::json);
+    auto failed = compile::startup_failure(r, workers.error());
     failed.err.insert(0, compile::render_worker_warnings(t, &r));
     return finish(failed);
   }
@@ -1165,7 +1166,7 @@ int build(std::span<const std::string_view> args) {
         }
         if (d->planning_diagnostic)
           pipeline::render_diagnostic(answer.text, *d->planning_diagnostic, "ycxx", true, false, false);
-        answer.text += project_action_text(*d, false);
+        answer.text += project_execution_text(*d, false);
         answer.text += project_summary(*d, request.target, elapsed, false, previous) + "\n";
         if (!d->output.empty()) answer.text += d->output;
       } else {

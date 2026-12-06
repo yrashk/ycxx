@@ -319,6 +319,125 @@ def check_nested_scope(ycxx):
                 run_client(ycxx, root, env, 'ctl', 'shutdown', '--root', str(root))
 
 
+def check_publication_terminal(ycxx, scope, env, expected):
+    terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+    status, stdout, colored = terminal_build(ycxx, scope, terminal_env)
+    assert status == 1 and not stdout, (status, stdout, colored)
+    assert b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
+    uncolored = '\n'.join(plain_lines(colored.decode().splitlines())) + '\n'
+    assert expected in uncolored, uncolored
+
+
+def check_publication_stream(ycxx, scope, env, expected):
+    result = run_client(ycxx, scope, env, 'build', 'app', '--trace-engine=stream')
+    assert result.returncode == 1 and not result.stdout, result
+    rows = result.stderr.splitlines()
+    [origin] = [index for index, row in enumerate(rows)
+                if 'ProjectPublication(app) failed' in row and row.endswith('← error here')]
+    expected_lines = expected.splitlines()
+    assert [row.lstrip() for row in rows[origin + 1:origin + 1 + len(expected_lines)]] == expected_lines, result
+
+
+def check_publication_tui(ycxx, scope, env, cause, repair):
+    terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+    terminal = Tui(str(ycxx), scope, terminal_env, size=(42, 340),
+                   command=['build', 'app', '--trace-engine=interactive'])
+
+    def publication_is_visible(out):
+        pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+        rows = [line.strip() for line in plain_lines(pane)]
+        # The detail pane can wrap even inside a filename. The CLI and JSON checks pin exact spacing.
+        details = ''.join(''.join(rows).split())
+        return ('ProjectPublication' in rows
+                and any('\x1b[1;31m' in line and "cannot publish target 'app'" in line for line in pane)
+                and ''.join(cause.split()) in details
+                and any('\x1b[1;32m' in line and repair in line for line in pane))
+
+    try:
+        assert terminal.read_until(lambda out: b'ycxx trace' in out and out.endswith(b'\x1b[?25l'), timeout=15)
+        before = len(terminal.out)
+        terminal.send(b'x')
+        assert terminal.read_until(lambda out: len(out) > before and out.endswith(b'\x1b[?25l')
+                                   and publication_is_visible(out), timeout=15), plain_lines(terminal.last_frame())
+    finally:
+        terminal.send(b'q')
+        status, cooked = terminal.wait()
+        os.close(terminal.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
+def check_publication_diagnostic(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-publication-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        (scope / 'build.ycxx').write_text('cpp.executable "app" { sources = ["main.cpp"] }\n')
+        (scope / 'main.cpp').write_text('int main() { return 0; }\n')
+        destination = scope / '.ycxx' / 'out' / 'app'
+        destination.mkdir(parents=True)
+        existing_file = destination / 'keep.txt'
+        existing_file.write_text('existing data')
+        env = env_for(runtime)
+        try:
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            expected = (f"ycxx build: error: cannot publish target 'app': the executable destination '{destination}' is a directory\n"
+                        "help: move the directory out of the executable destination, then run the build again\n")
+            assert result.returncode == 1 and not result.stdout and result.stderr.startswith(expected), result.stderr
+            assert result.stderr.removeprefix(expected).startswith('Build failed · app ('), result.stderr
+            summary, events = traced_build(ycxx, scope, env, 'blocked executable publication', succeeds=False)
+            assert summary['diagnostics'] == [expected], summary
+            [event] = [event for event in events if event.get('kind') == 'ProjectPublication']
+            assert event['key'] == 'app' and event['outcome'] == 'failed' and event['errors'] == expected, event
+            assert event['error_here'] and 'span' not in event, event
+
+            check_publication_terminal(ycxx, scope, env, expected)
+            check_publication_stream(ycxx, scope, env, expected)
+            check_publication_tui(ycxx, scope, env, f"the executable destination '{destination}' is a directory",
+                                  'move the directory')
+
+            moved = destination.with_name('kept-directory')
+            destination.rename(moved)
+            traced_build(ycxx, scope, env, 'publish after moving the directory')
+            assert destination.is_file() and (moved / existing_file.name).read_text() == 'existing data'
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
+def check_publication_escaped_path(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-publication-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        root = Path(workspace).resolve()
+        # PARITY: by design: check raw non-UTF-8 bytes on Linux and ASCII controls on both hosts.
+        trailing_byte = b'\xff' if sys.platform == 'linux' else b''
+        scope = root / os.fsdecode(b'line\n-escape\x1b' + trailing_byte)
+        target = 'app\nnext'
+        (scope / '.ycxx' / 'out' / target).mkdir(parents=True)
+        (scope / 'build.ycxx').write_text('cpp.executable ' + json.dumps(target) + ' { sources = ["main.cpp"] }\n')
+        (scope / 'main.cpp').write_text('int main() { return 0; }\n')
+        escaped_target = r'app\u{a}next'
+        escaped_scope = root / (r'line\u{a}-escape\u{1b}' + (r'\xff' if trailing_byte else ''))
+        path = escaped_scope / '.ycxx' / 'out' / escaped_target
+        expected = (f"ycxx build: error: cannot publish target '{escaped_target}': the executable destination '{path}' is a directory\n"
+                    "help: move the directory out of the executable destination, then run the build again\n")
+        env = env_for(runtime)
+        try:
+            plain = subprocess.run([ycxx, 'build', target], cwd=scope, env=env, capture_output=True, timeout=30)
+            assert plain.returncode == 1 and not plain.stdout and plain.stderr.startswith(expected.encode()), plain
+
+            traced = subprocess.run([ycxx, 'build', target, '--trace-engine=json'], cwd=scope, env=env,
+                                    capture_output=True, timeout=30)
+            assert traced.returncode == 1 and not traced.stdout, traced
+            lines = traced.stderr.splitlines()
+            # Trace records from other producers can still carry raw path bytes. Verify strict
+            # UTF-8 on the publication event and the client summary asserted by this fixture.
+            [event_line] = [line for line in lines
+                            if json.loads(line.decode(errors='surrogateescape')).get('kind') == 'ProjectPublication']
+            event = json.loads(event_line.decode())
+            assert event['key'] == escaped_target and event['error_here'] and event['errors'] == expected, event
+            assert json.loads(lines[-1].decode())['diagnostics'] == [expected], traced
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def check_manifest_field_diagnostic(ycxx):
     with tempfile.TemporaryDirectory(prefix='ycxx-manifest-field-') as workspace, \
          tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
@@ -471,6 +590,47 @@ def check_missing_project_targets(ycxx):
             preview = run_client(ycxx, scope, env, 'build', target, '--dry-run')
             assert preview.returncode == 1 and not preview.stdout and preview.stderr == diagnostic, preview
 
+        def check_target_terminal(target, diagnostic, related=True):
+            terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''),
+                           command=['build', target])
+            try:
+                status, cooked = terminal.wait()
+            finally:
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+            styled = terminal.out
+            if related:
+                assert all(code in styled for code in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), styled
+            else:
+                assert b'\x1b[1;31merror' in styled and b'\x1b[1;32mhelp' in styled, styled
+                assert b'\x1b[1;36mnote' not in styled, styled
+            plain = '\n'.join(plain_lines(styled.decode().splitlines()))
+            assert diagnostic.rstrip() in plain, plain
+
+        def check_target_trace(target, diagnostic, underline=None, related=True):
+            terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(43, 255),
+                           command=['build', target, '--trace-engine=interactive'])
+
+            def shows_target_failure(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                plain = ' '.join(' '.join(plain_lines(pane)).split())
+                return (' '.join(diagnostic.split()) in plain
+                        and any('\x1b[1;31m' in row and 'unknown target' in row for row in pane)
+                        and any('\x1b[1;32m' in row and 'help' in row for row in pane)
+                        and (underline is None or any('\x1b[1;31m' in row and underline in row for row in pane))
+                        and any('\x1b[1;36m' in row and 'this target is declared here' in row
+                                for row in pane) == related)
+
+            try:
+                assert terminal.read_until(lambda out: b'ycxx trace' in out, timeout=15), plain_lines(terminal.last_frame())
+                terminal.send(b'x')
+                assert terminal.read_until(shows_target_failure, timeout=15), plain_lines(terminal.last_frame())
+            finally:
+                terminal.send(b'q')
+                status, cooked = terminal.wait()
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
         try:
             missing = run_client(ycxx, scope, env, 'build', 'appp', '--trace-engine=json')
             assert missing.returncode == 1 and not missing.stdout, missing
@@ -485,6 +645,8 @@ def check_missing_project_targets(ycxx):
             built = run_client(ycxx, scope, env, 'build', 'appp')
             assert built.returncode == 1 and not built.stdout and built.stderr.startswith(reported + 'Build failed'), built
             check_inspection_and_preview('appp', reported)
+            check_target_terminal('appp', reported)
+            check_target_trace('appp', reported)
             raw = subprocess.run([os.fsencode(ycxx), b'build', b'bad-\xff', b'--trace-engine=json'],
                                  cwd=scope, env=env, capture_output=True, timeout=30)
             assert raw.returncode == 1 and not raw.stdout, raw
@@ -503,6 +665,8 @@ def check_missing_project_targets(ycxx):
             [reported] = summary['diagnostics']
             assert reported.endswith('help: refer to a declared library or add a library declaration for this dependency\n')
             assert 'note:' not in reported and 'did you mean' not in reported, reported
+            check_target_terminal('app', reported, related=False)
+            check_target_trace('app', reported, '^~~~~', related=False)
 
             manifest.write_text(app.replace('}\n', '    deps = ["libary"]\n}\n')
                                 + 'cpp.library\n    "library" {\n    sources = ["core.cpp"]\n}\n'
@@ -523,6 +687,7 @@ def check_missing_project_targets(ycxx):
             cached, events = traced_build(ycxx, scope, env, 'cached authored dependency', succeeds=False)
             assert cached['diagnostics'] == [reported] and not action_keys(events, 'RuleWorker'), (cached, events)
             check_inspection_and_preview('app', reported)
+            check_target_terminal('app', reported)
 
             terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 220),
                            command=['build', 'app', '--trace-engine=interactive'])
@@ -575,6 +740,8 @@ def main():
 
     check_nested_scope(ycxx)
     check_manifest_field_diagnostic(ycxx)
+    check_publication_diagnostic(ycxx)
+    check_publication_escaped_path(ycxx)
     check_manifest_syntax_diagnostic(ycxx)
     check_missing_project_targets(ycxx)
 

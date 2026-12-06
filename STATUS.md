@@ -19,9 +19,12 @@ What is true of the code today. Work in progress and its owners are tracked in
 - `-fopenmp=experimental` enables a combined `parallel for` with static scheduling and an
   integer addition reduction, and standalone `parallel` with an optional positive decimal
   `num_threads` literal. Both forms use native outlined workers and POSIX thread teams.
-- `<omp.h>` provides five inquiries for team size, thread rank, parallel level and active
-  regions. The runtime restores the caller's inquiry state after nested entry through a
-  function call and links in hosted programs compiled with `-nostdlib++`.
+- `schedule(static, chunk)` on the combined loop assigns contiguous chunks cyclically. The
+  chunk is a positive decimal `int` literal. [#2746](https://github.com/yrashk/ycxx/issues/2746)
+- `<omp.h>` provides team and region inquiries, plus task-local control of the requested team
+  size and active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and
+  `OMP_MAX_ACTIVE_LEVELS`. It restores the caller's state after nested entry through a
+  function call and links in hosted programs compiled with `-nostdlib++`. [#2741](https://github.com/yrashk/ycxx/issues/2741)
 - The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
   implementation choices, and the remaining OpenMP 6.1 work under #2723.
 
@@ -501,8 +504,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   8-byte slots, variable arguments placed as named ones, a 4 KiB probe step; x18 stays unused.
   `lower` adds C.8's even register pair for 16-byte-aligned arguments (`__int128`), 8-byte slots
   in its stack bookkeeping, float HFAs on the stack two members to a slot (their memory image),
-  and passes an empty one-byte class in a register as GCC does
-  (`LowerConfig::aapcs64_even_registers`, `eight_byte_stack_slots`, `passes_empty_argument`).
+  and passes an empty one-byte class in a register as GCC does, and an empty class of any size,
+  such as two subobjects of one empty base, as the composite of its bytes, as Clang 23 does (#641)
+  (`LowerConfig::aapcs64_even_registers`, `eight_byte_stack_slots`, `passes_empty_argument`,
+  `passes_empty_records`).
 - Variadic definitions: the selector saves x0-x7 and q0-q7 whole in a register save
   area and `va_start` fills AAPCS64's `va_list` record; `lower` reads it branch-free
   (`LowerConfig::aapcs64_va_list`). A `va_list` passes to and from GCC's code.
@@ -1617,8 +1622,16 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   call. The callee still has a distinct parameter object. A result with the same layout,
   including a captureless closure, carries zero ABI value components in a fixed direct call.
   The callee evaluates the return operand and the caller keeps the result object in its own
-  storage when used. Other empty records remain tracked in
-  [#641](https://github.com/yrashk/ycxx/issues/641). Records with source layout directives
+  storage when used. The same holds for any class trivial for calls whose bases and members,
+  through arrays and unions, are all such classes, up to two eightbytes: an empty class with
+  empty bases, several empty bases, or two subobjects of one empty base (NO_CLASS, as with GCC
+  16 and Clang 23). Past two eightbytes it is MEMORY, as with Clang; `-fcompat=gcc` keeps it
+  NO_CLASS, as GCC does (docs/compatibility.toml, `empty-class-argument-transport`). A class
+  whose only content is a nonzero unnamed bit-field stays rejected. An empty base next to data
+  members adds nothing to the record's eightbytes.
+  An empty class not trivial for calls passes by address and returns through the hidden
+  pointer, as any such class does. `tests/own/abi/empty-*.run.cpp` check both directions
+  against a Clang peer ([#641](https://github.com/yrashk/ycxx/issues/641)). Records with source layout directives
   native layout does not apply stay out of memory passing, including records that contain
   those layouts as fields, array elements, or bases. A wrapper whose member makes its implicit
   destructor nontrivial uses the indirect result convention even when its copy and move traits
@@ -3926,6 +3939,14 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   argument is rejected (#317), and a `nullptr` argument has no symbol yet (#64). `decltype(X)` in
   a function template's signature is mangled as `T_`, not `DtT_E` (#1406), and an alias template
   passes `I<'a'>` on as a `char` where its pattern's parameter is `int` (#1405).
+
+## Deduction of dependent constant template parameter types (#1407)
+
+- In a pattern with `template<class T, T N>`, deduction through a class template argument
+  also deduces `T` from the argument's type ([temp.deduct.type]/13). For array bounds,
+  `std::size_t` supplies `T` only if no other part of deduction supplies it (/2, /14).
+  The bound is converted to the selected type before it is compared with another deduction
+  of `N`. Function calls and class partial specializations share these rules.
 
 ## Pack-index-specifiers (#297)
 

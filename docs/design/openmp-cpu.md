@@ -83,9 +83,9 @@ threads and also links with `-nostdlib++`.
    order and storing the result once. The host environment stays live until the call returns.
    If team creation fails, release any waiting workers without entering user code,
    join them and report a runtime failure. This guarantees each loop executes at most once.
-   Use a fixed team for this slice, with the positive single-value form of `OMP_NUM_THREADS`
-   and a default based on online processors. Expose `omp_get_thread_num()` and
-   `omp_get_num_threads()` from the same runtime for inspection inside and outside the team.
+   Use a fixed team for each region, with the request from the encountering task's controls.
+   Expose `omp_get_thread_num()` and `omp_get_num_threads()` from the same runtime for
+   inspection inside and outside the team.
    [Parallel construct](https://www.openmp.org/spec-html/6.1/openmpse107.html)
 4. Compile-only builds emit normal relocatable objects with a reference to the private entry
    point. At the final hosted link, the experimental option selects the runtime archive as an
@@ -110,16 +110,56 @@ as the combined loop, including its restrictions on calls and object lifetimes.
 The standalone entry point supplies the team request in place of a reduction address. Both
 entry points form and join teams through the same runtime code. Each participant's thread-local
 state makes rank and team size visible to calls inside the region. The team records its
-parallel depth and active depth. Size-one teams increase the parallel depth only. With a
-maximum active depth of one in this slice, an active parent serializes nested entry through a
-function call. An inactive parent can start an active team. The encountering thread restores
-its enclosing state before returning from the runtime call.
+parallel depth and active depth. Size-one teams increase the parallel depth only. When the
+active depth reaches the encountering task's limit, nested entry through a function call
+forms a size-one team. The encountering thread restores its enclosing state before returning
+from the runtime call.
 
 The compiler's hosted Linux resource directory provides `<omp.h>` with the five supported
 team queries. Its C declarations use C linkage and a non-throwing specification in C++.
 Verify the header and library from a relocated prefix as well as in the build tree. The
 experimental host coverage inventory remains under [#2723](https://github.com/yrashk/ycxx/issues/2723).
 [Parallel region support routines](https://www.openmp.org/spec-html/6.1/openmpch27.html)
+
+## Team controls
+
+[#2741](https://github.com/yrashk/ycxx/issues/2741) initializes the runtime controls once.
+The initial task on each encountering thread starts with an independent copy. Accept a
+comma-separated list of positive decimal values in `OMP_NUM_THREADS`. A syntactically invalid
+list selects the online processor default. Initialize the maximum active level to one for a
+single thread count, or to `INT_MAX` for a list with more than one value. A valid nonnegative
+`OMP_MAX_ACTIVE_LEVELS` value overrides that default. POSIX resource limits still govern whether
+the requested team can form.
+
+The first count belongs to the encountering task. Each generated implicit task inherits the
+remaining list when it has multiple entries and retains the last entry thereafter. A standalone
+region's single `num_threads` literal overrides only the current request. Each participant
+receives its own mutable copy of the inherited first count and active-level limit. The remaining
+counts are immutable and shared for the lifetime of the runtime. A participant's setters
+affect the teams it encounters. Returning from the region restores the enclosing task's controls.
+
+Expose the current requested count, current active-level limit and supported active-level limit
+through `<omp.h>`. Setters ignore arguments outside their documented ranges. When a task requests
+an active-level limit below its active depth, use its current active depth as the new limit.
+[Inheritance](https://www.openmp.org/spec-html/6.1/openmpse12.html) ·
+[Thread-count list](https://www.openmp.org/spec-html/6.1/openmpsu11.html) ·
+[Active-level limit](https://www.openmp.org/spec-html/6.1/openmpsu13.html) ·
+[Team routines](https://www.openmp.org/spec-html/6.1/openmpch27.html)
+
+## Cyclic static chunks
+
+[#2746](https://github.com/yrashk/ycxx/issues/2746) adds `schedule(static, chunk)` to the
+canonical integer reduction loop. Accept one positive decimal `int` literal after expansion.
+Store the optional size with the induction variable, reduction variable and invariant upper
+bound in the typed loop data. Its value reaches the function body identity and the outlined
+worker through that data.
+
+Thread `r` in a team of size `p` starts at `r * chunk`. After processing a chunk, it advances
+by `p * chunk`. Use widened integers for both calculations and cap each end at the trip count.
+Narrow the start and end only when the start is within the iteration space. Reuse the
+per-iteration body lowering so `continue` reaches the next iteration in its chunk. Accumulate
+all chunks for a worker into the same private reduction value. The unchunked schedule retains
+its contiguous partition. [Static scheduling](https://www.openmp.org/spec-html/6.1/openmpsu126.html)
 
 ## Acceptance
 

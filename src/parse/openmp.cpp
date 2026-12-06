@@ -7,6 +7,18 @@ import ycxx.pp;
 import ycxx.sema;
 
 namespace ycxx::parse {
+namespace {
+
+std::optional<u32> positive_decimal(std::string_view text) {
+  if (text.empty() || text.front() < '1' || text.front() > '9') return std::nullopt;
+  int value;
+  const auto end = text.data() + text.size();
+  const auto parsed = std::from_chars(text.data(), end, value);
+  if (parsed.ec != std::errc{} || parsed.ptr != end) return std::nullopt;
+  return static_cast<u32>(value);
+}
+
+}  // namespace
 
 void Parser::diagnose_openmp_attributes(u32 begin, u32 end) {
   const auto named = [&](u32 index) {
@@ -109,17 +121,16 @@ EntityId Parser::openmp_worker_entity() {
 }
 
 Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
-  int threads = 0;
+  u32 threads = 0;
   bool valid = true;
   if (!clauses.empty()) {
     if (clauses.front().spelling == ",") clauses = clauses.subspan(1);
     valid = clauses.size() == 4 && clauses[0].spelling == "num_threads" && clauses[1].spelling == "(" &&
             clauses[3].spelling == ")";
     if (valid) {
-      const std::string_view literal = clauses[2].spelling;
-      const auto end = literal.data() + literal.size();
-      const auto parsed = std::from_chars(literal.data(), end, threads);
-      valid = parsed.ec == std::errc{} && parsed.ptr == end && threads > 0 && literal.front() != '0';
+      const auto count = positive_decimal(clauses[2].spelling);
+      valid = count.has_value();
+      threads = count.value_or(0);
     }
     if (!valid) s_->diag(begin, Diag::openmp_parallel_clause);
   }
@@ -138,7 +149,7 @@ Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken>
   const auto root = builder.commit(body.id);
   const auto shared = openmp_shared(root, body.begin, first_local);
   return s_->node(ast::OpenMpParallel{{builder.adopt(root), body.begin - begin}, shared,
-                                      openmp_worker_entity(), static_cast<u32>(threads)}, begin, pos());
+                                      openmp_worker_entity(), threads}, begin, pos());
 }
 
 Ex Parser::openmp_statement() {
@@ -157,12 +168,22 @@ Ex Parser::openmp_statement() {
   }
   if (!word("for")) return openmp_parallel_statement(begin, std::span(directive).subspan(next));
   std::optional<std::string_view> reduction_name;
+  u32 chunk = 0;
   bool schedule = false;
   bool clauses_ok = true;
   while (next < directive.size() && clauses_ok) {
     word(",");
     if (!schedule && word("schedule")) {
-      clauses_ok = schedule = word("(") && word("static") && word(")");
+      clauses_ok = word("(") && word("static");
+      if (clauses_ok && word(",")) {
+        const auto count = next < directive.size() ? positive_decimal(directive[next].spelling) : std::nullopt;
+        clauses_ok = count.has_value();
+        if (clauses_ok) {
+          chunk = *count;
+          ++next;
+        }
+      }
+      clauses_ok = schedule = clauses_ok && word(")");
     } else if (!reduction_name && word("reduction")) {
       clauses_ok = word("(") && word("+") && word(":") && next < directive.size() &&
                    directive[next].kind == Tk::identifier;
@@ -229,9 +250,12 @@ Ex Parser::openmp_statement() {
 
   const auto shared = openmp_shared(f.body.id, loop.begin + f.body.at, first_local,
                                     OpenMpLoopLocals{induction.local, local->local, bound_local});
-  return s_->node(ast::OpenMpFor{{builder.adopt(condition.rhs.id), loop.begin + f.condition.at + condition.rhs.at - begin},
-                                 {builder.adopt(f.body.id), loop.begin + f.body.at - begin}, induction.local,
-                                 local->local, shared, openmp_worker_entity()}, begin, pos());
+  const u32 bound_at = loop.begin + f.condition.at + condition.rhs.at;
+  const Ex data = s_->node(ast::OpenMpLoop{{builder.adopt(condition.rhs.id), 0}, induction.local,
+                                         local->local, chunk}, bound_at, bound_at + tree.width(condition.rhs.id));
+  return s_->node(ast::OpenMpFor{sema::Sema::at(data, begin),
+                                 {builder.adopt(f.body.id), loop.begin + f.body.at - begin},
+                                 shared, openmp_worker_entity()}, begin, pos());
 }
 
 }  // namespace ycxx::parse

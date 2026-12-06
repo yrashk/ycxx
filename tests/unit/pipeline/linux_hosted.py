@@ -210,7 +210,7 @@ int main(int argc, char**) {
         run(ycxx, 'cxx', 'use.o', 'lib.o', '-o', 'objects')
         run('./objects', status=42)
 
-        run(ycxx, 'cxx', 'use.cpp', '-o', 'missing', status=1, error="undefined symbol '_Z5twicei'")
+        run(ycxx, 'cxx', 'use.cpp', '-o', 'missing', status=1, error="undefined symbol 'twice(int)' (linker name '_Z5twicei')")
         run(ycxx, 'cxx', '--dynamic-linker=/lib64/ld-linux-x86-64.so.2', 'use.cpp', 'lib.o', '-o', 'x', status=1,
             error="'--dynamic-linker' requires '-nostdlib'")
 

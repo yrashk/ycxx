@@ -2434,17 +2434,9 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
     message.source = range(locations, problem.origin.at);
     message.code = problem.code;
     message.help = problem.help;
-    for (const auto& note : problem.notes) {
-      DiagnosticNote placed{note.text};
-      if (note.origin) {
-        auto& source = origin_locations(*note.origin);
-        placed.source = range(source, note.origin->at);
-        if (!placed.source)
-          if (const auto point = source.at(in, note.origin->at); point && !point->where.empty())
-            placed.text += std::format(" (at {})", point->where);
-      }
-      message.notes.push_back(std::move(placed));
-    }
+    for (const auto& note : problem.notes)
+      message.notes.push_back(note.origin ? related(origin_locations(*note.origin), note.origin->at, 1, note.text)
+                                          : DiagnosticNote{note.text});
     messages.push_back(std::move(message));
   }
   for (std::size_t i = 0; i < findings.size(); ++i) {

@@ -42,6 +42,7 @@ struct Request {
   std::int64_t build_time = 0;                           // the client's clock, seconds since the epoch
   Trace trace = Trace::off;
   bool color_diagnostics = false;  // the invoking client's stderr
+  bool json_diagnostics = false;   // never style diagnostics inside JSON
 };
 
 struct DependencyFile {
@@ -78,10 +79,10 @@ struct Done {
 };
 
 // Answers a driver query without a project or a build session, if argv asks for one.
-std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal);
+std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal, bool json);
 
 // Render a command diagnostic when a compiler session could not start.
-Done startup_failure(const Request& request, const pipeline::Message& message, bool json = false);
+Done startup_failure(const Request& request, const pipeline::Message& message);
 
 // Polled while the request runs (every 50 ms or so, on the calling thread); true cancels it, and
 // its answer is then meaningless. The daemon also applies batches from it, which restart the
@@ -751,9 +752,9 @@ std::int32_t fail(Done& d, std::string_view message) {
   return d.exit_status = 1;
 }
 
-void fail_invocation(Done& d, const InvocationProblem& problem, bool terminal) {
+void fail_invocation(Done& d, const InvocationProblem& problem, bool terminal, bool json) {
   pipeline::render_diagnostic(d.err, problem.message, "ycxx", true, problem.plain,
-                              !problem.plain && problem.colors.value_or(terminal));
+                              !json && !problem.plain && problem.colors.value_or(terminal));
   d.exit_status = 1;
 }
 
@@ -774,7 +775,7 @@ Done answer_query(const Options& options) {
 
 }  // namespace
 
-std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal) {
+std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal, bool json) {
   if (!std::ranges::any_of(argv, [](std::string_view arg) { return query_option(arg) != Options::Query::none; }))
     return std::nullopt;
   auto opts = parse_options(views(argv));
@@ -782,14 +783,14 @@ std::optional<Done> driver_query(std::span<const std::string> argv, bool termina
     // The token scan above is only a shortcut. A query spelling can be another option's operand.
     if (opts.error().query == Options::Query::none) return std::nullopt;
     Done d;
-    fail_invocation(d, opts.error(), terminal);
+    fail_invocation(d, opts.error(), terminal, json);
     return d;
   }
   if (opts->query == Options::Query::none) return std::nullopt;
   return answer_query(*opts);
 }
 
-Done startup_failure(const Request& request, const pipeline::Message& message, bool json) {
+Done startup_failure(const Request& request, const pipeline::Message& message) {
   auto parsed = parse_options(views(request.argv));
   Options options;
   if (parsed) {
@@ -798,7 +799,7 @@ Done startup_failure(const Request& request, const pipeline::Message& message, b
     options.plain_diagnostics = parsed.error().plain;
     options.color_diagnostics = parsed.error().colors;
   }
-  if (json) options.color_diagnostics = false;
+  if (request.json_diagnostics) options.color_diagnostics = false;
   Done failure;
   failure.exit_status = 2;
   Renderer(failure.err, "ycxx", options, request.color_diagnostics).diagnostic(message);
@@ -860,7 +861,7 @@ std::string render_worker_warnings(const Threads& t, const Request* request) {
   if (request) {
     if (auto options = parse_options(views(request->argv))) {
       plain = options->plain_diagnostics;
-      colors = options->color_diagnostics.value_or(request->color_diagnostics);
+      colors = !request->json_diagnostics && options->color_diagnostics.value_or(request->color_diagnostics);
     } else {
       // An invalid invocation may have requested plain output before its options were rejected.
       plain = true;
@@ -1196,7 +1197,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   auto opts = parse_options(views(r.argv));
   if (!opts) {
     const auto& problem = opts.error();
-    fail_invocation(d, problem, r.color_diagnostics);
+    fail_invocation(d, problem, r.color_diagnostics, r.json_diagnostics);
     if (tracer) {
       engine::TraceEvent event;
       event.id = session.db().reserve_trace_id();
@@ -1210,6 +1211,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     return d;
   }
   if (opts->query != Options::Query::none) return answer_query(*opts);
+  if (r.json_diagnostics) opts->color_diagnostics = false;
   pp::Config config = preprocessing_config(std::move(opts->pp), r);
   config.view = units.view;
   pp::Session& ps = pp::configure(config, host);
@@ -1489,8 +1491,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   }
   const pipeline::Linked& image = *built->linked;
   if (!image.errors.empty() || !image.diagnostics.empty()) {
-    for (const std::string& e : image.errors) std::format_to(std::back_inserter(d.err), "ycxx: error: {}\n", e);
     Renderer render(d.err, "ycxx", *opts, r.color_diagnostics, diagnostics);
+    for (const std::string& e : image.errors) render.file_level(e);
     for (const pipeline::Message& m : image.diagnostics) render.diagnostic(m);
     d.exit_status = 1;
     return d;
@@ -1531,7 +1533,8 @@ std::optional<PublicationFailure> write_outputs(Done& d, const Request& r) {
   d.exit_status = 1;
   const auto options = parse_options(views(r.argv));
   const bool plain = options && options->plain_diagnostics;
-  const bool colors = !plain && (options ? options->color_diagnostics.value_or(r.color_diagnostics) : r.color_diagnostics);
+  const bool colors = !r.json_diagnostics && !plain &&
+      (options ? options->color_diagnostics.value_or(r.color_diagnostics) : r.color_diagnostics);
   PublicationFailure publication{{}, duration};
   for (const auto& failure : failures) {
     pipeline::render_diagnostic(d.err, failure, "ycxx", true, plain, colors);
