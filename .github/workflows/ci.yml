@@ -368,12 +368,45 @@ jobs:
           path: build/feature-map/draft-results.json
           if-no-files-found: error
 
+  macos-arm64-shard-state:
+    name: Prepare macOS shard test state
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # A fallback cache can change while shards wait for runners. Resolve it once per run
+      # so every shard balances the same test durations and failed-test set (#2870).
+      - name: Restore test state
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/test-state
+          key: test-state-${{ github.head_ref || github.ref_name }}-macos-arm64-${{ github.run_id }}
+          restore-keys: |
+            test-state-${{ github.head_ref || github.ref_name }}-macos-arm64-
+            test-state-main-macos-arm64-
+
+      - name: Initialize empty test state on a cache miss
+        run: |
+          mkdir -p build/test-state
+          if [ ! -f build/test-state/durations.json ]; then
+            printf '{}\n' > build/test-state/durations.json
+          fi
+
+      - name: Upload the shared test state
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-arm64-shard-seed
+          path: build/test-state
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   # Duration-balanced sharding for macos-arm64 language tests (DECISIONS §9.4).
   macos-arm64-tests:
     name: macos-arm64 (shard ${{ matrix.shard }}/2)
-    needs: [macos-arm64]
+    needs: [macos-arm64, macos-arm64-shard-state]
     if: >-
       ${{ !cancelled() &&
+          needs.macos-arm64-shard-state.result == 'success' &&
           (needs.macos-arm64.result == 'success' ||
            (github.event_name == 'push' && needs.macos-arm64.result == 'failure' &&
             needs.macos-arm64.outputs.shard_compiler_ready == 'true')) }}
@@ -402,14 +435,11 @@ jobs:
           name: ycxx-macos-arm64
           path: build
 
-      - name: Restore test state
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Download the shared test state
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          name: macos-arm64-shard-seed
           path: build/test-state
-          key: test-state-${{ github.head_ref || github.ref_name }}-macos-arm64-${{ github.run_id }}
-          restore-keys: |
-            test-state-${{ github.head_ref || github.ref_name }}-macos-arm64-
-            test-state-main-macos-arm64-
 
       - name: Tests (tools/test, ${{ env.TIER }} tier, shard ${{ matrix.shard }}/2)
         run: |
@@ -429,6 +459,7 @@ jobs:
           path: build/test-state/last-run.json
           retention-days: 1
           if-no-files-found: ignore
+          overwrite: true
 
       - name: Test reports
         if: always()
@@ -437,11 +468,12 @@ jobs:
           name: test-logs-macos-arm64-shard-${{ matrix.shard }}
           path: build/test-logs/
           if-no-files-found: ignore
+          overwrite: true
 
   macos-arm64-merge-state:
     name: macos-arm64 (merge test state)
-    needs: [macos-arm64-tests]
-    if: always()
+    needs: [macos-arm64-shard-state, macos-arm64-tests]
+    if: ${{ always() && needs.macos-arm64-shard-state.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -452,14 +484,11 @@ jobs:
             tests/driver
             tests/daemon/runtime_dir.py
 
-      - name: Restore base test state
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Download the shared test state
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          name: macos-arm64-shard-seed
           path: build/test-state
-          key: test-state-${{ github.head_ref || github.ref_name }}-macos-arm64-${{ github.run_id }}
-          restore-keys: |
-            test-state-${{ github.head_ref || github.ref_name }}-macos-arm64-
-            test-state-main-macos-arm64-
 
       - name: Download shard states
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4

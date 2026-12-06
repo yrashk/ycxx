@@ -2284,6 +2284,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     if (owner.body.tree == ast::NodeId::none) return;
     std::vector<FunctionDef> workers;
     const auto declare_runtime = [&](EntityId entity) {
+      if (entity == EntityId::none) return;
       ast::DeclSema d{};
       d.entity = entity;
       d.type = world.entities.rec(entity).type;
@@ -2298,7 +2299,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if (node.is<ast::OpenMpSingle>()) {
         const auto single = node.get<ast::OpenMpSingle>();
         declare_runtime(single.rank);
-        if (single.barrier != EntityId::none) declare_runtime(single.barrier);
+        declare_runtime(single.barrier);
       }
       node.for_each_child(self);
       const bool loop = node.is<ast::OpenMpFor>();
@@ -3706,7 +3707,9 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     const pp::TokLoc at{f, 0, d.at.offset};
     Message m{d.at.offset, spec.severity == lex::Severity::error, pp::render_diagnostic(region, *kind, args),
               locations.at(at), 0, spec.warning};
-    m.source = locations.range(at, at, false);
+    pp::TokLoc last = at;
+    if (args.size() == 3) last.offset = static_cast<std::uint32_t>(args[2]);
+    m.source = locations.range(at, last, false);
     describe_lexical_diagnostic(m, *kind);
     for (const auto& note : d.notes) {
       const auto note_kind = lex::lex_diag_of(note.id);

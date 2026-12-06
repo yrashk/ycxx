@@ -198,7 +198,8 @@ def check_watch(ycxx, scope, env, journal, schemas, host, other):
 
         replace_source(scope, VALUE_HEADER, '#include "repair_score.hh"\n')
         summary, events, watched = watch.build('record a real missing include from a host library', succeeds=False)
-        assert any("host executable 'scanner'" in item and 'file not found' in item for item in summary['diagnostics']), summary
+        assert any("host executable 'scanner'" in item and 'include search path: "repair_score.hh"' in item
+                   for item in summary['diagnostics']), summary
         assert str(scope / VALUE_HEADER) in watched, watched
         assert not (scope / REPAIR).exists()
         check_external_actions(events)

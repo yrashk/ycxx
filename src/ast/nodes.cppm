@@ -539,6 +539,8 @@ struct OpenMpLoop {
   u32 induction;
   u32 reduction;
   u32 chunk;  // Zero selects the contiguous static partition.
+  u32 initial;
+  bool inclusive;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
@@ -555,7 +557,7 @@ struct OpenMpWorkshare {
   Child body;
   EntityId rank;
   EntityId threads;
-  EntityId barrier;
+  EntityId barrier = EntityId::none;
 };
 
 struct OpenMpSingle {
@@ -579,6 +581,15 @@ struct OpenMpBarrier {
 // The outlined definition reuses the enclosing part's local indices and source offsets.
 struct OpenMpWorker {
   Child region;
+};
+
+// [stmt.expand]: a dependent body has one pattern. A concrete body has one
+// compound statement per element, preceded by any hidden range declaration.
+struct ExpansionStmt {
+  Child init;
+  Child range;
+  ChildList body;
+  bool dependent;
 };
 
 // [stmt.break], [stmt.cont].
@@ -849,7 +860,7 @@ struct CoroFramePtr {
   ExprInfo info;
 };
 
-using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
+using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
                           ImplicitConversion, ExprStmt, Return, Compound, If, LocalVar, Attribute, LocalRef,
                           Conditional, While, Do, For, Break, Continue, DeclStmt, Declarator, DeclGroup,
                           IfConsteval, StaticAssert, Member, InitList, ValueInit, DefaultInit, This,
@@ -863,6 +874,7 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
                           OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpWorkshare, OpenMpSingle>;
 
+using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);
 
 template <class T>

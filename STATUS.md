@@ -3,6 +3,17 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Enumerating and destructuring expansion statements (#325, 2026-12-06)
+
+- `template for` enumerates expression lists and parameter packs. It also destructures arrays
+  and records with public data members. Each element gets a fresh block, and a destructuring
+  initializer is evaluated once, including when the expansion has no elements.
+- The parser checks the body pattern before replay and discards unselected `if constexpr`
+  arms during replay. The expansion's `continue` advances to the next body and its `break`
+  exits the expansion. Tests cover temporary bindings, empty ranges, and returning from an arm.
+- Iterating ranges and tuple-like decomposition remain tracked in #325. Entities that require
+  distinct identities in each instance remain tracked in #80.
+
 ## Experimental OpenMP on x86-64 Linux (#2722, #2739, 2026-12-06)
 
 - `-fopenmp=experimental` enables a combined `parallel for` with static scheduling and an

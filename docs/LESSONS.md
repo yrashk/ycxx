@@ -139,6 +139,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   temporary unwind fixture needs Darwin exception lowering and Mach-O handler linking
   (#1930, #72). Learned on #2727.
 
+- **Check expansion patterns and their concrete instances.** Concrete element types determine
+  which `if constexpr` arm survives, while non-dependent errors belong to the pattern.
+  - Do: check a type-dependent discarded arm, a non-dependent error, and a nested expansion
+    in the discarded arm. Learned on #325.
+
 - **Call the closure when checking a draft example of pack capture.** A function template that
   only defines a closure does not exercise initializer replay or the expanded call arguments.
   Use the empty and nonempty specializations. For a move init-capture, make the move constructor
@@ -1330,6 +1335,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   implicit barrier after the branch rejoins, where every participant reaches it. Use a helper
   called from the team to test that both selection and synchronization use the current team.
   Test bare `nowait` with an executor that exercises progress of a nonexecutor. Learned on #2767.
+
+- **An inclusive OpenMP endpoint needs a wide loop condition.** A valid `int` value at the
+  bound may have a one-past position outside `int`. Schedule and compare wide logical
+  positions, then add the lower bound and materialize the private index inside the body.
+  Exercise an empty interval and a one-element inclusive interval. Learned on #2771.
 
 ## Data the front end needs
 
@@ -3503,6 +3513,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: verify the source range and related locations at the earliest failing query in JSON
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
+
+- **An include's resolved name can differ from the operand the author can edit.** Say which header
+  the compiler searched for, underline the written name or macro invocation, and give advice that
+  fits the search form. A direct angle-bracket name is one preprocessing token.
+  - Do: keep the header spelling on the diagnostic. Interned name IDs can differ across warm
+    and cold sessions after unrelated edits.
+  - Learned on #2855.
 
 - **A compiler can fail before its first query starts.** Starting the worker pool can throw
   before there is an engine result to render.
