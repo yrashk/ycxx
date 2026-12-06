@@ -2097,6 +2097,9 @@ public:
     return found->second.specifiers;
   }
   const ast::BodySema* analysed_body(u32 k) const { return body_cells_[k] ? &body_cells_[k]->value : nullptr; }
+  bool has_direct_instantiation_site(Fp128 specialization) const {
+    return direct_instantiation_sites_.contains(specialization);
+  }
   std::vector<engine::Diagnostic> diagnostics() const { return diagnostics(0, static_cast<u32>(items_->items.size())); }
   // Those of a group (#947): its items' cells, and every instance and END check its Program made
   // (another group making the same one reports the same diagnostics).
@@ -2423,6 +2426,7 @@ private:
   std::deque<Instance> instances_;               // a deque: instances are referred to as they are added
   std::vector<const Instance*> instance_order_;  // the completed ones, in order of instantiation
   std::map<EntityId, std::vector<engine::DiagnosticNote>> instantiation_sites_;
+  std::set<Fp128> direct_instantiation_sites_;  // Specializations whose notes start at their own written demand.
   std::set<EntityId> type_only_instances_;  // specializations instantiated for type checking
   std::set<EntityId> pattern_probe_instances_;  // checked for immediate status in an uninstantiated body
   std::map<u32, std::size_t> instance_index_;    // by specialization: its slot in `instances_`
@@ -11535,8 +11539,11 @@ void Program::instantiate_all(u32 first) {
   // required_part, walk_synthesized, and promotions may have no written call.
   std::vector<std::optional<std::size_t>> parent;
   auto record_instantiation = [&](std::size_t i, const Instance& instance) {
-    if (instance.body.diags.empty() || !work[i].call || instantiation_sites_.contains(instance.spec)) return;
-    std::vector<engine::DiagnosticNote>& notes = instantiation_sites_[instance.spec];
+    if (instance.body.diags.empty()) return;
+    const bool direct = work[i].call.has_value();
+    const auto specialization = w_->ins.entities.fp(instance.spec);
+    if (instantiation_sites_.contains(instance.spec) && (!direct || has_direct_instantiation_site(specialization))) return;
+    std::vector<engine::DiagnosticNote> notes;
     constexpr std::size_t inner_limit = 4;
     std::size_t count = 0;
     std::size_t last = i;
@@ -11567,6 +11574,11 @@ void Program::instantiate_all(u32 first) {
         notes.push_back({{}, sema::diag_id(Diag::instantiation_sites_omitted),
                          {engine::diag_arg(count - inner_limit - 1)}});
       notes.push_back(note(last));
+    }
+    if (!notes.empty()) {
+      instantiation_sites_.insert_or_assign(instance.spec, std::move(notes));
+      // A direct written demand can replace earlier notes that only named an ancestor.
+      if (direct) direct_instantiation_sites_.insert(specialization);
     }
   };
   const u32 limit = instantiation_limit;

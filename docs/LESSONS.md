@@ -3410,6 +3410,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
 
+- **A demand without a written call can still have a written ancestor.** A failed member
+  specialization omitted both its member-call site and the outer call that required it.
+  Taking the address of a specialization could also hide the outer call from the report.
+  - Do: record the span of a selected written member call and walk across demands that lack
+    spans when assembling the instantiation notes. Test edits in both the header and caller.
+  - Learned on #2230.
+
 - **A qualified template friend needs an existing namespace declaration.** Match the template
   head, type and constraints before granting access. The friend remains the namespace's entity.
   - Do: test private access through the selected template and use overload and namespace controls.

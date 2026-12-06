@@ -4311,7 +4311,8 @@ public:
     QualType type;
   };
   std::optional<GenericCall> generic_call(const MemberDeclRec& m, std::span<const TemplateArg> args, u32 at_,
-                                          bool demand_definition = true);
+                                          bool demand_definition = true,
+                                          std::optional<engine::DiagnosticRange> call = std::nullopt);
 
   // Begins a specialization of a generic lambda's function call operator, `spec` of type
   // `spec_type` for `args`: the closure's frame rebuilt from its record (every capture is a field

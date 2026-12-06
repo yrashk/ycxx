@@ -39,7 +39,8 @@ auto Sema::invoker_tree(EntityId cls, EntityId member, QualType call_type, u32 a
   return node(ast::Compound{b_->list(std::vector<Child>{at(ret, at_)})}, at_, at_).id;
 }
 
-auto Sema::generic_call(const MemberDeclRec& m, std::span<const TemplateArg> args, u32 at_, bool demand_definition) -> std::optional<GenericCall> {
+auto Sema::generic_call(const MemberDeclRec& m, std::span<const TemplateArg> args, u32 at_, bool demand_definition,
+                        std::optional<engine::DiagnosticRange> call) -> std::optional<GenericCall> {
   ast::DeclSema tmpl{};
   tmpl.entity = m.entity;
   tmpl.type = m.type;
@@ -56,7 +57,10 @@ auto Sema::generic_call(const MemberDeclRec& m, std::span<const TemplateArg> arg
   if (auto g = generic_closures_.find(std::to_underlying(m.entity)); g != generic_closures_.end()) known = &g->second;
   if (known && known->erroneous) return std::nullopt;  // its definition's errors say it
   // Its definition is required ([temp.inst]/8): emitted, and what it requires with it.
-  if (demand_definition) demands.push_back({spec, ast::Loc{item_, loc_base_ + at_}});
+  if (demand_definition) {
+    const bool written_demand = !unevaluated || types().has_placeholder(types().rec(*st).inner);
+    demands.push_back({spec, ast::Loc{item_, loc_base_ + at_}, std::nullopt, written_demand ? call : std::nullopt});
+  }
   GenericBinding binding{template_args, current_function};
   GenericResult t = q_->generic_instance(spec, known, binding);
   if (!t.type) {
@@ -716,7 +720,8 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
   if (k.pattern) {
     if (*type != k.type) fe = specialization(*k.pattern, w_->entities.rec(k.entity).args, *type);
     if (!unevaluated || types().has_placeholder(types().rec(*type).inner))
-      demands.push_back({fe, ast::Loc{item_, loc_base_ + begin}});
+      demands.push_back({fe, ast::Loc{item_, loc_base_ + begin}, std::nullopt,
+                         end > begin ? std::optional(engine::DiagnosticRange{diagnostic_location(begin), end - begin}) : std::nullopt});
   }
   auto dt = deduced_function(fe, *type, begin);
   if (!dt) return fail;
@@ -938,8 +943,10 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   }
   EntityId fe = k.entity;
   std::optional<QualType> dt;
+  const auto call_site = (k.pattern || !d->head.empty()) && end > begin
+      ? std::optional(engine::DiagnosticRange{diagnostic_location(begin), end - begin}) : std::nullopt;
   if (!d->head.empty()) {
-    auto g = generic_call(*d, deduced[*chosen], begin);
+    auto g = generic_call(*d, deduced[*chosen], begin, /*demand_definition=*/true, call_site);
     if (!g) return fail;
     fe = g->spec;
     dt = g->type;
@@ -950,7 +957,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       if (*type != k.type) fe = specialization(*k.pattern, w_->entities.rec(k.entity).args, *type);
       // An unevaluated call needs the exception specification and return type ([temp.inst]).
       if (!unevaluated || types().has_placeholder(types().rec(*type).inner))
-        demands.push_back({fe, ast::Loc{item_, loc_base_ + begin}});
+        demands.push_back({fe, ast::Loc{item_, loc_base_ + begin}, std::nullopt, call_site});
     }
     dt = deduced_function(fe, *type, begin);
   }
