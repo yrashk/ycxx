@@ -3485,6 +3485,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     source lines as well as the underlines.
   - Learned on #2586.
 
+- **A per-call effect limit can fail verification before the checker can count uses (#2710).**
+  Test the actual blocking statement in the editor and trace. For a callee with no limit, check
+  that the report retains the contract in the caller as well as the one in the callee's file.
+
 - **An ownership checker can stop while a resource is still live.** A generic unsupported-flow
   message hides which construct stopped verification and which ownership evidence the checker had.
   - Do: underline the construct and name a resource only when the known incoming state supports
