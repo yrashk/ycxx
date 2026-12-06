@@ -367,7 +367,9 @@ def main(ycxx):
 
             def floating_error_visible(out):
                 pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-                return (any('\x1b[1;31m' in row and cause in row for row in pane)
+                details = ' '.join(row.strip() for row in plain_lines(pane))
+                return (cause in details
+                        and any('\x1b[1;31m' in row and f'{filename}:1:' in row and 'error:' in row for row in pane)
                         and any(source in row for row in pane)
                         and any('\x1b[1;31m' in row and '^~~~~' in row for row in pane)
                         and any('\x1b[1;32m' in row and 'help:' in row for row in pane))
