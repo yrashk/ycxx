@@ -70,7 +70,12 @@ Review manifest parsing, planning, and diagnostics from bundled rules. [#2468](h
 `daemon.project_rule_package` check its authored and cached generated planning reports in the CLI,
 including color on a terminal. This preview does not accept engine trace options and does not
 have an LSP surface. [#2706](https://github.com/yrashk/ycxx/issues/2706)
-A portable policy runtime guard can report at runtime without an editor or engine trace.
+
+A portable policy runtime guard reports from the consuming program. The standalone package test
+checks installed and vendored consumers, including the hosted terminal report, the default silent
+trap, disabled checks, and guard termination when stderr closes. Inactive variant access is
+tested with guards enabled because an unguarded access would have undefined behavior.
+[#2728](https://github.com/yrashk/ycxx/issues/2728)
 
 Check any generated source an existing producer emits. The P2688R6 proposal lowerer can send
 one issue through `ycxx rewrite` or emit a directive in its compiler input. Generated static
