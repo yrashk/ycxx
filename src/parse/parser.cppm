@@ -9087,7 +9087,7 @@ public:
     bool valid = expect(Tk::colon) && spec.ok && d.ok;
     if (valid && (!d.named || d.qualified || d.unknown_bound || s_->types().is_function(d.type) ||
                   spec.is_static || spec.is_extern || spec.is_inline || spec.is_typedef || spec.is_consteval ||
-                  spec.is_constinit || spec.defined_class || spec.constrained_auto_at)) {
+                  spec.is_constinit || spec.defined_local_type || spec.constrained_auto_at)) {
       s_->diag(spec.begin, Diag::expansion_declaration_unsupported);
       valid = false;
     }
@@ -9685,7 +9685,7 @@ public:
     }
     deduced_class_ok = true;
     DeclSpec spec = decl_specifiers(false, nullptr, false, false, /*allow_constrained_auto=*/true);
-    if (in_expansion_body_ && (spec.is_static || spec.defined_class))
+    if (in_expansion_body_ && (spec.is_static || spec.defined_local_type))
       s_->diag(begin, Diag::expansion_entity_unsupported);
     if (is(Tk::l_square) || ((is(Tk::amp) || is(Tk::ampamp)) && kind(1) == Tk::l_square))
       return structured_binding(spec, begin);
