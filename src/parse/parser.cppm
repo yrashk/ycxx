@@ -8894,13 +8894,19 @@ public:
   void diagnose_openmp_attributes(u32 begin, u32 end);
   struct OpenMpLoopLocals {
     u32 induction;
-    u32 reduction;
+    std::optional<u32> reduction;
     std::optional<u32> bound;
   };
   std::optional<u32> openmp_local_ref(NodeId id);
   ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, u32 first_local,
-                                std::optional<OpenMpLoopLocals> loop = std::nullopt);
+                                std::optional<OpenMpLoopLocals> loop = std::nullopt,
+                                std::span<const u32> private_locals = {});
   EntityId openmp_worker_entity();
+  struct OpenMpParallelClauses {
+    u32 threads = 0;
+    std::vector<u32> private_locals;
+  };
+  std::optional<OpenMpParallelClauses> openmp_parallel_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);

@@ -107,6 +107,10 @@ void diagnostics() {
             escaped.error().range.first == invalid_escape.find(R"(\q)") &&
             escaped.error().range.end == escaped.error().range.first + 2 && escaped.error().help.contains(R"(\\)"),
         "the invalid escape marks two bytes and lists supported escapes");
+  const auto escaped_whitespace = parse_manifest(R"(a "first\nsecond\r\tthird" {})");
+  check(escaped_whitespace && escaped_whitespace->targets.size() == 1 &&
+            escaped_whitespace->targets[0].name == "first\nsecond\r\tthird",
+        "quoted strings still accept escaped line breaks and tabs");
   const auto parent_glob = parse_manifest(R"(a "pkg" { sources = glob("../*.cc") })");
   check(!parent_glob && parent_glob.error().message.contains("relative paths"),
         "glob cannot enumerate above manifest directory");
