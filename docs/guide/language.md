@@ -505,8 +505,10 @@ A lambda's closure is passed to its promise's constructor, as the draft says and
 
 Not yet: a function parameter pack among a coroutine's parameters
 ([#2685](https://github.com/yrashk/ycxx/issues/2685)); a promise's own `operator new`
-([#293](https://github.com/yrashk/ycxx/issues/293)), which `std::generator` needs; exceptions
-inside a coroutine on macOS, which terminate ([#1930](https://github.com/yrashk/ycxx/issues/1930)).
+([#293](https://github.com/yrashk/ycxx/issues/293)), which `std::generator` needs;
+`get_return_object_on_allocation_failure` ([#2810](https://github.com/yrashk/ycxx/issues/2810));
+exceptions inside a coroutine on macOS, which terminate
+([#1930](https://github.com/yrashk/ycxx/issues/1930)).
 
 ## Casts and conversions
 

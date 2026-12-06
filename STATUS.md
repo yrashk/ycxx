@@ -77,7 +77,7 @@ What is true of the code today. Work in progress and its owners are tracked in
 - Frames interoperate with GCC's and Clang's: `own/coroutines/interop.run.cpp` resumes ycxx
   frames from Clang code and back through a chain of 200,000 mixed links.
 - Slice 6 above adds exceptions; a promise's own `operator new` waits for #293
-  (`promise-allocation.run.cpp` XFAIL).
+  (`promise-allocation.run.cpp` XFAIL), `get_return_object_on_allocation_failure` for #2810.
 
 ## Coroutine definitions: the front end (#318, slice 2, 2026-12-05)
 
