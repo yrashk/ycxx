@@ -1,3 +1,5 @@
+// CHECKS: c-u c t k-value-null v-sum f-twice sizeof-z static-cast-d
+#include "../coverage-checks.h"
 // Member using-declarations naming a base's member types, data members, static data members and
 // enumerators ([namespace.udecl]/1, /3, /16, [class.member.lookup], [temp.res.general]/4,
 // [dcl.typedef]): the names are members of the derived class, with the using-declaration's
@@ -77,25 +79,34 @@ struct Sized : B {
   int copy() const { return u + 1; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   int bad = 0;
   C<B> c;
   D d;
   C<B>::size_type n = 1;
-  if (c.u + d.u + D::e + n != 11) bad |= 1;
-  if (C<B>::e != 4 || c.e != 4) bad |= 2;
+  if (checks.fail_if("c-u", bool(c.u + d.u + D::e + n != 11))) bad |= 1;
+  if (checks.fail_if("c", bool(C<B>::e != 4 || c.e != 4))) bad |= 2;
   Shown s;
   Shown::type t = s.value + Shown::kind + s.shared + Shown::shared;
-  if (t != 11) bad |= 4;
+  if (checks.fail_if("t", bool(t != 11))) bad |= 4;
   Vec<int> v;
   Vec<int>::size_type k = v.size();
-  if (k != 2 || Vec<int>::twice(3) != 6 || v.null() != nullptr) bad |= 8;
-  if (v.sum() != 15 || Vec<int>::limit != 8 || sizeof(v.bound) != 5 * sizeof(int)) bad |= 16;
+  if (checks.fail_if("k-value-null", bool(k != 2 || Vec<int>::twice(3) != 6 || v.null() != nullptr))) bad |= 8;
+  if (checks.fail_if("v-sum", bool(v.sum() != 15 || Vec<int>::limit != 8 || sizeof(v.bound) != 5 * sizeof(int)))) bad |= 16;
   Further f;
-  if (f.twice() != 6 || f.u != 3 || Further::e != 4) bad |= 32;
+  if (checks.fail_if("f-twice", bool(f.twice() != 6 || f.u != 3 || Further::e != 4))) bad |= 32;
   Sized z;
-  if (sizeof(z.a) != 4 * sizeof(int) || z.copy() != 4) bad |= 64;
+  if (checks.fail_if("sizeof-z", bool(sizeof(z.a) != 4 * sizeof(int) || z.copy() != 4))) bad |= 64;
   d.u = 9;
-  if (static_cast<B&>(d).u != 9) bad |= 128;
+  if (checks.fail_if("static-cast-d", bool(static_cast<B&>(d).u != 9))) bad |= 128;
   return bad;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

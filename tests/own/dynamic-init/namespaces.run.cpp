@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: namespace-initialization-order main-entry namespace-destruction-order
 // ι (#94), spec-only: variables in named, nested and unnamed namespaces, and in a reopened
 // namespace, are dynamically initialized in the order of their definitions in the translation
 // unit, interleaved with each other, and the class objects among them are destroyed in reverse

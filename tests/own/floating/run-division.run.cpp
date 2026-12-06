@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: integer-and-double-division float-division double-quotients
 // [expr.mul], [expr.arith.conv]: / with an integer and a floating operand divides in the floating
 // type, unlike integer division; float division rounds to float.
 // STDOUT: 3 3.5 -3.5 -3

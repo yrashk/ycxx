@@ -1299,6 +1299,19 @@ limits = "The two peers both accept the direct-binding controls int* to const in
 evidence = ["tests/own/builtins/pointer_reference_related_temporary.accept.cpp", "tests/own/builtins/pointer_reference_convertibility.accept.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "reference-conversion-function-ranking"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
+reference = "[dcl.init.ref]/5.1.2, /5.3.2, [over.match.ref], [over.ics.rank]/3.2.6, [over.ics.rank] example 7, #2352"
+prior = "A reference bound from a class through a conversion function bound to a temporary copy of the function's result, so the candidates were never ranked by their reference binding."
+spec = "[over.match.ref] candidates are ranked by the binding of their results: `const Z& r1 = A();` uses `operator const Z&()` over `operator Z&()`, and `const Z&& r2 = B();` uses `operator const Z&&()` over `operator Z()`, as the draft example says."
+gcc = "Same as spec. GCC 16.2 reports the A case ambiguous."
+clang = "Same as spec. Clang 23 reports both cases ambiguous."
+limits = "The draft example's verdicts are generated in tests/draft/DISAGREEMENTS.md. Both oracles agree with ycxx when a single candidate yields a reference-compatible lvalue."
+probe = 'struct Z {}; struct A { operator Z&(); operator const Z&(); }; const Z& r1 = A();'
+evidence = ["tests/draft/over/over.ics.rank-7.accept.cpp", "tests/own/reference-binding/conversion-function-lvalue.run.cpp"]
+
+[[divergence]]
 id = "embed-offset-parameter"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -2189,6 +2202,18 @@ spec = "Require the default argument to be written in the parameter list of a fu
 gcc = "Same as spec for the tested named and abstract function pointers."
 clang = "Accept the tested default on a named or abstract function pointer in an exception declaration. Still diagnose an invalid default argument expression."
 evidence = ["tests/own/block-try-catch/named-function-pointer-default.reject.cpp", "tests/own/block-try-catch/abstract-function-pointer-default.reject.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 exception-declaration probes"]
+
+[[divergence]]
+id = "explicit-class-specialization-member-default"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.fct.default]/6, [temp.expl.spec], #354"
+prior = "Accept a written default on the definition without supplying it to later calls."
+spec = "Allow an out-of-class definition to add a default to a member of an explicitly specialized class. Make it visible to later calls."
+gcc = "Reject the added default on the definition as GCC 16.2 does."
+clang = "Same as spec."
+probe = 'template<class T> struct Scale; template<> struct Scale<int> { static constexpr int value(int); }; constexpr int Scale<int>::value(int n = 4) { return n * 2; } static_assert(Scale<int>::value() == 8);'
+evidence = ["tests/daemon/compatibility.py", "GCC 16.2 and upstream Clang 23.1.6 explicit class specialization probes"]
 
 [[divergence]]
 id = "class-template-default-uses-later-default"
@@ -3145,6 +3170,20 @@ clang_observed = "Clang 23 rejects both. Its defaulted-constructor diagnostic po
 evidence = ["tests/draft/class/class.base.init-5.reject.cpp", "tests/draft/class/class.base.init-8.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "extended-binary32-binary64"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[basic.extended.fp], [lex.fcon], [conv.double], [conv.rank], [over.ics.rank], #351"
+prior = "Reject the suffixes and omit both optional types."
+spec = "Provide distinct binary32 and binary64 types, f32 and f64 literals, and the stdfloat aliases. Implicit conversions involving them follow floating conversion ranks."
+gcc = "Same as spec."
+clang = "Omit both optional types and their predefined availability macros."
+gcc_observed = "GCC 16.2 supplies both optional types and uses DF32_ and DF64_ in their function symbols."
+clang_observed = "Clang 23.1.6 rejects f32 and f64 suffixes and does not define the corresponding availability macros."
+probe = "using A = decltype(1.0f32); using B = decltype(1.0f64);"
+evidence = ["tests/own/extended-floating/literal-types.accept.cpp", "tests/own/extended-floating/native-arithmetic.run.cpp", "tests/own/extended-floating/stdfloat-aliases.accept.cpp", "tests/own/extended-floating/implicit-narrowing.reject.cpp", "tests/own/extended-floating/compound-narrowing.reject.cpp", "tests/own/extended-floating/keyword-declarations.accept.cpp"]
+
+[[divergence]]
 id = "unique-object-representations-members"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -3352,3 +3391,16 @@ clang_observed = "Clang 23 on x86-64 Linux refuses a level outside [0, 65535] an
 limits = "GCC mode refuses a level above 65535, which GCC accepts, and refuses a variable level in a syntax-only check, which GCC refuses only when it generates code. ycxx gives no -Wframe-address warning yet (#2625)."
 probe = 'void* f() { return __builtin_return_address(65536); }'
 evidence = ["tests/own/builtins/frame-address.run.cpp", "tests/own/builtins/frame-address-level-one.run.cpp", "tests/own/builtins/frame-address-level.reject.cpp", "tests/own/builtins/frame-address-range.reject.cpp", "tests/own/builtins/frame-address-variable.reject.cpp", "tests/own/builtins/frame-address-convert.accept.cpp"]
+
+[[divergence]]
+id = "qualified-friend-template-adl"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[basic.lookup.argdep]/4, #1765"
+prior = "Reject the qualified friend template at its declaration."
+spec = "Find the qualified friend template through the associated class."
+gcc = "Same as spec."
+clang = "Use associated-namespace lookup for the qualified friend template."
+clang_observed = "Clang 23.1.6 requires the qualified call when only the friending class is associated."
+probe = 'class A; namespace N { template<class T> int f(A, T); } class A { template<class T> friend int N::f(A, T); }; int g() { return f(A{}, 0); }'
+evidence = ["tests/own/template-friends/friend-template-qualified-adl.run.cpp", "tests/daemon/compatibility.py"]

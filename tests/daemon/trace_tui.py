@@ -22,7 +22,9 @@ The model behind the frames is unit-tested (`unit.trace`); this checks the termi
 import base64, fcntl, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
-from diagnostics import MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, POLICIES_INCLUDE, POLICY_BUDGET
+from diagnostics import (MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
+                         OWNERSHIP_CONTROL_FLAGS, POLICIES_INCLUDE, POLICY_BUDGET,
+                         POLICY_BUDGET_LOOP, ownership_control_source)
 from process import Env
 
 failures = []
@@ -50,7 +52,9 @@ class Tui:
     writes how it ended and the terminal's modes then (`DONE status=… icanon=… echo=…`): a slave
     read by anyone else after the leader exits is revoked on macOS."""
 
-    def __init__(self, ycxx, scope, env, source='a.cpp', size=(30, 120), options=()):
+    def __init__(self, ycxx, scope, env, source='a.cpp', size=(30, 120), options=(), command=None):
+        if command is None:
+            command = ['cxx', '--trace-engine=interactive', *COMPILE, *options, source, '-o', 'a.o']
         self.fd, slave = os.openpty()
         set_size(self.fd, *size)
         r, w = os.pipe()
@@ -65,7 +69,7 @@ class Tui:
             child = os.fork()
             if child == 0:
                 os.chdir(scope)
-                os.execve(ycxx, [ycxx, 'cxx', '--trace-engine=interactive', *COMPILE, *options, source, '-o', 'a.o'], env)
+                os.execve(ycxx, [ycxx, *command], env)
             os.write(w, str(child).encode())
             os.close(w)
             _, status = os.waitpid(child, 0)
@@ -348,6 +352,36 @@ def main(ycxx):
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the promoted warning returns the compile error and restores the terminal')
 
+    floating_ranges = (
+        ('float-overflow.cpp', 'float high = 0x1p128f;', "overflows 'float'", '-fcompat=spec'),
+        ('extended-overflow.cpp', 'long double high = 1e5000L;', "overflows 'long double'", '-fcompat=spec'),
+        ('gcc-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=gcc'),
+        ('clang-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=clang'),
+    )
+    for filename, source, cause, mode in floating_ranges:
+        (scope / filename).write_text(source + '\n')
+        t = Tui(ycxx, scope, env, filename, size=(42, 234), options=(mode, '-Werror'))
+        try:
+            check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), filename)
+            t.send(b'x')
+
+            def floating_error_visible(out):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+                details = ' '.join(row.strip() for row in plain_lines(pane))
+                return (cause in details
+                        and any('\x1b[1;31m' in row and f'{filename}:1:' in row and 'error:' in row for row in pane)
+                        and any(source in row for row in pane)
+                        and any('\x1b[1;31m' in row and '^~~~~' in row for row in pane)
+                        and any('\x1b[1;32m' in row and 'help:' in row for row in pane))
+
+            check(t.read_until(floating_error_visible, timeout=15),
+                  f'{filename} shows the promoted floating-point warning: {plain_lines(t.last_frame())}')
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, filename)
+
     (scope / 'arity.hpp').write_text('#define ONE(x) x\n')
     (scope / 'arity.cpp').write_text('#include "arity.hpp"\nint value = ONE(1, 345);\n')
     t = Tui(ycxx, scope, env, 'arity.cpp', size=(44, 230))
@@ -369,24 +403,57 @@ def main(ycxx):
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the preprocessing error returns its status and restores the terminal')
 
-    (scope / 'budget.cpp').write_text(POLICY_BUDGET)
-    t = Tui(ycxx, scope, env, 'budget.cpp', size=(45, 205),
-            options=('-fcheck-policies', '-I', str(POLICIES_INCLUDE)))
-    check(t.read_until(lambda o: b'the build has ended' in o), 'the policy failure ends the build')
-    t.send(b'x')
+    for source, headline, location, evidence, help_text in (
+        (POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10',
+         ('8 |   return send(n);', 'budget.cpp:7:3: note: this call may use the effect up to 1 time'),
+         'reduce the effect uses'),
+        (POLICY_BUDGET_LOOP, 'cannot establish a finite usage bound', 'budget.cpp:7:19',
+         ('7 |   while (n-- > 0) send(n);',), 'including calls in loops'),
+    ):
+        (scope / 'budget.cpp').write_text(source)
+        t = Tui(ycxx, scope, env, 'budget.cpp', size=(45, 240),
+                options=('-fcheck-policies', '-I', str(POLICIES_INCLUDE)))
+        check(t.read_until(lambda o: b'the build has ended' in o), 'the policy failure ends the build')
+        t.send(b'x')
 
-    def budget_is_visible(out):
-        frame = Tui.frame_of(out)
-        return (any('\x1b[1;31m' in line and 'allows at most 1 use' in line for line in frame)
-                and any('\x1b[1;36m' in line and 'limit comes from this effect contract' in line for line in frame)
-                and any('\x1b[1;32m' in line and 'reduce the effect uses' in line for line in frame))
+        def budget_is_visible(out):
+            panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            details = ' '.join(line.strip() for line in plain_lines(panes))
+            return ('allows at most 1 use' in details and headline in details
+                    and all(label in details for label in evidence)
+                    and any('\x1b[1;31m' in line and location in line for line in panes)
+                    and any('\x1b[1;31m' in line and '^~~~~~~' in line for line in panes)
+                    and any('\x1b[1;36m' in line and 'limit comes from this effect contract' in line for line in panes)
+                    and any('\x1b[1;32m' in line and help_text in line for line in panes))
 
-    check(t.read_until(budget_is_visible, timeout=15),
-          f'policy budget shows the error, contract and help in color: {plain_lines(t.last_frame())}')
-    t.send(b'q')
-    status, cooked = t.wait()
-    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
-          'the policy failure returns the compile error and restores the terminal')
+        check(t.read_until(budget_is_visible, timeout=15),
+              f'policy budget shows the error, contract and help in color: {plain_lines(t.last_frame())}')
+        t.send(b'q')
+        status, cooked = t.wait()
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              'the policy failure returns the compile error and restores the terminal')
+
+    for text, construct, statement in OWNERSHIP_CONTROL_CASES:
+        (scope / 'ownership-control.cpp').write_text(ownership_control_source(statement))
+        t = Tui(ycxx, scope, env, 'ownership-control.cpp', size=(44, 240), options=OWNERSHIP_CONTROL_FLAGS)
+        check(t.read_until(lambda o: b'the build has ended' in o), f'ownership verification stops at {construct}')
+        t.send(b'x')
+
+        def control_error_is_visible(out):
+            panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            details = ' '.join(line.strip() for line in plain_lines(panes))
+            marker = '^' + '~' * (len(text) - 1)
+            return (f'ownership checking cannot verify resource lifetimes across {construct}' in details
+                    and any('\x1b[1;31m' in line and marker in line for line in panes)
+                    and any('\x1b[1;36m' in line and "affine resource 'p'" in line for line in panes)
+                    and any('\x1b[1;32m' in line and 'help' in line for line in panes))
+
+        check(t.read_until(control_error_is_visible, timeout=15),
+              f'ownership trace shows the control flow and live owner in color: {plain_lines(t.last_frame())}')
+        t.send(b'q')
+        status, cooked = t.wait()
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              'the ownership failure returns the compile error and restores the terminal')
 
     (scope / 'blocked.d').mkdir()
     prior_object = (scope / 'a.o').read_bytes()

@@ -1,3 +1,5 @@
+// CHECKS: a-chosen c-assign
+#include "../../coverage-checks.h"
 // #297: a pack-index-specifier whose index is a value-dependent expression other than a lone
 // template parameter, in a declaration's type ([dcl.type.pack.index], [temp.dep.constexpr]):
 // `Ts...[J::value]` and `Ts...[idx<J>]` in a return type, a default template argument and a
@@ -38,7 +40,9 @@ struct Throwing {
   Throwing& operator=(int) { return *this; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   static_assert(__is_same(decltype(by_member(ic<1>{}, list<char, long>{}))::first, long));
   static_assert(__is_same(decltype(by_member(ic<0>{}, list<char, long>{}))::first, char));
   static_assert(__is_same(decltype(by_variable('a', list<short, int>{}))::first, short));
@@ -46,11 +50,18 @@ int main() {
   static_assert(__is_same(decltype(Var<int, char>::pick<ic<1>>())::first, char));
   Var<char, long> a('x');
   Var<char, long> b(7L);
-  if (a.chosen != 0 || b.chosen != 1) return 1;
+  checks.fail_if("a-chosen", (a.chosen != 0 || b.chosen != 1) ? true : false);
   Var<int, Throwing> c;
   static_assert(noexcept(c.assign(1)));
   static_assert(!noexcept(c.assign<int, ic<1>>(1)));
-  if (c.assign(1) != 0) return 2;
+  checks.fail_if("c-assign", (c.assign(1) != 0) ? true : false);
   (void)by_member(ic<1>{}, list<char, long>{});
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

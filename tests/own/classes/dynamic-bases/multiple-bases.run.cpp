@@ -1,3 +1,6 @@
+// CHECKS: call-b call-a reinterpret-cast-pb static-cast-static-cast null-b-null static-cast-pb
+// CHECKS: call-z-220 call-z-210
+#include "../../coverage-checks.h"
 // #1154 [class.mi], [class.virtual], Itanium C++ ABI §2.4, §2.5.2: the first dynamic base is
 // primary and allocated first; the other dynamic bases have secondary tables, whose entries
 // adjust `this` to the final overrider's class. Virtual calls through every base, overriders of
@@ -24,29 +27,38 @@ int call_a(A* a) { return a ? a->a() : -1; }
 int call_z(Z& z) { return z.z(); }
 int call_y(Y& y) { return y.y(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   C c;
   M m;
   Q q;
-  if (call_b(c) != 3920 || c.b() != 39 || c.bb() != 20 || c.c() != 7) return 1;
-  if (call_a(&c) != 1 || call_a(&m) != 80) return 2;
+  checks.fail_if("call-b", (call_b(c) != 3920 || c.b() != 39 || c.bb() != 20 || c.c() != 7) ? true : false);
+  checks.fail_if("call-a", (call_a(&c) != 1 || call_a(&m) != 80) ? true : false);
   // B is at offset 16 in C, and A at 0 in M even though E is declared first.
   B* pb = &c;
-  if (reinterpret_cast<char*>(pb) - reinterpret_cast<char*>(&c) != 16) return 3;
-  if (static_cast<void*>(static_cast<A*>(&m)) != static_cast<void*>(&m)) return 4;
+  checks.fail_if("reinterpret-cast-pb", (reinterpret_cast<char*>(pb) - reinterpret_cast<char*>(&c) != 16) ? true : false);
+  checks.fail_if("static-cast-static-cast", (static_cast<void*>(static_cast<A*>(&m)) != static_cast<void*>(&m)) ? true : false);
   C* none = nullptr;
   B* null_b = none;
-  if (null_b != nullptr) return 5;
-  if (static_cast<C*>(pb) != &c) return 6;
+  checks.fail_if("null-b-null", (null_b != nullptr) ? true : false);
+  checks.fail_if("static-cast-pb", (static_cast<C*>(pb) != &c) ? true : false);
   // Q's z overrides through X's secondary Z table (two adjustments) and Y's in X's primary.
   X& qx = q;
-  if (call_z(q) != 220 || call_z(qx) != 220 || call_y(q) != 110 || qx.z() != 220) return 7;
+  checks.fail_if("call-z-220", (call_z(q) != 220 || call_z(qx) != 220 || call_y(q) != 110 || qx.z() != 220) ? true : false);
   X x;
-  if (call_z(x) != 210 || call_y(x) != 100) return 8;
+  checks.fail_if("call-z-210", (call_z(x) != 210 || call_y(x) != 100) ? true : false);
   {
     W w;
     V& v = w;
     (void)v;
   }
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

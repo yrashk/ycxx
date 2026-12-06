@@ -1,3 +1,5 @@
+// CHECKS: a-level b-level c-limit d-level d-retries
+#include "../coverage-checks.h"
 // δ s1 (#86): default member initializers, used when an aggregate initializer omits the member
 // and for default-initialized objects; one may use an earlier member ([class.mem.general],
 // [dcl.init.aggr], [class.base.init]).
@@ -9,16 +11,25 @@ struct Settings {
   bool on = true;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   Settings a = {1, 2};
-  if (a.level != 1 || a.retries != 2 || a.limit != 2 || !a.on) return 1;
+  checks.fail_if("a-level", (a.level != 1 || a.retries != 2 || a.limit != 2 || !a.on) ? true : false);
   Settings b{};
-  if (b.level != 5 || b.retries != 0 || b.limit != 10 || !b.on) return 2;
+  checks.fail_if("b-level", (b.level != 5 || b.retries != 0 || b.limit != 10 || !b.on) ? true : false);
   Settings c = {7, 1, 3, false};
-  if (c.limit != 3 || c.on) return 3;
+  checks.fail_if("c-limit", (c.limit != 3 || c.on) ? true : false);
   Settings d;  // default-initialized: the default member initializers still apply
-  if (d.level != 5 || d.limit != 10 || !d.on) return 4;
+  checks.fail_if("d-level", (d.level != 5 || d.limit != 10 || !d.on) ? true : false);
   d.retries = 4;
-  if (d.retries != 4) return 5;
+  checks.fail_if("d-retries", (d.retries != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

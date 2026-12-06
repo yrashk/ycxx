@@ -1,3 +1,5 @@
+// CHECKS: g-value-5 g-value-6 by-value sum
+#include "../coverage-checks.h"
 // θ step 1 (#279), spec-only: a `decltype(auto)` return type is decltype of the returned expression: an
 // id-expression gives its declared type, a parenthesized lvalue an lvalue reference, a call its
 // return type ([dcl.type.auto.deduct], [dcl.type.decltype], [stmt.return]).
@@ -16,12 +18,21 @@ static_assert(same<decltype(by_ref()), int&>::value);
 static_assert(same<decltype(forward_ref()), int&>::value);
 static_assert(same<decltype(sum()), int>::value);
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   by_ref() = 5;
-  if (g != 5) return 1;
+  checks.fail_if("g-value-5", (g != 5) ? true : false);
   forward_ref() = 6;
-  if (g != 6) return 2;
-  if (by_value() != 6) return 3;
-  if (sum() != 7) return 4;
+  checks.fail_if("g-value-6", (g != 6) ? true : false);
+  checks.fail_if("by-value", (by_value() != 6) ? true : false);
+  checks.fail_if("sum", (sum() != 7) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

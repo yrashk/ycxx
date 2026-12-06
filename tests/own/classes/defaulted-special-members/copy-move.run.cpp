@@ -1,3 +1,6 @@
+// CHECKS: v-a take-1111 x-b-value-4 x-text-2 take-2222 x-b-value-0 r-value a-b-value take-4444
+// CHECKS: h-kind n-c-v d-n-v-11 d-n-v-21 e2-how hn-m-v cq-m-v va-v s-v-6 s-v-8
+#include "../../coverage-checks.h"
 // #157 [dcl.fct.def.default], [class.copy.ctor]/14, [class.copy.assign]/12: defaulted copy and move
 // constructors and assignment operators use each subobject's own operation, in order.
 // EXIT: 0
@@ -154,73 +157,84 @@ struct HasVolatile {
   HasVolatile& operator=(const HasVolatile&) = default;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<19>;
+
+static int exercise(Coverage& checks) {
   Trivial t(3);
   Trivial u(t);
   Trivial v(static_cast<Trivial&&>(t));
   u = v;
   u.b[2] = 9;
   v = static_cast<Trivial&&>(u);
-  if (v.a != 3 || v.b[0] != 3 || v.b[2] != 9) return 1;
+  checks.fail_if("v-a", (v.a != 3 || v.b[0] != 3 || v.b[2] != 9) ? true : false);
 
   int target = 7;
   Whole w(4, target);
   Whole x(w);
-  if (take() != 1111) return 2;
-  if (x.b.value != 4 || x.p.value != 5 || x.pair[0].value != 6 || x.pair[1].value != 7) return 3;
-  if (x.text[2] != 'c' || &x.ref != &target) return 4;
+  checks.fail_if("take-1111", (take() != 1111) ? true : false);
+  checks.fail_if("x-b-value-4", (x.b.value != 4 || x.p.value != 5 || x.pair[0].value != 6 || x.pair[1].value != 7) ? true : false);
+  checks.fail_if("x-text-2", (x.text[2] != 'c' || &x.ref != &target) ? true : false);
   Whole y(static_cast<Whole&&>(x));
-  if (take() != 2222) return 5;
-  if (x.b.value != 0 || x.pair[1].value != 0 || y.b.value != 4 || y.pair[1].value != 7 || &y.ref != &target) return 6;
+  checks.fail_if("take-2222", (take() != 2222) ? true : false);
+  checks.fail_if("x-b-value-0", (x.b.value != 0 || x.pair[1].value != 0 || y.b.value != 4 || y.pair[1].value != 7 || &y.ref != &target) ? true : false);
 
   Assigned a(10), b(20);
   Assigned& r = (a = b);
-  if (&r != &a || take() != 3333) return 7;
-  if (a.b.value != 20 || a.pair[1].value != 23 || a.numbers[2] != 20 || a.numbers[1] != 2) return 8;
+  checks.fail_if("r-value", (&r != &a || take() != 3333) ? true : false);
+  checks.fail_if("a-b-value", (a.b.value != 20 || a.pair[1].value != 23 || a.numbers[2] != 20 || a.numbers[1] != 2) ? true : false);
   a = static_cast<Assigned&&>(b);
-  if (take() != 4444 || b.b.value != 0 || b.pair[0].value != 0 || a.pair[0].value != 22) return 9;
+  checks.fail_if("take-4444", (take() != 4444 || b.b.value != 0 || b.pair[0].value != 0 || a.pair[0].value != 22) ? true : false);
 
   FromGreedy g;
   FromGreedy h(g);
   FromGreedy i(static_cast<FromGreedy&&>(g));
-  if (h.kind != 1 || i.kind != 2) return 10;
+  checks.fail_if("h-kind", (h.kind != 1 || i.kind != 2) ? true : false);
 
   Mover m(5);
   Mover n(static_cast<Mover&&>(m));
-  if (n.c.v != 105 || m.c.v != 5) return 11;
+  checks.fail_if("n-c-v", (n.c.v != 105 || m.c.v != 5) ? true : false);
 
   Copied c(1);
   Copied d(static_cast<Copied&&>(c));
-  if (d.n.v != 11) return 12;
+  checks.fail_if("d-n-v-11", (d.n.v != 11) ? true : false);
   d = static_cast<Copied&&>(c);
-  if (d.n.v != 21) return 13;
+  checks.fail_if("d-n-v-21", (d.n.v != 21) ? true : false);
 
   Both e;
   const Both f;
   Both e2(e), f2(f);
-  if (e2.how != 0 || f2.how != 1) return 14;
+  checks.fail_if("e2-how", (e2.how != 0 || f2.how != 1) ? true : false);
 
   HoldsMoved hm(4);
   HoldsMoved hn(static_cast<HoldsMoved&&>(hm));
   Moved mm = make_moved(7);
-  if (hn.m.v != 4 || mm.v != 7) return 17;
+  checks.fail_if("hn-m-v", (hn.m.v != 4 || mm.v != 7) ? true : false);
 
   ConstPart cp;
   ConstPart cq(static_cast<ConstPart&&>(cp));
   ConstMovedPart cr;
   ConstMovedPart cs(static_cast<ConstMovedPart&&>(cr));
-  if (cq.m.v != 11 || cs.m.v != 1) return 19;
+  checks.fail_if("cq-m-v", (cq.m.v != 11 || cs.m.v != 1) ? true : false);
 
   VolatileScalar va{1}, vb{2};
   va = vb;
   HasVolatile ha{{3}, {'a', 'b', 'c'}}, hb{{4}, {'x', 'y', 'z'}};
   ha = hb;
-  if (va.v != 2 || ha.s.v != 4 || ha.text[2] != 'z') return 18;
+  checks.fail_if("va-v", (va.v != 2 || ha.s.v != 4 || ha.text[2] != 'z') ? true : false);
 
   Qualified q{6}, s{0};
   s = q;
-  if (s.v != 6) return 15;
+  checks.fail_if("s-v-6", (s.v != 6) ? true : false);
   q.v = 8;
   s = static_cast<Qualified&&>(q);
-  return s.v == 8 ? 0 : 16;
+  const int final_status = s.v == 8 ? 0 : 16;
+  checks.check("s-v-8", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: decltype-r peer-check
+#include "../coverage-checks.h"
 // #1775: an unqualified static data member of the current instantiation whose value is dependent
 // ([temp.dep.constexpr]/2.3), as a template argument or an operator's operand: in a data member's
 // type (libycxx `ranges::subrange::__size_`, `ycxx/core/ranges_subrange.hpp`) and in a member
@@ -27,11 +29,22 @@ static_assert(__is_same(decltype(sub<int>::m), sz<unsigned long, true>));
 static_assert(__is_same(decltype(sub<char>::m3), sz<unsigned long, true>));
 static_assert(__is_same(decltype(sub<char>::f()), sz<int, false>));
 int peer_check();
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   auto r = cw<3>{}.add(D{});
   auto e = cw<4>{}.equal(D{});
   sub<int> s;
   sub<char> c;
-  if (decltype(r)::value != 7 || !e.value || s.m.v + s.m2.v + c.m3.v != 3 || sub<int>::f().v != 1) return 1;
-  return peer_check();
+  checks.fail_if("decltype-r", (decltype(r)::value != 7 || !e.value || s.m.v + s.m2.v + c.m3.v != 3 || sub<int>::f().v != 1) ? true : false);
+  const int final_status = peer_check();
+  checks.check("peer-check", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

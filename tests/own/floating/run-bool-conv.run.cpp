@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: scalar-truth loop-condition
 // [conv.bool], [stmt.if], [expr.log.not]: at run time, a floating condition is false only for zero
 // of either sign; a NaN, a subnormal and an infinity are true.
 // STDOUT: 0 0 1 1 1 1

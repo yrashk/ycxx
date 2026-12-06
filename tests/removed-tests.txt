@@ -11,6 +11,7 @@ tests/draft/cpp/cpp.module-5.accept.cpp #2417 The phase-four replacement checks 
 tests/draft/cpp/cpp.replace.general-1.accept.cpp #78 The draft specifies four invalid redefinitions, now checked in a reject test.
 tests/draft/dcl/dcl.fct.def.coroutine-2.accept.cpp #2427 Replaced with a run test that checks the original generator output and the result of an observed frame allocation failure.
 tests/draft/expr/expr.call-4.accept.cpp #2580 Replaced by expr.call-4.run.cpp, which checks the same string equality after executing the chained calls.
+tests/draft/expr/expr.mptr.oper-1.accept.cpp #2324 Replaced by the executable member call and receiver check for the same pinned example.
 tests/draft/expr/expr.prim.lambda.capture-13.accept.cpp #350 Replaced by expr.prim.lambda.capture-13.run.cpp, which instantiates both captures and checks the observed values.
 tests/draft/expr/expr.prim.lambda.capture-5.accept.cpp #2375 Replaced by expr.prim.lambda.capture-5.run.cpp, which checks the entered branch and both ways of discarding it.
 tests/draft/over/over.match.best.general-5.accept.cpp #2580 Replaced by over.match.best.general-5.run.cpp, which observes that the written operator< wins over the rewritten candidate.
@@ -24,3 +25,4 @@ tests/own/builtins/trivially-copyable-replay-complete-unproved-member-variable.r
 tests/unit/pipeline/aarch64_linux/refused.cpp #400 It checked the refusal of namespace-scope destruction on AArch64 Linux, which now works; unit.aarch64_linux runs linux_exit_runtime/order.cpp in its place.
 tests/unit/pipeline/aarch64_linux/unwind_refused.cpp #1932 It checked the refusal of a call with a constructor's local pending, which landing pads now destroy; it became unwind_constructor.cpp, whose frame unit.aarch64_linux checks.
 tests/own/classes/defaulted-special-members/implicit-move.reject.cpp #244 It checked that ycxx refused an implicit move it could not define yet; the move is now defined, and implicit-move.run.cpp beside it passes.
+tests/own/coroutines/co-return.run.cpp #2712 Its initial promise, return value and final suspension checks now run and report separately in co-await.run.cpp, which also tests the await lifecycle.

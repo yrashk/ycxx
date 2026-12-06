@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: alternative-predicates open-result chained-conditions while-binding for-binding
 // P2688R6 §5.5 and the post "Pattern Matching for C++29": single-pattern tests and pattern
 // conditions in if, while and for, with && chains and else.
 // FLAGS: -fproposal=p2688r6

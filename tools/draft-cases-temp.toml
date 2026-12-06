@@ -423,6 +423,66 @@ fingerprint = "6084c7c8e8c951b7"
 reason = "Supply the declarations that the example's deduction calls refer to."
 prepend = "template<class> struct Array;\nstruct dcomplex;\ntemplate<class T> void sort(Array<T>&);\ntemplate<class U, class V> U convert(V);\n"
 
+["temp.deduct.general-8"]
+fingerprint = "163bb09c41fd62ff"
+reason = "Put the hard-error calls in functions and observe each substitution failure selecting the fallback."
+prepend = "struct Fallback {};\n"
+replace = [
+  {from = 'f(0);', to = 'void check_f() { f(0); }'},
+  {from = 'g(0);', to = 'void check_g() { g(0); }'},
+  {from = 'void h(...);', to = 'Fallback h(...);'},
+  {from = 'void i(...);', to = 'Fallback i(...);'},
+  {from = 'void j(...);', to = 'Fallback j(...);'},
+  {from = 'h(0);', to = 'static_assert(__is_same(decltype(h(0)), Fallback));'},
+  {from = 'i(0);', to = 'static_assert(__is_same(decltype(i(0)), Fallback));'},
+  {from = 'j(0);', to = 'static_assert(__is_same(decltype(j(0)), Fallback));'},
+]
+errors = [4, 8]
+xfail = "#2349: Lambda body errors during deduction and lambdas in non-type template parameter defaults."
+
+["temp.deduct.call-1"]
+fingerprint = "4c480b8a463fb4a5"
+reason = "Make the deduction calls valid statements and check the deduced types and array extents."
+prepend = '''
+template<class T, int N> struct Deduced {};
+template<int M, int N> struct Bounds {};
+'''
+replace = [
+  {from = 'void f(std::initializer_list<T>);', to = 'Deduced<T, 0> f(std::initializer_list<T>);'},
+  {from = 'f({1,2,3});', to = 'Deduced<int, 0> list_type = f({1,2,3});'},
+  {from = 'f({1,"asdf"});', to = 'void check_list_conflict() { f({1,"asdf"}); }'},
+  {from = 'g({1,2,3});', to = 'void check_non_deduced_list() { g({1,2,3}); }'},
+  {from = 'void h(T const(&)[N]);', to = 'Deduced<T, N> h(T const(&)[N]);'},
+  {from = 'h({1,2,3});', to = 'Deduced<int, 3> array_type = h({1,2,3});'},
+  {from = 'void j(T const(&)[3]);', to = 'Deduced<T, 3> j(T const(&)[3]);'},
+  {from = 'j({42});', to = 'Deduced<int, 3> fixed_array_type = j({42});'},
+  {from = 'void k(Aggr const(&)[N]);', to = 'Deduced<Aggr, N> k(Aggr const(&)[N]);'},
+  {from = 'k({1,2,3});', to = 'void check_aggregate_conflict() { k({1,2,3}); }'},
+  {from = 'k({{1},{2},{3}});', to = 'Deduced<Aggr, 3> aggregate_array_type = k({{1},{2},{3}});'},
+  {from = 'void m(int const(&)[M][N]);', to = 'Bounds<M, N> m(int const(&)[M][N]);'},
+  {from = 'm({{1,2},{3,4}});', to = 'Bounds<2, 2> matrix_type = m({{1,2},{3,4}});'},
+  {from = 'void n(T const(&)[N], T);', to = 'Deduced<T, N> n(T const(&)[N], T);'},
+  {from = 'n({{1},{2},{3}},Aggr());', to = 'Deduced<Aggr, 3> second_argument_type = n({{1},{2},{3}},Aggr());'},
+  {from = 'void o(T (* const (&)[N])(T)) { }', to = 'Deduced<T, N> o(T (* const (&)[N])(T));'},
+  {from = 'o({ &f1, &f4 });', to = 'Deduced<int, 2> function_pointer_array_type = o({ &f1, &f4 });'},
+  {from = 'o({ &f1, static_cast<char(*)(char)>(&f4) });', to = 'void check_pointer_conflict() { o({ &f1, static_cast<char(*)(char)>(&f4) }); }'},
+]
+xfail = "#231: Deduction and conversion of braced lists for reference-to-array parameters."
+
+["temp.deduct.type-3"]
+fingerprint = "5500b5044d2a1e6a"
+reason = "Compile each of the five distinct deduction scenarios in its own translation unit."
+parts = [
+  {blocks = [1]},
+  {blocks = [2]},
+  {blocks = [3], prepend = "template<bool E> struct Deduced {};\n", replace = [
+    {from = "void f1(void (*)() noexcept(E));", to = "Deduced<E> f1(void (*)() noexcept(E));"},
+    {from = "f1(g1);", to = "Deduced<false> throwing_type = f1(g1);"},
+    {from = "f1(g2);", to = "Deduced<true> non_throwing_type = f1(g2);"},
+  ]},
+  {blocks = [4]},
+  {blocks = [5]},
+]
 ["temp.deduct.general-2"]
 fingerprint = "20bd37ef7f450999"
 reason = "Substitute the written function type, check its adjusted pointer type, and invoke the callback."
@@ -565,3 +625,8 @@ replace = [
   {from = "f() requires true;", to = "f() requires true {}"},
 ]
 append = "\nA<int> instance;\n"
+
+["temp.inst-9"]
+fingerprint = "4fd59f07cfa13dd7"
+reason = "Check the diagnostic in the default argument that the final call instantiates."
+errors = [1]

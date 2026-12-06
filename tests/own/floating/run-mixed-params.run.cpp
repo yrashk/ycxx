@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: formatted-mixed-parameters mixed-param-values
 // [expr.call], [dcl.fct]: integer and floating parameters interleaved, more of each than the
 // eight registers of its kind, so both kinds spill to the stack in their own order.
 // STDOUT: i=123456789 d=0.987654321

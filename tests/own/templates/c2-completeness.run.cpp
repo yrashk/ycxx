@@ -1,3 +1,6 @@
+// CHECKS: incomplete-pointer pointer-to-incomplete-pointer independent-incomplete-specialization
+// CHECKS: default-null-pointer complete-specialization-access
+#include "../coverage-checks.h"
 // ζ c2 (#88): a class template specialization is implicitly instantiated only when a completely
 // defined type is needed. Pointers to Bad<int>, whose member declaration would be ill-formed for
 // int, and a function declaration with a Bad<long>& parameter never instantiate it; a template
@@ -27,16 +30,25 @@ struct Later {
 
 int read(Later<int>* p) { return p->v; }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   Bad<int>* p = nullptr;
-  if (p != nullptr) return 1;
+  checks.fail_if("incomplete-pointer", (p != nullptr) ? true : false);
   Bad<int>** pp = &p;
-  if (*pp != nullptr) return 5;
+  checks.fail_if("pointer-to-incomplete-pointer", (*pp != nullptr) ? true : false);
   Bad<char>* q = nullptr;
-  if (q != nullptr) return 2;
-  if (global != nullptr) return 3;
+  checks.fail_if("independent-incomplete-specialization", (q != nullptr) ? true : false);
+  checks.fail_if("default-null-pointer", (global != nullptr) ? true : false);
   Later<int> l{7};
   global = &l;
-  if (read(global) != 7) return 4;
+  checks.fail_if("complete-specialization-access", (read(global) != 7) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

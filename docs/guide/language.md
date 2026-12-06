@@ -27,6 +27,12 @@ On macOS, comparisons and conditional expressions involving object pointers and 
 combine the pointee qualifiers. One with an unscoped enumeration and an integer promotes the
 enumeration. [#1833](https://github.com/yrashk/ycxx/issues/1833)
 
+The C++23 optional `std::float32_t` and `std::float64_t` types are available in spec and GCC
+compatibility modes. Include `<stdfloat>` for the aliases, or use `f32` and `f64` literals. These
+types work in constant expressions, arithmetic, explicit conversions and ordinary function calls.
+Their formats are binary32 and binary64. Each has its own type identity for overload resolution.
+[#351](https://github.com/yrashk/ycxx/issues/351)
+
 ## Statements
 
 On macOS, statements include:
@@ -47,6 +53,9 @@ The facts in this section apply on macOS.
 ### Functions and default arguments
 
 Functions support default arguments, recursion, operator overloading and calls through pointers.
+
+An out-of-class definition of an ordinary member function can add defaults. Calls after
+that definition see the added defaults together with the ones declared in the class.
 
 Default arguments that depend on template parameters are instantiated only when a call uses
 them. This holds for function templates, member function templates, and members and

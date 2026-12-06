@@ -1,3 +1,5 @@
+// CHECKS: n-early c-value n-operator c-value-0 k-value
+#include "../coverage-checks.h"
 // #1178, [class.friend]/6, [namespace.memdef]/3: hidden friends declared in a class and defined
 // later at namespace scope; ordinary and qualified lookup find them only from there on.
 // EXIT: 0
@@ -34,14 +36,26 @@ constexpr int operator*(C c) { return c.v; }
 constexpr int folded() { n::C c(1); return *++c; }
 static_assert(folded() == 2);
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
     n::C c(1);
-    if (n::early(c) != 13) return 1;
-    if (!c) return 2;
-    if (n::operator~(c) != 13) return 3;
+    checks.fail_if("n-early", (n::early(c) != 13) ? true : false);
+    if (checks.fail_if("c-value", (!c) ? true : false))
+      return 2;
+    checks.fail_if("n-operator", (n::operator~(c) != 13) ? true : false);
     c ^= n::C(8);
-    if (*c != 0 || !!c) return 4;
+    checks.fail_if("c-value-0", (*c != 0 || !!c) ? true : false);
     n::C::Kind k = n::C::none;
     k |= n::C::some;
-    return k == n::C::some ? 0 : 5;
+    const int final_status = k == n::C::some ? 0 : 5;
+    checks.check("k-value", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

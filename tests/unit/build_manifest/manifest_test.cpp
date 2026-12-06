@@ -84,21 +84,48 @@ void capability_bindings() {
 }
 
 void diagnostics() {
-  const auto other_name = parse_manifest("a \"pkg\" {}\nb \"pkg\" {}");
-  check(!other_name && other_name.error().location.line == 2 &&
-            other_name.error().location.column == 3 &&
-            other_name.error().message.contains("duplicate target"),
-        "duplicate target names diagnosed at second declaration");
-  const auto duplicate = parse_manifest("a \"pkg\" {\n  sources = []\n  sources = []\n}");
-  check(!duplicate && duplicate.error().location.line == 3 &&
-            duplicate.error().location.column == 3 &&
-            duplicate.error().message.contains("duplicate field"),
-        "duplicate fields diagnosed at the later key");
-  const auto escape = parse_manifest(R"(a "pkg" { sources = glob("../*.cc") })");
-  check(!escape && escape.error().message.contains("relative paths"),
+  constexpr std::string_view repeated_target = "a \"pkg\" {}\nb \"pkg\" {}";
+  const auto other_name = parse_manifest(repeated_target);
+  check(!other_name && other_name.error().range.location.line == 2 &&
+            other_name.error().range.location.column == 3 &&
+            other_name.error().message.contains("duplicate target") &&
+            other_name.error().range.first == repeated_target.rfind("\"pkg\"") &&
+            other_name.error().note && other_name.error().note->range.first == repeated_target.find("\"pkg\""),
+        "duplicate target names point to both written names");
+  constexpr std::string_view repeated_field = "a \"pkg\" {\n  sources = []\n  \"sources\" = []\n}";
+  const auto duplicate = parse_manifest(repeated_field);
+  check(!duplicate && duplicate.error().range.location.line == 3 &&
+            duplicate.error().range.location.column == 3 &&
+            duplicate.error().message.contains("duplicate field") &&
+            duplicate.error().range.first == repeated_field.find("\"sources\"") &&
+            duplicate.error().range.end - duplicate.error().range.first == std::string_view{"\"sources\""}.size() &&
+            duplicate.error().note && duplicate.error().note->range.first == repeated_field.find("sources"),
+        "duplicate fields point to both written keys, including quotation marks");
+  constexpr std::string_view invalid_escape = R"(a "pkg" { sources = ["file\q.cpp"] })";
+  const auto escaped = parse_manifest(invalid_escape);
+  check(!escaped && escaped.error().message == "invalid string escape" &&
+            escaped.error().range.first == invalid_escape.find(R"(\q)") &&
+            escaped.error().range.end == escaped.error().range.first + 2 && escaped.error().help.contains(R"(\\)"),
+        "the invalid escape marks two bytes and lists supported escapes");
+  const auto parent_glob = parse_manifest(R"(a "pkg" { sources = glob("../*.cc") })");
+  check(!parent_glob && parent_glob.error().message.contains("relative paths"),
         "glob cannot enumerate above manifest directory");
-  const auto truncated = parse_manifest(R"(cpp.library "pkg" { sources = ["a")");
-  check(!truncated, "truncated list errors");
+  for (const std::string_view unclosed_list : {R"(cpp.library "pkg" { sources = ["a")",
+                                              R"(cpp.library "pkg" { sources = ["a",)",
+                                              R"(cpp.library "pkg" { sources = [)"}) {
+    const auto truncated = parse_manifest(unclosed_list);
+    check(!truncated && truncated.error().message == "expected ']'" &&
+              truncated.error().range.first == unclosed_list.size() &&
+              truncated.error().range.end == unclosed_list.size() && truncated.error().note &&
+              truncated.error().note->range.first == unclosed_list.find('['),
+          "truncated list points to EOF and the written opening delimiter");
+  }
+  constexpr std::string_view plugin_typo = R"(use plguin("rules") as r)";
+  const auto bad_import = parse_manifest(plugin_typo);
+  check(!bad_import && bad_import.error().message == "expected plugin import" &&
+            plugin_typo.substr(bad_import.error().range.first,
+                               bad_import.error().range.end - bad_import.error().range.first) == "plguin",
+        "the mistaken keyword carries its written range");
 }
 
 void glob_observations() {

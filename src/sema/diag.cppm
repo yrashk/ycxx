@@ -86,9 +86,9 @@ enum class Diag : std::uint32_t {
   not_supported [[=message{Severity::error, "'{0:k}' is not supported yet"}]],
   not_supported_name [[=message{Severity::error, "'{0:n}' is not supported yet"}]],
   extended_float_not_supported [[=message{Severity::error, "extended floating-point types are not supported yet"}]],
-  float_literal_out_of_range [[=message{Severity::warning, "floating-point literal is out of the range of its type; it is infinity"}]],
-  float_literal_underflow_gcc [[=message{Severity::warning, "floating constant truncated to zero", lex::Warning::overflow}]],
-  float_literal_underflow_clang [[=message{Severity::warning, "floating-point literal is too small for type '{0:t}' and rounds to zero", lex::Warning::literal_range}]],
+  float_literal_out_of_range [[=message{Severity::warning, "floating-point literal overflows '{0:t}' and becomes infinity"}]],
+  float_literal_underflow_gcc [[=message{Severity::warning, "floating-point literal is too small for '{0:t}' and rounds to zero", lex::Warning::overflow}]],
+  float_literal_underflow_clang [[=message{Severity::warning, "floating-point literal is too small for '{0:t}' and rounds to zero", lex::Warning::literal_range}]],
   extraneous_template_head [[=message{Severity::error, "extraneous template parameter list: only a member template of a class template is declared after two"}]],
   // [dcl.spec], [dcl.type]
   duplicate_specifier [[=message{Severity::error, "duplicate '{0:k}'"}]],
@@ -357,6 +357,7 @@ enum class Diag : std::uint32_t {
   bind_to_lvalue [[=message{Severity::error, "an rvalue reference to '{0:t}' cannot bind to an lvalue"}]],
   bind_to_rvalue [[=message{Severity::error, "a non-const lvalue reference to '{0:t}' cannot bind to a temporary"}]],
   reference_member_temporary [[=message{Severity::error, "a reference member cannot bind to a temporary in a constructor"}]],
+  return_reference_temporary [[=message{Severity::error, "a returned reference cannot bind to a temporary expression"}]],
   bind_drops_qualifiers [[=message{Severity::error, "binding a reference to '{1:t}' to a value of type '{0:t}' drops qualifiers"}]],
   overload_address [[=message{Severity::error, "the address of the overloaded function '{0:n}' needs a target type"}]],
   immediate_address [[=message{Severity::error, "the address of immediate function '{0:n}' is outside an immediate invocation or context"}]],
@@ -365,6 +366,8 @@ enum class Diag : std::uint32_t {
   ambiguous_name [[=message{Severity::error, "reference to '{0:n}' is ambiguous"}]],
   no_namespace_member [[=message{Severity::error, "no member named '{0:n}' in the namespace"}]],
   no_friend_match [[=message{Severity::error, "friend declaration of '{0:n}' matches no earlier declaration"}]],
+  friend_template_exception_specification [[=message{Severity::error, "friend declaration of '{0:n}' has a different exception specification"}]],
+  inline_friend_requires_prior [[=message{Severity::error, "an inline friend declaration of '{0:n}' requires a prior inline declaration or a definition"}]],
   not_a_namespace [[=message{Severity::error, "'{0:n}' is not a namespace or class"}]],
   static_outside_class [[=message{Severity::error, "'static' can only be specified inside the class definition"}]],
   static_constructor [[=message{Severity::error, "a constructor cannot be 'static'"}]],
@@ -606,6 +609,14 @@ enum class Diag : std::uint32_t {
   instantiated_here [[=message{Severity::error, "instantiation of '{0:n}' required here"}]],
   instantiation_sites_omitted [[=message{Severity::error, "{0} intermediate instantiation sites omitted"}]],
   constant_failure_location [[=message{Severity::error, "constant evaluation failed here"}]],
+
+  // [dcl.attr.unused]
+  unused_label [[=message{Severity::warning, "unused label '{0:n}'", lex::Warning::unused_label}]],
+  unused_local [[=message{Severity::warning, "unused variable '{0:n}'", lex::Warning::unused_variable}]],
+
+  // Help attached to the floating-point range warnings.
+  float_overflow_help [[=message{Severity::error, "use a smaller magnitude, or express infinity explicitly if that is your intended value"}]],
+  float_underflow_help [[=message{Severity::error, "use a larger magnitude if the value must stay nonzero, or spell zero directly if that is what you intend"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
@@ -616,6 +627,9 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
+    case Diag::float_literal_out_of_range: return {"literal.float_overflow", "lex.fcon"};
+    case Diag::float_literal_underflow_gcc:
+    case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};
     case Diag::bit_field_excess_width:
     case Diag::bit_field_truncated_width: return {"sema.bit_field_excess_width", "class.bit"};
     case Diag::expected_token:
@@ -670,6 +684,13 @@ constexpr message message_of(Diag d) {
     if (d == [:e:]) m = std::meta::extract<message>(std::meta::annotations_of_with_type(e, ^^message)[0]);
   }
   return m;
+}
+
+inline bool no_errors(std::span<const engine::Diagnostic> diagnostics) {
+  return std::ranges::none_of(diagnostics, [](const engine::Diagnostic& d) {
+    const auto kind = sema_diag_of(d.id);
+    return !kind || message_of(*kind).severity == Severity::error;
+  });
 }
 
 // Whether a diagnostic is a limit of ycxx's rather than of the program: something not supported

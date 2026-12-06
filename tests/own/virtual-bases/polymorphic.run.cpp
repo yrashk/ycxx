@@ -1,3 +1,5 @@
+// CHECKS: expect-11 call-f a-a expect-85 expect-3 expect-43
+#include "../coverage-checks.h"
 // #1780 [class.virtual], [class.cdtor], Itanium C++ ABI §2.5.3, §5.1.4.2: overriders reached
 // through a virtual base. A call through the virtual base's table goes through a virtual thunk,
 // which reads its vcall offset. During construction and destruction of a base, its own overriders
@@ -47,20 +49,29 @@ int call_g(A& a) { return a.g(); }
 int through_b(B& b) { return b.f() * 10 + b.g(); }
 int through_c(C& c) { return c.f() * 10 + c.g(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   int r = 0;
   {
     D d;
-    if (expect(11, 33, 54, 79)) r |= 1;
-    if (call_f(d) != 5 || call_g(d) != 4 || through_b(d) != 54 || through_c(d) != 54) r |= 2;
+    if (checks.fail_if("expect-11", bool(expect(11, 33, 54, 79)))) r |= 1;
+    if (checks.fail_if("call-f", bool(call_f(d) != 5 || call_g(d) != 4 || through_b(d) != 54 || through_c(d) != 54))) r |= 2;
     A& a = d;
-    if (a.a != 1) r |= 4;
+    if (checks.fail_if("a-a", bool(a.a != 1))) r |= 4;
   }
-  if (expect(85, 64, 43, 21)) r |= 8;
+  if (checks.fail_if("expect-85", bool(expect(85, 64, 43, 21)))) r |= 8;
   {
     B b;
-    if (expect(11, 33) || call_f(b) != 3 || call_g(b) != 2 || through_b(b) != 32) r |= 16;
+    if (checks.fail_if("expect-3", bool(expect(11, 33) || call_f(b) != 3 || call_g(b) != 2 || through_b(b) != 32))) r |= 16;
   }
-  if (expect(43, 21)) r |= 32;
+  if (checks.fail_if("expect-43", bool(expect(43, 21)))) r |= 32;
   return r;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

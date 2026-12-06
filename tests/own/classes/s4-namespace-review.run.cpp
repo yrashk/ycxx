@@ -1,3 +1,5 @@
+// CHECKS: n2-f f-result-1 f-result-12 v-value-1 v-value-2 q-y s-main c1-cvar h-result
+#include "../coverage-checks.h"
 // δ s4 (#86), from the namespaces' review: a block using-directive's names appear in the
 // namespace enclosing both it and the nominated one ([namespace.udir]/2); using-directives and
 // using-declarations of one block make one overload set ([over.match]); a block's
@@ -21,28 +23,37 @@ extern "C" int cvar = 5;
 namespace T { struct Box { int v; }; }
 int h(T::Box* b) { return b->v; }
 
-int main() {
-  if (N2::f() != 2) return 1;
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("n2-f", (N2::f() != 2) ? true : false);
   {
     using A::f;
     using B::f;
-    if (f(1) != 1 || f(1L) != 2) return 2;
+    checks.fail_if("f-result-1", (f(1) != 1 || f(1L) != 2) ? true : false);
   }
   {
     using namespace A;
     using namespace B;
-    if (f(1) * 10 + f(1L) != 12) return 3;
+    checks.fail_if("f-result-12", (f(1) * 10 + f(1L) != 12) ? true : false);
   }
   int v = 2;
   {
     using A::v;
-    if (v != 1) return 4;
+    checks.fail_if("v-value-1", (v != 1) ? true : false);
   }
-  if (v != 2) return 5;
-  if (Q::y != 3 || R::y != 3) return 6;
-  if (S::main() != 7) return 7;
-  if (C1::cvar + C2::cvar != 10) return 8;
+  checks.fail_if("v-value-2", (v != 2) ? true : false);
+  checks.fail_if("q-y", (Q::y != 3 || R::y != 3) ? true : false);
+  checks.fail_if("s-main", (S::main() != 7) ? true : false);
+  checks.fail_if("c1-cvar", (C1::cvar + C2::cvar != 10) ? true : false);
   T::Box b{9};
-  if (h(&b) != 9) return 9;
+  checks.fail_if("h-result", (h(&b) != 9) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

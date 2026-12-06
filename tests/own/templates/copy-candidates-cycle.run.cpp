@@ -1,3 +1,5 @@
+// CHECKS: b-n copies m2-idx-n i2-idx-n from-m-n
+#include "../coverage-checks.h"
 // [temp.inst]/9, [class.copy.ctor]/10: copying `V<unsigned long>` with `V(const V&)` needs no
 // user-defined conversion, so the candidates `V(const M<unsigned long>&)` and
 // `V(const I<unsigned long>&)` cannot be selected and need not be instantiated. Here they must
@@ -39,18 +41,29 @@ template <class T> int copies(const V<unsigned long>& v) {
   return c.n;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   V<unsigned long> a;
   V<unsigned long> b(a);
-  if (b.n != 1) return 1;
-  if (copies<int>(b) != 2) return 2;
+  checks.fail_if("b-n", (b.n != 1) ? true : false);
+  checks.fail_if("copies", (copies<int>(b) != 2) ? true : false);
   M<int> m;
   M<int> m2(m);
-  if (m2.idx.n != 1) return 3;
+  checks.fail_if("m2-idx-n", (m2.idx.n != 1) ? true : false);
   I<char> i;
   I<char> i2 = i;
-  if (i2.idx.n != 1) return 4;
+  checks.fail_if("i2-idx-n", (i2.idx.n != 1) ? true : false);
   V<int> from_m{M<int>{}};
   V<int> from_i{I<int>{}};
-  return from_m.n == 100 && from_i.n == 200 ? 0 : 5;
+  const int final_status = from_m.n == 100 && from_i.n == 200 ? 0 : 5;
+  checks.check("from-m-n", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

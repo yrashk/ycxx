@@ -1,3 +1,5 @@
+// CHECKS: r-doubled rd-doubled p-doubled ti-tag tc-tag
+#include "../../coverage-checks.h"
 // #1153 [class.abstract]: pure virtual members of class templates, and their final overriders in
 // a template, an ordinary class and a partial or explicit specialization.
 // EXIT: 0
@@ -37,20 +39,31 @@ template <> struct Tag<char> {
   virtual int tag() { return 40; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   Square<int> s(3);
   Shape<int>& r = s;
-  if (r.doubled() != 18) return 1;
+  checks.fail_if("r-doubled", (r.doubled() != 18) ? true : false);
   Defaulted<int> dd;
   Shape<int>& rd = dd;
-  if (rd.doubled() != 10) return 5;
+  checks.fail_if("rd-doubled", (rd.doubled() != 10) ? true : false);
   Unit u;
   Shape<long>* p = &u;
-  if (p->doubled() != 2) return 2;
+  checks.fail_if("p-doubled", (p->doubled() != 2) ? true : false);
   Tag<int**> t;
   Tag<int>& ti = t;
-  if (ti.tag() != 2 || t.depth() != 102) return 3;
+  checks.fail_if("ti-tag", (ti.tag() != 2 || t.depth() != 102) ? true : false);
   Tag<char*> c;
   Tag<char>& tc = c;
-  return tc.tag() == 41 ? 0 : 4;
+  const int final_status = tc.tag() == 41 ? 0 : 4;
+  checks.check("tc-tag", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: c-bump-all c-n-10 c-snapshot c-n-1000
+#include "../coverage-checks.h"
 // θ step 3 (#281), spec-only: a generic lambda in a member function capturing `this` (explicitly, by `[=,
 // this]` and by `[&]`) or `*this` reaches the object's members from each specialization
 // ([expr.prim.lambda.capture], [expr.prim.lambda.closure], [expr.prim.this]).
@@ -20,11 +22,20 @@ struct Counter {
   }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   Counter c;
-  if (c.bumpAll() != 41) return 1;
-  if (c.n != 10) return 2;
-  if (c.snapshot() != 20) return 3;
-  if (c.n != 1000) return 4;
+  checks.fail_if("c-bump-all", (c.bumpAll() != 41) ? true : false);
+  checks.fail_if("c-n-10", (c.n != 10) ? true : false);
+  checks.fail_if("c-snapshot", (c.snapshot() != 20) ? true : false);
+  checks.fail_if("c-n-1000", (c.n != 1000) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

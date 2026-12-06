@@ -1,3 +1,5 @@
+// CHECKS: r-v r-get-21 r-get-3 m-get
+#include "../coverage-checks.h"
 // #356: an unqualified call with a dependent argument in a member's default argument is looked
 // up again at the point of instantiation: argument-dependent lookup finds a function declared
 // after the class template but before the use ([temp.dep.candidate], [basic.lookup.argdep],
@@ -23,12 +25,21 @@ struct Mark {};
 int read(Mark) { return 4; }
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   Reader<lib::Tag> r;
-  if (r.v != 42) return 1;
-  if (r.get() != 21) return 2;
-  if (r.get(3) != 3) return 3;
+  checks.fail_if("r-v", (r.v != 42) ? true : false);
+  checks.fail_if("r-get-21", (r.get() != 21) ? true : false);
+  checks.fail_if("r-get-3", (r.get(3) != 3) ? true : false);
   Reader<other::Mark> m;
-  if (m.get() != 4 || m.v != 8) return 4;
+  checks.fail_if("m-get", (m.get() != 4 || m.v != 8) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

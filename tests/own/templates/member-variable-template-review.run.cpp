@@ -1,3 +1,5 @@
+// CHECKS: s-in-g d-pv
+#include "../coverage-checks.h"
 // #340 review: a class template's specialization finds the end of an initializer whose template
 // arguments have commas; a nested class finds its enclosing class's member template before a
 // namespace's; a block-scope using-declaration hides the member; `object.v<args>` finds a base's;
@@ -25,8 +27,19 @@ struct D : B {};
 struct E { template <int K> static constexpr int w = K; };
 static_assert(C<int>::v<3> == 10);
 static_assert(E{}.w<5> == 5);
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   D d;
-  if (S::In::g() != 2 || S{}.h() != 101) return 1;
-  return d.pv<7> + D::pv<1> == 8 ? 0 : 2;
+  checks.fail_if("s-in-g", (S::In::g() != 2 || S{}.h() != 101) ? true : false);
+  const int final_status = d.pv<7> + D::pv<1> == 8 ? 0 : 2;
+  checks.check("d-pv", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

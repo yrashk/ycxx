@@ -1,3 +1,5 @@
+// CHECKS: sum grouped-class conversion
+#include "../coverage-checks.h"
 // #711 [stmt.ambig], [temp.alias], [temp.res.general]/4-5: in a template, a statement that
 // starts with a qualified alias-template-id is a declaration, also when the alias denotes a
 // member of a dependent class. Only a qualified name whose scope is a dependent class needs
@@ -31,11 +33,20 @@ template <class I> int conversion(I x) { return s::value_t<I>(x) + 1; }
 template <class I> int cast(I x) { (void)s::value_t<I>(x); return s::value_t<I>{x}; }
 int non_template(int x) { s::value_t<int> v(x); return v; }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   int sum = paren(1) + assign(1) + brace(1) + plain(1) + inline_ns(1) + inline_ns_named(1) +
             member_alias(1) + pointer(1) + reference(1) + several(1) + global(1) + grouped(1);
-  if (sum != 13) return 1;
-  if (grouped_class(5) != 2) return 2;
-  if (conversion(1) != 2 || cast(3) != 3 || non_template(4) != 4) return 3;
+  checks.fail_if("sum", (sum != 13) ? true : false);
+  checks.fail_if("grouped-class", (grouped_class(5) != 2) ? true : false);
+  checks.fail_if("conversion", (conversion(1) != 2 || cast(3) != 3 || non_template(4) != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: p-0 hides-value
+#include "../coverage-checks.h"
 // #229: `__builtin_va_list` names the target's va_list type, which the SDK's `__GNUC__` path of
 // arm/_types.h makes `__darwin_va_list` (docs/EXTENSIONS.md): `char*` in Apple's arm64 ABI. A
 // declaration of the same name hides it.
@@ -16,8 +18,19 @@ int __builtin_va_list = 3;
 int value() { return __builtin_va_list; }
 }  // namespace hides
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   darwin_va_list p = first();
-  if (p[0] != 'v' || p[1] != 'a') return 1;
-  return hides::value() == 3 ? 0 : 2;
+  checks.fail_if("p-0", (p[0] != 'v' || p[1] != 'a') ? true : false);
+  const int final_status = hides::value() == 3 ? 0 : 2;
+  checks.check("hides-value", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

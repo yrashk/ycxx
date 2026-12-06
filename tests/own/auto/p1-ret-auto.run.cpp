@@ -1,3 +1,5 @@
+// CHECKS: answer letter copy-k first
+#include "../coverage-checks.h"
 // θ step 1 (#279), spec-only: a function with an `auto` return type deduces it from its return statement,
 // decaying and dropping top-level cv; it is usable after its definition
 // ([dcl.spec.auto.general], [dcl.type.auto.deduct], [stmt.return]).
@@ -17,10 +19,19 @@ static_assert(same<decltype(copy_k()), int>::value);
 static_assert(same<decltype(first()), int*>::value);
 static_assert(same<decltype(answer), int()>::value);
 
-int main() {
-  if (answer() != 42) return 1;
-  if (letter() != 'q') return 2;
-  if (copy_k() != 3) return 3;
-  if (first()[1] != 6) return 4;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("answer", (answer() != 42) ? true : false);
+  checks.fail_if("letter", (letter() != 'q') ? true : false);
+  checks.fail_if("copy-k", (copy_k() != 3) ? true : false);
+  checks.fail_if("first", (first()[1] != 6) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
