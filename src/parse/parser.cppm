@@ -40,6 +40,7 @@ using ast::NodeId;
 struct DeclAttributes {
   ast::GnuVisibility visibility = ast::GnuVisibility::none;
   bool weak = false;
+  bool maybe_unused = false;
 };
 
 // [dcl.spec]: what a decl-specifier-seq says.
@@ -244,6 +245,7 @@ public:
     case Tk::kw_signed: case Tk::kw_unsigned: case Tk::kw_const: case Tk::kw_volatile: case Tk::kw_static:
     case Tk::kw_extern: case Tk::kw_inline: case Tk::kw_constexpr: case Tk::kw_char8_t: case Tk::kw_char16_t:
     case Tk::kw_char32_t: case Tk::kw_wchar_t: case Tk::kw_float: case Tk::kw_double: case Tk::kw_auto:
+    case Tk::kw__Float32: case Tk::kw__Float64:
     case Tk::kw___int128: case Tk::kw_typedef: case Tk::kw_struct: case Tk::kw_class: case Tk::kw_union: case Tk::kw_enum:
     case Tk::kw_thread_local: case Tk::kw_constinit: case Tk::kw_consteval: case Tk::kw_register:
     case Tk::kw_mutable: case Tk::kw_typename: case Tk::kw_decltype: case Tk::kw_virtual: case Tk::kw___typeof:
@@ -877,6 +879,18 @@ public:
       case Tk::kw_wchar_t: ++n_wchar; break;
       case Tk::kw_float: ++n_float; break;  // types only: their values are #201
       case Tk::kw_double: ++n_double; break;
+      case Tk::kw__Float32: case Tk::kw__Float64: {
+        const Builtin b = k == Tk::kw__Float32 ? Builtin::float32 : Builtin::float64;
+        if (!ast::supports_extended_float(b, s_->compatibility()) || !s_->world().target.has(b)) {
+          s_->diag(pos(), Diag::extended_float_not_supported);
+          d.ok = false;
+        } else if (any_type()) {
+          s_->diag(pos(), Diag::conflicting_specifiers, k);
+          d.ok = false;
+        }
+        cls = s_->builtin(b);
+        break;
+      }
       case Tk::kw___int128: ++n_int128; break;  // docs/EXTENSIONS.md
       case Tk::kw_short: ++n_short; break;
       case Tk::kw_int: ++n_int; break;
@@ -1669,6 +1683,10 @@ public:
     if (end - begin < 4 || token(begin + 1) != token(begin) || token(end - 2) != token(end - 1)) return;
     auto read = [&](u32 first, u32 limit) {
       if (scoped) {
+        if (limit - first == 1 && named(first, "maybe_unused", "__maybe_unused__")) {
+          attributes.maybe_unused = true;
+          return;
+        }
         if (limit - first < 2 || !named(first, "gnu", "__gnu__") || token(first + 1) != Tk::coloncolon)
           return;
         first += 2;
@@ -7003,6 +7021,7 @@ public:
     case Tk::kw_void: case Tk::kw_bool: case Tk::kw_char: case Tk::kw_char8_t: case Tk::kw_char16_t:
     case Tk::kw_char32_t: case Tk::kw_wchar_t: case Tk::kw_short: case Tk::kw_int: case Tk::kw_long:
     case Tk::kw_signed: case Tk::kw_unsigned: case Tk::kw_float: case Tk::kw_double: case Tk::kw___int128:
+    case Tk::kw__Float32: case Tk::kw__Float64:
       return true;
     default: return false;
     }
@@ -7954,7 +7973,7 @@ public:
     return s;
   }
 
-  Ex statement(bool prefix_attributes = false) {
+  Ex statement(bool prefix_attributes = false, bool maybe_unused = false) {
     deep_enough();  // blocks and the statements they hold nest through here
     u32 begin = pos();
     switch (kind()) {
@@ -8066,19 +8085,20 @@ public:
     if (past_attributes(0) != 0) {
       // An attribute-specifier-seq appertaining to the statement ([stmt.pre]/1), or GNU
       // attributes (docs/EXTENSIONS.md).
-      skip_attributes();
-      return statement(/*prefix_attributes=*/true);
+      DeclAttributes attributes;
+      skip_attributes(&attributes);
+      return statement(/*prefix_attributes=*/true, attributes.maybe_unused);
     }
     if (is(Tk::identifier) && kind(1) == Tk::colon) {
       // [stmt.label]: an identifier label.
       NameId n = name_of(tok());
       bump();
       bump();
-      s_->define_label(n, begin);
+      s_->define_label(n, begin, maybe_unused);
       Ex st = labeled_statement();
       return s_->node(ast::Label{n, sema::Sema::at(st, begin)}, begin, pos());
     }
-    if (starts_declaration(true)) return declaration_statement(!prefix_attributes);
+    if (starts_declaration(true)) return declaration_statement(!prefix_attributes, maybe_unused);
     Ex e = expression();
     if (!expect(Tk::semi)) skip_to_semi();
     e = s_->discarded(e);
@@ -8714,8 +8734,9 @@ public:
       return {NodeId::none, begin, pos()};
     }
     if (is(Tk::kw_using)) return statement();
-    const bool no_prefix_attributes = skip_attributes() == 0;  // of the simple-declaration ([dcl.pre]/5)
-    if (starts_declaration(true)) return declaration_statement(no_prefix_attributes);
+    DeclAttributes attributes;
+    const bool no_prefix_attributes = skip_attributes(&attributes) == 0;  // of the simple-declaration ([dcl.pre]/5)
+    if (starts_declaration(true)) return declaration_statement(no_prefix_attributes, attributes.maybe_unused);
     Ex e = is(Tk::semi) ? Ex{} : s_->discarded(expression());
     if (!expect(Tk::semi)) skip_to_semi();
     return s_->node(ast::ExprStmt{sema::Sema::at(e, begin)}, begin, pos());
@@ -8850,11 +8871,12 @@ public:
     s_->guard_scope();  // [basic.scope.block]/2: the for-init's names are not redeclared in the body
     if (auto r = range_for_ahead()) return range_for(begin, *r);
     Ex init;
-    const bool no_prefix_attributes = skip_attributes() == 0;  // of a simple-declaration ([dcl.pre]/5)
+    DeclAttributes attributes;
+    const bool no_prefix_attributes = skip_attributes(&attributes) == 0;  // of a simple-declaration ([dcl.pre]/5)
     if (is(Tk::kw_using)) {
       init = init_statement();  // an alias-declaration (C++23)
     } else if (starts_declaration(true)) {
-      init = declaration_statement(no_prefix_attributes);
+      init = declaration_statement(no_prefix_attributes, attributes.maybe_unused);
     } else {
       u32 b = pos();
       Ex e = is(Tk::semi) ? Ex{} : s_->discarded(expression());
@@ -9095,6 +9117,14 @@ public:
     bump();
     QualType rt = s_->return_type();
     Ex value;
+    const auto finish = [&]() -> Ex {
+      if (!expect(Tk::semi)) skip_to_semi();
+      // [stmt.return]/6: inspect the binding after conversion, including temporaries from promotions.
+      if (value.ok() && s_->types().is_reference(rt) &&
+          !s_->check_binding_lifetime(value, false, begin, Diag::return_reference_temporary))
+        return {NodeId::none, begin, pos()};
+      return s_->node(ast::Return{sema::Sema::at(value, begin)}, begin, pos());
+    };
     // A declared return type with a placeholder is deduced from each return ([dcl.spec.auto.general]/3).
     if (s_->deduces_return()) {
       if (is(Tk::l_brace)) {  // [dcl.type.auto.deduct]/2: not from a braced-init-list
@@ -9123,8 +9153,7 @@ public:
       if (e && s_->types().is_void(rt)) value = *e;
       else if (e && s_->types().is_reference(rt)) value = s_->bind_reference(*e, rt, e->begin);
       else if (e) value = s_->init_deduced_return(*e, rt);
-      if (!expect(Tk::semi)) skip_to_semi();
-      return s_->node(ast::Return{sema::Sema::at(value, begin)}, begin, pos());
+      return finish();
     }
     if (!is(Tk::semi)) {
       if (is(Tk::l_brace)) {
@@ -9133,8 +9162,7 @@ public:
         if (s_->types().is_void(rt)) s_->diag(begin, Diag::return_value_in_void);
         else if (s_->check_destructor_access(rt, begin, Diag::return_unusable_destructor))
           value = s_->list_init(rt, *b, sema::Construction::copy_list);
-        if (!expect(Tk::semi)) skip_to_semi();
-        return s_->node(ast::Return{sema::Sema::at(value, begin)}, begin, pos());
+        return finish();
       }
       Ex e = expression();
       if (s_->types().is_void(rt)) {
@@ -9146,8 +9174,7 @@ public:
     } else if (!s_->types().is_void(rt) && !s_->types().is_dependent(rt)) {
       s_->diag(begin, Diag::return_missing_value);
     }
-    if (!expect(Tk::semi)) skip_to_semi();
-    return s_->node(ast::Return{sema::Sema::at(value, begin)}, begin, pos());
+    return finish();
   }
 
   // A block-scope variable's node: a `LocalVar`, or for a static one a `StaticVar`, an entity of its
@@ -9402,7 +9429,7 @@ public:
 
   // A block-scope simple-declaration ([stmt.dcl], [dcl.pre]): each declarator is a local
   // variable, in scope from the end of its declarator ([basic.scope.pdecl]).
-  Ex declaration_statement(bool no_prefix_attributes) {
+  Ex declaration_statement(bool no_prefix_attributes, bool maybe_unused) {
     u32 begin = pos();
     // `class-key identifier ;` declares a class in the block, unless the block has declared it
     // ([dcl.type.elab]/2, [basic.scope.pdecl]/7): a local class.
@@ -9536,6 +9563,8 @@ public:
       // declared first, so that its initializer cannot use it ([dcl.spec.auto.general]/11).
       if (s_->types().has_placeholder(d.type)) {
         u32 local = s_->declare_local(d.name, d.type, local_flags, d.name_at);
+        if (!maybe_unused && !d.attributes.maybe_unused && !(local_flags & sema::local_flag::name_independent))
+          s_->track_unused_local(local, d.name_at);
         Ex init = placeholder_variable(spec, d, local, replaced);
         if (!init.ok()) {
           // Its uses say nothing more ([temp.dep.expr]: as a dependent name would).
@@ -9556,6 +9585,8 @@ public:
         continue;
       }
       u32 local = s_->declare_local(d.name, d.type, local_flags, d.name_at);
+      if (!maybe_unused && !d.attributes.maybe_unused && !(local_flags & sema::local_flag::name_independent))
+        s_->track_unused_local(local, d.name_at);
       Ex init;
       bool list = is(Tk::l_brace) || (is(Tk::equal) && kind(1) == Tk::l_brace);
       if (d.unknown_bound && !list) {

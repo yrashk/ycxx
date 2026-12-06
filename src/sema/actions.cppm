@@ -149,6 +149,7 @@ struct OuterBlock {
     bool type_template = false;
     bool is_tag = false;
     EntityId referent = EntityId::none;
+    std::optional<engine::Loc> unused_local = std::nullopt;
   };
   EntityId function = EntityId::none;  // the enclosing function, or lambda's function call operator
   EntityId cls = EntityId::none;       // the class the function is a member of, if any
@@ -197,6 +198,7 @@ public:
   virtual bool in_default_member_initializer() const { return false; }
   // The block around the local class whose member is analysed here ([class.local]), if any.
   virtual std::shared_ptr<const OuterBlock> local_outer_block() { return nullptr; }
+  virtual void use_outer_local(engine::Loc) {}
   // A use of a global allocation function that may lack a written declaration in the unit.
   // An aligned signature also brings its parameter's enum shape into the unit.
   virtual void use_allocation_function(EntityId, bool = false) {}
@@ -3231,6 +3233,17 @@ public:
     // What the innermost scope's using-declarations, using-directives and aliases brought in ends
     // with it.
     std::size_t inner = scopes_.size() - 1;
+    if (!unused_locals_.empty()) {
+      const u32 context = context_of(inner);
+      for (const auto& [name, local] : scopes_.back()) {
+        auto pending = unused_locals_.find({context, local});
+        if (pending == unused_locals_.end()) continue;
+        if (local < locals_.size() && locals_[local].decl != NodeId::none &&
+            types().is_scalar(types().innermost_array_element(types().referee(locals_[local].type))))
+          unused_local_warnings_.try_emplace(pending->second, name);
+        unused_locals_.erase(pending);
+      }
+    }
     std::erase_if(using_enums_, [&](const auto& u) { return u.first >= inner; });
     std::erase_if(block_usings_, [&](const auto& u) { return u.depth >= inner; });
     std::erase_if(block_directives_, [&](const auto& u) { return u.first >= inner; });
@@ -3310,6 +3323,9 @@ public:
     return index;
   }
   void set_local_decl(u32 local, NodeId decl) { locals_[local].decl = decl; }
+  void track_unused_local(u32 local, u32 at) {
+    unused_locals_.emplace(std::pair(u32(lambdas_.size()), local), at);
+  }
   // A static block-scope variable's entity ([stmt.dcl]/3): local to the function, or the lambda,
   // being defined, numbered among its statics of that name as Itanium discriminates them
   // (§5.1.6), with no linkage.
@@ -4071,6 +4087,7 @@ public:
   // table, or an init-capture of the lambda whose body it is.
   Ex source_expr(u32 ctx, u32 key, u32 begin, u32 end) {
     if (key & capture_bit) return field_expr(ctx - 1, key & ~capture_bit, begin, end);
+    unused_locals_.erase({ctx, key});
     const ast::LocalRec& l = ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key];
     u8 flags = l.flags & local_flag::value_dependent ? expr_flag::dependent : 0;
     ExprInfo info{types().referee(l.type), ValueCategory::lvalue, flags};
@@ -4661,17 +4678,30 @@ public:
 
   // Labels and `goto`s ([stmt.label], [stmt.goto]): a label has function scope, so uses are
   // checked when the body ends (`check_labels`).
-  void define_label(NameId name, u32 at_) {
-    if (std::ranges::any_of(labels_, [&](const LabelPoint& l) { return l.name == name; })) diag(at_, Diag::redefined_label, name);
-    else labels_.push_back({name, at_, initialized_in_scope()});
+  void define_label(NameId name, u32 at_, bool maybe_unused) {
+    const EntityId scope = local_scope();
+    if (std::ranges::any_of(labels_, [&](const LabelPoint& l) { return l.scope == scope && l.name == name; }))
+      diag(at_, Diag::redefined_label, name);
+    else labels_.push_back({name, at_, initialized_in_scope(), scope, maybe_unused});
   }
-  void use_label(NameId name, u32 at_) { gotos_.push_back({name, at_, initialized_in_scope()}); }
+  void use_label(NameId name, u32 at_) { gotos_.push_back({name, at_, initialized_in_scope(), local_scope()}); }
   void check_labels() {
     for (const LabelPoint& g : gotos_) {
-      auto l = std::ranges::find(labels_, g.name, &LabelPoint::name);
-      if (l == labels_.end()) diag(g.at, Diag::undeclared_label, g.name);
-      else if (bypasses(g.initialized, l->initialized)) diag(g.at, Diag::jump_past_init);
+      auto l = std::ranges::find_if(labels_, [&](const LabelPoint& label) {
+        return label.scope == g.scope && label.name == g.name;
+      });
+      if (l == labels_.end()) {
+        diag(g.at, Diag::undeclared_label, g.name);
+      } else {
+        l->used = true;
+        if (bypasses(g.initialized, l->initialized)) diag(g.at, Diag::jump_past_init);
+      }
     }
+    for (const LabelPoint& label : labels_)
+      if (!label.used && !label.maybe_unused) diag(label.at, Diag::unused_label, label.name);
+    // Warnings from completed block scopes must not affect diagnostic counts during parsing.
+    for (const auto& [at, name] : unused_local_warnings_) diag(at, Diag::unused_local, name);
+    unused_local_warnings_.clear();
   }
 
   // A reference to block-scope variable `local` ([expr.prim.id.unqual]).
@@ -5609,8 +5639,10 @@ public:
     int ref_cv = 0;           // the cv-qualifiers the referred-to type adds
     int base_depth = 0;       // a derived-to-base conversion's distance ([over.ics.rank]/4.4)
     bool function_ref = false;  // binding to a function lvalue ([over.ics.rank]/3.2.4)
+    bool equal_float_rank = false;  // a floating conversion between types of equal rank
     bool operator<(const Ics& o) const {
       if (rank != o.rank) return rank < o.rank;
+      if (equal_float_rank != o.equal_float_rank) return equal_float_rank;
       if (base_depth && o.base_depth && base_depth != o.base_depth) return base_depth < o.base_depth;
       if (ref && o.ref) {
         if (function_ref && o.function_ref && sub != o.sub) return sub < o.sub;
@@ -6180,6 +6212,14 @@ public:
   // rvalue reference also to a temporary initialized from `e`, which lives as long as the
   // reference when `extend` ([class.temporary]/6).
   Ex bind_reference(Ex e, QualType r, u32 at_, bool extend = false);
+  // [dcl.init.ref]/5.1.2, /5.3.2: a reference of type `r` to a type not reference-related to
+  // class object `e`'s binds to the result of the conversion function [over.match.ref] selects,
+  // when that is reference-compatible: no temporary for a glvalue result. None when no candidate
+  // is viable, and `e` converts to a temporary instead (/5.4.1).
+  std::optional<Ex> bind_through_conversion(Ex e, QualType r, u32 at_, bool extend);
+  // That binding as an implicit conversion sequence: user-defined, then the binding to the
+  // result. None when [over.match.ref] has no candidate.
+  std::optional<Ics> reference_conversion_ics(const Ex& e, QualType r);
 
   // A temporary a reference is bound to through its subobject (`const int& m = A().x`) lives as
   // long as the reference too ([class.temporary]/6): the `Materialize` under `.` and parentheses,
@@ -7145,7 +7185,12 @@ public:
     bool ambiguous = false;
   };
   std::vector<ConversionSet> conversion_sets(EntityId cls);
-  std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_, bool direct = false);
+  // For a reference `target`, the candidates are [over.match.ref]'s: those that yield a
+  // reference-compatible lvalue (`Yield::lvalue`, [dcl.init.ref]/5.1.2) or rvalue
+  // (`Yield::rvalue`, /5.3.2).
+  enum class Yield : u8 { lvalue, rvalue };
+  std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_, bool direct = false,
+                                                    Yield yield = Yield::lvalue);
   // The call of the conversion function `choice` selects on object `e`, converted to `to`.
   Ex call_conversion(Ex e, const ConversionChoice& choice, QualType to, u32 at_) {
     if (choice.ambiguous_lookup) {
@@ -7654,7 +7699,8 @@ public:
 
   // Follow the glvalue designator through the operations in [class.temporary]. A temporary
   // reached through a conditional branch or array subscript needs additional lowering (#157).
-  bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> reference_member_at = {});
+  bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> forbidden_at = {},
+                              Diag forbidden = Diag::reference_member_temporary);
 
   // [dcl.struct.bind]/1, /4, /8: initialize one hidden object or reference, then bind a
   // tuple-like E's elements (`tuple`), or project its data members in declaration order
@@ -8823,6 +8869,8 @@ private:
     return param_packs_.end();
   }
   std::vector<std::optional<ConstId>> local_values_;  // by local
+  std::map<std::pair<u32, u32>, u32> unused_locals_;  // (function context, local) to declaration token
+  std::map<u32, NameId> unused_local_warnings_;       // declaration tokens in scopes that have ended
   std::map<u32, EntityId> local_referents_;           // constexpr references to complete static objects
   std::vector<bool> initialized_;                    // by local (`set_initialized`)
   std::vector<std::pair<std::size_t, u32>> barriers_; // (scope depth, id), `jump_barrier`
@@ -8831,6 +8879,9 @@ private:
     NameId name;
     u32 at;
     std::vector<u32> initialized;  // in scope at the label, or at the `goto`
+    EntityId scope;
+    bool maybe_unused = false;
+    bool used = false;
   };
   std::vector<LabelPoint> labels_, gotos_;
   bool has_immediate_addresses_ = false;

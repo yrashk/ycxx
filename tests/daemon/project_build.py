@@ -43,10 +43,10 @@ def run_client(ycxx, cwd, env, *args):
                           text=True, encoding='utf-8', timeout=120)
 
 
-def terminal_build(ycxx, scope, env):
+def terminal_build(ycxx, scope, env, *args):
     master, slave = pty.openpty()
     try:
-        with subprocess.Popen([ycxx, 'build', 'app'], cwd=scope, env=env, stderr=slave,
+        with subprocess.Popen([ycxx, 'build', 'app', *args], cwd=scope, env=env, stderr=slave,
                               stdout=subprocess.PIPE) as client:
             os.close(slave)
             slave = None
@@ -336,12 +336,15 @@ def check_manifest_field_diagnostic(ycxx):
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 1 and result.stderr.startswith(expected), result.stderr
             assert result.stderr.removeprefix(expected).startswith('Build failed · app ('), result.stderr
+            # The bundled rule first has to resolve the field schema. The preview reuses that result.
+            preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+            assert preview.returncode == 1 and not preview.stdout and preview.stderr == expected, preview
             summary, events = traced_build(ycxx, scope, env, 'unknown manifest field', succeeds=False)
             assert expected in summary['diagnostics'], summary
             [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
             assert event['errors'] == expected, event
             assert event['span'] == {'file': 'build.ycxx', 'line': 2, 'column': 5,
-                                     'end_line': 2, 'end_column': 5}, event
+                                     'end_line': 2, 'end_column': 12}, event
 
             manifest.write_text(text.replace('}\n', '    sources = ["main.cpp"]\n}\n'))
             result = run_client(ycxx, scope, env, 'build', 'app')
@@ -372,6 +375,8 @@ def check_manifest_syntax_diagnostic(ycxx):
                     '    |     ^~~~~~~\n'
                     'help: keep one assignment for this field and combine the values if needed\n')
         def check_views(diagnostic):
+            preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+            assert preview.returncode == 1 and not preview.stdout and preview.stderr == diagnostic, preview
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 1 and not result.stdout, result
             assert result.stderr.startswith(diagnostic + 'Build failed · app ('), result.stderr

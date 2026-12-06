@@ -2503,6 +2503,12 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   An rvalue reference rejects an lvalue only of a reference-related type ([dcl.init.ref]/5.4.4).
   An lvalue of another type converts to a temporary that it binds to (/5.4.1, /5.4.2), in
   initialization and in implicit conversion sequences alike (#2129).
+  From a class not reference-related to the referred-to type, the conversion function
+  [over.match.ref] selects binds the reference to its reference-compatible result: to an lvalue
+  first (/5.1.2), else, for an rvalue or const lvalue reference, to an xvalue or materialized
+  prvalue (/5.3.2), with no copy of an lvalue or xvalue result. Arguments rank the same binding as a
+  user-defined conversion (`Sema::bind_through_conversion`, #2352). Tests:
+  `tests/own/reference-binding/conversion-function-*`.
 - **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
   `constructor_ics` ranks the converting constructors of an ordinary class without constructor
   templates. For a class template specialization, or a class with constructor templates, a
@@ -7167,8 +7173,11 @@ values, end to end; results match Clang's bit for bit.
 - `_Float16` is a typedef-name the implementation declares for `Builtin::float16` where the
   target has binary16, beside `__int128_t`, so the macOS SDK's `math.h` declarations of it
   parse. Exact-match overloads on it resolve, and symbols spell it `DF16_` (#351).
-- Not yet: the extended floating-point types' values and conversions (#351), floating
-  non-type template parameters (#317), `-ffast-math`-style options, and `<cmath>` (#349).
+- Extended binary32 and binary64 values use distinct builtin types in spec and GCC modes. Their
+  suffixes round directly in the named format, `<stdfloat>` exposes both aliases, and ordinary
+  function symbols encode them as `DF32_` and `DF64_`. Coverage is under `tests/own/extended-floating`.
+- Not yet: binary16 values and conversions, bfloat16 and binary128 (#351), floating non-type
+  template parameters (#317), `-ffast-math`-style options, and `<cmath>` (#349).
 
 ## Generic lambdas, θ step 3 (#281, 2026-11-19)
 

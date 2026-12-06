@@ -1692,7 +1692,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
         p_->is_namespace(p_->outermost_class_scope(c.entity)) && q_.defining_base_records(c.entity).empty()) {
       const QualType element = types.is_array(d.type) ? types.rec(d.type).inner : d.type;
       const bool scalar = types.is_integral(element) || types.is_pointer(element) ||
-                          (types.is_standard_floating(element) &&
+                          (types.is_value_floating(element) &&
                            ast::computes(ast::float_format(s_.ins(), s_.world().target, element)));
       list_initialization = scalar ||
                             (spec.is_constexpr && ps_.is(Tk::l_brace) && supports_static_constexpr_aggregate(d.type));
@@ -3540,6 +3540,7 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
   ps_.seek(it_->begin + begin() + gi.g.body_begin);
   Ex body = ps_.compound_statement();
   auto r = s_.close_generic(body, ps_.pos());
+  s_.check_labels();
   for (std::size_t i = 0; i < depths.size(); ++i) s_.pop_scope();
   Ex root;
   if (r && body.ok()) root = s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(body, 0)})}, 0, body.end);
@@ -3821,7 +3822,7 @@ void Program::check_delegation_cycles(u32 first, u32 group_end) {
   const auto remember = [&](EntityId constructor, u32 item, const Result<ast::BodySema>& body,
                             bool instantiated) {
     const auto& nodes = w_->ins.ast;
-    if (body.value.tree == NodeId::none || !valid_member_declarations(body.diags) ||
+    if (body.value.tree == NodeId::none || !sema::no_errors(body.diags) ||
         !nodes.is<ast::Compound>(body.value.tree)) return false;
     const auto stmts = nodes.children(nodes.get<ast::Compound>(body.value.tree).stmts);
     if (stmts.empty() || !nodes.is<ast::DelegatingInit>(stmts.front().id)) return false;
