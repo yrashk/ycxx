@@ -7026,7 +7026,10 @@ checked against Clang 23 and GCC 16 probes).
   reference, explicitly or by the capture-default, outermost first. A captureless lambda may
   read an enclosing scalar constant or a scalar member of a supported record constant in a
   non-odr-use; in a template's definition, one whose initializer is value-dependent stays
-  dependent until each instantiation folds it (#1826). The analysis preserves the declaration and
+  dependent until each instantiation folds it (#1826). A capture of a scalar constant is read
+  as its value: a value-dependent one's capture is value-dependent in a template's definition,
+  and a generic lambda's specializations and nested lambdas keep the captured values (#2783).
+  The analysis preserves the declaration and
   initializer context during template replay. Taking the address of an enclosing automatic object
   still requires capture. [#1447](https://github.com/yrashk/ycxx/issues/1447)
   `this` and `*this`, init-captures, `mutable`,

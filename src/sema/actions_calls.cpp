@@ -94,6 +94,11 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
       f.this_field = i;
       f.star_this = !types().is_pointer(f.fields[i].type);
     }
+  // A captured constant read as a value is still its value, as in the definition (`add_capture`;
+  // [basic.def.odr]/5, [expr.prim.lambda.capture]/11). Only the captures the definition recorded:
+  // an init-capture of the same name is its own variable.
+  for (const auto& [field, value] : g.const_fields)
+    if (field < f.fields.size()) f.const_fields[field] = value;
   f.outer_locals = std::exchange(locals_, {});
   f.outer_values = std::exchange(local_values_, {});
   f.outer_referents = std::exchange(local_referents_, {});

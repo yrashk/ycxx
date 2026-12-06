@@ -2169,6 +2169,23 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   directive and its placement in the body, and test a macro edit whose only use is in the
   directive. Keep its source range on the diagnostic and debug paths. Learned on #2721.
 
+- **A generic lambda's specialization rebuilds its frame from the closure, not the definition.**
+  A capture of a constant reads as the constant's value through `LambdaFrame::const_fields`,
+  which `add_capture` fills while the lambda is defined. `open_generic` rebuilt the frame from the
+  closure's `ClassRec` and lost that map, so `E<i>` in `[&](auto) { ... }` was "not a constant"
+  only once a call instantiated it. An uncalled generic lambda compiled. The same capture in a
+  template's definition was not marked value-dependent, unlike the constant itself. Together they
+  made `<thread>` fail with 32 errors.
+  - Do: when a frame or scope gains per-capture or per-local state, check that both replay paths
+    rebuild it: a generic lambda's specialization (`open_generic`, `GenericClosure`) and the
+    pattern analysed again for each template instantiation. Test each through a call, not just a
+    definition.
+  - Review found the first fix matching fields to the enclosing constants by name. An
+    init-capture `[i = 5]` then read the enclosing `constexpr i`, which compiled to the wrong value
+    with no error. Do: carry such state by field index from the definition (`GenericClosure`,
+    `ClosureDef`), never rebuild it by name, and test an init-capture that shadows the constant.
+  - Learned on #2783.
+
 ## Evidence and tests
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
