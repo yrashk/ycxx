@@ -38,8 +38,10 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 
 ## In progress
 
-- OpenMP 6.1 for C++. Work starts with native CPU parallel loops and reductions. The next
-  milestone is `omp target` device offload. [#2720](https://github.com/yrashk/ycxx/issues/2720)
+- OpenMP 6.1 for C++. On hosted x86-64 Linux, compile and link with `-fopenmp=experimental`
+  to use the supported CPU parallel regions, static loop reductions, and `<omp.h>` team queries.
+  CPU conformance precedes `omp target` device offload.
+  [Experimental CPU support](../design/openmp-cpu.md) · [#2720](https://github.com/yrashk/ycxx/issues/2720)
 
 - Compiler diagnostics across parsing, preprocessing, templates, constant evaluation and the
   driver. The rollout tracks representative reports and their regressions.
