@@ -6502,7 +6502,10 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   The front end diagnoses definitions of abstract objects and members, allocation,
   materialization and by-value function definitions or calls. Nondefining namespace-scope
   `extern` declarations, pointer and reference types, declarations of by-value functions,
-  base subobjects and the result of direct `decltype(make())` follow their ordinary rules.
+  base subobjects and the result of direct `decltype(make())` follow their ordinary rules. So
+  does an abstract class argument to `...` in an unevaluated operand, as in
+  `sizeof(test(std::declval<Abs&>()))` and `decltype` detection; a potentially-evaluated one is
+  rejected, as with GCC and Clang ([#2821](https://github.com/yrashk/ycxx/issues/2821)).
   [[class.abstract]](https://eel.is/c++draft/class.abstract) · [[dcl.type.decltype]](https://eel.is/c++draft/dcl.type.decltype) · [#309](https://github.com/yrashk/ycxx/issues/309)
 - On Linux x86-64, the `<exception>` syntax and object probes with libycxx `4183795d` now pass
   the dependent pack call at `deps/libycxx/include/ycxx/core/invoke.hpp:112`. The first diagnostic

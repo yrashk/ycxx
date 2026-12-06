@@ -2186,6 +2186,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `ClosureDef`), never rebuild it by name, and test an init-capture that shadows the constant.
   - Learned on #2783.
 
+- **Checks that create an object must skip unevaluated operands.** `Sema::variadic_argument` ran
+  `require_concrete_object` on every class argument matched by `...`, and #2813 first
+  copy-initialized every one. Both broke `sizeof(test(std::declval<T&>()))` over `char test(...)`
+  and the same check in a `decltype` return type, which libraries use to detect traits. A
+  hard error or a dropped SFINAE candidate followed where GCC and Clang accept.
+  - Do: guard object-forming checks and conversions with `unevaluated == 0`. Test new argument
+    handling inside `sizeof`, `decltype` SFINAE and a requires-expression, with a class whose
+    copy is deleted and an abstract class.
+  - Learned on #2821 and #2813.
+
 ## Evidence and tests
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
