@@ -556,7 +556,7 @@ struct OpenMpCollapsedLoop {
   Child inner;
 };
 
-// The checked loop bounds, private local indices, and optional static chunk.
+// The checked loop bounds, private local indices, and schedule.
 struct OpenMpLoop {
   static constexpr u32 no_reduction = ~0u;
   Child bounds;
@@ -568,6 +568,7 @@ struct OpenMpLoop {
   OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
   OpenMpLogicalReduction logical_reduction = OpenMpLogicalReduction::none;
   u16 unroll_factor = 1;
+  bool dynamic = false;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 

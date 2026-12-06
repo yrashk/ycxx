@@ -54,20 +54,28 @@ std::optional<bool> openmp_boolean_literal(std::string_view text) {
   return std::nullopt;
 }
 
-std::optional<u32> openmp_static_chunk(std::span<const pp::OpenMpToken>& clauses) {
+struct OpenMpSchedule {
+  u32 chunk;
+  bool dynamic;
+};
+
+std::optional<OpenMpSchedule> openmp_schedule(std::span<const pp::OpenMpToken>& clauses, bool allow_dynamic) {
   const auto take = [&](std::string_view value) {
     if (clauses.empty() || clauses.front().spelling != value) return false;
     clauses = clauses.subspan(1);
     return true;
   };
-  if (!take("(") || !take("static")) return std::nullopt;
-  std::optional<u32> chunk = 0;
+  if (!take("(")) return std::nullopt;
+  const bool dynamic = allow_dynamic && take("dynamic");
+  if (!dynamic && !take("static")) return std::nullopt;
+  std::optional<u32> chunk = dynamic ? 1 : 0;
   if (take(",")) {
     if (clauses.empty()) return std::nullopt;
     chunk = positive_decimal(clauses.front().spelling);
     clauses = clauses.subspan(1);
   }
-  return take(")") ? chunk : std::nullopt;
+  if (!take(")") || !chunk) return std::nullopt;
+  return OpenMpSchedule{*chunk, dynamic};
 }
 
 std::optional<ir::MemOrder> openmp_memory_order(pp::OpenMpMemoryOrder order) {
@@ -754,8 +762,9 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
     }
     if (distribute && take("dist_schedule")) {
       if (result.distribute_chunk) return malformed();
-      result.distribute_chunk = openmp_static_chunk(clauses);
-      if (!result.distribute_chunk) return malformed();
+      const auto schedule = openmp_schedule(clauses, false);
+      if (!schedule) return malformed();
+      result.distribute_chunk = schedule->chunk;
       continue;
     }
     if (teams) {
@@ -1094,7 +1103,8 @@ Ex Parser::openmp_distribute_statement(u32 begin, std::span<const pp::OpenMpToke
   if (!clauses.empty()) {
     if (clauses.front().spelling == "dist_schedule") {
       clauses = clauses.subspan(1);
-      chunk = openmp_static_chunk(clauses);
+      const auto schedule = openmp_schedule(clauses, false);
+      chunk = schedule ? std::optional(schedule->chunk) : std::nullopt;
     }
   }
   if (!chunk || !clauses.empty()) {
@@ -2753,7 +2763,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   std::vector<pp::OpenMpToken> data_clauses;
   std::set<NameId> aligned;
   std::optional<u32> simdlen, safelen;
-  u32 chunk = 0;
+  OpenMpSchedule loop_schedule{};
   bool schedule = false;
   bool nowait = false;
   auto binding = OpenMpLoopBinding::none;
@@ -2813,10 +2823,10 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
       }
     } else if (!generic && !schedule && word("schedule")) {
       auto remaining = std::span(directive).subspan(next);
-      const auto count = openmp_static_chunk(remaining);
+      const auto parsed = openmp_schedule(remaining, combined && !simd);
       next = directive.size() - remaining.size();
-      clauses_ok = schedule = count.has_value();
-      if (count) chunk = *count;
+      clauses_ok = schedule = parsed.has_value();
+      if (parsed) loop_schedule = *parsed;
     } else if (!generic && !combined && !nowait && word("nowait")) {
       nowait = true;
     } else if (!combined && word("lastprivate")) {
@@ -2895,15 +2905,15 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
       const auto transform = pos();
       bump();
       const auto tile_clauses = std::span(associated).subspan(1);
-      if (!clauses_ok || generic || simd || order_concurrent || reduction_name || !lastprivate_names.empty() ||
-          (!combined && !data_clauses.empty())) {
+      if (!clauses_ok || generic || simd || order_concurrent || loop_schedule.dynamic || reduction_name ||
+          !lastprivate_names.empty() || (!combined && !data_clauses.empty())) {
         s_->diag(begin, Diag::openmp_tile_workshare);
         return openmp_tile_statement(transform, tile_clauses);
       }
       const auto parse_workshare = [&] {
         const auto region = combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary;
         const auto before = s_->diag_count();
-        const auto tile = openmp_tile_statement(transform, tile_clauses, region, chunk);
+        const auto tile = openmp_tile_statement(transform, tile_clauses, region, loop_schedule.chunk);
         if (!tile.ok() || s_->has_error_since(before)) return tile;
         const auto rank = openmp_runtime_entity("omp_get_thread_num", sema::Builtin::int_);
         const auto threads = openmp_runtime_entity("omp_get_num_threads", sema::Builtin::int_);
@@ -3167,10 +3177,11 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     logical_reduction = s_->compatibility() == ast::Compatibility::clang ? ast::OpenMpLogicalReduction::preserve_empty
                                                                         : ast::OpenMpLogicalReduction::normalize_empty;
   const Ex loop_control = s_->node(ast::OpenMpLoop{{bounds.id, 0}, *induction,
-                                                 reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,
+                                                 reduction.value_or(ast::OpenMpLoop::no_reduction), loop_schedule.chunk,
                                                  reduction_operator ? reduction_operator->identity : 0,
                                                  inclusive, lastprivate_index, logical_reduction,
-                                                 static_cast<std::uint16_t>(unroll.factor)},
+                                                 static_cast<std::uint16_t>(unroll.factor),
+                                                 loop_schedule.dynamic},
                                    initial_at, bound_end);
   const auto control = sema::Sema::at(loop_control, begin);
   const ast::Child body{builder.adopt(f.body.id), loop.begin + f.body.at - begin};

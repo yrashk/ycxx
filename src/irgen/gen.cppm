@@ -2716,16 +2716,19 @@ class Gen {
     return *original;
   }
 
-  ValueId openmp_environment(At a, std::span<const std::uint32_t> captures, std::optional<Place> controls = std::nullopt,
+  ValueId openmp_environment(At a, std::span<const std::uint32_t> captures, std::span<const Place> controls = {},
                              std::span<const std::uint32_t> firstprivate = {}) {
     const auto opaque = facts_.void_pointer_type();
     const auto opaque_pointee = facts_.pointee(opaque);
-    const std::uint32_t prefix = controls ? 1 : 0;
+    const auto prefix = static_cast<std::uint32_t>(controls.size());
     const auto size = std::max<std::size_t>(1, captures.size() + firstprivate.size() + prefix);
     const auto environment = begin_object(facts_.array_type(opaque, size), ir::Init::indeterminate);
     start_lifetime(environment);
     const auto first = subobject(environment, ir::Step::elem, 0, opaque);
-    if (controls) store(first, openmp_pointer(controls->ptr, opaque_pointee));
+    for (std::uint32_t i = 0; i < prefix; ++i) {
+      const auto entry = subobject(environment, ir::Step::elem, i, opaque);
+      store(entry, openmp_pointer(controls[i].ptr, opaque_pointee));
+    }
     for (std::uint32_t i = 0; i < captures.size(); ++i) {
       if (!slots_[captures[i]]) unsupported(a, "an OpenMP shared variable without storage");
       const auto entry = subobject(environment, ir::Step::elem, i + prefix, opaque);
@@ -2757,7 +2760,13 @@ class Gen {
     const auto bound = subobject(controls, ir::Step::elem, 1, integer);
     store(first, full_expression([&] { return rvalue(child(bounds, endpoints.initial)); }));
     store(bound, full_expression([&] { return rvalue(child(bounds, endpoints.bound)); }));
-    const auto environment = openmp_environment(a, in_.seqs.elements(directive.shared), controls);
+    std::array<Place, 2> inputs{controls};
+    if (loop.dynamic) {
+      inputs[1] = begin_object(facts_.ptrdiff_type(), ir::Init::zero);
+      start_lifetime(inputs[1]);
+    }
+    const auto environment = openmp_environment(a, in_.seqs.elements(directive.shared),
+                                                 std::span(inputs).first(loop.dynamic ? 2 : 1));
     if (loop.has_reduction()) {
       if (!slots_[loop.reduction] || fn_.openmp_runtime == ast::EntityId::none)
         unsupported(a, "an OpenMP reduction without a runtime binding");
@@ -2825,7 +2834,7 @@ class Gen {
       warning = configured.warning;
       runtime = configured.runtime;
     }
-    const auto environment = openmp_environment(a, in_.seqs.elements(region.shared), std::nullopt,
+    const auto environment = openmp_environment(a, in_.seqs.elements(region.shared), {},
                                                 in_.seqs.elements(region.firstprivate_locals));
     openmp_launch(a, environment, region.worker, region.threads, enabled, runtime, message, warning);
     pop_scope();
@@ -3207,6 +3216,30 @@ class Gen {
     }
     const auto interval = openmp_static_interval(groups, rank, threads);
     openmp_iteration_groups(body, index, interval.begin, interval.end, range, loop);
+  }
+
+  void openmp_dynamic_partition(At body, Place index, OpenMpRange range, const ast::OpenMpLoop& loop, Place cursor) {
+    const auto wide = cursor.type;
+    const auto groups = openmp_group_count(range.count, loop);
+    const auto chunk = int_constant(wide, loop.chunk);
+    const auto next = new_block(), run = new_block(), done = new_block();
+    br(next);
+    enter(next);
+    // Each worker issues at most one ticket past the end. The iteration count, chunk,
+    // and team size are bounded by the supported integer loop and thread counts.
+    const ir::Ty result[] = {vty(wide)};
+    const ValueId arguments[] = {cursor.ptr, chunk};
+    const std::uint64_t update[] = {word(wide), std::to_underlying(ir::Rmw::add),
+                                   std::to_underlying(ir::MemOrder::relaxed)};
+    const auto ticket = stateful(ir::Op::atomic__rmw, result, arguments, update, access_flags(wide));
+    const auto begin = b_.result(ticket, 1);
+    cond_br(openmp_less(begin, groups), edge(run), edge(done));
+    enter(run);
+    const auto past_chunk = arith(ast::BinaryOp::add, wide, begin, chunk);
+    const auto end = pure(ir::Op::select, wide, {openmp_less(groups, past_chunk), groups, past_chunk});
+    openmp_iteration_groups(body, index, begin, end, range, loop);
+    br(next);
+    enter(done);
   }
 
   void openmp_unroll(At a) {
@@ -3987,12 +4020,18 @@ class Gen {
     const auto initial = load(controls);
     const auto bound = load(indexed_element(controls, int_constant(facts_.ptrdiff_type(), 1)));
     const auto range = openmp_range(initial, bound, loop, endpoints.step);
-    openmp_bind_shared(environment, directive.shared, 1);
+    openmp_bind_shared(environment, directive.shared, loop.dynamic ? 2 : 1);
     openmp_bind_private(directive.private_locals);
     std::optional<Place> reduction;
     if (loop.has_reduction()) reduction = openmp_scalar_slot(loop.reduction, integer);
     const auto index = openmp_scalar_slot(loop.induction, integer);
-    openmp_partition(child(region, directive.body), index, range, rank, threads, loop);
+    const auto body = child(region, directive.body);
+    if (loop.dynamic) {
+      const auto cursor = openmp_capture(environment, 1, facts_.ptrdiff_type());
+      openmp_dynamic_partition(body, index, range, loop, cursor);
+    } else {
+      openmp_partition(body, index, range, rank, threads, loop);
+    }
     ret_(reduction ? load(*reduction) : int_constant(integer, 0));
   }
 

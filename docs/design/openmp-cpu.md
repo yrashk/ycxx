@@ -842,3 +842,13 @@ on request in GCC mode selects its maximum of 255 active levels, while Clang
 mode preserves an existing level limit greater than one. The Clang-compatible
 routine emits a deprecation diagnostic.
 [OpenMP 6.1 §18.1](https://www.openmp.org/spec-html/6.1/openmpse107.html)
+
+## Dynamic scheduling on combined host loops
+
+For `parallel for schedule(dynamic)`, the encountering thread creates a shared
+logical iteration cursor initialized to zero. The default chunk is one. A
+worker claims its next chunk with a relaxed atomic fetch-add and clips the tail
+to the loop's logical iteration count. The loop uses the existing integer
+induction and reduction lowering. Each invocation owns its cursor, so concurrent
+or repeated invocations have independent scheduling state.
+[OpenMP 6.1 §19.6.3](https://www.openmp.org/spec-html/6.1/openmpsu126.html)
