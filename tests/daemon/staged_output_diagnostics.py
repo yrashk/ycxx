@@ -69,7 +69,7 @@ def check_staged_output_failures(ycxx, scope, env):
         if mode == 'alias':
             prior = f'build.ycxx:{line}:{prior_column}: note: the same file also supplies output \'source\' ("selected.cc")'
             assert prior in report, report
-            check_wire_output_terminal(ycxx, scope, env, report, generator='selected')
+        check_wire_output_terminal(ycxx, scope, env, report, generator='selected')
         assert (output.read_bytes(), asset.read_bytes()) == original, 'staged failure replaced published files'
 
     manifest.write_text(good)
