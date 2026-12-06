@@ -539,6 +539,8 @@ struct OpenMpLoop {
   u32 induction;
   u32 reduction;
   u32 chunk;  // Zero selects the contiguous static partition.
+  u32 initial;
+  bool inclusive;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
@@ -555,7 +557,7 @@ struct OpenMpWorkshare {
   Child body;
   EntityId rank;
   EntityId threads;
-  EntityId barrier;
+  EntityId barrier = EntityId::none;
 };
 
 struct OpenMpSingle {
