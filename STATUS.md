@@ -19,6 +19,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   [#2747](https://github.com/yrashk/ycxx/issues/2747)
 - `#pragma omp barrier` synchronizes the current team, including when encountered by a helper
   called from the parallel region. [#2748](https://github.com/yrashk/ycxx/issues/2748)
+- Standalone `parallel` accepts named automatic variables in `shared` and unqualified `int`
+  variables in `private`. Each implicit task gets its own private storage. [#2753](https://github.com/yrashk/ycxx/issues/2753)
 - The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
   implementation choices, and the remaining OpenMP 6.1 work under #2723.
 
