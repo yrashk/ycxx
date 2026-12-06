@@ -25,6 +25,7 @@ reviewed = [
     "src/trace/model.cppm:410:1 trace-json-encoder",
     "src/trace/model.cppm:730:9 trace-event-error",
     "src/link/elf.cppm:896:9 link-error-helper",
+    "src/link/elf.cppm:899:22 link-error-helper",
     "src/link/link.cppm:639:12 link-error-helper",
 ]
 
@@ -3127,6 +3128,23 @@ surfaces = ["interactive"]
 name = "link.native.explicit_dynamic_missing_provider"
 anchors = ["src/link/elf.cppm:899:22 link-error-helper"]
 inapplicable = { lsp = "Finding the provider requires the explicit dynamic link inputs." }
+
+[[route.verification]]
+commit = "875e9a25fd6ea5d42a690f9a25ce8c981f98fedc"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    '''        check_explicit_dynamic(env)''',
+    '''('x86_64-pc-linux-gnu', '/lib64/ld-linux-x86-64.so.2', 'x86')''',
+    '''('aarch64-unknown-linux-gnu', '/lib/ld-linux-aarch64.so.1', 'arm')''',
+    '''f'--dynamic-linker={loader}', 'main.cpp', provider''',
+    '''check_failure(env, args, output, "'_Z11load_configi'")''',
+    '''assert origin['errors'] == result['diagnostics'] == report and result['exit_status'] == 1, (''',
+    '''check_selected(env, args, report, cold, 'Link', '● executed')''',
+    '''check_selected(env, args, report, resident, 'Build', '○ reused')''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report.encode(), colored''',
+    '''assert corrected == (0, b'', b'') and (env.scope / output).stat().st_size > 0, corrected''',
+]
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "link.hosted.unresolved_object_symbol"
