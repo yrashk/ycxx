@@ -4444,3 +4444,17 @@ clang = "Interleave the selected depth-one loops as in spec mode."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 interleaves the unequal-length loops and applies the tested looprange. It warns and ignores the depth token on the separate two-dimensional ARB case."
 limits = "Standalone depth-one fusion with declared signed-int indices and a literal looprange."
 evidence = ["tests/own/openmp/host-fuse.run.cpp", "tests/own/openmp/host-fuse-gcc.run.cpp", "tests/own/openmp/host-fuse-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-rectangular-flatten"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §17.4, https://www.openmp.org/spec-html/6.1/openmpse99.html, #2964"
+prior = "The hosted parser diagnosed flatten as unsupported."
+spec = "Flatten two rectangular loops in lexicographic order. A preceding partial unroll groups the logical flattened iterations."
+gcc = "Ignore standalone flatten and flatten immediately following a supported loop directive."
+gcc_observed = "GCC 16.2 ignores flatten in the four unchanged ARB cases and reports the ignored pragma with -Wunknown-pragmas."
+clang = "Use the native rectangular flatten semantics."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns about the depth clause and fails during compilation of the four unchanged ARB cases."
+limits = "Standalone two-dimensional rectangular signed-int flatten and a preceding partial unroll. Native nonrectangular flatten is pending."
+evidence = ["tests/own/openmp/host-flatten.run.cpp", "tests/own/openmp/host-flatten-gcc.run.cpp"]

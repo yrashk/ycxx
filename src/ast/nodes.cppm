@@ -609,6 +609,12 @@ struct OpenMpStripe {
   OpenMpLoopSizes sizes;
 };
 
+struct OpenMpFlatten {
+  Child loops;
+  Child body;
+  u16 unroll_factor;
+};
+
 struct OpenMpFuseLoop {
   Child control;
   Child body;
@@ -1068,7 +1074,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
                           OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
                           OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile, OpenMpStripe,
-                          OpenMpFuse, OpenMpFuseLoop>;
+                          OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

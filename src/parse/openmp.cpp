@@ -334,7 +334,7 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
         if (!case_label && (parent->is<ast::While>() || parent->is<ast::Do>() || parent->is<ast::For>())) break;
         if (cont && (parent->is<ast::OpenMpWorkshare>() || parent->is<ast::OpenMpUnroll>() ||
                      parent->is<ast::OpenMpTile>() || parent->is<ast::OpenMpStripe>() ||
-                     parent->is<ast::OpenMpFuseLoop>())) break;
+                     parent->is<ast::OpenMpFuseLoop>() || parent->is<ast::OpenMpFlatten>())) break;
         if (!cont && parent->is<ast::Switch>()) break;
         parent = parent->parent();
       }
@@ -830,7 +830,8 @@ bool Parser::openmp_has_structured_body(NodeId root) {
          tree.is<ast::IfConsteval>(root) || tree.is<ast::Switch>(root) || tree.is<ast::For>(root) ||
          tree.is<ast::While>(root) || tree.is<ast::Do>(root) || tree.is<ast::OpenMpCritical>(root) ||
          tree.is<ast::OpenMpTask>(root) || tree.is<ast::OpenMpUnroll>(root) || tree.is<ast::OpenMpSimd>(root) ||
-         tree.is<ast::OpenMpTile>(root) || tree.is<ast::OpenMpStripe>(root) || tree.is<ast::OpenMpFuse>(root) ||
+         tree.is<ast::OpenMpTile>(root) || tree.is<ast::OpenMpStripe>(root) ||
+         tree.is<ast::OpenMpFuse>(root) || tree.is<ast::OpenMpFlatten>(root) ||
          tree.is<ast::OpenMpSingle>(root) ||
          tree.is<ast::OpenMpMasked>(root) || tree.is<ast::OpenMpWorkshare>(root) || tree.is<ast::OpenMpSections>(root) ||
          tree.is<ast::OpenMpTaskgroup>(root);
@@ -2014,6 +2015,8 @@ bool Parser::openmp_unroll_budget(const ast::Red& node, u32 copies) {
   if (node.is<ast::OpenMpUnroll>()) {
     const auto transform = node.get<ast::OpenMpUnroll>();
     factor = transform.full ? transform.full_count : tree.get<ast::OpenMpLoop>(transform.loop.id).unroll_factor;
+  } else if (node.is<ast::OpenMpFlatten>()) {
+    factor = node.get<ast::OpenMpFlatten>().unroll_factor;
   } else if (node.is<ast::OpenMpWorkshare>()) {
     const auto control = node.get<ast::OpenMpWorkshare>().loop.id;
     if (tree.is<ast::OpenMpLoop>(control)) factor = tree.get<ast::OpenMpLoop>(control).unroll_factor;
@@ -2118,6 +2121,45 @@ Ex Parser::openmp_stripe_statement(u32 begin, std::span<const pp::OpenMpToken> c
     return s_->node(ast::OpenMpTile{sema::Sema::at(controls, begin), body, levels}, begin, pos());
   }
   return s_->node(ast::OpenMpStripe{sema::Sema::at(controls, begin), body, *sizes}, begin, pos());
+}
+
+Ex Parser::openmp_flatten_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, u16 unroll_factor) {
+  if (s_->compatibility() == ast::Compatibility::gcc) return substatement();
+  const bool depth_two = clauses.empty() ||
+      (clauses.size() == 4 && clauses[0].spelling == "depth" && clauses[1].kind == Tk::l_paren &&
+       clauses[2].spelling == "2" && clauses[3].kind == Tk::r_paren);
+  if (!depth_two) s_->diag(begin, Diag::openmp_flatten_depth);
+  if (!is(Tk::kw_for)) {
+    s_->diag(begin, Diag::openmp_flatten_loops);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  const auto statement = for_statement();
+  if (!statement.ok() || !depth_two) return statement;
+  if (!s_->openmp_function()) {
+    s_->diag(begin, Diag::openmp_context);
+    return statement;
+  }
+  auto& builder = s_->builder();
+  const auto root = builder.commit(statement.id);
+  const auto rectangle = openmp_rectangular_controls(root, statement.begin, statement.end);
+  if (!rectangle) {
+    s_->diag(begin, Diag::openmp_flatten_loops);
+    return statement;
+  }
+  const auto& [outer, inner, inner_begin] = *rectangle;
+  std::vector<u32> inputs = outer.inputs;
+  inputs.insert(inputs.end(), inner.inputs.begin(), inner.inputs.end());
+  const auto body_begin = inner_begin + inner.body.at;
+  const auto body = builder.adopted_node(inner.body.id);
+  openmp_captures(body, body_begin, std::nullopt,
+                  OpenMpLoopLocals{outer.induction, std::nullopt, inputs, inner.induction}, {}, OpenMpRegion::unroll);
+  if (unroll_factor > 1 &&
+      !openmp_unroll_budget(ast::Red(s_->ins().ast, body, body_begin), unroll_factor)) return statement;
+  const auto controls = s_->node(ast::OpenMpCollapsedLoop{
+      {outer.loop.id, statement.begin + outer.loop.at - begin}, {inner.loop.id, inner_begin + inner.loop.at - begin}},
+      begin, pos());
+  return s_->node(ast::OpenMpFlatten{sema::Sema::at(controls, begin), {inner.body.id, body_begin - begin}, unroll_factor},
+                  begin, pos());
 }
 
 Ex Parser::openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
@@ -2429,6 +2471,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   if (word("tile")) return openmp_tile_statement(begin, std::span(directive).subspan(next));
   if (word("stripe")) return openmp_stripe_statement(begin, std::span(directive).subspan(next));
   if (word("fuse")) return openmp_fuse_statement(begin, std::span(directive).subspan(next));
+  if (word("flatten")) return openmp_flatten_statement(begin, std::span(directive).subspan(next));
   if (word("teams")) {
     const bool distribute = word("distribute");
     return openmp_teams_statement(begin, std::span(directive).subspan(next), distribute);
@@ -2579,6 +2622,22 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
         data_clauses.insert(data_clauses.end(), clause.begin(), clause.end());
       }
     } else clauses_ok = false;
+  }
+  if (is(Tk::omp_directive)) {
+    const auto& associated = r_->openmp_directives[tok().payload].tokens;
+    if (!associated.empty() && associated.front().spelling == "flatten") {
+      if (s_->compatibility() == ast::Compatibility::gcc) {
+        bump();
+      } else if (serial_unroll) {
+        bump();
+        if (unroll->mode == OpenMpUnrollMode::full) {
+          s_->diag(begin, Diag::openmp_flatten_full_unroll);
+          return openmp_flatten_statement(begin, std::span(associated).subspan(1));
+        }
+        const auto factor = unroll->mode == OpenMpUnrollMode::partial ? static_cast<u16>(unroll->factor) : u16{1};
+        return openmp_flatten_statement(begin, std::span(associated).subspan(1), factor);
+      }
+    }
   }
   if (!serial_unroll && is(Tk::omp_directive)) {
     const auto& associated = r_->openmp_directives[tok().payload].tokens;
