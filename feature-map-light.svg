@@ -4,7 +4,7 @@
 <defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#e1e0d9"/><line x1="0" y1="0" x2="0" y2="6" stroke="#8c8a83" stroke-width="2"/></pattern></defs>
 <rect width="1280" height="860" rx="8" fill="#ffffff"/>
 <text x="16" y="30" font-size="20" font-weight="600" fill="#1f2328">Impact-weighted coverage: 80%</text>
-<text x="16" y="50" font-size="12" fill="#59636e">181 features: 70 done, 96 partial, 15 missing · unmeasured partial rows (hatched) count as ½: 80.1% to 80.1% if all 0 or all 1 · numbers are the table's #</text>
+<text x="16" y="50" font-size="12" fill="#59636e">181 features: 70 done, 96 partial, 15 missing · unmeasured partial rows (hatched) count as ½: 80.2% to 80.2% if all 0 or all 1 · numbers are the table's #</text>
 <rect x="830" y="20" width="4.5" height="10" fill="#c4352f"/>
 <rect x="834" y="20" width="4.5" height="10" fill="#c74138"/>
 <rect x="838" y="20" width="4.5" height="10" fill="#ca4b41"/>
@@ -539,7 +539,7 @@
 <text x="379.1" y="579.5" font-size="10" fill="#0b0b0b">keywords,</text>
 <text x="379.1" y="590.5" font-size="10" fill="#0b0b0b">two-phase …</text>
 </g>
-<g><title>#16 Function templates: deduction, explicit arguments, partial ordering: done, coverage 100% (draft examples 56/77), usage 5.30</title>
+<g><title>#16 Function templates: deduction, explicit arguments, partial ordering: done, coverage 100% (draft examples 59/77), usage 5.30</title>
 <rect x="475.5" y="519.5" width="91.8" height="82.1" rx="2" fill="#1c5cab"/>
 <text x="478.5" y="534.5" font-size="13.0" font-weight="600" fill="#ffffff">16</text>
 <text x="478.5" y="546.5" font-size="10" fill="#ffffff">Function</text>
@@ -1236,7 +1236,7 @@
 <rect x="1159.4" y="695.1" width="15.5" height="33.8" rx="2" fill="#c4352f"/>
 <text x="1167.1" y="714.6" font-size="7.2" font-weight="600" text-anchor="middle" fill="#ffffff">178</text>
 </g>
-<text x="1014.3" y="745.9" font-size="11" font-weight="600" fill="#1f2328">Exceptions<tspan dx="5" font-weight="400" fill="#59636e">56%</tspan></text>
+<text x="1014.3" y="745.9" font-size="11" font-weight="600" fill="#1f2328">Exceptions<tspan dx="5" font-weight="400" fill="#59636e">62%</tspan></text>
 <g><title>#32 `noexcept` specifier and operator, `noexcept` in the type system: partial, coverage 67% (draft examples 2/3), usage 4.97</title>
 <rect x="1014.3" y="750.9" width="86.8" height="66.1" rx="2" fill="#a0b4cd"/>
 <text x="1017.3" y="765.9" font-size="13.0" font-weight="600" fill="#0b0b0b">32</text>
@@ -1245,8 +1245,8 @@
 <text x="1017.3" y="799.9" font-size="10" fill="#0b0b0b">operator,</text>
 <text x="1017.3" y="810.9" font-size="10" fill="#0b0b0b">noexcept in …</text>
 </g>
-<g><title>#44 `throw`, `try`/`catch`, function-try-blocks, stack unwinding: partial, coverage 43% (draft examples 3/7), usage 4.13</title>
-<rect x="1103.1" y="750.9" width="71.7" height="66.1" rx="2" fill="#e1c9c0"/>
+<g><title>#44 `throw`, `try`/`catch`, function-try-blocks, stack unwinding: partial, coverage 57% (draft examples 4/7), usage 4.13</title>
+<rect x="1103.1" y="750.9" width="71.7" height="66.1" rx="2" fill="#c5cdd4"/>
 <text x="1106.1" y="765.9" font-size="13.0" font-weight="600" fill="#0b0b0b">44</text>
 <text x="1106.1" y="777.9" font-size="10" fill="#0b0b0b">throw,</text>
 <text x="1106.1" y="788.9" font-size="10" fill="#0b0b0b">try/catch,</text>
