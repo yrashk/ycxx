@@ -280,6 +280,9 @@ def main(ycxx):
             reused = abi_report(headline, signature, underline, ('Build',))
             check(cold == resident == reused, 'cold, resident and reused ABI reports agree after the header edit')
 
+        plain_abi = cxx(*abi_flags, env=dict(base, YCXX_NO_DAEMON='1'))
+        check(plain_abi.returncode == 1 and plain_abi.stderr == cold, 'the ABI trace matches plain stderr')
+
         call = 'receive(x, 7)'
         header.write_text('__int128 receive(__int128, ...);\n__int128 caller(__int128 x) {\n  return ' + call + ';\n}\n')
         abi_report('./diagnostic.h:3:10: error: x86-64 System V ABI: call: 128-bit integers', call,
