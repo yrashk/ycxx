@@ -1,3 +1,5 @@
+// CHECKS: type-constraint-not-hidden requires-clause-not-hidden more-constrained-own
+#include "../coverage-checks.h"
 // #308: a derived constructor template hides an inherited one only when the two correspond
 // ([namespace.udecl]/11, [basic.scope.scope]): the same template-head, type-constraints and
 // requires-clauses included. A differently constrained one hides nothing, so `A(T)` stays a
@@ -22,12 +24,24 @@ struct E : A {
   template <class T> requires (sizeof(T) > 4) E(T) : A(0) { which = 2; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  which = 0;
   D d(1);
-  if (which != 1) return 1;
+  checks.fail_if("type-constraint-not-hidden", which != 1);
+  which = 0;
   E e(1);
-  if (which != 1) return 2;
+  checks.fail_if("requires-clause-not-hidden", which != 1);
+  which = 0;
   E f(1.0);
-  if (which != 2) return 3;
+  checks.fail_if("more-constrained-own", which != 2);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

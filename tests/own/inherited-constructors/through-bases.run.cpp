@@ -1,3 +1,5 @@
+// CHECKS: through-base hidden-by-base typedef-name-template-path
+#include "../coverage-checks.h"
 // #308: a base's own inherited constructors are among the constructors a using-declarator names
 // ([namespace.udecl]/3, [class.inhctor.init]/1), unless that base hides them with one of its own
 // (/11). `C(1)` runs `A(int)` through B's inheriting constructor; `C(2L)` runs B's `B(long)`,
@@ -33,10 +35,22 @@ struct W : U {
 static_assert(C(1).v == 1 && C(1).b == 2 && C(1).c == 3);
 static_assert(C(2L).v == 12);
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   C x(1);
+  checks.fail_if("through-base", x.v != 1 || x.b != 2 || x.c != 3);
   C y(2L);
+  checks.fail_if("hidden-by-base", y.v != 12);
   int k = 5;
   W z(&k, 6);
-  return x.v == 1 && x.b == 2 && x.c == 3 && y.v == 12 && z.v == 11 && z.w == 4 ? 0 : 1;
+  checks.fail_if("typedef-name-template-path", z.v != 11 || z.w != 4);
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

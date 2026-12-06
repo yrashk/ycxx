@@ -1,3 +1,5 @@
+// CHECKS: typedef-name-template template-with-ordinary ordinary-with-template
+#include "../coverage-checks.h"
 // #308: a base's constructor templates are inherited too, each specialization deduction gives
 // being a candidate as though it were the derived class's ([namespace.udecl]/3,
 // [over.match.funcs.general]/8). The shape of libycxx's `__adaptor_closure`, which inherits
@@ -32,10 +34,22 @@ struct Q : P {
 
 static_assert(closure<twice, int, int>(init_t{}, twice{}, 1, 2).call(10) == 23);
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   closure<twice, int> c(init_t{}, twice{}, 4);
+  checks.fail_if("typedef-name-template", c.call(1) != 6);
   int x = 2;
   Q a(&x, 3);
+  checks.fail_if("template-with-ordinary", a.v != 5 || a.m != 5);
   Q b(1);
-  return c.call(1) == 6 && a.v == 5 && b.v == 1 && a.m == 5 && b.m == 5 ? 0 : 1;
+  checks.fail_if("ordinary-with-template", b.v != 1 || b.m != 5);
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
