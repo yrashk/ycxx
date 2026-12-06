@@ -3929,3 +3929,17 @@ clang = "Require independently constant endpoints in the tested form."
 clang_observed = "Clang 23.1 with -fopenmp-version=61 diagnoses the constant-trip-count test with runtime endpoints at -O0 and -O2."
 limits = "Canonical signed int loops with independently constant endpoints or a common invariant base and a literal displacement."
 evidence = ["tests/own/openmp/unroll-runtime-endpoints.run.cpp", "tests/own/openmp/loop-arithmetic.run.cpp"]
+
+[[divergence]]
+id = "openmp-final-serialized-parallel"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.1 and §20.7, https://www.openmp.org/spec-html/6.1/openmpse107.html, #2853"
+prior = "The hosted runtime did not expose omp_in_final."
+spec = "Start a fresh implicit task when entering a parallel region, including a serialized region. Restore the final state of the encountering task at region exit."
+gcc = "Use the same final state as spec mode."
+gcc_observed = "GCC 16.2 clears final state inside both active and serialized nested teams and restores it at exit."
+clang = "Preserve final state for a requested one-thread team or a globally limited one-thread team. Start fresh state in active teams and teams reduced solely by other workers being busy."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 preserves the final state when the nested team requests one worker or OMP_THREAD_LIMIT is one. It clears final state in an active nested team and in the tested nested team serialized by contention."
+limits = "Hosted tied tasks and CPU parallel regions. Covers the tested explicit request, worker limit, and final-state inquiry."
+evidence = ["tests/own/openmp/task-final-serialized-spec.run.cpp", "tests/own/openmp/task-final-serialized-gcc.run.cpp", "tests/own/openmp/task-final-serialized-clang.run.cpp", "tests/own/openmp/task-final-parallel.run.cpp"]

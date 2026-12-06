@@ -2514,6 +2514,9 @@ class Gen {
 
   void openmp_task(At a) {
     const auto task = get<ast::OpenMpTask>(a);
+    const auto body = child(a, task.body);
+    const auto final_body = is<ast::OpenMpTaskFinalBody>(body) ? std::optional(get<ast::OpenMpTaskFinalBody>(body))
+                                                             : std::nullopt;
     const auto shared = in_.seqs.elements(task.shared);
     const auto firstprivate = in_.seqs.elements(task.firstprivate_locals);
     const auto opaque = facts_.void_pointer_type();
@@ -2535,14 +2538,18 @@ class Gen {
       const auto original = *slots_[local];
       store(openmp_task_slot(environment, i++, original.type), load(original));
     }
-    std::array<ValueId, 7> args{
+    std::array<ValueId, 9> args{
         openmp_pointer(environment.ptr, opaque_pointee),
         int_constant(facts_.size_type(), static_cast<std::int64_t>(count * facts_.pointer_size())),
         pure(ir::Op::func_addr, opaque, {}, {word(task.worker)})};
     std::size_t argument_count = 3;
-    if (in_.seqs.size(task.dependences) != 0) {
+    if (final_body || in_.seqs.size(task.dependences) != 0) {
       std::ranges::copy(openmp_dependence_arguments(a, task.dependences), args.begin() + argument_count);
-      argument_count = args.size();
+      argument_count += 4;
+    }
+    if (final_body) {
+      args[argument_count++] = full_expression([&] { return rvalue(child(body, final_body->condition)); });
+      args[argument_count++] = int_constant(facts_.bool_type(), final_body->immediate);
     }
     call_fn(task.submit, facts_.int_type(), std::span(args).first(argument_count), ImplicitObject::none, true);
     pop_scope();
@@ -2862,7 +2869,9 @@ class Gen {
         start_lifetime(object);
         slots_[local] = object;
       }
-      substmt(child(region, task.body));
+      auto body = child(region, task.body);
+      if (is<ast::OpenMpTaskFinalBody>(body)) body = child(body, get<ast::OpenMpTaskFinalBody>(body).body);
+      substmt(body);
       if (live_) ret_(int_constant(integer, 0));
       return;
     }

@@ -110,7 +110,7 @@ enum class Diag : std::uint32_t {
   openmp_atomic_order [[=message{Severity::error, "the memory-order clause is invalid for this OpenMP atomic operation"}]],
   openmp_atomic_hint [[=message{Severity::error, "expected one OpenMP atomic hint with a valid constant synchronization hint"}]],
   openmp_flush_clause [[=message{Severity::error, "expected OpenMP flush without a list and with at most one of seq_cst, acquire, release, or acq_rel"}]],
-  openmp_task_clause [[=message{Severity::error, "expected shared, private, firstprivate, depend, or a literal if clause on an OpenMP task"}]],
+  openmp_task_clause [[=message{Severity::error, "expected shared, private, firstprivate, depend, literal if, or scalar final on an OpenMP task"}]],
   openmp_task_depend [[=message{Severity::error, "expected OpenMP task depend(in, out, or inout: automatic scalar list)"}]],
   openmp_task_body [[=message{Severity::error, "expected a structured statement after the OpenMP task directive"}]],
   openmp_task_capture [[=message{Severity::error, "an OpenMP task value capture requires int, float, double, or pointer type"}]],

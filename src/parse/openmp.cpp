@@ -21,6 +21,12 @@ std::optional<u32> positive_decimal(std::string_view text) {
   return static_cast<u32>(value);
 }
 
+std::optional<bool> openmp_boolean_literal(std::string_view text) {
+  if (text == "true" || positive_decimal(text)) return true;
+  if (text == "false" || text == "0") return false;
+  return std::nullopt;
+}
+
 std::optional<ir::MemOrder> openmp_memory_order(std::string_view spelling) {
   using ir::MemOrder;
   if (spelling == "relaxed") return MemOrder::relaxed;
@@ -242,6 +248,11 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
       for (const auto locals : {task.shared, task.firstprivate_locals})
         for (const auto local : s_->ins().seqs.elements(locals)) capture(local);
       for (const auto& dependence : s_->ins().seqs.elements(task.dependences)) capture(dependence.local);
+      const auto& tree = s_->ins().ast;
+      if (tree.is<ast::OpenMpTaskFinalBody>(task.body.id)) {
+        const auto condition = tree.get<ast::OpenMpTaskFinalBody>(task.body.id).condition;
+        walk(ast::Red(tree, condition.id, node.offset() + task.body.at + condition.at));
+      }
       return;
     }
     if (node.is<ast::OpenMpTaskwait>()) {
@@ -339,12 +350,29 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
     if (task && take("if")) {
       if (result.task_condition || !take("(") || (take("task") && !take(":")) || clauses.empty())
         return malformed();
-      const auto condition = clauses.front().spelling;
-      if (condition == "true" || positive_decimal(condition)) result.task_condition = true;
-      else if (condition == "false" || condition == "0") result.task_condition = false;
-      else return malformed();
+      result.task_condition = openmp_boolean_literal(clauses.front().spelling);
+      clauses = clauses.subspan(1);
+      if (!result.task_condition || !take(")")) return malformed();
+      continue;
+    }
+    if (task && take("final")) {
+      if (result.task_final || !take("(") || clauses.empty()) return malformed();
+      const auto operand = clauses.front();
       clauses = clauses.subspan(1);
       if (!take(")")) return malformed();
+      if (const auto literal = openmp_boolean_literal(operand.spelling)) {
+        result.task_final = s_->bool_literal(*literal, begin, begin + 1);
+      } else {
+        if (operand.kind != Tk::identifier) return malformed();
+        const auto expression = s_->name_expr(s_->ins().names.intern(operand.spelling), begin, begin + 1);
+        if (!expression.ok()) return std::nullopt;
+        const auto ref = s_->as<ast::LocalRef>(expression);
+        if (!ref || s_->local(ref->local).entity != ast::EntityId::none ||
+            !s_->types().is_integral(expression.type())) return malformed();
+        const auto condition = s_->to_bool(expression, begin);
+        if (!condition.ok()) return std::nullopt;
+        result.task_final = condition;
+      }
       continue;
     }
     if (!workshare && !task && !result.threads && take("num_threads")) {
@@ -589,12 +617,23 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
   const auto callback = s_->types().pointer(s_->world().entities.rec(worker).type);
   const auto locations = s_->types().pointer(opaque);
   const bool dependences = !data->dependences.empty();
-  const QualType args[] = {opaque, size, callback, locations, size, locations, size};
+  const auto boolean = s_->builtin(sema::Builtin::bool_);
+  const QualType args[] = {opaque, size, callback, locations, size, locations, size, boolean, boolean};
+  const bool immediate = !data->task_condition.value_or(true);
   auto symbol = dependences ? "__ycxx_omp_task_submit_depend_v1" : "__ycxx_omp_task_submit_v1";
-  if (!data->task_condition.value_or(true))
+  if (immediate)
     symbol = dependences ? "__ycxx_omp_task_execute_depend_v1" : "__ycxx_omp_task_execute_v1";
-  const auto submit = openmp_runtime_entity(symbol, void_type, std::span(args).first(dependences ? 7 : 3));
-  return s_->node(ast::OpenMpTask{{builder.adopt(root), body.begin - begin}, builder.seq(std::span<const u32>(shared)),
+  std::size_t argument_count = dependences ? 7 : 3;
+  ast::Child callback_body{builder.adopt(root), body.begin - begin};
+  if (data->task_final) {
+    symbol = "__ycxx_omp_task_submit_final_v1";
+    argument_count = std::size(args);
+    const auto final_body = s_->node(ast::OpenMpTaskFinalBody{callback_body, sema::Sema::at(*data->task_final, begin),
+                                                              immediate}, begin, pos());
+    callback_body = sema::Sema::at(final_body, begin);
+  }
+  const auto submit = openmp_runtime_entity(symbol, void_type, std::span(args).first(argument_count));
+  return s_->node(ast::OpenMpTask{callback_body, builder.seq(std::span<const u32>(shared)),
                                   builder.seq(std::span<const u32>(data->private_locals)),
                                   builder.seq(std::span<const u32>(firstprivate)),
                                   builder.seq(std::span<const ast::OpenMpDependence>(data->dependences)), worker, submit},
