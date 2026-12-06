@@ -112,7 +112,7 @@ enum class Diag : std::uint32_t {
   openmp_critical_hint_name [[=message{Severity::error, "this OpenMP critical hint requires a region name"}]],
   openmp_critical_body [[=message{Severity::error, "expected a structured statement after the OpenMP critical directive"}]],
   openmp_critical_nesting [[=message{Severity::error, "an OpenMP critical region cannot be nested inside a critical region of the same name"}]],
-  openmp_reduction [[=message{Severity::error, "the OpenMP reduction variable must be a mutable automatic 'int'"}]],
+  openmp_reduction [[=message{Severity::error, "expected a mutable automatic int or a supported reference to int for OpenMP reduction"}]],
   openmp_context [[=message{Severity::error, "experimental OpenMP regions require an ordinary non-constexpr free function"}]],
   openmp_region [[=message{Severity::error, "this statement or expression is not supported inside an OpenMP structured block"}]],
   openmp_parallel_body [[=message{Severity::error, "expected a structured statement after the OpenMP parallel directive"}]],
