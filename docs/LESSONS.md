@@ -3806,6 +3806,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   ownership after a schedule-only edit in cold and resident compilation.
   - Learned on #2752.
 
+- **A discarded `if constexpr` branch in a template still has a definition to check.** Clang
+  rejects a non-dependent `__builtin_convertvector` operand or destination there; GCC waits for
+  an instantiation, which a discarded branch never has. A first fixture that widened through a
+  plain `long` passed GCC and failed Clang.
+  - Do: make every type a discarded-branch fixture relies on depend on a template parameter, as
+    `<simd>` does, and run both oracles before writing its marks. Record a split like this one in
+    docs/compatibility.toml with a `-fcompat=gcc` case.
+  - Learned on #2785.
+
 - **A parallel structured block can be a single statement.** Use distinct observable effects
   in an expression, a selection, and an iteration statement. Verify that associated statement
   parsing still rejects a transfer across the outlined boundary.

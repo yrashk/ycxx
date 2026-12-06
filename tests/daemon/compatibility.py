@@ -710,6 +710,20 @@ constexpr int ordinary = (&value)(42);
 static_assert(ordinary == 42);
 #endif
 ''')
+    # __builtin_convertvector with a known non-vector type in a template's definition
+    # (docs/compatibility.toml, convertvector-template-definition): GCC waits for an instantiation.
+    (world.scope / 'convertvector.cpp').write_text('''\
+template<class C> C operand(C x) { long w = 1; return __builtin_convertvector(w, C); }
+template<class C> long destination(C x) { return __builtin_convertvector(x, long); }
+template<class C> C discarded(C x) {
+  if constexpr (sizeof(C) == 100) { long w = 1; return __builtin_convertvector(w, C); }
+  return x;
+}
+int use = discarded(1);
+#ifdef INSTANTIATE
+long wrong = destination(1);
+#endif
+''')
     (world.scope / 'dependent-template.cpp').write_text('''\
 struct Owner { template<class T> using Alias = T; };
 template<template<class> class> struct Carrier {};
@@ -1507,6 +1521,8 @@ int use() { return transform(7); }
         invoke(*flags, '-fsyntax-only', 'immediate-escape.cpp')
         for case in ('GLOBAL_POINTER', 'GLOBAL_REFERENCE', 'LOCAL_POINTER', 'LOCAL_REFERENCE'):
             invoke(*flags, f'-D{case}', '-fsyntax-only', 'immediate-escape.cpp', status=mode != 'spec')
+        invoke(*flags, '-fsyntax-only', 'convertvector.cpp', status=mode != 'gcc')
+        invoke(*flags, '-DINSTANTIATE', '-fsyntax-only', 'convertvector.cpp', status=1)
         invoke(*flags, '-DEXPLICIT_TEMPLATE', '-fsyntax-only', 'dependent-template.cpp')
         invoke(*flags, '-fsyntax-only', 'dependent-template.cpp', status=mode == 'clang')
         invoke(*flags, '-DTEMPLATE_ARGUMENT', '-fsyntax-only', 'dependent-template.cpp', status=1)
