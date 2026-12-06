@@ -53,6 +53,14 @@ int main() {
 }
 '''
 
+["temp.res.general-6"]
+fingerprint = "f624b593353160fd"
+reason = "Put the expression in its own scope to distinguish illegal use of a type from parameter redeclaration."
+replace = [
+  {from = "  T::x * i;         // expression, not the declaration of a variable i", to = "  {\n    T::x * i;      //! error: the selected member is a type\n  }"},
+  {from = "f<Foo>(1);        //! error: Foo::x is a type", to = "f<Foo>(1);        // instantiate the invalid expression"},
+]
+
 ["temp.spec.general-3"]
 fingerprint = "3d997c4f27d4475c"
 reason = "Instantiation makes the static data member's declaration ill-formed."
