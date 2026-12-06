@@ -171,6 +171,22 @@ int main(int argc, char** argv) {
         compile(target, '-c', temporary, '-o', 'reference-temporary.o', status=1,
                 error='a materialized temporary in a namespace-scope reference initializer')
         assert not (scope / 'reference-temporary.o').exists()
+        source('cond-ext-subobj.cpp', """struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } };
+int f(bool c) { const int& r = c ? T(1).v : T(2).v; return r; }""")
+        compile(target, '-c', 'cond-ext-subobj.cpp', '-o', 'cond-ext-subobj.o', status=1,
+                error='requiring lifetime extension in a conditional operand')
+        assert not (scope / 'cond-ext-subobj.o').exists()
+        source('cond-ext-xval.cpp', """struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } };
+int f(bool c) { const T& r = c ? static_cast<T&&>(T(1)) : static_cast<T&&>(T(2)); return r.v; }""")
+        compile(target, '-c', 'cond-ext-xval.cpp', '-o', 'cond-ext-xval.o', status=1,
+                error='requiring lifetime extension in a conditional operand')
+        assert not (scope / 'cond-ext-xval.o').exists()
+        source('vardecl-unchecked-copy.cpp', """struct NC { int v; NC(int x) : v(x) {} NC(const NC& o) : v(o.v + 10) {} NC(NC&& o) : v(o.v + 100) {} ~NC() {} };
+NC make_nc(int x) { return NC(x); }
+int f(bool c) { NC a(1); NC r = c ? static_cast<NC&&>(a) : make_nc(2); return r.v; }""")
+        compile(target, '-c', 'vardecl-unchecked-copy.cpp', '-o', 'vardecl-unchecked-copy.o', status=1,
+                error='with an unresolved class copy in a return selection')
+        assert not (scope / 'vardecl-unchecked-copy.o').exists()
         source('reference-declaration-compat.cpp', """static constexpr int storage = 3;
 struct C { static const int& member; };
 const int& C::member = storage;

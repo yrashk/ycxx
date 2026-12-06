@@ -1332,7 +1332,7 @@ class Gen {
     slots_[v.local] = Place{p.ptr, p.type};
     if (auto b = jump_bindings_.find(v.local); b != jump_bindings_.end()) store(b->second, p.ptr);
     if (has_init && !peer_root) {
-      selecting_initializer_ = selection;
+      SelectionGuard guard(*this, selection, true);
       full_expression([&] {
         Place destination = initializing_place(p);
         const bool record_array = v.destructor == ast::EntityId::none && cls(p.type) == TypeClass::array &&
@@ -1343,7 +1343,6 @@ class Gen {
         if (selection) begin_lifetime(p);
         return 0;
       });
-      selecting_initializer_ = false;
     }
     bool vacuous = v.destructor == ast::EntityId::none && (!has_init || is<ast::DefaultInit>(child(a, v.init)));
     if (selection) scopes_.back().push_back({p, v.destructor});

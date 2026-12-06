@@ -2859,12 +2859,12 @@ public:
     return invalid_decl();
   }
   std::optional<ast::DeclSema> written_member(EntityId f) override {
-    if (const auto decl = p_->member_decl(f)) return p_->decl_sema(*decl);
-    // A defaulted comparison declared as a friend: its implicit exception specification.
     if (const auto found = p_->defaulted_comparisons_.find(f); found != p_->defaulted_comparisons_.end()) {
+      if (const auto mem = p_->member_declaration(f)) return p_->completed_declaration(*mem);
       if (const auto friend_decl = p_->class_friend(f)) return friend_decl;
       return p_->decl_sema(found->second.decl);
     }
+    if (const auto decl = p_->member_decl(f)) return p_->decl_sema(*decl);
     return std::nullopt;
   }
   std::optional<ast::DeclSema> class_friend(EntityId f) override { return p_->class_friend(f); }

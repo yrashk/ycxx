@@ -694,6 +694,21 @@ void class_trivial_copyability() {
        "template <bool B> struct Handle { ~Handle() requires B = default; ~Handle() requires (!B) {} }; "
        "struct Value { Handle<true> h; };",
        1, std::nullopt},
+      {"dual constrained move constructors keep enclosing class unknown",
+       "template <bool B> struct Sub { Sub(const Sub&) = default; Sub& operator=(const Sub&) = default; "
+       "Sub(Sub&&) requires B {} Sub(Sub&&) requires (!B) = delete; ~Sub() = default; }; "
+       "struct Outer { Sub<true> s; };",
+       1, std::nullopt},
+      {"dual constrained move assignments keep enclosing class unknown",
+       "template <bool B> struct Sub { Sub(const Sub&) = default; Sub& operator=(const Sub&) = default; "
+       "Sub& operator=(Sub&&) requires B { return *this; } Sub& operator=(Sub&&) requires (!B) = delete; ~Sub() = default; }; "
+       "struct Outer { Sub<true> s; };",
+       1, std::nullopt},
+      {"const member with constrained move constructor keeps enclosing class unknown",
+       "template <bool B> struct Sub { Sub(const Sub&) = default; Sub& operator=(const Sub&) = default; "
+       "Sub(const Sub&&) requires B {} ~Sub() = default; }; "
+       "struct Outer { const Sub<true> s; };",
+       1, std::nullopt},
   };
   {
     // GCC's facts select no template for an implicit move (#2079).
@@ -866,6 +881,46 @@ static_assert(*p == 7);
   }
 }
 
+void conditional_lifetime_extension() {
+  Analysed a(R"cpp(
+struct T {
+  int v;
+  T(int x) : v(x) {}
+  ~T() { v = -1; }
+};
+int subobj(bool c) {
+  const int& r = c ? T(1).v : T(2).v;
+  return r;
+}
+int xval(bool c) {
+  const T& r = c ? static_cast<T&&>(T(1)) : static_cast<T&&>(T(2));
+  return r.v;
+}
+)cpp");
+  check(a.pre.diags.empty() && a.diags().empty(), "conditional lifetime extension source analyzes cleanly");
+  auto check_both_arms_extended = [&](ast::u32 top_index, std::string_view label) {
+    const auto stmts = a.children(a.get<ast::Compound>(a.body(a.its.top.at(top_index)).tree).stmts);
+    const auto decl = a.get<ast::DeclStmt>(stmts[0].id);
+    const auto init = a.get<ast::LocalVar>(a.children(decl.decls)[0].id).init.id;
+    const auto cond = a.get<ast::Conditional>(init);
+    auto unwrap_materialize = [&](ast::NodeId id) -> std::optional<ast::Materialize> {
+      while (true) {
+        if (a.is<ast::Materialize>(id)) return a.get<ast::Materialize>(id);
+        if (a.is<ast::Member>(id)) id = a.get<ast::Member>(id).object.id;
+        else if (a.is<ast::ImplicitConversion>(id)) id = a.get<ast::ImplicitConversion>(id).operand.id;
+        else if (a.is<ast::Paren>(id)) id = a.get<ast::Paren>(id).operand.id;
+        else return std::nullopt;
+      }
+    };
+    const auto then_m = unwrap_materialize(cond.then_.id);
+    const auto else_m = unwrap_materialize(cond.else_.id);
+    check(then_m && then_m->extended == 1 && else_m && else_m->extended == 1,
+          std::string(label) + ": both conditional arms mark Materialize as extended");
+  };
+  check_both_arms_extended(1, "conditional member subobject");
+  check_both_arms_extended(2, "conditional static_cast xvalue");
+}
+
 int main() {
   constant_evaluation();
   class_trivial_copyability();
@@ -886,5 +941,6 @@ int main() {
   handler_kinds();
   group_reads_only_related_specializations();
   undefined_variable_template_constant_use();
+  conditional_lifetime_extension();
   return unit::result("unit.sema");
 }

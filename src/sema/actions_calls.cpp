@@ -2080,6 +2080,20 @@ auto Sema::extended(Ex e) -> Ex {
       return node(ast::OrderedBinary{m->info, m->op, m->lhs, at(inner, e.begin)}, e.begin, e.end, m->info);
     }
   }
+  if (auto c = as<ast::Conditional>(e); c && c->info.category != ValueCategory::prvalue) {
+    Ex t = extended({c->then_.id, e.begin + c->then_.at, e.end, {}});
+    Ex f = extended({c->else_.id, e.begin + c->else_.at, e.end, {}});
+    return node(ast::Conditional{c->info, c->condition, at(t, e.begin), at(f, e.begin)}, e.begin, e.end, c->info);
+  }
+  if (auto s = as<ast::Subscript>(e)) {
+    Ex base{s->base.id, e.begin + s->base.at, e.end, {}};
+    if (auto c = as<ast::ImplicitConversion>(base); c && c->conversion == ast::ConversionKind::array_to_pointer) {
+      Ex inner = extended({c->operand.id, base.begin + c->operand.at, e.end, {}});
+      Ex new_base = node(ast::ImplicitConversion{c->info, c->conversion, c->function, at(inner, base.begin)}, base.begin,
+                         base.end, c->info);
+      return node(ast::Subscript{s->info, at(new_base, e.begin), s->index}, e.begin, e.end, s->info);
+    }
+  }
   return e;
 }
 
