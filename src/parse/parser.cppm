@@ -8963,6 +8963,7 @@ public:
   };
   struct OpenMpDataClauses {
     u32 threads = 0;
+    std::optional<bool> task_condition;
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
     std::vector<u32> firstprivate_locals;

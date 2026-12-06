@@ -336,6 +336,17 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
       if (!openmp_task_dependence(begin, clauses, result.dependences)) return std::nullopt;
       continue;
     }
+    if (task && take("if")) {
+      if (result.task_condition || !take("(") || (take("task") && !take(":")) || clauses.empty())
+        return malformed();
+      const auto condition = clauses.front().spelling;
+      if (condition == "true" || positive_decimal(condition)) result.task_condition = true;
+      else if (condition == "false" || condition == "0") result.task_condition = false;
+      else return malformed();
+      clauses = clauses.subspan(1);
+      if (!take(")")) return malformed();
+      continue;
+    }
     if (!workshare && !task && !result.threads && take("num_threads")) {
       if (!take("(") || clauses.empty()) return malformed();
       const auto count = positive_decimal(clauses.front().spelling);
@@ -579,8 +590,10 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
   const auto locations = s_->types().pointer(opaque);
   const bool dependences = !data->dependences.empty();
   const QualType args[] = {opaque, size, callback, locations, size, locations, size};
-  const auto submit = openmp_runtime_entity(dependences ? "__ycxx_omp_task_submit_depend_v1" : "__ycxx_omp_task_submit_v1",
-                                            void_type, std::span(args).first(dependences ? 7 : 3));
+  auto symbol = dependences ? "__ycxx_omp_task_submit_depend_v1" : "__ycxx_omp_task_submit_v1";
+  if (!data->task_condition.value_or(true))
+    symbol = dependences ? "__ycxx_omp_task_execute_depend_v1" : "__ycxx_omp_task_execute_v1";
+  const auto submit = openmp_runtime_entity(symbol, void_type, std::span(args).first(dependences ? 7 : 3));
   return s_->node(ast::OpenMpTask{{builder.adopt(root), body.begin - begin}, builder.seq(std::span<const u32>(shared)),
                                   builder.seq(std::span<const u32>(data->private_locals)),
                                   builder.seq(std::span<const u32>(firstprivate)),
