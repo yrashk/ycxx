@@ -75,10 +75,7 @@ ast::SeqId<u32> Parser::openmp_shared(NodeId root, u32 offset, u32 first_local,
                        node.is<ast::NewArray>() || node.is<ast::DeleteArray>() || node.is<ast::CtorCall>() ||
                        node.is<ast::MemberCall>() || node.is<ast::VirtualMemberCall>() || node.is<ast::StaticInit>();
     if (node.is<ast::LocalVar>()) unsupported |= node.get<ast::LocalVar>().destructor != ast::EntityId::none;
-    if (node.is<ast::Call>()) {
-      const auto fn = node.get<ast::Call>().function;
-      unsupported |= fn == ast::EntityId::none || !s_->types().rec(s_->world().entities.rec(fn).type).fn_noexcept;
-    }
+    if (node.is<ast::Call>()) unsupported |= node.get<ast::Call>().function == ast::EntityId::none;
     if (node.is<ast::Assign>()) unsupported |= writes_loop_input(node.get<ast::Assign>().lhs.id);
     if (node.is<ast::Unary>()) {
       const auto unary = node.get<ast::Unary>();
