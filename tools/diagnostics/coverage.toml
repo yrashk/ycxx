@@ -1471,21 +1471,25 @@ assertions = [
 surfaces = ["json"]
 
 [[route.verification]]
-commit = "eedfde8be6686996660921f692d4cb7e3336a024"
+commit = "53be666dbbb501ee0bb19041685cc19942566d5a"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''assert binding['location'] == {'uri': source.as_uri(), 'range': diagnostic['range']}, diagnostic''',
-    '''        editor_constraint(2, 1)''',
+    '''        editor_constraint(2, 1, 2)''',
+    ''''end': {'line': header_shift, 'character': column + len(constraint)},''',
 ]
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "eedfde8be6686996660921f692d4cb7e3336a024"
+commit = "53be666dbbb501ee0bb19041685cc19942566d5a"
 regression = "tests/daemon/trace_tui.py"
 assertions = [
     ''''TuFront' in rows''',
     '''and any('8 | template<class Tag, unsigned long long Maximum> requires (Maximum > 0)' == rows[i]''',
     '''and any('this specialization supplies Maximum = 0' in row and '\x1b[1;36m' in row for row in pane)''',
     '''and rejected_budget_visible(out), timeout=15)''',
+    '''and budget_marker == rows[i + 1]''',
+    '''and constraint_marker == rows[i + 1]''',
+    """note = 'runtime.hpp:8:59: note: this constraint evaluated to false'""",
 ]
 surfaces = ["interactive"]
