@@ -21,7 +21,6 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime",
     "src/project_build/publication.cppm:434:42 error-result",
-    "src/project_build/action/action.cppm:352:14 error-result",
     "src/pipeline/executable.cppm:130:3 trace-error-callback",
     "src/trace/model.cppm:410:1 trace-json-encoder",
     "src/trace/model.cppm:730:9 trace-event-error",
@@ -1342,6 +1341,15 @@ assertions = [
     '''check_wire_output_terminal(ycxx, scope, env, report, has_source=False)''',
 ]
 surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.generator.staged_output_collection_failure"
+anchors = [
+    "src/project_build/action/action.cppm:282:28 error-result",
+    "src/project_build/action/action.cppm:285:39 error-result",
+    "src/project_build/action/action.cppm:352:14 error-result",
+]
+inapplicable = { lsp = "The editor does not run generators for planning inputs, witnesses, or host tools." }
 
 [[route]]
 name = "project.rule_witness.timeout"
