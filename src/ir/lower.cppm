@@ -2170,11 +2170,12 @@ class Lowering {
   // System V AMD64: a class result the caller provides memory for, whose address it passes
   // as the first INTEGER argument and the callee returns in RAX. A class not trivial for calls
   // (Itanium C++ ABI §3.1.3.1), empty or not, or one of more than two eightbytes (psABI §3.2.3,
-  // MEMORY).
+  // MEMORY) unless it is NO_CLASS, as -fcompat=gcc keeps one of empty classes at any size.
   bool sysv_memory_result(QualType c) const {
     TypeLayout l = layout(c);
     return l.kind == TypeKind::record && !l.copy_abi_unknown && !l.layout_uncertain &&
-           ((!l.trivial_calls && !l.calls_abi_uncertain) || (!l.empty && (l.sysv_stack_record || l.size > 16)));
+           ((!l.trivial_calls && !l.calls_abi_uncertain) ||
+            (!l.empty && !l.sysv_empty_record && (l.sysv_stack_record || l.size > 16)));
   }
   // Apple's Darwin convention omits empty call-trivial arguments (#116). GCC transports the
   // one-byte empty argument. System V omits a NO_CLASS record in fixed direct calls (#641).

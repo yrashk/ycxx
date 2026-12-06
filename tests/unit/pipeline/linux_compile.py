@@ -311,6 +311,10 @@ system_leaf:
         for case, client in (('constructor', 'consumer'), ('addressed', 'caller'), ('mixed-records', 'caller'),
                              ('nontrivial', 'caller')):
             integer_aggregate_calls(compile, target, empty_parameters / case, scope, cold, cc, 'provider', client)
+        # Past two eightbytes GCC keeps a class of empty classes NO_CLASS, and -fcompat=gcc does too;
+        # the other modes make it MEMORY, as Clang does (tests/own/abi/empty-memory.run.cpp, #641).
+        integer_aggregate_calls(compile, target, empty_parameters / 'memory', scope, cold, cc, 'provider', 'caller',
+                                ycxx_flags=('-fcompat=gcc',))
         compile(target, '-isystem', libycxx / 'include', '-nostdlib',
                 aggregates / 'pointer-aggregate-empty-list.cpp', libycxx / 'src/runtime/linkage/static.cpp',
                 '-o', 'aggregate-empty-list')
@@ -413,6 +417,10 @@ system_leaf:
             ('struct __attribute__((packed)) X { char tag; int value; }; '
              'struct Y : X { long a, b; }; Y g(); int f() { return g().value; }',
              f'call: {aggregate_result}'),
+            # A nonzero unnamed bit-field is data to GCC and none to Clang, so a class whose only
+            # content it is has no System V classification (unnamed-bit-field-sysv-class, #641).
+            ('struct Q { int : 32; }; long q(Q, long a) { return a; }', aggregate_parameter),
+            ('struct Q { int : 8; }; Q q() { return {}; }', aggregate_result),
             ('struct X { int x; }; int f(X, ...) { return 1; }', parameters),
             ('struct X { int x; }; int f(int (*g)(X, ...)) { return g(X{1}); }', f'call: {parameters}'),
             ('struct X { int x; }; int f(int (*g)(int, ...), X x) { return g(2, x); }',

@@ -1592,9 +1592,12 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   including a captureless closure, carries zero ABI value components in a fixed direct call.
   The callee evaluates the return operand and the caller keeps the result object in its own
   storage when used. The same holds for any class trivial for calls whose bases and members,
-  through arrays and unions, are all such classes, whatever its size: an empty class with
+  through arrays and unions, are all such classes, up to two eightbytes: an empty class with
   empty bases, several empty bases, or two subobjects of one empty base (NO_CLASS, as with GCC
-  16 and Clang 23). An empty base next to data members adds nothing to the record's eightbytes.
+  16 and Clang 23). Past two eightbytes it is MEMORY, as with Clang; `-fcompat=gcc` keeps it
+  NO_CLASS, as GCC does (docs/compatibility.toml, `empty-class-argument-transport`). A class
+  whose only content is a nonzero unnamed bit-field stays rejected. An empty base next to data
+  members adds nothing to the record's eightbytes.
   An empty class not trivial for calls passes by address and returns through the hidden
   pointer, as any such class does. `tests/own/abi/empty-*.run.cpp` check both directions
   against a Clang peer ([#641](https://github.com/yrashk/ycxx/issues/641)). Records with source layout directives
