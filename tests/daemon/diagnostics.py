@@ -294,6 +294,135 @@ def class_semicolon_trace(env):
         assert status == 0 and final == {'exit_status': 0, 'diagnostics': ''}, final
 
 
+def deduction_guide_reports(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header, unit = scope / 'guides.hpp', scope / 'guides.cpp'
+    declarations = '''\
+template<class T> struct Pair { Pair(T, T) {} };
+template<class T> struct Wire { Wire(T*) {} };
+Wire(int*) -> Wire<int>;
+template<class T> concept Ready = requires(T v) { v.ready(); };
+template<Ready T> struct Box { Box(T) {} };
+template<class T> struct Direct { Direct(T) {} };
+template<class T> explicit Direct(T) -> Direct<T>;
+template<class T> struct Choice { Choice(int, int) {} };
+Choice(int, long) -> Choice<int>;
+Choice(long, int) -> Choice<long>;
+template<class T, class U> struct Same {};
+template<class T> struct Nested { Nested(const Same<T,T>&) {} };
+template<class... T> struct Spread { Spread(T...) {} };
+void select(int);
+void select(long);
+'''
+    prefix = '#include "guides.hpp"\n'
+    conflict = "Pair conflicting(1, 'x');"
+    attempt = prefix + conflict + '\n'
+    header.write_text(declarations)
+    unit.write_text(attempt)
+    flags = ['-ffreestanding', '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+    }]))
+    cause = "argument 2 deduces 'char', conflicting with 'int' for the same template parameter"
+    clause = '[over.match.class.deduct]'
+    status, _, report = env.cxx(flags, scope, env.cold)
+    assert status == 1 and (status, b'', report) == env.cxx(flags, scope, env.daemon), report
+    assert cause.encode() in report and clause.encode() in report, report
+    assert b'guides.hpp:1:' in report and b'help: pass arguments accepted by a deduction guide' in report, report
+    start = conflict.index('(')
+    initializer = conflict[start:-1]
+    marker = '    | ' + ' ' * start + '^' + '~' * (len(initializer) - 1)
+    assert marker.encode() in report, report
+    status, colored = terminal(env, flags)
+    assert status == 1 and all(role in colored for role in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
+
+    for execution, kind in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [origin] = [record for record in records if record.get('error_here')]
+        assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin
+        if kind == 'Build':
+            assert origin['outcome'] == 'reused', origin
+
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(34, 440),
+                command=['cxx', '--trace-engine=interactive', *flags])
+    def shows_guide(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any(cause in row and '\x1b[1;36m' in row for row in pane)
+                and any('matches the initializer' in row and '\x1b[1;31m' in row for row in pane)
+                and any('write the template arguments' in row and '\x1b[1;32m' in row for row in pane))
+    try:
+        assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(shows_guide, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    editor = Editor(env, scope)
+    try:
+        editor.open(header, declarations)
+        editor.open(unit, attempt)
+        def check_guide(version, shift):
+            published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                                    m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                                    'class deduction with conflicting argument types')
+            [error] = published['params']['diagnostics']
+            assert error['code'] == 'ctad.no_viable_guide' and error['codeDescription']['href'].endswith('over.match.class.deduct'), error
+            assert error['range'] == {'start': {'line': 1 + shift, 'character': start},
+                                      'end': {'line': 1 + shift, 'character': start + len(initializer)}}, error
+            [note] = [note for note in error['relatedInformation'] if cause in note['message']]
+            assert note['location']['uri'] == header.as_uri(), note
+            assert note['location']['range']['start'] == {'line': shift, 'character': declarations.index('Pair(T, T)')}, note
+        check_guide(1, 0)
+        editor.change(header, '\n' + declarations, 2)
+        editor.change(unit, '\n' + attempt, 2)
+        check_guide(2, 1)
+        editor.change(unit, prefix + 'Pair<int> fixed(1, 2);\n', 3)
+        assert editor.diagnostics(unit, 3, 'explicit class template arguments') == []
+    finally:
+        assert editor.finish() == 0
+
+    unit.write_text(prefix + '''\
+Wire invalid('x');
+struct Missing {};
+Box broken(Missing{});
+Direct copy = {1};
+Choice ambiguous(1, 2);
+Same<int, char> unequal;
+Nested nested(unequal);
+Spread unresolved(select);
+''')
+    status, _, detail = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and b"argument 1 of type 'char' cannot convert to 'int *'" in detail, detail
+    assert b'guides.hpp:3:' in detail and b"candidate 'Box' has unsatisfied constraints" in detail, detail
+    assert b'  3 | Wire(int*) -> Wire<int>;\n    | ^~~~\n' in detail, detail
+    assert b'v.ready()' in detail and b"constraint 'Ready<Missing>'" in detail, detail
+    assert b'this explicit deduction guide was selected' in detail and b"by removing '='" in detail, detail
+    assert b"deduction for class template 'Choice' is ambiguous" in detail, detail
+    assert detail.count(b'note: viable candidate') == 2 and b'better than every other candidate' in detail, detail
+    assert b"argument 1 deduces 'char', conflicting with 'int' for the same template parameter" in detail, detail
+    assert b"candidate 'Spread': template arguments could not be deduced from argument 1\n" in detail, detail
+    unit.write_text(prefix + '''\
+int i;
+Wire valid(&i);
+struct HasReady { void ready(); };
+Box made(HasReady{});
+Direct direct{1};
+Choice selected(1, 2L);
+Same<int, int> equal;
+Nested nested(equal);
+Spread resolved(1, 2L);
+''')
+    assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
+
+
 def driver_invocations(env):
     scope = env.scope
     (scope / 'driver.cpp').write_text('int main() { return 0; }\n')
@@ -1629,6 +1758,8 @@ def main():
             (env.scope / name).write_text(source, encoding='utf-8')
         if sys.argv[2:] == ['instantiations']:
             instantiation_paths(env)
+        elif sys.argv[2:] == ['deduction-guides']:
+            deduction_guide_reports(env)
         else:
             command_line(env)
             class_semicolon_trace(env)
