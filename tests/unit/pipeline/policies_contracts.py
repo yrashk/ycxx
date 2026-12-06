@@ -1151,33 +1151,35 @@ with tempfile.TemporaryDirectory() as directory:
         terminal_env = dict(os.environ, TERM="xterm-256color", YCXX_THREADS="2")
         terminal_env.pop("NO_COLOR", None)
         rejected_output = root / "rejected-link"
-        for inputs, origin, cause, note, help_text in (
+        for inputs, origin, cause, notes, help_text in (
             ((unmarked_caller, observer_object, *other_objects), unmarked_caller.name, "missing checked policy coverage",
-             "every explicit object in a checked link must carry a coverage record",
+             ("every explicit object in a checked link must carry a coverage record",),
              "recompile this object from source with -fcheck-policies"),
             ((incomplete, observer_object, *other_objects), incomplete.name, "incomplete checked policy metadata",
-             "expected 1 contract record, found 0", "recompile this object from source with -fcheck-policies"),
+             ("expected 1 contract record, found 0",), "recompile this object from source with -fcheck-policies"),
             ((caller_object, *other_objects), caller_object.name, "requires one strong definition",
-             "no supplied object provides an externally visible function definition",
+             ("no supplied object provides an externally visible function definition",),
              "link exactly one object that provides a strong definition with a matching checked contract"),
             ((caller_object, observer_object, stale_object, *other_objects), caller_object.name,
-             "requires one strong definition", f"'{observer_object.name}' defines the symbol as strong",
+             "requires one strong definition", (f"'{observer_object.name}' defines the symbol as strong",
+                                                 f"'{stale_object.name}' defines the symbol as strong"),
              "link exactly one object that provides a strong definition with a matching checked contract"),
             ((caller_object, covered_without_proof, *other_objects), caller_object.name, "has no matching guarantee",
-             f"'{covered_without_proof.name}' defines the symbol without a guarantee",
+             (f"'{covered_without_proof.name}' defines the symbol without a guarantee",),
              "verify the definition against the required contract and rebuild its object with -fcheck-policies"),
             ((caller_object, forwarding_object, unchecked_leaf_object, *other_objects), forwarding_object.name,
-             "has no matching guarantee", f"'{unchecked_leaf_object.name}' defines the symbol without a guarantee",
+             "has no matching guarantee", (f"'{unchecked_leaf_object.name}' defines the symbol without a guarantee",),
              "verify the definition against the required contract and rebuild its object with -fcheck-policies"),
             ((caller_object, stale_object, *other_objects), caller_object.name, "has no matching guarantee",
-             f"the checked signature or contract in '{stale_object.name}' differs",
+             (f"the checked signature or contract in '{stale_object.name}' differs",),
              "use the same declaration and policy contract in both inputs and rebuild them"),
         ):
             rejected = checked_link(inputs, rejected_output)
             assert rejected.returncode == 1 and not rejected.stdout and not rejected_output.exists(), rejected
             headline = rejected.stderr.splitlines()[0]
             assert headline.startswith(f"ycxx: error: {origin}: ") and cause in headline, rejected.stderr
-            assert f"note: {note}" in rejected.stderr and f"help: {help_text}" in rejected.stderr, rejected.stderr
+            assert all(f"note: {note}" in rejected.stderr for note in notes), rejected.stderr
+            assert f"help: {help_text}" in rejected.stderr, rejected.stderr
             traced = checked_link(inputs, rejected_output, flags=("--trace-engine=json",))
             assert traced.returncode == 1 and not traced.stdout and not rejected_output.exists(), traced
             trace = [json.loads(line) for line in traced.stderr.splitlines()]
@@ -1192,7 +1194,7 @@ with tempfile.TemporaryDirectory() as directory:
             def colored_link_failure(output):
                 pane = [row.partition("│")[2] for row in Tui.frame_of(output)]
                 return (any("\x1b[1;31m" in row and origin in row and cause in row for row in pane)
-                        and any("\x1b[1;36m" in row and note in row for row in pane)
+                        and all(any("\x1b[1;36m" in row and note in row for row in pane) for note in notes)
                         and any("\x1b[1;32m" in row and help_text in row for row in pane))
 
             try:
