@@ -26,7 +26,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | 5 | #2844 phase-four module placement | Purview and private fragment boundaries as consumed by later rules. |
 | 6 | #2844 global fragment and attachment | Compare global declarations from plain TUs and textual includes against module declarations. |
 | 7 | #2844 mixed-object C++ linkage probe | Test all attachment exceptions for friends, linkage specifications, namespace definitions, aliases and global replacement functions. |
-| 8 | `module.unit-2`, `module.import-2` | Test implicit primary dependency and both partition forms without an implicit dependency. |
+| 8 | `module.unit-2` passed in cold and resident native runs with #2893 and #2897 together and with both pinned peers. `module.import-2` passed on #2892. | Verify on main after the import, variable projection and startup changes land. |
 
 ### [module.interface]
 
@@ -138,7 +138,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | --- | --- |
 | [basic.lookup], [temp.point], [temp.dep.candidate] | Compare ordinary lookup and ADL before and after import. Test context-sensitive instantiations, re-exports and declarations whose types are reachable while their names stay hidden. |
 | [basic.link], [basic.def.odr], [dcl.link], Itanium C++ ABI | Test entity matching and module ownership with named units, partitions, header units, textual includes and mixed objects across supported targets and modes. Preserve the no-diagnostic-required treatment of the applicable ODR examples. |
-| [basic.start.dynamic] | Test initialization order across dependency edges, repeated import paths, module initializers and mixed-object links in #2897. Assert the ordering the draft guarantees. Module tests for thread storage depend on #292. |
+| [basic.start.dynamic] | `daemon.module_initialization` in #2897 checks dependency order, repeated paths, equivalent cold and resident behavior after a provider edit, and separate object links. Mixed startup objects ran on Linux x86-64 with both pinned peers. Project and persistent interface tests remain. Module tests for thread storage depend on #292. |
 | [std.modules]/2–3 | Verify native builds of the pinned libycxx interfaces. Pinned GCC and Clang ran Linux smoke tests for `std` and `std.compat`, including the latter's global C names and the absence of macro imports. [#320](https://github.com/yrashk/ycxx/issues/320#issuecomment-7459806502) |
 | Native BMI production and loading | Verify cold and resident parity after provider body changes, interface changes and provider replacement. Test configured project inputs, persisted interfaces, cache invalidation and object links. |
 
