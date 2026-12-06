@@ -153,11 +153,12 @@ terminal (`src/trace/browse.cppm`, whose model is `src/trace/view.cppm`). `?` li
     stays at the end. Any move, scroll or selection of yours stops it (a filter, a worker or a
     fold does not), and `f` turns it back on; the title bar says which. When the build ends,
     a view still following goes back to the top.
-  - When the build ends the title bar says so, and the tree is the one a browser opened after
-    the build would show. Closing the browser earlier waits for the build; either way the outputs
-    are written and the diagnostics printed after the browser closes. One difference: a failed
-    frame's child that ends after it (it was still running) is placed among its siblings by its
-    start, and may fold with them, where after the build it comes last.
+  - The client writes the outputs as soon as compilation finishes. A write failure appears as
+    `OutputPublication` in the tree, with the output path and any available help. The title bar
+    signals when the build has ended. Closing the browser earlier waits for the build. Diagnostics
+    print to stderr after the browser closes. A failed frame's child that was still running is
+    placed among its siblings by its start in the live tree, and may fold with them. In a tree
+    opened after the build, that child comes last.
   - A run of the request that is abandoned (a lost daemon, the in-process fallback) starts the
     tree afresh; with `--watch`, its cells still running when the build ends are shown `failed`,
     and so are those running when `ctl trace`'s daemon goes away.

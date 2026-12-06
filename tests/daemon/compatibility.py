@@ -2407,9 +2407,18 @@ def empty_union(world, gxx):
     fixtures = Path(__file__).with_name('empty_union')
     for case in nested_cases:
         shutil.copyfile(fixtures / case, scope / case)
+    named_default = 'named-trivial-default.run.cpp'
+    union_tests = Path(__file__).resolve().parents[1] / 'own' / 'unions'
+    shutil.copyfile(union_tests / named_default, scope / named_default)
     for mode in MODES:
         flags = ['-fcompat=' + mode] + (['-DGCC_MODE'] if mode == 'gcc' else [])
         for target in (LINUX, DARWIN):
+            command = [target, *flags, '-fsyntax-only', named_default]
+            cold = world.cxx(command, scope, world.cold, timeout=30)
+            warm = world.cxx(command, scope, world.daemon, timeout=30)
+            assert cold == warm and warm[0] == (mode != 'spec'), (mode, target, cold, warm)
+            if mode != 'spec':
+                assert warm[2].count(b'calls a deleted constructor') == 2, (mode, target, warm)
             compile_args = [target, *flags, '-c', 'empty-union.cpp', '-o', 'empty-union.o']
             reject_args = [target, *flags, '-DEXPLICIT', '-fsyntax-only', 'empty-union.cpp']
             for env in (world.cold, world.daemon):
@@ -4391,7 +4400,7 @@ int main() {
 
 def over_width_bit_field_diagnostics(world):
     scope = world.scope
-    (scope / 'bit-field-diagnostic.cpp').write_text('struct Record { unsigned value : 40; };\n')
+    (scope / 'bit-field-diagnostic.cpp').write_text('struct Record {\n  unsigned value : (20 + 20);\n};\n')
     for target in (LINUX, DARWIN):
         for args in ((), ('-w',), ('-Werror',), ('-Wno-bitfield-width',), ('-Wbitfield-width',),
                      ('-Werror=bitfield-width',), ('-Werror', '-Wno-error=bitfield-width'), ('-pedantic-errors',)):
@@ -4413,6 +4422,11 @@ def over_width_bit_field_diagnostics(world):
                     message = b"'Record::value' exceeds its type" if mode == 'gcc' else b'truncated to 32 bits'
                     severity = b'error: ' if promoted else b'warning: '
                     assert message in resident[2] and severity in resident[2], (mode, target, args, resident)
+                    assert b'bit-field-diagnostic.cpp:2:20:' in resident[2], resident
+                    assert b'    |                    ^~~~~~~~~\n' in resident[2], resident
+                    assert b'help: use a width of 32 bits or less' in resident[2] and b'[class.bit]' in resident[2], resident
+                    if mode == 'gcc':
+                        assert b'40 bits requested, the type has 32 bits' in resident[2], resident
                 else:
                     assert resident[2] == b'', (mode, target, args, resident)
 
@@ -4446,6 +4460,7 @@ static_assert(__builtin_offsetof(Record, b) == 2 && __builtin_offsetof(Record, c
                 elif mode == 'gcc':
                     assert resident[0] == 0 and b"'Record::<anonymous>' exceeds its type" in resident[2], (
                         mode, target, unit, resident)
+                    assert b'40 bits requested, the type has 32 bits' in resident[2] and b'[class.bit]' in resident[2], resident
                 else:
                     assert resident[0] == 1 and b'cannot be cv-qualified' in resident[2], (mode, target, unit, resident)
                     assert b'warning' not in resident[2], (mode, target, unit, resident)

@@ -11,6 +11,7 @@
 // arm64 macOS links (#842). The SDK is read outside the engine, once per process,
 // as configuration the daemon's file table will provide (#97).
 module;
+#include <errno.h>
 #include <stdio.h>
 export module ycxx.pipeline:executable;
 
@@ -49,9 +50,9 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
     std::span<const DarwinDylibInput> darwin_dylibs = {});
 
 // Writes bytes to `path`, replacing a regular file or a symbolic link, and makes a new file
-// executable when `executable` is set; an error message on failure.
+// executable when `executable` is set. A staging file can report the intended destination instead.
 std::optional<std::string> write_file(const std::filesystem::path& path, std::span<const std::uint8_t> bytes,
-                                      bool executable);
+                                      bool executable, std::string_view destination = {});
 
 // A program, numbered by the driver.
 struct ProgramId {
@@ -641,30 +642,47 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
 }
 
 std::optional<std::string> write_file(const std::filesystem::path& path, std::span<const std::uint8_t> bytes,
-                                      bool executable) {
+                                      bool executable, std::string_view destination) {
   // A new file, not the old one rewritten: the kernel caches a signed executable's pages by
   // vnode, and rewriting one in place makes the next run of it fail its signature check. Only a
   // regular file or a symbolic link is replaced; a directory is an error, and anything else (a
   // device such as /dev/null, a pipe) is written to as it is.
   std::error_code ec;
+  const auto shown = destination.empty() ? std::string_view(path.native()) : destination;
+  const auto with_reason = [](std::string text, int reason) {
+    if (reason != 0) text += ": " + std::generic_category().message(reason);
+    return text;
+  };
   auto st = std::filesystem::symlink_status(path, ec);
   if (st.type() == std::filesystem::file_type::directory)
-    return std::format("cannot write '{}': it is a directory", path.native());
+    return std::format("cannot write '{}': it is a directory", shown);
   bool regular = st.type() == std::filesystem::file_type::regular || st.type() == std::filesystem::file_type::symlink ||
                  st.type() == std::filesystem::file_type::not_found;
-  if (st.type() == std::filesystem::file_type::regular || st.type() == std::filesystem::file_type::symlink)
+  if (st.type() == std::filesystem::file_type::regular || st.type() == std::filesystem::file_type::symlink) {
     std::filesystem::remove(path, ec);
+    if (ec) return std::format("cannot replace '{}': {}", shown, ec.message());
+  }
   {
+    errno = 0;
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) return std::format("cannot open '{}' for writing", path.native());
+    if (!f) {
+      const int reason = errno;
+      return with_reason(std::format("cannot open '{}' for writing", shown), reason);
+    }
+    errno = 0;
     f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    const int write_reason = f ? 0 : errno;
+    errno = 0;
     f.close();
-    if (!f) return std::format("cannot write '{}'", path.native());
+    if (!f) {
+      const int reason = write_reason != 0 ? write_reason : errno;
+      return with_reason(std::format("cannot write '{}'", shown), reason);
+    }
   }
   if (executable && regular) {
     using enum std::filesystem::perms;
     std::filesystem::permissions(path, owner_exec | group_exec | others_exec, std::filesystem::perm_options::add, ec);
-    if (ec) return std::format("cannot make '{}' executable: {}", path.native(), ec.message());
+    if (ec) return std::format("cannot make '{}' executable: {}", shown, ec.message());
   }
   return std::nullopt;
 }

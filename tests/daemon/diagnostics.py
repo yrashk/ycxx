@@ -40,12 +40,12 @@ using One = fx::set<fx::at_most<Send, 1>>;
 '''
 
 
-def terminal(env, args, **variables):
+def terminal(env, args, *, front='cxx', **variables):
     master, slave = pty.openpty()
     try:
         settings = dict(env.daemon, TERM='xterm-256color', NO_COLOR='')
         settings.update(variables)
-        with subprocess.Popen([env.ycxx, 'cxx', *args], cwd=env.scope, env=settings, stderr=slave) as child:
+        with subprocess.Popen([env.ycxx, front, *args], cwd=env.scope, env=settings, stderr=slave) as child:
             # Darwin can drop queued output when the last slave descriptor closes. Keep this
             # descriptor open and drain the master while the child runs.
             chunks = []
@@ -62,6 +62,52 @@ def terminal(env, args, **variables):
     finally:
         os.close(slave)
         os.close(master)
+
+
+def archive_invocation(env):
+    def run(*args):
+        return subprocess.run([env.ycxx, 'archive', *args], cwd=env.scope, env=dict(env.cold, LC_ALL='C'),
+                              capture_output=True, timeout=30)
+
+    missing_path = run('-o')
+    assert missing_path.returncode == 2 and b"error: '-o' requires a nonempty archive file path" in missing_path.stderr
+    assert b'usage: ycxx archive -o libfoo.a' in missing_path.stderr
+    (env.scope / 'member.cpp').write_text('int archive_test() { return 5; }\n')
+    built = env.cxx(['--target=x86_64-pc-linux-gnu', '-c', 'member.cpp', '-o', 'member.o'], env.scope, env.cold)
+    assert built == (0, b'', b''), built
+    (env.scope / '-member.o').write_bytes((env.scope / 'member.o').read_bytes())
+    unknown = run('-o', 'out.a', 'member.o', '-member.o')
+    assert unknown.returncode == 2 and b"error: unknown option '-member.o'" in unknown.stderr
+    assert b"help: put '--' immediately after the archive path" in unknown.stderr
+    fixed = run('-o', 'out.a', '--', 'member.o', '-member.o')
+    assert fixed.returncode == 0 and fixed.stderr == b'', fixed
+
+    blocked = env.scope / 'archive-directory.a'
+    blocked.mkdir()
+    guard = blocked / 'guard'
+    guard.write_text('keep this file\n')
+    directory = run('-o', blocked.name)
+    assert directory.returncode == 1 and not directory.stdout, directory
+    assert directory.stderr == (b"ycxx archive: error: cannot write archive 'archive-directory.a': it is a directory\n"
+                                b"help: pass an archive file path to '-o'\n"), directory
+    status, report = terminal(env, ['-o', blocked.name], front='archive')
+    assert status == 1 and b'\x1b[1;31merror\x1b[0m:' in report and b'\x1b[1;32mhelp\x1b[0m:' in report, report
+    assert terminal(env, ['-o', blocked.name], front='archive', NO_COLOR='1') == (1, directory.stderr)
+    assert guard.read_text() == 'keep this file\n'
+
+    parent = run('-o', 'absent-parent/out.a')
+    assert parent.returncode == 1 and b"cannot stage archive 'absent-parent/out.a': No such file or directory" in parent.stderr
+    assert b"help: create the destination directory 'absent-parent'" in parent.stderr
+    prior = env.scope / 'out.a'
+    assert run('-o', prior.name).returncode == 0
+    old = prior.read_bytes()
+    absent = run('-o', prior.name, 'absent-member.o')
+    assert absent.returncode == 1 and b"cannot read archive member 'absent-member.o': No such file or directory" in absent.stderr
+    (env.scope / 'bad-member.o').write_bytes(b'\x7fELF')
+    malformed = run('-o', prior.name, 'bad-member.o')
+    assert malformed.returncode == 1 and b"error: bad-member.o: truncated ELF header" in malformed.stderr, malformed
+    assert b"note: while creating archive 'out.a'" in malformed.stderr
+    assert prior.read_bytes() == old and not list(env.scope.glob('.ycxx-archive-*'))
 
 
 def command_line(env):
@@ -558,6 +604,7 @@ def main():
             command_line(env)
             class_semicolon_trace(env)
             driver_invocations(env)
+            archive_invocation(env)
             editor_snapshot(env)
             instantiation_paths(env)
             editor_quick_fix(env)
