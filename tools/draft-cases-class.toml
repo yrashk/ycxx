@@ -16,6 +16,12 @@ reason = "Restore the implicit conversion used by the second function from the p
 prepend = 'struct X { operator int(); };'
 xfail = "cannot convert 'Z' to 'Y' in direct-initialization"
 
+["class.dtor-2"]
+fingerprint = "15dbc1f561b8cadc"
+reason = "Use the example's placement allocation function. Supply <cstddef> for std::size_t."
+xfail = "The native compiler requires a written noexcept on the example's placement allocation definition (#293)."
+replace = [{ from = "#include <new> // added by tools/draft-examples\n", to = "" }]
+
 ["class.dtor-3"]
 fingerprint = "2f45feb8498074ba"
 skip = "Leaving the block after explicitly destroying the automatic object invokes its destructor again, with undefined behavior and no required diagnostic or runtime result."

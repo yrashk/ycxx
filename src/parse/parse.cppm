@@ -2846,15 +2846,16 @@ public:
     });
   }
   std::vector<ast::DeclSema> qualifier_decls(ast::NameId name, std::optional<EntityId> ns,
-                                            std::span<const EntityId> directives) override {
+                                            std::span<const EntityId> directives, bool type_only) override {
     const auto spelling = p_->world().ins.names.spelling(name);
     const auto item = namespace_lookup_item();
     const auto self = namespace_lookup_includes_item();
     std::vector<std::string> paths;
     for (EntityId directive : directives) paths.push_back(p_->namespace_path(directive));
     const auto& scope = initializer_source ? p_->ns_of(initializer_source->item) : from;
-    const auto ids = ns ? p_->qualified_decls(spelling, p_->namespace_path(*ns), item, self, Program::LookupNames::qualifiers)
-                        : p_->visible_decls(spelling, item, self, scope, paths, Program::LookupNames::qualifiers);
+    const auto names = type_only ? Program::LookupNames::types : Program::LookupNames::qualifiers;
+    const auto ids = ns ? p_->qualified_decls(spelling, p_->namespace_path(*ns), item, self, names)
+                        : p_->visible_decls(spelling, item, self, scope, paths, names);
     std::vector<ast::DeclSema> declarations;
     for (DeclId id : ids)
       if (auto d = p_->decl_sema(id)) declarations.push_back(*d);
@@ -2915,6 +2916,7 @@ public:
       return p_->decl_sema(found->second.decl);
     return std::nullopt;
   }
+  std::optional<ast::DeclSema> visible_member_definition(EntityId f) override;
   std::optional<ast::DeclSema> class_friend(EntityId f) override { return p_->class_friend(f); }
   void use_allocation_function(EntityId f, bool aligned) override {
     auto& functions = p_->implicit_allocation_functions_;
@@ -4307,8 +4309,8 @@ public:
     return at_.visible_decls(name, directives, immediate_call);
   }
   std::vector<ast::DeclSema> qualifier_decls(ast::NameId name, std::optional<EntityId> ns,
-                                            std::span<const EntityId> directives) override {
-    return at_.qualifier_decls(name, ns, directives);
+                                            std::span<const EntityId> directives, bool type_only) override {
+    return at_.qualifier_decls(name, ns, directives, type_only);
   }
   std::optional<EntityId> namespace_named(ast::NameId name, std::span<const EntityId> directives = {}) override {
     return at_.namespace_named(name, directives);
@@ -4333,6 +4335,7 @@ public:
   ast::DeclSema decl_sema(DeclId d) override { return at_.decl_sema(d); }
   ast::DeclSema friend_decl(const ast::MemberRec& f) override { return at_.friend_decl(f); }
   std::optional<ast::DeclSema> written_member(EntityId f) override { return at_.written_member(f); }
+  std::optional<ast::DeclSema> visible_member_definition(EntityId f) override { return at_.visible_member_definition(f); }
   std::optional<ast::DeclSema> class_friend(EntityId f) override { return at_.class_friend(f); }
   void use_allocation_function(EntityId f, bool aligned) override { at_.use_allocation_function(f, aligned); }
   void use_library_function(EntityId f) override { at_.use_library_function(f); }
@@ -9441,11 +9444,12 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
   if (class_diags && !types.is_dependent(ct) &&
       !check_virtual_destructor(item, cls, rec, deferred_dtor_exception, *class_diags, true))
     pending_virtual_destructor_checks_[cls] = {item, deferred_dtor_exception};
-  // [class.default.ctor]/2 before P3074, as GCC and Clang implement (#2135): a union's implicit
-  // default constructor is deleted when no variant member has a default member initializer and one
-  // has a nontrivial, deleted or missing default constructor, and so is that of a class with a
-  // member it cannot default-initialize that way. P3074's trivial union constructor is #203.
+  // [class.default.ctor]/2: a variant without a default member initializer does not delete the
+  // named union's default constructor in spec mode. GCC and Clang use the earlier rule (#2135).
+  // Anonymous union constructors still use that rule until their enclosing-class handling is
+  // supported (#203).
   if (!rec.user_ctors && !rec.closure && !types.is_dependent(ct)) {
+    const bool spec_named_union = rec.union_ && !unnamed_union && compatibility() == ast::Compatibility::spec;
     const auto initialized = [](const sema::FieldRec& f) { return f.dmi || f.init != ConstId::none; };
     const auto nontrivial_default = [&](this auto&& self, QualType t) -> bool {
       t = types.innermost_array_element(t);
@@ -9456,7 +9460,7 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
       return std::ranges::any_of(r->bases, [&](const sema::BaseRec& b) { return b.virtual_ || self(types.class_type(b.cls)); }) ||
              std::ranges::any_of(r->fields, [&](const sema::FieldRec& f) { return initialized(f) || self(f.type); });
     };
-    const bool deleted = rec.union_ ? std::ranges::none_of(rec.fields, initialized) &&
+    const bool deleted = rec.union_ ? !spec_named_union && std::ranges::none_of(rec.fields, initialized) &&
                                           std::ranges::any_of(rec.fields, [&](const sema::FieldRec& f) { return nontrivial_default(f.type); })
                                     : std::ranges::any_of(rec.fields, [&](const sema::FieldRec& f) {
                                         const QualType element = types.innermost_array_element(f.type);
@@ -10193,7 +10197,7 @@ std::optional<Program::DefaultedThreeWay> Program::defaulted_three_way(sema::Sem
   // [class.spaceship]/3, [except.spec]: initializing the return value can throw. Resolve it
   // after forming the synthesized comparisons, which determine implicit deletion (/2.2).
   for (auto& part : r.subobjects) {
-    part.return_value = sm.init_explicit_return(sm.local_ref(part.local, 0, 0), r.result);
+    part.return_value = sm.init_return(sm.local_ref(part.local, 0, 0), r.result);
     if (!part.return_value.ok()) break;
   }
   return r;
@@ -12045,6 +12049,7 @@ sema::GenericResult Program::generic_instance(EntityId spec, const sema::Generic
       x.flags = c.flags;
       x.consts = w_->ins.seqs.elements(c.consts);
       x.captures = w_->ins.seqs.elements(c.captures);
+      x.pack_extents = w_->ins.seqs.elements(c.pack_extents);
       for (const ast::ExpansionRec& e : w_->ins.seqs.elements(body->expansions)) {
         if (e.begin < c.body_begin || e.begin >= c.end) continue;
         sema::Expansion xe{e.begin, e.end, {}};

@@ -54,3 +54,9 @@ int use_nested_class() {
     return Local{}.get();
   }
 }
+
+int name_independent() {
+  int _ = 1;
+  auto _ = 2;
+  return 0;
+}

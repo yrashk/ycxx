@@ -135,11 +135,12 @@ auto Program::qualified_decls(std::string_view name, const std::string& ns, u32 
         if (!d.target) item_sema(d.item);
         if (d.target) nominate(*d.target);
       }
+      // The fallback searches directives in the entire inline namespace set ([namespace.qual]).
+      append_inline_children(scopes, scope);
       if (!direct_first) continue;
       if (auto children = ix_->unnamed_namespaces.find(scope); children != ix_->unnamed_namespaces.end())
         for (const InlineNamespace& child : children->second)
           if (child.item < limit) nominate(child.path);
-      append_inline_children(scopes, scope);
     }
   };
   follow(follow, ns);
@@ -4077,13 +4078,22 @@ auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, E
     s_.diag(ps_.pos(), d.named ? Diag::bit_field_initializer : Diag::unnamed_bit_field_initializer);
     return std::nullopt;
   }
-  if (width > u64(size * 8)) {
-    // GCC names an unnamed one `<anonymous>`; Clang warns only for a named one.
-    if (s_.compatibility() == ast::Compatibility::gcc)
-      s_.diag(d.name_at, Diag::bit_field_excess_width, s_.world().entities.rec(owner).name,
-              d.named ? d.name : s_.ins().names.intern("<anonymous>"));
-    else if (s_.compatibility() == ast::Compatibility::clang && d.named)
-      s_.diag(d.name_at, Diag::bit_field_truncated_width, d.name, width, size * 8);
+  // GCC names an unnamed one `<anonymous>`; Clang warns only for a named one.
+  const auto mode = s_.compatibility();
+  if (width > u64(size * 8) && (mode == ast::Compatibility::gcc || (mode == ast::Compatibility::clang && d.named))) {
+    const auto loc = s_.diagnostic_location(at);
+    const auto range = engine::DiagnosticRange{loc, ps_.pos() - at};
+    const auto requested = s_.arg(width);
+    const auto available = s_.arg(u64(size * 8));
+    const auto help = engine::DiagnosticNote{std::nullopt, sema::diag_id(Diag::bit_field_width_help), {available}, true};
+    if (mode == ast::Compatibility::gcc) {
+      auto record_name = s_.arg(s_.world().entities.rec(owner).name);
+      auto member_name = s_.arg(d.named ? d.name : s_.ins().names.intern("<anonymous>"));
+      s_.emit_diagnostic({loc, sema::diag_id(Diag::bit_field_excess_width),
+                          {record_name, member_name, requested, available}, range, {help}});
+    } else {
+      s_.emit_diagnostic({loc, sema::diag_id(Diag::bit_field_truncated_width), {s_.arg(d.name), requested, available}, range, {help}});
+    }
   }
   return u8(width);
 }
