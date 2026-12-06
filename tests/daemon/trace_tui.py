@@ -400,15 +400,17 @@ def main(ycxx):
 
     (scope / 'member-gate.hpp').write_text(MEMBER_CONSTRAINT_HEADER)
     (scope / 'member-constraint.cpp').write_text('#include "member-gate.hpp"\n' + MEMBER_CONSTRAINT_CALL)
-    t = Tui(ycxx, scope, env, 'member-constraint.cpp', size=(44, 180), options=('-ffreestanding',))
+    t = Tui(ycxx, scope, env, 'member-constraint.cpp', size=(49, 260), options=('-ffreestanding',))
     check(t.read_until(lambda o: b'the build has ended' in o), 'the member template constraint finishes the trace')
     t.send(b'x')
 
     def member_constraint_values_are_visible(out):
         pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
         return (any(line.strip() == 'TuFront' for line in plain_lines(pane))
-                and any(re.search(r"\x1b\[1;31m[^\x1b]*no matching function for call to 'take'", line) for line in pane)
-                and all(any(re.search(r'\x1b\[1;36m[^\x1b]*note: this specialization supplies ' + binding, line)
+                and any(re.search(r"\x1b\[1;31m[^\x1b]*no matching function for call to 'take'\x1b\[0m", line)
+                        for line in pane)
+                and all(any(re.search(r'\x1b\[1;36m[^\x1b]*note: this specialization supplies '
+                                      + re.escape(binding) + r'\x1b\[0m', line)
                             for line in pane)
                         for binding in ('Granted = 1', 'Required = 3', 'Filter = 3')))
 
