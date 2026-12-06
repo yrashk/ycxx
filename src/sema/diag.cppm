@@ -122,7 +122,7 @@ enum class Diag : std::uint32_t {
   openmp_private_type [[=message{Severity::error, "the experimental OpenMP private clause requires a variable of type int, float, or double"}]],
   openmp_barrier_operands [[=message{Severity::error, "the OpenMP barrier directive takes no operands"}]],
   openmp_barrier_nesting [[=message{Severity::error, "an OpenMP barrier cannot be closely nested in a worksharing region"}]],
-  openmp_workshare_clause [[=message{Severity::error, "the experimental OpenMP for directive accepts static scheduling, private data, integer reduction(+:variable), or bare nowait"}]],
+  openmp_workshare_clause [[=message{Severity::error, "expected OpenMP static scheduling, private(list), integer reduction(+:variable), or nowait"}]],
   openmp_workshare_nesting [[=message{Severity::error, "an OpenMP worksharing region cannot be closely nested in another worksharing region"}]],
   openmp_single_body [[=message{Severity::error, "expected a structured statement after the OpenMP single directive"}]],
   openmp_single_clause [[=message{Severity::error, "the experimental OpenMP single directive accepts only the bare nowait clause"}]],
