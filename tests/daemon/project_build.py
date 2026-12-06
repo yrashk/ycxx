@@ -535,7 +535,7 @@ def check_missing_project_targets(ycxx):
                         and any('\x1b[1;32m' in row and "did you mean 'library'?" in row for row in pane))
 
             try:
-                assert terminal.read_until(lambda output: b'the build has ended' in output, timeout=15)
+                assert terminal.read_until(lambda output: b'ycxx trace' in output, timeout=15), plain_lines(terminal.last_frame())
                 terminal.send(b'x')
                 assert terminal.read_until(shows_dependency, timeout=15), plain_lines(terminal.last_frame())
             finally:
