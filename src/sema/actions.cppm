@@ -6210,6 +6210,14 @@ public:
   // rvalue reference also to a temporary initialized from `e`, which lives as long as the
   // reference when `extend` ([class.temporary]/6).
   Ex bind_reference(Ex e, QualType r, u32 at_, bool extend = false);
+  // [dcl.init.ref]/5.1.2, /5.3.2: a reference of type `r` to a type not reference-related to
+  // class object `e`'s binds to the result of the conversion function [over.match.ref] selects,
+  // when that is reference-compatible: no temporary for a glvalue result. None when no candidate
+  // is viable, and `e` converts to a temporary instead (/5.4.1).
+  std::optional<Ex> bind_through_conversion(Ex e, QualType r, u32 at_, bool extend);
+  // That binding as an implicit conversion sequence: user-defined, then the binding to the
+  // result. None when [over.match.ref] has no candidate.
+  std::optional<Ics> reference_conversion_ics(const Ex& e, QualType r);
 
   // A temporary a reference is bound to through its subobject (`const int& m = A().x`) lives as
   // long as the reference too ([class.temporary]/6): the `Materialize` under `.` and parentheses,
@@ -7175,7 +7183,12 @@ public:
     bool ambiguous = false;
   };
   std::vector<ConversionSet> conversion_sets(EntityId cls);
-  std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_, bool direct = false);
+  // For a reference `target`, the candidates are [over.match.ref]'s: those that yield a
+  // reference-compatible lvalue (`Yield::lvalue`, [dcl.init.ref]/5.1.2) or rvalue
+  // (`Yield::rvalue`, /5.3.2).
+  enum class Yield : u8 { lvalue, rvalue };
+  std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_, bool direct = false,
+                                                    Yield yield = Yield::lvalue);
   // The call of the conversion function `choice` selects on object `e`, converted to `to`.
   Ex call_conversion(Ex e, const ConversionChoice& choice, QualType to, u32 at_) {
     if (choice.ambiguous_lookup) {
@@ -7684,7 +7697,8 @@ public:
 
   // Follow the glvalue designator through the operations in [class.temporary]. A temporary
   // reached through a conditional branch or array subscript needs additional lowering (#157).
-  bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> reference_member_at = {});
+  bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> forbidden_at = {},
+                              Diag forbidden = Diag::reference_member_temporary);
 
   // [dcl.struct.bind]/1, /4, /8: initialize one hidden object or reference, then bind a
   // tuple-like E's elements (`tuple`), or project its data members in declaration order
