@@ -597,8 +597,8 @@ extern "C" void __ycxx_omp_task_submit_v1(void* environment, size_t bytes, Worke
   submit_task(environment, bytes, worker, nullptr, 0, nullptr, 0);
 }
 
-extern "C" void __ycxx_omp_task_submit_depend_v1(void* environment, size_t bytes, Worker* worker, void* const* reads,
-                                                size_t read_count, void* const* writes, size_t write_count) noexcept {
+extern "C" void __ycxx_omp_task_submit_depend_v1(void* environment, size_t bytes, Worker* worker, void** reads,
+                                                size_t read_count, void** writes, size_t write_count) noexcept {
   submit_task(environment, bytes, worker, reads, read_count, writes, write_count);
 }
 
