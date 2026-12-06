@@ -3013,6 +3013,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
   and convert the parser's byte position to the displayed line before drawing its caret.
 
+- **A failed manifest parse still belongs to the planning trace (#2613).** Carry its exact
+  snapshot and related ranges through build and watch as well as inspection. Compare the
+  diagnostic text inside each command's output format, and test that repair resumes the build.
+
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call
