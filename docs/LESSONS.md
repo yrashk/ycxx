@@ -3563,3 +3563,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: report an unknown command target with invocation context and instructions to list targets.
     Underline a written dependency name where its spelling survives rule lowering.
   - Learned on #2730.
+
+- **Macro recovery follows the rejected token through argument substitution.** Distinct tokens
+  in one expansion can share an outer source location. Matching that location can miss the
+  recovered name or suppress an independent error.
+  - Do: carry the recovery mark with the token that survives the rejected call. Check an
+    independent use of the same name inside the same outer expansion.
+  - Learned on #2232.

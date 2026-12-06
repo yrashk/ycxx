@@ -3641,10 +3641,10 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   for (const SemaMessage& m : sema.messages) {
     const auto token = std::min<std::size_t>(m.token, region.locs.size() - 1);
     const pp::TokLoc at = region.site(token);
-    // A rejected macro invocation leaves its name behind for recovery. The arity error already
-    // explains that token. Keep undeclared names at every other written position.
-    if (m.details.code == "sema.undeclared" && region.locs[token].expansion == 0 &&
-        std::ranges::contains(region.unexpanded_macro_calls, at)) continue;
+    // Only the token left behind by the rejected call is already explained by its arity error.
+    // Several different tokens can share one outer macro expansion's location.
+    if (m.details.code == "sema.undeclared" &&
+        std::ranges::binary_search(region.unexpanded_macro_calls, token)) continue;
     Message placed{at.offset, m.error, m.text, locations.at(at), m.token, m.warning};
     auto& in = *universe().in;
     placed.source = m.details.range ? locations.tokens(in, *m.details.range) : locations.tokens(token, token);

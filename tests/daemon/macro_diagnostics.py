@@ -6,6 +6,7 @@ import sys
 from diagnostics import terminal
 from lsp import Editor
 from process import Env
+from trace_tui import Tui, plain_lines
 
 
 DEFINITIONS = '#define ONE(x) x\n#define VAR(x, y, ...) (x + y)\n'
@@ -81,6 +82,79 @@ def compile_cases(env):
     assert env.cxx(flags, env.scope, env.daemon) == (0, b'', b'')
 
 
+
+def nested_recovery(env):
+    source = ("#define BAD(x, y) x\n"
+              "#define WRAP(x) x\n"
+              "#define RELAY(x) WRAP(x)\n"
+              "int wrapped = WRAP(BAD(2));\n"
+              "int relayed = RELAY(BAD(2) + BAD);\n"
+              "int independent = BAD + missing;\n"
+              "int direct = BAD(3);\n")
+    unit = env.scope / 'nested.cpp'
+    unit.write_text(source)
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', unit.name]
+    arity = "macro 'BAD' expects 2 arguments, but received 1"
+    undeclared = "use of undeclared identifier 'BAD'"
+
+    def check_report(report):
+        errors = [line for line in report.splitlines() if ': error: ' in line]
+        assert len(errors) == 6, report
+        assert [line for line in errors if arity in line] == [
+            f'nested.cpp:{at}: error: {arity}' for at in ('4:20', '5:21', '7:14')
+        ], report
+        assert [line for line in errors if undeclared in line] == [
+            f'nested.cpp:{at}: error: {undeclared}' for at in ('5:15', '6:19')
+        ], report
+        assert "nested.cpp:6:25: error: use of undeclared identifier 'missing'" in errors, report
+
+    for execution in (env.cold, env.daemon):
+        plain = env.cxx(flags, env.scope, execution)
+        assert plain[0] == 1 and not plain[1], plain
+        check_report(plain[2].decode())
+        traced = env.cxx(['--trace-engine=json', *flags], env.scope, execution)
+        assert traced[0] == 1 and not traced[1], traced
+        events = [json.loads(line) for line in traced[2].splitlines()]
+        [front] = [event for event in events if event.get('kind') == 'TuFront' and event.get('errors')]
+        [final] = [event for event in events if 'exit_status' in event]
+        assert front['errors'] == final['diagnostics'] == plain[2].decode(), (front, final, plain)
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31m^~~' in colored and b'\x1b[1;36mnote' in colored, colored
+
+    editor = Editor(env, env.scope.resolve())
+    try:
+        editor.open(unit.resolve(), source)
+        data = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                           and m['params']['uri'] == unit.resolve().as_uri(), 'nested macro arity diagnostics')
+        diagnostics = data['params']['diagnostics']
+        assert [d['range']['start'] for d in diagnostics if d.get('code') == 'pp.macro_arity'] == [
+            {'line': line, 'character': column} for line, column in ((3, 19), (4, 20), (6, 13))
+        ], diagnostics
+        assert sum(d['message'] == undeclared for d in diagnostics) == 2, diagnostics
+        assert any(d['message'] == "use of undeclared identifier 'missing'" for d in diagnostics), diagnostics
+    finally:
+        assert editor.finish() == 0
+
+    tui = Tui(env.ycxx, env.scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(48, 240),
+              command=['cxx', '--trace-engine=interactive', *flags])
+    try:
+        assert tui.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        tui.send(b'x')
+
+        def nested_arity_visible(out):
+            panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            return ('Pp' in [line.strip() for line in plain_lines(panes)]
+                    and any('nested.cpp:4:20' in line and arity in line and '\x1b[1;31m' in line for line in panes)
+                    and any('macro defined here' in line and '\x1b[1;36m' in line for line in panes))
+
+        assert tui.read_until(nested_arity_visible, timeout=15), plain_lines(tui.last_frame())
+    finally:
+        tui.send(b'q')
+        status, cooked = tui.wait()
+        os.close(tui.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
 def preprocessor_only(env):
     definition = env.scope / 'definitions.hpp'
     (env.scope / 'macro.cpp').write_text(INCLUDE + '#line 84 "logical.cpp"\n' + TOO_MANY + 'int still_printed;\n')
@@ -146,6 +220,7 @@ def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
         compile_cases(env)
+        nested_recovery(env)
         preprocessor_only(env)
         editor_case(env)
     finally:

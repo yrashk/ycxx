@@ -62,6 +62,7 @@ struct PTok {
   Tok tok;
   TokLoc loc;
   bool painted = false;
+  bool rejected_macro_call = false;  // the name left behind after an arity error
 };
 
 // A macro definition ([cpp.replace]).
@@ -170,7 +171,6 @@ struct Diag {
   struct MacroArity {
     u32 name;
     TokLoc definition;
-    std::optional<TokLoc> written_call;
     bool variadic;
     bool operator==(const MacroArity&) const = default;
   };
@@ -267,8 +267,8 @@ struct Region {
   std::vector<Expansion> expansions{Expansion{}};
   // Spelled diagnostics keyed by text fingerprint, independent of session spelling numbers.
   std::vector<std::pair<Fp128, std::string>> diagnostic_texts;
-  // Function-like macro names still in the token stream after a failed arity check.
-  std::vector<TokLoc> unexpanded_macro_calls;
+  // Token indices of function-like macro names left behind after failed arity checks.
+  std::vector<u32> unexpanded_macro_calls;
   // Engine trace details, rendered while the source files of this preprocessing run are open.
   std::string error_details;
   // Token ranges where a pack pragma can change a record's layout. Layout still uses its

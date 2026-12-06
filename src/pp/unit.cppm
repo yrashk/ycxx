@@ -665,7 +665,7 @@ private:
   // token is not `(` (it is read again), or if the invocation is ill-formed (reported; `drop`
   // when the name goes too, as it does when the invocation is unterminated). A directive ends
   // the search for `(`, as it ends a text line.
-  std::optional<std::vector<Arg>> invocation(Frame& f, const PTok& name, const MacroDef& def, PTok& close, bool& drop) {
+  std::optional<std::vector<Arg>> invocation(Frame& f, PTok& name, const MacroDef& def, PTok& close, bool& drop) {
     if (directive_next(f)) return std::nullopt;
     PTok n = read(f);
     if (n.tok.kind != Tk::l_paren) {
@@ -713,9 +713,9 @@ private:
       // A reused region names the entry-state definition through a binding.
       const TokLoc definition{binding.outer ? u16(bound_file | binding.binding) : binding.file, 0,
                               binding.outer ? 0 : binding.offset};
-      const auto written_call = name.loc.expansion == 0 ? std::optional(name.loc) : std::nullopt;
       report(f, at, kind, named, args.size());
-      f.out.diags.back().macro_arity = Diag::MacroArity{def.name, definition, written_call, def.variadic};
+      f.out.diags.back().macro_arity = Diag::MacroArity{def.name, definition, def.variadic};
+      name.rejected_macro_call = true;
     };
     if (k < named) {
       report_arity(name, lex::LexDiag::too_few_arguments);

@@ -722,8 +722,6 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
     };
     for (Diag& d : result.diags) {
       const lex::message info = lex::message_of(d.kind);
-      if (d.macro_arity && d.macro_arity->written_call)
-        result.region.unexpanded_macro_calls.push_back(*d.macro_arity->written_call);
       if (has_directive_text(d.kind) || d.macro_arity) {
         std::string text = spell_diagnostic(s.spellings, d);
         const Fp128 key = fingerprint128(text);
