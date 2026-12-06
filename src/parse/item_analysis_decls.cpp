@@ -624,7 +624,7 @@ auto ItemAnalysis::declaration() -> void {
       member_template_ = true;
       two_heads_ = true;
     }
-    ps_.skip_attributes();
+    ps_.skip_attributes(&leading_attributes, Parser::attr_std | Parser::attr_gnu, &annotations);
     template_ = true;
     ps_.template_ids_in_declarators = true;  // `template<…> T v<args>`: a partial specialization
     // `template<…> concept C = constraint-expression;` ([temp.concept]).
@@ -841,8 +841,8 @@ auto ItemAnalysis::declaration() -> void {
   ps_.deduced_class_ok = !template_ && !explicit_;
   DeclSpec spec = template_ ? ps_.function_template_decl_specifiers(return_alias_checks) : ps_.decl_specifiers();
   ps_.deduced_class_ok = false;
-  spec.attributes.visibility = std::max(spec.attributes.visibility, leading_attributes.visibility);
-  spec.attributes.weak |= leading_attributes.weak;
+  leading_attributes.merge(spec.attributes);
+  spec.attributes = std::move(leading_attributes);
   if (spec.ok && spec.elaborated && s_.types().is_enum(spec.type)) {
     EntityId e = s_.types().enum_of(spec.type);
     if (!ps_.is(Tk::semi) || s_.world().entities.rec(e).scope == ns_entity()) {
@@ -2059,10 +2059,53 @@ auto ItemAnalysis::class_definition() -> void {
   }
   ps_.bump();
   std::vector<ast::AnnotationSema> annotations;
+  std::optional<Program::ClassAlignment> alignment;
+  {
+    const auto& region = p_->region();
+    if (!template_ && !explicit_ && key != Tk::kw_union &&
+        ps_.is(Tk::identifier) && region.name(ps_.tok()) == "__attribute__" && ps_.kind(1) == Tk::l_paren &&
+        ps_.kind(2) == Tk::l_paren && ps_.kind(3) == Tk::identifier && ps_.kind(4) == Tk::l_paren) {
+      const auto aname = region.name(ps_.tok(3));
+      if (aname == "aligned" || aname == "__aligned__") {
+        const u32 back = ps_.index();
+        const u32 attr_begin = ps_.index(), attr_at = ps_.pos();
+        for (int i = 0; i < 5; ++i) ps_.bump();
+        sema::Sema::ImmediateReferenceScope references(s_, /*allowed=*/true);
+        sema::Sema::ClassAlignmentOperand operand_context(s_);
+        const auto diags = s_.diag_count();
+        const Ex e = s_.promote(ps_.constant_expression());
+        if (ps_.accept(Tk::r_paren) && ps_.accept(Tk::r_paren) && ps_.accept(Tk::r_paren)) {
+          if (!e.ok()) return bad();
+          const auto value = s_.types().is_integral(e.type()) ? sema::Evaluator(s_, q_).evaluate(e).value : std::nullopt;
+          if (!value || !s_.ins().values.is<ast::VInt>(*value)) {
+            s_.diag(attr_at, Diag::class_alignment_not_constant);
+            return bad();
+          }
+          const auto bits = s_.ins().values.get<ast::VInt>(*value).bits;
+          if (bits.hi != 0 || !std::has_single_bit(bits.lo)) {
+            s_.diag(attr_at, Diag::gnu_alignment_invalid);
+            return bad();
+          }
+          if (bits.lo > 16) {
+            s_.diag(attr_at, Diag::class_alignment_unsupported);
+            return bad();
+          }
+          Program::ClassAlignment ca;
+          ca.value = u8(bits.lo);
+          ca.at = attr_at;
+          ca.gnu = true;
+          ca.specifiers.push_back({attr_begin, ps_.index()});
+          alignment = std::move(ca);
+        } else {
+          s_.truncate_diags(diags);
+          ps_.seek(back);
+        }
+      }
+    }
+  }
   ps_.skip_attributes(nullptr, Parser::attr_std | Parser::attr_gnu, &annotations);
   if (!annotations.empty() && (template_ || explicit_))
     s_.diag(annotations.front().offset, Diag::annotation_not_supported);
-  std::optional<Program::ClassAlignment> alignment;
   if (ps_.is(Tk::kw_alignas) && inst_ && !template_) {
     // A member class of a class template's specialization: its alignment is the definition's,
     // evaluated when the member class is instantiated (`Program::instantiate_class_alignment`).
@@ -3324,21 +3367,25 @@ auto ItemAnalysis::member_declaration() -> void {
     std::optional<u32> virtual_at;
     std::optional<u32> explicit_at;
     parse::Parser::ExplicitSpec explicit_spec{false};
+    DeclAttributes ctor_attrs;
     auto flags = constructor_flags(ctor_at, dtor, dtor ? &virtual_at : nullptr, ctor ? &explicit_at : nullptr,
-                                   ctor ? &explicit_spec : nullptr);
+                                   ctor ? &explicit_spec : nullptr, &ctor_attrs);
     if (!flags) return bad();
-    return special_member(c, ctor, *flags, virtual_at, explicit_spec);
+    return special_member(c, ctor, *flags, virtual_at, explicit_spec, ctor_attrs);
   }
   std::vector<ast::AnnotationSema> annotations;
+  DeclAttributes leading_attributes;
+  const u32 attrs_at = ps_.pos();
   if (ps_.is(Tk::l_square) && ps_.kind(1) == Tk::l_square) {
-    u32 attrs_at = ps_.pos();
     if (!ps_.balanced_attributes()) return bad();  // [class.mem.general]
-    ps_.skip_attributes(nullptr, Parser::attr_std | Parser::attr_gnu, &annotations);
-    // [class.access.spec]: an access label has no attribute-specifier-seq.
-    if (ps_.is(Tk::kw_public) || ps_.is(Tk::kw_protected) || ps_.is(Tk::kw_private)) {
-      s_.diag(attrs_at, Diag::attributes_not_allowed);
-      return bad();
-    }
+  }
+  const int leading_attr_kinds =
+      ps_.skip_attributes(&leading_attributes, Parser::attr_std | Parser::attr_gnu, &annotations);
+  // [class.access.spec]: an access label has no attribute-specifier-seq.
+  if ((leading_attr_kinds & Parser::attr_std) &&
+      (ps_.is(Tk::kw_public) || ps_.is(Tk::kw_protected) || ps_.is(Tk::kw_private))) {
+    s_.diag(attrs_at, Diag::attributes_not_allowed);
+    return bad();
   }
   std::optional<Program::ClassAlignment> alignment;
   if (ps_.is(Tk::kw_alignas)) {
@@ -3397,6 +3444,8 @@ auto ItemAnalysis::member_declaration() -> void {
     const Parser::GccSignatureScope spelling{ps_, member_template_};
     return ps_.decl_specifiers(/*in_type_id=*/false, nullptr, /*allow_conversion_id=*/true, /*class_member=*/true);
   }();
+  leading_attributes.merge(spec.attributes);
+  spec.attributes = std::move(leading_attributes);
   spec.annotations = std::move(annotations);
   ps_.declare_class = std::move(declare_class);
   auto commit_introduction = [&] {
@@ -3560,6 +3609,10 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       return bad();
     }
     const bool function = types.is_function(d.type);
+    if (!function && (!spec.attributes.export_name.empty() || !d.attributes.export_name.empty())) {
+      s_.diag(d.name_at, Diag::attributes_not_allowed);
+      return bad();
+    }
     if (alignment && (function || ps_.is(Tk::colon))) {
       s_.diag(alignment->at, Diag::attributes_not_allowed);
       return bad();

@@ -114,10 +114,14 @@ struct Target {
   bool threads = true;
   // Whether math functions do not set `errno` (`__NO_MATH_ERRNO__`).
   bool no_math_errno = false;
+  // Whether pointer-to-member-function representation places the virtual flag in `adj & 1`
+  // with the `this` adjustment in `adj >> 1` (WebAssembly / ARM C++ ABI).
+  bool pmf_virtual_bit_in_adj = false;
 
   constexpr BuiltinLayout operator[](Builtin b) const { return layout[std::to_underlying(b)]; }
   constexpr bool has(Builtin b) const { return (*this)[b].size != 0; }
   constexpr bool is_wasm() const { return object_format == ObjectFormat::wasm; }
+  constexpr bool returns_this_from_cdtor() const { return is_wasm(); }
   constexpr bool supports(NativeOperation operation) const {
     return (native_operations & std::to_underlying(operation)) != 0;
   }
@@ -148,6 +152,14 @@ constexpr BuiltinLayout member_pointer_layout(const Target& t, bool function) {
   BuiltinLayout offset = t[t.ptrdiff_type];
   if (!function) return offset;
   return {u8(t.pointer_size + offset.size), std::max(t.pointer_align, offset.align)};
+}
+
+// `_BitInt(N)` storage size and alignment (1..128 bits): widths 65..128 occupy 16 bytes with
+// 8-byte alignment (distinct from `__int128`'s 16-byte alignment).
+constexpr BuiltinLayout bitint_layout(const Target&, u16 width) {
+  const u8 bytes = width <= 8 ? 1 : width <= 16 ? 2 : width <= 32 ? 4 : width <= 64 ? 8 : 16;
+  const u8 align = bytes > 8 ? 8 : bytes;
+  return {bytes, align};
 }
 
 constexpr std::uint64_t ptrdiff_max_bytes(const Target& target) {
@@ -711,7 +723,7 @@ inline constexpr Target aarch64_linux{
 // WebAssembly targets (docs/design/wasm-target.md, #2548, #2549): ILP32 on wasm32, LP64
 // (Memory64) on wasm64, signed `char`/`wchar_t`/`wint_t`, binary128 `long double`, `va_list` as
 // `void*`, and `long long` for `int64_t`/`intmax_t` on both widths. Single-threaded GNU atomics
-// are always lock-free; code generation follows in later slices.
+// are always lock-free.
 inline constexpr Target wasm32_unknown{
     .triple = "wasm32-unknown-unknown",
     .architecture = Architecture::wasm32,
@@ -741,11 +753,12 @@ inline constexpr Target wasm32_unknown{
                          std::to_underlying(NativeOperation::gnu_atomic64),
     .always_pic = false,
     .little_endian_unsigned_integers = true,
-    .code_generation = false,
+    .code_generation = true,
     .unnamed_bit_field_alignment = false,
     .default_new_alignment = 16,
     .threads = false,
     .no_math_errno = true,
+    .pmf_virtual_bit_in_adj = true,
 };
 
 inline constexpr Target wasm32_wasip1{
@@ -777,11 +790,12 @@ inline constexpr Target wasm32_wasip1{
                          std::to_underlying(NativeOperation::gnu_atomic64),
     .always_pic = false,
     .little_endian_unsigned_integers = true,
-    .code_generation = false,
+    .code_generation = true,
     .unnamed_bit_field_alignment = false,
     .default_new_alignment = 16,
     .threads = false,
     .no_math_errno = true,
+    .pmf_virtual_bit_in_adj = true,
 };
 
 inline constexpr Target wasm64_unknown{
@@ -813,11 +827,12 @@ inline constexpr Target wasm64_unknown{
                          std::to_underlying(NativeOperation::gnu_atomic64),
     .always_pic = false,
     .little_endian_unsigned_integers = true,
-    .code_generation = false,
+    .code_generation = true,
     .unnamed_bit_field_alignment = false,
     .default_new_alignment = 16,
     .threads = false,
     .no_math_errno = true,
+    .pmf_virtual_bit_in_adj = true,
 };
 
 inline constexpr Target wasm64_wasip1{
@@ -849,11 +864,12 @@ inline constexpr Target wasm64_wasip1{
                          std::to_underlying(NativeOperation::gnu_atomic64),
     .always_pic = false,
     .little_endian_unsigned_integers = true,
-    .code_generation = false,
+    .code_generation = true,
     .unnamed_bit_field_alignment = false,
     .default_new_alignment = 16,
     .threads = false,
     .no_math_errno = true,
+    .pmf_virtual_bit_in_adj = true,
 };
 
 constexpr const Target* target_for_triple(std::string_view triple) {

@@ -472,8 +472,40 @@ void local_classes() {
         "local items' ids include their owner's");
 }
 
+void bitint_items() {
+  auto ns = split("typedef _BitInt(16) my_bi16;\n"
+                  "_BitInt(16) g_bi{};\n"
+                  "unsigned _BitInt(32) fn(_BitInt(16) x) { return 0; }\n");
+  check(ns.size() == 3, "_BitInt namespace-scope declarations stay three items");
+  check(ns.top(0).kind == ItemKind::declaration && names(ns.top(0)) == v({"my_bi16"}),
+        "typedef _BitInt(16) records my_bi16");
+  check(ns.top(1).kind == ItemKind::declaration && names(ns.top(1)) == v({"g_bi"}),
+        "_BitInt(16) g_bi{} is a variable declaration, not a function");
+  check(ns.top(2).kind == ItemKind::function && names(ns.top(2)) == v({"fn"}),
+        "function returning unsigned _BitInt(32) keeps its name");
+
+  auto cls = split("struct S {\n"
+                   "  _BitInt(16) a : 5;\n"
+                   "  int f() { return 1; }\n"
+                   "  _BitInt(16) m{};\n"
+                   "  int g();\n"
+                   "};\n");
+  check(cls.size() == 1 && cls.top(0).kind == ItemKind::class_def, "struct with _BitInt members");
+  const auto& mems = cls.top(0).members;
+  check(mems.size() == 4, "all four members separated cleanly");
+  check(cls[mems[0]].kind == ItemKind::declaration && names(cls[mems[0]]) == v({"a"}),
+        "_BitInt(16) bit-field does not eat the next member's body");
+  check(cls[mems[1]].kind == ItemKind::function && names(cls[mems[1]]) == v({"f"}),
+        "method after _BitInt bit-field remains intact");
+  check(cls[mems[2]].kind == ItemKind::declaration && names(cls[mems[2]]) == v({"m"}),
+        "_BitInt(16) brace-initialized member stays a declaration");
+  check(cls[mems[3]].kind == ItemKind::declaration && names(cls[mems[3]]) == v({"g"}),
+        "member after _BitInt brace-init remains intact");
+}
+
 int main() {
   local_classes();
+  bitint_items();
   alpha();
   nesting();
   classes();

@@ -29,7 +29,8 @@ struct contents {
 // BSD `#1/<length>` names stored before the member's contents.
 enum class flavor : std::uint8_t { gnu, darwin };
 
-std::expected<contents, std::string> read(std::string_view bytes, std::string_view name, flavor kind = flavor::gnu);
+std::expected<contents, std::string> read(std::string_view bytes, std::string_view name, flavor kind = flavor::gnu,
+                                          bool allow_missing_index = false);
 
 // An archive operand of a link: its name for diagnostics and its bytes, read at driver ingress.
 // The bytes are shared and immutable, and their fingerprint is computed once, so the libycxx
@@ -209,7 +210,8 @@ std::expected<contents, std::string> read_darwin(std::string_view bytes) {
 
 }  // namespace
 
-std::expected<contents, std::string> read(std::string_view bytes, std::string_view name, flavor kind) {
+std::expected<contents, std::string> read(std::string_view bytes, std::string_view name, flavor kind,
+                                          bool allow_missing_index) {
   const auto fail = [&](std::string_view reason) {
     return std::unexpected(std::format("{}: {}", name, reason));
   };
@@ -274,7 +276,7 @@ std::expected<contents, std::string> read(std::string_view bytes, std::string_vi
   }
 
   if (!has_index) {
-    if (!result.members.empty()) return fail("nonempty archive has no symbol index");
+    if (!result.members.empty() && !allow_missing_index) return fail("nonempty archive has no symbol index");
     return result;
   }
   if (index.size() < word_size) return fail("truncated archive symbol count");

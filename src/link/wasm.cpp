@@ -1058,17 +1058,47 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(
     }
 
     const archive_input& ar_in = std::get<std::reference_wrapper<const archive_input>>(operand).get();
-    auto archive = obj::archive::read(ar_in.bytes(), ar_in.name, obj::archive::flavor::gnu);
+    auto archive = obj::archive::read(ar_in.bytes(), ar_in.name, obj::archive::flavor::gnu, /*allow_missing_index=*/true);
     if (!archive) return std::unexpected(std::move(archive.error()));
+
+    // GNU binutils `ar rcs` does not understand WebAssembly `.o` files and therefore omits the `/`
+    // symbol index. Match wasm-ld by scanning Wasm members directly when no index is present.
+    std::multimap<std::string, std::size_t, std::less<>> fallback_symbols;
+    std::vector<std::optional<obj::object>> cached_members(archive->members.size());
+    const bool use_fallback = archive->symbols.empty() && !archive->members.empty();
+    if (use_fallback) {
+      for (std::size_t mi = 0; mi < archive->members.size(); ++mi) {
+        const auto& mem = archive->members[mi];
+        const std::string member_label = std::format("{}({})", ar_in.name, mem.name);
+        const auto raw = std::as_bytes(std::span<const char>(mem.data.data(), mem.data.size()));
+        auto parsed = ow::read_object(raw, member_label);
+        if (!parsed) return std::unexpected(std::move(parsed.error()));
+        if (parsed->wasm && parsed->wasm->linking) {
+          for (const auto& sym : parsed->wasm->linking->symbols) {
+            if (sym.is_local() || sym.is_undefined()) continue;
+            const std::string_view sname = ow::symbol_display_name(*parsed->wasm, sym);
+            if (!sname.empty()) fallback_symbols.emplace(std::string(sname), mi);
+          }
+        }
+        cached_members[mi] = std::move(*parsed);
+      }
+    }
 
     using candidate = std::pair<std::size_t, std::string>;
     std::priority_queue<candidate, std::vector<candidate>, std::greater<>> queue;
     std::vector<bool> member_selected(archive->members.size(), false);
 
     auto enqueue_symbol = [&](std::string_view sym) {
-      auto [first, last] = archive->symbols.equal_range(sym);
-      for (auto it = first; it != last; ++it) {
-        if (!member_selected[it->second]) queue.emplace(it->second, std::string(sym));
+      if (use_fallback) {
+        auto [first, last] = fallback_symbols.equal_range(sym);
+        for (auto it = first; it != last; ++it) {
+          if (!member_selected[it->second]) queue.emplace(it->second, std::string(sym));
+        }
+      } else {
+        auto [first, last] = archive->symbols.equal_range(sym);
+        for (auto it = first; it != last; ++it) {
+          if (!member_selected[it->second]) queue.emplace(it->second, std::string(sym));
+        }
       }
     };
 
@@ -1079,17 +1109,24 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(
       queue.pop();
       if (member_selected[member_idx] || !outstanding.contains(sym_name)) continue;
 
-      const auto& mem = archive->members[member_idx];
-      const std::string member_label = std::format("{}({})", ar_in.name, mem.name);
-      const auto raw = std::as_bytes(std::span<const char>(mem.data.data(), mem.data.size()));
-      auto parsed = ow::read_object(raw, member_label);
-      if (!parsed) return std::unexpected(std::move(parsed.error()));
+      obj::object member_obj;
+      if (cached_members[member_idx]) {
+        member_obj = std::move(*cached_members[member_idx]);
+        cached_members[member_idx].reset();
+      } else {
+        const auto& mem = archive->members[member_idx];
+        const std::string member_label = std::format("{}({})", ar_in.name, mem.name);
+        const auto raw = std::as_bytes(std::span<const char>(mem.data.data(), mem.data.size()));
+        auto parsed = ow::read_object(raw, member_label);
+        if (!parsed) return std::unexpected(std::move(parsed.error()));
+        member_obj = std::move(*parsed);
+      }
 
-      auto added = record_object(*parsed, sym_name);
+      auto added = record_object(member_obj, sym_name);
       if (!added) return std::unexpected(std::move(added.error()));
 
       member_selected[member_idx] = true;
-      selected.push_back(std::move(*parsed));
+      selected.push_back(std::move(member_obj));
       for (const std::string& newly : *added) enqueue_symbol(newly);
     }
   }
@@ -1657,6 +1694,13 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     if (!gid) return std::unexpected(std::format("undefined exported symbol '{}'", exp_name));
     explicit_export_gids.push_back(*gid);
   }
+  for (const std::string& exp_name : opts.export_if_defined) {
+    auto gid = find_or_synthesize_root(exp_name);
+    if (!gid) continue;
+    const auto& gs = global_syms[*gid];
+    if (gs.state >= sym_state::defined_common || gs.synth != synth_kind::none)
+      explicit_export_gids.push_back(*gid);
+  }
 
   // Phase 5: Reachability / GC (BFS).
   enum class work_kind : std::uint8_t { func, seg, glob, tag, tab };
@@ -1917,6 +1961,32 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
   for (std::uint32_t gid : explicit_export_gids) {
     if (auto r = mark_global(gid); !r) return std::unexpected(std::move(r.error()));
   }
+  for (const std::string& uname : opts.undefined) {
+    if (auto it = global_by_name.find(uname); it != global_by_name.end()) {
+      const auto& gs = global_syms[it->second];
+      if (gs.state >= sym_state::defined_common || gs.synth != synth_kind::none) {
+        if (auto r = mark_global(it->second); !r) return std::unexpected(std::move(r.error()));
+      }
+    }
+  }
+  if (opts.export_all) {
+    for (std::uint32_t gid = 0; gid < global_syms.size(); ++gid) {
+      if (global_syms[gid].state >= sym_state::defined_common) {
+        if (auto r = mark_global(gid); !r) return std::unexpected(std::move(r.error()));
+      }
+    }
+    if (auto cgid = find_or_synthesize_root("__wasm_call_ctors")) {
+      if (auto r = mark_global(*cgid); !r) return std::unexpected(std::move(r.error()));
+    }
+  }
+  if (opts.export_dynamic) {
+    for (std::uint32_t gid = 0; gid < global_syms.size(); ++gid) {
+      const auto& gs = global_syms[gid];
+      if (!gs.hidden && gs.state >= sym_state::defined_common) {
+        if (auto r = mark_global(gid); !r) return std::unexpected(std::move(r.error()));
+      }
+    }
+  }
   for (std::uint32_t oi = 0; oi < inputs.size(); ++oi) {
     const input_object& in = inputs[oi];
     const ow::module& m = *in.mod;
@@ -1944,7 +2014,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
   }
   if (!opts.gc_sections) {
     for (std::uint32_t gid = 0; gid < global_syms.size(); ++gid) {
-      if (global_syms[gid].state == sym_state::defined_common) {
+      if (global_syms[gid].state >= sym_state::defined_common) {
         if (auto r = mark_global(gid); !r) return std::unexpected(std::move(r.error()));
       }
     }
@@ -3623,25 +3693,46 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     return {};
   };
 
+  auto emit_symbol_exports = [&](const input_object* def_in, const ow::symbol_info* def_sym,
+                                 std::string_view fallback_name, ow::external_kind kind,
+                                 std::uint32_t out_idx) -> std::expected<void, std::string> {
+    if (def_in && def_sym && !def_in->mod->exports.empty()) {
+      bool matched = false;
+      for (const ow::export_entry& ex : def_in->mod->exports) {
+        if (ex.kind == kind && ex.index == def_sym->index) {
+          matched = true;
+          if (auto r = add_export(ex.name, kind, out_idx); !r) return std::unexpected(std::move(r.error()));
+        }
+      }
+      if (matched) return {};
+    }
+    return add_export(fallback_name, kind, out_idx);
+  };
+
   auto export_global_sym = [&](std::uint32_t gid) -> std::expected<void, std::string> {
     global_symbol& gs = global_syms[gid];
+    const input_object* def_in =
+        (gs.state >= sym_state::defined_weak && gs.def_obj != none_idx && gs.def_sym != none_idx)
+            ? &inputs[gs.def_obj]
+            : nullptr;
+    const ow::symbol_info* def_sym = def_in ? &def_in->mod->linking->symbols[gs.def_sym] : nullptr;
     switch (gs.kind) {
       case ow::symbol_kind::function:
         if (gs.out_index == none_idx)
           return std::unexpected(std::format("cannot export unresolved function '{}'", gs.name));
-        return add_export(gs.name, ow::external_kind::func, gs.out_index);
+        return emit_symbol_exports(def_in, def_sym, gs.name, ow::external_kind::func, gs.out_index);
       case ow::symbol_kind::global:
         if (gs.out_index == none_idx)
           return std::unexpected(std::format("cannot export unresolved global '{}'", gs.name));
-        return add_export(gs.name, ow::external_kind::global, gs.out_index);
+        return emit_symbol_exports(def_in, def_sym, gs.name, ow::external_kind::global, gs.out_index);
       case ow::symbol_kind::table:
         if (gs.out_index == none_idx)
           return std::unexpected(std::format("cannot export unresolved table '{}'", gs.name));
-        return add_export(gs.name, ow::external_kind::table, gs.out_index);
+        return emit_symbol_exports(def_in, def_sym, gs.name, ow::external_kind::table, gs.out_index);
       case ow::symbol_kind::event:
         if (gs.out_index == none_idx)
           return std::unexpected(std::format("cannot export unresolved event '{}'", gs.name));
-        return add_export(gs.name, ow::external_kind::tag, gs.out_index);
+        return emit_symbol_exports(def_in, def_sym, gs.name, ow::external_kind::tag, gs.out_index);
       case ow::symbol_kind::data: {
         if (gs.exported_data_global_idx == none_idx) {
           std::uint64_t addr = 0;
@@ -3678,7 +3769,13 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     if (auto r = export_global_sym(*entry_gid); !r) return std::unexpected(std::move(r.error()));
   }
   for (std::uint32_t gid = 0; gid < global_syms.size(); ++gid) {
-    if (global_syms[gid].live && global_syms[gid].exported) {
+    const auto& gs = global_syms[gid];
+    if (!gs.live) continue;
+    const bool want =
+        gs.exported ||
+        (opts.export_all && (gs.state >= sym_state::defined_common || gs.synth == synth_kind::call_ctors)) ||
+        (opts.export_dynamic && !gs.hidden && gs.state >= sym_state::defined_common);
+    if (want) {
       if (auto r = export_global_sym(gid); !r) return std::unexpected(std::move(r.error()));
     }
   }
@@ -3693,7 +3790,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         case ow::symbol_kind::function: {
           const std::uint32_t out_f = in.func_out_idx[sym.index - in.ic.funcs.size()];
           if (out_f != none_idx) {
-            if (auto r = add_export(ename, ow::external_kind::func, out_f); !r)
+            if (auto r = emit_symbol_exports(&in, &sym, ename, ow::external_kind::func, out_f); !r)
               return std::unexpected(std::move(r.error()));
           }
           break;
@@ -3701,7 +3798,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         case ow::symbol_kind::global: {
           const std::uint32_t out_g = in.glob_out_idx[sym.index - in.ic.globals.size()];
           if (out_g != none_idx) {
-            if (auto r = add_export(ename, ow::external_kind::global, out_g); !r)
+            if (auto r = emit_symbol_exports(&in, &sym, ename, ow::external_kind::global, out_g); !r)
               return std::unexpected(std::move(r.error()));
           }
           break;
@@ -3709,7 +3806,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         case ow::symbol_kind::table: {
           const std::uint32_t out_tb = in.tab_out_idx[sym.index - in.ic.tables.size()];
           if (out_tb != none_idx) {
-            if (auto r = add_export(ename, ow::external_kind::table, out_tb); !r)
+            if (auto r = emit_symbol_exports(&in, &sym, ename, ow::external_kind::table, out_tb); !r)
               return std::unexpected(std::move(r.error()));
           }
           break;
@@ -3717,7 +3814,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         case ow::symbol_kind::event: {
           const std::uint32_t out_t = in.tag_out_idx[sym.index - in.ic.tags.size()];
           if (out_t != none_idx) {
-            if (auto r = add_export(ename, ow::external_kind::tag, out_t); !r)
+            if (auto r = emit_symbol_exports(&in, &sym, ename, ow::external_kind::tag, out_t); !r)
               return std::unexpected(std::move(r.error()));
           }
           break;

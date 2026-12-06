@@ -56,7 +56,7 @@ constexpr std::string_view spelling(Builtin b) {
 
 enum class TypeKind : u8 {
   builtin, pointer, array, function, class_, reference, enum_, template_param, dep_name, pack_expansion, transform,
-  placeholder, dep_spec, builtin_spec, member_pointer, pack_index, deferred_alias, decltype_, other
+  placeholder, dep_spec, builtin_spec, member_pointer, pack_index, deferred_alias, decltype_, bit_int, complex, other
 };
 
 // The canonical form of a type, read out by value.
@@ -86,6 +86,8 @@ struct TypeRec {
   bool alias_type_default = false;  // a deferred alias in a template type parameter default
   bool decltype_auto = false;  // a placeholder's: `decltype(auto)`, not `auto`
   EntityId deduced_class = EntityId::none;  // a deduced class type placeholder's class template
+  u16 bitint_width = 0;                     // `_BitInt(N)` width
+  bool bitint_signed = false;               // `_BitInt(N)` signedness
 };
 
 class Types {
@@ -95,6 +97,8 @@ public:
 
   QualType builtin(Builtin b) { return ast::builtin(*ins_, b); }
   QualType pointer(QualType pointee) { return ast::pointer_to(*ins_, pointee); }
+  QualType bit_int(u16 width, bool is_signed) { return ins_->intern_type(ast::TBitInt{width, u8(is_signed)}); }
+  QualType complex(QualType elem) { return ins_->intern_type(ast::TComplex{canonical(elem)}); }
   bool valid_member_owner(QualType owner) const { return is_class(owner) || is_dependent(owner); }
   bool valid_member_type(QualType member) const { return !is_void(member) && !is_reference(member); }
   // [dcl.mptr]: the nested-name-specifier names a possibly incomplete class; no member of that
@@ -233,6 +237,14 @@ public:
       r.kind = TypeKind::member_pointer;
       r.inner = p.member;
       r.member_owner = p.cls;
+    } else if (t.is<ast::TBitInt>(c)) {
+      auto bi = t.get<ast::TBitInt>(c);
+      r.kind = TypeKind::bit_int;
+      r.bitint_width = bi.width;
+      r.bitint_signed = bi.is_signed != 0;
+    } else if (t.is<ast::TComplex>(c)) {
+      r.kind = TypeKind::complex;
+      r.inner = t.get<ast::TComplex>(c).elem;
     } else if (t.is<ast::TArray>(c)) {
       auto a = t.get<ast::TArray>(c);
       r.kind = TypeKind::array;
@@ -379,6 +391,9 @@ public:
   }
   bool is_pointer(QualType q) const { return ast::is_pointer(*ins_, q); }
   bool is_member_pointer(QualType q) const { return ins_->types.is<ast::TMemberPtr>(ins_->types.canon(q)); }
+  bool is_bit_int(QualType q) const { return ins_->types.is<ast::TBitInt>(ins_->types.canon(q)); }
+  bool is_complex(QualType q) const { return ins_->types.is<ast::TComplex>(ins_->types.canon(q)); }
+  QualType complex_elem(QualType q) const { return ins_->types.get<ast::TComplex>(ins_->types.canon(q)).elem; }
   bool is_function(QualType q) const { return ast::is_function(*ins_, q); }
   bool is_cvref_function(QualType q) const {
     QualType c = ins_->types.canon(q);
@@ -411,7 +426,8 @@ public:
   // [basic.types.general]: arithmetic, enumeration, pointer, pointer-to-member and std::nullptr_t
   // types, cv-qualified or not.
   bool is_scalar(QualType q) const {
-    return is_arithmetic(q) || is_pointer(q) || is_member_pointer(q) || is(q, Builtin::nullptr_t) || is_enum(q);
+    return is_arithmetic(q) || is_pointer(q) || is_member_pointer(q) || is(q, Builtin::nullptr_t) || is_enum(q) ||
+           is_bit_int(q) || is_complex(q);
   }
   // [basic.types.general]: an object type is not a function, reference or void type.
   bool is_object(QualType q) const { return !is_function(q) && !is_void(q) && !ast::is_reference(*ins_, q); }
@@ -439,6 +455,11 @@ private:
     switch (r.kind) {
     case TypeKind::builtin:
       return cvs + std::string(sema::spelling(r.builtin)) + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
+    case TypeKind::bit_int:
+      return cvs + (r.bitint_signed ? "" : "unsigned ") + "_BitInt(" + std::to_string(r.bitint_width) + ")" +
+             (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
+    case TypeKind::complex:
+      return cvs + "_Complex " + spell(r.inner, inner);
     case TypeKind::pointer:
     case TypeKind::member_pointer: {
       std::string p = r.kind == TypeKind::member_pointer ? spell(r.member_owner) + "::*" : "*";

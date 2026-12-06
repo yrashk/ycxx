@@ -2968,7 +2968,8 @@ public:
   Ex value_init(QualType t, u32 begin, u32 end) {
     if (types().is_dependent(t)) return dependent_node({}, begin, end);
     if (!require_concrete_object(t, begin) || !require_supported_virtual_layout(t, begin)) return {NodeId::none, begin, end};
-    if (is_data_member_pointer(t)) return null_member_pointer(t, begin, end);
+    if (is_data_member_pointer(t) || (w_->target.is_wasm() && types().is_member_pointer(t)))
+      return null_member_pointer(t, begin, end);
     if (types().is_member_pointer(t)) {
       diag(begin, Diag::member_pointer_values);
       return {NodeId::none, begin, end};
@@ -5160,6 +5161,31 @@ public:
     const MemberDeclRec& m = *f->member;
     if (address_at && !m.is_static &&
         !std::ranges::any_of(member_functions(c, name), [](const MemberDeclRec* f) { return f->is_static; })) {
+      if (w_->target.is_wasm() && m.is_function && !m.is_ctor && !m.is_dtor && !m.is_template &&
+          !m.explicit_object && member_functions(c, name).size() == 1) {
+        if (!check_access(c, m.entity, name, name_at, naming)) return fail;
+        if (m.is_deleted) deleted_.insert(std::to_underlying(m.entity));
+        auto mt = deduced_function(m.entity, m.type, begin);
+        if (!mt) return fail;
+        u32 vslot = ast::VMemberPtr::null_field;
+        if (m.is_virtual) {
+          const ClassRec* owner_rec = class_rec(c);
+          if (!owner_rec || !owner_rec->dynamic) {
+            diag(name_at, Diag::member_pointer_values);
+            return fail;
+          }
+          auto slot = owner_rec->dynamic->slot_of(m.entity);
+          if (!slot) {
+            diag(name_at, Diag::member_pointer_values);
+            return fail;
+          }
+          vslot = *slot;
+        }
+        QualType t = types().member_pointer(types().class_type(c), *mt);
+        ConstId value = ins().intern_value(
+            ast::VMemberPtr{types().canonical(t), ast::VMemberPtr::null_field, m.entity, vslot, 0});
+        return literal(t, value, ValueCategory::prvalue, *address_at, end);
+      }
       diag(name_at, Diag::member_pointer_values);
       return fail;
     }
@@ -7561,8 +7587,20 @@ public:
   }
 
   bool function_indirection_convertible(QualType from, QualType to) {
-    return types().is_pointer(from) && types().is_pointer(to) &&
-           types().function_pointer_conversion(types().pointee(from), types().pointee(to));
+    if (!types().is_pointer(from) || !types().is_pointer(to)) return false;
+    const QualType fp = types().pointee(from), tp = types().pointee(to);
+    if (types().function_pointer_conversion(fp, tp)) return true;
+    // On WebAssembly, C and C++ functions share the identical BasicCABI calling convention.
+    if (w_->target.is_wasm() && types().is_function(fp) && types().is_function(tp)) {
+      auto sf = ins().types.get<ast::TFunction>(types().canonical(fp));
+      const auto tf = ins().types.get<ast::TFunction>(types().canonical(tp));
+      if (sf.linkage != tf.linkage) {
+        sf.linkage = tf.linkage;
+        const QualType adjusted = ins().intern_type(sf);
+        return adjusted == types().canonical(tp) || types().function_pointer_conversion(adjusted, tp);
+      }
+    }
+    return false;
   }
 
   // [expr.type]: the composite type of otherwise identical function pointers is the throwing one.
@@ -7587,8 +7625,11 @@ public:
     if (types().is(t, Builtin::bool_)) return e;
     if (types().is_arithmetic(t) || types().is_pointer(t) || types().is(t, Builtin::nullptr_t) || is_unscoped_enum(t))
       return convert_node(e, ast::ConversionKind::boolean, builtin(Builtin::bool_));
-    if (types().is_member_pointer(t)) diag(at_, Diag::member_pointer_values);
-    else diag(at_, Diag::not_contextually_bool, t);
+    if (types().is_member_pointer(t)) {
+      if (w_->target.is_wasm())
+        return convert_node(e, ast::ConversionKind::boolean, builtin(Builtin::bool_));
+      diag(at_, Diag::member_pointer_values);
+    } else diag(at_, Diag::not_contextually_bool, t);
     return {NodeId::none, e.begin, e.end};
   }
 
@@ -8185,9 +8226,16 @@ public:
           }
         }
       }
-      callee = rvalue(callee);
-      ft = callee.type();
-      if (types().is_pointer(ft) && types().is_function(types().pointee(ft))) ft = types().pointee(ft);
+      const auto pmf_access = as<ast::OrderedBinary>(named);
+      if (w_->target.is_wasm() && pmf_access &&
+          (pmf_access->op == ast::OrderedOp::dot_star || pmf_access->op == ast::OrderedOp::arrow_star) &&
+          types().is_function(ft)) {
+        // Bound pointer-to-member-function call `(obj.*pmf)(args...)` / `(ptr->*pmf)(args...)`.
+      } else {
+        callee = rvalue(callee);
+        ft = callee.type();
+        if (types().is_pointer(ft) && types().is_function(types().pointee(ft))) ft = types().pointee(ft);
+      }
     }
     if (!types().is_function(ft)) {
       diag(paren_at, Diag::not_callable, callee.type());

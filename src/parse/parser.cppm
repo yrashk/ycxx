@@ -40,6 +40,25 @@ using ast::NodeId;
 struct DeclAttributes {
   ast::GnuVisibility visibility = ast::GnuVisibility::none;
   bool weak = false;
+  bool used = false;
+  std::optional<u32> constructor_priority{};  // 65535 for bare constructor
+  std::string export_name{};
+  std::string import_module{};
+  std::string import_name{};
+
+  void merge(const DeclAttributes& later) {
+    visibility = std::max(visibility, later.visibility);
+    weak |= later.weak;
+    used |= later.used;
+    if (later.constructor_priority &&
+        (!constructor_priority || *later.constructor_priority != 65535u))
+      constructor_priority = later.constructor_priority;
+    if (!later.export_name.empty()) export_name = later.export_name;
+    if (!later.import_module.empty()) import_module = later.import_module;
+    if (!later.import_name.empty()) import_name = later.import_name;
+    if (later.alignas_bytes > alignas_bytes) alignas_bytes = later.alignas_bytes;
+  }
+  u32 alignas_bytes = 0;
 };
 
 // [dcl.spec]: what a decl-specifier-seq says.
@@ -51,6 +70,7 @@ struct DeclSpec {
   bool written_type_template_id = false;
   bool is_static = false;
   bool is_extern = false;
+  bool is_thread_local = false;
   bool is_inline = false;
   bool is_constexpr = false;
   bool is_consteval = false;
@@ -418,7 +438,16 @@ public:
   // class names a type only after `typename` ([temp.res.general]/4-5); a namespace-scope or member
   // declaration may imply it. A `member` declaration declares no constructor of another class,
   // so there `N::T(x);` declares x too (#1722).
+  bool bitint_ahead(u32 offset = 0) const {
+    return kind(offset) == Tk::identifier && r_->name(tok(offset)) == "_BitInt" && kind(offset + 1) == Tk::l_paren;
+  }
+  bool complex_ahead(u32 offset = 0) const {
+    return kind(offset) == Tk::identifier &&
+           (r_->name(tok(offset)) == "_Complex" || r_->name(tok(offset)) == "__complex__");
+  }
   bool starts_declaration(bool statement = false, bool member = false) {
+    if (is(Tk::kw_alignas) && kind(1) == Tk::l_paren) return true;
+    if (bitint_ahead() || complex_ahead()) return true;
     if (transform_trait_ahead() || constrained_auto_ahead() || constrained_auto_with_arguments_ahead()) return true;
     // [stmt.ambig]: `int(x) + 1;`, `int(3);` and `void();` are expressions; `int(x);`, `int(x) = 1;`
     // and `int(*f)(int);` declare.
@@ -809,11 +838,13 @@ public:
     const bool deduced_ok = std::exchange(deduced_class_ok, false);
     int n_char = 0, n_short = 0, n_int = 0, n_long = 0, n_signed = 0, n_unsigned = 0, n_void = 0, n_bool = 0;
     int n_char8 = 0, n_char16 = 0, n_char32 = 0, n_wchar = 0, n_float = 0, n_double = 0, n_int128 = 0;
+    int n_bitint = 0, n_complex = 0;
+    u16 bitint_width = 0;
     bool c = false, v = false;
     std::optional<QualType> cls;  // a class-name or elaborated-type-specifier
     auto any_type = [&] {
       return cls || n_char + n_short + n_int + n_long + n_signed + n_unsigned + n_void + n_bool + n_char8 + n_char16 +
-                        n_char32 + n_wchar + n_float + n_double + n_int128 > 0;
+                        n_char32 + n_wchar + n_float + n_double + n_int128 + n_bitint + n_complex > 0;
     };
     auto once = [&](bool& flag, Tk k) {
       if (flag) s_->diag(pos(), Diag::duplicate_specifier, k);
@@ -878,6 +909,63 @@ public:
         once(d.is_extern, k);
         break;
       case Tk::kw_inline: once(d.is_inline, k); break;
+      case Tk::kw_thread_local:
+        if (!s_->world().target.is_wasm()) goto done;
+        once(d.is_thread_local, k);
+        break;
+      case Tk::kw_alignas: {
+        if (in_type_id || class_member || parameter || kind(1) != Tk::l_paren) goto done;
+        const u32 at = pos();
+        bump();  // alignas
+        bump();  // (
+        u32 bytes = 0;
+        const u32 arg_back = i_;
+        bool parsed_type = false;
+        if (starts_type_id()) {
+          const std::size_t n_diags = s_->diag_count();
+          if (auto ty = type_id(); ty && accept(Tk::r_paren)) {
+            parsed_type = true;
+            if (!s_->types().is_dependent(*ty)) {
+              if (Ex a = s_->size_of(*ty, /*align=*/true, at, pos()); a.ok()) {
+                if (const auto lit = s_->as<ast::Literal>(a); lit && s_->ins().values.is<ast::VInt>(lit->value))
+                  bytes = u32(s_->ins().values.get<ast::VInt>(lit->value).bits.lo);
+              }
+            }
+          } else {
+            s_->truncate_diags(n_diags);
+            i_ = arg_back;
+          }
+        }
+        if (!parsed_type) {
+          Ex e = s_->promote(constant_expression());
+          if (!expect(Tk::r_paren)) {
+            d.ok = false;
+            goto done;
+          }
+          if (!e.ok()) {
+            d.ok = false;
+            goto done;
+          }
+          if (!s_->dependent(e)) {
+            const auto value = s_->types().is_integral(e.type()) ? sema::Evaluator(*s_, questions()).evaluate(e).value
+                                                                 : std::nullopt;
+            if (!value || !s_->ins().values.is<ast::VInt>(*value)) {
+              s_->diag(at, Diag::class_alignment_not_constant);
+              d.ok = false;
+              goto done;
+            }
+            const auto bits = s_->ins().values.get<ast::VInt>(*value).bits;
+            if (bits.hi != 0 || bits.lo > (u64{1} << 29) || (bits.lo != 0 && !std::has_single_bit(bits.lo))) {
+              s_->diag(at, Diag::gnu_alignment_invalid);
+              d.ok = false;
+              goto done;
+            }
+            bytes = u32(bits.lo);
+          }
+        }
+        if (bytes > d.attributes.alignas_bytes) d.attributes.alignas_bytes = bytes;
+        continue;
+      }
       case Tk::kw_explicit:
         if (!class_member || !allow_conversion_id || kind(1) == Tk::l_paren) goto done;
         if (d.explicit_at) {
@@ -1179,6 +1267,36 @@ public:
       }
       case Tk::coloncolon:
       case Tk::identifier:
+        if (complex_ahead()) {
+          ++n_complex;
+          break;
+        }
+        if (bitint_ahead()) {
+          const u32 at = pos();
+          bump();  // _BitInt
+          bump();  // (
+          Ex e = s_->promote(constant_expression());
+          if (!expect(Tk::r_paren) || !e.ok()) {
+            d.ok = false;
+            goto done;
+          }
+          const auto value = s_->types().is_integral(e.type()) ? sema::Evaluator(*s_, questions()).evaluate(e).value
+                                                               : std::nullopt;
+          if (!value || !s_->ins().values.is<ast::VInt>(*value)) {
+            s_->diag(at, Diag::not_constant);
+            d.ok = false;
+            goto done;
+          }
+          const auto bits = s_->ins().values.get<ast::VInt>(*value).bits;
+          if (bits.hi != 0 || bits.lo == 0 || bits.lo > 128) {
+            s_->diag(at, Diag::conflicting_specifiers, Tk::kw_int);
+            d.ok = false;
+            goto done;
+          }
+          ++n_bitint;
+          bitint_width = u16(bits.lo);
+          continue;
+        }
         if (!any_type()) {
           if (constrained_auto_ahead()) {
             const u32 at = pos();
@@ -1292,8 +1410,8 @@ public:
       d.ok = false;
     }
     // [dcl.typedef]/1: `typedef` is combined only with type-specifiers.
-    if (d.is_typedef && (d.is_static || d.is_extern || d.is_inline || d.is_constexpr || d.is_consteval || d.is_constinit ||
-                         d.virtual_at || d.explicit_at)) {
+    if (d.is_typedef && (d.is_static || d.is_extern || d.is_thread_local || d.is_inline || d.is_constexpr || d.is_consteval ||
+                         d.is_constinit || d.virtual_at || d.explicit_at)) {
       s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_typedef);
       d.ok = false;
     }
@@ -1303,7 +1421,7 @@ public:
     }
     // [dcl.type.general]: the combinations of simple-type-specifiers, as in its table.
     int total = n_char + n_short + n_int + n_long + n_signed + n_unsigned + n_void + n_bool + n_char8 + n_char16 +
-                n_char32 + n_wchar + n_float + n_double + n_int128;
+                n_char32 + n_wchar + n_float + n_double + n_int128 + n_bitint + n_complex;
     if (cls) {
       if (total > 0) {
         s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_int);
@@ -1320,11 +1438,32 @@ public:
       d.type = s_->builtin(Builtin::int_);
       return d;
     }
+    if (n_bitint > 0) {
+      const int sign = n_signed + n_unsigned;
+      const int others = n_void + n_bool + n_char8 + n_char16 + n_char32 + n_wchar + n_char + n_short + n_int +
+                         n_long + n_float + n_double + n_int128 + n_complex;
+      const bool is_signed = n_unsigned == 0;
+      if (n_bitint != 1 || sign > 1 || others != 0 || (is_signed && bitint_width < 2)) {
+        s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_int);
+        d.ok = false;
+        d.type = s_->builtin(Builtin::int_);
+        return d;
+      }
+      d.has_type = true;
+      d.type = s_->types().add_cv(s_->types().bit_int(bitint_width, is_signed), sema::Cv((c ? 1 : 0) | (v ? 2 : 0)));
+      return d;
+    }
     std::optional<Builtin> b;
     int sign = n_signed + n_unsigned;
     int others = n_void + n_bool + n_char8 + n_char16 + n_char32 + n_wchar;
     if (n_signed > 1 || n_unsigned > 1 || sign > 1 || n_long > 2 || n_short > 1 || n_int > 1 || n_char > 1 || others > 1 ||
-        n_int128 > 1) {
+        n_int128 > 1 || n_complex > 1) {
+    } else if (n_complex == 1) {
+      if (others + n_char + n_short + n_int + n_int128 + sign == 0) {
+        if (n_float == 1 && n_double == 0 && n_long == 0) b = Builtin::float_;
+        else if (n_float == 0 && n_double <= 1 && n_long == 1) b = Builtin::long_double;
+        else if (n_float == 0 && n_double <= 1 && n_long == 0) b = Builtin::double_;
+      }
     } else if (n_int128 == 1) {
       // `__int128` alone or with `signed` or `unsigned`, as GCC and Clang have it.
       if (others + n_char + n_short + n_int + n_long + n_float + n_double == 0)
@@ -1355,7 +1494,8 @@ public:
       b = Builtin::int_;
     }
     d.has_type = true;
-    d.type = s_->types().add_cv(s_->builtin(*b), sema::Cv((c ? 1 : 0) | (v ? 2 : 0)));
+    QualType base_ty = n_complex == 1 ? s_->types().complex(s_->builtin(*b)) : s_->builtin(*b);
+    d.type = s_->types().add_cv(base_ty, sema::Cv((c ? 1 : 0) | (v ? 2 : 0)));
     return d;
   }
 
@@ -1633,37 +1773,113 @@ public:
   static void read_decl_attributes(DeclAttributes& attributes, const pp::Region& region,
                                    u32 begin, u32 end, bool scoped) {
     using enum ast::GnuVisibility;
+    enum class Scope : u8 { unscoped, gnu, clang, other };
     auto token = [&](u32 at) { return region.tokens[at].kind; };
     auto named = [&](u32 at, std::string_view plain, std::string_view reserved) {
       if (token(at) != Tk::identifier) return false;
       const auto spelling = region.name(region.tokens[at]);
       return spelling == plain || spelling == reserved;
     };
-    if (end - begin < 4 || token(begin + 1) != token(begin) || token(end - 2) != token(end - 1)) return;
-    auto read = [&](u32 first, u32 limit) {
-      if (scoped) {
-        if (limit - first < 2 || !named(first, "gnu", "__gnu__") || token(first + 1) != Tk::coloncolon)
-          return;
-        first += 2;
-      }
-      if (limit - first == 1 && named(first, "weak", "__weak__")) {
-        attributes.weak = true;
-        return;
-      }
-      if (attributes.visibility == hidden || limit - first < 4 || !named(first, "visibility", "__visibility__") ||
-          token(first + 1) != Tk::l_paren || token(first + 2) != Tk::string_lit || token(limit - 1) != Tk::r_paren)
-        return;
-      const auto& value = region.literal(region.tokens[first + 2]);
+    auto read_string = [&](u32 first, u32 limit) -> std::optional<std::string> {
+      if (limit - first < 4 || token(first + 1) != Tk::l_paren || token(first + 2) != Tk::string_lit ||
+          token(limit - 1) != Tk::r_paren)
+        return std::nullopt;
       for (u32 at = first + 3; at < limit - 1; ++at)
-        if (token(at) != Tk::string_lit || !region.tokens[at].has(lex::tok_flag::continued)) return;
-      if (value.encoding != lex::Encoding::ordinary || value.ud_suffix != lex::no_name || value.bad) return;
-      if (std::ranges::equal(value.units, std::string_view("hidden"))) attributes.visibility = hidden;
-      else if (std::ranges::equal(value.units, std::string_view("default"))) attributes.visibility = default_;
+        if (token(at) != Tk::string_lit || !region.tokens[at].has(lex::tok_flag::continued)) return std::nullopt;
+      const auto& value = region.literal(region.tokens[first + 2]);
+      if (value.encoding != lex::Encoding::ordinary || value.ud_suffix != lex::no_name || value.bad)
+        return std::nullopt;
+      std::string out;
+      out.reserve(value.units.size());
+      for (u32 unit : value.units) {
+        if (unit > 0xffu) return std::nullopt;
+        out.push_back(static_cast<char>(unit));
+      }
+      return out;
+    };
+    auto read_priority = [&](u32 first, u32 limit) -> std::optional<u32> {
+      if (limit - first != 4 || token(first + 1) != Tk::l_paren || token(first + 2) != Tk::int_lit ||
+          token(limit - 1) != Tk::r_paren)
+        return std::nullopt;
+      const auto& lit = region.literal(region.tokens[first + 2]);
+      if (lit.bad || lit.overflow || lit.ud_suffix != lex::no_name || lit.value > 65535u) return std::nullopt;
+      return static_cast<u32>(lit.value);
+    };
+    if (end - begin < 4 || token(begin + 1) != token(begin) || token(end - 2) != token(end - 1)) return;
+
+    u32 entry = begin + 2;
+    const u32 limit = end - 2;
+    Scope using_scope = Scope::unscoped;
+    if (scoped && entry + 2 < limit && token(entry) == Tk::kw_using && token(entry + 2) == Tk::colon) {
+      if (named(entry + 1, "gnu", "__gnu__")) using_scope = Scope::gnu;
+      else if (named(entry + 1, "clang", "__clang__")) using_scope = Scope::clang;
+      else using_scope = Scope::other;
+      entry += 3;
+    }
+
+    auto read = [&](u32 first, u32 lim) {
+      if (first >= lim) return;
+      Scope scope = Scope::unscoped;
+      if (scoped) {
+        if (using_scope != Scope::unscoped) {
+          if (using_scope == Scope::other) return;
+          if (lim - first >= 2 && token(first + 1) == Tk::coloncolon) return;
+          scope = using_scope;
+        } else {
+          if (lim - first < 2 || token(first + 1) != Tk::coloncolon) return;
+          if (named(first, "gnu", "__gnu__")) scope = Scope::gnu;
+          else if (named(first, "clang", "__clang__")) scope = Scope::clang;
+          else return;
+          first += 2;
+        }
+      }
+      if (first >= lim) return;
+      if (scope == Scope::unscoped || scope == Scope::gnu) {
+        if (lim - first == 1 && named(first, "weak", "__weak__")) {
+          attributes.weak = true;
+          return;
+        }
+        if (lim - first == 1 && named(first, "used", "__used__")) {
+          attributes.used = true;
+          return;
+        }
+        if (named(first, "visibility", "__visibility__")) {
+          if (attributes.visibility == hidden) return;
+          if (auto value = read_string(first, lim)) {
+            if (*value == "hidden") attributes.visibility = hidden;
+            else if (*value == "default") attributes.visibility = default_;
+          }
+          return;
+        }
+        if (named(first, "constructor", "__constructor__")) {
+          if (lim - first == 1) {
+            if (!attributes.constructor_priority) attributes.constructor_priority = 65535u;
+          } else if (auto p = read_priority(first, lim)) {
+            attributes.constructor_priority = *p;
+          }
+          return;
+        }
+      }
+      if (scope == Scope::unscoped || scope == Scope::clang) {
+        if (named(first, "export_name", "__export_name__")) {
+          if (auto value = read_string(first, lim); value && !value->empty())
+            attributes.export_name = std::move(*value);
+          return;
+        }
+        if (named(first, "import_module", "__import_module__")) {
+          if (auto value = read_string(first, lim); value && !value->empty())
+            attributes.import_module = std::move(*value);
+          return;
+        }
+        if (named(first, "import_name", "__import_name__")) {
+          if (auto value = read_string(first, lim); value && !value->empty())
+            attributes.import_name = std::move(*value);
+          return;
+        }
+      }
     };
 
     // Only complete attributes at the list's top level affect the declaration.
-    u32 entry = begin + 2;
-    const u32 limit = end - 2;
     std::vector<Tk> closing;
     for (u32 at = entry; at < limit; ++at) {
       switch (Tk kind = token(at)) {
@@ -2575,6 +2791,7 @@ public:
     }
     for (u32 first = open + 1;;) {
       if (past_attributes(first) != first) return true;  // a parameter's attributes ([dcl.fct]/3)
+      if (complex_ahead(first) || bitint_ahead(first)) return true;
       const Tk k = kind(first), next = kind(first + 1);
       u32 after_type = first + 1;
       if (constrained_auto_ahead(first)) {
@@ -4029,6 +4246,8 @@ public:
     case pre_dec: return ast::DepOp::op_pre_dec;
     case post_inc: return ast::DepOp::op_post_inc;
     case post_dec: return ast::DepOp::op_post_dec;
+    case real_part:
+    case imag_part: break;
     }
     std::unreachable();
   }
@@ -4380,6 +4599,7 @@ public:
   // set when the text may also be an expression and only a tentative parse can tell
   // ([dcl.ambig.res]/2, `tentative_type_argument`).
   bool starts_type_id(bool template_argument = false, bool* trial = nullptr) {
+    if (bitint_ahead() || complex_ahead()) return true;
     if (transform_trait_ahead()) return true;
     if (template_argument && simple_type_keyword(kind())) {
       if (kind(1) == Tk::l_brace) return false;
@@ -5954,6 +6174,11 @@ public:
   Ex unary_expression() {
     deep_enough();  // `++`, `--` and `sizeof` take their operands through here
     u32 begin = pos();
+    if (is(Tk::identifier) && (r_->name(tok()) == "__real__" || r_->name(tok()) == "__imag__")) {
+      const bool imag = r_->name(tok()) == "__imag__";
+      bump();
+      return s_->unary(imag ? ast::UnaryOp::imag_part : ast::UnaryOp::real_part, cast_expression(), begin, pos(), begin);
+    }
     std::optional<ast::UnaryOp> op;
     switch (kind()) {
     case Tk::plusplus: op = ast::UnaryOp::pre_inc; break;
@@ -9186,6 +9411,7 @@ public:
     }
     deduced_class_ok = true;
     DeclSpec spec = decl_specifiers(false, nullptr, false, false, /*allow_constrained_auto=*/true);
+    if (spec.is_thread_local && !spec.is_extern) spec.is_static = true;  // [basic.stc.thread]/1
     if (is(Tk::l_square) || ((is(Tk::amp) || is(Tk::ampamp)) && kind(1) == Tk::l_square))
       return structured_binding(spec, begin);
     if (spec.is_extern || spec.is_inline) {
@@ -9283,8 +9509,9 @@ public:
       }
       // A placeholder type, deduced from the initializer ([dcl.type.auto.deduct]); the name is
       // declared first, so that its initializer cannot use it ([dcl.spec.auto.general]/11).
+      const u16 align_flags = ast::local_flag::encode_align(spec.attributes.alignas_bytes);
       if (s_->types().has_placeholder(d.type)) {
-        u32 local = s_->declare_local(d.name, d.type, 0, d.name_at);
+        u32 local = s_->declare_local(d.name, d.type, align_flags, d.name_at);
         Ex init = placeholder_variable(spec, d, local, replaced);
         if (!init.ok()) {
           // Its uses say nothing more ([temp.dep.expr]: as a dependent name would).
@@ -9304,7 +9531,7 @@ public:
         vars.push_back(var);
         continue;
       }
-      u32 local = s_->declare_local(d.name, d.type, 0, d.name_at);
+      u32 local = s_->declare_local(d.name, d.type, align_flags, d.name_at);
       Ex init;
       bool list = is(Tk::l_brace) || (is(Tk::equal) && kind(1) == Tk::l_brace);
       if (d.unknown_bound && !list) {

@@ -252,8 +252,8 @@ export enum class Op : std::uint16_t {
   union__activate [[=state({S, V}, {S}).imms({path})]],
   load [[=state({S, V}, {V}).imms({type, path}).accepts({volatile_, call_body, bit_cast_padding})]],
   store [[=state({S, V, V}, {S}).imms({type, path}).accepts({volatile_, call_body, ordered_subobjects, bit_cast_padding})]],
-  bit_field_load [[=state({S, V}, {V}).imms({u32}).with({nonconstant})]],  // record pointer and field index
-  bit_field_store [[=state({S, V, V}, {S}).imms({u32}).with({nonconstant})]],
+  bit_field_load [[=state({S, V}, {V}).imms({u32})]],  // record pointer and field index
+  bit_field_store [[=state({S, V, V}, {S}).imms({u32}).accepts({ordered_subobjects})]],
   copy [[=state({S, V, V}, {S}).imms({type})]],  // trivial copy of an object: dst, src
   atomic__load [[=state({S, V}, {S, V}).imms({type, order}).accepts({volatile_}).with({nonconstant})]],
   atomic__store [[=state({S, V, V}, {S}).imms({type, order}).accepts({volatile_}).with({nonconstant})]],
@@ -337,7 +337,7 @@ export enum class Op : std::uint16_t {
 
   // Variadic cursor operations ([cstdarg.syn]). The va_arg result carries the requested type.
   va_start [[=state({S, V}, {S}).with({nonconstant})]],
-  va_arg [[=state({S, V}, {S, V}).with({nonconstant})]],
+  va_arg [[=state({S, V}, {S, V}).accepts({in_place}).with({nonconstant})]],
   va_copy [[=state({S, V, V}, {S}).with({nonconstant})]],
   va_end [[=state({S, V}, {S}).with({nonconstant})]],
 
@@ -371,6 +371,14 @@ export enum class Op : std::uint16_t {
 
   // Empty GNU extended asm with a memory clobber orders all memory accesses.
   compiler_memory_barrier [[=state({S}, {S}).with({nonconstant})]],
+
+  // WebAssembly native linear-memory, bulk-memory, and IEEE-754 operations.
+  wasm_memory_size [[=state({S}, {S, V}).with({nonconstant})]],
+  wasm_memory_grow [[=state({S, V}, {S, V}).with({nonconstant})]],
+  wasm_memory_copy [[=state({S, V, V, V}, {S}).with({nonconstant})]],
+  wasm_memory_fill [[=state({S, V, V, V}, {S}).with({nonconstant})]],
+  wasm_fp_unary [[=pure({V}, {V}).imms({u32})]],
+  wasm_fp_copysign [[=pure({V, V}, {V})]],
 };
 
 export constexpr std::size_t op_count = std::meta::enumerators_of(^^Op).size();

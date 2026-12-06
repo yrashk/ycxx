@@ -31,6 +31,11 @@ struct options {
   bool gc_sections = true;
   bool emit_target_features = true;
   bool strip_debug = true;
+  std::vector<std::string> export_if_defined = {};
+  bool export_all = false;
+  bool export_dynamic = false;
+  std::vector<std::string> undefined = {};
+  bool operator==(const options&) const = default;
 };
 
 // GNU ar left-to-right archive member extraction with intra-archive fixed-point rescanning

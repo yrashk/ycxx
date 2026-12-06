@@ -696,8 +696,8 @@ void Splitter::general(u32 k, u32& unnamed_types) {
           prev != Tk::kw_sizeof && prev != Tk::kw_alignof && prev != Tk::kw_explicit && prev != Tk::kw_typeid &&
           prev != Tk::kw_static_assert && prev != Tk::kw_asm && prev != Tk::kw_requires && !decay_copy &&
           !(prev == Tk::kw_operator) &&
-          // a GNU attribute or asm label, or a type-transforming built-in (docs/EXTENSIONS.md)
-          !(j > at(k).begin && (is_name(j - 1, "__attribute__") ||
+          // a GNU attribute or asm label, _BitInt(N), or a type-transforming built-in (docs/EXTENSIONS.md)
+          !(j > at(k).begin && (is_name(j - 1, "__attribute__") || is_name(j - 1, "_BitInt") ||
                                 transform_trait(j - 1)))) {
         params = true;
       }
@@ -1249,8 +1249,10 @@ private:
       } else if (((t == Tk::kw_decltype || t == Tk::kw___typeof || t == Tk::kw_alignas || t == Tk::kw_noexcept ||
                    t == Tk::kw_explicit || t == Tk::kw_sizeof) &&
                   kind(n + 1) == Tk::l_paren) ||
-                 gnu_extension(n) || (transform_trait(n) && kind(n + 1) == Tk::l_paren)) {
-        has_type = has_type || t == Tk::kw_decltype || t == Tk::kw___typeof || transform_trait(n);
+                 gnu_extension(n) ||
+                 ((transform_trait(n) || is_name(n, "_BitInt")) && kind(n + 1) == Tk::l_paren)) {
+        has_type = has_type || t == Tk::kw_decltype || t == Tk::kw___typeof || transform_trait(n) ||
+                   is_name(n, "_BitInt");
         n = match(n + 1);
       } else if (t == Tk::identifier && kind(n + 1) == Tk::ellipsis && kind(n + 2) == Tk::l_square) {
         // A pack-index-specifier `T...[I]` ([dcl.type.pack.index]) spells a type, not a name.

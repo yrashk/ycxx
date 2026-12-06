@@ -33,6 +33,7 @@ export struct DataReloc {
   std::uint64_t offset = 0;
   ir::EntityId target{};
   std::int64_t addend = 0;
+  bool function_target = false;  // true for function pointers / init_func slots (Wasm TABLE_INDEX)
 };
 
 // A namespace-scope variable or a string literal with its constant initializer, as constant
@@ -660,16 +661,24 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
     while ((1u << log2) < d.align) ++log2;
     sec.align(log2);
     o.symbols[symbol_of[ir::raw(d.entity)]].offset = sec.size();
-    // ELF symbols say what they are and their size, which a copy relocation needs (#1991).
-    if (elf) o.symbols[symbol_of[ir::raw(d.entity)]].object_size = d.kind == DataKind::bss ? d.size : d.bytes.size();
+    // ELF and Wasm symbols record their object size (copy relocations / Wasm data segment bounds).
+    if (elf || obj::is_wasm(arch))
+      o.symbols[symbol_of[ir::raw(d.entity)]].object_size = d.kind == DataKind::bss ? d.size : d.bytes.size();
     if (d.kind == DataKind::bss) {
       sec.reserve_zerofill(d.size);
       continue;
     }
     std::uint64_t at = sec.bytes.size();
     sec.emit(d.bytes);
-    for (const DataReloc& r : d.relocs)
-      sec.relocate(obj::reloc_kind::abs64, symbol(r.target), r.addend, std::uint32_t(at + r.offset));
+    for (const DataReloc& r : d.relocs) {
+      const obj::reloc_kind kind =
+          arch == obj::target::wasm32
+              ? (r.function_target ? obj::reloc_kind::wasm_table_index_i32 : obj::reloc_kind::wasm_memory_addr_i32)
+          : arch == obj::target::wasm64
+              ? (r.function_target ? obj::reloc_kind::wasm_table_index_i64 : obj::reloc_kind::wasm_memory_addr_i64)
+              : obj::reloc_kind::abs64;
+      sec.relocate(kind, symbol(r.target), r.addend, std::uint32_t(at + r.offset));
+    }
   }
 
   if (lsdas) {
