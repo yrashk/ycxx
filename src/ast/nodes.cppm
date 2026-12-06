@@ -666,6 +666,7 @@ struct OpenMpTaskyield {
 struct OpenMpTaskloopBody {
   Child loop;
   Child body;
+  SeqId<u32> lastprivate_locals;
   EntityId threads;
   u32 requested_tasks;
 };

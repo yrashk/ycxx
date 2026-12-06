@@ -629,6 +629,14 @@ before publishing the task. The worker binds private storage once and executes i
 whole interval. The existing taskgroup encloses the submissions and waits for the
 generated tasks and their descendants.
 
+For scalar `lastprivate`, also capture the whole loop's exclusive end and the
+addresses of the original variables. Only the task whose chunk reaches that end
+publishes its final values. Its copyout precedes task completion so the encounterer
+can read the results after the implicit taskgroup. An empty iteration space leaves
+the originals intact. A variable listed in both `firstprivate` and `lastprivate`
+starts with the encounterer's value in every task. Clang mode follows the observed
+preservation of the original value for this mixed form.
+
 ### Rectangular collapse
 
 A parallel-bound generic loop with `collapse(1)` uses the one-dimensional loop path.

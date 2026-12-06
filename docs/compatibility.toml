@@ -4167,3 +4167,31 @@ clang = "In a serialized nested team with no active parallel level, preserve a t
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 reports true for serialized nested regions started from an explicit task in an inactive team. It reports false when the parent task executes on the initial thread outside a team or at an active parallel level. Both explicit and inherited one-thread requests exhibit the difference."
 limits = "Hosted tied tasks and the tested standalone parallel regions with worker limits 1, 2, and 8."
 evidence = ["tests/own/openmp/in-explicit-task.run.cpp", "tests/own/openmp/in-explicit-task-serialized-spec.run.cpp", "tests/own/openmp/in-explicit-task-serialized-gcc.run.cpp", "tests/own/openmp/in-explicit-task-serialized-clang.run.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-lastprivate-with-firstprivate"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §7.2, §7.3.3 and §7.3.4, https://www.openmp.org/spec-html/6.1/openmpsu61.html, #2906"
+prior = "Taskloop did not accept lastprivate."
+spec = "Initialize each task's copy from the original and copy the terminal task's value back after its assignments."
+gcc = "Copy back as in spec mode."
+gcc_observed = "GCC 16.2 initializes every tested task from the original and copies back the value from the sequentially last iteration in both clause orders."
+clang = "Initialize each task's copy from the original and preserve the original when the variable also appears in firstprivate."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 keeps the original after the tested mixed forms while initializing the task copies. The observation holds in both clause orders at -O0 and -O2."
+limits = "Nonconditional lastprivate on supported scalar taskloop captures."
+evidence = ["tests/own/openmp/taskloop-lastprivate-mixed-spec.run.cpp", "tests/own/openmp/taskloop-lastprivate-mixed-gcc.run.cpp", "tests/own/openmp/taskloop-lastprivate-mixed-clang.run.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-lastprivate-duplicate"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §5.2.1 and §7.3.4, https://www.openmp.org/spec-html/6.1/openmpsu61.html, #2906"
+prior = "Taskloop did not accept lastprivate."
+spec = "Diagnose a repeated lastprivate item."
+gcc = "Diagnose repetition as in spec mode."
+gcc_observed = "GCC 16.2 diagnoses duplicate lastprivate list items on the tested taskloop."
+clang = "Accept repetition and copy back each distinct item once."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts a repeated item and copies back the terminal task's value."
+limits = "Nonconditional lastprivate on supported scalar taskloop captures."
+evidence = ["tests/own/openmp/taskloop-lastprivate-duplicate-spec.reject.cpp", "tests/own/openmp/taskloop-lastprivate-duplicate-gcc.reject.cpp", "tests/own/openmp/taskloop-lastprivate-duplicate-clang.run.cpp"]

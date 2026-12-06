@@ -302,7 +302,9 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
         walk(ast::Red(tree, condition.id, node.offset() + task.body.at + condition.at));
       }
       if (tree.is<ast::OpenMpTaskloopBody>(task.body.id)) {
-        const auto control = tree.get<ast::OpenMpTaskloopBody>(task.body.id).loop;
+        const auto taskloop = tree.get<ast::OpenMpTaskloopBody>(task.body.id);
+        for (const auto local : s_->ins().seqs.elements(taskloop.lastprivate_locals)) capture(local);
+        const auto control = taskloop.loop;
         walk(ast::Red(tree, control.id, node.offset() + task.body.at + control.at));
       }
       return;
@@ -403,6 +405,7 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
   constexpr u8 shared_attribute = 1;
   constexpr u8 private_attribute = 2;
   constexpr u8 firstprivate_attribute = 4;
+  constexpr u8 lastprivate_attribute = 8;
   const bool split_attributes = construct == OpenMpDataConstruct::combined_loop &&
                                 s_->compatibility() == ast::Compatibility::spec;
   std::map<u32, u8> listed;
@@ -479,7 +482,9 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
     if (combined_sections && privatize) return malformed();
     const bool firstprivate = !privatize && (task || sections || construct == OpenMpDataConstruct::parallel) &&
                               take("firstprivate");
-    if ((!privatize && !firstprivate && (workshare || !take("shared"))) || !take("(")) return malformed();
+    const bool lastprivate = !privatize && !firstprivate && taskloop && take("lastprivate");
+    if ((!privatize && !firstprivate && !lastprivate && (workshare || !take("shared"))) || !take("("))
+      return malformed();
     do {
       if (clauses.empty() || clauses.front().kind != Tk::identifier) return malformed();
       const auto name = s_->ins().names.intern(clauses.front().spelling);
@@ -491,21 +496,37 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
         s_->diag(begin, Diag::openmp_data_item);
         return std::nullopt;
       }
-      const auto attribute = firstprivate ? firstprivate_attribute : (privatize ? private_attribute : shared_attribute);
+      const auto attribute = firstprivate ? firstprivate_attribute : lastprivate ? lastprivate_attribute
+          : privatize ? private_attribute : shared_attribute;
       auto& attributes = listed[ref->local];
-      const bool involves_firstprivate = (attributes | attribute) & firstprivate_attribute;
-      const bool clang_repetition = attributes == firstprivate_attribute && firstprivate &&
+      const auto combined = attributes | attribute;
+      const bool repeated = attributes & attribute;
+      const bool first_and_last = combined == (firstprivate_attribute | lastprivate_attribute);
+      const bool clang_repetition = repeated && (firstprivate || lastprivate) &&
                                     s_->compatibility() == ast::Compatibility::clang;
-      if (attributes != 0 && involves_firstprivate && !clang_repetition) {
+      if (lastprivate && repeated && !clang_repetition) {
+        s_->diag(begin, Diag::openmp_lastprivate_duplicate);
+        return std::nullopt;
+      }
+      if ((combined & lastprivate_attribute) && (combined & (shared_attribute | private_attribute))) {
+        s_->diag(begin, Diag::openmp_taskloop_lastprivate_conflict);
+        return std::nullopt;
+      }
+      const bool mixed_copy = first_and_last && !repeated;
+      if (attributes != 0 && (combined & firstprivate_attribute) && !clang_repetition && !mixed_copy) {
         s_->diag(begin, Diag::openmp_firstprivate_conflict);
         return std::nullopt;
       }
-      if (attributes != 0 && (attributes & attribute) == 0 && !split_attributes) {
+      if (attributes != 0 && !repeated && !mixed_copy && !split_attributes) {
         s_->diag(begin, Diag::openmp_data_conflict);
         return std::nullopt;
       }
       attributes |= attribute;
       const auto type = s_->types().canonical(s_->local(ref->local).type);
+      if (lastprivate && (ast::cv_of(type) != ast::Cv::none || !openmp_task_value_type(type))) {
+        s_->diag(begin, Diag::openmp_taskloop_lastprivate_type);
+        return std::nullopt;
+      }
       if ((privatize || firstprivate) && type != integer && type != single_precision && type != double_precision &&
           !(task && openmp_task_value_type(type))) {
         s_->diag(begin, task ? Diag::openmp_task_capture
@@ -517,8 +538,10 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
   }
   for (const auto& [local, attributes] : listed) {
     if (attributes & shared_attribute) result.shared_locals.push_back(local);
-    if (attributes & private_attribute) result.private_locals.push_back(local);
+    if ((attributes & private_attribute) || ((attributes & lastprivate_attribute) && !(attributes & firstprivate_attribute)))
+      result.private_locals.push_back(local);
     if (attributes & firstprivate_attribute) result.firstprivate_locals.push_back(local);
+    if (attributes & lastprivate_attribute) result.lastprivate_locals.push_back(local);
   }
   return result;
 }
@@ -800,9 +823,13 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
                                    : std::nullopt;
   const auto task_body = control ? s_->ins().ast.get<ast::For>(root).body : ast::Child{root, 0};
   const auto captures = openmp_captures(task_body.id, body.begin + task_body.at, first_local, loop_locals,
-                                        data->private_locals, OpenMpRegion::task);
-  std::vector<u32> shared, firstprivate;
+                                        {}, OpenMpRegion::task);
+  std::vector<u32> shared, firstprivate, lastprivate;
   for (const auto local : captures) {
+    if (std::ranges::binary_search(data->lastprivate_locals, local) &&
+        (s_->compatibility() != ast::Compatibility::clang ||
+         !std::ranges::binary_search(data->firstprivate_locals, local))) lastprivate.push_back(local);
+    if (std::ranges::binary_search(data->private_locals, local)) continue;
     if (shared_capture(local)) {
       shared.push_back(local);
       continue;
@@ -839,8 +866,9 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
   if (control) {
     const auto threads = data->task_count ? EntityId::none
         : openmp_runtime_entity("omp_get_num_threads", sema::Builtin::int_);
-    const auto taskloop_body = s_->node(ast::OpenMpTaskloopBody{control->loop, control->body, threads, data->task_count},
-                                       body.begin, body.end);
+    const auto copy_out = builder.seq(std::span<const u32>(lastprivate));
+    const auto taskloop_body = s_->node(ast::OpenMpTaskloopBody{control->loop, control->body, copy_out,
+                                                                threads, data->task_count}, body.begin, body.end);
     callback_body = sema::Sema::at(taskloop_body, begin);
   }
   const auto submit = openmp_runtime_entity(symbol, void_type, std::span(args).first(argument_count));
