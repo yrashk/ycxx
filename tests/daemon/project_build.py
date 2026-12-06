@@ -818,6 +818,13 @@ def check_cached_link_diagnostic(ycxx):
             assert not any(event.get('kind') == 'Link' for event in events), events
 
             lines = report.splitlines()
+            streamed = run_client(ycxx, scope, env, 'build', 'app', '--trace-engine=stream', *args)
+            assert streamed.returncode == 1 and not streamed.stdout, streamed
+            trace_lines = streamed.stderr.splitlines()
+            [origin] = [i for i, row in enumerate(trace_lines)
+                        if 'WorkspaceBuild(' in row and ' reused ' in row and row.endswith('← error here')]
+            assert [row.lstrip() for row in trace_lines[origin + 1:origin + 1 + len(lines)]] == lines, streamed
+
             columns = max(340, 3 * (max(map(len, lines)) + 4))
             browser = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, columns),
                           command=['build', 'app', '--trace-engine=interactive', *args])
