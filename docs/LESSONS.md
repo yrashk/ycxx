@@ -2217,6 +2217,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     process exit. Compare surprise failures on the oracle before treating them as compiler bugs.
   - Learned on #2712.
 
+- **Reference binding needs the conversion function's result before value conversion.** The
+  fallback in [dcl.init.ref]/5.4.1 uses the non-reference copy-initialization rules to pick a
+  function. The binding then sees that function's result with its own type and value category.
+  Converting it to the destination's value type first permitted moves from related lvalues and
+  dropped qualifications from a const class prvalue.
+  - Keep the selected result intact and test both a related lvalue that must be rejected and an
+    unrelated one that can undergo a standard conversion. Before materializing a class prvalue,
+    run the normal object checks. The full fixture run caught an incomplete class result that
+    the focused reference tests did not exercise. Learned on #2694 and #2838.
+
 - **Compile shared fixtures from their original paths.** The int128 and daemon compatibility
   CTests copied fixtures to temporary directories and lost their relative includes of the
   runtime check helper.

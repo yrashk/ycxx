@@ -9722,7 +9722,7 @@ public:
         } else if (args.size() != 1) {
           s_->diag(open, Diag::not_supported, Tk::l_paren);  // excess elements in scalar/reference initializer
         } else if (s_->types().is_reference(d.type)) {
-          init = s_->bind_reference(args[0], d.type, open, true);
+          init = s_->bind_reference(args[0], d.type, open, true, sema::ReferenceInit::direct);
         } else {
           init = s_->convert(args[0], d.type, open);
         }
