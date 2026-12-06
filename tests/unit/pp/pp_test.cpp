@@ -693,7 +693,7 @@ void has_builtin_expressions() {
       cfg.target = target;
       cfg.compatibility = mode;
       pp::Session s(host, cfg);
-      const bool linux_target = target == &ast::x86_64_linux;
+      const bool srcloc_target = target->supports(ast::NativeOperation::source_location_descriptor);
       auto p = pp::preprocess(s, R"cpp(
 #if !__has_builtin(__builtin_memcmp) || __has_builtin(__ycxx_missing) || __has_builtin(__is_constructible)
 #error unexpected directive answer
@@ -709,7 +709,7 @@ int atomic_ok = __has_builtin(__atomic_load_n);
       std::string want = std::format(
           "int memcmp_ok = 1 ; int missing_ok = 0 ; int partial_ok = 0 ; int offset_ok = 1 ; "
           "int srcloc_ok = {} ; int atomic_ok = {} ;",
-          linux_target ? 1 : 0, 1);
+          srcloc_target ? 1 : 0, 1);
       check(text(p.region) == want, "ordinary __has_builtin matches target and advertisement answers");
     }
   }

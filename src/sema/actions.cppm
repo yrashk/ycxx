@@ -6150,9 +6150,17 @@ public:
       if (ins().names.spelling(field.name) != names[i] || types().canonical(field.type) != (i < 2 ? text : number) ||
           field.mutable_ || field.bit_width || field.no_unique_address) return EntityId::none;
     }
-    constexpr std::array<u64, 4> offsets{0, 8, 16, 20};
+    const u64 ptr_size = w_->target.pointer_size;
+    const u64 ptr_align = w_->target.pointer_align;
+    const auto& uint_layout = w_->target[Builtin::unsigned_int];
+    const u64 expected_align = std::max(ptr_align, u64{uint_layout.align});
+    const u64 u_off = ((2 * ptr_size + uint_layout.align - 1) / uint_layout.align) * uint_layout.align;
+    const u64 raw_size = u_off + 2 * u64{uint_layout.size};
+    const u64 expected_size = ((raw_size + expected_align - 1) / expected_align) * expected_align;
+    const std::array<u64, 4> offsets{0, ptr_size, u_off, u_off + uint_layout.size};
     const auto layout = class_layout(descriptor);
-    return layout && layout->size == 24 && layout->align == 8 && std::ranges::equal(layout->offsets, offsets)
+    return layout && layout->size == expected_size && layout->align == expected_align &&
+                   std::ranges::equal(layout->offsets, offsets)
         ? descriptor : EntityId::none;
   }
 

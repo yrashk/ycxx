@@ -747,7 +747,8 @@ inline constexpr Target wasm32_unknown{
     .va_list = VaList::void_pointer,
     .call_triviality = CallTriviality::itanium,
     .apple_calls = false,
-    .native_operations = std::to_underlying(NativeOperation::gnu_atomic8) |
+    .native_operations = std::to_underlying(NativeOperation::source_location_descriptor) |
+                         std::to_underlying(NativeOperation::gnu_atomic8) |
                          std::to_underlying(NativeOperation::gnu_atomic16) |
                          std::to_underlying(NativeOperation::gnu_atomic32) |
                          std::to_underlying(NativeOperation::gnu_atomic64),
@@ -784,7 +785,8 @@ inline constexpr Target wasm32_wasip1{
     .va_list = VaList::void_pointer,
     .call_triviality = CallTriviality::itanium,
     .apple_calls = false,
-    .native_operations = std::to_underlying(NativeOperation::gnu_atomic8) |
+    .native_operations = std::to_underlying(NativeOperation::source_location_descriptor) |
+                         std::to_underlying(NativeOperation::gnu_atomic8) |
                          std::to_underlying(NativeOperation::gnu_atomic16) |
                          std::to_underlying(NativeOperation::gnu_atomic32) |
                          std::to_underlying(NativeOperation::gnu_atomic64),
@@ -821,7 +823,8 @@ inline constexpr Target wasm64_unknown{
     .va_list = VaList::void_pointer,
     .call_triviality = CallTriviality::itanium,
     .apple_calls = false,
-    .native_operations = std::to_underlying(NativeOperation::gnu_atomic8) |
+    .native_operations = std::to_underlying(NativeOperation::source_location_descriptor) |
+                         std::to_underlying(NativeOperation::gnu_atomic8) |
                          std::to_underlying(NativeOperation::gnu_atomic16) |
                          std::to_underlying(NativeOperation::gnu_atomic32) |
                          std::to_underlying(NativeOperation::gnu_atomic64),
@@ -858,7 +861,8 @@ inline constexpr Target wasm64_wasip1{
     .va_list = VaList::void_pointer,
     .call_triviality = CallTriviality::itanium,
     .apple_calls = false,
-    .native_operations = std::to_underlying(NativeOperation::gnu_atomic8) |
+    .native_operations = std::to_underlying(NativeOperation::source_location_descriptor) |
+                         std::to_underlying(NativeOperation::gnu_atomic8) |
                          std::to_underlying(NativeOperation::gnu_atomic16) |
                          std::to_underlying(NativeOperation::gnu_atomic32) |
                          std::to_underlying(NativeOperation::gnu_atomic64),
