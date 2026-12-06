@@ -94,6 +94,11 @@ def check_staged_output_failures(ycxx, scope, env):
 def check_missing_host_output(ycxx, scope, env):
     shutil.copytree(HOST_HEADERS, scope, ignore=shutil.ignore_patterns('.ycxx'))
     executable = scope / '.ycxx/out/app'
+    output_token = '"scanner_config.hh"'
+    lines = (scope / 'build.ycxx').read_text().splitlines()
+    [(line, excerpt)] = [(line, text) for line, text in enumerate(lines, 1) if output_token in text]
+    column = excerpt.index(output_token) + 1
+    marker = ' ' * (column - 1) + '^' + '~' * (len(output_token) - 1)
     writable = 'generate-scanner-header.sh'
     original = (scope / writable).read_text()
     traced_build(ycxx, scope, env, 'publish with the generated header for the host tool')
@@ -104,7 +109,10 @@ def check_missing_host_output(ycxx, scope, env):
         summary, events = traced_build(ycxx, scope, env, 'header for the host tool was not generated', succeeds=False)
         [origin] = [event for event in events if event.get('kind') == 'ExternalAction' and event.get('error_here')]
         [report] = summary['diagnostics']
-        assert origin['key'] == 'scanner_config' and origin['errors'] == report and origin['span']['line'] == 5, (summary, origin)
+        assert origin['key'] == 'scanner_config' and origin['errors'] == report, (summary, origin)
+        assert origin['span'] == {'file': 'build.ycxx', 'line': line, 'column': column,
+                                  'end_line': line, 'end_column': column + len(output_token)}, origin
+        assert f'  {line} | {excerpt}\n    | {marker}\n' in report, report
         assert "generator 'scanner_config' did not produce required output 'header' (\"scanner_config.hh\")" in report, report
         assert 'help: make the tool write to "outputs/scanner_config.hh" before returning successfully' in report, report
         assert not action_keys(events, 'ProjectPlan', 'failed') and not action_keys(events, 'Link'), events
