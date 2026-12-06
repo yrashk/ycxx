@@ -158,7 +158,7 @@ class Fixtures(unittest.TestCase):
 
     def test_draft_units_locate_deferred_errors_in_the_provider(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()  # the driver names resolved paths: macOS's /var is /private/var
             chapter = root / 'draft'
             chapter.mkdir()
             primary = chapter / 'example.reject.cpp'
