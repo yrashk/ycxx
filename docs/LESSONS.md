@@ -4336,3 +4336,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   For `lastprivate` distinguish the last visited index from the sequential post-loop
   index and verify the behavior of an empty loop.
   - Learned on #2917.
+
+- **Taskloop granularity tests must distinguish equal and reversed empty bounds.**
+  Clang 23.1.7 executes the tested strict-grainsize taskloop with equal bounds and
+  aborts when the ascending loop starts above its upper bound. Verify both empty
+  shapes independently of the nonempty chunk partition.
+  - Learned on #2918.

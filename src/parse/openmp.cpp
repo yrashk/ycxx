@@ -458,12 +458,26 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
       result.nowait = true;
       continue;
     }
-    if (taskloop && take("num_tasks")) {
-      if (result.task_count || !take("(") || clauses.empty()) return malformed();
-      const auto count = positive_decimal(clauses.front().spelling);
+    const bool grainsize = taskloop && take("grainsize");
+    if (grainsize || (taskloop && take("num_tasks"))) {
+      if (result.task_count || result.taskloop_grainsize || !take("(")) return malformed();
+      if (take("strict")) {
+        if (!take(":")) return malformed();
+      } else if (take("relaxed")) {
+        if (s_->compatibility() != ast::Compatibility::spec || !take(":")) return malformed();
+      }
+      const bool negative = take("-");
+      if (clauses.empty()) return malformed();
+      const auto spelling = clauses.front().spelling;
+      auto count = positive_decimal(spelling);
       clauses = clauses.subspan(1);
-      if (!count || !take(")")) return malformed();
-      result.task_count = *count;
+      if ((!count && spelling != "0") || !take(")")) return malformed();
+      if (negative || !count) {
+        if (s_->compatibility() != ast::Compatibility::gcc) return malformed();
+        s_->diag(begin, Diag::openmp_taskloop_granularity_nonpositive);
+        count = 1;
+      }
+      (grainsize ? result.taskloop_grainsize : result.task_count) = *count;
       continue;
     }
     if (taskloop && take("reduction")) {
@@ -967,7 +981,7 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
   if (control) {
     if (lastprivate_index != ast::OpenMpLastprivateIndex::none)
       lastprivate.insert(std::ranges::lower_bound(lastprivate, control->induction), control->induction);
-    const auto threads = data->task_count ? EntityId::none
+    const auto threads = data->task_count || data->taskloop_grainsize ? EntityId::none
         : openmp_runtime_entity("omp_get_num_threads", sema::Builtin::int_);
     const auto copy_out = builder.seq(std::span<const u32>(lastprivate));
     const auto immediate_child = data->taskloop_immediate ? sema::Sema::at(*data->taskloop_immediate, begin) : ast::Child{};
@@ -978,6 +992,7 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
     const auto taskloop_control = s_->node(ast::OpenMpTaskloopControl{taskloop_loop, immediate_child, final_child,
                                                                       threads, data->task_count}, begin, body.end);
     const auto taskloop_body = s_->node(ast::OpenMpTaskloopBody{sema::Sema::at(taskloop_control, begin), taskloop_statement, copy_out,
+                                                                data->taskloop_grainsize,
                                                                 data->taskloop_reduction.value_or(ast::OpenMpLoop::no_reduction),
                                                                 lastprivate_index}, begin, body.end);
     callback_body = sema::Sema::at(taskloop_body, begin);

@@ -637,8 +637,12 @@ consecutive tied tasks. It accepts an index declared in the loop or an assignmen
 predeclared index. Literal `num_tasks` requests up to one task per iteration. The
 default requests up to the actual team size. Divide the widened iteration count among
 the selected tasks, giving one extra iteration to each of the first tasks when there is
-a remainder. A zero-trip loop submits no tasks and does not initialize firstprivate
-copies.
+a remainder. This partition also satisfies `num_tasks(strict: n)`. Literal
+`grainsize` chooses consecutive chunks of the requested size with a potentially
+shorter final chunk. This satisfies strict, relaxed, and the default granularity
+rules. The parser rejects a taskloop with both clauses. A zero-trip loop submits
+no tasks and does not initialize firstprivate copies.
+[Grainsize](https://www.openmp.org/spec-html/6.1/openmpsu129.html) · [Num tasks](https://www.openmp.org/spec-html/6.1/openmpsu130.html)
 
 Evaluate both bounds at encounter, including bounds used only in the generating frame.
 Store two widened absolute endpoints followed by the ordinary shared and firstprivate
