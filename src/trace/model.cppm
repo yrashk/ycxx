@@ -1327,6 +1327,10 @@ class Stream {
     const std::vector<Rollup> r = rollups(events);
     const std::vector<std::uint64_t> self = self_times(events);
     const auto parents = parents_in(events);
+    const auto group_file = [&](const Event& event) -> std::string_view {
+      if (style_.json && !lex::unicode::valid_utf8(event.span.file)) return "(no source)";
+      return file_group_name(event);
+    };
     // The outermost cell of its group on its path (no ancestor in the batch has the same name).
     // Names are compared in place; the walk stops after as many steps as there are events, so a
     // cycle of parent ids from the wire cannot hang it.
@@ -1350,7 +1354,8 @@ class Stream {
       kinds_.add(e);
       const auto kind_of = [](const Event& x) { return std::string_view(x.kind); };
       by_kind_.add(e.kind, e.kind, metrics_of(e, self[i], outermost(i, kind_of)), e.repeat);
-      by_file_.add(file_group(e), file_group(e), metrics_of(e, self[i], outermost(i, file_group_name)), e.repeat);
+      const std::string file(group_file(e));
+      by_file_.add(file, file, metrics_of(e, self[i], outermost(i, group_file)), e.repeat);
     }
     *out_ << text << std::flush;
   }

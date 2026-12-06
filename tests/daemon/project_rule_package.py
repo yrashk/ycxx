@@ -380,7 +380,7 @@ def check_malformed_package(ycxx, scope, env, executable):
         assert event['span']['file'] == f'{tab_path}/build.ycxx', event
         visible_path = r'tools/with\u{9}tab/build.ycxx'
         assert f'{visible_path}:7:5: note: first assignment' in summary['diagnostics'][0], summary
-        terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR='', YCXX_CLIPBOARD=''),
+        terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR='', YCXX_CLIPBOARD='osc52'),
                        size=(42, 240), command=['build', 'app', '--trace-engine=interactive'])
         try:
             assert terminal.read_until(lambda output: b'ycxx trace' in output, timeout=15)
@@ -415,6 +415,8 @@ def check_malformed_package(ycxx, scope, env, executable):
             assert f"{invalid_path}:3:5: error: duplicate field 'outputs'" in report, report
             assert f'{invalid_path}:2:5: note: first assignment' in report, report
             assert event['errors'] == report and 'span' not in event, event
+            [histogram] = [entry['summary']['histogram'] for entry in events if 'summary' in entry]
+            assert any(group['file'] == '(no source)' for group in histogram['by_file']), histogram
     finally:
         workspace_manifest.write_text(workspace_definition, encoding='utf-8')
 
