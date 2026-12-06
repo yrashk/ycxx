@@ -4458,3 +4458,17 @@ clang = "Use the native rectangular flatten semantics."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns about the depth clause and fails during compilation of the four unchanged ARB cases."
 limits = "Standalone two-dimensional rectangular signed-int flatten and a preceding partial unroll. Native nonrectangular flatten is pending."
 evidence = ["tests/own/openmp/host-flatten.run.cpp", "tests/own/openmp/host-flatten-gcc.run.cpp"]
+
+[[case]]
+id = "openmp-nestable-lock-owner"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§35.3.2 and 35.5.2, https://www.openmp.org/spec-html/6.1/openmpsu243.html, #2967"
+prior = "The host runtime exported the simple lock API."
+spec = "Each initialized nestable lock is owned by a task. Reacquisition by that task returns the updated nesting count."
+gcc = "Use task ownership as in spec mode."
+gcc_observed = "GCC 16.2 returns zero when the child task on the owner's thread tests the lock. libgomp does not provide the hinted initialization symbol."
+clang = "An initializer compiled in this mode gives the nestable lock thread ownership."
+clang_observed = "Clang 23.1.7 returns nesting count two when the child task on the owner's thread tests the lock. The result also holds after hinted initialization."
+limits = "Supported hosted lock API. Hint values do not affect the locking algorithm."
+evidence = ["tests/own/openmp/nest-lock.run.cpp", "tests/own/openmp/nest-lock-clang.run.cpp", "tests/own/openmp/nest-lock-hint-clang.run.cpp"]

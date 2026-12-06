@@ -20,6 +20,14 @@ struct __ycxx_omp_simple_lock {
   pthread_mutex_t mutex;
 };
 
+struct __ycxx_omp_nest_lock {
+  pthread_mutex_t mutex;
+  pthread_cond_t available;
+  const void* owner;
+  int count;
+  bool thread_owner;
+};
+
 namespace {
 
 struct ThreadRequests {
@@ -129,6 +137,7 @@ thread_local Participant* current_participant;
 thread_local Task* current_task;
 thread_local Taskgroup* current_taskgroup;
 thread_local Controls initial_task;
+thread_local unsigned char thread_lock_identity;
 thread_local const LeagueTeam* current_league;
 pthread_key_t group_key;
 pthread_once_t group_key_once = PTHREAD_ONCE_INIT;
@@ -152,6 +161,44 @@ double seconds(const timespec& time) noexcept {
 
 pthread_mutex_t* simple_mutex(omp_lock_t* lock) noexcept {
   return &(*lock)->mutex;
+}
+
+const void* nest_lock_owner(const __ycxx_omp_nest_lock& lock) noexcept {
+  if (lock.thread_owner) return &thread_lock_identity;
+  if (current_task) return current_task;
+  return &initial_task;
+}
+
+void init_nest_lock(omp_nest_lock_t* lock, bool thread_owner) noexcept {
+  auto* handle = static_cast<omp_nest_lock_t>(malloc(sizeof(__ycxx_omp_nest_lock)));
+  if (!handle) fail("allocating a nestable lock");
+  check(pthread_mutex_init(&handle->mutex, nullptr), "initializing a nestable lock mutex");
+  check(pthread_cond_init(&handle->available, nullptr), "initializing a nestable lock condition");
+  handle->owner = nullptr;
+  handle->count = 0;
+  handle->thread_owner = thread_owner;
+  *lock = handle;
+}
+
+bool owns_or_free(const __ycxx_omp_nest_lock& lock, const void* owner) noexcept {
+  return !lock.owner || lock.owner == owner;
+}
+
+int acquire_nest_lock(__ycxx_omp_nest_lock& lock, bool blocking) noexcept {
+  const auto* owner = nest_lock_owner(lock);
+  check(pthread_mutex_lock(&lock.mutex), "locking nestable lock state");
+  if (blocking) {
+    while (!owns_or_free(lock, owner))
+      check(pthread_cond_wait(&lock.available, &lock.mutex), "waiting for a nestable lock");
+  }
+  int count = 0;
+  if (owns_or_free(lock, owner)) {
+    if (lock.count == INT_MAX) fail("incrementing a nestable lock above the supported depth");
+    lock.owner = owner;
+    count = ++lock.count;
+  }
+  check(pthread_mutex_unlock(&lock.mutex), "unlocking nestable lock state");
+  return count;
 }
 
 void destroy_group(void* value) noexcept {
@@ -627,6 +674,52 @@ extern "C" int omp_test_lock(omp_lock_t* lock) noexcept {
   if (status == EBUSY) return 0;
   check(status, "testing a simple lock");
   return 1;
+}
+
+extern "C" void omp_init_nest_lock(omp_nest_lock_t* lock) noexcept {
+  init_nest_lock(lock, false);
+}
+
+extern "C" void omp_init_nest_lock_with_hint(omp_nest_lock_t* lock, omp_sync_hint_t) noexcept {
+  init_nest_lock(lock, false);
+}
+
+extern "C" void __ycxx_omp_init_nest_lock_clang_v1(omp_nest_lock_t* lock) noexcept {
+  init_nest_lock(lock, true);
+}
+
+extern "C" void __ycxx_omp_init_nest_lock_hint_clang_v1(omp_nest_lock_t* lock, omp_sync_hint_t) noexcept {
+  init_nest_lock(lock, true);
+}
+
+extern "C" void omp_destroy_nest_lock(omp_nest_lock_t* lock) noexcept {
+  auto* handle = *lock;
+  check(pthread_mutex_lock(&handle->mutex), "checking nestable lock destruction");
+  if (handle->owner) fail("destroying an owned nestable lock");
+  check(pthread_mutex_unlock(&handle->mutex), "releasing nestable lock state before destruction");
+  check(pthread_cond_destroy(&handle->available), "destroying a nestable lock condition");
+  check(pthread_mutex_destroy(&handle->mutex), "destroying a nestable lock mutex");
+  free(handle);
+  *lock = nullptr;
+}
+
+extern "C" void omp_set_nest_lock(omp_nest_lock_t* lock) noexcept {
+  acquire_nest_lock(**lock, true);
+}
+
+extern "C" void omp_unset_nest_lock(omp_nest_lock_t* lock) noexcept {
+  auto& handle = **lock;
+  check(pthread_mutex_lock(&handle.mutex), "locking nestable lock state");
+  if (handle.owner != nest_lock_owner(handle)) fail("releasing a nestable lock from another task");
+  if (--handle.count == 0) {
+    handle.owner = nullptr;
+    check(pthread_cond_signal(&handle.available), "waking a nestable lock waiter");
+  }
+  check(pthread_mutex_unlock(&handle.mutex), "unlocking nestable lock state");
+}
+
+extern "C" int omp_test_nest_lock(omp_nest_lock_t* lock) noexcept {
+  return acquire_nest_lock(**lock, false);
 }
 
 extern "C" void __ycxx_omp_barrier_v1() noexcept {

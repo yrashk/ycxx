@@ -435,6 +435,19 @@ without changing the public handle. The implementation uses libc and POSIX
 threads and links with `-nostdlib++`.
 [OpenMP lock routines](https://www.openmp.org/spec-html/6.1/openmpch35.html)
 
+## Host nestable locks
+
+[#2967](https://github.com/yrashk/ycxx/issues/2967) extends the hosted lock routines with
+`omp_nest_lock_t`. Each initialized lock stores its owner and an acquisition count.
+The owner may acquire it repeatedly. Each release decreases the count, and the last
+release makes the lock available. The test routine returns the updated nesting count
+on success or zero when another owner holds the lock.
+
+Spec and GCC modes bind ownership to the task. Initialization through `<omp.h>` in Clang
+compatibility mode binds it to the executing thread. The lock stores that choice for
+all later calls, including calls from other translation units. Hints are advisory.
+[OpenMP lock routines](https://www.openmp.org/spec-html/6.1/openmpch35.html)
+
 ## Unbraced structured statements
 
 [#2755](https://github.com/yrashk/ycxx/issues/2755) accepts expression, iteration, and selection
