@@ -1814,40 +1814,27 @@ struct ManifestDiagnosticSource {
   }
 };
 
-std::string manifest_diagnostic_text(std::string_view text) {
-  std::string result;
-  while (!text.empty()) {
-    const auto character = lex::unicode::decode_utf8(text);
-    if (!character) {
-      std::format_to(std::back_inserter(result), "\\x{:02x}", static_cast<unsigned char>(text.front()));
-      text.remove_prefix(1);
-      continue;
-    }
-    const auto c = character->c;
-    if (c < 32 || (c >= 127 && c < 160) || c == 0x061c || (c >= 0x200e && c <= 0x200f) ||
-        (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
-      std::format_to(std::back_inserter(result), "\\u{{{:x}}}", static_cast<std::uint32_t>(c));
-    else
-      result += text.substr(0, character->length);
-    text.remove_prefix(character->length);
-  }
-  return result;
-}
-
 }  // namespace
 
 diagnostics::Message manifest_syntax_diagnostic(const ManifestError& error, std::string_view definition,
                                                 std::string_view path) {
-  const auto visible_path = manifest_diagnostic_text(path);
+  const auto visible_path = diagnostics::display_diagnostic_text(path);
   auto text = error.message;
   if (error.assignment_field) text += std::format(" after field {:?}", *error.assignment_field);
   diagnostics::Message message{
-      .offset = std::nullopt, .text = manifest_diagnostic_text(text),
+      .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(text),
       .where = std::format("{}:{}:{}", visible_path, error.range.location.line, error.range.location.column),
       .code = "build.manifest.syntax", .help = error.help};
   if (!std::in_range<std::uint32_t>(definition.size())) return message;
 
-  const ManifestDiagnosticSource source{definition, visible_path};
+  // JSON trace spans carry the real path when it has a UTF-8 representation.
+  auto remaining = path;
+  while (!remaining.empty()) {
+    const auto character = lex::unicode::decode_utf8(remaining);
+    if (!character) return message;
+    remaining.remove_prefix(character->length);
+  }
+  const ManifestDiagnosticSource source{definition, path};
   message.offset = static_cast<std::uint32_t>(error.range.first);
   message.source = source.range(error.range);
   const auto first = message.source->first;
@@ -1859,7 +1846,7 @@ diagnostics::Message manifest_syntax_diagnostic(const ManifestError& error, std:
     auto repaired = std::string(definition);
     repaired.insert(error.range.first, edit);
     if (parse_manifest(repaired))
-      message.insertion = diagnostics::DiagnosticInsertion{visible_path, first, message.source->first_utf16, edit};
+      message.insertion = diagnostics::DiagnosticInsertion{std::string(path), first, message.source->first_utf16, edit};
   }
   return message;
 }
@@ -1971,7 +1958,7 @@ std::expected<RulePackagePlan, std::string> plan_rule_package(
           auto context = std::format("while planning rule package '{}'", package.target);
           if (!requesting_rule.empty()) context += std::format(" required by rule '{}'", requesting_rule);
           syntax->emplace(ManifestParseEvidence{error, std::string(text), manifest_path,
-                                                manifest_diagnostic_text(context)});
+                                                diagnostics::display_diagnostic_text(context)});
         }
         fail(error.range.location, error.message);
       }

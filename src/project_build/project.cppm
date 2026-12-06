@@ -1836,12 +1836,17 @@ ProjectWatchState watch_rules(const fs::path& cwd, std::string_view target, cons
     if (package == packages.end()) {
       std::vector<std::string> failed_paths;
       std::optional<UnknownManifestField> diagnostic;
+      std::optional<ManifestParseEvidence> syntax;
       const auto plan = plan_rule_package(cwd, reference, rule_sdk_header(), toolchain, &failed_paths, &fingerprints,
-                                          &diagnostic);
+                                          &diagnostic, &syntax);
       paths.append_range(plan ? plan->observed_paths : failed_paths);
       // An edit can change the excerpt or suggestion while preserving the same planning error.
-      const auto stamp = plan ? package_key(*plan)
-          : diagnostic ? fingerprint(std::tie(plan.error(), diagnostic->snapshot)) : fingerprint128(plan.error());
+      const auto stamp = [&] {
+        if (plan) return package_key(*plan);
+        if (syntax) return fingerprint(std::tie(plan.error(), syntax->definition));
+        if (diagnostic) return fingerprint(std::tie(plan.error(), diagnostic->snapshot));
+        return fingerprint128(plan.error());
+      }();
       const auto config = plan ? fingerprint(std::tuple{
           plan->probe_flags, plan->probe_inputs, fingerprint_toolchain_probe_inputs({plan->probe_inputs, {}})})
           : Fp128{};

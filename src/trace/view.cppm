@@ -17,6 +17,7 @@
 export module ycxx.trace:view;
 
 import std;
+import ycxx.diagnostics;
 import :model;
 
 export namespace ycxx::trace {
@@ -1527,7 +1528,8 @@ class Browser {
         if (e.span.file.empty()) return {};
         const std::string_view f = e.span.file;
         const std::string_view base = f.substr(f.rfind('/') == std::string_view::npos ? 0 : f.rfind('/') + 1);
-        return e.span.line == 0 ? std::string(base) : std::format("{}:{}", base, e.span.line);
+        const auto visible = diagnostics::display_diagnostic_text(base);
+        return e.span.line == 0 ? visible : std::format("{}:{}", visible, e.span.line);
       }
       case Column::cell: return {};
     }
@@ -1670,7 +1672,7 @@ class Browser {
     add(std::format("depth    {}", e.depth));
     add(std::format("below    {} cells, {} ran", n.subtree - 1, ran_below(n)));
     if (n.parent >= 0) add("for      " + cell_name(tree_.node(n.parent).ev));
-    if (!e.span.file.empty()) add("source   " + span_text(e.span));  // #638
+    if (!e.span.file.empty()) add("source   " + diagnostics::display_diagnostic_text(span_text(e.span)));  // #638
     add("");
     // Memory (#274): this frame's own, its subtree's, and what the cell retains.
     if (e.alloc_bytes > 0 || n.incl.alloc > 0 || e.retained_bytes != 0) {

@@ -316,7 +316,7 @@ def check_malformed_package(ycxx, scope, env, executable):
                 f'{PACKAGE}/build.ycxx:7:5: note: first assignment of this field\n'
                 '  7 |     outputs = { plugin = "rules.so" }\n'
                 '    |     ^~~~~~~\n'
-                f"note: while planning rule package '{PACKAGE}/rules' required by rule 'wire'\n"
+                f"note: while planning rule package '{PACKAGE}/rules' required by rule 'app'\n"
                 'help: keep one assignment for this field and combine the values if needed\n'
             )
             [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
@@ -346,6 +346,15 @@ def check_malformed_package(ycxx, scope, env, executable):
                 status, cooked = terminal.wait()
                 os.close(terminal.fd)
             assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            malformed = manifest.read_bytes()
+            restored.write_bytes(malformed.replace(b'plugin = "rules.so"', b'plugin = "edited.so"'))
+            restored.replace(manifest)
+            summary, events, _ = watch.build('refresh the earlier duplicate field excerpt', succeeds=False)
+            refreshed = duplicate.replace('plugin = "rules.so"', 'plugin = "edited.so"')
+            assert summary['diagnostics'] == [refreshed], (summary, events)
+            assert executable.read_bytes() == previous, 'changing bad syntax replaced the last executable'
+
             restored.write_bytes(valid)
             restored.replace(manifest)
             summary, events, _ = watch.build('watch repaired package field')
@@ -354,6 +363,27 @@ def check_malformed_package(ycxx, scope, env, executable):
             watch.close()
     finally:
         manifest.write_bytes(valid)
+
+    workspace_manifest = scope / 'build.ycxx'
+    workspace_definition = workspace_manifest.read_text(encoding='utf-8')
+    tab_path = 'tools/with\ttab'
+    tab_package = scope / tab_path
+    tab_package.mkdir()
+    tab_manifest = tab_package / 'build.ycxx'
+    tab_manifest.write_bytes(valid.replace(output_line, output_line + b'    outputs = {}\n'))
+    workspace_manifest.write_text(workspace_definition.replace(f'{PACKAGE}/rules', r'tools/with\ttab/rules'),
+                                  encoding='utf-8')
+    try:
+        summary, events = traced_build(ycxx, scope, env, 'physical package path contains a tab', succeeds=False)
+        [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+        assert event['span']['file'] == f'{tab_path}/build.ycxx', event
+        visible_path = r'tools/with\u{9}tab/build.ycxx'
+        assert f'{visible_path}:7:5: note: first assignment' in summary['diagnostics'][0], summary
+        tab_manifest.write_bytes(valid.replace(b'outputs =', b'outputs  '))
+        summary, events = traced_build(ycxx, scope, env, 'missing assignment in a package with a tab', succeeds=False)
+        assert f"help: insert '= ' at {visible_path}:7:" in summary['diagnostics'][0], (summary, events)
+    finally:
+        workspace_manifest.write_text(workspace_definition, encoding='utf-8')
 
     summary, events = traced_build(ycxx, scope, env, 'restored package after malformed target')
     check_actions(summary, events)
