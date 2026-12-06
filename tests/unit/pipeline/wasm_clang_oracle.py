@@ -34,6 +34,42 @@ def invoke(wasmtime, wasm_path, func, args=()):
     return lines[-1] if lines else ""
 
 
+def read_wasm_exports(wasm_path):
+    data = pathlib.Path(wasm_path).read_bytes()
+    assert data[:8] == WASM_MAGIC
+    pos = 8
+
+    def uleb():
+        nonlocal pos
+        val = 0
+        shift = 0
+        while True:
+            b = data[pos]
+            pos += 1
+            val |= (b & 0x7F) << shift
+            if not (b & 0x80):
+                return val
+            shift += 7
+
+    exports = {}
+    while pos < len(data):
+        sec_id = data[pos]
+        pos += 1
+        sec_len = uleb()
+        sec_end = pos + sec_len
+        if sec_id == 7:
+            for _ in range(uleb()):
+                nlen = uleb()
+                name = data[pos:pos + nlen].decode("utf-8")
+                pos += nlen
+                kind = data[pos]
+                pos += 1
+                idx = uleb()
+                exports[name] = (kind, idx)
+        pos = sec_end
+    return exports
+
+
 def compile_ycxx(ycxx, triple, src, obj, extra=()):
     run([ycxx, "cxx", "--no-daemon", f"--target={triple}", "-fno-rtti", "-fno-exceptions", *extra, "-c", str(src), "-o", str(obj)])
 
@@ -439,6 +475,23 @@ CUSTOM_EXPORT_CPP = r"""
 extern "C" __attribute__((export_name("my_exported_fn"))) int32_t orig_fn(int32_t x) { return x + 10; }
 """
 
+EXPORT_DYNAMIC_CPP = r"""
+extern "C" __attribute__((visibility("default"))) int32_t def_vis_fn(int32_t x) { return x + 7; }
+extern "C" __attribute__((visibility("default"))) int32_t dyn_fn(int32_t x) { return x + 11; }
+extern "C" __attribute__((visibility("hidden"))) int32_t hid_fn(int32_t x) { return x + 13; }
+extern "C" __attribute__((visibility("default"))) int32_t dyn_data = 123;
+extern "C" __attribute__((visibility("hidden"))) int32_t hid_data = 456;
+extern "C" __attribute__((export_name("custom_exp"))) int32_t call_def(int32_t x) { return def_vis_fn(x) + hid_fn(x); }
+"""
+
+YCXX_DYNAMIC_CPP = r"""
+extern "C" __attribute__((visibility("default"))) int32_t api_fn(int32_t x) { return x + 3; }
+extern "C" int32_t default_unannotated(int32_t x) { return x + 4; }
+extern "C" __attribute__((visibility("hidden"))) int32_t priv_fn(int32_t x) { return x + 5; }
+extern "C" __attribute__((visibility("default"))) int32_t api_data = 77;
+extern "C" __attribute__((visibility("hidden"))) int32_t priv_data = 88;
+"""
+
 CTOR_A_CPP = r"""
 extern "C" void record_ctor(int step);
 static __attribute__((constructor(101))) void ctor_a1() { record_ctor(1); }
@@ -580,6 +633,60 @@ def main():
                 validate_wasm(args.wasm_validate, out_exp, is_64)
                 got_exp = invoke(args.wasmtime, out_exp, "my_exported_fn", (5,))
                 assert got_exp == "15", f"{tag} ({gc_tag}) custom export_name: got {got_exp}, expected 15"
+
+            # --export-dynamic & --no-gc-sections --export-dynamic parity against wasm-ld
+            # for both Clang -O2 .o (with inlined def_vis_fn + standalone dyn_fn/dyn_data)
+            # and standalone ycxx .o on both wasm32 and wasm64.
+            dyn_src = tmp / "export_dynamic.cpp"
+            dyn_src.write_text("using int32_t = __INT32_TYPE__;\n" + EXPORT_DYNAMIC_CPP)
+            ydyn_src = tmp / "ycxx_dynamic.cpp"
+            ydyn_src.write_text("using int32_t = __INT32_TYPE__;\n" + YCXX_DYNAMIC_CPP)
+            c_dyn = tmp / f"c_dyn_{tag}.o"
+            y_dyn = tmp / f"y_dyn_{tag}.o"
+            compile_clang(args.clangxx, triple, dyn_src, c_dyn, ("-O2",))
+            compile_ycxx(args.ycxx, triple, ydyn_src, y_dyn)
+            validate_wasm(args.wasm_validate, c_dyn, is_64)
+            validate_wasm(args.wasm_validate, y_dyn, is_64)
+            for label, obj, expected_exports, checks in (
+                (
+                    "clang_dyn",
+                    c_dyn,
+                    {"custom_exp", "def_vis_fn", "dyn_fn", "dyn_data"},
+                    [("def_vis_fn", (5,), "12"), ("dyn_fn", (5,), "16"), ("custom_exp", (5,), "30")],
+                ),
+                (
+                    "ycxx_dyn",
+                    y_dyn,
+                    {"api_fn", "default_unannotated", "api_data"},
+                    [("api_fn", (5,), "8"), ("default_unannotated", (5,), "9")],
+                ),
+            ):
+                for gc_flag, lld_gc, gc_tag in (
+                    ((), (), "gc"),
+                    (("-Wl,--no-gc-sections",), ("--no-gc-sections",), "nogc"),
+                ):
+                    out_y = tmp / f"{label}_{tag}_{gc_tag}_ycxx.wasm"
+                    out_l = tmp / f"{label}_{tag}_{gc_tag}_lld.wasm"
+                    run([
+                        args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                        "-nostdlib", "-Wl,--no-entry", "-Wl,--export-dynamic", *gc_flag,
+                        str(obj), "-o", str(out_y),
+                    ])
+                    lld_cmd = [args.wasm_ld, "--no-entry", "--export-dynamic", *lld_gc]
+                    if is_64:
+                        lld_cmd.append("-mwasm64")
+                    lld_cmd.extend([str(obj), "-o", str(out_l)])
+                    run(lld_cmd)
+                    validate_wasm(args.wasm_validate, out_y, is_64)
+                    validate_wasm(args.wasm_validate, out_l, is_64)
+                    ey = {k for k in read_wasm_exports(out_y) if k not in ("memory", "__stack_pointer")}
+                    el = {k for k in read_wasm_exports(out_l) if k not in ("memory", "__stack_pointer")}
+                    assert ey == el == expected_exports, (
+                        f"{label}/{tag}/{gc_tag}: ycxx={sorted(ey)} lld={sorted(el)} expected={sorted(expected_exports)}"
+                    )
+                    for fn, fargs, want in checks:
+                        assert invoke(args.wasmtime, out_y, fn, fargs) == want
+                        assert invoke(args.wasmtime, out_l, fn, fargs) == want
 
     print("unit.wasm_clang_abi_oracle: PASS")
 

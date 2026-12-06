@@ -354,8 +354,36 @@ constexpr int test_array() {
   return arr[0].a * 100 + static_cast<int>(arr[0].b) * 10 + arr[1].a;
 }
 static_assert(test_array() == -94);
+struct Mixed { int a : 3; int b; };
+constexpr int test_mixed() {
+  Mixed arr[2] = {{1, 2}, {3, 4}};
+  return arr[0].a + arr[0].b + arr[1].a + arr[1].b;
+}
+static_assert(test_mixed() == 10);
+struct Mixed2 { int b; int a : 3; };
+constexpr int test_mixed2() {
+  Mixed2 arr[1] = {{1, 2}};
+  return arr[0].b + arr[0].a;
+}
+static_assert(test_mixed2() == 3);
+constexpr int test_partial_zero() {
+  Inner arr[2] = {{1}};
+  return arr[0].a + static_cast<int>(arr[0].b) + arr[1].a + static_cast<int>(arr[1].b);
+}
+static_assert(test_partial_zero() == 1);
+constexpr int test_cross_elem_read() {
+  Inner arr[2] = {{-1, 7u}, {arr[0].a, 5u}};
+  return arr[1].a * 10 + static_cast<int>(arr[1].b);
+}
+static_assert(test_cross_elem_read() == -5);
+struct WithArr { int a : 3; int arr[2]; };
+constexpr int test_with_arr() {
+  WithArr w{1, {2, 3}};
+  return w.a + w.arr[0] + w.arr[1];
+}
+static_assert(test_with_arr() == 6);
 )cpp").diags().empty(),
-        "constexpr nested and array bit-field masking/sign-extension");
+        "constexpr nested, array, mixed, partial-zeroed, and cross-element bit-field evaluation");
   check(!Analysed(R"cpp(
 struct Bf { int a : 3; };
 constexpr int bad_null_bf() {
@@ -366,6 +394,29 @@ constexpr int bad_null_bf() {
 constexpr int v = bad_null_bf();
 )cpp").diags().empty(),
         "constexpr null-pointer bit-field write is rejected");
+  check(!Analysed(R"cpp(
+struct Bf { int a : 3; };
+constexpr int bad_past_end_bf() {
+  Bf a[2] = {{1}, {2}};
+  (&a[2])->a = 1;
+  return 0;
+}
+constexpr int v = bad_past_end_bf();
+)cpp").diags().empty(),
+        "constexpr past-the-end bit-field write is rejected");
+  check(Analysed(R"cpp(
+struct BiHolder { _BitInt(16) m{}; int g() { return 2; } };
+int test_bitint_locals(_BitInt(16) a) {
+  _BitInt(16) b;
+  b = {};
+  _Complex double c{};
+  unsigned _BitInt(37) d{};
+  BiHolder h{};
+  (void)a; (void)b; (void)c; (void)d;
+  return h.g();
+}
+)cpp").diags().empty(),
+        "_BitInt value-initialization and multiple _BitInt/_Complex locals in one function body");
   check(!Analysed("alignas(1ULL << 32) int too_aligned = 0;").diags().empty(),
         "alignas exceeding 2^29 is rejected instead of truncating to zero");
   for (std::string_view source : {

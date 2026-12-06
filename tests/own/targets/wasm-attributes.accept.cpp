@@ -56,8 +56,14 @@ struct Holder {
   [[using clang: export_name("member_exp_using")]] static int member_exp_using() { return 19; }
   __attribute__((export_name("member_exp_gnu"))) static int member_exp_gnu() { return 20; }
   [[gnu::visibility("hidden")]] static int member_hidden() { return 21; }
+  [[gnu::visibility("hidden")]] inline static int member_hidden_inline = 22;
+  static int member_hidden_ool(int x);
+  static int member_hidden_var_ool;
   [[gnu::constructor(101)]] static void member_ctor() {}
 };
+
+[[gnu::visibility("hidden")]] int Holder::member_hidden_ool(int x) { return x + 23; }
+[[gnu::visibility("hidden")]] int Holder::member_hidden_var_ool = 24;
 
 int block_tls_counter() {
   thread_local int c = 0;
@@ -69,5 +75,6 @@ int use_all(int x) {
          vis_default() + vis_hidden() + vis_hidden_exported() + used_fn() +
          used_var + used_var2 + weak_def_var + Holder::member_used() + Holder::member_exp() +
          Holder::member_exp_using() + Holder::member_exp_gnu() + Holder::member_hidden() +
-         block_tls_counter();
+         Holder::member_hidden_inline + Holder::member_hidden_ool(x) +
+         Holder::member_hidden_var_ool + block_tls_counter();
 }
