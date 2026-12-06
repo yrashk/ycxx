@@ -116,6 +116,8 @@ enum class Diag : std::uint32_t {
   openmp_task_capture [[=message{Severity::error, "an OpenMP task value capture requires a supported scalar type"}]],
   openmp_task_nesting [[=message{Severity::error, "this directive nesting is outside the experimental OpenMP task subset"}]],
   openmp_taskwait_operands [[=message{Severity::error, "expected a bare OpenMP taskwait or scalar depend clauses"}]],
+  openmp_taskyield_operands [[=message{Severity::error, "an OpenMP taskyield directive takes no operands"}]],
+  openmp_taskyield_extra_tokens [[=message{Severity::warning, "extra tokens at the end of '#pragma omp taskyield' are ignored"}]],
   openmp_taskgroup_operands [[=message{Severity::error, "an experimental OpenMP taskgroup directive takes no clauses"}]],
   openmp_taskgroup_body [[=message{Severity::error, "expected a structured statement after the OpenMP taskgroup directive"}]],
   openmp_unroll_clause [[=message{Severity::error, "expected OpenMP unroll with full, partial, or partial(positive int literal)"}]],

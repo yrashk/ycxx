@@ -512,6 +512,14 @@ serialized by the active-level limit, the task's default thread request, or a bu
 contention group starts fresh implicit state.
 [Final clause](https://www.openmp.org/spec-html/6.1/openmpsu127.html)
 
+## Task yield
+
+[#2856](https://github.com/yrashk/ycxx/issues/2856) adds `taskyield` as a scheduling
+point. The current worker can run one ready descendant of its current tied task.
+The scheduler checks scalar dependences before selecting it and then resumes the
+encountering task. Clang mode warns about and ignores parenthesis-led trailing
+tokens. [Taskyield construct](https://www.openmp.org/spec-html/6.1/openmpsu135.html)
+
 ## Adjacent parallel directives
 
 [#2839](https://github.com/yrashk/ycxx/issues/2839) allows a standalone `parallel` pragma
