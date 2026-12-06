@@ -819,3 +819,14 @@ the original binding after the associated block. The CPU runtime combines each
 partial into the original using a relaxed atomic update. The existing team barrier
 makes the combined result visible unless the region specifies `nowait`.
 [OpenMP 6.1 §19.2](https://www.openmp.org/spec-html/6.1/openmpse114.html)
+
+## Single-region private broadcasts
+
+`single copyprivate` can broadcast scalar and pointer values between the binding
+team's implicit tasks. The selected task publishes the addresses of its private
+items after executing the structured block. The other tasks copy those values into
+their own private storage, including inside orphaned functions. The team completes
+the copies before the selected task can reuse or release its storage. The pinned
+GCC and Clang configurations reject `copyprivate` together with `nowait`. The
+experimental spec mode currently supports the barrier form.
+[OpenMP 6.1 §10.2](https://www.openmp.org/spec-html/6.1/openmpse60.html)

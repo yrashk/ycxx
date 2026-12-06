@@ -652,6 +652,8 @@ struct OpenMpSingle {
   Child body;
   EntityId rank;
   EntityId barrier = EntityId::none;
+  SeqId<u32> copyprivate_locals;
+  EntityId publish = EntityId::none;
 };
 
 struct OpenMpSections {

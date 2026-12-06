@@ -3756,9 +3756,33 @@ class Gen {
 
   void openmp_single(At a) {
     const auto single = get<ast::OpenMpSingle>(a);
-    openmp_selected_thread(child(a, single.body), single.rank, 0);
-    if (single.barrier != ast::EntityId::none)
-      call_fn(single.barrier, facts_.int_type(), {}, ImplicitObject::none, true);
+    const auto integer = facts_.int_type();
+    const auto rank = *call_fn(single.rank, integer, {});
+    const auto first = int_constant(integer, 0);
+    openmp_rank_body(child(a, single.body), rank, first);
+    if (single.publish != ast::EntityId::none) {
+      push_scope();
+      const auto locals = in_.seqs.elements(single.copyprivate_locals);
+      const auto opaque = facts_.void_pointer_type();
+      const ValueId sources[] = {openmp_environment(a, locals)};
+      const auto published = *call_fn(single.publish, opaque, sources);
+      const auto recipient = pure(ir::Op::icmp, facts_.bool_type(), {rank, first}, {std::to_underlying(ir::Pred::ne)});
+      const auto copy = new_block(), done = new_block();
+      cond_br(recipient, edge(copy), edge(done));
+      enter(copy);
+      const Place environment{openmp_pointer(published, opaque), opaque};
+      for (std::uint32_t i = 0; i < locals.size(); ++i) {
+        const auto destination = *slots_[locals[i]];
+        store(destination, load(openmp_capture(environment, i, destination.type)));
+      }
+      br(done);
+      enter(done);
+      // The selected thread's private values stay live until all recipients finish reading them.
+      call_fn(single.barrier, integer, {}, ImplicitObject::none, true);
+      pop_scope();
+    } else if (single.barrier != ast::EntityId::none) {
+      call_fn(single.barrier, integer, {}, ImplicitObject::none, true);
+    }
   }
 
   void openmp_sections(At a) {

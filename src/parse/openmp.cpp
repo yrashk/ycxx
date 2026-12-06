@@ -1682,13 +1682,53 @@ Ex Parser::openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> c
     s_->diag(begin, Diag::openmp_single_body);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
-  const bool nowait = clauses.size() == 1 && clauses.front().spelling == "nowait";
-  if (!clauses.empty() && !nowait) {
-    s_->diag(begin, Diag::openmp_single_clause);
-    return substatement();
-  }
   if (!s_->openmp_function()) {
     s_->diag(begin, Diag::openmp_context);
+    return substatement();
+  }
+  bool nowait = false;
+  std::vector<u32> copied;
+  const auto take = [&](std::string_view word) {
+    if (clauses.empty() || clauses.front().spelling != word) return false;
+    clauses = clauses.subspan(1);
+    return true;
+  };
+  const auto parse_clauses = [&] {
+    while (!clauses.empty()) {
+      if (!nowait && take("nowait")) {
+        nowait = true;
+      } else {
+        if (!take("copyprivate") || !take("(")) return false;
+        do {
+          if (clauses.empty() || clauses.front().kind != Tk::identifier) return false;
+          const auto name = s_->ins().names.intern(clauses.front().spelling);
+          clauses = clauses.subspan(1);
+          const auto expression = s_->name_expr(name, begin, begin + 1);
+          const auto ref = s_->as<ast::LocalRef>(expression);
+          if (!ref) return false;
+          const auto local = s_->local(ref->local);
+          const auto type = s_->types().canonical(local.type);
+          if (local.entity != EntityId::none || openmp_task_shared(ref->local) ||
+              ast::cv_of(type) != ast::Cv::none || !openmp_task_value_type(type) ||
+              std::ranges::contains(copied, ref->local)) {
+            s_->diag(begin, Diag::openmp_copyprivate_item);
+            return false;
+          }
+          copied.push_back(ref->local);
+        } while (take(","));
+        if (!take(")")) return false;
+      }
+      if (take(",") && clauses.empty()) return false;
+    }
+    return true;
+  };
+  const auto before = s_->diag_count();
+  if (!parse_clauses()) {
+    if (!s_->has_error_since(before)) s_->diag(begin, Diag::openmp_single_clause);
+    return substatement();
+  }
+  if (nowait && !copied.empty()) {
+    s_->diag(begin, Diag::openmp_copyprivate_nowait);
     return substatement();
   }
   const auto body = substatement();
@@ -1702,7 +1742,12 @@ Ex Parser::openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> c
   openmp_captures(root, body.begin, std::nullopt, std::nullopt, {}, OpenMpRegion::single);
   const auto rank = openmp_runtime_entity("omp_get_thread_num", sema::Builtin::int_);
   const auto barrier = nowait ? EntityId::none : openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
-  return s_->node(ast::OpenMpSingle{{builder.adopt(root), body.begin - begin}, rank, barrier}, begin, pos());
+  const auto opaque = s_->types().pointer(s_->builtin(sema::Builtin::void_));
+  const auto publish = copied.empty() ? EntityId::none
+                                     : openmp_runtime_entity("__ycxx_omp_copyprivate_publish_v1", opaque, {&opaque, 1});
+  const auto locals = builder.seq(std::span<const u32>(copied));
+  return s_->node(ast::OpenMpSingle{{builder.adopt(root), body.begin - begin}, rank, barrier, locals, publish},
+                  begin, pos());
 }
 
 Ex Parser::openmp_sections_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {

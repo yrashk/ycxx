@@ -113,6 +113,7 @@ struct Team {
   ContentionGroup* group;
   const LeagueTeam* league;
   Participant* participants = nullptr;
+  void* copyprivate_source = nullptr;
   pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
   pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
   Task* first_task = nullptr;
@@ -740,6 +741,14 @@ extern "C" int omp_test_nest_lock(omp_nest_lock_t* lock) noexcept {
 
 extern "C" void __ycxx_omp_barrier_v1() noexcept {
   if (current_participant) wait_at_barrier(*current_participant->team);
+}
+
+extern "C" void* __ycxx_omp_copyprivate_publish_v1(void* sources) noexcept {
+  if (!current_participant) return sources;
+  auto& team = *current_participant->team;
+  if (current_participant->rank == 0) team.copyprivate_source = sources;
+  wait_at_barrier(team);
+  return team.copyprivate_source;
 }
 
 namespace {

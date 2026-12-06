@@ -2494,6 +2494,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         const auto single = node.get<ast::OpenMpSingle>();
         declare_runtime(single.rank);
         declare_runtime(single.barrier);
+        declare_runtime(single.publish);
       }
       if (node.is<ast::OpenMpSections>()) {
         const auto sections = node.get<ast::OpenMpSections>();
