@@ -135,11 +135,12 @@ auto Program::qualified_decls(std::string_view name, const std::string& ns, u32 
         if (!d.target) item_sema(d.item);
         if (d.target) nominate(*d.target);
       }
+      // The fallback searches directives in the entire inline namespace set ([namespace.qual]).
+      append_inline_children(scopes, scope);
       if (!direct_first) continue;
       if (auto children = ix_->unnamed_namespaces.find(scope); children != ix_->unnamed_namespaces.end())
         for (const InlineNamespace& child : children->second)
           if (child.item < limit) nominate(child.path);
-      append_inline_children(scopes, scope);
     }
   };
   follow(follow, ns);
