@@ -441,7 +441,7 @@ assertion = '''assert finding['code'] == 'policy.effect_budget' and "'send' decl
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "9c0ed88b2643e496cba2a9e6eba002c221b65050"
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
 regression = "tests/daemon/trace_tui.py"
 assertion = '''caller and callee contracts are shown in the budget trace'''
 surfaces = ["interactive"]
@@ -457,13 +457,13 @@ assertion = '''('switch', 'switch (n) { case 0: return send(n); } return 0;', 's
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "9c0ed88b2643e496cba2a9e6eba002c221b65050"
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
 regression = "tests/daemon/diagnostics.py"
 assertion = '''('switch', '  switch (n) { case 0: return send(n); }', 2, 'express the selection with if and else'),'''
 surfaces = ["json", "lsp"]
 
 [[route.verification]]
-commit = "9c0ed88b2643e496cba2a9e6eba002c221b65050"
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
 regression = "tests/daemon/trace_tui.py"
 assertion = '''for source, headline, location, evidence, help_text, underline in (*arithmetic_cases, *budget_control_reports()):'''
 surfaces = ["interactive"]
@@ -479,13 +479,13 @@ assertion = '''('goto', 'if (n) goto done; send(n); done: return 0;', 'use condi
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "9c0ed88b2643e496cba2a9e6eba002c221b65050"
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
 regression = "tests/daemon/diagnostics.py"
 assertion = '''('goto', '  if (n) goto done;', 9, 'use conditionals, loops, or early returns'),'''
 surfaces = ["json", "lsp"]
 
 [[route.verification]]
-commit = "9c0ed88b2643e496cba2a9e6eba002c221b65050"
+commit = "133dee1e9ca25196e36be2f09fb5d4dc0922c929"
 regression = "tests/daemon/trace_tui.py"
 assertion = '''for source, headline, location, evidence, help_text, underline in (*arithmetic_cases, *budget_control_reports()):'''
 surfaces = ["interactive"]
