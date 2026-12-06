@@ -340,6 +340,7 @@ Ex Parser::openmp_statement() {
   std::vector<pp::OpenMpToken> parallel_clauses;
   u32 chunk = 0;
   bool schedule = false;
+  bool nowait = false;
   bool clauses_ok = true;
   while (next < directive.size() && clauses_ok) {
     word(",");
@@ -354,6 +355,8 @@ Ex Parser::openmp_statement() {
         }
       }
       clauses_ok = schedule = clauses_ok && word(")");
+    } else if (!combined && !nowait && word("nowait")) {
+      nowait = true;
     } else if (combined && !reduction_name && word("reduction")) {
       clauses_ok = word("(") && word("+") && word(":") && next < directive.size() &&
                    directive[next].kind == Tk::identifier;
@@ -443,12 +446,14 @@ Ex Parser::openmp_statement() {
       s_->types().canonical(s_->local(*induction).type) != int_type ||
       initializer == NodeId::none || !tree.is<ast::Literal>(initializer)) return canonical_error();
   const auto initial = tree.get<ast::Literal>(initializer).value;
-  if (!s_->ins().values.is<ast::VInt>(initial) || !ast::wide::is_zero(ast::int_bits(s_->ins(), initial)))
-    return canonical_error();
+  if (!s_->ins().values.is<ast::VInt>(initial)) return canonical_error();
+  const auto start = ast::int_bits(s_->ins(), initial);
+  if (start.hi != 0 || start.lo > static_cast<u64>(std::numeric_limits<int>::max())) return canonical_error();
   const auto condition = tree.get<ast::Binary>(f.condition.id);
+  const bool inclusive = condition.op == ast::BinaryOp::le;
   const auto bound = s_->expression_info(condition.rhs.id);
   const auto bound_local = openmp_local_ref(condition.rhs.id);
-  if ((condition.op != ast::BinaryOp::lt && (!combined || condition.op != ast::BinaryOp::ne)) ||
+  if ((!inclusive && condition.op != ast::BinaryOp::lt && condition.op != ast::BinaryOp::ne) ||
       openmp_local_ref(condition.lhs.id) != induction ||
       s_->types().canonical(bound.type) != int_type || (reduction && bound_local == reduction) ||
       bound_local == induction ||
@@ -464,7 +469,8 @@ Ex Parser::openmp_statement() {
                                     OpenMpLoopLocals{*induction, reduction, bound_local});
   const u32 bound_at = loop.begin + f.condition.at + condition.rhs.at;
   const Ex data = s_->node(ast::OpenMpLoop{{builder.adopt(condition.rhs.id), 0}, *induction,
-                                         reduction.value_or(ast::OpenMpLoop::no_reduction), chunk},
+                                         reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,
+                                         static_cast<u32>(start.lo), inclusive},
                            bound_at, bound_at + tree.width(condition.rhs.id));
   const auto control = sema::Sema::at(data, begin);
   const ast::Child body{builder.adopt(f.body.id), loop.begin + f.body.at - begin};
@@ -472,7 +478,7 @@ Ex Parser::openmp_statement() {
     return s_->node(ast::OpenMpFor{control, body, shared, openmp_worker_entity(), parallel->threads}, begin, pos());
   const auto rank = openmp_runtime_entity("omp_get_thread_num", sema::Builtin::int_);
   const auto threads = openmp_runtime_entity("omp_get_num_threads", sema::Builtin::int_);
-  const auto barrier = openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
+  const auto barrier = nowait ? EntityId::none : openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
   return s_->node(ast::OpenMpWorkshare{control, body, rank, threads, barrier}, begin, pos());
 }
 

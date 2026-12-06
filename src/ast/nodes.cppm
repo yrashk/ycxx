@@ -154,20 +154,23 @@ struct Call {
 // is given. Any other allocation function with a non-throwing exception specification may return
 // null, and the object is then not initialized ([expr.new]/20). `deallocation` is the matching
 // deallocation function an exception from the initialization calls ([expr.new]/28), none when
-// there is none: the usual sized function without a new-placement; a placement form's is not
-// called yet (#1135).
+// there is none: without a new-placement, the usual function, which takes the size after the
+// storage when `deallocation_sized`; with one, the matching placement function (#1135). Both can
+// be the class's own ([class.free]).
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
   bool placement = false;
   bool reuses_storage = false;
+  bool deallocation_sized = true;
   EntityId deallocation = EntityId::none;
 };
 
 // Single-object delete of a complete scalar or class object ([expr.delete]): the operand is
 // the typed pointer prvalue. When it is non-null, the destructor (none when trivial) ends the
-// object, and the usual sized deallocation function releases its storage.
+// object, and the usual deallocation function `function`, global or the class's own
+// ([class.free]), releases its storage: with `size` after it, none when the function takes none.
 struct DeleteObject {
   ExprInfo info;
   EntityId function;
@@ -539,6 +542,8 @@ struct OpenMpLoop {
   u32 induction;
   u32 reduction;
   u32 chunk;  // Zero selects the contiguous static partition.
+  u32 initial;
+  bool inclusive;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
@@ -555,7 +560,7 @@ struct OpenMpWorkshare {
   Child body;
   EntityId rank;
   EntityId threads;
-  EntityId barrier;
+  EntityId barrier = EntityId::none;
 };
 
 struct OpenMpSingle {
@@ -719,10 +724,15 @@ struct DelegatingInit {
 };
 
 // A destructor's body ([class.dtor]): `body`, then on every way out of it the destruction of the
-// members (`DestroyMember`s, in reverse declaration order).
+// members (`DestroyMember`s, in reverse declaration order). A virtual destructor's class's own
+// usual deallocation function, selected as for `delete this` ([class.dtor]/16), is `deallocation`,
+// which takes the size after the storage when `deallocation_sized`; none for the global one. The
+// deleting destructor calls it.
 struct Destructor {
   Child body;
   ChildList members;
+  EntityId deallocation = EntityId::none;
+  bool deallocation_sized = true;
 };
 struct DestroyMember {
   u32 field;
@@ -835,6 +845,9 @@ enum class CoroutinePart : u8 {
   unhandled,          // `promise.unhandled_exception()`
   final_,             // the final await expression
   return_void,        // `promise.return_void()` for flowing off the end, or none ([stmt.return.coroutine]/3)
+  // The result when the allocation returns null: T::get_return_object_on_allocation_failure(),
+  // converted to the return type, or none when the promise does not declare it (/10).
+  allocation_failure,
   count
 };
 // The function's body root when it is a coroutine: `copies` are the parameter copies' LocalVars

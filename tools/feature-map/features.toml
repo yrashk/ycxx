@@ -2768,6 +2768,8 @@ coverage_tests = [
   'own/coroutines/co-yield.run.cpp',
   'own/coroutines/aggregate-promise.reject.cpp',
   'own/coroutines/allocation.run.cpp',
+  'own/coroutines/allocation-failure.reject.cpp',
+  'own/coroutines/allocation-failure.run.cpp',
   'own/coroutines/builtin-arguments.reject.cpp',
   'own/coroutines/events.run.cpp',
   'own/coroutines/example.run.cpp',
