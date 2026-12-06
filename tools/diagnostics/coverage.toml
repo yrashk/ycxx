@@ -1354,6 +1354,68 @@ anchors = [
 ]
 inapplicable = { lsp = "The editor does not run generators for planning inputs, witnesses, or host tools." }
 
+# The general route stays pending for failures during guard revalidation and other file I/O errors.
+[[route]]
+name = "project.generator.staged_planning_input_outputs"
+anchors = [
+    "src/project_build/action/action.cppm:282:28 error-result",
+    "src/project_build/action/action.cppm:285:39 error-result",
+    "src/project_build/action/action.cppm:352:14 error-result",
+]
+inapplicable = { lsp = "Editor diagnostics do not execute project planning inputs." }
+
+[[route.verification]]
+commit = "7765daeb4a0615a1b68d294b7204f7046aefda1e"
+regression = "tests/daemon/staged_output_diagnostics.py"
+assertions = [
+    '''            check_staged_output_failures(ycxx, scope, env)''',
+    '''('missing', ':', 'did not produce required output',''',
+    '''('directory', '/bin/mkdir "$2"', 'could not collect required output',''',
+    '''('alias', alias, 'could not collect required output',''',
+    '''assert report.startswith(headline) and evidence in report and origin['errors'] == report, (summary, origin)''',
+    '''            assert prior in report, report
+        check_wire_output_terminal(ycxx, scope, env, report, generator='selected')''',
+    '''    assert repaired['actions_executed'] == 0 and not action_keys(events, 'ExternalAction', 'failed'), (repaired, events)''',
+    '''summary, events, watched = watch.build('staged output alias during watch', succeeds=False)''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.generator.staged_host_header_missing"
+anchors = ["src/project_build/action/action.cppm:282:28 error-result"]
+inapplicable = { lsp = "Checking source in the editor does not run the host tool's generator." }
+
+[[route.verification]]
+commit = "7765daeb4a0615a1b68d294b7204f7046aefda1e"
+regression = "tests/daemon/staged_output_diagnostics.py"
+assertions = [
+    '''            check_missing_host_output(ycxx, root / 'host', env)''',
+    '''output_token = '"scanner_config.hh"''',
+    '''assert origin['span'] == {'file': 'build.ycxx', 'line': line, 'column': column,''',
+    '''assert origin['key'] == 'scanner_config' and origin['errors'] == report, (summary, origin)''',
+    '''assert f'  {line} | {excerpt}\n    | {marker}\n' in report, report''',
+    '''check_wire_output_terminal(ycxx, scope, env, report, generator='scanner_config')''',
+    '''check_program(executable, 17)''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.generator.staged_witness_executable_missing"
+anchors = ["src/project_build/action/action.cppm:282:28 error-result"]
+inapplicable = { lsp = "Editor diagnostics do not run rule witnesses or generators that supply them." }
+
+[[route.verification]]
+commit = "7765daeb4a0615a1b68d294b7204f7046aefda1e"
+regression = "tests/daemon/project_staged_witness.py"
+assertions = [
+    '''            check_missing_witness_producer_output(ycxx, scope, env, journal)''',
+    '''assert origin['key'] == 'runner' and origin['errors'] == report and 'span' not in origin, (summary, origin)''',
+    '''assert not any(event.get('kind') in {'RuleWitness', 'RuleClassifier'} for event in events), events''',
+    '''check_wire_output_terminal(ycxx, scope, env, report, has_source=False, generator='runner')''',
+    '''assert not action_keys(events, 'ExternalAction') and journal_bytes(journal) == recorded, events''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
 [[route]]
 name = "project.rule_witness.timeout"
 anchors = ["src/project_build/project.cppm:1994:7 direct-error-buffer"]
