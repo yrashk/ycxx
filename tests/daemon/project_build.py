@@ -375,6 +375,35 @@ def check_publication_diagnostic(ycxx):
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
 
+def check_publication_escaped_path(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-publication-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        root = Path(workspace).resolve()
+        # Linux allows arbitrary non-NUL bytes in a path. All supported systems allow controls.
+        trailing_byte = b'\xff' if sys.platform == 'linux' else b''
+        scope = root / os.fsdecode(b'line\n-escape\x1b' + trailing_byte)
+        (scope / '.ycxx' / 'out' / 'app').mkdir(parents=True)
+        (scope / 'build.ycxx').write_text('cpp.executable "app" { sources = ["main.cpp"] }\n')
+        (scope / 'main.cpp').write_text('int main() { return 0; }\n')
+        path = str(root / (r'line\u{a}-escape\u{1b}' + (r'\xff' if trailing_byte else '')) / '.ycxx' / 'out' / 'app')
+        expected = (f"ycxx build: error: cannot publish target 'app': the executable destination '{path}' is a directory\n"
+                    "help: move the directory out of the executable destination, then run the build again\n")
+        env = env_for(runtime)
+        try:
+            plain = subprocess.run([ycxx, 'build', 'app'], cwd=scope, env=env, capture_output=True, timeout=30)
+            assert plain.returncode == 1 and not plain.stdout and plain.stderr.startswith(expected.encode()), plain
+
+            traced = subprocess.run([ycxx, 'build', 'app', '--trace-engine=json'], cwd=scope, env=env,
+                                    capture_output=True, timeout=30)
+            assert traced.returncode == 1 and not traced.stdout, traced
+            lines = traced.stderr.splitlines()
+            [event] = [json.loads(line.decode()) for line in lines if b'"ProjectPublication"' in line]
+            assert event['error_here'] and event['errors'] == expected, event
+            assert json.loads(lines[-1].decode())['diagnostics'] == [expected], traced
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def check_manifest_field_diagnostic(ycxx):
     with tempfile.TemporaryDirectory(prefix='ycxx-manifest-field-') as workspace, \
          tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
@@ -678,6 +707,7 @@ def main():
     check_nested_scope(ycxx)
     check_manifest_field_diagnostic(ycxx)
     check_publication_diagnostic(ycxx)
+    check_publication_escaped_path(ycxx)
     check_manifest_syntax_diagnostic(ycxx)
     check_missing_project_targets(ycxx)
 

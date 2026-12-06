@@ -2865,9 +2865,11 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         auto& failure = publication.error();
         pipeline::Message message{
             .offset = std::nullopt,
-            .text = std::format("cannot publish target '{}': {}", target, failure.cause),
+            .text = std::format("cannot publish target '{}': {}", diagnostics::display_diagnostic_text(target),
+                                diagnostics::display_diagnostic_text(failure.cause)),
             .where = "ycxx build", .code = "build.publication", .help = std::move(failure.help)};
-        for (auto& note : failure.notes) message.notes.push_back({std::move(note)});
+        for (const auto& note : failure.notes)
+          message.notes.push_back({diagnostics::display_diagnostic_text(note)});
         report.execution_diagnostic = std::move(message);
         report.status = 1;
       }
@@ -2875,7 +2877,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         engine::TraceEvent event;
         event.id = session_.db().reserve_trace_id();
         event.kind = "ProjectPublication";
-        event.key = target;
+        event.key = diagnostics::display_diagnostic_text(target);
         event.start = started;
         event.end = std::chrono::steady_clock::now();
         event.outcome = publication ? engine::Outcome::executed : engine::Outcome::failed;
