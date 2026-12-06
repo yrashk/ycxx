@@ -114,7 +114,7 @@ bool Parser::openmp_control_inputs(NodeId id, std::vector<u32>& inputs) {
 }
 
 std::optional<std::int64_t> Parser::openmp_constant_loop_difference(Ex lower, Ex upper) {
-  const auto& in = s_->ins();
+  auto& in = s_->ins();
   const auto integer = [&](std::optional<ConstId> constant) -> std::optional<std::int64_t> {
     if (!constant || !in.values.is<ast::VInt>(*constant)) return std::nullopt;
     return static_cast<std::int32_t>(ast::int_bits(in, *constant).lo);
