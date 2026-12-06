@@ -15,6 +15,19 @@ INCLUDE = '#include "definitions.hpp"\n'
 MESSAGE = "macro 'ONE' expects 1 argument, but received 2"
 
 
+def pp_stream_detail(env, source):
+    stream = env.cxx(['--trace-engine=stream', '-ffreestanding', '-fsyntax-only', source], env.scope, env.cold)
+    assert stream[0] == 1, stream
+    lines = stream[2].decode().splitlines()
+    origin = next(i for i, line in enumerate(lines) if f'Pp({source}) executed' in line and '← error here' in line)
+    detail = []
+    for line in lines[origin + 1:]:
+        if not line.startswith(' '):
+            break
+        detail.append(line.strip())
+    return stream, detail
+
+
 def compile_cases(env):
     definition = env.scope / 'definitions.hpp'
     (env.scope / 'invocation.hpp').write_text(TOO_MANY)
@@ -47,14 +60,7 @@ def compile_cases(env):
         assert '[cpp.replace.general]' in report, report
         assert report.count(': error:') == 2 and "use of undeclared identifier 'unresolved'" in report, report
 
-    stream = env.cxx(['--trace-engine=stream', *flags], env.scope, env.cold)
-    lines = stream[2].decode().splitlines()
-    origin = next(i for i, line in enumerate(lines) if 'Pp(macro.cpp) executed' in line and '← error here' in line)
-    detail = []
-    for line in lines[origin + 1:]:
-        if not line.startswith(' '):
-            break
-        detail.append(line.strip())
+    stream, detail = pp_stream_detail(env, 'macro.cpp')
     assert any(line.endswith(f'invocation.hpp:1:16: error: {MESSAGE}') for line in detail), stream
     assert '|                ^~~' in detail, stream
     assert any(line.endswith('definitions.hpp:3:9: note: macro defined here') for line in detail), stream
@@ -66,6 +72,10 @@ def compile_cases(env):
     assert any(e.get('kind') == 'Pp' and e.get('error_here')
                and 'literal.cpp:2:1: error: missing terminating "' in e.get('errors', '')
                and '2 | "skipped\n    | ^~~~~~~~' in e.get('errors', '') for e in events), events
+
+    stream, detail = pp_stream_detail(env, 'literal.cpp')
+    assert 'literal.cpp:2:1: error: missing terminating " character' in detail, stream
+    assert '2 | "skipped' in detail and '| ^~~~~~~~' in detail, stream
 
     (env.scope / 'warning.cpp').write_text('#warning inspect configuration\nint value;\n')
     trace = env.cxx(['--trace-engine=json', '-ffreestanding', '-fsyntax-only', '-Werror', 'warning.cpp'],
