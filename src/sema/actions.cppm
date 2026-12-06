@@ -5639,8 +5639,10 @@ public:
     int ref_cv = 0;           // the cv-qualifiers the referred-to type adds
     int base_depth = 0;       // a derived-to-base conversion's distance ([over.ics.rank]/4.4)
     bool function_ref = false;  // binding to a function lvalue ([over.ics.rank]/3.2.4)
+    bool equal_float_rank = false;  // a floating conversion between types of equal rank
     bool operator<(const Ics& o) const {
       if (rank != o.rank) return rank < o.rank;
+      if (equal_float_rank != o.equal_float_rank) return equal_float_rank;
       if (base_depth && o.base_depth && base_depth != o.base_depth) return base_depth < o.base_depth;
       if (ref && o.ref) {
         if (function_ref && o.function_ref && sub != o.sub) return sub < o.sub;
