@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: initialization-on-first-use*3 reuse*2 destruction-at-exit
 // ι (#291): a static block variable of class type with a user-provided constructor is
 // constructed the first time control passes through its declaration ([stmt.dcl]/3): not
 // before main, and never if its function is never called. It is destroyed after main returns

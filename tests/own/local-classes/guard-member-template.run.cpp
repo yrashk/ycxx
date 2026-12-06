@@ -1,3 +1,5 @@
+// CHECKS: b-result-8 b-size-8 b-result-5 b-size-8-2 b-result-10
+#include "../coverage-checks.h"
 // #117: the shape of libycxx's basic_string::resize_and_overwrite: in a member function template of
 // a class template, a local scope guard with reference members, a default member initializer and a
 // constexpr destructor that calls a private static member of the enclosing class and uses its
@@ -35,13 +37,22 @@ struct Counting {
   int released;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   Buffer<Counting> b;
-  if (!b.grow(8, [](int n) { return n > 0; })) return 1;
-  if (b.size() != 8 || b.released() != 0) return 2;
-  if (b.grow(5, [](int) { return false; })) return 3;
-  if (b.size() != 8 || b.released() != 5) return 4;
+  checks.fail_if("b-result-8", (!b.grow(8, [](int n) { return n > 0; })) ? true : false);
+  checks.fail_if("b-size-8", (b.size() != 8 || b.released() != 0) ? true : false);
+  checks.fail_if("b-result-5", (b.grow(5, [](int) { return false; })) ? true : false);
+  checks.fail_if("b-size-8-2", (b.size() != 8 || b.released() != 5) ? true : false);
   // A second specialization of the member template has its own local class.
-  if (!b.grow(2, [](long) { return true; }) || b.size() != 10) return 5;
+  checks.fail_if("b-result-10", (!b.grow(2, [](long) { return true; }) || b.size() != 10) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

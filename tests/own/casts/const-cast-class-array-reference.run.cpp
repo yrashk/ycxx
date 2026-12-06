@@ -1,3 +1,5 @@
+// CHECKS: set moved arr dep vol const-cast counted
+#include "../coverage-checks.h"
 // #2396, [expr.const.cast]/3,4: class and array glvalues, and a class prvalue cast to `T&&`,
 // name the same object (the prvalue its materialized temporary). libycxx's function wrappers
 // and `any` cast a `const __storage&` this way.
@@ -20,18 +22,27 @@ static_assert(const_cast<S&&>(S{6, {0, 0}}).v == 6);
 static_assert(__is_same(decltype(const_cast<S&&>(*(const S*)nullptr)), S&&));
 int destroyed = 0;
 struct Counted { int v; ~Counted() { ++destroyed; } };
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   S s{1, {2, 3}};
   storage st{7};
-  if (set(s) != 5 || s.v != 5) return 1;
-  if (moved(s) != 3) return 2;
+  checks.fail_if("set", (set(s) != 5 || s.v != 5) ? true : false);
+  checks.fail_if("moved", (moved(s) != 3) ? true : false);
   int a[2] = {0, 1};
-  if (arr(a) != 9 || a[0] != 9) return 3;
-  if (dep(s) != 5 || handler<int>::copy(st) != 7) return 4;
-  if (vol() != 3) return 5;
-  if (const_cast<S&&>(S{8, {2, 3}}).v != 8 || const_cast<S&&>(static_cast<const S&&>(s)).w[0] != 2) return 6;
+  checks.fail_if("arr", (arr(a) != 9 || a[0] != 9) ? true : false);
+  checks.fail_if("dep", (dep(s) != 5 || handler<int>::copy(st) != 7) ? true : false);
+  checks.fail_if("vol", (vol() != 3) ? true : false);
+  checks.fail_if("const-cast", (const_cast<S&&>(S{8, {2, 3}}).v != 8 || const_cast<S&&>(static_cast<const S&&>(s)).w[0] != 2) ? true : false);
   // The materialized temporary is destroyed at the end of the full-expression.
   const int counted = const_cast<Counted&&>(Counted{4}).v;
-  if (counted != 4 || destroyed != 1) return 7;
+  checks.fail_if("counted", (counted != 4 || destroyed != 1) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: dynamic count compare
+#include "../coverage-checks.h"
 // [expr.spaceship] with its neighbours: in templates and their instantiations ([temp.dep.expr]),
 // discarded ([expr.context]), unevaluated ([expr.unary.noexcept], [dcl.type.decltype]), as a
 // conditional operand ([expr.cond]) and as a namespace-scope initializer.
@@ -43,11 +45,20 @@ constexpr std::strong_ordering choose(bool b, int x) {
 }
 static_assert(choose(true, 1) > 0 && choose(false, 1) < 0);
 
-int main() {
-    if (dynamic <= 0 || count != 1) return 1;
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+    checks.fail_if("dynamic", (dynamic <= 0 || count != 1) ? true : false);
     (void)(next() <=> 0);  // discarded: the operands are still evaluated
     next() <=> 0;          // likewise without the cast
-    if (count != 3) return 2;
-    if (compare(3, 3) != 0 || !less(D{0}, D{1}) || choose(true, -1) > 0) return 3;
+    checks.fail_if("count", (count != 3) ? true : false);
+    checks.fail_if("compare", (compare(3, 3) != 0 || !less(D{0}, D{1}) || choose(true, -1) > 0) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

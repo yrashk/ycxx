@@ -1,3 +1,5 @@
+// CHECKS: a-f b-f b-h
+#include "../../coverage-checks.h"
 // #1153 [except.spec], [class.virtual]: a virtual member's exception specification depends on the
 // class template's arguments.
 // EXIT: 0
@@ -18,11 +20,22 @@ struct Nonthrowing : A<int> {
   int f(int x) noexcept override { return 2 * x; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   Throwing t;
   A<char>& a = t;
-  if (a.f('x') != 2 || a.g() != 4 || a.h() != 6) return 1;
+  checks.fail_if("a-f", bool(a.f('x') != 2 || a.g() != 4 || a.h() != 6));
   Nonthrowing n;
   A<int>& b = n;
-  return b.f(21) == 42 && b.h() == 5 ? 0 : 2;
+  checks.check("b-f", bool(b.f(21) == 42));
+  checks.check("b-h", bool(b.h() == 5));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

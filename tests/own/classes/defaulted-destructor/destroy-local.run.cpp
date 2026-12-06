@@ -1,3 +1,5 @@
+// CHECKS: exclusive-value read-hidden reading-value
+#include "../../coverage-checks.h"
 // #157 [class.dtor], [dcl.fct.def.default]: first-declaration defaulting permits trivial
 // destruction and preserves the access of the declared destructor.
 // EXIT: 0
@@ -36,12 +38,23 @@ int read_hidden(int value) {
   return read_pointer(&object);
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   const Reading reading{8};
   {
     const Exclusive exclusive(13);
-    if (exclusive.value() != 13) return 1;
+    checks.fail_if("exclusive-value", (exclusive.value() != 13) ? true : false);
   }
-  if (read_hidden(21) != 21) return 2;
-  return reading.value != 8;
+  checks.fail_if("read-hidden", (read_hidden(21) != 21) ? true : false);
+  const int final_status = reading.value != 8;
+  checks.check("reading-value", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: n-a n-b e-n-c n-d n-f
+#include "../../coverage-checks.h"
 // #306 [class.nest] example, [expr.prim.id]: a non-static enclosing member names only in an unevaluated operand.
 struct E {
     int i;
@@ -10,7 +12,21 @@ struct E {
         int f() { return sizeof(buf); }
     };
 };
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
     E::N n;
-    return (n.a == sizeof(int) && n.b == 13 && E::N::c == sizeof(int) && n.d == 5 && n.f() == 13) ? 0 : 1;
+    checks.check("n-a", bool(n.a == sizeof(int)));
+    checks.check("n-b", bool(n.b == 13));
+    checks.check("e-n-c", bool(E::N::c == sizeof(int)));
+    checks.check("n-d", bool(n.d == 5));
+    checks.check("n-f", bool(n.f() == 13));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

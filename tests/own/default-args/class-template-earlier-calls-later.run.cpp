@@ -1,3 +1,5 @@
+// CHECKS: b-unget b-unget-with o-twice l-unget
+#include "../coverage-checks.h"
 // #356: a member function defined earlier in a class template calls a member declared later
 // and relies on its dependent default argument. The body is a complete-class context, and the
 // default is instantiated at the call ([class.mem.general], [temp.inst], [dcl.fct.default]).
@@ -20,13 +22,22 @@ struct Logged : Buffer<T> {
   int pb(int c) override { seen = c; return c * 10; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   Buffer<Traits> b;
-  if (b.unget() != -1) return 1;
-  if (b.unget_with(5) != 5) return 2;
+  checks.fail_if("b-unget", (b.unget() != -1) ? true : false);
+  checks.fail_if("b-unget-with", (b.unget_with(5) != 5) ? true : false);
   Buffer<Other> o;
-  if (o.twice() != 14) return 3;
+  checks.fail_if("o-twice", (o.twice() != 14) ? true : false);
   Logged<Other> l;
-  if (l.unget() != 70 || l.seen != 7) return 4;
+  checks.fail_if("l-unget", (l.unget() != 70 || l.seen != 7) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

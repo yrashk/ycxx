@@ -1,3 +1,5 @@
+// CHECKS: a-value b-value c-t d-t e-t
+#include "../coverage-checks.h"
 // #340 item 3: a constrained conversion function template is a candidate only when its
 // constraints are satisfied after deduction ([temp.deduct.general]/5, [over.match.viable]/3),
 // including a type-constraint and a trailing requires-clause; of two otherwise equal ones the
@@ -17,7 +19,9 @@ template <class C> struct M {
   template <class U> requires tiny<U> constexpr operator R<U>() const { return {U(4)}; }
   template <class U> requires (sizeof(U) > sizeof(C)) constexpr operator R<U>() const { return {U(5)}; }
 };
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   S s;
   short a = s;
   long b = s;
@@ -25,5 +29,17 @@ int main() {
   R<short> c = m;
   R<char> d = m;
   R<long long> e = m;
-  return a == 1 && b == 2 && c.t == 3 && d.t == 4 && e.t == 5 ? 0 : 1;
+  checks.check("a-value", bool(a == 1));
+  checks.check("b-value", bool(b == 2));
+  checks.check("c-t", bool(c.t == 3));
+  checks.check("d-t", bool(d.t == 4));
+  checks.check("e-t", bool(e.t == 5));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

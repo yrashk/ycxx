@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: float-and-double-promotion precision-through-ellipsis signed-arguments
 // [expr.call]/12, [conv.fpprom]: a float argument matched by an ellipsis is promoted to double, so
 // printf's %f, %e, %g and %a read it as a double; double and long double keep their types.
 // STDOUT: 1.500000 2.500000e-01 0.1 0x1.99999ap-4

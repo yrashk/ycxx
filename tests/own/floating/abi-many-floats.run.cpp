@@ -1,3 +1,5 @@
+// CHECKS: peer-d10-65 peer-f11 peer-alt peer-d10-7 r-value
+#include "../coverage-checks.h"
 // [expr.call], [dcl.fct]: more floating arguments than the eight floating argument registers
 // (AAPCS64 v0-v7), across objects in both directions: ten doubles, eleven floats, and floats and
 // doubles alternating; each argument is weighted by its position.
@@ -25,12 +27,23 @@ double main_alt(float a, double b, float c, double d, float e, double f, float g
          12 * l;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   // With all arguments 1 except the last, which is 2: the sum of weights plus the last weight.
-  if (peer_d10(1, 1, 1, 1, 1, 1, 1, 1, 1, 2) != 65) return 1;
-  if (peer_f11(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2) != 77) return 2;
-  if (peer_alt(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2) != 90) return 3;
-  if (peer_d10(0, 0, 0, 0, 0, 0, 0, 0, 0.5, 0.25) != 7) return 4;
+  checks.fail_if("peer-d10-65", (peer_d10(1, 1, 1, 1, 1, 1, 1, 1, 1, 2) != 65) ? true : false);
+  checks.fail_if("peer-f11", (peer_f11(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2) != 77) ? true : false);
+  checks.fail_if("peer-alt", (peer_alt(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2) != 90) ? true : false);
+  checks.fail_if("peer-d10-7", (peer_d10(0, 0, 0, 0, 0, 0, 0, 0, 0.5, 0.25) != 7) ? true : false);
   int r = peer_calls_main();
-  return r == 0 ? 0 : 10 + r;
+  const int final_status = r == 0 ? 0 : 10 + r;
+  checks.check("r-value", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

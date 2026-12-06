@@ -1,3 +1,5 @@
+// CHECKS: kind converted holder
+#include "../coverage-checks.h"
 // #2481, [temp.param]/16, [temp.arg.nontype]/1, [temp.deduct.general]/5: a default that does not
 // depend on the template parameters, for a non-type parameter whose type does. It is converted to
 // the substituted type; a type that cannot be formed removes the candidate (SFINAE).
@@ -38,8 +40,19 @@ static_assert(through_alias(1) == 7);
 static_assert(holder<long>::value == 5 && holder<char>::value == 5);
 static_assert(only_integral<int>::value == 1);
 
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("kind", (kind(3) != 1 || kind(2.5f) != 2) ? true : false);
+  checks.fail_if("converted", (converted(0u) != 300u || through_alias(2L) != 7) ? true : false);
+  const int final_status = holder<int>::value == 5 ? 0 : 3;
+  checks.check("holder", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (kind(3) != 1 || kind(2.5f) != 2) return 1;
-  if (converted(0u) != 300u || through_alias(2L) != 7) return 2;
-  return holder<int>::value == 5 ? 0 : 3;
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

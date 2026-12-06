@@ -1,3 +1,5 @@
+// CHECKS: wrapper-like holder size-class pick
+#include "../coverage-checks.h"
 // #209, #2095: an atomic constraint is read again with its arguments bound when its satisfaction is
 // checked ([temp.constr.atomic]/3), so a value-dependent template argument in it needs no
 // dependent form where the concept is defined: functional casts of a type parameter, named casts,
@@ -50,9 +52,20 @@ template<class T> requires bc<(sizeof(T) <= 2)>::value int size_class(T) { retur
 template<class T> struct Holder { static constexpr int n = 0; };
 template<class T> requires Unstoppable<T> struct Holder<T> { static constexpr int n = 1; };
 
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("wrapper-like", (!WrapperLike<W> || WrapperLike<Z>) ? true : false);
+  checks.fail_if("holder", (Holder<Tok>::n != 1 || Holder<Stoppable>::n != 0) ? true : false);
+  checks.fail_if("size-class", (size_class(1) != 10 || size_class('a') != 20) ? true : false);
+  const int final_status = pick(W{}) + pick(Z{}) - 3;
+  checks.check("pick", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (!WrapperLike<W> || WrapperLike<Z>) return 1;
-  if (Holder<Tok>::n != 1 || Holder<Stoppable>::n != 0) return 2;
-  if (size_class(1) != 10 || size_class('a') != 20) return 3;
-  return pick(W{}) + pick(Z{}) - 3;
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

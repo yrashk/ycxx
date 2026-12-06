@@ -1,3 +1,5 @@
+// CHECKS: x-value int-a
+#include "../coverage-checks.h"
 // #340 item 2: more uses of member alias templates ([temp.mem], [temp.alias]): before `::` in a
 // nested-name-specifier, inherited from a base ([class.member.lookup]) by name and qualified, in
 // a member function's body, with packs ([temp.variadic]).
@@ -33,13 +35,24 @@ struct P {
 };
 template <class Q, class... Ts> using L = typename Q::template list<Ts..., int>;
 template <class... Ts> constexpr int count(List<Ts...>) { return sizeof...(Ts); }
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   X::wrap<int>::type a = 1;
   R<long> b = 2;
   D::ptr<long> x = nullptr;
   D d;
   E<int> e;
   static_assert(count(L<P, char, long>{}) == 3 && count(P::list<>{}) == 0);
-  if (x || d.p || e.q) return 1;
-  return int(a + b) + Y<char>::f() == 10 ? 0 : 2;
+  checks.fail_if("x-value", (x || d.p || e.q) ? true : false);
+  const int final_status = int(a + b) + Y<char>::f() == 10 ? 0 : 2;
+  checks.check("int-a", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

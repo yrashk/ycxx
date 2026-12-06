@@ -1,3 +1,5 @@
+// CHECKS: s-kind peer
+#include "../coverage-checks.h"
 // #312: explicit object member functions are named `_ZNH <prefix> <name> E` and their
 // parameters, the object's first, as Clang 23 and GCC 16 both name them. The Clang peer only
 // declares them, so its calls link against the definitions this object has, an operator's by its
@@ -22,9 +24,20 @@ int S::operator+(this const S& self, int x) { return self.v + x; }
 
 int peer();
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   S s{3};
   // The specializations the peer calls.
-  if (s.kind() != 103 || S{4}.kind() != 204 || s * 2 != 6 || s / 3 != 1) return 1;
-  return peer();
+  checks.fail_if("s-kind", (s.kind() != 103 || S{4}.kind() != 204 || s * 2 != 6 || s / 3 != 1) ? true : false);
+  const int final_status = peer();
+  checks.check("peer", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

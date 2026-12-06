@@ -3,12 +3,10 @@
 // (Closure& for a mutable lambda, nothing for a static one), and as q1 among the promise
 // constructor's arguments ([dcl.fct.def.coroutine]/3-5). Clang passes only the other parameters
 // to the promise's constructor (docs/compatibility.toml, coroutine-lambda-promise-arguments).
-// XFAIL: clang Clang 23 does not pass the closure to a lambda's promise constructor
-// STDOUT-CHECKS: traits-arguments promise-closure-argument
-// STDOUT: traits: lambda 2, mutable 2, static 1
-// STDOUT: promise constructed from the closure and 5: 1
+// CHECKS: traits-arguments promise-closure-argument
+// CHECK-XFAIL: promise-closure-argument clang #318 Clang 23 leaves the closure out
+#include "../coverage-checks.h"
 #include <coroutine>
-#include <cstdio>
 
 struct R {
   int traits_args;
@@ -44,13 +42,22 @@ struct Probe {
   std::coroutine_handle<promise_type> h;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static void exercise(Coverage& checks) {
   auto l = [](int) -> R { co_return; };
   auto m = [](int) mutable -> R { co_return; };
   auto s = [](int) static -> R { co_return; };
-  std::printf("traits: lambda %d, mutable %d, static %d\n", l(1).traits_args, m(1).traits_args, s(1).traits_args);
+  checks.check("traits-arguments", l(1).traits_args == 2 && m(1).traits_args == 2 && s(1).traits_args == 1);
   auto probe = [](int) -> Probe { co_return; };
   Probe p = probe(5);
-  std::printf("promise constructed from the closure and 5: %d\n", p.h.promise().from_closure);
+  checks.check("promise-closure-argument", p.h.promise().from_closure == 1);
   p.h.destroy();
+}
+
+int main() {
+  Coverage checks;
+  exercise(checks);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }

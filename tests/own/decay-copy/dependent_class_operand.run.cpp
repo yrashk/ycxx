@@ -1,3 +1,6 @@
+// CHECKS: dependent-parenthesized-copy dependent-braced-copy dependent-prvalue-elision
+// CHECKS: dependent-source-independence
+#include "../coverage-checks.h"
 // [expr.type.conv]/1, [temp.dep.expr] (#286): a dependent class operand in a function
 // template body copies when the body is instantiated.
 int copies = 0;
@@ -24,15 +27,24 @@ bool distinct(T& value) {
     return copy.value == value.value + 1;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+int exercise(Coverage& checks) {
     Counted c(5);
-    if (copy_parens(c).value != 5 || copies != 1)
-        return 1;
-    if (copy_braces(c).value != 5 || copies != 2)
-        return 2;
-    if (fresh<Counted>(6).value != 6 || copies != 2)
-        return 3;
-    if (!distinct(c) || c.value != 5 || copies != 3)
-        return 4;
+    if (checks.fail_if("dependent-parenthesized-copy", copy_parens(c).value != 5 || copies != 1))
+      return 1;
+    if (checks.fail_if("dependent-braced-copy", copy_braces(c).value != 5 || copies != 2))
+      return 2;
+    if (checks.fail_if("dependent-prvalue-elision", fresh<Counted>(6).value != 6 || copies != 2))
+      return 3;
+    if (checks.fail_if("dependent-source-independence", !distinct(c) || c.value != 5 || copies != 3))
+      return 4;
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

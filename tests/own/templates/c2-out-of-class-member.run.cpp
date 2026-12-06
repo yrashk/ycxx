@@ -1,3 +1,5 @@
+// CHECKS: a-get-4 a-get-9 a-same-b a-same-b-2 a-self c-get arr-sum la-sum
+#include "../coverage-checks.h"
 // ζ c2 (#88): member functions of a class template declared in the class and defined outside it
 // with template<class T> and the qualifier Box<T>::, as const and non-const members, with a
 // non-type parameter, and with the injected-class-name usable after the qualifier
@@ -37,22 +39,31 @@ T Arr<T, N>::sum() const {
   return s;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   Box<int> a{4};
-  if (a.get() != 4) return 1;
+  checks.fail_if("a-get-4", (a.get() != 4) ? true : false);
   a.set(9);
-  if (a.get() != 9) return 2;
+  checks.fail_if("a-get-9", (a.get() != 9) ? true : false);
   Box<int> b{9};
-  if (!a.same(b)) return 3;
+  checks.fail_if("a-same-b", (!a.same(b)) ? true : false);
   b.set(1);
-  if (a.same(b)) return 4;
-  if (a.self() != &a) return 5;
+  checks.fail_if("a-same-b-2", (a.same(b)) ? true : false);
+  checks.fail_if("a-self", (a.self() != &a) ? true : false);
   Box<char> c{'c'};
   c.set('d');
-  if (c.get() != 'd') return 6;
+  checks.fail_if("c-get", (c.get() != 'd') ? true : false);
   Arr<int, 3> arr{{1, 2, 3}};
-  if (arr.sum() != 6) return 7;
+  checks.fail_if("arr-sum", (arr.sum() != 6) ? true : false);
   Arr<long, 2> la{{10L, -4L}};
-  if (la.sum() != 6L) return 8;
+  checks.fail_if("la-sum", (la.sum() != 6L) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

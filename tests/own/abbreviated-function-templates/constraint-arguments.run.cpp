@@ -1,3 +1,5 @@
+// CHECKS: f-result sized s-1 s-1-2 v-value
+#include "../coverage-checks.h"
 // A type-constraint with template arguments, `C<A> auto`, constrains the invented parameter with
 // `C<T, A>` ([dcl.spec.auto.general]/2, [temp.param]/4, #286); the constrained overload is more
 // specialized ([temp.func.order]).
@@ -16,16 +18,25 @@ struct S {
   int n = 0;
 };
 
-int main() {
-  if (f(1) != 1 || f(1L) != 2) return 1;
-  if (sized(1.0) != 8 || sized(2L) != 8) return 2;
-  if (S().g(1) != 1 || S().g(1L) != 2) return 3;
-  if (S('c').n != 1) return 4;
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("f-result", (f(1) != 1 || f(1L) != 2) ? true : false);
+  checks.fail_if("sized", (sized(1.0) != 8 || sized(2L) != 8) ? true : false);
+  checks.fail_if("s-1", (S().g(1) != 1 || S().g(1L) != 2) ? true : false);
+  checks.fail_if("s-1-2", (S('c').n != 1) ? true : false);
   // The same placeholders for variables and a generic lambda's parameter ([dcl.spec.auto.general]).
   Same<long> auto v = 2L;
   const SizeIs<8> auto& r = v;
   auto lambda = [](Same<int> auto x) { return x; };
-  if (v + r + lambda(1) != 5) return 5;
+  checks.fail_if("v-value", (v + r + lambda(1) != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
 // EXIT: 0

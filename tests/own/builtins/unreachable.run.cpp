@@ -1,3 +1,5 @@
+// CHECKS: exhaustive-switch noreturn-template unreachable-conditional-operand
+#include "../coverage-checks.h"
 // [utility.unreachable]: reaching __builtin_unreachable() is undefined, so a program that never
 // reaches it runs normally; it is a void expression usable wherever control cannot continue.
 #if !__has_builtin(__builtin_unreachable)
@@ -26,5 +28,10 @@ int main(int argc, char**) {
   if (argc > 5) stop();
   int chosen = argc > 0 ? 3 : (__builtin_unreachable(), 4);
   if (argc <= 0) __builtin_unreachable();
-  return classify(argc) == 11 && positive(argc) == 1 && chosen == 3 ? 0 : 1;
+  ycxx_test::Checks<3> checks;
+  checks.check("exhaustive-switch", classify(argc) == 11);
+  checks.check("noreturn-template", positive(argc) == 1);
+  checks.check("unreachable-conditional-operand", chosen == 3);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }

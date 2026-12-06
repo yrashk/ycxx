@@ -1,3 +1,5 @@
+// CHECKS: l-first-scale e pair-size bytes peer
+#include "../coverage-checks.h"
 // #340: a member class template of a class that is not a template, declared in the class and
 // defined outside it ([temp.mem]/1, [class.pre]/3), as libycxx's <mdspan> defines
 // `layout_left::mapping`. The definition sees its own parameters and its class's members; a
@@ -46,15 +48,26 @@ int pair_size(const L::Pair<char>& p) { return p.size() + p.v[1]; }
 int bytes(ns::R::M<double> m) { return m.bytes(); }
 int peer();
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   L l;
   L::mapping<int> m{4};
   l.first = &m;
-  if (l.first->scale() != 40 || m.twice() != 80 || L::mapping<int>::count != 3) return 1;
+  checks.fail_if("l-first-scale", (l.first->scale() != 40 || m.twice() != 80 || L::mapping<int>::count != 3) ? true : false);
   L::mapping<int>::extents_type e = 5;
-  if (e != 5) return 2;
+  checks.fail_if("e", (e != 5) ? true : false);
   L::Pair<char> p{{1, 2}};
-  if (pair_size(p) != 4 || sizeof(L::Pair<int, 3>) != 3 * sizeof(int)) return 3;
-  if (bytes({1.0}) != 8) return 4;
-  return peer() == 120 + 2 + 8 ? 0 : 5;
+  checks.fail_if("pair-size", (pair_size(p) != 4 || sizeof(L::Pair<int, 3>) != 3 * sizeof(int)) ? true : false);
+  checks.fail_if("bytes", (bytes({1.0}) != 8) ? true : false);
+  const int final_status = peer() == 120 + 2 + 8 ? 0 : 5;
+  checks.check("peer", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
