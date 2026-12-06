@@ -194,6 +194,22 @@ team are single-thread bindings. Programs must have each participant encounter t
 of barriers. Explicit tasks, cancellation, and OMPT remain host coverage work under #2723.
 [Explicit barrier](https://www.openmp.org/spec-html/6.1/openmpsu141.html)
 
+## Explicit parallel data sharing
+
+[#2753](https://github.com/yrashk/ycxx/issues/2753) adds `shared` and `private` identifier
+lists to standalone `parallel`. Lists resolve in the encountering scope and can appear in
+any order with `num_threads`. The experimental subset uses named automatic objects and
+parameters. A `private` item is initially an unqualified `int` object. Giving one object
+both attributes is invalid. Repeated names with the same attribute have the same effect
+as one name.
+
+The worker accesses a `shared` object through the existing capture of its original storage.
+Each implicit task instead begins an independently allocated lifetime for every private
+integer, including the encountering thread in a one-thread team. Its initial value is
+indeterminate and the original object remains accessible after the region.
+[Shared clause](https://www.openmp.org/spec-html/6.1/openmpsu58.html) ·
+[Private clause](https://www.openmp.org/spec-html/6.1/openmpsu59.html)
+
 ## Acceptance
 
 - Run a loop with an odd trip count and a nonzero original accumulator. Record who visits each
