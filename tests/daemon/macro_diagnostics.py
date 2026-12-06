@@ -415,10 +415,12 @@ def missing_headers(env):
 
                 def shows_header(out):
                     pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-                    return ('Pp' in [row.strip() for row in plain_lines(pane)]
-                            and any('\x1b[1;31m' in row and f'{cause}: {header}' in row for row in pane)
-                            and any('\x1b[1;31m' in row and underline in row for row in pane)
-                            and any('\x1b[1;32m' in row and help_text in row for row in pane))
+                    visible = [row.strip() for row in plain_lines(pane)]
+                    caret = f'    | {" " * column}{underline}'
+                    return ('Pp' in visible and f'{line} | {line_text}' in visible
+                            and any(f'\x1b[1;31m{headline}\x1b[0m' in row for row in pane)
+                            and any(f'\x1b[1;31m{caret}\x1b[0m' in row for row in pane)
+                            and any(f'\x1b[1;32mhelp: {help_text}\x1b[0m' in row for row in pane))
 
                 assert trace.read_until(shows_header, timeout=15), plain_lines(trace.last_frame())
             finally:
