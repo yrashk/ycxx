@@ -244,6 +244,10 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
       for (const auto& dependence : s_->ins().seqs.elements(task.dependences)) capture(dependence.local);
       return;
     }
+    if (node.is<ast::OpenMpTaskwait>()) {
+      for (const auto& dependence : s_->ins().seqs.elements(node.get<ast::OpenMpTaskwait>().dependences))
+        capture(dependence.local);
+    }
     if (node.is<ast::OpenMpWorkshare>()) {
       const auto workshare = node.get<ast::OpenMpWorkshare>();
       const auto control = s_->ins().ast.get<ast::OpenMpLoop>(workshare.loop.id);
@@ -271,6 +275,36 @@ EntityId Parser::openmp_worker_entity() {
                                       ast::Linkage::internal, {}, s_->current_function});
 }
 
+bool Parser::openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>& clauses,
+                                    std::vector<ast::OpenMpDependence>& dependences) {
+  const auto take = [&](std::string_view token) {
+    if (clauses.empty() || clauses.front().spelling != token) return false;
+    clauses = clauses.subspan(1);
+    return true;
+  };
+  const auto invalid = [&] {
+    s_->diag(begin, Diag::openmp_task_depend);
+    return false;
+  };
+  if (!take("(")) return invalid();
+  const bool writes = take("out") || take("inout");
+  if ((!writes && !take("in")) || !take(":")) return invalid();
+  do {
+    if (clauses.empty() || clauses.front().kind != Tk::identifier) return invalid();
+    const auto name = s_->ins().names.intern(clauses.front().spelling);
+    clauses = clauses.subspan(1);
+    const auto expression = s_->name_expr(name, begin, begin + 1);
+    if (!expression.ok()) return false;
+    const auto ref = s_->as<ast::LocalRef>(expression);
+    if (!ref || s_->local(ref->local).entity != EntityId::none) return invalid();
+    auto type = s_->types().canonical(s_->local(ref->local).type);
+    if (s_->types().is_reference(type)) type = s_->types().canonical(s_->types().referee(type));
+    if (!s_->types().is_scalar(type)) return invalid();
+    dependences.push_back({ref->local, writes});
+  } while (take(","));
+  return take(")") || invalid();
+}
+
 std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
     u32 begin, std::span<const pp::OpenMpToken> clauses, OpenMpDataConstruct construct) {
   const bool workshare = construct == OpenMpDataConstruct::worksharing_loop;
@@ -283,10 +317,6 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
   const auto malformed = [&] {
     s_->diag(begin, task ? Diag::openmp_task_clause
                          : workshare ? Diag::openmp_workshare_clause : Diag::openmp_parallel_clause);
-    return std::nullopt;
-  };
-  const auto invalid_dependence = [&] {
-    s_->diag(begin, Diag::openmp_task_depend);
     return std::nullopt;
   };
   OpenMpDataClauses result;
@@ -303,23 +333,7 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
   while (!clauses.empty()) {
     take(",");
     if (task && take("depend")) {
-      if (!take("(")) return invalid_dependence();
-      const bool writes = take("out") || take("inout");
-      if ((!writes && !take("in")) || !take(":")) return invalid_dependence();
-      do {
-        if (clauses.empty() || clauses.front().kind != Tk::identifier) return invalid_dependence();
-        const auto name = s_->ins().names.intern(clauses.front().spelling);
-        clauses = clauses.subspan(1);
-        const auto expression = s_->name_expr(name, begin, begin + 1);
-        if (!expression.ok()) return std::nullopt;
-        const auto ref = s_->as<ast::LocalRef>(expression);
-        if (!ref || s_->local(ref->local).entity != EntityId::none) return invalid_dependence();
-        auto type = s_->types().canonical(s_->local(ref->local).type);
-        if (s_->types().is_reference(type)) type = s_->types().canonical(s_->types().referee(type));
-        if (!s_->types().is_scalar(type)) return invalid_dependence();
-        result.dependences.push_back({ref->local, writes});
-      } while (take(","));
-      if (!take(")")) return invalid_dependence();
+      if (!openmp_task_dependence(begin, clauses, result.dependences)) return std::nullopt;
       continue;
     }
     if (!workshare && !task && !result.threads && take("num_threads")) {
@@ -574,13 +588,33 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
                   begin, pos());
 }
 
-Ex Parser::openmp_taskwait_statement(u32 begin, bool has_operands) {
-  if (has_operands || !s_->openmp_function()) {
-    s_->diag(begin, has_operands ? Diag::openmp_taskwait_operands : Diag::openmp_context);
-    return s_->node(ast::ExprStmt{}, begin, pos());
+Ex Parser::openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  const auto empty = [&] { return s_->node(ast::ExprStmt{}, begin, pos()); };
+  if (!s_->openmp_function()) {
+    s_->diag(begin, Diag::openmp_context);
+    return empty();
   }
-  const auto runtime = openmp_runtime_entity("__ycxx_omp_taskwait_v1", sema::Builtin::void_);
-  return s_->node(ast::OpenMpTaskwait{runtime}, begin, pos());
+  std::vector<ast::OpenMpDependence> dependences;
+  while (!clauses.empty()) {
+    if (clauses.front().spelling == ",") clauses = clauses.subspan(1);
+    if (clauses.empty() || clauses.front().spelling != "depend") {
+      s_->diag(begin, Diag::openmp_taskwait_operands);
+      return empty();
+    }
+    clauses = clauses.subspan(1);
+    if (!openmp_task_dependence(begin, clauses, dependences)) return empty();
+  }
+  const auto list = s_->builder().seq(std::span<const ast::OpenMpDependence>(dependences));
+  if (dependences.empty()) {
+    const auto runtime = openmp_runtime_entity("__ycxx_omp_taskwait_v1", sema::Builtin::void_);
+    return s_->node(ast::OpenMpTaskwait{runtime, list}, begin, pos());
+  }
+  const auto void_type = s_->builtin(sema::Builtin::void_);
+  const auto locations = s_->types().pointer(s_->types().pointer(void_type));
+  const auto size = s_->builtin(s_->world().target.size_type);
+  const QualType args[] = {locations, size, locations, size};
+  const auto runtime = openmp_runtime_entity("__ycxx_omp_taskwait_depend_v1", void_type, args);
+  return s_->node(ast::OpenMpTaskwait{runtime, list}, begin, pos());
 }
 
 Ex Parser::openmp_taskgroup_statement(u32 begin, bool has_operands) {
@@ -911,7 +945,7 @@ Ex Parser::openmp_statement() {
   if (word("barrier")) return openmp_barrier_statement(begin, next < directive.size());
   if (word("flush")) return openmp_flush_statement(begin, std::span(directive).subspan(next));
   if (word("task")) return openmp_task_statement(begin, std::span(directive).subspan(next));
-  if (word("taskwait")) return openmp_taskwait_statement(begin, next < directive.size());
+  if (word("taskwait")) return openmp_taskwait_statement(begin, std::span(directive).subspan(next));
   if (word("taskgroup")) return openmp_taskgroup_statement(begin, next < directive.size());
   if (word("single")) return openmp_single_statement(begin, std::span(directive).subspan(next));
   if (word("masked")) return openmp_masked_statement(begin, std::span(directive).subspan(next));

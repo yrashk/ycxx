@@ -477,6 +477,15 @@ once its predecessors complete. A taskgroup waiter can run an earlier sibling ou
 when it is needed for the group's progress.
 [Depend clause](https://www.openmp.org/spec-html/6.1/openmpsu156.html)
 
+## Blocking taskwait dependences
+
+[#2848](https://github.com/yrashk/ycxx/issues/2848) applies the same scalar locator
+matching to a blocking `taskwait depend`. The encountering task obtains the addresses
+before waiting. The team waits for matching earlier children and publishes their effects
+through the task-queue mutex. The encountering task can resume with unrelated children
+still outstanding. The deferrable `nowait` form remains open under #2723.
+[Taskwait construct](https://www.openmp.org/spec-html/6.1/openmpse148.html)
+
 ## Adjacent parallel directives
 
 [#2839](https://github.com/yrashk/ycxx/issues/2839) allows a standalone `parallel` pragma

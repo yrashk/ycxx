@@ -629,6 +629,7 @@ struct OpenMpTask {
 
 struct OpenMpTaskwait {
   EntityId runtime;
+  SeqId<OpenMpDependence> dependences;
 };
 
 struct OpenMpTaskgroup {

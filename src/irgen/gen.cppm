@@ -1498,7 +1498,8 @@ class Gen {
       if constexpr (!F::evaluating_constants) openmp_task(a);
       else unsupported(a, "an OpenMP task outside native compilation");
     } else if (is<ast::OpenMpTaskwait>(a)) {
-      call_fn(get<ast::OpenMpTaskwait>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
+      if constexpr (!F::evaluating_constants) openmp_taskwait(a);
+      else unsupported(a, "an OpenMP taskwait outside native compilation");
     } else if (is<ast::OpenMpTaskgroup>(a)) {
       if constexpr (!F::evaluating_constants) openmp_taskgroup(a);
       else unsupported(a, "an OpenMP taskgroup outside native compilation");
@@ -2497,6 +2498,18 @@ class Gen {
             int_constant(size, static_cast<std::int64_t>(reads.size())),
             openmp_pointer(openmp_environment(a, writes), opaque),
             int_constant(size, static_cast<std::int64_t>(writes.size()))};
+  }
+
+  void openmp_taskwait(At a) {
+    const auto wait = get<ast::OpenMpTaskwait>(a);
+    if (in_.seqs.size(wait.dependences) == 0) {
+      call_fn(wait.runtime, facts_.int_type(), {}, ImplicitObject::none, true);
+      return;
+    }
+    push_scope();
+    const auto args = openmp_dependence_arguments(a, wait.dependences);
+    call_fn(wait.runtime, facts_.int_type(), args, ImplicitObject::none, true);
+    pop_scope();
   }
 
   void openmp_task(At a) {
