@@ -22,7 +22,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | 1 | `module.unit-1`, project named directive discovery | Check module classification and reserved module names, including the libycxx standard library modules. |
 | 2 | `module.unit-1`, project provider conflict reporting | Exactly one primary interface, including zero and duplicate cases with correct diagnostic policy. |
 | 3 | `module.unit-1`, `module.import-1` | Unique partitions, direct or indirect export of every interface partition, partition identity and outside access. |
-| 4 | `module.unit-1` | Ordered A interface and both partitions, then implicit implementation import. |
+| 4 | `module.unit-1` passed in cold and resident native runs on #2892 and with both pinned peers | Verify on main after the source dependency work lands. |
 | 5 | #2844 phase-four module placement | Purview and private fragment boundaries as consumed by later rules. |
 | 6 | #2844 global fragment and attachment | Compare global declarations from plain TUs and textual includes against module declarations. |
 | 7 | #2844 mixed-object C++ linkage probe | Test all attachment exceptions for friends, linkage specifications, namespace definitions, aliases and global replacement functions. |
@@ -46,15 +46,15 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | Paragraph | Evidence or tracking issue | Coverage to verify |
 | --- | --- | --- |
 | 1 | #2844 parser checks, native private-fragment gap | Test global scope, import ordering in both declaration sequences and attribute appertainment. |
-| 2 | `basic.lookup.general-1`, #2852 | Test declarations and reachability before and after import in ordinary TUs. |
-| 3 | `module.unit-1` | Test named interface set with partitions and indirect exports. |
+| 2 | `basic.lookup.general-1` linked and returned the expected result in cold and resident runs on #2892 and with both pinned peers | Test further declaration kinds in #2893 and the distinction between name lookup and reachability in #2894. |
+| 3 | `module.unit-1`, `daemon.module_import_sets` on #2892 | Check the source loader on main and extend these cases to persistent interfaces in #2878. |
 | 4 | `module.unit-2`, `module.import-1` | Test same-module partition resolution, declaration ordering and outside rejection. |
 | 5 | header isolation peer witness, #320 | Test independent preprocessing, library importable headers, canonical identity and distinct files. |
 | 6 | #320 | Check internal linkage, repeated references and ODR, and the prohibition on definitions of non-inline external functions and objects in a header unit. |
-| 7 | `basic.lookup.general-1`, two-peer named re-export witness | Test re-export closure, repeated edges and header units exported through named units. |
-| 8 | #2372 `module.import-1` | Check the required rejection, GCC's observed acceptance and the valid interface-partition control. |
-| 9 | `module.import-2` | Check the native diagnostic for explicit self-import and success for the corresponding implicit import. |
-| 10 | `module.import-3`, existing project SCC tests | Test native self and transitive cycles from explicit and implicit edges with stable diagnostics. |
+| 7 | `basic.lookup.general-1`, `daemon.module_import_sets` on #2892 | The source fixture checks repeated edges and separately records the narrower GCC and Clang lookup through a partition's ordinary foreign import. Header-unit re-exports remain in #2898. |
+| 8 | `module.import-1` in #2857 and `daemon.module_import_sets` on #2892 | Spec and Clang reject the implementation-partition re-export, GCC accepts it, and the interface-partition control passes. Verify the ordered fixture on main. |
+| 9 | `module.import-2` passed in cold and resident native runs on #2892 and with both pinned peers | Verify on main after the source dependency work lands. |
+| 10 | `module.import-3` passed on #2874 and #2892 with the #2372 fixture | The ordered test checks all three cycle edges. Verify after both the native diagnostics and the fixture land. |
 
 ### [module.global.frag]
 
@@ -138,19 +138,29 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | --- | --- |
 | [basic.lookup], [temp.point], [temp.dep.candidate] | Compare ordinary lookup and ADL before and after import. Test context-sensitive instantiations, re-exports and declarations whose types are reachable while their names stay hidden. |
 | [basic.link], [basic.def.odr], [dcl.link], Itanium C++ ABI | Test entity matching and module ownership with named units, partitions, header units, textual includes and mixed objects across supported targets and modes. Preserve the no-diagnostic-required treatment of the applicable ODR examples. |
-| [basic.start.dynamic] | Test initialization order across dependency edges, repeated import paths, module initializers and mixed-object links. Assert the ordering the draft guarantees. |
+| [basic.start.dynamic] | Test initialization order across dependency edges, repeated import paths, module initializers and mixed-object links in #2897. Assert the ordering the draft guarantees. Module tests for thread storage depend on #292. |
 | [std.modules]/2–3 | Verify native builds of the pinned libycxx interfaces. Pinned GCC and Clang ran Linux smoke tests for `std` and `std.compat`, including the latter's global C names and the absence of macro imports. [#320](https://github.com/yrashk/ycxx/issues/320#issuecomment-7459806502) |
 | Native BMI production and loading | Verify cold and resident parity after provider body changes, interface changes and provider replacement. Test configured project inputs, persisted interfaces, cache invalidation and object links. |
 
 ## Core language issue checks
 
 The [pinned CWG list](cwg-issues.tsv) identifies resolved issues and their
-subclauses. The module audit especially needs tests for export and attachment
-changes (2443, 2491, 2597, 2921, 2990 and 3090), unnamed declarations and
-reachability in the global fragment (2783), and preprocessing and header import
-changes (2667, 2732, 2927, 2947, 3074, 3075 and 3077).
+subclauses. The module audit needs tests for export and attachment changes
+(2443, 2491, 2597, 2921, 2990 and 3090), unnamed declarations and reachability
+in the global fragment (2783), and preprocessing and header import changes
+(2667, 2732, 2927, 2947, 3074, 3075 and 3077).
 
-At the pin, 2002, 2607, 2727, 2971, 3185 and 3222 are unresolved. Use the
+- CWG 2588 and 3171 affect linkage and ownership in #2896. Check the linkage
+  of a friend definition in an exported class, the effect of a reachable
+  prior declaration, and the attachment requirement for cross-unit entity
+  matching under [basic.link]/8. Keep the C language linkage rule and the
+  status of CWG 3220 in view when testing corresponding declarations.
+- CWG 3126 makes a header name a token in phase 7. Check that the reconstructed
+  header name reaches the phase-7 import grammar in #2898.
+- CWG 2684 affects deferred dynamic initialization of non-block thread-local
+  variables. The general thread-storage implementation is tracked in #292.
+
+At the pin, 2002, 2607, 2727, 2971, 3185, 3220 and 3222 are unresolved. Use the
 pinned wording for their cases and record peer differences separately. For
 rules where the draft leaves a choice to the implementation, record the chosen
 behavior and pair it with a test of the portable guarantee.
