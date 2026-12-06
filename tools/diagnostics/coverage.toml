@@ -2336,12 +2336,15 @@ assertions = [
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+commit = "d95ceed13e4062decfae20c2833d2ffea32c0a70"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            policy_capability_rights(env)''',
     '''assert trace.read_until(shows_requirement, timeout=15), plain_lines(trace.last_frame())''',
-    '''and any(rights_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')''',
+    '''cyan_rows = [match.group(1) if (match := cyan_span.match(row)) else '\n' for row in pane]''',
+    '''and constraint_note in ''.join(cyan_rows)''',
+    '''and all(constraint_note not in row for row in cyan_rows)''',
     '''and any(requirement in row for row in plain_lines(pane))''',
 ]
 surfaces = ["interactive"]

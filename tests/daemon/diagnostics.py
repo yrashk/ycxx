@@ -4,6 +4,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import subprocess
 import sys
 import time
@@ -1316,11 +1317,17 @@ def policy_capability_rights(env):
 
     scope = env.scope.resolve()
     unit = scope / 'rights.cpp'
-    header = (POLICIES_INCLUDE / 'ycxx' / 'capabilities.hpp').resolve()
+    relative_header = Path('ycxx') / 'capabilities.hpp'
+    # A 139-character header path makes the related note wrap at 380 columns.
+    unpadded_length = len(str(scope / 'p' / 'include' / relative_header))
+    padding = max(8, 139 - unpadded_length + 1)
+    include = scope / ('p' * padding) / 'include'
+    shutil.copytree(POLICIES_INCLUDE, include)
+    header = include / relative_header
     source = ('#include <ycxx/capabilities.hpp>\nnamespace caps = ycxx::capabilities;\nstruct Store;\n'
               'void publish(const caps::token<Store, 1>& reader) {\n  reader.require<2>(1);\n}\n')
     unit.write_text(source)
-    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only', unit.name]
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(include), '-fsyntax-only', unit.name]
     (scope / 'compile_commands.json').write_text(json.dumps([{
         'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
     }]))
@@ -1349,14 +1356,18 @@ def policy_capability_rights(env):
 
     trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(43, 380),
                 command=['cxx', '--trace-engine=interactive', *flags])
+    constraint_note = f'{header}:{rights_line}:5: note: this constraint evaluated to false'
+    cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')
 
     def shows_requirement(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        # Reassemble consecutive colored fragments while retaining the original note's spacing.
+        cyan_rows = [match.group(1) if (match := cyan_span.match(row)) else '\n' for row in pane]
         return ('TuFront' in [row.strip() for row in plain_lines(pane)]
                 and any(cause in row and '\x1b[1;31m' in row for row in pane)
-                and any(rights_note in row and '\x1b[1;36m' in row for row in pane)
-                and all(any(re.search(r'\x1b\[1;36m[^\x1b]*' + binding, row) for row in pane)
-                        for binding in bindings)
+                and constraint_note in ''.join(cyan_rows)
+                and all(constraint_note not in row for row in cyan_rows)
+                and all(binding in ''.join(cyan_rows) for binding in bindings)
                 and any(requirement in row for row in plain_lines(pane)))
 
     try:

@@ -3884,3 +3884,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   A one-line assertion reproduced the same parser failure without OpenMP. Keep assertions active
   in the resulting libc fixture.
   - Learned on #1913.
+
+- **An interactive note can wrap inside its source location.** Give the fixture a long path,
+  verify the ANSI color on the wrapped rows, and check the complete note after joining them.
+  The ordinary terminal and editor checks can still require the exact location.
+  - Learned on #2846.
