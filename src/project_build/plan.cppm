@@ -12,7 +12,9 @@ import ycxx.build.publication;
 import ycxx.build.rule_compilers;
 import ycxx.build.rule_protocol;
 import ycxx.ast.target;
+import ycxx.diagnostics;
 import ycxx.hash;
+import ycxx.lex;
 import ycxx.pp;
 import ycxx.proposals;
 
@@ -130,6 +132,7 @@ std::string generated_path(const std::filesystem::path& cwd, std::string_view ge
                            std::string_view filename, std::string_view native_triple = {});
 std::string host_generated_path(const std::filesystem::path& cwd, std::string_view generator,
                                 std::string_view filename);
+diagnostics::Message manifest_syntax_diagnostic(const ManifestError& error, std::string_view definition);
 // Reobserve planning inputs without launching any actions. Native source contents and include
 // probes are tracked separately by the daemon's file table.
 ProjectWatchState watch_project(const std::filesystem::path& cwd, std::string_view target,
@@ -140,7 +143,8 @@ std::expected<PlanInspection, std::string> inspect_project(
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
     std::optional<Fp128>* definition = nullptr, ProjectWatchState* watch = nullptr,
-    std::string_view native_triple = {}, std::optional<UnknownManifestField>* diagnostic = nullptr);
+    std::string_view native_triple = {}, std::optional<UnknownManifestField>* diagnostic = nullptr,
+    std::optional<ManifestParseEvidence>* syntax = nullptr);
 std::expected<RulePackageRef, std::string> capability_package(std::string_view package);
 std::expected<RulePackagePlan, std::string> plan_rule_package(
     const std::filesystem::path& cwd, const RulePackageRef& package, std::string_view sdk_header,
@@ -1732,7 +1736,7 @@ Manifest read_workspace_manifest(const fs::path& root, WatchObservations* watch,
   auto manifest = parse_manifest(text);
   if (!manifest) {
     if (syntax) syntax->emplace(ManifestParseEvidence{manifest.error(), text});
-    fail(manifest.error().location, std::move(manifest.error().message));
+    fail(manifest.error().range.location, std::move(manifest.error().message));
   }
   if (snapshot) *snapshot = text;
   if (inspection) inspection->definition = std::move(text);
@@ -1769,7 +1773,86 @@ std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::s
   }
 }
 
+struct ManifestDiagnosticSource {
+  std::string_view definition;
+  diagnostics::LineTable lines{definition};
+
+  diagnostics::DiagnosticSource range(SourceRange written) const {
+    const auto first = lines.line_column(static_cast<std::uint32_t>(written.first));
+    auto end_byte = written.end;
+    if (written.first < end_byte && end_byte < definition.size()) {
+      // A parser that works in bytes can reject a character after its first byte.
+      auto lead = end_byte;
+      while (lead > written.first && (static_cast<unsigned char>(definition[lead]) & 0xc0) == 0x80) --lead;
+      if (lead != end_byte)
+        if (const auto character = lex::unicode::decode_utf8(definition.substr(lead)))
+          end_byte = std::max(end_byte, lead + character->length);
+    }
+    const auto end = lines.line_column(static_cast<std::uint32_t>(end_byte));
+    const auto line_begin = lines.start_of(first.line);
+    const auto line_end = definition.find_first_of("\r\n", line_begin);
+    const auto utf16 = [&](diagnostics::LineColumn at) {
+      auto prefix = definition.substr(lines.start_of(at.line), at.column - 1);
+      std::uint32_t units = 0;
+      while (!prefix.empty()) {
+        const auto character = lex::unicode::decode_utf8(prefix);
+        units += character && character->c > 0xffff ? 2 : 1;
+        prefix.remove_prefix(character ? character->length : 1);
+      }
+      return units;
+    };
+    return {"build.ycxx", first, end, std::string(definition.substr(line_begin, line_end - line_begin)),
+            utf16(first), utf16(end)};
+  }
+};
+
+std::string manifest_diagnostic_text(std::string_view text) {
+  std::string result;
+  while (!text.empty()) {
+    const auto character = lex::unicode::decode_utf8(text);
+    if (!character) {
+      std::format_to(std::back_inserter(result), "\\x{:02x}", static_cast<unsigned char>(text.front()));
+      text.remove_prefix(1);
+      continue;
+    }
+    const auto c = character->c;
+    if (c < 32 || (c >= 127 && c < 160) || c == 0x061c || (c >= 0x200e && c <= 0x200f) ||
+        (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
+      std::format_to(std::back_inserter(result), "\\u{{{:x}}}", static_cast<std::uint32_t>(c));
+    else
+      result += text.substr(0, character->length);
+    text.remove_prefix(character->length);
+  }
+  return result;
+}
+
 }  // namespace
+
+diagnostics::Message manifest_syntax_diagnostic(const ManifestError& error, std::string_view definition) {
+  auto text = error.message;
+  if (error.assignment_field) text += std::format(" after field {:?}", *error.assignment_field);
+  diagnostics::Message message{
+      .offset = std::nullopt, .text = manifest_diagnostic_text(text),
+      .where = std::format("build.ycxx:{}:{}", error.range.location.line, error.range.location.column),
+      .code = "build.manifest.syntax", .help = error.help};
+  if (!std::in_range<std::uint32_t>(definition.size())) return message;
+
+  const ManifestDiagnosticSource source{definition};
+  message.offset = static_cast<std::uint32_t>(error.range.first);
+  message.source = source.range(error.range);
+  const auto first = message.source->first;
+  message.where = std::format("build.ycxx:{}:{}", first.line, first.column);
+  if (error.note) message.notes.push_back({error.note->message, source.range(error.note->range)});
+
+  if (error.assignment_field && error.range.end > error.range.first) {
+    const std::string edit = "= ";
+    auto repaired = std::string(definition);
+    repaired.insert(error.range.first, edit);
+    if (parse_manifest(repaired))
+      message.insertion = diagnostics::DiagnosticInsertion{"build.ycxx", first, message.source->first_utf16, edit};
+  }
+  return message;
+}
 
 std::string generated_path(const fs::path& cwd, std::string_view generator, std::string_view filename,
                            std::string_view native_triple) {
@@ -1819,13 +1902,13 @@ std::expected<PlanInspection, std::string> inspect_project(
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const fs::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
     std::optional<Fp128>* definition, ProjectWatchState* watch, std::string_view native_triple,
-    std::optional<UnknownManifestField>* diagnostic) {
+    std::optional<UnknownManifestField>* diagnostic, std::optional<ManifestParseEvidence>* syntax) {
   using PlanResult = std::variant<ProjectPlan, RuleDemand>;
   WatchObservations observed;
   auto result = [&]() -> std::expected<PlanResult, std::string> {
     try {
       auto plan = read_project(cwd, target, watch ? &observed : nullptr, nullptr, expansions, definition,
-                               native_triple, diagnostic);
+                               native_triple, diagnostic, syntax);
       if (!plan) return std::unexpected(std::move(plan.error()));
       return PlanResult(std::move(*plan));
     } catch (RuleDemand& demand) {
@@ -1871,7 +1954,7 @@ std::expected<RulePackagePlan, std::string> plan_rule_package(
     const auto lower = [&](const fs::path& directory, std::string_view target, std::string_view text,
                            std::span<const EmbeddedInput> inputs) {
       auto manifest = parse_manifest(text);
-      if (!manifest) fail(manifest.error().location, std::move(manifest.error().message));
+      if (!manifest) fail(manifest.error().range.location, std::move(manifest.error().message));
       auto result = Planner(directory, *manifest, &observed, nullptr).package(
           target, sdk_header, root, toolchain, inputs, fingerprints);
       result.observed_paths.assign(observed.paths.begin(), observed.paths.end());
