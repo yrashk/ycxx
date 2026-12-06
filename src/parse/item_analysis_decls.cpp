@@ -4278,8 +4278,10 @@ auto ItemAnalysis::friend_declaration() -> void {
     s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
     return bad();
   }
-  // A qualified friend template, or one named by a template-id, is not supported yet (#1765).
-  if (friend_template && !definition && !ordinary) {
+  // A non-defining friend may name a function template already declared in a namespace.
+  const bool qualified_friend_template = d.qualified && d.scope.ns && !d.template_args &&
+                                         name_token == Tk::identifier && friend_template && !definition;
+  if (friend_template && !definition && !ordinary && !qualified_friend_template) {
     s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
     return bad();
   }
@@ -4296,7 +4298,7 @@ auto ItemAnalysis::friend_declaration() -> void {
     s_.diag(*d.explicit_object_at, Diag::explicit_object_position);
     return bad();
   }
-  if (ordinary) {
+  if (ordinary || qualified_friend_template) {
     if (c_context) {
       s_.diag(*friend_at, Diag::friend_c_linkage);
       return bad();
