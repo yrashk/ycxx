@@ -100,6 +100,8 @@ enum class Diag : std::uint32_t {
   openmp_shared_reduction [[=message{Severity::error, "an OpenMP variable cannot be both shared and reduced on the same combined loop"}]],
   openmp_private_reduction [[=message{Severity::error, "an OpenMP variable cannot be both private and reduced on the same loop"}]],
   openmp_reduction_nowait [[=message{Severity::error, "nowait is not supported yet with a standalone OpenMP loop reduction"}]],
+  openmp_legacy_subtract_reduction [[=message{Severity::error, "OpenMP 6.1 has no implicit subtraction reduction"}]],
+  openmp_legacy_subtract_deprecated [[=message{Severity::warning, "subtraction reduction is deprecated in OpenMP 5.2"}]],
   openmp_reduction_original_private [[=message{Severity::error, "an OpenMP worksharing reduction variable must be shared in the enclosing context in GCC compatibility mode"}]],
   openmp_private_bound [[=message{Severity::error, "a private OpenMP loop start or bound is not supported yet"}]],
   openmp_index_data [[=message{Severity::error, "the OpenMP loop index is private and cannot be shared or reduced"}]],

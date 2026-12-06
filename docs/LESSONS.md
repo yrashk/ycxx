@@ -4226,3 +4226,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   in both lookup directions. Include a one-worker taskgroup whose member waits for an
   earlier sibling generated before the group.
   - Learned on #2842.
+
+- **Pin the configured OpenMP version when probing legacy reductions.** The C++ subtraction
+  reduction had a zero identity and an addition combiner in OpenMP 5.2. Compiler defaults can
+  keep that deprecated identifier after the selected OpenMP version removes it. Check both
+  clause acceptance and the sign of the combined private values.
+  - Learned on #2879.
