@@ -540,12 +540,14 @@ assertions = [
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "5950c549251b75a8e137799f2756d7bba750a541"
 regression = "tests/daemon/link_input_diagnostics.py"
 assertions = [
     '''    main(sys.argv[1])''',
     '''check_link_input_failure(env, (linux, '-nostdlib', malformed, '-o', 'app'),''',
     ''''bad\\u{a}format.o: truncated ELF header')''',
+    '''[origin] = [event for event in records if event.get('error_here')]''',
+    '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
     '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
     '''assert ui.read_until(selected, timeout=15), plain_lines(ui.last_frame())''',
 ]
@@ -576,17 +578,19 @@ anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
 inapplicable = { lsp = "The editor does not open compiler runtime archives for source diagnostics." }
 
 [[route]]
-name = "driver.link_inputs.explicit_elf_shared_object"
+name = "driver.link_inputs.unreadable_elf_shared_object"
 anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
 inapplicable = { lsp = "The editor does not open ELF shared objects for source diagnostics." }
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "5950c549251b75a8e137799f2756d7bba750a541"
 regression = "tests/daemon/link_input_diagnostics.py"
 assertions = [
+    ''''-shared', 'absent.so', 'shared object',''',
+    '''check_link_input_failure(env, args, f"cannot read {kind} '{filename}': No such file or directory",''',
     '''    main(sys.argv[1])''',
-    ''''-shared', 'absent.so', 'shared object'),''',
-    '''check_link_input_failure(env, args, f"cannot read {kind} '{absent}': No such file or directory",''',
+    '''[origin] = [event for event in records if event.get('error_here')]''',
+    '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
     '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
     '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == expected.encode(), colored''',
     '''and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(text), line) for line in pane)''',
@@ -605,17 +609,83 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
-name = "driver.link_inputs.explicit_macho_dylib"
+name = "driver.link_inputs.malformed_elf_shared_object"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor does not open ELF shared objects for source diagnostics." }
+
+[[route.verification]]
+commit = "5950c549251b75a8e137799f2756d7bba750a541"
+regression = "tests/daemon/link_input_diagnostics.py"
+assertions = [
+    ''''expected a little-endian x86-64 or AArch64 ELF shared object (ET_DYN)'),''',
+    '''(env.scope / filename).write_text('not a library')''',
+    '''check_link_input_failure(env, args, f'{filename}: {decode_error}')''',
+    '''    main(sys.argv[1])''',
+    '''[origin] = [event for event in records if event.get('error_here')]''',
+    '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
+    '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == expected.encode(), colored''',
+    '''and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(text), line) for line in pane)''',
+    '''assert ui.read_until(selected, timeout=15), plain_lines(ui.last_frame())''',
+    '''assert repaired == (0, b'', b'') and (env.scope / 'app').is_file(), repaired''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+regression = "tests/daemon/CMakeLists.txt"
+assertions = [
+    '''add_test(NAME daemon.link_input_diagnostics''',
+    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "driver.link_inputs.unreadable_macho_dylib"
 anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
 inapplicable = { lsp = "The editor does not open Mach-O dylibs for source diagnostics." }
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "5950c549251b75a8e137799f2756d7bba750a541"
 regression = "tests/daemon/link_input_diagnostics.py"
 assertions = [
+    ''''-dynamiclib', 'absent.dylib', 'dynamic library',''',
+    '''check_link_input_failure(env, args, f"cannot read {kind} '{filename}': No such file or directory",''',
     '''    main(sys.argv[1])''',
-    ''''-dynamiclib', 'absent.dylib', 'dynamic library'),''',
-    '''check_link_input_failure(env, args, f"cannot read {kind} '{absent}': No such file or directory",''',
+    '''[origin] = [event for event in records if event.get('error_here')]''',
+    '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
+    '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == expected.encode(), colored''',
+    '''and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(text), line) for line in pane)''',
+    '''assert ui.read_until(selected, timeout=15), plain_lines(ui.last_frame())''',
+    '''assert repaired == (0, b'', b'') and (env.scope / 'app').is_file(), repaired''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+regression = "tests/daemon/CMakeLists.txt"
+assertions = [
+    '''add_test(NAME daemon.link_input_diagnostics''',
+    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "driver.link_inputs.malformed_macho_dylib"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor does not open Mach-O dylibs for source diagnostics." }
+
+[[route.verification]]
+commit = "5950c549251b75a8e137799f2756d7bba750a541"
+regression = "tests/daemon/link_input_diagnostics.py"
+assertions = [
+    ''''expected a thin arm64 Mach-O dylib'),''',
+    '''(env.scope / filename).write_text('not a library')''',
+    '''check_link_input_failure(env, args, f'{filename}: {decode_error}')''',
+    '''    main(sys.argv[1])''',
+    '''[origin] = [event for event in records if event.get('error_here')]''',
+    '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
     '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
     '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == expected.encode(), colored''',
     '''and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(text), line) for line in pane)''',
