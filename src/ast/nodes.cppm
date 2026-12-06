@@ -603,6 +603,19 @@ struct OpenMpBarrier {
   EntityId runtime;
 };
 
+struct OpenMpTask {
+  Child body;
+  SeqId<u32> shared;
+  SeqId<u32> private_locals;
+  SeqId<u32> firstprivate_locals;
+  EntityId worker;
+  EntityId submit;
+};
+
+struct OpenMpTaskwait {
+  EntityId runtime;
+};
+
 // The outlined definition reuses the enclosing part's local indices and source offsets.
 struct OpenMpWorker {
   Child region;
@@ -905,7 +918,8 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpWorkshare, OpenMpSingle,
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait,
+                          OpenMpWorkshare, OpenMpSingle,
                           OpenMpCritical, OpenMpMasked>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;

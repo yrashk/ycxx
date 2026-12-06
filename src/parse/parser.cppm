@@ -8933,7 +8933,7 @@ public:
     std::optional<u32> reduction;
     std::span<const u32> bound_inputs;
   };
-  enum class OpenMpRegion { ordinary, single, masked };
+  enum class OpenMpRegion { ordinary, single, masked, task, combined_loop };
   NodeId openmp_value_operand(NodeId id);
   std::optional<u32> openmp_local_ref(NodeId id);
   bool openmp_bound_inputs(NodeId id, std::vector<u32>& inputs);
@@ -8945,10 +8945,16 @@ public:
   EntityId openmp_worker_entity();
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
   EntityId openmp_runtime_entity(std::string_view name, QualType result, std::span<const QualType> params);
-  enum class OpenMpDataConstruct { parallel, combined_loop, worksharing_loop };
+  enum class OpenMpDataConstruct { parallel, combined_loop, worksharing_loop, task };
   struct OpenMpParallelContext {
     u32 first_local;
     std::span<const u32> private_locals;
+  };
+  struct OpenMpTaskContext {
+    const OpenMpTaskContext* parent;
+    u32 first_local;
+    std::span<const u32> private_locals;
+    std::span<const u32> firstprivate_locals;
   };
   struct OpenMpDataClauses {
     u32 threads = 0;
@@ -8958,10 +8964,13 @@ public:
   };
   std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                                      OpenMpDataConstruct construct);
+  bool openmp_task_shared(u32 local) const;
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_taskwait_statement(u32 begin, bool has_operands);
   Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_masked_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   std::optional<u64> openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses);
@@ -10447,6 +10456,7 @@ private:
   sema::Sema* s_;
   u32 openmp_ordinal_ = 0;
   const OpenMpParallelContext* openmp_parallel_context_ = nullptr;
+  const OpenMpTaskContext* openmp_task_context_ = nullptr;
   sema::Questions* q_ = nullptr;
   LangLinkage linkage_ = LangLinkage::cxx;
   int in_params_ = 0;
