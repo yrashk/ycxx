@@ -121,7 +121,7 @@ enum class LexDiag : u32 {
   module_name_macro [[=message{Severity::error, "a module name cannot be an object-like macro"}]],
   module_name_end [[=message{Severity::error, "a module name must be followed by ';' or '['"}]],
   // [cpp.pragma]
-  pragma_once_in_main [[=message{Severity::warning, "#pragma once in main file"}]],
+  pragma_once_in_main [[=message{Severity::warning, "'#pragma once' is ignored in the primary source file"}]],
   // [cpp.embed]
   embed_bad_parameter [[=message{Severity::error, "invalid embed parameter"}]],
   embed_duplicate_parameter [[=message{Severity::error, "duplicate embed parameter"}]],

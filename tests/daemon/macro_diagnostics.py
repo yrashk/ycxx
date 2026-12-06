@@ -287,7 +287,8 @@ def preprocessor_only(env):
     warning_flags = ['-ffreestanding', '-E', 'directives.cpp']
     warning = env.cxx(warning_flags, env.scope, env.cold)
     assert warning[0] == 0 and b'int visible;' in warning[1], warning
-    assert b': warning: #pragma once in main file' in warning[2] and b'1 | #pragma once' in warning[2], warning
+    assert b": warning: '#pragma once' is ignored in the primary source file" in warning[2], warning
+    assert b'1 | #pragma once' in warning[2] and b'remove it if this file is never included' in warning[2], warning
     assert b': warning: demo configuration' in warning[2] and b'2 | #warning demo configuration' in warning[2], warning
     promoted = env.cxx([*warning_flags, '-Werror'], env.scope, env.daemon)
     assert promoted == (1, warning[1], warning[2].replace(b': warning:', b': error:')), promoted
