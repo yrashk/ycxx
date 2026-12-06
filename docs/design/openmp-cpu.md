@@ -225,6 +225,15 @@ It returns after joining every worker. A loop with an addition reduction still c
 entry point and combines one private integer per participant.
 [Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
 
+## Predeclared combined-loop indices
+
+[#2775](https://github.com/yrashk/ycxx/issues/2775) accepts a canonical assignment to a predeclared
+automatic `int` in a combined loop. Each worker binds the induction variable to its own
+storage and the enclosing object retains its value. The spec and Clang modes reject a
+`shared` clause on the index. GCC mode accepts it and still privatizes the index. All
+modes diagnose a reduction clause on the index.
+[Data-sharing attributes](https://www.openmp.org/spec-html/6.1/openmpsu56.html)
+
 ## Standalone CPU worksharing
 
 [#2758](https://github.com/yrashk/ycxx/issues/2758) adds `omp for` to the canonical integer
@@ -275,6 +284,25 @@ and a write can use release or sequentially consistent ordering. For `acq_rel`, 
 GCC modes use the acquire half of a read and the release half of a write. Clang mode
 diagnoses that spelling on both forms, matching the reference probe.
 [OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
+
+## Host atomic integer updates
+
+[#2773](https://github.com/yrashk/ycxx/issues/2773) supports implicit and explicit `atomic update`
+for increment, decrement, and compound addition, subtraction and bitwise operations on
+native integral storage. Lower each update to a single atomic read-modify-write. A compound
+assignment evaluates its right operand before the addressed object, keeping the base-language
+sequence. The default order is relaxed. Spec and GCC modes accept all five orders. Clang
+mode diagnoses acquire and acquire-release ordering on these updates.
+[Atomic structured blocks](https://www.openmp.org/spec-html/6.1/openmpsu47.html) ·
+[OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
+
+The optional atomic `hint` accepts integer literals and named constants in expressions
+using addition and bitwise OR. Resolve the names and evaluate the expression using C++
+constant evaluation. Spec mode checks the standard hint bits and conflicting pairs.
+The GCC and Clang modes accept other nonnegative values as observed in the host tests.
+The native atomic operation has identical semantics for each accepted hint.
+[Hint clause](https://www.openmp.org/spec-html/6.1/openmpse144.html) ·
+[Synchronization hint type](https://www.openmp.org/spec-html/6.1/openmpsu186.html)
 
 ## Unbraced structured statements
 

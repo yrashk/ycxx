@@ -813,6 +813,7 @@ public:
     bool anonymous_union_variable = false;
   };
   std::function<std::optional<LocalType>(u32)> define_class, define_enum;
+  bool in_typedef_linkage_class = false;
 
   // decl-specifier-seq ([dcl.spec.general]) with the simple-type-specifiers of [dcl.type.simple],
   // class names and elaborated-type-specifiers ([dcl.type.elab]), and the cv-qualifiers.
@@ -7717,6 +7718,10 @@ public:
       s_->diag(spec.begin, Diag::expansion_entity_unsupported);
       return fail();
     }
+    if (in_typedef_linkage_class) {
+      s_->diag(spec.begin, Diag::typedef_linkage_class_lambda);
+      return fail();
+    }
     // lambda-capture ([expr.prim.lambda.capture]): a capture-default, then captures.
     if (!is(Tk::r_square)) spec.has_capture = true;
     if ((is(Tk::equal) || is(Tk::amp)) && (kind(1) == Tk::comma || kind(1) == Tk::r_square)) {
@@ -8935,6 +8940,7 @@ public:
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  bool openmp_atomic_hint(u32 begin, std::span<const pp::OpenMpToken> tokens);
   Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.

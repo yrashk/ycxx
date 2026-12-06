@@ -2194,6 +2194,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template argument, #2616), file that gap and rewrite the test the way the library spells it.
   - Learned on #297.
 
+- **A class item's order can differ from its declarators' order.** In a typedef with a class
+  definition, the item precedes its members, but the typedef names are declared after the body.
+  - Do: check lookup from a nested class member against an outer declaration of the same name,
+    and check that each typedef name becomes visible after its declarator. Replace tests that
+    expected this spelling to be unsupported with a matching cold and incremental accept case.
+  - Learned on #180.
+
 - **A function-try-block can protect work outside the written compound statement.** Its handlers
   also cover a constructor's member initializers or a destructor's subobject destruction.
   - Do: keep those operations inside the protected region, and verify that the handler sees
@@ -3924,3 +3931,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   A one-line assertion reproduced the same parser failure without OpenMP. Keep assertions active
   in the resulting libc fixture.
   - Learned on #1913.
+
+- **Atomic updates inherit the operand sequencing of the C++ expression.** A compound
+  assignment evaluates its right operand before computing the object address. Keep that order
+  when lowering to an atomic read-modify-write and evaluate each written operand once.
+  - Learned on #2773.
+
+- **Older hint examples can use bit patterns outside the current OpenMP enumeration.** Check
+  both the advisory semantics and the allowed constant values. Keep the atomic operation
+  unchanged, diagnose invalid bit combinations in spec mode, and record the legacy cases
+  that reference compilers accept.
+  - Learned on #2773.
+
+- **Oracle syntax checks can miss invalid data-sharing attributes.** GCC accepted a reduction
+  on the predetermined private loop index in syntax-only mode and diagnosed it when compiling
+  an object. Probe the object stage and check the enclosing object's value when an oracle accepts
+  an explicit `shared` clause.
+  - Learned on #2775.

@@ -244,6 +244,7 @@ struct AtomicCall {
   u8 failure_order;
   u8 update;
   bool returns_new;
+  bool rhs_before_address;
   [[=indeterminately_sequenced]] ChildList args;
 };
 
