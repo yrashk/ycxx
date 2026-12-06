@@ -2113,6 +2113,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template argument, #2616), file that gap and rewrite the test the way the library spells it.
   - Learned on #297.
 
+- **A function-try-block can protect work outside the written compound statement.** Its handlers
+  also cover a constructor's member initializers or a destructor's subobject destruction.
+  - Do: keep those operations inside the protected region, and verify that the handler sees
+    the function's parameters and obeys its separate return and rethrow rules.
+  - Learned on #2651.
+
 - **A partial feature can pick a different overload without any error.** The first version of
   inherited constructors added only the nominated base's own constructors. `struct C : B { using
   B::B; }` with `B : A { using A::A; B(long); }` compiled, and `C(1)` silently ran `B(long)`
