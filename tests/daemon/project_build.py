@@ -400,7 +400,11 @@ def check_publication_escaped_path(ycxx):
                                     capture_output=True, timeout=30)
             assert traced.returncode == 1 and not traced.stdout, traced
             lines = traced.stderr.splitlines()
-            [event] = [json.loads(line.decode()) for line in lines if b'"ProjectPublication"' in line]
+            # Trace records from other producers can still carry raw path bytes. Verify strict
+            # UTF-8 on the publication event and the client summary asserted by this fixture.
+            [event_line] = [line for line in lines
+                            if json.loads(line.decode(errors='surrogateescape')).get('kind') == 'ProjectPublication']
+            event = json.loads(event_line.decode())
             assert event['key'] == escaped_target and event['error_here'] and event['errors'] == expected, event
             assert json.loads(lines[-1].decode())['diagnostics'] == [expected], traced
         finally:
