@@ -230,7 +230,7 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
   const bool worksharing = (loop && !standalone_simd && region != OpenMpRegion::unroll &&
                             region != OpenMpRegion::task) ||
                             region == OpenMpRegion::sections || region == OpenMpRegion::scope;
-  const bool restrict_team = worksharing || region == OpenMpRegion::single || critical;
+  const bool restrict_team = worksharing || region == OpenMpRegion::single || region == OpenMpRegion::ordered || critical;
   const bool restrict_masked = (worksharing || region == OpenMpRegion::single) &&
                                s_->compatibility() != ast::Compatibility::spec;
   const bool check_concurrent_api = region == OpenMpRegion::concurrent_simd ||
@@ -270,8 +270,13 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
     }
     if ((region == OpenMpRegion::task && (node.is<ast::OpenMpBarrier>() || nested_worksharing ||
                                         node.is<ast::OpenMpMasked>())) ||
-        (region == OpenMpRegion::combined_loop && node.is<ast::OpenMpTask>())) {
+        ((region == OpenMpRegion::combined_loop || region == OpenMpRegion::ordered_loop) && node.is<ast::OpenMpTask>())) {
       s_->diag(node.offset(), Diag::openmp_task_nesting);
+      return;
+    }
+    if (node.is<ast::OpenMpOrdered>() && (region == OpenMpRegion::ordered ||
+        (loop && region != OpenMpRegion::ordered_loop))) {
+      s_->diag(node.offset(), Diag::openmp_ordered_binding);
       return;
     }
     if (region == OpenMpRegion::masked && (node.is<ast::OpenMpBarrier>() || nested_worksharing)) {
@@ -891,7 +896,7 @@ bool Parser::openmp_has_structured_body(NodeId root) {
          tree.is<ast::OpenMpTask>(root) || tree.is<ast::OpenMpUnroll>(root) || tree.is<ast::OpenMpSimd>(root) ||
          tree.is<ast::OpenMpTile>(root) || tree.is<ast::OpenMpStripe>(root) ||
          tree.is<ast::OpenMpFuse>(root) || tree.is<ast::OpenMpFlatten>(root) ||
-         tree.is<ast::OpenMpSingle>(root) || tree.is<ast::OpenMpScope>(root) ||
+         tree.is<ast::OpenMpSingle>(root) || tree.is<ast::OpenMpScope>(root) || tree.is<ast::OpenMpOrdered>(root) ||
          tree.is<ast::OpenMpMasked>(root) || tree.is<ast::OpenMpWorkshare>(root) || tree.is<ast::OpenMpSections>(root) ||
          tree.is<ast::OpenMpTaskgroup>(root);
 }
@@ -2074,6 +2079,33 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
   return s_->openmp_atomic(body, form_kind == Form::read, memory_order, begin);
 }
 
+Ex Parser::openmp_ordered_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  if (!clauses.empty() && (clauses.size() != 1 || clauses.front().spelling != "threads")) {
+    s_->diag(begin, Diag::openmp_ordered_clause);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  if (is(Tk::r_brace) || is(Tk::eof)) {
+    s_->diag(begin, Diag::openmp_ordered_body);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  const auto body = substatement();
+  if (!body.ok()) return body;
+  if (!s_->openmp_function()) {
+    s_->diag(begin, Diag::openmp_context);
+    return body;
+  }
+  auto& builder = s_->builder();
+  const auto root = builder.commit(body.id);
+  if (!openmp_has_structured_body(root)) {
+    s_->diag(begin, Diag::openmp_ordered_body);
+    return body;
+  }
+  openmp_captures(root, body.begin, std::nullopt, std::nullopt, {}, OpenMpRegion::ordered);
+  const auto enter = openmp_runtime_entity("__ycxx_omp_ordered_enter_v1", sema::Builtin::void_);
+  const auto leave = openmp_runtime_entity("__ycxx_omp_ordered_leave_v1", sema::Builtin::void_);
+  return s_->node(ast::OpenMpOrdered{{builder.adopt(root), body.begin - begin}, enter, leave}, begin, pos());
+}
+
 Ex Parser::openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
   const auto recover = [&] {
     return is(Tk::r_brace) || is(Tk::eof) ? s_->node(ast::ExprStmt{}, begin, pos()) : substatement();
@@ -2738,6 +2770,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   if (word("master")) return masked(false, true);
   if (word("atomic")) return openmp_atomic_statement(begin, std::span(directive).subspan(next), pragma.atomic_default);
   if (word("critical")) return openmp_critical_statement(begin, std::span(directive).subspan(next));
+  if (word("ordered")) return openmp_ordered_statement(begin, std::span(directive).subspan(next));
   const bool combined = word("parallel");
   if (combined && !word("for")) {
     if (word("masked")) return masked(true, false);
@@ -2768,6 +2801,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   bool nowait = false;
   auto binding = OpenMpLoopBinding::none;
   bool order_concurrent = false;
+  bool ordered = false;
   u32 collapse = 0;
   bool clauses_ok = true;
   auto clause_error = generic ? Diag::openmp_generic_loop_clause
@@ -2821,6 +2855,8 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
         length = positive_decimal(directive[next++].spelling);
         clauses_ok = length.has_value() && word(")");
       }
+    } else if (combined && !simd && !ordered && word("ordered")) {
+      ordered = true;
     } else if (!generic && !schedule && word("schedule")) {
       auto remaining = std::span(directive).subspan(next);
       const auto parsed = openmp_schedule(remaining, combined && !simd);
@@ -2905,7 +2941,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
       const auto transform = pos();
       bump();
       const auto tile_clauses = std::span(associated).subspan(1);
-      if (!clauses_ok || generic || simd || order_concurrent || loop_schedule.dynamic || reduction_name ||
+      if (!clauses_ok || generic || simd || ordered || order_concurrent || loop_schedule.dynamic || reduction_name ||
           !lastprivate_names.empty() || (!combined && !data_clauses.empty())) {
         s_->diag(begin, Diag::openmp_tile_workshare);
         return openmp_tile_statement(transform, tile_clauses);
@@ -2944,7 +2980,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     s_->diag(has_unroll ? pos() : begin, Diag::openmp_loop);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
-  if (!clauses_ok) {
+  if (!clauses_ok || (ordered && (unroll || order_concurrent))) {
     s_->diag(begin, clause_error);
     return for_statement();
   }
@@ -3147,7 +3183,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   }
   std::erase(data->private_locals, *induction);
   const auto region = concurrent ? OpenMpRegion::concurrent_loop : serial_unroll ? OpenMpRegion::unroll
-      : combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary;
+      : ordered ? OpenMpRegion::ordered_loop : combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary;
   const auto captures = openmp_captures(f.body.id, loop.begin + f.body.at,
                                         combined ? std::optional(first_local) : std::nullopt,
                                         OpenMpLoopLocals{*induction, reduction, control_inputs}, data->private_locals,
@@ -3201,7 +3237,19 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
                                                  loop_schedule.dynamic},
                                    initial_at, controls_end);
   const auto control = sema::Sema::at(loop_control, begin);
-  const ast::Child body{builder.adopt(f.body.id), loop.begin + f.body.at - begin};
+  ast::Child body{builder.adopt(f.body.id), loop.begin + f.body.at - begin};
+  if (ordered) {
+    const auto void_type = s_->builtin(sema::Builtin::void_);
+    const auto pointer = s_->types().pointer(void_type);
+    const auto wide = s_->builtin(s_->world().target.ptrdiff_type);
+    const QualType iteration[] = {pointer, wide};
+    const auto create = openmp_runtime_entity("__ycxx_omp_ordered_create_v1", pointer, {&wide, 1});
+    const auto destroy = openmp_runtime_entity("__ycxx_omp_ordered_destroy_v1", void_type, {&pointer, 1});
+    const auto begin_iteration = openmp_runtime_entity("__ycxx_omp_ordered_iteration_v1", void_type, iteration);
+    const auto finish = openmp_runtime_entity("__ycxx_omp_ordered_finish_v1", sema::Builtin::void_);
+    const auto ordered_body = s_->node(ast::OpenMpOrderedLoop{body, create, destroy, begin_iteration, finish}, begin, pos());
+    body = sema::Sema::at(ordered_body, begin);
+  }
   if (serial_unroll) return s_->node(ast::OpenMpUnroll{control, body, full, full_count}, begin, pos());
   const auto private_locals = builder.seq(std::span<const u32>(data->private_locals));
   if (combined) {

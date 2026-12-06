@@ -1632,6 +1632,9 @@ class Gen {
         const auto masked = get<ast::OpenMpMasked>(a);
         openmp_selected_thread(child(a, masked.body), masked.rank, masked.filter);
       } else unsupported(a, "an OpenMP masked region outside native compilation");
+    } else if (is<ast::OpenMpOrdered>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_ordered(a);
+      else unsupported(a, "an OpenMP ordered region outside native compilation");
     } else if (is<ast::OpenMpCritical>(a)) {
       if constexpr (!F::evaluating_constants) openmp_critical(a);
       else unsupported(a, "an OpenMP critical region outside native compilation");
@@ -2752,6 +2755,8 @@ class Gen {
     const auto loop = get<ast::OpenMpLoop>(control);
     const auto bounds = child(control, loop.bounds);
     const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
+    const auto body = child(a, directive.body);
+    const auto ordered = is<ast::OpenMpOrderedLoop>(body) ? std::optional(get<ast::OpenMpOrderedLoop>(body)) : std::nullopt;
     const auto integer = facts_.int_type();
     push_scope();
     const bool runtime_stride = endpoints.stride.id != NodeId::none;
@@ -2766,13 +2771,22 @@ class Gen {
       stride = full_expression([&] { return rvalue(child(bounds, endpoints.stride)); });
       store(subobject(controls, ir::Step::elem, 2, integer), *stride);
     }
-    std::array<Place, 2> inputs{controls};
+    std::array<Place, 3> inputs{controls};
+    std::uint32_t prefix = 1;
     if (loop.dynamic) {
-      inputs[1] = begin_object(facts_.ptrdiff_type(), ir::Init::zero);
-      start_lifetime(inputs[1]);
+      const auto cursor = begin_object(facts_.ptrdiff_type(), ir::Init::zero);
+      start_lifetime(cursor);
+      inputs[prefix++] = cursor;
     }
-    const auto environment = openmp_environment(a, in_.seqs.elements(directive.shared),
-                                                 std::span(inputs).first(loop.dynamic ? 2 : 1));
+    std::optional<ValueId> order;
+    if (ordered) {
+      const auto range = openmp_range(load(first), load(bound), loop, endpoints.step, stride);
+      const ValueId args[] = {range.count};
+      const auto opaque = facts_.void_pointer_type();
+      order = *call_fn(ordered->create, opaque, args);
+      inputs[prefix++] = {*order, facts_.pointee(opaque)};
+    }
+    const auto environment = openmp_environment(a, in_.seqs.elements(directive.shared), std::span(inputs).first(prefix));
     if (loop.has_reduction()) {
       if (!slots_[loop.reduction] || fn_.openmp_runtime == ast::EntityId::none)
         unsupported(a, "an OpenMP reduction without a runtime binding");
@@ -2781,6 +2795,10 @@ class Gen {
       call_fn(fn_.openmp_runtime, integer, args, ImplicitObject::none, true);
     } else {
       openmp_launch(a, environment, directive.worker, directive.threads);
+    }
+    if (ordered) {
+      const ValueId args[] = {*order};
+      call_fn(ordered->destroy, integer, args, ImplicitObject::none, true);
     }
     if (loop.lastprivate_index != ast::OpenMpLastprivateIndex::none) {
       const auto original = slots_[loop.induction];
@@ -3028,11 +3046,18 @@ class Gen {
     return pure(ir::Op::icmp, facts_.bool_type(), {lhs, rhs}, {std::to_underlying(ir::Pred::slt)});
   }
 
+  struct OpenMpOrder {
+    ValueId state;
+    ast::EntityId iteration;
+    ast::EntityId finish;
+  };
+
   struct OpenMpRange {
     ValueId first;
     ValueId count;
     std::int64_t step = 1;
     std::optional<ValueId> runtime_stride{};
+    std::optional<OpenMpOrder> ordered{};
   };
 
   struct OpenMpInterval {
@@ -3057,14 +3082,27 @@ class Gen {
 
   void openmp_iteration(At statement, Place index, ValueId iteration, ValueId first,
                         ir::BlockId next, ir::BlockId exit, std::int64_t step = 1,
-                        std::optional<ValueId> runtime_stride = std::nullopt) {
+                        std::optional<ValueId> runtime_stride = std::nullopt,
+                        std::optional<OpenMpOrder> ordered = std::nullopt) {
     const auto induction = openmp_induction(first, iteration, step, runtime_stride);
-    store(index, pure(ir::Op::iconv, facts_.int_type(), {induction}));
-    openmp_iteration_body(statement, next, exit);
+    const auto integer = facts_.int_type();
+    store(index, pure(ir::Op::iconv, integer, {induction}));
+    const auto finish = ordered ? new_block() : next;
+    if (ordered) {
+      const ValueId args[] = {ordered->state, iteration};
+      call_fn(ordered->iteration, integer, args, ImplicitObject::none, true);
+    }
+    openmp_iteration_body(statement, finish, exit);
+    if (ordered) {
+      enter(finish);
+      call_fn(ordered->finish, integer, {}, ImplicitObject::none, true);
+      br(next);
+    }
   }
 
   void openmp_iterations(At statement, Place index, ValueId begin, ValueId end, ValueId first,
-                         std::int64_t step = 1, std::optional<ValueId> runtime_stride = std::nullopt) {
+                         std::int64_t step = 1, std::optional<ValueId> runtime_stride = std::nullopt,
+                         std::optional<OpenMpOrder> ordered = std::nullopt) {
     const auto wide = facts_.ptrdiff_type();
     const auto head = new_block({wide}), body = new_block(), next = new_block(), exit = new_block();
     br(head, {begin});
@@ -3072,7 +3110,7 @@ class Gen {
     const auto iteration = b_.param(head, 1);
     cond_br(openmp_less(iteration, end), edge(body), edge(exit));
     enter(body);
-    openmp_iteration(statement, index, iteration, first, next, exit, step, runtime_stride);
+    openmp_iteration(statement, index, iteration, first, next, exit, step, runtime_stride, ordered);
     enter(next);
     br(head, {arith(ast::BinaryOp::add, wide, iteration, int_constant(wide, 1))});
     enter(exit);
@@ -3088,7 +3126,7 @@ class Gen {
   void openmp_iteration_groups(At statement, Place index, ValueId begin, ValueId end, OpenMpRange range,
                                const ast::OpenMpLoop& loop) {
     if (loop.unroll_factor == 1) {
-      openmp_iterations(statement, index, begin, end, range.first, range.step, range.runtime_stride);
+      openmp_iterations(statement, index, begin, end, range.first, range.step, range.runtime_stride, range.ordered);
       return;
     }
     const auto wide = facts_.ptrdiff_type();
@@ -3878,6 +3916,14 @@ class Gen {
     pop_scope();
   }
 
+  void openmp_ordered(At a) {
+    const auto ordered = get<ast::OpenMpOrdered>(a);
+    const auto integer = facts_.int_type();
+    call_fn(ordered.enter, integer, {}, ImplicitObject::none, true);
+    substmt(child(a, ordered.body));
+    if (live_) call_fn(ordered.leave, integer, {}, ImplicitObject::none, true);
+  }
+
   void openmp_critical(At a) {
     const auto critical = get<ast::OpenMpCritical>(a);
     const ValueId name[] = {rvalue(child(a, critical.argument))};
@@ -4041,13 +4087,20 @@ class Gen {
     const auto bound = load(indexed_element(controls, int_constant(facts_.ptrdiff_type(), 1)));
     const auto stride = endpoints.stride.id == NodeId::none ? std::optional<ValueId>{}
         : std::optional(load(indexed_element(controls, int_constant(facts_.ptrdiff_type(), 2))));
-    const auto range = openmp_range(initial, bound, loop, endpoints.step, stride);
-    openmp_bind_shared(environment, directive.shared, loop.dynamic ? 2 : 1);
+    auto range = openmp_range(initial, bound, loop, endpoints.step, stride);
+    auto body = child(region, directive.body);
+    auto prefix = loop.dynamic ? 2u : 1u;
+    if (is<ast::OpenMpOrderedLoop>(body)) {
+      const auto ordered = get<ast::OpenMpOrderedLoop>(body);
+      const auto state = openmp_capture(environment, prefix++, facts_.pointee(opaque)).ptr;
+      range.ordered = OpenMpOrder{state, ordered.iteration, ordered.finish};
+      body = child(body, ordered.body);
+    }
+    openmp_bind_shared(environment, directive.shared, prefix);
     openmp_bind_private(directive.private_locals);
     std::optional<Place> reduction;
     if (loop.has_reduction()) reduction = openmp_scalar_slot(loop.reduction, integer);
     const auto index = openmp_scalar_slot(loop.induction, integer);
-    const auto body = child(region, directive.body);
     if (loop.dynamic) {
       const auto cursor = openmp_capture(environment, 1, facts_.ptrdiff_type());
       openmp_dynamic_partition(body, index, range, loop, cursor);

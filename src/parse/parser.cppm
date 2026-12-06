@@ -9302,7 +9302,8 @@ public:
     std::optional<u32> inner_induction = std::nullopt;
   };
   enum class OpenMpRegion {
-    ordinary, parallel, single, sections, scope, masked, task, combined_loop, concurrent_loop, unroll, simd, concurrent_simd, teams
+    ordinary, parallel, single, sections, scope, masked, task, combined_loop, ordered_loop, ordered,
+    concurrent_loop, unroll, simd, concurrent_simd, teams
   };
   enum class OpenMpLoopBinding { none, parallel, teams, thread };
   NodeId openmp_value_operand(NodeId id);
@@ -9450,6 +9451,7 @@ public:
   std::optional<u64> openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses);
   Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, pp::OpenMpMemoryOrder atomic_default);
   Ex openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_ordered_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.
   Ex for_statement(std::optional<std::span<const u32>> openmp_private = std::nullopt,

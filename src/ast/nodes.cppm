@@ -582,6 +582,20 @@ struct OpenMpFor {
   u32 threads;  // Zero uses the runtime's default request.
 };
 
+struct OpenMpOrdered {
+  Child body;
+  EntityId enter;
+  EntityId leave;
+};
+
+struct OpenMpOrderedLoop {
+  Child body;
+  EntityId create;
+  EntityId destroy;
+  EntityId iteration;
+  EntityId finish;
+};
+
 struct OpenMpWorkshare {
   Child loop;
   Child body;
@@ -1101,7 +1115,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
                           OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
                           OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile, OpenMpStripe,
-                          OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten, OpenMpScope>;
+                          OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten, OpenMpScope, OpenMpOrdered, OpenMpOrderedLoop>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

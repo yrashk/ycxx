@@ -862,3 +862,14 @@ and index reconstruction use widened arithmetic for both static and dynamic
 chunks. Direct writes to the stride are diagnosed alongside writes to the other
 loop controls.
 [OpenMP 6.1 §6.4.1](https://www.openmp.org/spec-html/6.1/openmpsu48.html)
+
+## Block-associated ordered regions
+
+A combined host loop with `ordered` gives each invocation its own logical
+iteration state. Workers publish the current logical iteration in their running
+team participant, so an `ordered` region in a called function resolves to the same
+loop. The region waits until earlier iterations have completed their ordered
+regions or passed the end of iterations that contain none. The runtime records
+out-of-order completions in a bitset and advances the next ordered iteration under
+the team mutex. Other parts of the loop body can execute concurrently.
+[OpenMP 6.1 §23.10.2](https://www.openmp.org/spec-html/6.1/openmpsu160.html)
