@@ -8961,7 +8961,7 @@ public:
     std::optional<u32> reduction;
     std::span<const u32> control_inputs;
   };
-  enum class OpenMpRegion { ordinary, single, masked, task, combined_loop, concurrent_loop, unroll };
+  enum class OpenMpRegion { ordinary, single, sections, masked, task, combined_loop, concurrent_loop, unroll };
   NodeId openmp_value_operand(NodeId id);
   std::optional<u32> openmp_local_ref(NodeId id);
   bool openmp_control_inputs(NodeId id, std::vector<u32>& inputs);
@@ -8973,7 +8973,7 @@ public:
   EntityId openmp_worker_entity();
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
   EntityId openmp_runtime_entity(std::string_view name, QualType result, std::span<const QualType> params);
-  enum class OpenMpDataConstruct { parallel, combined_loop, worksharing_loop, task };
+  enum class OpenMpDataConstruct { parallel, combined_loop, combined_sections, worksharing_loop, task };
   struct OpenMpParallelContext {
     u32 first_local;
     std::span<const u32> private_locals;
@@ -9015,7 +9015,7 @@ public:
   bool openmp_task_shared(u32 local) const;
   bool openmp_task_value_type(QualType type) const;
   Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals, bool concurrent);
-  Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool sections);
   Ex openmp_statement(bool immediate_substatement);
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   bool openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses);
@@ -9025,6 +9025,8 @@ public:
   Ex openmp_taskyield_statement(u32 begin, std::span<const pp::OpenMpToken> operands);
   Ex openmp_taskgroup_statement(u32 begin, bool has_operands);
   Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_sections_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_sections_body(u32 begin, bool nowait);
   Ex openmp_masked_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   std::optional<u64> openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses);
   Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);

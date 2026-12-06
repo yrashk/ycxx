@@ -2341,6 +2341,10 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         declare_runtime(single.rank);
         declare_runtime(single.barrier);
       }
+      if (node.is<ast::OpenMpSections>()) {
+        const auto sections = node.get<ast::OpenMpSections>();
+        for (const auto entity : {sections.rank, sections.threads, sections.barrier}) declare_runtime(entity);
+      }
       if (node.is<ast::OpenMpMasked>()) declare_runtime(node.get<ast::OpenMpMasked>().rank);
       if (node.is<ast::OpenMpCritical>()) {
         const auto critical = node.get<ast::OpenMpCritical>();

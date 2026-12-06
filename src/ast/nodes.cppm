@@ -591,6 +591,13 @@ struct OpenMpSingle {
   EntityId barrier = EntityId::none;
 };
 
+struct OpenMpSections {
+  ChildList sequences;
+  EntityId rank;
+  EntityId threads;
+  EntityId barrier = EntityId::none;
+};
+
 struct OpenMpMasked {
   Child body;
   EntityId rank;
@@ -959,7 +966,8 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
                           OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait, OpenMpTaskgroup,
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
-                          OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds>;
+                          OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
+                          OpenMpSections>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);
