@@ -195,6 +195,15 @@ inline std::expected<WasiRuntime, std::string> wasi_runtime(const WasiRuntimeOpt
     }
     if (!opt.nostdlibxx && !opt.nodefaultlibs) {
       for (const std::string& dir : opt.explicit_cxx_dirs) read_link_options(fs::path(dir), runtime.undefined);
+      if (opt.has_explicit_libycxx && opt.explicit_cxx_dirs.empty()) {
+        for (const std::string& dir : opt.library_dirs) {
+          if (fs::is_regular_file(fs::path(dir) / "libycxx.a", ec)) {
+            read_link_options(fs::path(dir), runtime.undefined);
+            break;
+          }
+        }
+        if (runtime.undefined.empty() && has_own) read_link_options(own, runtime.undefined);
+      }
       if (!opt.has_explicit_libycxx) {
         auto libycxx = find_in_dirs("libycxx.a");
         if (!libycxx) {
@@ -236,7 +245,9 @@ inline std::expected<WasiRuntime, std::string> wasi_runtime(const WasiRuntimeOpt
           if (auto p = find_in_dirs(name)) return p;
         }
         if (!opt.sysroot.empty()) {
-          const fs::path parent = fs::path(opt.sysroot).lexically_normal().parent_path();
+          fs::path norm = fs::path(opt.sysroot).lexically_normal();
+          if (norm.filename().empty()) norm = norm.parent_path();
+          const fs::path parent = norm.parent_path();
           if (!parent.empty() && fs::is_directory(parent, ec)) {
             std::vector<fs::path> rt_dirs;
             for (const auto& entry : fs::directory_iterator(parent, ec)) {
@@ -275,6 +286,15 @@ inline std::expected<WasiRuntime, std::string> wasi_runtime(const WasiRuntimeOpt
   }
   if (!opt.nostdlibxx && !opt.nodefaultlibs) {
     for (const std::string& dir : opt.explicit_cxx_dirs) read_link_options(fs::path(dir), runtime.undefined);
+    if (opt.has_explicit_libycxx && opt.explicit_cxx_dirs.empty()) {
+      for (const std::string& dir : opt.library_dirs) {
+        if (fs::is_regular_file(fs::path(dir) / "libycxx.a", ec)) {
+          read_link_options(fs::path(dir), runtime.undefined);
+          break;
+        }
+      }
+      if (runtime.undefined.empty() && has_own) read_link_options(own, runtime.undefined);
+    }
     if (!opt.has_explicit_libycxx) {
       auto libycxx = find_in_dirs("libycxx.a");
       if (!libycxx) {

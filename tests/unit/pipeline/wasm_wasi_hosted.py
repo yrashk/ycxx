@@ -427,6 +427,17 @@ def run_tier_b(
     p = run_cmd([wasmtime, out], env=env)
     assert p.stdout.splitlines() == ["initB", "initA", "v=30", "dtorA", "dtorB"], p.stdout.splitlines()
 
+    # 11. Trailing slash on --sysroot=DIR/ still discovers sibling libclang_rt-* builtins,
+    # and __attribute__((export_name("main"))) on 0-arg main keeps canonical (i32, i32) -> i32 signature.
+    s_exp32 = tmp / "b_exp_main.cpp"
+    s_exp32.write_text('__attribute__((export_name("main"))) int main() { return 7; }\n')
+    out_exp32 = tmp / "b_exp_main.wasm"
+    run_cmd([ycxx, "cxx", "--no-daemon", "--target=wasm32-wasip1", f"--sysroot={sysroot}/",
+             "-fno-exceptions", *extra_hdr_flags, *rt_flags, s_exp32, "-o", out_exp32], env=env)
+    validate_wasm(wasm_validate, out_exp32, is_64=False)
+    p = run_cmd([wasmtime, out_exp32], env=env, check=False)
+    assert p.returncode == 7, (p.returncode, p.stdout, p.stderr)
+
     print("  Tier B (hosted wasm32-wasip1): PASS")
 
 
@@ -607,6 +618,26 @@ def run_tier_c(
              s_h64_a, s_h64_b, s_h64_m, "-o", out_h64], env=env)
     validate_wasm(wasm_validate, out_h64, is_64=True)
     p = run_cmd([wasmtime, "--env", "W64_KEY=ok=1", out_h64], env=env)
+    assert p.stdout.splitlines() == ["initB64", "initA64", "h64=ok=1 v=30 r=3.0", "dtorA64", "dtorB64"], p.stdout.splitlines()
+
+    # 8. __attribute__((export_name("main"))) on 0-arg main links cleanly on wasm64-wasip1 & wasm64-wasi,
+    # and explicit -lycxx/-lycxx-abi deduplication links cleanly without duplicating staged archives.
+    s_exp64 = tmp / "c_exp_main.cpp"
+    s_exp64.write_text('__attribute__((export_name("main"))) int main() { return 7; }\n')
+    for tr in ("wasm64-wasip1", "wasm64-wasi"):
+        out_exp64 = tmp / f"c_exp_main_{tr}.wasm"
+        run_cmd([ycxx, "cxx", "--no-daemon", f"--target={tr}",
+                 "-fno-exceptions", *extra_hdr_flags, *rt_flags, s_exp64, "-o", out_exp64], env=env)
+        validate_wasm(wasm_validate, out_exp64, is_64=True)
+        p = run_cmd([wasmtime, out_exp64], env=env, check=False)
+        assert p.returncode == 7, (tr, p.returncode, p.stdout, p.stderr)
+
+    out_lflag = tmp / "c_lflag_dedup.wasm"
+    run_cmd([ycxx, "cxx", "--no-daemon", "--target=wasm64-wasip1",
+             "-fno-exceptions", *extra_hdr_flags, f"-L{rt_dir}",
+             s_h64_a, s_h64_b, s_h64_m, "-lycxx", "-lycxx-abi", "-o", out_lflag], env=env)
+    validate_wasm(wasm_validate, out_lflag, is_64=True)
+    p = run_cmd([wasmtime, "--env", "W64_KEY=ok=1", out_lflag], env=env)
     assert p.stdout.splitlines() == ["initB64", "initA64", "h64=ok=1 v=30 r=3.0", "dtorA64", "dtorB64"], p.stdout.splitlines()
 
     print("  Tier C (hosted wasm64-wasip1): PASS")

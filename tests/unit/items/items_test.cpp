@@ -503,9 +503,34 @@ void bitint_items() {
         "member after _BitInt brace-init remains intact");
 }
 
+void attributed_special_members() {
+  auto cls = split("struct S {\n"
+                   "  using T = int;\n"
+                   "  S(int x) [[gnu::cold]];\n"
+                   "  ~S() [[gnu::cold]];\n"
+                   "  operator int() [[gnu::pure]];\n"
+                   "  T (m)(int y) { return y + 1; }\n"
+                   "  T (arr)[3] = {1, 2, 3};\n"
+                   "};\n");
+  check(cls.size() == 1 && cls.top(0).kind == ItemKind::class_def, "struct with attributed special members");
+  const auto& mems = cls.top(0).members;
+  check(mems.size() == 6, "all six members separated cleanly");
+  check(names(cls[mems[1]]) == v({"S"}) && (cls[mems[1]].names[0].flags & nf::definition) == 0,
+        "S(int x) [[gnu::cold]] keeps name S and is not a definition");
+  check(names(cls[mems[2]]) == v({"~S"}) && (cls[mems[2]].names[0].flags & nf::definition) == 0,
+        "~S() [[gnu::cold]] keeps name ~S and is not a definition");
+  check(names(cls[mems[3]]) == v({"operator int"}) && (cls[mems[3]].names[0].flags & nf::definition) == 0,
+        "operator int() [[gnu::pure]] keeps name operator int and is not a definition");
+  check(cls[mems[4]].kind == ItemKind::function && names(cls[mems[4]]) == v({"m"}),
+        "T (m)(int y) { ... } records member function name m");
+  check(cls[mems[5]].kind == ItemKind::declaration && names(cls[mems[5]]) == v({"arr"}),
+        "T (arr)[3] records member array name arr");
+}
+
 int main() {
   local_classes();
   bitint_items();
+  attributed_special_members();
   alpha();
   nesting();
   classes();

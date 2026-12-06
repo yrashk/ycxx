@@ -1394,7 +1394,13 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       bool has_explicit_wasi_crt = false;
       std::vector<std::string> explicit_cxx_dirs;
       for (const auto& entry : opts->archives) {
-        if (entry.from_l_flag) continue;
+        if (entry.from_l_flag) {
+          const std::string fname = entry.spec.starts_with(':') ? entry.spec.substr(1) : "lib" + entry.spec + ".a";
+          if (fname == "libycxx.a") has_explicit_libycxx = true;
+          else if (fname == "libycxx-abi.a") has_explicit_libycxx_abi = true;
+          else if (fname == "libycxx-wasi-crt.a") has_explicit_wasi_crt = true;
+          continue;
+        }
         const std::filesystem::path ap(in_cwd(r, entry.spec));
         const std::string fname = ap.filename().generic_string<char>();
         if (fname == "libycxx.a") {

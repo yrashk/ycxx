@@ -2193,6 +2193,51 @@ void test_negative_errors() {
       }
     }
   }
+  // 21. __attribute__((export_name("main"))) on 0-arg int main() exports the 2-arg (i32, P) -> i32 thunk.
+  for (const obj::target arch : {obj::target::wasm32, obj::target::wasm64}) {
+    const bool is_64 = (arch == obj::target::wasm64);
+    const std::uint8_t pb = is_64 ? 8 : 4;
+    const auto ptr_vt = is_64 ? obj::wasm::val_type::i64() : obj::wasm::val_type::i32();
+    wasm::Unit u;
+    u.name = is_64 ? "main_export_64.o" : "main_export_32.o";
+    wasm::FunctionDef fd;
+    fd.entity = eid(591);
+    fd.body = make_const_i32_fn(pb, 7);
+    fd.aliases = {"__main_void"};
+    fd.main_argc_argv_wrapper = true;
+    u.functions.push_back(std::move(fd));
+    wasm::Symbol s{eid(591), "__original_main", obj::binding::global};
+    s.export_name = "main";
+    u.symbols.push_back(std::move(s));
+    auto o = wasm::codegen(u, arch);
+    check(o.has_value() && o->wasm && o->wasm->linking,
+          is_64 ? "export_name(\"main\") on 0-arg main assembles cleanly on wasm64"
+                : "export_name(\"main\") on 0-arg main assembles cleanly on wasm32");
+    if (o && o->wasm && o->wasm->linking) {
+      const auto& m = *o->wasm;
+      std::optional<std::uint32_t> main_f;
+      bool main_exported = false;
+      bool main_no_strip = false;
+      for (const auto& sym : m.linking->symbols) {
+        if (sym.kind != obj::wasm::symbol_kind::function || sym.is_undefined()) continue;
+        if (sym.name == "main") {
+          main_f = sym.index;
+          main_exported = sym.is_exported();
+          main_no_strip = sym.is_no_strip();
+        }
+      }
+      check(main_f.has_value() && main_exported && main_no_strip,
+            "export_name(\"main\") marks 2-arg main thunk exported and no_strip");
+      if (main_f) {
+        std::uint32_t n_imp = 0;
+        for (const auto& imp : m.imports)
+          if (imp.kind == obj::wasm::external_kind::func) ++n_imp;
+        const auto& main_ty = m.types[m.functions[*main_f - n_imp]];
+        check(main_ty == obj::wasm::func_type{{obj::wasm::val_type::i32(), ptr_vt}, {obj::wasm::val_type::i32()}},
+              "export_name(\"main\") on 0-arg main keeps (i32, P) -> i32 signature");
+      }
+    }
+  }
 }
 
 void emit_oracle_artifacts(const std::filesystem::path& out_dir) {

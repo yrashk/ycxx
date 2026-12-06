@@ -398,7 +398,7 @@ public:
     case Tk::l_brace: case Tk::colon:
       return true;
     case Tk::l_paren:
-      return grouped_statement_suffix(after);
+      return grouped_statement_suffix(after, statement);
     default:
       return false;
     }
@@ -406,20 +406,38 @@ public:
 
   // In a statement a second parenthesized group can be a direct initializer.
   // Otherwise it must be a parameter clause followed by declarator syntax.
-  bool grouped_statement_suffix(u32 open) {
-    const u32 after = past_parentheses(open);
+  bool grouped_statement_suffix(u32 open, bool statement = true) {
+    const u32 after = past_attributes(past_parentheses(open));
     switch (kind(after)) {
     case Tk::semi: case Tk::comma:
       return true;
+    case Tk::eof:
+      return !statement && params_ahead(open);
     case Tk::equal: case Tk::l_brace: case Tk::kw_noexcept: case Tk::kw_const: case Tk::kw_volatile:
+    case Tk::kw_requires:
       return params_ahead(open);
+    case Tk::identifier:
+      if (!statement) {
+        const std::string_view n = r_->name(tok(after));
+        if (n == "override" || n == "final") return params_ahead(open);
+      }
+      return false;
     case Tk::amp: case Tk::ampamp: {
       // A ref-qualifier must be followed by more declarator syntax or a
       // declaration boundary. An operand after it belongs to the expression.
       const u32 next = past_attributes(after + 1);
       switch (kind(next)) {
       case Tk::semi: case Tk::comma: case Tk::equal: case Tk::l_brace: case Tk::kw_noexcept:
+      case Tk::kw_requires:
         return params_ahead(open);
+      case Tk::eof:
+        return !statement && params_ahead(open);
+      case Tk::identifier:
+        if (!statement) {
+          const std::string_view n = r_->name(tok(next));
+          if (n == "override" || n == "final") return params_ahead(open);
+        }
+        return false;
       case Tk::arrow:
         return params_ahead(open) && trailing_return_type_ahead(next + 1);
       default:
@@ -445,7 +463,7 @@ public:
     return kind(offset) == Tk::identifier &&
            (r_->name(tok(offset)) == "_Complex" || r_->name(tok(offset)) == "__complex__");
   }
-  bool starts_declaration(bool statement = false, bool member = false) {
+  bool starts_declaration(bool statement = false, bool /*member*/ = false) {
     if (is(Tk::kw_alignas) && kind(1) == Tk::l_paren) return true;
     if (bitint_ahead() || complex_ahead()) return true;
     if (transform_trait_ahead() || constrained_auto_ahead() || constrained_auto_with_arguments_ahead()) return true;
@@ -494,8 +512,7 @@ public:
       auto context = statement ? PointerLookahead::statement : PointerLookahead::declaration;
       return (kind(q->second) != Tk::l_paren || member_pointer_star(q->second + 1) ||
               function_pointer_declarator_ahead(q->second, context) ||
-              (statement && grouped_declaration_ahead(q->second, statement)) ||
-              (member && grouped_declaration_ahead(q->second, false))) &&
+              grouped_declaration_ahead(q->second, statement)) &&
              kind(q->second) != Tk::period && kind(q->second) != Tk::l_brace;
     }
     u32 next = 1;  // the token after the type's name: after `X<…>` for a class template
@@ -522,6 +539,7 @@ public:
     if (kind(next + 1) == Tk::star || kind(next + 1) == Tk::amp || kind(next + 1) == Tk::ampamp ||
         member_pointer_star(next + 1))
       return after != Tk::period && after != Tk::arrow;
+    if (grouped_declaration_ahead(next, statement)) return true;
     return after != Tk::period && after != Tk::arrow && after != Tk::l_paren && after != Tk::l_square;
   }
 
@@ -867,7 +885,8 @@ public:
       if (q && (in_type_id || parameter || kind(q->second) != Tk::l_paren || function_pointer_declarator_ahead(q->second) ||
                 (in_params_ > 0 && function_pointer_declarator_ahead(q->second, PointerLookahead::abstract)) ||
                 (s_->in_function_body && in_params_ == 0 && grouped_declaration_ahead(q->second, true)) ||
-                (class_member && !(friend_at && *friend_at) && grouped_declaration_ahead(q->second, false)))) {
+                (!s_->in_function_body && in_params_ == 0 && !(friend_at && *friend_at) &&
+                 grouped_declaration_ahead(q->second, false)))) {
         cls = q->first;
         d.written_type_template_id = terminal_template_id;
         take_qualified(q->second);

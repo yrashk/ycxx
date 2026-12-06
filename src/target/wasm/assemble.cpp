@@ -267,19 +267,20 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
       return {};
     };
 
-    if (!sym.export_name.empty() && sym.export_name != sym.name) {
+    const bool main_export = fn.main_argc_argv_wrapper && sym.export_name == "main";
+    if (!sym.export_name.empty() && sym.export_name != sym.name && !main_export) {
       if (auto ok = register_wrapper(sym.export_name, true, true); !ok) return std::unexpected(ok.error());
     }
     for (const auto& alias : fn.aliases) {
       if (alias.empty() || alias == sym.name || alias == sym.export_name) continue;
       if (auto ok = register_wrapper(alias, false, false); !ok) return std::unexpected(ok.error());
     }
-    if (fn.main_argc_argv_wrapper && sym.name != "main" && sym.export_name != "main" &&
+    if (fn.main_argc_argv_wrapper && sym.name != "main" &&
         !wrapper_by_name.contains("main") && !def_func_by_name.contains("main") &&
         !def_data_by_name.contains("main")) {
       const obj::wasm::val_type ptr_ty = is_64 ? obj::wasm::val_type::i64() : obj::wasm::val_type::i32();
       obj::wasm::func_type main_sig{{obj::wasm::val_type::i32(), ptr_ty}, {obj::wasm::val_type::i32()}};
-      if (auto ok = register_wrapper("main", false, false, std::move(main_sig)); !ok)
+      if (auto ok = register_wrapper("main", main_export, main_export, std::move(main_sig)); !ok)
         return std::unexpected(ok.error());
     }
   }

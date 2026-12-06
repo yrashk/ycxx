@@ -160,7 +160,7 @@ ycxx built on arm64 Linux uses it by default
   (`lib/ycxx/wasm64-wasip1/`, including `libycxx-wasi-crt.a`) without requiring a C sysroot, and
   synthesizes a guarded `_initialize` entry under `-mexec-model=reactor`:
   ```sh
-  build/bin/ycxx cxx --target=wasm64-wasip1 -ffreestanding -fno-exceptions app.cpp -o app64.wasm
+  build/bin/ycxx cxx --target=wasm64-wasip1 -fno-exceptions app.cpp -o app64.wasm
   wasmtime -- app64.wasm
   ```
 - **Not yet implemented:** WebAssembly exception handling (`try_table`/`throw`), multithreaded
