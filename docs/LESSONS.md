@@ -3498,6 +3498,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     for hosted reports, default traps, and disabled checks.
   - Learned on #2728.
 
+- **A missing command argument and a missing manifest reference have different locations.**
+  The target lookup once attached both reports to the manifest's first line or a single point.
+  - Do: report an unknown command target with invocation context and instructions to list targets.
+    Underline a written dependency name where its spelling survives rule lowering.
+  - Learned on #2730.
 - **An engine cell can carry the same diagnostic as its error and its value.** Lowering can
   attach the failed result to both fields in the trace.
   - Do: render the identical text once in the error pane, where the source and help receive
