@@ -3708,6 +3708,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Keep each team's barrier lifetime tied to formation and join.
   - Learned on #2748.
 
+- **Explicit OpenMP data sharing follows the resolved object.** A shared name keeps
+  its original address. Each worker binds a private name to its own storage. Editing
+  only the clause macro should change the affected function and preserve cold and
+  resident artifact parity.
+  - Learned on #2753.
+
 - **Macro recovery follows the rejected token through argument substitution.** Distinct tokens
   in one expansion can share an outer source location. Matching that location can miss the
   recovered name or suppress an independent error.
