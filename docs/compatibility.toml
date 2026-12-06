@@ -3915,3 +3915,17 @@ clang = "Accept the two tested boolean arguments and apply bare full semantics."
 clang_observed = "Clang 23.1 with -fopenmp-version=61 warns that it ignores the trailing argument and fully unrolls the loop."
 limits = "Boolean literal arguments on canonical constant-trip int loops. Clang mode implements the accepted syntax and effect."
 evidence = ["tests/own/openmp/unroll-standalone.run.cpp"]
+
+[[divergence]]
+id = "openmp-unroll-full-runtime-endpoints"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §17.11.1, https://www.openmp.org/spec-html/6.1/openmpsu111.html, #2837"
+prior = "Full unroll required independently constant endpoints."
+spec = "Accept the supported invariant endpoints when their difference, and therefore the trip count, is provably constant."
+gcc = "Same as spec for the matching-base arithmetic form."
+gcc_observed = "GCC 16.2 fully unrolls the loop from a runtime int first to first plus four at -O0 and -O2."
+clang = "Require independently constant endpoints in the tested form."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 diagnoses the constant-trip-count test with runtime endpoints at -O0 and -O2."
+limits = "Canonical signed int loops with independently constant endpoints or a common invariant base and a literal displacement."
+evidence = ["tests/own/openmp/unroll-runtime-endpoints.run.cpp", "tests/own/openmp/loop-arithmetic.run.cpp"]
