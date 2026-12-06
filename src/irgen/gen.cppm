@@ -1132,7 +1132,9 @@ class Gen {
             call_base_constructor(p.ptr, init, *e);
             return 0;
           }
-        initialize(p, init, false);
+        const bool selection = selects_class_initializer(init);
+        SelectionGuard guard(*this, selection, true);
+        initialize(p, init, false, selection);
         return 0;
       });
       if (fn_.constructor_cleanup != ast::EntityId::none) initialized_member_ = p;
@@ -1158,7 +1160,14 @@ class Gen {
           call_base_constructor(*this_, call, *e);
           return 0;
         }
-        call_constructor(*this_, call, false, ir::bit(ir::Flag::not_constexpr));
+        if (is<ast::CtorCall>(call)) {
+          call_constructor(*this_, call, false, ir::bit(ir::Flag::not_constexpr));
+        } else {
+          const ast::QualType self = facts_.pointee(*fn_.this_type);
+          const bool selection = selects_class_initializer(call);
+          SelectionGuard guard(*this, selection, true);
+          initialize(Place{*this_, self}, call, false, selection);
+        }
         return 0;
       });
       // The object is complete: if the body throws, its destructor runs ([except.ctor]/4).
@@ -1890,6 +1899,23 @@ class Gen {
   // An argument: a glvalue binds a reference parameter, so it passes its object's address.
   ValueId argument(At a) { return is_lvalue(a) ? address(a) : rvalue(a); }
 
+  struct SelectionGuard {
+    Gen& gen;
+    bool selecting;
+    bool selecting_return;
+    SelectionGuard(Gen& g, bool active, bool require_checked)
+        : gen(g), selecting(g.selecting_initializer_), selecting_return(g.selecting_return_) {
+      if (active) {
+        gen.selecting_initializer_ = true;
+        if (require_checked) gen.selecting_return_ = true;
+      }
+    }
+    ~SelectionGuard() {
+      gen.selecting_initializer_ = selecting;
+      gen.selecting_return_ = selecting_return;
+    }
+  };
+
   // A temporary ([class.temporary]): initialized from a prvalue, ended with the full-expression
   // or, when a reference it is bound to extends it, with that reference's scope.
   Place materialize_value(At site, At value, ast::QualType type,
@@ -1900,12 +1926,18 @@ class Gen {
       unsupported(site, "requiring lifetime extension in a conditional operand or class initializer selection");
     bool zeroed = value_initializes(value);
     Place p = begin_object(type, zeroed ? ir::Init::zero : ir::Init::indeterminate, ir::Storage::temporary);
-    initialize(p, value, zeroed, select_class);
+    {
+      const bool selection = select_class || selects_class_initializer(value);
+      SelectionGuard guard(*this, selection, !select_class);
+      initialize(p, value, zeroed, selection);
+    }
     begin_lifetime(p);
     Ending end{p, destructor, ir::Storage::temporary};
     if (extended == 1) scopes_.back().push_back(end);
     else if (temps_.empty()) unsupported(site, "outside a full-expression");
-    else if (branches_ > 0 && destructor != ast::EntityId::none) unsupported(site, "with a destructor, created conditionally");
+    else if (branches_ > 0 && destructor != ast::EntityId::none && fn_.exceptions_enabled &&
+             (fn_.hosted_catch || fn_.cleanup_call != ast::NodeId::none))
+      unsupported(site, "with a destructor, created conditionally");
     else temps_.back().push_back(end);
     return p;
   }
@@ -5081,10 +5113,14 @@ class Gen {
     // A call's result is an object of its own, the temporary it initializes ([stmt.return]).
     if (is_lvalue(rhs)) {
       src = lvalue(rhs);
-    } else if (is<ast::InitList>(rhs) || is<ast::ValueInit>(rhs)) {
+    } else if (is<ast::InitList>(rhs) || is<ast::ValueInit>(rhs) || selects_class_initializer(rhs)) {
       bool zeroed = value_initializes(rhs);
       temp = begin_object(t, zeroed ? ir::Init::zero : ir::Init::indeterminate, ir::Storage::temporary);
-      initialize(*temp, rhs, zeroed);
+      {
+        const bool selection = selects_class_initializer(rhs);
+        SelectionGuard guard(*this, selection, true);
+        initialize(*temp, rhs, zeroed, selection);
+      }
       ValueId ops[] = {temp->ptr};
       std::uint64_t imms[] = {word(ty(t))};
       stateful(ir::Op::obj__begin, {}, ops, imms);

@@ -1582,33 +1582,45 @@ class Lowering {
           default: break;
         }
         T word = T::i32;
+        bool is_ptr = false;
         if (op == Op2::fence) {
           if (!config_.atomic8 && !config_.atomic16 && !config_.atomic32 && !config_.atomic64)
             return fail("native atomics are not supported on this target");
         } else {
           const QualType access{std::uint32_t(imms[0])};
           auto value_type = type_of(access);
-          const bool native = value_type && ((*value_type == T::i8 && config_.atomic8) ||
-                                             (*value_type == T::i16 && config_.atomic16) ||
-                                             (*value_type == T::i32 && config_.atomic32) ||
-                                             (*value_type == T::i64 && config_.atomic64));
-          if (!native || layout(access).align < l2::bytes(*value_type))
+          is_ptr = value_type && *value_type == T::ptr;
+          const std::optional<T> access_word =
+              !value_type ? std::nullopt : std::optional<T>(is_ptr ? ptr_int() : *value_type);
+          const bool native = access_word && ((*access_word == T::i8 && config_.atomic8) ||
+                                              (*access_word == T::i16 && config_.atomic16) ||
+                                              (*access_word == T::i32 && config_.atomic32) ||
+                                              (*access_word == T::i64 && config_.atomic64));
+          if (!native || layout(access).align < l2::bytes(*access_word))
             return fail("native atomics require a naturally aligned integer access of a width this target supports");
-          word = *value_type;
+          word = *access_word;
         }
         if (op == Op2::atomic_rmw && imms[1] > std::to_underlying(Rmw::xor_))
           return fail("unsupported atomic read-modify-write operation");
+        const T expected_types[]{T::state, is_ptr ? T::ptr : word, T::i1};
         const T result_types[]{T::state, word, T::i1};
         for (std::uint32_t i = 1; i < nd.nres; ++i) {
           auto actual = type_of(cxx(f_.results_of(n)[i]));
-          if (!actual || *actual != result_types[i]) return fail("atomic result has the wrong type");
+          if (!actual || *actual != expected_types[i]) return fail("atomic result has the wrong type");
         }
         std::array<ValueId, 4> args;
-        for (std::uint32_t i = 0; i < nd.nopnd; ++i) args[i] = in(n, i);
+        for (std::uint32_t i = 0; i < nd.nopnd; ++i) {
+          args[i] = in(n, i);
+          if (is_ptr && i >= 2) args[i] = emit1(Op2::ptr2int, word, {args[i]});
+        }
         auto lowered = b_.emit(op, std::span(result_types).first(nd.nres),
                               std::span(args).first(nd.nopnd),
                               op == Op2::fence ? imms : imms.subspan(1), nd.flags, {}, origin());
-        for (std::uint32_t i = 0; i < nd.nres; ++i) out(n, i, b_.peek().result(lowered, i));
+        for (std::uint32_t i = 0; i < nd.nres; ++i) {
+          ValueId res = b_.peek().result(lowered, i);
+          if (is_ptr && i == 1) res = emit1(Op2::int2ptr, T::ptr, {res});
+          out(n, i, res);
+        }
         return {};
       }
       case Op::va_start:

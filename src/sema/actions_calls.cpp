@@ -1659,10 +1659,6 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       diag(begin, Diag::delegating_constructor_cycle);
       return fail;
     }
-    if (k.entity == EntityId::none || defaulted_copy) {
-      diag(begin, Diag::delegating_copy_unsupported);
-      return fail;
-    }
   }
   if (form == Construction::copy_list && k.is_explicit) {
     diag(begin, Diag::copy_list_explicit_constructor, ut);
@@ -1685,10 +1681,6 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     }
     if (form == Construction::default_init && Types::is_const(types().canonical(t)) && !const_default_constructible(t)) {
       diag(begin, Diag::defaulted_const_uninitialized, t);
-      return fail;
-    }
-    if (destination == ConstructorDestination::delegation) {
-      diag(begin, Diag::defaulted_default_delegation);
       return fail;
     }
     // A potentially evaluated call needs the definition that uses the default member initializer
@@ -2446,9 +2438,12 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
   if (!any_fence) {
     const QualType pointee = types().canonical(types().pointee(args[0].type()));
     const QualType element = Types::unqualified(pointee);
-    // An integer or enumeration of a width the target accesses natively, naturally aligned.
+    // An integer, enumeration, or (for load/store/exchange/CAS) pointer of a width the target
+    // accesses natively, naturally aligned.
+    const bool pointer_op = kind == load || kind == store || kind == exchange || kind == compare_exchange;
     const bool scalar = (types().is_integral(element) && !types().is(element, Builtin::bool_)) ||
-                        (types().is_enum(element) && !deferred_enum_layout(element));
+                        (types().is_enum(element) && !deferred_enum_layout(element)) ||
+                        (pointer_op && types().is_pointer(element));
     const auto size = scalar ? layout_of(element, false) : std::nullopt;
     if (!size || !w_->target.gnu_atomic_width(*size) || layout_of(element, true) != size) {
       diag(args[0].begin, Diag::builtin_atomic_pointer);
