@@ -56,6 +56,7 @@ using One = fx::set<fx::at_most<Send, 1>>;
   return send(n);
 }
 '''
+POLICY_BUDGET_LOOP = POLICY_BUDGET.replace('  send(n);\n', '  while (n-- > 0) send(n);\n')
 
 
 def terminal(env, args, *, front='cxx', **variables):
@@ -426,28 +427,65 @@ def editor_multicharacter_literal(env):
 def policy_budget(env):
     scope = env.scope.resolve()
     unit = scope / 'budget.cpp'
-    unit.write_text(POLICY_BUDGET)
     flags = ['-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
-    status, output = terminal(env, ['-fsyntax-only', *flags, unit.name])
-    assert status == 1 and b'\x1b[1;31merror' in output and b'up to 2 times' in output, output
-    assert b'\x1b[1;36mnote' in output and b'\x1b[1;32mhelp' in output, output
 
     (scope / 'compile_commands.json').write_text(json.dumps([{
         'directory': str(scope), 'file': unit.name,
         'arguments': ['c++', *flags, '-c', unit.name, '-o', 'budget.o'],
     }]))
+    for source, headline, location, evidence, help_text in (
+        (POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10',
+         ('8 |   return send(n);', 'budget.cpp:7:3: note: this call may use the effect up to 1 time'),
+         'reduce the effect uses along the path'),
+        (POLICY_BUDGET_LOOP, 'cannot establish a finite usage bound', 'budget.cpp:7:19',
+         ('7 |   while (n-- > 0) send(n);',),
+         'bound the number of effect uses on each path, including calls in loops'),
+    ):
+        unit.write_text(source)
+        args = ['--trace-engine=json', '-fsyntax-only', *flags, unit.name]
+        reports = []
+        for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+            status, _, stderr = env.cxx(args, scope, mode)
+            assert status == 1, stderr
+            [origin] = [event for event in map(json.loads, stderr.splitlines())
+                        if event.get('kind') == 'Build' and event.get('errors')]
+            assert origin['outcome'] == outcome, origin
+            reports.append(origin['errors'])
+        report = reports[0]
+        assert all(result == report for result in reports), reports
+        assert report.startswith(f'{location}: error: contract allows at most 1 use') and headline in report, report
+        assert all(detail in report for detail in evidence) and '^~~~~~~' in report, report
+        assert 'budget.cpp:6:3: note: the limit comes from this effect contract' in report, report
+        assert f'help: {help_text}' in report and '\x1b' not in report, report
+        status, output = terminal(env, ['-fsyntax-only', *flags, unit.name])
+        assert status == 1 and b'\x1b[1;31merror' in output and b'\x1b[1;31m^~~~~~~' in output, output
+        assert b'\x1b[1;36mnote' in output and b'\x1b[1;32mhelp' in output, output
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', output).decode() == report, (output, report)
+
+    unit.write_text(POLICY_BUDGET)
     editor = Editor(env, scope)
+
+    def diagnostics(version):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             f'structured diagnostics for the effect budget at version {version}')
+        return report['params']['diagnostics']
+
     editor.open(unit, POLICY_BUDGET)
-    report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
-                         m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
-                         'structured diagnostics for the effect budget')
-    [diagnostic] = report['params']['diagnostics']
+    [diagnostic] = diagnostics(1)
     assert diagnostic['code'] == 'policy.effect_budget', diagnostic
     assert 'at most 1 use' in diagnostic['message'] and 'up to 2 times' in diagnostic['message'], diagnostic
     assert diagnostic['range'] == {'start': {'line': 7, 'character': 9}, 'end': {'line': 7, 'character': 16}}, diagnostic
     assert [note['location']['range']['start']['line'] for note in diagnostic['relatedInformation']] == [5, 6], diagnostic
-    editor.change(unit, POLICY_BUDGET.replace('  send(n);\n', ''), 2)
-    assert editor.diagnostics(unit, 2, 'effect budget after removing the extra call') == []
+    editor.change(unit, POLICY_BUDGET_LOOP, 2)
+    [unbounded] = diagnostics(2)
+    assert unbounded['code'] == 'policy.effect_budget', unbounded
+    assert 'cannot establish a finite usage bound' in unbounded['message'], unbounded
+    assert unbounded['range'] == {'start': {'line': 6, 'character': 18}, 'end': {'line': 6, 'character': 25}}, unbounded
+    [contract] = unbounded['relatedInformation']
+    assert contract['location']['range']['start'] == {'line': 5, 'character': 2}, contract
+    editor.change(unit, POLICY_BUDGET.replace('  send(n);\n', ''), 3)
+    assert diagnostics(3) == []
     assert editor.finish() == 0
 
 
