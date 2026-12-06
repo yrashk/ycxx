@@ -588,7 +588,93 @@ auto Sema::matching_placement_deallocation(EntityId allocation, bool array) -> E
   return found;
 }
 
-auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end, std::span<const Ex> placement) -> Ex {
+auto Sema::class_deallocation(EntityId c, QualType t, u32 at, bool required) -> std::optional<std::optional<Deallocation>> {
+  const NameId name = ins().names.intern(allocation_name(AllocationFunction::deallocate));
+  const auto found = find_member(c, name);
+  if (!found) return std::nullopt;
+  if (found->ambiguous) {
+    diag(at, Diag::ambiguous_member, name, types().class_type(c));
+    return std::optional<Deallocation>{};
+  }
+  // [basic.stc.dynamic.deallocation]/3: a usual deallocation function's parameters after the first
+  // are an optional std::destroying_delete_t, then an optional size_t, then an optional
+  // std::align_val_t. Other declarations are discarded ([expr.delete]/9).
+  struct Usual {
+    const MemberDeclRec* member;
+    bool destroying = false, sized = false, aligned = false;
+  };
+  const QualType size_type = types().canonical(builtin(w_->target.size_type));
+  const QualType void_pointer = types().canonical(types().pointer(builtin(Builtin::void_)));
+  const QualType alignment =
+      types().canonical(types().rec(w_->allocation_function(AllocationFunction::allocate_aligned).type).params[1]);
+  auto destroying_tag = [&](QualType p) {
+    p = types().canonical(p);
+    if (!types().is_class(p)) return false;
+    const EntityRec& tag = w_->entities.rec(types().class_of(p));
+    if (ins().names.spelling(tag.name) != "destroying_delete_t" || tag.scope == EntityId::none) return false;
+    const EntityRec& ns = w_->entities.rec(tag.scope);
+    return ns.kind == EntityKind::namespace_ && ns.scope == EntityId::none && ins().names.spelling(ns.name) == "std";
+  };
+  std::vector<Usual> usual;
+  for (const MemberDeclRec* m : member_functions(found->owner, name)) {
+    if (m->is_template || m->is_deleted) continue;
+    const auto params = types().rec(m->type).params;
+    if (params.empty() || types().rec(m->type).variadic) continue;
+    Usual u{m};
+    std::size_t i = 1;
+    if (i < params.size() && destroying_tag(params[i])) u.destroying = true, ++i;
+    if (i < params.size() && types().canonical(params[i]) == size_type) u.sized = true, ++i;
+    if (i < params.size() && types().canonical(params[i]) == alignment) u.aligned = true, ++i;
+    if (i != params.size() || (!u.destroying && types().canonical(params[0]) != void_pointer)) continue;
+    usual.push_back(u);
+  }
+  // [expr.delete]/10: destroying functions first; then those without an alignment parameter, as
+  // this slice allocates no type with new-extended alignment; then, in a class, the one without
+  // a size parameter.
+  if (std::ranges::any_of(usual, &Usual::destroying)) std::erase_if(usual, [](const Usual& u) { return !u.destroying; });
+  if (std::ranges::any_of(usual, [](const Usual& u) { return !u.aligned; }))
+    std::erase_if(usual, [](const Usual& u) { return u.aligned; });
+  if (usual.size() > 1) std::erase_if(usual, [](const Usual& u) { return u.sized; });
+  if (usual.size() != 1) {
+    if (!required) return std::optional<Deallocation>{Deallocation{}};
+    diag(at, Diag::class_deallocation_missing, t, name);
+    return std::optional<Deallocation>{};
+  }
+  // A destroying operator delete runs instead of the destructor (#293); an aligned one releases
+  // storage this slice never allocates.
+  if (usual.front().destroying || usual.front().aligned) {
+    diag(at, Diag::not_supported, lex::Tk::kw_delete);
+    return std::optional<Deallocation>{};
+  }
+  const MemberDeclRec& m = *usual.front().member;
+  if (!check_access(found->owner, m.entity, name, at, c)) return std::optional<Deallocation>{};
+  return std::optional<Deallocation>{Deallocation{m.entity, usual.front().sized}};
+}
+
+auto Sema::matching_member_deallocation(EntityId c, EntityId allocation) -> EntityId {
+  // As `matching_placement_deallocation`, among the functions class lookup finds ([expr.new]/28).
+  const NameId name = ins().names.intern(allocation_name(AllocationFunction::deallocate));
+  const auto found = find_member(c, name);
+  if (!found || found->ambiguous) return EntityId::none;
+  const TypeRec allocating = types().rec(types().canonical(w_->entities.rec(allocation).type));
+  EntityId match = EntityId::none;
+  for (const MemberDeclRec* m : member_functions(found->owner, name)) {
+    if (m->is_template) continue;
+    const TypeRec releasing = types().rec(types().canonical(m->type));
+    if (releasing.kind != TypeKind::function || releasing.variadic != allocating.variadic ||
+        releasing.params.size() != allocating.params.size())
+      continue;
+    bool same = true;
+    for (std::size_t i = 1; i < releasing.params.size(); ++i)
+      same = same && types().canonical(releasing.params[i]) == types().canonical(allocating.params[i]);
+    if (!same || m->entity == match) continue;
+    if (match != EntityId::none) return EntityId::none;
+    match = m->entity;
+  }
+  return match;
+}
+
+auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end, std::span<const Ex> placement, bool global) -> Ex {
   Ex fail{NodeId::none, begin, end};
   const bool placed = !placement.empty();
   if (types().has_placeholder(t)) {
@@ -658,37 +744,72 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
     init = types().is(t, Builtin::bool_) && types().is(value.type(), Builtin::nullptr_t)
         ? to_bool(value, value.begin) : convert(value, t, value.begin);
   }
-  if (!init.ok() || (!placed && ambiguous_allocation(begin, false))) return fail;
+  // [expr.new]/12, /28: without a leading `::`, a class's own allocation and deallocation
+  // functions, found in its scope or a base's, come before the global ones ([class.free]).
+  const EntityId cls = class_type ? types().class_of(t) : EntityId::none;
+  const NameId new_name = ins().names.intern(allocation_name(AllocationFunction::allocate));
+  const NameId delete_name = ins().names.intern(allocation_name(AllocationFunction::deallocate));
+  const bool member_allocation = class_type && !global && find_member(cls, new_name).has_value();
+  const bool member_release = class_type && !global && find_member(cls, delete_name).has_value();
+  if (!init.ok() || (!placed && !member_allocation && ambiguous_allocation(begin, false))) return fail;
   QualType pointer = types().pointer(t);
-  if (!placed && dependent(init)) return dependent_node({init}, begin, end, pointer);
+  if (!placed && !member_allocation && dependent(init)) return dependent_node({init}, begin, end, pointer);
 
   Ex size = size_of(t, false, begin, begin);
   if (!size.ok()) return fail;
   Ex allocation;
   bool reuses_storage = false;
   EntityId deallocation = EntityId::none;
-  if (placed) {
+  bool deallocation_sized = true;
+  if (member_allocation) {
+    const auto callee = class_member(cls, new_name, begin, begin, begin);
+    if (!callee || !callee->ok()) return fail;
+    std::vector<Ex> arguments{size};
+    arguments.insert(arguments.end(), placement.begin(), placement.end());
+    allocation = call(*callee, std::move(arguments), end, end);
+    if (!allocation.ok()) return fail;
+    if (dependent(allocation) || dependent(init)) return dependent_node({allocation, init}, begin, end, pointer);
+    const auto selected = as<ast::Call>(allocation);
+    if (!selected || selected->function == EntityId::none) {
+      diag(begin, Diag::not_supported, lex::Tk::kw_new);
+      return fail;
+    }
+  } else if (placed) {
     const auto name = allocation_name(AllocationFunction::allocate);
     allocation = placement_allocation_call(name, size, placement, begin);
     if (!allocation.ok()) return fail;
     if (dependent(allocation)) return dependent_node({allocation, init}, begin, end, pointer);
     const EntityId selected = as<ast::Call>(allocation)->function;
     reuses_storage = w_->matches_reserved_placement_function(name, w_->entities.rec(selected).type);
-    if (!reuses_storage) deallocation = matching_placement_deallocation(selected, false);
     if (dependent(init)) return dependent_node({allocation, init}, begin, end, pointer);
   } else {
     allocation = usual_allocation_call(size, begin);
-    // [expr.new]/28: the usual deallocation function matching the global allocation, which takes
-    // the size as the delete-expression's does ([basic.stc.dynamic.deallocation]).
+  }
+  // [expr.new]/28: the deallocation function an exception from the initialization calls. A
+  // placement allocation function's matches its parameters after the first; a usual one's is
+  // the one a delete-expression would select ([expr.delete]), which takes the size as the global
+  // one does ([basic.stc.dynamic.deallocation]).
+  const EntityId allocator = as<ast::Call>(allocation)->function;
+  if (reuses_storage) {
+  } else if (placed) {
+    deallocation = member_release ? matching_member_deallocation(cls, allocator)
+                                  : matching_placement_deallocation(allocator, false);
+  } else if (member_release) {
+    const auto release = class_deallocation(cls, t, begin, /*required=*/false);
+    if (!*release) return fail;
+    deallocation = (*release)->function;
+    deallocation_sized = (*release)->sized;
+  } else {
     deallocation = w_->allocation_function(AllocationFunction::deallocate_sized).entity;
     q_->use_allocation_function(deallocation);
   }
   ExprInfo info{pointer, ValueCategory::prvalue, 0};
-  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placed, reuses_storage, deallocation}, begin,
-              end, info);
+  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placed, reuses_storage, deallocation_sized,
+                             deallocation},
+              begin, end, info);
 }
 
-auto Sema::delete_object(Ex e, u32 begin, u32 end) -> Ex {
+auto Sema::delete_object(Ex e, u32 begin, u32 end, bool global) -> Ex {
   Ex fail{NodeId::none, begin, end};
   if (!e.ok()) return fail;
   QualType v = builtin(Builtin::void_);
@@ -720,13 +841,25 @@ auto Sema::delete_object(Ex e, u32 begin, u32 end) -> Ex {
     diag(begin, Diag::not_supported, lex::Tk::kw_delete);
     return fail;
   }
+  // [expr.delete]/9: without a leading `::`, the usual deallocation function the class declares,
+  // or a base, before the global one ([class.free]).
+  Deallocation release;
+  if (types().is_class(t) && !global) {
+    const auto found = class_deallocation(types().class_of(t), t, begin);
+    if (found && !*found) return fail;
+    if (found) release = **found;
+  }
+  if (release.function == EntityId::none) {
+    release = {w_->allocation_function(AllocationFunction::deallocate_sized).entity, true};
+    q_->use_allocation_function(release.function);
+  }
   Ex pointer = rvalue(e);
   if (!pointer.ok()) return fail;
   Ex size = size_of(t, false, begin, begin);
-  EntityId f = w_->allocation_function(AllocationFunction::deallocate_sized).entity;
-  q_->use_allocation_function(f);
   ExprInfo info{v, ValueCategory::prvalue, 0};
-  return node(ast::DeleteObject{info, f, at(pointer, begin), at(size, begin), destructor}, begin, end, info);
+  return node(ast::DeleteObject{info, release.function, at(pointer, begin), release.sized ? at(size, begin) : Child{},
+                                destructor},
+              begin, end, info);
 }
 
 auto Sema::arithmetic_array_bound(Ex bound, bool clang_wide) -> bool {
@@ -3518,7 +3651,7 @@ auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at,
     return static_member(current_class, m->entity, m->type, begin, end);
   }
   if (!bases.empty()) {
-    if (w_->entities.rec(current_class).name == name) {
+    if (w_->entities.rec(current_class).has_class_tag(name)) {
       diag(begin, Diag::type_as_expression, name);
       return Ex{NodeId::none, begin, end};
     }

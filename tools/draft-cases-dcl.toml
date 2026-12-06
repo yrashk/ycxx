@@ -217,7 +217,6 @@ task<void> g3(int a, ...) {     // error: variable parameter list not allowed
 fingerprint = "9ee9efe8c639c46b"
 kind = "run"
 reason = "Declare the nothrow allocation overload, check the two yielded values, and observe the empty generator if frame allocation is attempted and fails."
-xfail = "missing coroutine frame builtins and co_yield syntax prevent building the generator (#318)"
 stdout = "1\n2\n"
 prepend = '''
 #include <cstdlib>

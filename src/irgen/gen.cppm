@@ -99,10 +99,9 @@ struct FunctionInput {
   // `__cxa_rethrow`), so a try block with a catch (...) handler is generated with landing pads
   // that reach it ([except.handle], #2184), in a noexcept function too.
   bool catches = false;
-  // With `catches`: the class types whose `type_info` a handler may name, unqualified and sorted
-  // (`catch (T&)`, `catch (const T&)`), and `std::terminate`, which a noexcept frame's exception
-  // that no handler takes calls (#2454, [except.spec]/5).
-  std::span<const ast::QualType> handler_classes{};
+  // With `catches`: the types whose `type_info` a handler may name, unqualified and sorted.
+  // A noexcept frame calls `std::terminate` when no handler matches ([except.spec]/5).
+  std::span<const ast::QualType> handler_types{};
   ast::EntityId terminate = ast::EntityId::none;
   bool exceptions_enabled = true;  // native lowering's language mode
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
@@ -719,6 +718,24 @@ class Gen {
     coroutine_.emplace();
     coroutine_->originals = slots_;
     const ValueId memory = full_expression([&] { return rvalue(part(ast::CoroutinePart::allocation)); });
+    const ast::QualType rt = facts_.return_type(fn_.decl.type);
+    // /10: when the allocation returns null, the coroutine returns at once with
+    // get_return_object_on_allocation_failure()'s result, before any frame object exists.
+    if (const At failure = part(ast::CoroutinePart::allocation_failure); failure.id != NodeId::none) {
+      const ir::BlockId failed = new_block(), allocated = new_block();
+      cond_br(pure(ir::Op::tobool, facts_.bool_type(), {memory}), edge(allocated), edge(failed));
+      enter(failed);
+      if (cls(rt) == TypeClass::void_) {
+        full_expression([&] { discard(failure); return 0; });
+        ret_(std::nullopt);
+      } else if (result_) {
+        full_expression([&] { initialize(*result_, failure, false); return 0; });
+        ret_(std::nullopt);
+      } else {
+        ret_(full_expression([&] { return rvalue(failure); }));
+      }
+      enter(allocated);
+    }
     // The frame's own objects: the copies (/13), which the body names instead of the parameters,
     // and the promise (/5).
     push_scope();
@@ -735,7 +752,6 @@ class Gen {
     drop_scope();
     // /7: get_return_object() initializes the result directly, or is kept for the conversion.
     push_scope();
-    const ast::QualType rt = facts_.return_type(fn_.decl.type);
     const At gro = part(ast::CoroutinePart::get_return_object);
     std::optional<ValueId> result;
     if (is<ast::LocalVar>(gro)) local_var(gro);
@@ -981,7 +997,6 @@ class Gen {
   // matches every exception. With no handler matching, the exception goes on, through the pads of
   // the objects between, to the enclosing try block's dispatch ([except.throw]/2), or leaves the
   // frame: it resumes unwinding, or in a noexcept frame calls std::terminate ([except.spec]/5).
-  // A handler names a class by reference or value, or is catch (...).
   void try_block(At a) {
     const auto block = get<ast::TryBlock>(a);
     const auto handlers = ast_.children(block.handlers);
@@ -989,11 +1004,15 @@ class Gen {
       const At handler_at = child(a, h);
       const auto handler = get<ast::Handler>(handler_at);
       if (handler.kind == ast::HandlerKind::catch_all) continue;
-      if (handler.kind != ast::HandlerKind::typed || cls(handler_object_type(handler.type)) != TypeClass::record)
-        unsupported(handler_at, "of a type other than a class object, class reference or catch (...)");
-      // The unit names the class's `type_info` (front's `certify_handlers`).
-      if (!std::ranges::binary_search(fn_.handler_classes, handler_class(handler.type)))
-        unsupported(handler_at, "of a class whose type information the unit cannot name");
+      if (handler.kind == ast::HandlerKind::typed) {
+        const bool class_object = cls(handler_object_type(handler.type)) == TypeClass::record;
+        // Nonclass handlers bind a value. Pointer references have different ABI rules.
+        if (!facts_.is_reference(handler.type) || class_object) {
+          if (std::ranges::binary_search(fn_.handler_types, handler_match_type(handler.type))) continue;
+          if (class_object) unsupported(handler_at, "of a class whose type information the unit cannot name");
+        }
+      }
+      unsupported(handler_at, "of a type without native handler support");
     }
     const ir::Ty caught_params[] = {ir::Ty::state(), ir::Ty::exn()};
     const ir::BlockId dispatch = b_.add_block(caught_params);
@@ -1014,7 +1033,7 @@ class Gen {
       const auto handler = get<ast::Handler>(handler_at);
       caught_all = handler.kind == ast::HandlerKind::catch_all;
       const ast::QualType object_type = caught_all ? void_type : handler_object_type(handler.type);
-      const std::uint64_t type[] = {word(caught_all ? void_type : handler_class(handler.type))};
+      const std::uint64_t type[] = {word(caught_all ? void_type : handler_match_type(handler.type))};
       const auto match = stateful(ir::Op::eh__match, matched, operands, type, caught_all ? ir::bit(ir::Flag::catch_all) : 0);
       if (!caught_all) {
         const ir::BlockId entered = new_block(), next = new_block();
@@ -1045,13 +1064,16 @@ class Gen {
   ast::QualType handler_object_type(ast::QualType type) {
     return facts_.is_reference(type) ? facts_.referee(type) : ty(type);
   }
-  // The type a class handler's `eh.match` names: its class, unqualified ([except.handle]/3).
-  ast::QualType handler_class(ast::QualType type) { return ast::without_cv(ty(handler_object_type(type))); }
+  // The type `eh.match` names, unqualified ([except.handle]/3).
+  ast::QualType handler_match_type(ast::QualType type) { return ast::without_cv(ty(handler_object_type(type))); }
   // A reference binds to the adjusted exception object `__cxa_begin_catch` returns. A class
   // parameter is initialized before that call activates the handler (Itanium EH ABI §2.5.3).
   void handle(At handler_at, const ast::Handler& handler, ValueId exception, ast::QualType object_type) {
     Position position(*this, handler_at.offset);
-    const ir::Ty object[] = {vty(facts_.pointer_to(object_type))};
+    // A pointer handler gets the adjusted pointer value itself. Other handlers get the
+    // adjusted object's address.
+    const bool pointer_value = cls(object_type) == TypeClass::pointer;
+    const ir::Ty object[] = {vty(pointer_value ? object_type : facts_.pointer_to(object_type))};
     const ValueId operands[] = {exception};
     push_scope();
     Ending active{};
@@ -1068,8 +1090,18 @@ class Gen {
       tries_.pop_back();
     }
     const auto begin = stateful(ir::Op::catch__begin, object, operands);
-    if (handler.parameter.id == NodeId::none && handler.kind == ast::HandlerKind::typed && handler.local < slots_.size())
-      slots_[handler.local] = Place{b_.result(begin, 1), object_type};
+    if (handler.parameter.id == NodeId::none && handler.kind == ast::HandlerKind::typed && handler.local < slots_.size()) {
+      const ValueId adjusted = b_.result(begin, 1);
+      if (facts_.is_reference(handler.type)) {
+        slots_[handler.local] = Place{adjusted, object_type};
+      } else {
+        const Place parameter = begin_object(object_type, ir::Init::indeterminate);
+        const ValueId value = pointer_value ? adjusted : load(Place{adjusted, object_type});
+        store(initializing_place(parameter), value);
+        start_lifetime(parameter);
+        slots_[handler.local] = parameter;
+      }
+    }
     stmt(child(handler_at, handler.body));
     pop_scope();
   }
@@ -3160,7 +3192,11 @@ class Gen {
     const auto operation = get<ast::AtomicCall>(a);
     const auto args = ast_.children(operation.args);
     std::array<ValueId, 6> values;
-    for (std::size_t i = 0; i < args.size(); ++i) values[i] = rvalue(child(a, args[i]));
+    // An OpenMP compound assignment retains the base-language operand order.
+    if (operation.rhs_before_address) values[1] = rvalue(child(a, args[1]));
+    for (std::size_t i = 0; i < args.size(); ++i) {
+      if (i != 1 || !operation.rhs_before_address) values[i] = rvalue(child(a, args[i]));
+    }
     const std::uint64_t order[]{operation.order};
     if (operation.op == ast::AtomicOp::fence) {
       stateful(ir::Op::fence, {}, {}, order);
@@ -4044,7 +4080,7 @@ class Gen {
       if (!n.placement && n.deallocation != ast::EntityId::none && recording()) {
         const At size = child(child(a, n.allocation), ast_.children(get<ast::Call>(child(a, n.allocation)).args).front());
         const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(child(a, n.allocation))))};
-        allocated.release(n.deallocation, args);
+        allocated.release(n.deallocation, std::span(args, n.deallocation_sized ? 2 : 1));
       } else if (placement_release && placement_args.size() > 1) {
         // The allocation's first argument is the size; the deallocation's is the storage.
         placement_args.front() = storage;
@@ -4180,7 +4216,10 @@ class Gen {
       // [expr.delete]/6: the destructor ends the object, then its storage is released.
       ast::QualType void_pointer = facts_.pointer_to(d.info.type);
       ValueId address = pure(ir::Op::ptr_cast, void_pointer, {object}, {word(ty(void_pointer))});
-      ValueId args[] = {address, rvalue(child(a, d.size))};
+      // A class's own `operator delete(void*)` takes the storage alone ([class.free]).
+      const bool sized = d.size.id != ast::NodeId::none;
+      ValueId sized_args[] = {address, sized ? rvalue(child(a, d.size)) : address};
+      const std::span<const ValueId> args(sized_args, sized ? 2 : 1);
       if (d.destructor != ast::EntityId::none) {
         // The storage is released even if the destructor throws ([expr.delete]/7).
         Obligation released(*this);

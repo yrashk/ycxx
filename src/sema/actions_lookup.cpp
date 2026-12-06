@@ -148,7 +148,8 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
             found && !found->ambiguous &&
             (found->nested_type == EntityId::none || found->enumerator != EntityId::none))
           return std::nullopt;
-      if (c.name == name && enclosing_class(current_class) != EntityId::none) return types().class_type(current_class);
+      if (c.has_class_tag(name) && enclosing_class(current_class) != EntityId::none)
+        return types().class_type(current_class);
       if (auto r = nested_member(current_class, name, true)) {
         if (!aliases && w_->entities.rec(r->first.entity).kind == EntityKind::type_alias) return std::nullopt;
         return r->first.type;
@@ -169,8 +170,8 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
       }
       // The injected-class-name is declared in the class's own scope ([class.pre]). A nested
       // class's is the only declaration of its name lookup reaches from here ([class.nest]).
-      if ((!prefix_bases.empty() || enclosing_class(current_class) != EntityId::none || c.templ != EntityId::none) &&
-          c.name == name)
+      if (c.has_class_tag(name) &&
+          (!prefix_bases.empty() || enclosing_class(current_class) != EntityId::none || c.templ != EntityId::none))
         return types().class_type(current_class);
       if (c.kind == EntityKind::class_) {
         const auto lookup = !prefix_bases.empty() ? ClassBodyLookup::class_prefix : ClassBodyLookup::unqualified;
@@ -266,7 +267,7 @@ auto Sema::enclosing_prefix_value(EntityId cls, NameId name, u32 begin, u32 end,
     diag(begin, is_type(m->kind) ? Diag::type_as_expression : Diag::member_without_object, name);
     return Ex{NodeId::none, begin, end};
   }
-  if (w_->entities.rec(cls).name == name) {
+  if (w_->entities.rec(cls).has_class_tag(name)) {
     diag(name_at, Diag::type_as_expression, name);
     return Ex{NodeId::none, begin, end};
   }
@@ -324,7 +325,7 @@ auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, s
         return;
       }
     }
-    if (c.kind == EntityKind::class_ && c.name == name && (!before_parameter || cls != naming)) {
+    if (c.kind == EntityKind::class_ && c.has_class_tag(name) && (!before_parameter || cls != naming)) {
       hits.push_back({types().class_type(cls), cls, cls, ast::Access::public_, true, path});
       return;
     }
@@ -3210,14 +3211,17 @@ auto Sema::element_default(const Element& e, bool value, bool replay, u32 begin,
   // any aggregate, whatever its class's other members are (#118).
   const bool class_member = e.default_member != EntityId::none && required_base == EntityId::none &&
                             types().is_class(types().innermost_array_element(e.type));
-  const bool fallback = !replay && required_base == EntityId::none && !class_member;
+  // The check at the declaration must see omitted reference defaults even when their runtime
+  // replay is unavailable. Otherwise an earlier unsupported default can hide a recursive one.
+  const bool checking_reference_default = types().is_reference(e.type) && q_->checking_default_member_initializer();
+  const bool fallback = !checking_reference_default && !replay && required_base == EntityId::none && !class_member;
   if (e.default_member != EntityId::none && (!fallback || e.init == ConstId::none)) {
     if (auto init = q_->replay_default_member(*this, e.default_member, required_base, fallback)) {
       if (*init == NodeId::none) return {NodeId::none, begin, end};
       if (fallback) return {*init, begin, end, {Types::unqualified(e.type), ValueCategory::prvalue, 0}};
       ExprInfo info{e.type, ValueCategory::prvalue, 0};
       // A named declaration in a template is also a newly supported replay.
-      if ((!replay_default_members_ || templated()) && required_base == EntityId::none &&
+      if (!checking_reference_default && (!replay_default_members_ || templated()) && required_base == EntityId::none &&
           !unevaluated && !constant_reference_context) {
         const Ex operand{*init, begin, end, info};
         // An aggregate's elements have no cleanup if a later one throws: the replayed default of

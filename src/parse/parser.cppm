@@ -813,6 +813,7 @@ public:
     bool anonymous_union_variable = false;
   };
   std::function<std::optional<LocalType>(u32)> define_class, define_enum;
+  bool in_typedef_linkage_class = false;
 
   // decl-specifier-seq ([dcl.spec.general]) with the simple-type-specifiers of [dcl.type.simple],
   // class names and elaborated-type-specifiers ([dcl.type.elab]), and the cv-qualifiers.
@@ -6075,7 +6076,8 @@ public:
       type = s_->types().add_cv(*t, sema::Types::cv(*type));
     }
     Ex result = bound ? s_->new_array(*type, *bound, literal_arithmetic_bound, args, braces.get(), begin, pos(), placement)
-                      : s_->new_object(*type, args, braces.get(), begin, pos(), placement);
+                      : s_->new_object(*type, args, braces.get(), begin, pos(), placement,
+                                       r_->tokens[begin_ + begin].kind == Tk::coloncolon);
     if (writing_constraint_atom_ && result.ok()) record_written_new(result, *type, bound, placement, args, braces.get());
     return result;
   }
@@ -6109,7 +6111,8 @@ public:
       bump();
     }
     Ex operand = cast_expression();
-    Ex result = array ? s_->delete_array(operand, begin, pos()) : s_->delete_object(operand, begin, pos());
+    Ex result = array ? s_->delete_array(operand, begin, pos())
+                      : s_->delete_object(operand, begin, pos(), r_->tokens[begin_ + begin].kind == Tk::coloncolon);
     if (writing_constraint_atom_ && result.ok()) {
       const auto written = written_atom(operand);
       if (written != ConstId::none) {
@@ -7019,7 +7022,7 @@ public:
         }
         return s_->name_expr(*n, begin, pos(), is(Tk::l_paren));
       }
-      if (allocation_operator_ahead()) return allocation_function_id(begin);
+      if (allocation_operator_ahead()) return allocation_function_id(begin, /*unqualified=*/true);
       [[fallthrough]];
     case Tk::tilde:
     case Tk::kw_typeid:
@@ -7037,10 +7040,12 @@ public:
       return {NodeId::none, begin, begin};
     }
   }
-  Ex allocation_function_id(u32 begin) {
+  // `operator new` and the like after `::` (`unqualified` false), which names the global
+  // functions, or alone, which unqualified lookup finds, in a class scope first.
+  Ex allocation_function_id(u32 begin, bool unqualified = false) {
     bump();  // operator
     const auto name = allocation_operator_name();
-    return s_->allocation_name_expr(name, begin, pos());
+    return s_->allocation_name_expr(name, begin, pos(), unqualified, is(Tk::l_paren));
   }
 
   static bool simple_type_keyword(Tk k) {
@@ -7711,6 +7716,10 @@ public:
     };
     if (expansion_body_ != ExpansionBody::none) {
       s_->diag(spec.begin, Diag::expansion_entity_unsupported);
+      return fail();
+    }
+    if (in_typedef_linkage_class) {
+      s_->diag(spec.begin, Diag::typedef_linkage_class_lambda);
       return fail();
     }
     // lambda-capture ([expr.prim.lambda.capture]): a capture-default, then captures.
@@ -8931,6 +8940,7 @@ public:
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  bool openmp_atomic_hint(u32 begin, std::span<const pp::OpenMpToken> tokens);
   Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.

@@ -1,6 +1,5 @@
 // [expr.delete]. Global qualification bypasses class deallocation lookup,
 // even when the class's destroying deallocation function is inaccessible.
-// XFAIL: ycxx does not support class destroying deallocation (#293).
 #include <new>
 
 int destructions;
