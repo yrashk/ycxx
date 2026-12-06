@@ -189,6 +189,10 @@ def check_wire_output_terminal(ycxx, scope, env, report):
     help_line = next(line for line in report.splitlines() if line.startswith('help: '))
     browser = Tui(str(ycxx), scope, colored_env, size=(39, 340), command=['build', 'app', '--trace-engine=interactive'])
 
+    def generator_has_failed(out):
+        tree = [row.partition('│')[0] for row in Tui.frame_of(out)]
+        return any('ExternalAction(wire) failed' in row for row in plain_lines(tree))
+
     def output_is_visible(out):
         pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
         return ('ExternalAction' in [line.strip() for line in plain_lines(pane)]
@@ -198,7 +202,7 @@ def check_wire_output_terminal(ycxx, scope, env, report):
                 and any('\x1b[1;31m' in row and '^~~~~~~~' in row for row in pane))
 
     try:
-        assert browser.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        assert browser.read_until(generator_has_failed, timeout=15), plain_lines(browser.last_frame())
         browser.send(b'x')
         assert browser.read_until(output_is_visible, timeout=15), plain_lines(browser.last_frame())
     finally:
