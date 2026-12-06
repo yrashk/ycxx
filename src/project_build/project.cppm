@@ -45,6 +45,7 @@ struct ProjectReport {
   bool outputs_published = false;
   std::string preview = {};
   std::vector<std::size_t> tool_stderr_entries = {};
+  std::vector<pipeline::Message> link_diagnostics = {};
 };
 
 std::expected<PlanInspection, std::string> inspect_built_project(
@@ -462,6 +463,7 @@ struct Demand {
   bool prepare = false;
   std::vector<std::uint8_t> image;
   std::vector<std::string> errors;
+  std::vector<pipeline::Message> link_diagnostics;
   std::string link_report;
 };
 
@@ -687,10 +689,14 @@ struct WorkspaceBuild {
     const auto& native = co_await cx.fetch<pipeline::Build>(prepared->request);
     if (native.linked) {
       demand.image = native.linked->image;
-      demand.errors = native.linked->errors;
-      if (demand.image.empty()) demand.link_report = pipeline::Link::errors(*native.linked);
+      if (demand.image.empty()) {
+        for (const std::string& text : native.linked->errors)
+          demand.link_diagnostics.push_back({.offset = std::nullopt, .text = text, .where = {}});
+        demand.link_diagnostics.append_range(native.linked->diagnostics);
+        demand.link_report = pipeline::Link::errors(*native.linked);
+      }
     }
-    if (demand.image.empty() && demand.errors.empty()) {
+    if (demand.image.empty() && demand.link_diagnostics.empty()) {
       std::string errors = pipeline::Build::errors(native);
       if (!errors.empty()) demand.errors.push_back(std::move(errors));
     }
@@ -2851,7 +2857,9 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         if (!publish(before, [] {})) break;
         report.status = 1;
         report.diagnostics.append_range(std::move(demand->errors));
-        if (report.diagnostics.empty()) report.diagnostics.push_back("build produced no executable");
+        report.link_diagnostics = std::move(demand->link_diagnostics);
+        if (report.diagnostics.empty() && report.link_diagnostics.empty())
+          report.diagnostics.push_back("build produced no executable");
         return report;
       }
       phase(BuildPhase::publishing);

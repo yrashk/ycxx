@@ -811,6 +811,12 @@ def check_cached_link_diagnostic(ycxx):
             report = f'ycxx: error: {first}\nycxx: error: {second}\n'
             assert link['errors'] == report, link
 
+            terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+            styled = [f'ycxx: \x1b[1;31merror\x1b[0m: {message}'.encode() for message in (first, second)]
+            status, stdout, stderr = terminal_build(ycxx, scope, terminal_env, *args)
+            assert status == 1 and not stdout, (status, stdout, stderr)
+            assert [row for row in stderr.splitlines() if row in styled] == styled, stderr
+
             reused, events = traced_build(ycxx, scope, env, 'unchanged native link stays failed', *args, succeeds=False)
             [workspace_event] = [event for event in events if event.get('error_here')]
             assert workspace_event['kind'] == 'WorkspaceBuild' and workspace_event['outcome'] == 'reused', workspace_event
@@ -836,6 +842,11 @@ def check_cached_link_diagnostic(ycxx):
                 status, cooked = browser.wait()
                 os.close(browser.fd)
             assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            other.write_text('int alpha() { return 6; }\nint beta() { return 7; }\n')
+            status, stdout, stderr = terminal_build(ycxx, scope, terminal_env, *args)
+            assert status == 1 and not stdout, (status, stdout, stderr)
+            assert [row for row in stderr.splitlines() if row in styled] == styled, stderr
 
             other.write_text('int unrelated() { return 5; }\n')
             output = f'.ycxx/targets/{triple}/out/app'

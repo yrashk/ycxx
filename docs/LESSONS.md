@@ -3854,3 +3854,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: keep the shared linker report on the failed workspace result. Let the trace select the
     original linker when it ran and the reused workspace when it is the only event present.
   - Learned on #2890.
+
+- **Carry individual linker diagnostics through project results.** Flattening them into the
+  build's text entries loses the terminal's severity styling and the roles of notes and repairs.
+  - Do: pass the shared records through the daemon and render them in the client. Preserve the
+    order and boundaries of the existing JSON entries, and keep tool output in its text stream.
+  - Learned on #2900.
