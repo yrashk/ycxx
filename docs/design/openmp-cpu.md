@@ -458,3 +458,17 @@ parallel exit uses the same rule.
 [Task construct](https://www.openmp.org/spec-html/6.1/openmpse121.html) ·
 [Task scheduling](https://www.openmp.org/spec-html/6.1/openmpse133.html) ·
 [Taskwait](https://www.openmp.org/spec-html/6.1/openmpse148.html)
+
+## Canonical loop unrolling
+
+[#2836](https://github.com/yrashk/ycxx/issues/2836) supports bare, full, and partial
+`unroll` for the canonical integer loop forms. Bare unroll uses the original sequential
+loop. Full unroll emits one body copy for each constant logical iteration. Partial unroll
+uses the stated factor or four by default. It produces an outer group loop with guarded
+body copies for the final group. Standalone transformed forms use an index declared in
+the loop initializer. The experimental expansion supports up to 1,024 copies per group.
+
+Worksharing can consume the groups produced by partial unroll. Its static schedule and
+chunk size apply to those groups. Each body still observes the index value of the original
+loop. Full and bare unroll produce no loop for a surrounding worksharing construct.
+[Unroll construct](https://www.openmp.org/spec-html/6.1/openmpse106.html)
