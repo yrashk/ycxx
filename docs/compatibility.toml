@@ -3660,3 +3660,17 @@ clang = "Accept remainder assignment in an atomic update."
 clang_observed = "Clang 23.1 with -fopenmp -fopenmp-version=61 accepts the remainder assignment."
 limits = "Clang-mode support for this extension requires a compare-and-exchange loop for a remainder update."
 evidence = ["tests/own/openmp/atomic-update.reject.cpp"]
+
+[[divergence]]
+id = "openmp-atomic-hint-bits"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§23.1 and 26.9.5, https://www.openmp.org/spec-html/6.1/openmpsu186.html, #2773"
+prior = "Atomic hints were unsupported."
+spec = "Accept standard synchronization hints and diagnose conflicting standard pairs or undefined bits."
+gcc = "Accept nonnegative constant hint values, including conflicting standard pairs and undefined bits."
+gcc_observed = "GCC 16.2 accepts 0x1024, 3 and 12 as atomic hints and rejects -1 and 1.0."
+clang = "Same as GCC."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 accepts 0x1024, 3 and 12 as atomic hints and rejects -1 and 1.0."
+limits = "The supported expressions consist of integer literals and named integral constants joined by addition or bitwise OR."
+evidence = ["tests/own/openmp/atomic-hint.run.cpp", "tests/own/openmp/atomic-hint.reject.cpp", "tests/5.0/atomic/test_atomic_num_hint.c (OpenMP VV)"]

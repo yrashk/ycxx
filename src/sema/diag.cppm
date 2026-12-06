@@ -97,6 +97,7 @@ enum class Diag : std::uint32_t {
   openmp_atomic_assignment [[=message{Severity::error, "expected a scalar assignment for OpenMP atomic read or write"}]],
   openmp_atomic_update [[=message{Severity::error, "expected a supported integral update expression for OpenMP atomic"}]],
   openmp_atomic_order [[=message{Severity::error, "the memory-order clause is invalid for this OpenMP atomic operation"}]],
+  openmp_atomic_hint [[=message{Severity::error, "expected one OpenMP atomic hint with a valid constant synchronization hint"}]],
   openmp_reduction [[=message{Severity::error, "the OpenMP reduction variable must be a mutable automatic 'int'"}]],
   openmp_context [[=message{Severity::error, "experimental OpenMP regions require an ordinary non-constexpr free function"}]],
   openmp_region [[=message{Severity::error, "this statement or expression is not supported inside an OpenMP structured block"}]],

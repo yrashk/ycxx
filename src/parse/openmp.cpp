@@ -277,15 +277,69 @@ Ex Parser::openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> c
   return s_->node(ast::OpenMpSingle{{builder.adopt(root), body.begin - begin}, rank, barrier}, begin, pos());
 }
 
+bool Parser::openmp_atomic_hint(u32 begin, std::span<const pp::OpenMpToken> tokens) {
+  using sema::Sema;
+  const auto operand = [&]() -> Ex {
+    if (tokens.empty()) return {};
+    const auto& token = tokens.front();
+    tokens = tokens.subspan(1);
+    if (token.kind == Tk::identifier)
+      return s_->promote(s_->name_expr(s_->ins().names.intern(token.spelling), begin, begin + 1));
+    if (token.kind != Tk::pp_number) return {};
+    lex::Literal literal;
+    literal.spelling = token.spelling;
+    lex::Tables names;
+    const auto kind = lex::classify_number(literal, names, [](u32, lex::LexDiag, u64, u64) {});
+    if (kind != Tk::int_lit || literal.bad || literal.ud_suffix != lex::no_name) return {};
+    return s_->integer_literal(literal, begin, begin + 1);
+  };
+  const auto sum = [&]() {
+    auto expression = operand();
+    while (expression.ok() && !tokens.empty() && tokens.front().kind == Tk::plus) {
+      tokens = tokens.subspan(1);
+      expression = s_->binary(Sema::BinOp::add, expression, operand(), begin);
+    }
+    return expression;
+  };
+  auto expression = sum();
+  while (expression.ok() && !tokens.empty() && tokens.front().kind == Tk::pipe) {
+    tokens = tokens.subspan(1);
+    expression = s_->binary(Sema::BinOp::bit_or, expression, sum(), begin);
+  }
+  if (!expression.ok() || !tokens.empty() || !s_->types().is_integral(expression.type())) return false;
+  const auto value = sema::Evaluator(*s_, questions()).evaluate(expression).value;
+  if (!value || !s_->ins().values.is<ast::VInt>(*value)) return false;
+  const auto bits = ast::int_bits(s_->ins(), *value);
+  if (bits.hi != 0) return false;
+  // The two pairs of mutually exclusive standard hints use bits 0–1 and 2–3.
+  return s_->compatibility() != ast::Compatibility::spec ||
+         (bits.lo <= 15 && (bits.lo & 3) != 3 && (bits.lo & 12) != 12);
+}
+
 Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
   using ir::MemOrder;
   enum class Form { read, write, update };
   std::optional<Form> form;
   std::optional<MemOrder> order;
+  bool hint_seen = false;
   bool valid = true;
-  for (const auto& token : clauses) {
-    const auto spelling = token.spelling;
+  while (!clauses.empty()) {
+    const auto spelling = clauses.front().spelling;
+    clauses = clauses.subspan(1);
     if (spelling == ",") continue;
+    if (spelling == "hint") {
+      const auto close = std::ranges::find(clauses, Tk::r_paren, &pp::OpenMpToken::kind);
+      const auto end = static_cast<std::size_t>(close - clauses.begin());
+      const auto before = s_->diag_count();
+      if (hint_seen || end < 2 || close == clauses.end() || clauses.front().kind != Tk::l_paren ||
+          !openmp_atomic_hint(begin, clauses.subspan(1, end - 1))) {
+        if (!s_->has_error_since(before)) s_->diag(begin, Diag::openmp_atomic_hint);
+        return is(Tk::r_brace) || is(Tk::eof) ? s_->node(ast::ExprStmt{}, begin, pos()) : statement();
+      }
+      hint_seen = true;
+      clauses = clauses.subspan(end + 1);
+      continue;
+    }
     if (!form && spelling == "read") {
       form = Form::read;
       continue;

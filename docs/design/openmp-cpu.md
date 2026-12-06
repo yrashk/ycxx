@@ -287,6 +287,14 @@ mode diagnoses acquire and acquire-release ordering on these updates.
 [Atomic structured blocks](https://www.openmp.org/spec-html/6.1/openmpsu47.html) ·
 [OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
 
+The optional atomic `hint` accepts integer literals and named constants in expressions
+using addition and bitwise OR. Resolve the names and evaluate the expression using C++
+constant evaluation. Spec mode checks the standard hint bits and conflicting pairs.
+The GCC and Clang modes accept other nonnegative values as observed in the host tests.
+The native atomic operation has identical semantics for each accepted hint.
+[Hint clause](https://www.openmp.org/spec-html/6.1/openmpse144.html) ·
+[Synchronization hint type](https://www.openmp.org/spec-html/6.1/openmpsu186.html)
+
 ## Unbraced structured statements
 
 [#2755](https://github.com/yrashk/ycxx/issues/2755) accepts expression, iteration, and selection
