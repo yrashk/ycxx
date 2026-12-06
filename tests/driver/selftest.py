@@ -94,6 +94,20 @@ class NamedRuntimeChecks(unittest.TestCase):
         with self.assertRaisesRegex(kinds.Failed, 'exit status 2'):
             kinds.verify_run(test, Transcript(), 2, common + 'YCXX-CHECK aligned FAIL\n', host='linux-x86_64')
 
+    def test_exit_check_observes_termination_independently(self):
+        test = discover.Test('own/group.run.cpp', Path('own/group.run.cpp'), 'own', 'run', {
+            'CHECKS': ['matched terminates'], 'EXIT-CHECK': ['terminates'], 'EXIT': ['42'],
+        })
+        results = {}
+        printed = 'YCXX-CHECK matched PASS\n'
+        kinds.verify_run(test, Transcript(), 42, printed, results)
+        self.assertEqual(results, {'matched': 'PASS', 'terminates': 'PASS'})
+        with self.assertRaisesRegex(kinds.Failed, 'named checks failed: terminates'):
+            kinds.verify_run(test, Transcript(), 2, printed, results)
+        self.assertEqual(results, {'matched': 'PASS', 'terminates': 'FAIL'})
+        with self.assertRaisesRegex(kinds.Unresolved, 'repeated named check'):
+            kinds.verify_run(test, Transcript(), 42, printed + 'YCXX-CHECK terminates PASS\n')
+
 
 class Fixtures(unittest.TestCase):
     @classmethod

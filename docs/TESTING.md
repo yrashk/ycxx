@@ -256,6 +256,8 @@ or reject test with any warning marker must get warnings exactly at its warning 
   `CHECK-XFAIL: check-name ycxx@linux-x86_64 #123 reason` records an expected failure for
   one observation and keeps the other results. A missing or unexpectedly passing check
   still fails the test. Use an exit status of 1 when a named observation fails.
+  When termination is itself an observation, `EXIT-CHECK: check-name` uses the process
+  status for that declared name. The fixture emits its other results before terminating.
   Named checks without feature attribution count towards the overall case inventory.
   CI builds that inventory from the suite's `report.json` files. Use
   `tools/feature-map/feature-map measure --test-report report.json` to reuse a complete,

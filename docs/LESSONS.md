@@ -2074,6 +2074,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
+  returned a bitmask with bits at 256 and above. Those checks failed while the process
+  reported success. Named observations revealed an incorrect expectation on both compilers
+  and a separate copy defect on ycxx.
+  - Do: report each observation and use a nonzero exit status small enough to survive
+    process exit. Compare surprise failures on the oracle before treating them as compiler bugs.
+  - Learned on #2712.
+
+- **Compile shared fixtures from their original paths.** The int128 CTest copied its sources
+  to a temporary directory and lost their relative include of the runtime check helper.
+  - Do: keep objects and executables in the temporary directory and pass source paths
+    from the fixture directory.
+  - Learned on #2712.
+
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
   bug was silent: a class with virtual bases dropped its virtual bases' empty subobjects as a
   member, so a later `[[no_unique_address]] E` shared an address and nothing failed. The fix

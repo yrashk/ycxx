@@ -573,6 +573,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   incremental (format and hook). Fail-fast state, `--fast`, tiers, failed-first, duration
   sharding, affected-test hook. A smoke suite of each kind passes with Clang and GCC as the
   compiler under test; ycxx runs what `tests/features/ycxx.txt` lists.
+  Grouped runtime fixtures report named, host-aware results from one execution (#2712).
+  The feature inventory reads the same suite reports used by CI, including expected
+  failures for individual observations.
 - Incremental == cold (#19): ycxx's `.incr` side is a private resident daemon per test, with each
   request repeated (no engine cell may execute) and each edit costing no more than a fresh
   daemon; `tools/incr-fuzz` (random token edits, `-fsyntax-only`, delta-minimized `.incr`

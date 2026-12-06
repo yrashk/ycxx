@@ -20,7 +20,7 @@ SUITE_STAGE = {'draft': 'core', 'own': 'core', 'diff': 'wider', 'incremental': '
 NOT_SUITES = {'driver', 'features', 'bootstrap'}  # bootstrap: #4's toolchain smoke test, run by tools/build
 
 DIRECTIVE = re.compile(r'^\s*//\s*(REQUIRES|XFAIL|FLAGS|TIMEOUT|EXIT|STDOUT|CHECKS|STDOUT-CHECKS|PP-COMPARE|'
-                       r'PP-EXPECT|PP-MODULES|CHECK-XFAIL|'
+                       r'PP-EXPECT|PP-MODULES|CHECK-XFAIL|EXIT-CHECK|'
                        r'DRAFT-PART|DRAFT-UNIT|DRAFT-DIAGNOSTICS|ORACLE|DIFF|ACTION|MAIN|TIER|PEER|PEER-WITH|PARITY):(.*)$')
 PP_EXPECT = re.compile(r'^\s*//\s*PP-EXPECT:')
 # An expected error: `//! error` on its line, `//! error@+1` / `@-2` relative, `@12` absolute,
@@ -49,6 +49,8 @@ class Test:
     def check_groups(self, host=None):
         modes = [key for key in ('CHECKS', 'STDOUT-CHECKS') if key in self.directives]
         if not modes:
+            if 'EXIT-CHECK' in self.directives:
+                raise ValueError('EXIT-CHECK needs CHECKS')
             return ()
         if len(modes) != 1:
             raise ValueError('use CHECKS or STDOUT-CHECKS')
@@ -70,6 +72,11 @@ class Test:
                 groups.append((check, int(count) if separator else 1))
         if not names:
             raise ValueError('CHECKS requires unique lower-case names separated by spaces')
+        if 'EXIT-CHECK' in self.directives:
+            exits = self.directives['EXIT-CHECK']
+            if (modes[0] != 'CHECKS' or len(exits) != 1 or exits[0] not in names
+                    or (exits[0], 1) not in groups):
+                raise ValueError('EXIT-CHECK must name one applicable CHECKS result')
         return tuple(groups)
 
     def named_checks(self, host=None):

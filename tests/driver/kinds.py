@@ -541,6 +541,7 @@ def verify_run(test, tr, st, out, named_results=None, *, cut='ycxx', host=None):
     if test.named_checks():
         checks = test.named_checks(host or toolchain.HOST)
         xfails = check_xfails(test, cut, host)
+        exit_check = test.one('EXIT-CHECK')
         missing = []
         if 'STDOUT-CHECKS' in test.directives:
             wanted = stdout.splitlines(keepends=True) if stdout is not None else []
@@ -558,6 +559,9 @@ def verify_run(test, tr, st, out, named_results=None, *, cut='ycxx', host=None):
                 tr.note(f'YCXX-CHECK {name} {verdict}')
         else:
             results, ordinary = {}, []
+            if exit_check:
+                results[exit_check] = 'PASS' if st == want else 'FAIL'
+                tr.note(f'YCXX-CHECK {exit_check} {results[exit_check]}')
             for line in out.splitlines(keepends=True):
                 if not line.startswith('YCXX-CHECK '):
                     ordinary.append(line)
@@ -657,6 +661,7 @@ def check_xfails(test, cut, host=None):
     for value in test.directives.get('CHECK-XFAIL', ()):
         parts = value.split(maxsplit=2)
         if (len(parts) != 3 or 'CHECKS' not in test.directives or parts[0] not in checks
+                or parts[0] == test.one('EXIT-CHECK')
                 or not re.search(r'#\d+\b', parts[2])):
             raise Unresolved('CHECK-XFAIL needs a CHECKS name, compiler selector and issue')
         check, compiler, reason = parts
