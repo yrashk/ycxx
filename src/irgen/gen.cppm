@@ -3192,7 +3192,11 @@ class Gen {
     const auto operation = get<ast::AtomicCall>(a);
     const auto args = ast_.children(operation.args);
     std::array<ValueId, 6> values;
-    for (std::size_t i = 0; i < args.size(); ++i) values[i] = rvalue(child(a, args[i]));
+    // An OpenMP compound assignment retains the base-language operand order.
+    if (operation.rhs_before_address) values[1] = rvalue(child(a, args[1]));
+    for (std::size_t i = 0; i < args.size(); ++i) {
+      if (i != 1 || !operation.rhs_before_address) values[i] = rvalue(child(a, args[i]));
+    }
     const std::uint64_t order[]{operation.order};
     if (operation.op == ast::AtomicOp::fence) {
       stateful(ir::Op::fence, {}, {}, order);

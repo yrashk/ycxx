@@ -3265,6 +3265,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   destination and system error when intermediate I/O uses a temporary path. Emit the client-side
   diagnostic before closing the trace so it remains visible in the browser.
 
+- **Keep both inputs when reporting a duplicate definition.** Two selected archive members can
+  share a name. Use their input order to distinguish them and verify the name of each defining
+  object in the cold and reused linker reports.
+  - Learned on #2926.
+
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
   exit status, signal, or missing required output in the headline even when the tool prints its own
   message. Resolve a written generator's location against the manifest that produced the action so
@@ -3920,7 +3925,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   in the resulting libc fixture.
   - Learned on #1913.
 
-- **Keep both inputs when reporting a duplicate definition.** Two selected archive members can
-  share a name. Use their input order to distinguish them and verify the name of each defining
-  object in the cold and reused linker reports.
-  - Learned on #2926.
+- **Atomic updates inherit the operand sequencing of the C++ expression.** A compound
+  assignment evaluates its right operand before computing the object address. Keep that order
+  when lowering to an atomic read-modify-write and evaluate each written operand once.
+  - Learned on #2773.
+
+- **Older hint examples can use bit patterns outside the current OpenMP enumeration.** Check
+  both the advisory semantics and the allowed constant values. Keep the atomic operation
+  unchanged, diagnose invalid bit combinations in spec mode, and record the legacy cases
+  that reference compilers accept.
+  - Learned on #2773.

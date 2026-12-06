@@ -8,6 +8,14 @@ extern "C" {
 #define __YCXX_OMP_NOTHROW
 #endif
 
+typedef enum omp_sync_hint_t {
+    omp_sync_hint_none = 0x0,
+    omp_sync_hint_uncontended = 0x1,
+    omp_sync_hint_contended = 0x2,
+    omp_sync_hint_nonspeculative = 0x4,
+    omp_sync_hint_speculative = 0x8
+} omp_sync_hint_t;
+
 int omp_get_thread_num(void) __YCXX_OMP_NOTHROW;
 int omp_get_num_threads(void) __YCXX_OMP_NOTHROW;
 int omp_get_level(void) __YCXX_OMP_NOTHROW;
