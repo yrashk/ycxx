@@ -1,3 +1,5 @@
+// CHECKS: peer-f peer-d peer-d4 f2-a f3-a f4-a d2-a d4-a peer-make-d1 r-value
+#include "../coverage-checks.h"
 // [class.mem], [expr.call], [dcl.fct]: structs of one to four floats or four doubles (AAPCS64
 // homogeneous floating-point aggregates, passed and returned in v registers) by value across
 // objects, in both directions.
@@ -32,21 +34,32 @@ F3 main_make_f3(float base) { return {base, base * 2, base * 3}; }
 D4 main_make_d4(double base) { return {base, base + 1, base + 2, base + 3}; }
 D2 main_swap(D2 x) { return {x.b, x.a}; }
 
-int main() {
-  if (peer_f({1}, {1, 1}, {1, 1, 1}, {1, 1, 1, 1}) != 30) return 1;
-  if (peer_d({0.5}, {0.5, 0.5}, {0.5, 0.5, 0.5}) != 7) return 2;
-  if (peer_d4({1, 2, 3, 4}) != 30) return 3;
+using Coverage = ycxx_test::Checks<10>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("peer-f", (peer_f({1}, {1, 1}, {1, 1, 1}, {1, 1, 1, 1}) != 30) ? true : false);
+  checks.fail_if("peer-d", (peer_d({0.5}, {0.5, 0.5}, {0.5, 0.5, 0.5}) != 7) ? true : false);
+  checks.fail_if("peer-d4", (peer_d4({1, 2, 3, 4}) != 30) ? true : false);
   F2 f2 = peer_make_f2(1.5f, -2.5f);
-  if (f2.a != 1.5f || f2.b != -2.5f) return 4;
+  checks.fail_if("f2-a", (f2.a != 1.5f || f2.b != -2.5f) ? true : false);
   F3 f3 = peer_make_f3(0.5f);
-  if (f3.a != 0.5f || f3.b != 1.0f || f3.c != 1.5f) return 5;
+  checks.fail_if("f3-a", (f3.a != 0.5f || f3.b != 1.0f || f3.c != 1.5f) ? true : false);
   F4 f4 = peer_make_f4(2);
-  if (f4.a != 2 || f4.b != 3 || f4.c != 4 || f4.d != 5) return 6;
+  checks.fail_if("f4-a", (f4.a != 2 || f4.b != 3 || f4.c != 4 || f4.d != 5) ? true : false);
   D2 d2 = peer_make_d2(0.1, 0.2);
-  if (d2.a != 0.1 || d2.b != 0.2) return 7;
+  checks.fail_if("d2-a", (d2.a != 0.1 || d2.b != 0.2) ? true : false);
   D4 d4 = peer_make_d4(10);
-  if (d4.a != 10 || d4.b != 20 || d4.c != 30 || d4.d != 40) return 8;
-  if (peer_make_d1(-3.5).a != -3.5) return 9;
+  checks.fail_if("d4-a", (d4.a != 10 || d4.b != 20 || d4.c != 30 || d4.d != 40) ? true : false);
+  checks.fail_if("peer-make-d1", (peer_make_d1(-3.5).a != -3.5) ? true : false);
   int r = peer_calls_main();
-  return r == 0 ? 0 : 10 + r;
+  const int final_status = r == 0 ? 0 : 10 + r;
+  checks.check("r-value", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

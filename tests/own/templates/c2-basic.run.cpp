@@ -1,3 +1,6 @@
+// CHECKS: public-data-member initial-getter updated-getter character-specialization
+// CHECKS: long-specialization bool-specialization
+#include "../coverage-checks.h"
 // ζ c2 (#88): a class template at namespace scope with one type parameter, a data member of the
 // parameter's type and a member function defined in the class; Box<int> and Box<char> are
 // specializations initialized as aggregates ([temp.class], [temp.names], [temp.inst],
@@ -9,17 +12,26 @@ struct Box {
   T get() const { return v; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   Box<int> a{41};
-  if (a.v != 41) return 1;
-  if (a.get() != 41) return 2;
+  checks.fail_if("public-data-member", (a.v != 41) ? true : false);
+  checks.fail_if("initial-getter", (a.get() != 41) ? true : false);
   a.v = 7;
-  if (a.get() != 7) return 3;
+  checks.fail_if("updated-getter", (a.get() != 7) ? true : false);
   Box<char> c{'x'};
-  if (c.get() != 'x') return 4;
+  checks.fail_if("character-specialization", (c.get() != 'x') ? true : false);
   Box<long> l{-5L};
-  if (l.get() != -5L) return 5;
+  checks.fail_if("long-specialization", (l.get() != -5L) ? true : false);
   Box<bool> b{true};
-  if (!b.get()) return 6;
+  checks.fail_if("bool-specialization", (!b.get()) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

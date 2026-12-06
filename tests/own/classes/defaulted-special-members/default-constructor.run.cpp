@@ -1,3 +1,5 @@
+// CHECKS: global-a initialized-a p-a i-a h-q-0-v d-a placed-a some-1-b-1
+#include "../../coverage-checks.h"
 // #157 [class.default.ctor], [dcl.init.general]: a defaulted default constructor, which is not
 // user-provided: value-initialization zero-initializes first.
 // EXIT: 0
@@ -49,24 +51,35 @@ static_assert(zero.a == 0 && zero.b == 0);
 Plain global;
 Initialized initialized;
 
-int main() {
-  if (global.a != 0 || global.b[1] != 0) return 1;
-  if (initialized.a != 3 || initialized.p.v != 5) return 2;
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("global-a", (global.a != 0 || global.b[1] != 0) ? true : false);
+  checks.fail_if("initialized-a", (initialized.a != 3 || initialized.p.v != 5) ? true : false);
   Plain p = Plain();
   Plain q{};
-  if (p.a != 0 || p.b[0] != 0 || q.b[1] != 0) return 3;
+  checks.fail_if("p-a", (p.a != 0 || p.b[0] != 0 || q.b[1] != 0) ? true : false);
   made = 0;
   Initialized i{};
-  if (i.a != 3 || i.b != 0 || i.p.v != 5 || made != 1) return 4;
+  checks.fail_if("i-a", (i.a != 3 || i.b != 0 || i.p.v != 5 || made != 1) ? true : false);
   made = 0;
   Holder h;
-  if (h.q[0].v != 5 || h.q[1].v != 5 || made != 2) return 5;
+  checks.fail_if("h-q-0-v", (h.q[0].v != 5 || h.q[1].v != 5 || made != 2) ? true : false);
   Derived d = Derived();
-  if (d.a != 3 || d.c != 0 || d.b != 0) return 6;
+  checks.fail_if("d-a", (d.a != 3 || d.c != 0 || d.b != 0) ? true : false);
   long raw[2] = {-1, -1};
   Plain* placed = new (raw) Plain();
-  if (placed->a != 0 || placed->b[1] != 0) return 7;
+  checks.fail_if("placed-a", (placed->a != 0 || placed->b[1] != 0) ? true : false);
   Plain some[2];
   some[1] = Plain(8);
-  return some[1].b[1] == 8 ? 0 : 8;
+  const int final_status = some[1].b[1] == 8 ? 0 : 8;
+  checks.check("some-1-b-1", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

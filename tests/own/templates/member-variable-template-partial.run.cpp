@@ -1,3 +1,5 @@
+// CHECKS: s w-value read m-sum
+#include "../coverage-checks.h"
 // #1594, #2395: partial specializations of a static data member template declared in its class, in a
 // class and in a class template, chosen by partial ordering and instantiated with the class's
 // arguments bound ([temp.spec.partial.general]/1, [temp.spec.partial.member], [temp.mem]).
@@ -71,11 +73,22 @@ static_assert(D<int>::v<int> == 1 && D<int>::v<int*> == 2.5 && D<int>::v<char> =
 static_assert(D<long>::f<int&> == sizeof(long) && D<long>::f<int> == 0);
 static_assert(D<int>::g<long*> == 8 && D<int>::g<char*> == 0);
 
-int main() {
-  if (S<int>::pick<int>() != 10 || S<int>::pick<char>() != 20 || S<long>::pick<int, int>() != 10) return 1;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("s", (S<int>::pick<int>() != 10 || S<int>::pick<char>() != 20 || S<long>::pick<int, int>() != 10) ? true : false);
   int w = S<char>::w<int&>;
-  if (w != 1 + sizeof(int)) return 2;
-  if (read<int>() + read<long>() != 2 || read<char>() != 0) return 3;
+  checks.fail_if("w-value", (w != 1 + sizeof(int)) ? true : false);
+  checks.fail_if("read", (read<int>() + read<long>() != 2 || read<char>() != 0) ? true : false);
   M::counter<int*> += 1;
-  return M::sum() == 1 + 2 + 5 + 8 && U::counter<char*> == 7 ? 0 : 4;
+  const int final_status = M::sum() == 1 + 2 + 5 + 8 && U::counter<char*> == 7 ? 0 : 4;
+  checks.check("m-sum", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

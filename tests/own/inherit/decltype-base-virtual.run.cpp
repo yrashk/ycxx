@@ -1,6 +1,19 @@
 // A decltype-specifier as a base that is polymorphic ([class.derived.general], [class.virtual]), and
 // virtual functions and lambdas in the members of a class with such a base. (#1243, #1153, #338)
-// STDOUT: 1 24 31 8 102 4 6 9 16 44 21 3
+// STDOUT-CHECKS: inherited-virtual overridden-virtual additional-member selected-base fallback-base nested-dependent-base
+// STDOUT-CHECKS: lambda-dependent-member lambda-static-member lambda-base-selection lambda-base-dispatch own-base-lookup destruction-count
+// STDOUT: 1
+// STDOUT: 24
+// STDOUT: 31
+// STDOUT: 8
+// STDOUT: 102
+// STDOUT: 4
+// STDOUT: 6
+// STDOUT: 9
+// STDOUT: 16
+// STDOUT: 44
+// STDOUT: 21
+// STDOUT: 3
 // EXIT: 0
 extern "C" int printf(const char*, ...);
 
@@ -73,7 +86,7 @@ int main() {
   Lambdas<int> l;
   Own<int> w;
   static_assert(sizeof(Selected<char>) == 1 && Lambdas<char>::twice(4) == 8);
-  printf("%d %d %d %d %d %d %d %d %d %d %d", id(i), id(o), o.extra(), size(s), c.size(), size(n), l.twice(3), Lambdas<int>::count,
+  printf("%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n", id(i), id(o), o.extra(), size(s), c.size(), size(n), l.twice(3), Lambdas<int>::count,
          Lambdas<char>::pick()(3), id(l), w.made());
   destroyed = 0;
   {
@@ -81,5 +94,5 @@ int main() {
     Lambdas<short> ls;
     Inherits<char> ic;
   }
-  printf(" %d\n", destroyed);
+  printf("%d\n", destroyed);
 }

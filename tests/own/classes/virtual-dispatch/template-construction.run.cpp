@@ -1,3 +1,5 @@
+// CHECKS: order sum-107 sum-7 sum-107-2 sum-9
+#include "../../coverage-checks.h"
 // #1153 [class.cdtor], [class.base.init]: the table in force during construction and destruction
 // of class template specializations, their implicit special members, and members of their type.
 // EXIT: 0
@@ -34,18 +36,29 @@ template <class T> struct Wrap {
 
 int sum(Value<int>& v) { return v.sum(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   { Second<char> s; }
-  if (order != 1221) return 1;
+  checks.fail_if("order", (order != 1221) ? true : false);
   Plain p;
   p.b = 3;
-  if (sum(p) != 107) return 2;
+  checks.fail_if("sum-107", (sum(p) != 107) ? true : false);
   Value<int> sliced = p;
-  if (sum(sliced) != 7) return 3;
+  checks.fail_if("sum-7", (sum(sliced) != 7) ? true : false);
   Plain q = p;
-  if (sum(q) != 107) return 4;
+  checks.fail_if("sum-107-2", (sum(q) != 107) ? true : false);
   Wrap<int> w{};
   w.inner.b = 5;
   Wrap<int> copy = w;
-  return sum(copy.inner) == 9 && copy.n == 0 ? 0 : 5;
+  const int final_status = sum(copy.inner) == 9 && copy.n == 0 ? 0 : 5;
+  checks.check("sum-9", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

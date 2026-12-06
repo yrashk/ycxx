@@ -1,3 +1,6 @@
+// CHECKS: record-42 record-42-2 inferred-value named-value folded-value prvalue-return
+// CHECKS: braced-return by-value-42 by-value-9 constant-context-value
+#include "../../coverage-checks.h"
 // [class.mem.general], [dcl.init.aggr]: defaults see the complete class in every destination.
 constexpr int seed = 5;
 
@@ -16,11 +19,27 @@ Record prvalue_return() { return Record{}; }
 Record braced_return() { return {}; }
 int by_value(Record record) { return record.value; }
 
-int main() {
+using Coverage = ycxx_test::Checks<10>;
+
+static int exercise(Coverage& checks) {
   auto inferred = Record{};
   Record named{};
-  return Record{}.value != 42 || Record().value != 42 || inferred.value != 42 ||
-         named.value != 42 || folded.value != 42 || prvalue_return().value != 42 ||
-         braced_return().value != 42 || by_value({}) != 42 || by_value({9}) != 9 ||
-         constant_context.value != 13;
+  checks.fail_if("record-42", bool(Record{}.value != 42));
+  checks.fail_if("record-42-2", bool(Record().value != 42));
+  checks.fail_if("inferred-value", bool(inferred.value != 42));
+  checks.fail_if("named-value", bool(named.value != 42));
+  checks.fail_if("folded-value", bool(folded.value != 42));
+  checks.fail_if("prvalue-return", bool(prvalue_return().value != 42));
+  checks.fail_if("braced-return", bool(braced_return().value != 42));
+  checks.fail_if("by-value-42", bool(by_value({}) != 42));
+  checks.fail_if("by-value-9", bool(by_value({9}) != 9));
+  checks.fail_if("constant-context-value", bool(constant_context.value != 13));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

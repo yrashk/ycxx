@@ -1,3 +1,5 @@
+// CHECKS: pick-101 pick-102 pick-104 pick-100
+#include "../coverage-checks.h"
 // #1417 [basic.scope.scope], [over.load], [class.mem.general]: member function declarations
 // that differ only in their trailing requires-clauses do not correspond, so they declare
 // distinct overloads in the same class; each is defined and each is reachable.
@@ -13,10 +15,19 @@ struct Pick {
   int f(int x) requires (!One<T> && !Two<T> && !Four<T>) { return x; }
 };
 
-int main() {
-  if (Pick<char>{}.f(100) != 101) return 1;
-  if (Pick<short>{}.f(100) != 102) return 2;
-  if (Pick<int>{}.f(100) != 104) return 3;
-  if (Pick<double>{}.f(100) != 100) return 4;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("pick-101", (Pick<char>{}.f(100) != 101) ? true : false);
+  checks.fail_if("pick-102", (Pick<short>{}.f(100) != 102) ? true : false);
+  checks.fail_if("pick-104", (Pick<int>{}.f(100) != 104) ? true : false);
+  checks.fail_if("pick-100", (Pick<double>{}.f(100) != 100) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

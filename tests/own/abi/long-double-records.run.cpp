@@ -1,3 +1,5 @@
+// CHECKS: peer-s1 peer-a1 peer-eb peer-dur m1-x m2-d peer-u1 peer-u2 peer-u3 peer-u6 peer-many
+#include "../coverage-checks.h"
 // #1910: classes holding a long double, by value across objects of ycxx and Clang, both ways.
 // On x86-64 Linux (AMD64 psABI §3.2.3) a long double is X87 then X87UP: a record of one alone
 // (`S1`, `A1`, `EB`, `Dur`, `U6`) passes in memory and returns in ST0; one merged with another
@@ -50,31 +52,39 @@ long double main_many(S1 a, S1 b, S1 c, S1 d, S1 e, S1 f, S1 g, S1 h, S1 i, long
   return a.x + 2 * b.x + 3 * c.x + 4 * d.x + 5 * e.x + 6 * f.x + 7 * g.x + 8 * h.x + 9 * i.x + 10 * j + 11 * k;
 }
 
-int main() {
-  if (peer_s1({1.5L}, 0.25L).x != 3.25L) return 1;
-  if (peer_a1({{2.5L}}).x[0] != 3.5L) return 2;
+using Coverage = ycxx_test::Checks<11>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("peer-s1", (peer_s1({1.5L}, 0.25L).x != 3.25L) ? true : false);
+  checks.fail_if("peer-a1", (peer_a1({{2.5L}}).x[0] != 3.5L) ? true : false);
   EB eb;
   eb.x = 0.5L;
-  if (peer_eb(2, eb).x != 2.5L) return 3;
-  if (peer_dur(Dur<long double>(5), Dur<long double>(0.75L)).count() != 4.25L) return 4;
+  checks.fail_if("peer-eb", (peer_eb(2, eb).x != 2.5L) ? true : false);
+  checks.fail_if("peer-dur", (peer_dur(Dur<long double>(5), Dur<long double>(0.75L)).count() != 4.25L) ? true : false);
   const M1 m1 = peer_m1({1.5L, 2});
-  if (m1.x != 3.5L || m1.i != 3) return 5;
+  checks.fail_if("m1-x", (m1.x != 3.5L || m1.i != 3) ? true : false);
   const M2 m2 = peer_m2({0.5, 1.25L});
-  if (m2.d != 1.5 || m2.x != 5) return 6;
+  checks.fail_if("m2-d", (m2.d != 1.5 || m2.x != 5) ? true : false);
   U1 u1;
   u1.x = 0.5L;
-  if (peer_u1(u1).x != 1.5L) return 7;
+  checks.fail_if("peer-u1", (peer_u1(u1).x != 1.5L) ? true : false);
   U2 u2;
   u2.x = 0.5L;
-  if (peer_u2(u2).x != 2.5L) return 8;
+  checks.fail_if("peer-u2", (peer_u2(u2).x != 2.5L) ? true : false);
   U3 u3;
   u3.x = 0.5L;
-  if (peer_u3(u3).x != 3.5L) return 9;
-  if (peer_u6({0.5L}).x != 6.5L) return 10;
-  if (peer_many({1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, {9}, 10, 11) != 1 + 4 + 9 + 16 + 25 + 36 + 49 + 64 + 81 + 100 + 121)
-    return 11;
+  checks.fail_if("peer-u3", (peer_u3(u3).x != 3.5L) ? true : false);
+  checks.fail_if("peer-u6", (peer_u6({0.5L}).x != 6.5L) ? true : false);
+  checks.fail_if("peer-many", (peer_many({1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, {9}, 10, 11) != 1 + 4 + 9 + 16 + 25 + 36 + 49 + 64 + 81 + 100 + 121) ? true : false);
   // A discarded record result still leaves ST0 on x86-64.
   for (int i = 0; i < 20; ++i) peer_s1({1}, 1);
   if (const int r = peer_calls_back()) return 20 + r;
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: f-result h-result
+#include "../coverage-checks.h"
 // A lambda in a constraint-expression (#338): its closure type belongs to the satisfaction that
 // is checked, and its call's deduction decides it ([temp.constr.atomic], [expr.prim.req.simple]).
 template <class>
@@ -42,10 +44,19 @@ template <IsO T>
 constexpr int h(T) { return 5; }
 template <class T>
 constexpr int h(T) { return 6; }
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   int x = 0;
   char c = 0;
-  if (f(x) != 1 || f(&x) != 2 || g(x) != 3 || g(c) != 4) return 1;
-  if (h(O<int>()) != 5 || h(x) != 6) return 2;
+  checks.fail_if("f-result", (f(x) != 1 || f(&x) != 2 || g(x) != 3 || g(c) != 4) ? true : false);
+  checks.fail_if("h-result", (h(O<int>()) != 5 || h(x) != 6) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

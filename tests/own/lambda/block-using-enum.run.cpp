@@ -1,3 +1,5 @@
+// CHECKS: add add-shades
+#include "../coverage-checks.h"
 // Generic lambda specializations see block-scope enumerators at their definition. [enum.udecl] (#1744)
 // EXIT: 0
 namespace palette {
@@ -26,7 +28,18 @@ auto make_adder() {
 }
 
 static_assert(add_shades(1) == 33);
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   auto add = make_adder();
-  return add(2) != 9 || add_shades(3) != 37;
+  checks.fail_if("add", bool(add(2) != 9));
+  checks.fail_if("add-shades", bool(add_shades(3) != 37));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

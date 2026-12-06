@@ -1,3 +1,5 @@
+// CHECKS: r-value r-value-2 r-value-3
+#include "../coverage-checks.h"
 // #337 (ι): a goto out of blocks destroys the automatic objects of the blocks left, in reverse
 // order of construction ([stmt.dcl]/2, [stmt.jump.general]/2); objects of blocks not left survive.
 // EXIT: 0
@@ -64,12 +66,21 @@ after:
   return 0;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   int r = out_of_nested();
-  if (r) return r;
+  checks.fail_if("r-value", (r) ? true : false);
   r = partial();
-  if (r) return r;
+  checks.fail_if("r-value-2", (r) ? true : false);
   r = from_loop();
-  if (r) return r;
+  checks.fail_if("r-value-3", (r) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

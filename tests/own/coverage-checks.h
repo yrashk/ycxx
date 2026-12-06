@@ -48,6 +48,11 @@ template <unsigned Capacity> struct Checks {
         return failed;
     }
 
+    // The same exercise can run in a static_assert without a runtime recorder.
+    static constexpr bool fail_if(Checks* checks, const char* name, bool failed) noexcept {
+        return checks ? checks->fail_if(name, failed) : failed;
+    }
+
     void report() const noexcept {
         for (unsigned i = 0; i != count; ++i)
             report_check(results[i].name, results[i].passed);

@@ -1,3 +1,6 @@
+// CHECKS: s-flags-b s-setf s-flags s-is-hex unsigned-s-5 s-flags-b-2 s-flags-b-3 unsigned-s-5-2
+// CHECKS: s-rdstate f-value unsigned-f b-destroyed
+#include "../coverage-checks.h"
 // #1178, [class.friend]/6-7, [bitmask.types], [over.unary], [over.assign], [basic.lookup.argdep]/3:
 // the ios_base shape. The class is an associated entity of its member enumerations.
 // EXIT: 0
@@ -70,28 +73,39 @@ constexpr unsigned folded() {
 static_assert(folded() == 12);
 static_assert((~B::badbit & (B::badbit | B::failbit)) == B::failbit);
 
-int main() {
+using Coverage = ycxx_test::Checks<12>;
+
+static int exercise(Coverage& checks) {
     {
         io::stream s;
-        if (s.flags() != B::dec) return 1;
-        if (s.setf(B::boolalpha) != B::dec) return 2;
-        if (s.flags() != (B::boolalpha | B::dec)) return 3;
+        checks.fail_if("s-flags-b", (s.flags() != B::dec) ? true : false);
+        checks.fail_if("s-setf", (s.setf(B::boolalpha) != B::dec) ? true : false);
+        checks.fail_if("s-flags", (s.flags() != (B::boolalpha | B::dec)) ? true : false);
         s.setf(B::hex, B::basefield);
-        if (!s.is_hex()) return 4;
-        if (unsigned(s.flags()) != 5) return 5;
+        checks.fail_if("s-is-hex", (!s.is_hex()) ? true : false);
+        checks.fail_if("unsigned-s-5", (unsigned(s.flags()) != 5) ? true : false);
         s.unsetf(B::hex);
-        if (s.flags() != B::boolalpha) return 6;
+        checks.fail_if("s-flags-b-2", (s.flags() != B::boolalpha) ? true : false);
         s.toggle(io::stream::oct | io::stream::boolalpha);
-        if (s.flags() != B::oct) return 7;
+        checks.fail_if("s-flags-b-3", (s.flags() != B::oct) ? true : false);
         s.setstate(B::badbit);
         s.setstate(B::failbit);
-        if (unsigned(s.rdstate()) != 5) return 8;
+        checks.fail_if("unsigned-s-5-2", (unsigned(s.rdstate()) != 5) ? true : false);
         s.unset(B::badbit);
-        if (s.rdstate() != B::failbit) return 9;
+        checks.fail_if("s-rdstate", (s.rdstate() != B::failbit) ? true : false);
         B::fmtflags f = B::dec;
-        if (&(f |= B::hex) != &f) return 10;
+        checks.fail_if("f-value", (&(f |= B::hex) != &f) ? true : false);
         ((f |= B::oct) &= ~B::dec) ^= B::boolalpha;
-        if (unsigned(f) != 13) return 11;
+        checks.fail_if("unsigned-f", (unsigned(f) != 13) ? true : false);
     }
-    return B::destroyed == 11 ? 0 : 12;
+    const int final_status = B::destroyed == 11 ? 0 : 12;
+    checks.check("b-destroyed", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

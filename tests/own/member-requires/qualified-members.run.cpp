@@ -1,3 +1,5 @@
+// CHECKS: wi-get cwi-get nc-get wi-ref q-4 nc-ref q-5
+#include "../coverage-checks.h"
 // #1417 [class.mem.general], [dcl.decl.general], [over.match.viable], [over.match.funcs]:
 // const-qualified and ref-qualified member functions with trailing requires-clauses; the
 // requires-clause follows the cv- and ref-qualifiers, and an unsatisfied overload is skipped
@@ -14,16 +16,25 @@ struct Q {
   int ref() const & { return 5; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   Q<int> wi;
   Q<char> nc;
   const Q<int> cwi{};
-  if (wi.get() != 1) return 1;    // only the const overload is viable
-  if (cwi.get() != 1) return 2;
-  if (nc.get() != 2) return 3;
-  if (wi.ref() != 3) return 4;
-  if (Q<int>{}.ref() != 4) return 5;
-  if (nc.ref() != 5) return 6;    // & and && are unsatisfied for char
-  if (Q<char>{}.ref() != 5) return 7;
+  checks.fail_if("wi-get", (wi.get() != 1) ? true : false);    // only the const overload is viable
+  checks.fail_if("cwi-get", (cwi.get() != 1) ? true : false);
+  checks.fail_if("nc-get", (nc.get() != 2) ? true : false);
+  checks.fail_if("wi-ref", (wi.ref() != 3) ? true : false);
+  checks.fail_if("q-4", (Q<int>{}.ref() != 4) ? true : false);
+  checks.fail_if("nc-ref", (nc.ref() != 5) ? true : false);    // & and && are unsatisfied for char
+  checks.fail_if("q-5", (Q<char>{}.ref() != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

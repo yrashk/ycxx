@@ -1,3 +1,6 @@
+// CHECKS: x-value point-y cx loads-1 first pair-second loads-2 pair-first geo-xvalue-gets c0 c1
+// CHECKS: target doubled sum box-twice total-10 total-34 total-32
+#include "../coverage-checks.h"
 // #285. Tuple-like structured bindings ([dcl.struct.bind]/4): std::tuple_size<E> selects the
 // protocol, a member get template is preferred to argument-dependent lookup of get, the
 // hidden variable is an lvalue only when it is an lvalue reference, each binding is a
@@ -93,49 +96,51 @@ template <class T> struct Box {
   }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<18>;
+
+static int exercise(Coverage& checks) {
   geo::Point point{1, 2, 3};
   auto& [x, y, z] = point;
   static_assert(same<decltype(x), int>);
-  if (&x != &point.x || &y != &point.y || &z != &point.z) return 1;
+  checks.fail_if("x-value", (&x != &point.x || &y != &point.y || &z != &point.z) ? true : false);
   y = 20;
-  if (point.y != 20) return 2;
+  checks.fail_if("point-y", (point.y != 20) ? true : false);
   auto [cx, cy, cz] = point;  // the hidden copy is an xvalue: get() &&
   cz = 30;
-  if (cx != 1 || cy != 20 || cz != 30 || point.z != 3) return 3;
+  checks.fail_if("cx", (cx != 1 || cy != 20 || cz != 30 || point.z != 3) ? true : false);
 
   geo::Pair pair{4, 5};
   auto& [first, second] = load(pair);
   static_assert(same<decltype(first), int> && same<decltype(second), long>);
-  if (loads != 1 || geo::lvalue_gets != 2 || geo::xvalue_gets != 0) return 4;
-  if (&first != &pair.first || &second != &pair.second) return 5;
+  checks.fail_if("loads-1", (loads != 1 || geo::lvalue_gets != 2 || geo::xvalue_gets != 0) ? true : false);
+  checks.fail_if("first", (&first != &pair.first || &second != &pair.second) ? true : false);
   second = 50;
-  if (pair.second != 50) return 6;
+  checks.fail_if("pair-second", (pair.second != 50) ? true : false);
   auto [copy_first, copy_second] = load(pair);
-  if (loads != 2 || geo::lvalue_gets != 2 || geo::xvalue_gets != 2) return 7;
+  checks.fail_if("loads-2", (loads != 2 || geo::lvalue_gets != 2 || geo::xvalue_gets != 2) ? true : false);
   copy_first = 40;
-  if (pair.first != 4 || copy_second != 50) return 8;
+  checks.fail_if("pair-first", (pair.first != 4 || copy_second != 50) ? true : false);
   auto&& [moved_first, moved_second] = geo::Pair{6, 7};
-  if (geo::xvalue_gets != 4 || moved_first != 6 || moved_second != 7) return 9;
+  checks.fail_if("geo-xvalue-gets", (geo::xvalue_gets != 4 || moved_first != 6 || moved_second != 7) ? true : false);
 
   auto [c0, c1] = geo::Counter{10};
   static_assert(same<decltype(c0), int>);
-  if (c0 != 10 || c1 != 11) return 10;
+  checks.fail_if("c0", (c0 != 10 || c1 != 11) ? true : false);
   c1 = 12;
-  if (c1 != 12) return 11;
+  checks.fail_if("c1", (c1 != 12) ? true : false);
 
   int target = 13;
   auto [ref] = geo::Refs{&target};
   static_assert(same<decltype(ref), int&>);
   ref = 14;
-  if (target != 14) return 12;
+  checks.fail_if("target", (target != 14) ? true : false);
 
   auto [doubled] = geo::Holder{8};
-  if (doubled != 16) return 13;
+  checks.fail_if("doubled", (doubled != 16) ? true : false);
 
-  if (sum(geo::Pair{20, 22}) != 42) return 14;
+  checks.fail_if("sum", (sum(geo::Pair{20, 22}) != 42) ? true : false);
   Box<geo::Pair> box{{3, 4}};
-  if (box.twice() != 14 || box.held.first != 6 || box.held.second != 8) return 15;
+  checks.fail_if("box-twice", (box.twice() != 14 || box.held.first != 6 || box.held.second != 8) ? true : false);
 
   geo::Pair pairs[] = {{1, 2}, {3, 4}};
   long total = 0;
@@ -143,10 +148,18 @@ int main() {
     value += key;
     total += value;
   }
-  if (total != 10 || pairs[1].second != 7) return 16;
+  checks.fail_if("total-10", (total != 10 || pairs[1].second != 7) ? true : false);
   for (auto [key, value] : pairs) total += key * value;
-  if (total != 34) return 17;
+  checks.fail_if("total-34", (total != 34) ? true : false);
   int rows[2][2] = {{1, 2}, {3, 4}};
   for (auto [left, right] : rows) total += left - right;
-  if (total != 32) return 18;
+  checks.fail_if("total-32", (total != 32) ? true : false);
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
