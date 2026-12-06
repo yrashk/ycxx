@@ -442,6 +442,12 @@ name = "compiler.workers.cold_pool.stream_trace"
 anchors = ["src/client/client.cppm:736:3 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
 inapplicable = { lsp = "The compiler's stream trace runs outside the editor server.", json = "JSON uses the separately verified trace serializer for this worker startup failure.", interactive = "The interactive trace uses a separate live pool." }
 
+[[route.verification]]
+commit = "9f59b61395945f1026802a050fc9ea42f1f4a1b0"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert 'CompilerWorkers failed' in header and 'error here' in header, streamed.stderr'''
+surfaces = ["terminal"]
+
 [[route]]
 name = "compiler.workers.interactive_pool"
 anchors = ["src/client/client.cppm:550:5 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
@@ -453,10 +459,22 @@ regression = "tests/daemon/worker_startup_diagnostics.py"
 assertion = '''assert terminal.read_until(displays_failure, timeout=15), plain_lines(terminal.last_frame())'''
 surfaces = ["interactive"]
 
+[[route.verification]]
+commit = "9f59b61395945f1026802a050fc9ea42f1f4a1b0"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert restored_screen and b'cannot start the compiler pool' in final_report, final_report'''
+surfaces = ["terminal"]
+
 [[route]]
 name = "compiler.workers.interactive_builder"
 anchors = ["src/client/client.cppm:521:3 worker-startup"]
 inapplicable = { lsp = "This thread builds for the compiler's interactive trace.", json = "Streaming JSON takes a separate compile path.", interactive = "The launch must succeed before the browser starts, so a launch failure is reported to the invoking terminal." }
+
+[[route.verification]]
+commit = "9f59b61395945f1026802a050fc9ea42f1f4a1b0"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert b'cannot start the interactive compiler thread' in browser.out and b'ycxx trace' not in browser.out, browser.out'''
+surfaces = ["terminal"]
 
 [[route]]
 name = "client.watch.interactive_builder_startup"
