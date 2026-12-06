@@ -9058,12 +9058,14 @@ public:
     ast::Child body;
   };
   bool openmp_league_size_query(NodeId id);
+  std::optional<u32> openmp_positive_step(NodeId increment, u32 induction);
   std::optional<OpenMpCanonicalLoopParts> openmp_canonical_loop_parts(NodeId root, bool allow_positive_stride,
                                                                      bool allow_league_query = false);
   std::optional<OpenMpCanonicalControl> openmp_canonical_control(NodeId root, u32 begin, u32 end,
                                                                   bool allow_league_query = false);
   std::optional<ast::Child> openmp_rectangular_inner(NodeId root);
-  Ex openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
+                           OpenMpRegion region = OpenMpRegion::unroll, u32 chunk = 0);
   Ex openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
                            std::span<const std::string_view> lastprivate_names, bool concurrent);

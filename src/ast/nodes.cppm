@@ -543,6 +543,7 @@ enum class OpenMpLogicalReduction : u8 { none, normalize_empty, preserve_empty }
 struct OpenMpLoopBounds {
   Child initial;
   Child bound;
+  u32 step = 1;
 };
 
 struct OpenMpCollapsedLoop {

@@ -332,7 +332,8 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
       const ast::Red* parent = node.parent();
       while (parent) {
         if (!case_label && (parent->is<ast::While>() || parent->is<ast::Do>() || parent->is<ast::For>())) break;
-        if (cont && (parent->is<ast::OpenMpWorkshare>() || parent->is<ast::OpenMpUnroll>())) break;
+        if (cont && (parent->is<ast::OpenMpWorkshare>() || parent->is<ast::OpenMpUnroll>() ||
+                     parent->is<ast::OpenMpTile>())) break;
         if (!cont && parent->is<ast::Switch>()) break;
         parent = parent->parent();
       }
@@ -393,7 +394,7 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
         const auto loops = tree.get<ast::OpenMpCollapsedLoop>(workshare.loop.id);
         capture_loop(loops.outer.id);
         capture_loop(loops.inner.id);
-      } else capture_loop(workshare.loop.id);
+      } else if (tree.is<ast::OpenMpLoop>(workshare.loop.id)) capture_loop(workshare.loop.id);
     }
     if (unsupported) s_->diag(node.offset(), Diag::openmp_region);
     else node.for_each_child(walk);
@@ -1123,6 +1124,28 @@ bool Parser::openmp_league_size_query(NodeId id) {
   return function.lang == ast::LangLinkage::c && s_->ins().names.spelling(function.name) == "omp_get_num_teams";
 }
 
+std::optional<u32> Parser::openmp_positive_step(NodeId increment_id, u32 induction) {
+  const auto& tree = s_->ins().ast;
+  const auto step = openmp_value_operand(increment_id);
+  if (tree.is<ast::Unary>(step)) {
+    const auto increment = tree.get<ast::Unary>(step);
+    if ((increment.op == ast::UnaryOp::pre_inc || increment.op == ast::UnaryOp::post_inc) &&
+        openmp_local_ref(increment.operand.id) == induction) return 1;
+    return std::nullopt;
+  }
+  if (!tree.is<ast::Assign>(step)) return std::nullopt;
+  const auto increment = tree.get<ast::Assign>(step);
+  const auto stride = openmp_value_operand(increment.rhs.id);
+  if (increment.op != ast::AssignOp::add || openmp_local_ref(increment.lhs.id) != induction ||
+      !tree.is<ast::Literal>(stride) ||
+      s_->types().canonical(s_->expression_info(stride).type) != s_->builtin(sema::Builtin::int_))
+    return std::nullopt;
+  const auto value = tree.get<ast::Literal>(stride).value;
+  if (!s_->ins().values.is<ast::VInt>(value)) return std::nullopt;
+  const auto distance = static_cast<std::int32_t>(ast::int_bits(s_->ins(), value).lo);
+  return distance > 0 ? std::optional(static_cast<u32>(distance)) : std::nullopt;
+}
+
 std::optional<Parser::OpenMpCanonicalLoopParts> Parser::openmp_canonical_loop_parts(
     NodeId root, bool allow_positive_stride, bool allow_league_query) {
   const auto& tree = s_->ins().ast;
@@ -1155,21 +1178,8 @@ std::optional<Parser::OpenMpCanonicalLoopParts> Parser::openmp_canonical_loop_pa
   const bool inclusive = condition.op == ast::BinaryOp::le;
   if ((!inclusive && condition.op != ast::BinaryOp::lt) || openmp_local_ref(condition.lhs.id) != induction ||
       s_->types().canonical(s_->expression_info(condition.rhs.id).type) != integer) return std::nullopt;
-  const auto step = openmp_value_operand(loop.increment.id);
-  if (tree.is<ast::Unary>(step)) {
-    const auto increment = tree.get<ast::Unary>(step);
-    if ((increment.op != ast::UnaryOp::pre_inc && increment.op != ast::UnaryOp::post_inc) ||
-        openmp_local_ref(increment.operand.id) != induction) return std::nullopt;
-  } else if (allow_positive_stride && tree.is<ast::Assign>(step)) {
-    const auto increment = tree.get<ast::Assign>(step);
-    const auto stride = openmp_value_operand(increment.rhs.id);
-    if (increment.op != ast::AssignOp::add || openmp_local_ref(increment.lhs.id) != induction ||
-        !tree.is<ast::Literal>(stride) || s_->types().canonical(s_->expression_info(stride).type) != integer)
-      return std::nullopt;
-    const auto value = tree.get<ast::Literal>(stride).value;
-    if (!s_->ins().values.is<ast::VInt>(value) || static_cast<std::int32_t>(ast::int_bits(s_->ins(), value).lo) <= 0)
-      return std::nullopt;
-  } else return std::nullopt;
+  const auto step = openmp_positive_step(loop.increment.id, *induction);
+  if (!step || (!allow_positive_stride && *step != 1)) return std::nullopt;
   std::vector<u32> inputs;
   if (!openmp_control_inputs(initial.id, inputs) ||
       (!openmp_control_inputs(condition.rhs.id, inputs) &&
@@ -2030,7 +2040,8 @@ std::optional<ast::Child> Parser::openmp_rectangular_inner(NodeId root) {
   return tree.is<ast::For>(nested.id) ? std::optional(nested) : std::nullopt;
 }
 
-Ex Parser::openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+Ex Parser::openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
+                                  OpenMpRegion region, u32 chunk) {
   std::optional<u32> rows, columns;
   if (clauses.size() == 6 && clauses[0].spelling == "sizes" && clauses[1].kind == Tk::l_paren &&
       clauses[3].kind == Tk::comma && clauses[5].kind == Tk::r_paren) {
@@ -2062,12 +2073,20 @@ Ex Parser::openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> cla
       std::ranges::contains(inner->inputs, outer->induction)) return invalid();
   std::vector<u32> inputs = outer->inputs;
   inputs.insert(inputs.end(), inner->inputs.begin(), inner->inputs.end());
+  if (region == OpenMpRegion::combined_loop && std::ranges::any_of(inputs, [&](u32 local) {
+        return std::ranges::binary_search(openmp_parallel_context_->private_locals, local);
+      })) {
+    s_->diag(begin, Diag::openmp_private_bound);
+    return statement;
+  }
   const auto body_begin = inner_begin + inner->body.at;
   openmp_captures(tree.get<ast::For>(nested->id).body.id, body_begin, std::nullopt,
-                  OpenMpLoopLocals{outer->induction, std::nullopt, inputs, inner->induction}, {}, OpenMpRegion::unroll);
+                  OpenMpLoopLocals{outer->induction, std::nullopt, inputs, inner->induction}, {}, region);
+  auto outer_control = s_->builder().get<ast::OpenMpLoop>(outer->loop.id);
+  outer_control.chunk = chunk;
+  const auto scheduled_outer = s_->node(outer_control, statement.begin + outer->loop.at, statement.end);
   const auto loops = s_->node(ast::OpenMpCollapsedLoop{
-      {outer->loop.id, statement.begin + outer->loop.at - begin},
-      {inner->loop.id, inner_begin + inner->loop.at - begin}}, begin, pos());
+      sema::Sema::at(scheduled_outer, begin), {inner->loop.id, inner_begin + inner->loop.at - begin}}, begin, pos());
   return s_->node(ast::OpenMpTile{sema::Sema::at(loops, begin), {inner->body.id, body_begin - begin},
                                    *rows, *columns}, begin, pos());
 }
@@ -2409,6 +2428,31 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   }
   if (!serial_unroll && is(Tk::omp_directive)) {
     const auto& associated = r_->openmp_directives[tok().payload].tokens;
+    if (!associated.empty() && associated.front().spelling == "tile") {
+      const auto transform = pos();
+      bump();
+      const auto tile_clauses = std::span(associated).subspan(1);
+      if (!clauses_ok || generic || simd || order_concurrent || reduction_name || !lastprivate_names.empty() ||
+          (!combined && !data_clauses.empty())) {
+        s_->diag(begin, Diag::openmp_tile_workshare);
+        return openmp_tile_statement(transform, tile_clauses);
+      }
+      const auto parse_workshare = [&] {
+        const auto region = combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary;
+        const auto before = s_->diag_count();
+        const auto tile = openmp_tile_statement(transform, tile_clauses, region, chunk);
+        if (!tile.ok() || s_->has_error_since(before)) return tile;
+        const auto rank = openmp_runtime_entity("omp_get_thread_num", sema::Builtin::int_);
+        const auto threads = openmp_runtime_entity("omp_get_num_threads", sema::Builtin::int_);
+        const auto completion = combined || nowait ? EntityId::none
+            : openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
+        const auto no_private = s_->builder().seq(std::span<const u32>{});
+        return s_->node(ast::OpenMpWorkshare{sema::Sema::at(tile, begin), {}, no_private, rank, threads, completion},
+                        begin, pos());
+      };
+      if (combined) return openmp_parallel_statement(begin, data_clauses, false, parse_workshare);
+      return parse_workshare();
+    }
     if (!associated.empty() && associated.front().spelling == "unroll") {
       const auto transform = pos();
       bump();
@@ -2606,12 +2650,8 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     s_->diag(loop.begin, Diag::openmp_private_bound);
     return loop;
   }
-  auto step = f.increment.id;
-  if (tree.is<ast::ImplicitConversion>(step)) step = tree.get<ast::ImplicitConversion>(step).operand.id;
-  if (!tree.is<ast::Unary>(step)) return canonical_error();
-  const auto increment = tree.get<ast::Unary>(step);
-  if ((increment.op != ast::UnaryOp::pre_inc && increment.op != ast::UnaryOp::post_inc) ||
-      openmp_local_ref(increment.operand.id) != induction) return canonical_error();
+  const auto step = openmp_positive_step(f.increment.id, *induction);
+  if (!step || (*step != 1 && (unroll || condition.op == ast::BinaryOp::ne))) return canonical_error();
 
   std::erase(data->private_locals, *induction);
   const auto region = concurrent ? OpenMpRegion::concurrent_loop : serial_unroll ? OpenMpRegion::unroll
@@ -2649,7 +2689,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     if (copies > 1 && !openmp_unroll_budget(ast::Red(tree, f.body.id, loop.begin + f.body.at), copies))
       return loop;
   }
-  const Ex bounds = s_->node(ast::OpenMpLoopBounds{{initial_expr, 0}, {bound_expr, bound_at - initial_at}},
+  const Ex bounds = s_->node(ast::OpenMpLoopBounds{{initial_expr, 0}, {bound_expr, bound_at - initial_at}, *step},
                              initial_at, bound_end);
   auto logical_reduction = ast::OpenMpLogicalReduction::none;
   if (reduction_operator && reduction_operator->logical)
