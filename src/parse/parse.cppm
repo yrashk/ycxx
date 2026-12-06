@@ -4694,7 +4694,8 @@ private:
     }
     if (!n.starts_with("operator") || n.size() == 8) return true;
     std::string_view op = n.substr(8);
-    if (op == "()" || op == "[]") return true;
+    // [class.free]: the allocation functions are static, checked by `member_allocation_ok`.
+    if (op == "()" || op == "[]" || sema::is_allocation_name(n)) return true;
     if (is_static) {
       s_.diag(d.name_at, Diag::operator_static, d.name);
       return false;
@@ -5839,6 +5840,9 @@ private:
 
   bool allocation_declaration_ok(const DeclSpec& spec, const parse::Declarator& d, LangLinkage lang,
                                  std::string_view name);
+  // A class-specific allocation or deallocation function ([class.free]), implicitly static.
+  bool member_allocation_ok(const DeclSpec& spec, const parse::Declarator& d, std::string_view name);
+  bool destroying_tag(QualType t);
 
   // The early bound needs the scalar clause count. A pack can change that count, and naming
   // the primary needs lookup at its declaration point, which this early parse cannot supply.

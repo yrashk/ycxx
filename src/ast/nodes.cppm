@@ -154,20 +154,23 @@ struct Call {
 // is given. Any other allocation function with a non-throwing exception specification may return
 // null, and the object is then not initialized ([expr.new]/20). `deallocation` is the matching
 // deallocation function an exception from the initialization calls ([expr.new]/28), none when
-// there is none: the usual sized function without a new-placement; a placement form's is not
-// called yet (#1135).
+// there is none: without a new-placement, the usual function, which takes the size after the
+// storage when `deallocation_sized`; with one, the matching placement function (#1135). Both can
+// be the class's own ([class.free]).
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
   bool placement = false;
   bool reuses_storage = false;
+  bool deallocation_sized = true;
   EntityId deallocation = EntityId::none;
 };
 
 // Single-object delete of a complete scalar or class object ([expr.delete]): the operand is
 // the typed pointer prvalue. When it is non-null, the destructor (none when trivial) ends the
-// object, and the usual sized deallocation function releases its storage.
+// object, and the usual deallocation function `function`, global or the class's own
+// ([class.free]), releases its storage: with `size` after it, none when the function takes none.
 struct DeleteObject {
   ExprInfo info;
   EntityId function;

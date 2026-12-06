@@ -3724,10 +3724,15 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       s_.diag(d.name_at, Diag::literal_operator_scope);
       return bad();
     }
-    if (sema::is_allocation_name(s_.ins().names.spelling(d.name))) {
-      s_.diag(d.name_at, Diag::allocation_declaration, d.name);
-      return bad();
+    // [class.free]/1, /3: implicitly static.
+    const bool allocation = sema::is_allocation_name(s_.ins().names.spelling(d.name));
+    if (allocation && !member_allocation_ok(spec, d, s_.ins().names.spelling(d.name))) return bad();
+    DeclSpec static_spec;
+    if (allocation) {
+      static_spec = spec;
+      static_spec.is_static = true;
     }
+    const DeclSpec& member_spec = allocation ? static_spec : spec;
     if (!d.asm_label.empty()) {
       s_.diag(d.name_at, Diag::not_supported, Tk::kw_asm);  // a member's asm label
       return bad();
@@ -3865,7 +3870,7 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       // requires-clause ([dcl.decl.general]/1), which `member_function_or_static` checks.
       if (spec.explicit_at && it_->kind == ItemKind::function && !ps_.is(Tk::kw_requires) &&
           !finish_member_definition_declarator()) return bad();
-      if (!member_function_or_static(spec, d, c, is_virtual, final_at.has_value(), overridden)) return bad();
+      if (!member_function_or_static(member_spec, d, c, is_virtual, final_at.has_value(), overridden)) return bad();
       if (it_->kind == ItemKind::function) return;  // its body follows the declaration part
       continue;
     }

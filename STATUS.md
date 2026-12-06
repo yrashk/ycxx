@@ -19,7 +19,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   frames from Clang code and back through a chain of 200,000 mixed links.
 - Not yet: exceptions in a coroutine terminate, and its locals get no unwind cleanup (slice 6,
   after #2608); `co_yield`, `await_transform`, `operator co_await`, lambdas and templates (slice
-  5); a promise's own `operator new` (#293, `promise-allocation.run.cpp` XFAIL).
+  5).
+- A promise's own `operator new` and `operator delete` allocate and release the frame
+  ([dcl.fct.def.coroutine]/9-12, #293, `promise-allocation.run.cpp`).
 
 ## Coroutine definitions: the front end (#318, slice 2, 2026-12-05)
 
@@ -7593,8 +7595,8 @@ for calls and for selection against a static function-pointer target.
   the placement argument values the allocation function received, each evaluated once; storage
   reuse releases nothing (#1135, `tests/own/placement-new/release.run.cpp`, and `placed` in
   `unit.linux_local_unwind`). Such a release with a class-type placement argument is not
-  supported yet (#2558). Class-specific placement functions and class-type placement arguments
-  for arrays are diagnosed as not supported yet (#293).
+  supported yet (#2558). Class-type placement arguments for arrays are diagnosed as not supported
+  yet (#293).
 - A scalar new-initializer may throw: a frame with landing pads releases the storage first, and
   elsewhere, as on arm64 Darwin until #1930, the frame has no unwind information and the
   exception terminates the program there (#1135). Constant evaluation of allocation remains in
@@ -7617,9 +7619,20 @@ for calls and for selection against a static function-pointer target.
   ill-formed in C++26 and diagnosed. On Linux, a constructor that throws releases the storage
   first ([expr.new]/28, #1135). On arm64 Darwin the frame gets no unwind information yet, so the
   exception terminates the program ([#1930](https://github.com/yrashk/ycxx/issues/1930)). Polymorphic deletion through a virtual
-  destructor ([#931](https://github.com/yrashk/ycxx/issues/931)), class-specific allocation
-  functions, over-aligned classes, class arrays and a braced argument inside parentheses are
-  diagnosed as not supported yet (#293).
+  destructor ([#931](https://github.com/yrashk/ycxx/issues/931)), over-aligned classes, class
+  arrays and a braced argument inside parentheses are diagnosed as not supported yet (#293).
+- Class-specific allocation and deallocation functions ([class.free], #293) are implicitly
+  static members, templates and constrained ones included. Without a leading `::`, a
+  single-object `new` or `delete` of class type uses the class's own, declared in it or a base,
+  before the global ones ([expr.new]/12, [expr.delete]/9):
+  - `new` passes the size and then the new-placement's arguments;
+  - a throwing initializer releases the storage through the class's matching deallocation
+    function ([expr.new]/28);
+  - `delete` selects the class's usual deallocation function, the one without a `size_t`
+    when there are both ([expr.delete]/10).
+  The symbols match Itanium's (`_ZN1SnwEm`). A destroying `operator delete` and the
+  `std::align_val_t` forms are diagnosed as not supported yet (#293, #303). Tests:
+  `tests/own/class-allocation/member-*.cpp`.
   `tests/own/class-allocation/` runs on Darwin, and `unit.linux_class_new` runs the same
   sources on Linux x86-64 with a host-built replacement allocator.
 - Syntax checking supports one-dimensional `new T[n]` and `delete[] p` for integral and ordinary

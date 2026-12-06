@@ -3744,7 +3744,7 @@ class Gen {
       if (!n.placement && n.deallocation != ast::EntityId::none && recording()) {
         const At size = child(child(a, n.allocation), ast_.children(get<ast::Call>(child(a, n.allocation)).args).front());
         const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(child(a, n.allocation))))};
-        allocated.release(n.deallocation, args);
+        allocated.release(n.deallocation, std::span(args, n.deallocation_sized ? 2 : 1));
       } else if (placement_release && placement_args.size() > 1) {
         // The allocation's first argument is the size; the deallocation's is the storage.
         placement_args.front() = storage;
@@ -3868,7 +3868,10 @@ class Gen {
       // [expr.delete]/6: the destructor ends the object, then its storage is released.
       ast::QualType void_pointer = facts_.pointer_to(d.info.type);
       ValueId address = pure(ir::Op::ptr_cast, void_pointer, {object}, {word(ty(void_pointer))});
-      ValueId args[] = {address, rvalue(child(a, d.size))};
+      // A class's own `operator delete(void*)` takes the storage alone ([class.free]).
+      const bool sized = d.size.id != ast::NodeId::none;
+      ValueId sized_args[] = {address, sized ? rvalue(child(a, d.size)) : address};
+      const std::span<const ValueId> args(sized_args, sized ? 2 : 1);
       if (d.destructor != ast::EntityId::none) {
         // The storage is released even if the destructor throws ([expr.delete]/7).
         Obligation released(*this);

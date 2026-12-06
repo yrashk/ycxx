@@ -271,6 +271,20 @@ placement argument and a visible written reserved allocation function.
   placement deallocation function receives the storage and the same arguments
   ([#1135](https://github.com/yrashk/ycxx/issues/1135)).
 
+### Class-specific allocation functions
+
+A class can declare its own `operator new` and `operator delete`, which are static members even
+without `static`. They can be templates or carry constraints. `new T` and `delete p` of a class
+type use them, from the class or a base, before the global ones. `::new` and `::delete` skip
+them.
+- A new-placement's arguments follow the size.
+- A throwing constructor releases the storage through the class's matching deallocation function.
+- With both `operator delete(void*)` and `operator delete(void*, std::size_t)`, `delete` calls
+  the one without the size.
+
+Not yet: a destroying `operator delete`, deleting through a virtual destructor, class arrays and
+over-aligned classes.
+
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
 
 ## Namespaces and declarations
@@ -477,9 +491,11 @@ non-template functions and member functions, with:
 - the global `operator new` and `operator delete` for the frame;
 - frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
 
-Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates; a
-promise's own `operator new` ([#293](https://github.com/yrashk/ycxx/issues/293)); exceptions
-inside a coroutine, which terminate for now.
+A promise's own `operator new` and `operator delete` allocate and release the frame: the
+`operator new` that takes the coroutine's arguments after the size when there is one.
+
+Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates;
+exceptions inside a coroutine, which terminate for now.
 
 ## Casts and conversions
 

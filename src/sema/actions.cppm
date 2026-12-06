@@ -7201,21 +7201,9 @@ public:
     return node(ast::Call{call_info, f.entity, at(callee, begin), b_->list(sizes)}, begin, begin, call_info);
   }
 
-  // Whether class `c` or one of its bases declares an allocation or deallocation function, which
-  // a new- or delete-expression would look up before the global ones ([expr.new], [expr.delete]).
-  bool class_allocation_functions(EntityId c) {
-    const ClassRec* r = class_rec(c);
-    if (!r) return false;
-    for (const MemberDeclRec& m : r->members)
-      if (m.is_function && is_allocation_name(ins().names.spelling(m.name))) return true;
-    return std::ranges::any_of(r->bases, [&](const BaseRec& b) { return class_allocation_functions(b.cls); });
-  }
-
-  // The class objects the usual `operator new(size_t)` and `operator delete(void*, size_t)` can
-  // allocate and release: no class-specific allocation functions (#293) and no new-extended
-  // alignment, which would select the `std::align_val_t` overloads ([expr.new]/19).
+  // The class objects a new- or delete-expression can allocate and release: none with
+  // new-extended alignment, which would select the `std::align_val_t` overloads ([expr.new]/19).
   bool supported_class_allocation(QualType t) {
-    if (class_allocation_functions(types().class_of(t))) return false;
     const auto alignment = layout_of(t, true);
     return alignment && *alignment <= 2u * w_->target.pointer_size;
   }
@@ -7286,9 +7274,23 @@ public:
   Ex new_class_initializer(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin,
                            u32 end);
 
-  // [expr.new]: initialize the object after the call to the global allocation function.
+  // [expr.new]: initialize the object after the call to the allocation function, the class's own
+  // unless the expression begins with `::` (`global`, [expr.new]/12).
   Ex new_object(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end,
-                std::span<const Ex> placement);
+                std::span<const Ex> placement, bool global = false);
+
+  // A deallocation function a delete-expression, or a new-expression's failed initialization,
+  // calls: whether it takes the size after the storage ([basic.stc.dynamic.deallocation]/3).
+  struct Deallocation {
+    EntityId function = EntityId::none;
+    bool sized = false;
+  };
+  // [expr.delete]/9-10: the usual deallocation function the scope of class `c` (or a base) declares,
+  // for an object of complete type `t`. Nothing when `c` declares no function of that name; a
+  // failure, diagnosed at `at`, when the one selected is inaccessible or not supported, or, if
+  // `required` (a delete-expression's), when none is usual. A new-expression then calls none
+  // ([expr.new]/28), and the failure is not one.
+  std::optional<std::optional<Deallocation>> class_deallocation(EntityId c, QualType t, u32 at, bool required = true);
 
   // [expr.new]: the call of the allocation function `name` selected by overload resolution for the
   // size and the new-placement's arguments, or a failure. Only a global function qualifies.
@@ -7297,9 +7299,11 @@ public:
   // [expr.new]/28: the placement deallocation function whose parameters after the first are those
   // of `allocation`'s, when lookup finds exactly one; none otherwise.
   EntityId matching_placement_deallocation(EntityId allocation, bool array);
+  // The same among the deallocation functions the scope of class `c` declares (/28).
+  EntityId matching_member_deallocation(EntityId c, EntityId allocation);
 
   // [expr.delete]: cv-qualifiers are ignored when passing the address to the global deallocator.
-  Ex delete_object(Ex e, u32 begin, u32 end);
+  Ex delete_object(Ex e, u32 begin, u32 end, bool global = false);
 
   u64 max_array_bytes() const { return ast::max_array_bytes(w_->target, compatibility()); }
   u64 max_record_bytes() const { return ast::max_record_bytes(w_->target, compatibility()); }

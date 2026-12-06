@@ -1226,6 +1226,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     editing a compound gate. (`is_aggregate` looks at access since #2531.)
   - Learned on #2530.
 
+- **An AST node's payload is at most 32 bytes: say "absent" with a none child, not a flag.** On
+  #293, `DeleteObject` needed to know whether the class's `operator delete` takes the size. A
+  new `bool sized` pushed the node past the limit, and `nodes.cppm`'s static assertion stopped the
+  build after a full rebuild of everything that imports it. The size child set to `Child{}` when
+  no size is passed carries the same fact for free. In `NewObject`, the new flag fit only next to
+  the other flags, before the `EntityId`.
+  - Do: before adding a field to a node in `src/ast/nodes.cppm`, add up its payload (an
+    `ExprInfo` and a `Child` are 8 bytes each, a handle 4). Encode an optional operand as a none
+    child, and keep `bool` fields together.
+  - Learned on #293.
+
 - **A fact that bails out on a case may be computed before the data for that case exists.**
   `class_trivial_copyability` gave up on constrained special members, so `std::pair`'s trivial
   copyability was "not supported yet". That blocked `<chrono>` and `<regex>` matching. The

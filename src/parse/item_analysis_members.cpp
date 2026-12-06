@@ -1975,6 +1975,8 @@ auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::
     s_.diag(d.name_at, Diag::allocation_declaration, d.name);
     return false;
   };
+  // A class member's definition outside its class matches the member's declaration ([class.free]).
+  if (d.function && d.qualified && !d.scope.ns) return true;
   if (!d.function || d.qualified || ns_entity() != EntityId::none || lang != LangLinkage::cxx || template_ ||
       explicit_ || spec.is_static || spec.is_typedef || spec.is_consteval || deleted_body() || !d.asm_label.empty())
     return unsupported();
@@ -2002,6 +2004,60 @@ auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::
     }
   }
   return true;
+}
+
+// [class.free]/1, /3: a class's allocation and deallocation functions are static members even
+// when not declared so, with the signatures [basic.stc.dynamic.allocation]/1 and
+// [basic.stc.dynamic.deallocation]/2 give any allocation or deallocation function. A dependent
+// parameter or return type is checked by each specialization.
+auto ItemAnalysis::member_allocation_ok(const DeclSpec& spec, const parse::Declarator& d, std::string_view name) -> bool {
+  sema::Types& types = s_.types();
+  if (!d.function || !d.asm_label.empty() || spec.is_typedef || spec.is_consteval || spec.is_constexpr) {
+    s_.diag(d.name_at, Diag::allocation_declaration, d.name);
+    return false;
+  }
+  const sema::TypeRec fn = types.rec(d.type);
+  if (spec.virtual_at || d.explicit_object_at || fn.fn_cv != sema::Cv::none || fn.fn_ref != ast::RefQual::none) {
+    s_.diag(d.name_at, Diag::allocation_member_static, d.name);
+    return false;
+  }
+  if (member_template_ && fn.params.size() < 2) {
+    s_.diag(d.name_at, Diag::allocation_template_arity, d.name);
+    return false;
+  }
+  const bool allocating = sema::is_allocating_name(name);
+  const QualType void_type = s_.builtin(sema::Builtin::void_);
+  const QualType void_pointer = types.pointer(void_type);
+  const QualType result = allocating ? void_pointer : void_type;
+  // A destroying operator delete takes a pointer to the class first ([basic.stc.dynamic.deallocation]/2).
+  const QualType first = allocating ? s_.builtin(s_.world().target.size_type) : void_pointer;
+  auto matches = [&](QualType written, QualType wanted) {
+    return types.is_dependent(written) || types.canonical(written) == types.canonical(wanted);
+  };
+  const bool destroying = !allocating && fn.params.size() >= 2 && destroying_tag(fn.params[1]);
+  if (fn.params.empty() || !matches(fn.inner, result) ||
+      !(destroying ? types.is_pointer(fn.params.front()) : matches(fn.params.front(), first))) {
+    s_.diag(d.name_at, Diag::allocation_signature, d.name, result, first);
+    return false;
+  }
+  // [basic.stc.dynamic.allocation]/1: the size parameter has no default argument.
+  if (allocating && (d.params.front().default_arg != NodeId::none || d.params.front().default_tokens)) {
+    s_.diag(d.params.front().at, Diag::default_arg_not_allowed);
+    return false;
+  }
+  return true;
+}
+
+// `std::destroying_delete_t` ([new.syn]), which marks a destroying operator delete.
+auto ItemAnalysis::destroying_tag(QualType t) -> bool {
+  sema::Types& types = s_.types();
+  const auto& world = s_.world();
+  t = types.canonical(t);
+  if (!types.is_class(t)) return false;
+  const sema::EntityRec& tag = world.entities.rec(types.class_of(t));
+  if (world.ins.names.spelling(tag.name) != "destroying_delete_t" || tag.scope == EntityId::none) return false;
+  const sema::EntityRec& ns = world.entities.rec(tag.scope);
+  return ns.kind == sema::EntityKind::namespace_ && ns.scope == EntityId::none && world.ins.names.spelling(ns.name) == "std";
 }
 
 auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkage lang, bool explicit_lang, bool is_function_def, bool ordinary_friend) -> bool {

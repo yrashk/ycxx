@@ -60,7 +60,7 @@ int main() {
 ["class.free-5"]
 fingerprint = "3c3add137fe0c1b9"
 reason = "Check access to the base deallocator through the pointer's static type. Deletion through the derived pointer is valid."
-xfail = "Class member deallocation declarations are rejected before static access can be checked (#293)."
+xfail = "Deletion through a virtual destructor needs the deleting destructor to select the dynamic type's deallocation function (#931, #309)."
 source = '''
 struct B {
   virtual ~B();
