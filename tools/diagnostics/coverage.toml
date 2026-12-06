@@ -137,6 +137,36 @@ surfaces = ["interactive"]
 name = "pp.macro_arity.empty_extra_argument"
 anchors = ["src/pp/unit.cppm:727:64 catalog-use"]
 
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''(4, 28, 1, 1, "macro 'ONE' expects 1 argument, but received 2")'''
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert status == 1 and colored.count(b'\x1b[1;31merror') == len(cases), colored'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''read_reports(origin['errors'])'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert note['location']['range']['start'] == {'line': definition - 1, 'character': 8}, note'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert tui.read_until(counts_visible, timeout=15), plain_lines(tui.last_frame())'''
+surfaces = ["interactive"]
+
 [[route]]
 name = "pp.macro_arity.variadic_missing_argument"
 anchors = ["src/pp/unit.cppm:721:31 catalog-use"]
@@ -147,9 +177,69 @@ regression = "tests/daemon/macro_diagnostics.py"
 assertion = '''b"macro 'VAR' expects at least 2 arguments, but received 1" in failed[2]'''
 surfaces = ["terminal"]
 
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''(5, 24, 3, 2, "macro 'VAR' expects at least 2 arguments, but received 1")'''
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert status == 1 and colored.count(b'\x1b[1;31merror') == len(cases), colored'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''read_reports(origin['errors'])'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert note['location']['range']['start'] == {'line': definition - 1, 'character': 8}, note'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert tui.read_until(counts_visible, timeout=15), plain_lines(tui.last_frame())'''
+surfaces = ["interactive"]
+
 [[route]]
 name = "pp.macro_arity.fixed_missing_argument"
 anchors = ["src/pp/unit.cppm:721:31 catalog-use"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''(6, 21, 5, 3, "macro 'FIXED' expects 2 arguments, but received 1")'''
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert status == 1 and colored.count(b'\x1b[1;31merror') == len(cases), colored'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''read_reports(origin['errors'])'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert note['location']['range']['start'] == {'line': definition - 1, 'character': 8}, note'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert tui.read_until(counts_visible, timeout=15), plain_lines(tui.last_frame())'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "trace.pp.arity_error"
@@ -1788,4 +1878,38 @@ assertions = [
     '''and constraint_marker == rows[i + 1]''',
     """note = 'runtime.hpp:8:59: note: this constraint evaluated to false'""",
 ]
+surfaces = ["interactive"]
+
+[[route]]
+name = "pp.macro_arity.nested_argument_recovery"
+anchors = ["src/pp/unit.cppm:721:31 catalog-use"]
+
+[[route.verification]]
+commit = "193796ff7129c1b01874a749d1d965f6829159b9"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''f'nested.cpp:{at}: error: {undeclared}' for at in ('5:15', '6:19')'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "193796ff7129c1b01874a749d1d965f6829159b9"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert front['errors'] == final['diagnostics'] == plain[2].decode(), (front, final, plain)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "193796ff7129c1b01874a749d1d965f6829159b9"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert sum(d['message'] == undeclared for d in diagnostics) == 2, diagnostics'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "193796ff7129c1b01874a749d1d965f6829159b9"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert tui.read_until(nested_arity_visible, timeout=15), plain_lines(tui.last_frame())'''
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "1686027ba2b85fb4c20a799879d6f8f6256deb3e"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''check_report('\n'.join(plain_lines(final_report.decode().splitlines())))'''
 surfaces = ["interactive"]

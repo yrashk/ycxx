@@ -2157,15 +2157,23 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     // Every AArch64 Linux frame has its unwind information (aarch64::FrameUnwind), so a throw
     // with nothing to destroy unwinds through it as well (#2162).
     if (def.unwind_throws && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
-  } else if (!config.unreachable_body && std::ranges::any_of(f.body->nodes, unwinds_to_pad)) {
+  } else if (object_target(target) == obj::target::aarch64_macos && !config.unreachable_body &&
+             std::ranges::any_of(f.body->nodes, [](const ir::Node& n) {
+               return unwinds_to_pad(n) || n.op == ir::Op::throw_ || n.op == ir::Op::rethrow;
+             })) {
+    // arm64 Darwin: the same certified throws, handlers and cleanups as Linux (#1930).
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
-    if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
-    // arm64 Darwin's local cleanups' landing pads, as on Linux (#1930).
-    if (src.def.unwind_cleanups) {
-      const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
+    const FunctionDef& def = src.def;
+    const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
+    if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
+    if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
+      config.throw_runtime = &*tu.throw_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
+    if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, unwinds_to_pad)) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
     }
+    if (def.unwind_throws && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
   }
   // A coroutine splits into its ramp, which is its own symbol, and its resume and destroy
   // functions, whose entities are made here from its own (docs/design/coroutines.md).
@@ -4046,15 +4054,18 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   // An arm64 Darwin frame irgen gave pads for every pending object lets an exception through
   // where no pad takes it, as a certified cleanup-free one does: it gets an FDE when it makes
   // calls (#1930). Any other frame has none, so an exception terminates there, a noexcept
-  // function's included ([except.spec]/5).
+  // function's included ([except.spec]/5). A noexcept function with try blocks has pads for their
+  // calls only, and its LSDA no rows for the others, so an exception from them terminates.
   std::vector<bool> darwin_through(fns.size(), false);
   if (arch == obj::target::aarch64_macos && exceptions) {
     // A coroutine's resume and destroy functions share its FunctionIr.
     const auto irs = co_await cx.par_map<FunctionIr>(fns | std::views::transform([&](FnKey fn) {
       return FnKey{fn.tu, fn.fn};
     }));
-    for (std::size_t i = 0; i < fns.size(); ++i)
+    for (std::size_t i = 0; i < fns.size(); ++i) {
       darwin_through[i] = irs[i].get().unwinds && !irs[i].get().terminates;
+      if (irs[i].get().unwinds && irs[i].get().terminates) unwinds[i] = aarch64::FrameUnwind::terminates;
+    }
   }
   const auto weak_definition = [&](const FunctionDef& def, FnKey key) {
     if (key.piece != 0) return false;  // a coroutine's local resume or destroy function
@@ -4087,7 +4098,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       const auto& def = *definitions[i];
       const bool own = fns[i].piece == 0;
       code.push_back({.entity = code_entities[i], .code = *ms[i].get().code,
-                      .cleanup_free_unwind = (own && def.unwind == UnwindEligibility::cleanup_free) ||
+                      .cleanup_free_unwind = (own && (def.unwind == UnwindEligibility::cleanup_free ||
+                                                      def.unwind == UnwindEligibility::cleanup_free_with_throw)) ||
                                              (darwin_through[i] && !ms[i].get().code->calls.empty()),
                       .weak = weak_definition(def, fns[i]), .unwind = unwinds[i],
                       .catch_int = own && def.unwind == UnwindEligibility::hosted_catch &&

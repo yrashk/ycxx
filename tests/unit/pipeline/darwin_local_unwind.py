@@ -1,5 +1,5 @@
 """Check automatic destructors on both exits from hosted Darwin calls: the single hosted cleanup
-(#663) and the local cleanups' landing pads (#1930)."""
+(#663) and the local cleanups' landing pads, throw-expressions and handlers (#1930)."""
 
 import os
 from pathlib import Path
@@ -139,11 +139,12 @@ def main():
                     sources / 'peer.cpp', 'checked.o', '-o', 'hosted')
                 run('./hosted')
 
-        # The local cleanups' landing pads (#1930): the Linux scenarios without throw-expressions,
-        # which arm64 Darwin does not lower yet, linked with the same native peers. The peer
-        # compiler's own build of each part is the oracle for the destruction order.
+        # The local cleanups' landing pads, throw-expressions and handlers (#1930): the Linux
+        # scenarios, linked with the same native peers. The peer compiler's own build of each part
+        # is the oracle for the destruction order.
         parts = (('scenarios', 'scenarios_peer.cpp'), ('obligations', 'obligations_peer.cpp'),
-                 ('arrays', 'arrays_peer.cpp'))
+                 ('throws', 'throws_peer.cpp'), ('arrays', 'arrays_peer.cpp'), ('frames', 'frames_peer.cpp'),
+                 ('class_throws', 'class_throws_peer.cpp'))
         for part, _ in parts:
             compile(sources / f'{part}.cpp', f'{part}.o')
             image = Image(scope / f'{part}.o', kind=1)
