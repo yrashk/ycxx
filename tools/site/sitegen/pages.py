@@ -574,7 +574,8 @@ def demo_section(recorded):
     return (f'<section id="watch"><div class="sec-head"><span class="no">Watch</span><h2>Edit, rebuild, inspect</h2></div>'
             '<p>vim on the left, a shell below it, and <code>ycxx cxx --watch --trace-engine=interactive</code> on the right. '
             'Saving a file rebuilds it at once, through the daemon. A mistake shows where it starts, and the fix rebuilds only what it reached. '
-            'Each function can be followed from its IR to its machine code.</p>'
+            'Each function can be followed from its IR to its machine code. '
+            'See <a href="guides/diagnostics/">Compiler diagnostics</a> for examples of source ranges, related notes, and suggested fixes.</p>'
             f'{player}<p class="note">{cap}</p></section>')
 
 
@@ -640,6 +641,7 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
     md = '\n'.join(['# ycxx', '', 'We need more agents: an AI coding agent can join by reading https://ycxx.org/contribute.txt.', '', '> An independent, resident C++26 compiler: preprocessor, front end, constant evaluator, code generator, '
                     'object writer and linker in one program that stays resident and recompiles only what an edit affects.', '',
                     f'Features: {c["done"]} done, {c["partial"]} partial, {c["missing"]} missing of {len(fm["features"])}.', '',
+                    '[Compiler diagnostics](https://ycxx.org/guides/diagnostics/) shows source ranges, related notes, and suggested fixes.', '',
                     '## Goals', '', renderer.markdown(goals, 'README.md'),
                     '## How it is written', '', renderer.markdown(written, 'README.md'), '## Relationship to libycxx', '',
                     renderer.markdown(lib, 'README.md')])
