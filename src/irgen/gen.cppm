@@ -1500,6 +1500,9 @@ class Gen {
     } else if (is<ast::OpenMpSingle>(a)) {
       if constexpr (!F::evaluating_constants) openmp_single(a);
       else unsupported(a, "an OpenMP single region outside native compilation");
+    } else if (is<ast::OpenMpCritical>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_critical(a);
+      else unsupported(a, "an OpenMP critical region outside native compilation");
     } else if (is<ast::StaticInit>(a)) {
       static_init(a);
     } else if (is<ast::Break>(a) || is<ast::Continue>(a)) {
@@ -2567,6 +2570,16 @@ class Gen {
     enter(join);
     if (single.barrier != ast::EntityId::none)
       call_fn(single.barrier, integer, {}, ImplicitObject::none, true);
+  }
+
+  void openmp_critical(At a) {
+    const auto critical = get<ast::OpenMpCritical>(a);
+    const ValueId name[] = {rvalue(child(a, critical.argument))};
+    const auto handle = *call_fn(critical.enter, facts_.void_pointer_type(), name);
+    substmt(child(a, critical.body));
+    if (!live_) return;
+    const ValueId argument[] = {handle};
+    call_fn(critical.leave, facts_.int_type(), argument, ImplicitObject::none, true);
   }
 
   void openmp_worker(At a, std::uint32_t first) {

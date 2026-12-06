@@ -3981,3 +3981,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   an object. Probe the object stage and check the enclosing object's value when an oracle accepts
   an explicit `shared` clause.
   - Learned on #2775.
+
+- **Critical names are global and the locks are local to a contention group.** Separate
+  translation units must resolve the same spelling to the same group lock. An
+  independent pthread can enter a critical region under that spelling while the first
+  group holds its lock. Drop the group metadata mutex before waiting on any region lock.
+  - Learned on #2784.
