@@ -1162,7 +1162,8 @@ int main() { int s = 0; for (int i = 0; i < 5; ++i) { if (i == 3) continue; s +=
 '''
 status = 'partial'
 issues = [477]
-note = 'jumps past vacuously initialized locals work for objects with trivial destruction'
+note = 'Jumps past vacuously initialized locals work for objects with trivial destruction. A grouped class declarator can take a parenthesized initializer in a block.'
+coverage_tests = ['own/stmt/grouped-parenthesized-initializer.run.cpp']
 
 [[feature]]
 id = 'stmt-range-for'

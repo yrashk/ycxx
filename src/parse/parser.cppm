@@ -493,6 +493,12 @@ public:
     if (kind(next + 1) == Tk::star || kind(next + 1) == Tk::amp || kind(next + 1) == Tk::ampamp ||
         member_pointer_star(next + 1))
       return after != Tk::period && after != Tk::arrow;
+    // In a block, `T(g)(h,2);` declares g. Another postfix operation after the
+    // second group, as in `T(x)(h,2).m`, keeps the expression interpretation.
+    if (statement && after == Tk::l_paren) {
+      const Tk tail = kind(past_parentheses(j + 1));
+      return (tail == Tk::semi || tail == Tk::comma) && grouped_declarator_ahead(next, j, true);
+    }
     return after != Tk::period && after != Tk::arrow && after != Tk::l_paren && after != Tk::l_square;
   }
 
