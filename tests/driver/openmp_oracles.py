@@ -205,12 +205,14 @@ def select_cases(cases, paths):
     return [case for case in cases if case.path.as_posix() in requested]
 
 
-def baseline_passes(path, suite, pin, cases, selected=None):
+def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec'):
     if path is None:
         return set()
     data = json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(data, dict) or data.get('suite') != suite or data.get('upstream_pin') != pin:
         raise ValueError(f'{path} is from a different OpenMP oracle suite or revision')
+    if data.get('ycxx_compatibility', 'spec') != compatibility:
+        raise ValueError(f'{path} is from a different ycxx compatibility mode')
     try:
         digests = {row['path']: row['sha256'] for row in data['examples']}
         passed = {row['path'] for row in data['examples'] if row['compilers']['ycxx']['verdict'] == 'pass'}
@@ -223,14 +225,14 @@ def baseline_passes(path, suite, pin, cases, selected=None):
     return passed & selected_digests.keys()
 
 
-def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_oracles, baseline, paths):
+def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_oracles, baseline, paths, compatibility):
     root = root.resolve()
     cases = vv_cases(root) if suite == 'vv' else arb_cases(root)
     pin = VV_PIN if suite == 'vv' else ARB_PIN
     flags = ('-I', root / 'ompvv') if suite == 'vv' else ()
     skip_status = VV_SKIP_STATUS if suite == 'vv' else None
     selected = select_cases(cases, paths)
-    previous_passes = baseline_passes(baseline, suite, pin, cases, selected)
+    previous_passes = baseline_passes(baseline, suite, pin, cases, selected, compatibility)
     cases = selected
     if list_only:
         for case in cases:
@@ -243,10 +245,12 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
     check_reference_compilers(compilers, report, timeout, require_oracles)
     for compiler in compilers.values():
         ui.info(compiler.name, compiler.version if compiler.available else compiler.why_missing)
-    ui.info(f'OpenMP {suite.upper()}', f'{len(cases)} files, ycxx {mode}')
+    ui.info(f'OpenMP {suite.upper()}', f'{len(cases)} files, ycxx {mode}, -fcompat={compatibility}')
 
+    ycxx_flags = (*flags, f'-fcompat={compatibility}')
     def probe(case):
-        return {name: run_example(case, root, compiler, timeout, report, flags, skip_status)
+        return {name: run_example(case, root, compiler, timeout, report,
+                                  ycxx_flags if name == 'ycxx' else flags, skip_status)
                 for name, compiler in compilers.items()}
 
     rows = []
@@ -265,7 +269,8 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
         passed = tuple(name for name in ('clang', 'gcc') if row['compilers'][name]['verdict'] == 'pass')
         if passed:
             reference_passes[' and '.join(passed)] += 1
-    data = {'suite': suite, 'upstream_pin': pin, 'ycxx_mode': mode, 'regressions': regressed,
+    data = {'suite': suite, 'upstream_pin': pin, 'ycxx_mode': mode, 'ycxx_compatibility': compatibility,
+            'regressions': regressed,
             'positive_reference_passes': dict(reference_passes),
             'compilers': {name: compiler.version for name, compiler in compilers.items()}, 'examples': rows}
     (report / 'report.json').write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')

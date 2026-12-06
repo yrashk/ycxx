@@ -40,6 +40,8 @@ class OpenMpExternalOracles(unittest.TestCase):
             selected = openmp_oracles.select_cases(cases, ['conditional.cpp', 'conditional.cpp'])
             self.assertEqual(selected, cases[1:])
             self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, selected), set())
+            with self.assertRaisesRegex(ValueError, 'different ycxx compatibility mode'):
+                openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, compatibility='gcc')
             with self.assertRaisesRegex(ValueError, 'unknown OpenMP case paths: missing.cpp'):
                 openmp_oracles.select_cases(cases, ['missing.cpp'])
             with self.assertRaisesRegex(ValueError, 'different OpenMP example sources'):

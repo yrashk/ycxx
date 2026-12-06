@@ -97,6 +97,8 @@ command reports the current coverage, including observations of unsupported feat
 For a focused run, repeat `--openmp-case` with exact suite-relative paths. A focused run can
 use a full-suite baseline or a baseline covering the same selection. The report counts positive
 cases passing on both reference compilers and cases passing on each reference alone.
+Use `--openmp-compat gcc` or `--openmp-compat clang` to run ycxx in that compatibility
+mode. When supplying a baseline for such a run, use a report from the same mode.
 
 ```sh
 tools/test --openmp-arb /path/to/Examples --require-oracles \
