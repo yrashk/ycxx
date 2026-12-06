@@ -2569,6 +2569,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   prvalue (/5.3.2), with no copy of an lvalue or xvalue result. Arguments rank the same binding as a
   user-defined conversion (`Sema::bind_through_conversion`, #2352). Tests:
   `tests/own/reference-binding/conversion-function-*`.
+  Direct-initialization and casts consider the explicit candidates allowed by [over.match.ref].
+  The fallback binding uses the chosen conversion function's result with its original type and
+  value category ([dcl.init.ref]/5.4.1, #2694). Simple class value-initialization retains
+  top-level cv-qualifiers in a functional cast (#2838).
 - **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
   `constructor_ics` ranks the converting constructors of an ordinary class without constructor
   templates. For a class template specialization, or a class with constructor templates, a

@@ -159,7 +159,7 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
     if (named_static_cast && e.cat() == downcast_category) {
       if (auto cast = cast_base_to_derived(e, ref.inner, /*pointer=*/false, at_)) return *cast;
     }
-    return convert(e, to, at_);
+    return bind_reference(e, to, at_, false, ReferenceInit::direct);
   }
   // [expr.static.cast]: a cast to a class can directly initialize it with an explicit constructor.
   if (types().is_class(target) && has_user_ctors(target)) return construct(target, {e}, e.begin, e.end);
