@@ -3714,6 +3714,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   resident artifact parity.
   - Learned on #2753.
 
+- **An invisible manifest character needs a name and a visible landmark.** A caret at the end of
+  the line can mark a line break correctly and still leave the cause unclear.
+  - Do: name the offending character, point to the opening quote, and show a supported escape
+    when one exists. Check the same placed report in the terminal and the owning trace event.
+  - Learned on #2789.
+
 - **A watch request and its child can display the same report through different paths.** The
   request pane combines build diagnostics, tool output, a status line, and watched files.
   - Do: keep diagnostics separate from tool output and apply their colors after wrapping.
