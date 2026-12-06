@@ -1,3 +1,5 @@
+// CHECKS: nonthrowing-expression throwing-expression
+#include "../coverage-checks.h"
 // #775: a compound requirement `{ e } noexcept;` holds only when e is not potentially-throwing
 // ([expr.prim.req.compound]/2, [except.spec]): calls to functions with and without a
 // non-throwing exception specification, a member call through a parameter, a temporary whose
@@ -31,8 +33,11 @@ template<class T> int pick(T& t) { return 20 + t.f(); }
 int main() {
   Safe s;
   Risky r;
-  if (pick(s) != 11 || pick(r) != 22) return 1;
-  return 0;
+  ycxx_test::Checks<2> checks;
+  checks.check("nonthrowing-expression", pick(s) == 11);
+  checks.check("throwing-expression", pick(r) == 22);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }
 void g() noexcept {}
 void h() {}

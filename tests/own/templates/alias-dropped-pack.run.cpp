@@ -1,3 +1,5 @@
+// CHECKS: s-member f-result params
+#include "../coverage-checks.h"
 // #2575: a pack expansion whose pattern names its pack only as an argument of an alias template
 // that drops it (`repeat<T, I>...`) expands over that pack ([temp.alias]/2, [temp.variadic]/5):
 // in a class member's initializer, a variable template's initializer and partial specialization,
@@ -40,10 +42,19 @@ static_assert(same<decltype(g<int, 7, 8>()), tup<int, int, int>>);
 
 template <class T, unsigned... I> int params(repeat<T, I>... xs) { return (0 + ... + xs); }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   S<int, 3> s;
-  if (s.member != 2) return 1;
-  if (f<int, 0, 1, 2>() != 3 || f<int>() != 0) return 2;
-  if (params<int, 0, 1, 2>(1, 2, 3) != 6) return 3;
+  checks.fail_if("s-member", (s.member != 2) ? true : false);
+  checks.fail_if("f-result", (f<int, 0, 1, 2>() != 3 || f<int>() != 0) ? true : false);
+  checks.fail_if("params", (params<int, 0, 1, 2>(1, 2, 3) != 6) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: sentinel-termination elements-before-sentinel rewritten-sentinel-comparison empty-range
+#include "../coverage-checks.h"
 // ι (#298): begin() and end() of different types (allowed since C++17): the loop compares the
 // iterator with a sentinel through an operator!= taking both, and never compares two iterators
 // or two sentinels (`auto __begin = begin-expr; auto __end = end-expr;` are separate
@@ -42,7 +44,9 @@ struct Upto {
   Limit end() const { return Limit{n}; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+int exercise(Coverage& checks) {
   CStr word{"hello"};
   int len = 0;
   int sum = 0;
@@ -50,15 +54,29 @@ int main() {
     ++len;
     sum += c;
   }
-  if (len != 5) return 1;
-  if (sum != 'h' + 'e' + 'l' + 'l' + 'o') return 2;
+  if (checks.fail_if("sentinel-termination", len != 5))
+    return 1;
+  if (checks.fail_if("elements-before-sentinel", sum != 'h' + 'e' + 'l' + 'l' + 'o'))
+    return 2;
 
   CStr empty{""};
-  for (char c : empty) return 3 + c;
+  for (char c : empty) {
+    checks.check("empty-range", false);
+    return 3 + c;
+  }
+  checks.check("empty-range", true);
 
   Upto u{4};
   sum = 0;
   for (int i : u) sum += i;
-  if (sum != 6) return 4;
+  if (checks.fail_if("rewritten-sentinel-comparison", sum != 6))
+    return 4;
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

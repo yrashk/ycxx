@@ -1,3 +1,5 @@
+// CHECKS: trace-1234 trace-3421
+#include "../../coverage-checks.h"
 // #1154 [class.cdtor], [class.base.init]: with several dynamic bases, each base's constructor
 // and destructor sees its own class through every vptr, and the derived class's constructor
 // installs its primary and secondary tables before its members are initialized; bases are
@@ -29,12 +31,21 @@ struct C : A, B {
   int id() override { return 4; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   {
     C c;
-    if (trace != 1234 || c.m.seen != 4) return 1;
+    checks.fail_if("trace-1234", (trace != 1234 || c.m.seen != 4) ? true : false);
     trace = 0;
   }
-  if (trace != 3421) return 2;
+  checks.fail_if("trace-3421", (trace != 3421) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

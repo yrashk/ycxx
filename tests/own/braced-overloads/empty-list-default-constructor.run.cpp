@@ -1,3 +1,5 @@
+// CHECKS: take value
+#include "../coverage-checks.h"
 // [over.ics.list]/7, [dcl.init.list]/3.5: `{}` for a class parameter with a default constructor is
 // a user-defined conversion by that constructor, whatever other constructors, templates included,
 // the class has. An explicit default constructor makes the copy-list-initialization ill-formed,
@@ -35,8 +37,17 @@ static_assert(!implicit_default<Explicit>);
 
 int value(const Templated& t) { return t.v; }
 
-int main() {
-  if (take<Templated>({}) != 1 || take<Generic<char>>({}) != 1) return 1;
-  if (value({}) != 7) return 2;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("take", (take<Templated>({}) != 1 || take<Generic<char>>({}) != 1) ? true : false);
+  checks.fail_if("value", (value({}) != 7) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

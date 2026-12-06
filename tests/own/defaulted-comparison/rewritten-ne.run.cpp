@@ -1,3 +1,5 @@
+// CHECKS: a-value-b a-value-c z-value z-result
+#include "../coverage-checks.h"
 // [over.match.oper]/3.4: `x != y` uses `operator==` when no `operator!=`
 // is declared, as `!(x == y)`; `x == y` also considers `operator==` with the operands reversed.
 struct O {
@@ -37,8 +39,21 @@ struct Both {
 };
 static_assert(Both{1} == Both{2} && Both{1} != Both{2});
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
     O a{0}, b{0}, c{3};
     Ord z{0};
-    return !(a != b) && a != c && !(z != 0) && !(0 != z) ? 0 : 1;
+    checks.check("a-value-b", bool(!(a != b)));
+    checks.check("a-value-c", bool(a != c));
+    checks.check("z-value", bool(!(z != 0)));
+    checks.check("z-result", bool(!(0 != z)));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: filesystem-variant expected-value expected-reference multi-alternative type-dependent multi-index value-or-whole
 // P2688R6 §2.1, §8 and the post "Pattern Matching for C++29": alternative patterns on optional,
 // variant and expected, with type, constraint and named selectors.
 // FLAGS: -fproposal=p2688r6

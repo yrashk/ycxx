@@ -1,3 +1,5 @@
+// CHECKS: plus-one own-size-1 own-size-int halves pick-1 pick-2
+#include "../coverage-checks.h"
 // #1191 [dcl.array]/1, [temp.dep.constexpr]/2-3, [temp.deduct.type]/5
 // A function template's parameter may have an array bound that is a value-dependent expression
 // other than a parameter. The bound is a non-deduced context: the element type or an explicit
@@ -12,18 +14,27 @@ template <class T> int halves(const T (&a)[sizeof(T) / 2]) { return int(sizeof(a
 template <int M> int pick(int (&)[M + 1]) { return 1; }
 template <int M> int pick(int (&)[M * 2]) { return 2; }
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   int four[4] = {0, 0, 0, 9};
-  if (plus_one<3>(four) != 12) return 1;
+  checks.fail_if("plus-one", (plus_one<3>(four) != 12) ? true : false);
   char one[1]{};
-  if (own_size(one) != 1) return 2;
+  checks.fail_if("own-size-1", (own_size(one) != 1) ? true : false);
   int ints[sizeof(int)]{};
-  if (own_size(ints) != int(sizeof(ints))) return 3;
+  checks.fail_if("own-size-int", (own_size(ints) != int(sizeof(ints))) ? true : false);
   const long ls[sizeof(long) / 2]{};
-  if (halves(ls) != int(sizeof(long) / 2)) return 4;
+  checks.fail_if("halves", (halves(ls) != int(sizeof(long) / 2)) ? true : false);
   int five[5]{};
-  if (pick<4>(five) != 1) return 5;
+  checks.fail_if("pick-1", (pick<4>(five) != 1) ? true : false);
   int six[6]{};
-  if (pick<3>(six) != 2) return 6;
+  checks.fail_if("pick-2", (pick<3>(six) != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

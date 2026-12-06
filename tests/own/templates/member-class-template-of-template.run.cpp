@@ -1,3 +1,5 @@
+// CHECKS: total c-value v-begin v-through-member sum-all q-owner-null zip deep d-t
+#include "../coverage-checks.h"
 // #340: a member class template of a class template ([temp.mem]/1), the form of libycxx's view
 // iterators. Each specialization of the class has its own member template, whose
 // specializations see both argument lists and the class's members ([temp.mem.class]).
@@ -82,23 +84,32 @@ template <class T> struct Deep {
   };
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
   View<long> v{3};
   int total = 0;
   for (auto i = v.begin(); !(i == v.end()); ++i) total += *i;
-  if (total != 0 + 1 + 2) return 1;
+  checks.fail_if("total", (total != 0 + 1 + 2) ? true : false);
   View<long>::It<true> c = v.begin();  // the converting constructor
-  if (*c != 0) return 2;
+  checks.fail_if("c-value", (*c != 0) ? true : false);
   View<long>::Sentinel<true> s = v.end();
   (void)s;
-  if (!(v.begin() != ++v.begin())) return 3;
-  if (v.through_member() != 5) return 4;
-  if (sum_all({2, '\x03'}) != 5) return 5;
+  checks.fail_if("v-begin", (!(v.begin() != ++v.begin())) ? true : false);
+  checks.fail_if("v-through-member", (v.through_member() != 5) ? true : false);
+  checks.fail_if("sum-all", (sum_all({2, '\x03'}) != 5) ? true : false);
   Outer<int>::Pair<long> q{1, 2, nullptr};
-  if (q.owner != nullptr || q.sum() != 3) return 6;
-  if (Zip<int, long>::Se<true>::distance(Zip<int, long>::It<false>{1}, Zip<int, long>::Se<true>{4}) != 3) return 7;
-  if (Deep<int>::M<char>::n != 4) return 8;
+  checks.fail_if("q-owner-null", (q.owner != nullptr || q.sum() != 3) ? true : false);
+  checks.fail_if("zip", (Zip<int, long>::Se<true>::distance(Zip<int, long>::It<false>{1}, Zip<int, long>::Se<true>{4}) != 3) ? true : false);
+  checks.fail_if("deep", (Deep<int>::M<char>::n != 4) ? true : false);
   Deep<int>::M<long>::N2<char> d{1, 2, 3};
-  if (d.t + d.u + d.w != 6) return 9;
+  checks.fail_if("d-t", (d.t + d.u + d.w != 6) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

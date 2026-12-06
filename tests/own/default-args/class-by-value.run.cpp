@@ -1,3 +1,5 @@
+// CHECKS: area-6 area-6-2 constructed area-20 scaled-3 scaled-6 unit-w grow default-heights
+#include "../coverage-checks.h"
 // ι (#300): a by-value parameter of class type with a default argument: each call that uses
 // the default constructs a new object, and the default can call a constructor with its own
 // arguments or name a global object ([dcl.fct.default]/1, /9, [expr.call]/5).
@@ -24,17 +26,26 @@ int grow(Rect r = Rect(1, 1)) {
   return r.w;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
   constructed = 0;
-  if (area() != 6) return 1;
-  if (area() != 6) return 2;
-  if (constructed != 2) return 3;   // one object per call (initialized directly from the prvalue)
-  if (area(Rect(4, 5)) != 20) return 4;
-  if (scaled(3) != 3) return 5;
+  checks.fail_if("area-6", (area() != 6) ? true : false);
+  checks.fail_if("area-6-2", (area() != 6) ? true : false);
+  checks.fail_if("constructed", (constructed != 2) ? true : false);   // one object per call (initialized directly from the prvalue)
+  checks.fail_if("area-20", (area(Rect(4, 5)) != 20) ? true : false);
+  checks.fail_if("scaled-3", (scaled(3) != 3) ? true : false);
   unit.w = 2;
-  if (scaled(3) != 6) return 6;     // the global is copied at each call
-  if (unit.w != 2) return 7;
-  if (grow() != 11 || grow() != 11) return 8;
-  if (default_heights != 1) return 9;
+  checks.fail_if("scaled-6", (scaled(3) != 6) ? true : false);     // the global is copied at each call
+  checks.fail_if("unit-w", (unit.w != 2) ? true : false);
+  checks.fail_if("grow", (grow() != 11 || grow() != 11) ? true : false);
+  checks.fail_if("default-heights", (default_heights != 1) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

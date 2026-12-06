@@ -1,3 +1,5 @@
+// CHECKS: decltype-a inc decltype-ratio decltype twice
+#include "../coverage-checks.h"
 // #1748: a value-dependent expression other than a lone parameter as a template argument in a
 // function template's signature. Deduction forms the expression again from the deduced arguments
 // and evaluates it ([temp.deduct.general]/7); an invalid or non-constant result removes the
@@ -80,11 +82,20 @@ template <class T> constexpr int inc(const T&, long = 0) { return 7; }
 template <class T> constexpr auto ratio(T) -> cw<(12 / T::value)> { return {}; }
 constexpr int ratio(const Base&) { return 9; }  // a worse conversion than the template's
 
-int main() {
-  if (decltype(a(C{}))::value != 3 || decltype(c<2>())::value != 3) return 1;
-  if (inc(C{}) != 7 || ratio(Z{}) != 9) return 2;
-  if (decltype(ratio(C{}))::value != 4) return 3;
-  if (decltype(+k{})::value != 3 || (j{} - k{}).value != 7) return 4;
-  if (twice(D{}).value != 8) return 5;
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("decltype-a", (decltype(a(C{}))::value != 3 || decltype(c<2>())::value != 3) ? true : false);
+  checks.fail_if("inc", (inc(C{}) != 7 || ratio(Z{}) != 9) ? true : false);
+  checks.fail_if("decltype-ratio", (decltype(ratio(C{}))::value != 4) ? true : false);
+  checks.fail_if("decltype", (decltype(+k{})::value != 3 || (j{} - k{}).value != 7) ? true : false);
+  checks.fail_if("twice", (twice(D{}).value != 8) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -146,6 +146,52 @@ class DraftResults(unittest.TestCase):
 
 
 class FeatureMeasurements(unittest.TestCase):
+    def test_case_listing_includes_unattributed_and_blocked_observations(self):
+        listing = runpy.run_path(str(Path(__file__).with_name('feature-map')))['case_listing']
+        case_type = listing.__globals__['CoverageCase']
+        discover = listing.__globals__['discover']
+        runnable = discover.Test('own/group.run.cpp', Path('group.run.cpp'), 'own', 'run', {'CHECKS': ['first second']})
+        blocked = discover.Test('own/blocked.run.cpp', Path('blocked.run.cpp'), 'own', 'run', {'CHECKS': ['unreached']})
+        first, second, whole = case_type(runnable, 'first'), case_type(runnable, 'second'), case_type(blocked)
+        plan = {case.id: (case, expected) for case, expected in ((first, 'PASS'), (second, 'PASS'), (whole, 'XFAIL'))}
+        report = {'cases': {key: expected for key, (_, expected) in plan.items()},
+                  'collapsed_checks': {whole.id: {'unreached': 'NOTRUN'}}}
+        with patch.dict(listing.__globals__, {'measurement_plan': lambda features, host: plan}):
+            rows = {row['id']: row for row in listing([], 'linux-x86_64', {'sample': [(first, 'PASS')]}, {},
+                                                     {'example_results': []}, report)}
+        self.assertEqual(rows[first.id]['features'], ['sample'])
+        self.assertEqual(rows[second.id]['features'], [])
+        self.assertEqual(rows[second.id]['outcome'], 'PASS')
+        self.assertEqual(rows[whole.id]['checks'], {'unreached': 'NOTRUN'})
+
+    def test_suite_reports_preserve_named_checks_and_require_complete_shards(self):
+        collect = runpy.run_path(str(Path(__file__).with_name('feature-map')))['reported_programs']
+        revision = '1' * 40
+        host = 'darwin-arm64'
+        version = f'ycxx 0.0.1 (git {revision[:9]}, 2026-12-05)'
+        grouped = 'own/group.run.cpp'
+        draft = 'draft/basic/basic-1.accept.cpp'
+        done = {'common': 'PASS', 'incomplete': 'XFAIL'}
+        record = {'name': grouped, 'code': 'PASS', 'output': 'group transcript', 'checks': done}
+        other = {'name': draft, 'code': 'PASS', 'output': ''}
+        plan = {grouped: None, draft: None}
+        meta = {'compiler under test': 'ycxx', 'target host': host, 'revision': revision, 'dirty': False,
+                'ycxx': f'/build/ycxx: {version}; features: run'}
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = (Path(directory) / name for name in ('first.json', 'second.json'))
+            first.write_text(json.dumps({'meta': meta, 'tests': [record]}))
+            second.write_text(json.dumps({'meta': meta, 'tests': [other]}))
+            self.assertEqual(collect([first, second], host, revision, plan),
+                             (version, {grouped: ('PASS', 'group transcript', done),
+                                        draft: ('PASS', '', {})}))
+            with self.assertRaisesRegex(ValueError, 'omit 1 programs'):
+                collect([first], host, revision, plan)
+            with self.assertRaisesRegex(ValueError, 'duplicate outcome'):
+                collect([first, first, second], host, revision, plan)
+            second.write_text(json.dumps({'meta': meta | {'dirty': True}, 'tests': [other]}))
+            with self.assertRaisesRegex(ValueError, 'expected a clean ycxx run'):
+                collect([first, second], host, revision, plan)
+
     def test_compiler_revision_must_match_even_when_all_verdicts_match(self):
         read = runpy.run_path(str(Path(__file__).with_name('feature-map')))['read_measurements']
         revision = '1' * 40

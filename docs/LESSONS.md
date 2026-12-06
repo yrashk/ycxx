@@ -127,6 +127,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
+- **A runtime fixture can measure several behaviors in one execution.** Give independent
+  outcomes stable names and keep the fixture's compile, exit and stdout checks. Count the
+  named outcomes in the map while scheduling the program once. A program that fails before
+  it reports an outcome supplies no evidence for that check.
+  - Learned on #2712.
+
+- **Keep blocked probes visible when a host cannot build their fixture.** Compare the failure
+  with the same test on `main`, then record the tracked host-specific expected failure. The
+  coverage report retains the probe names and reports that they did not run. The conditional
+  temporary unwind fixture needs Darwin exception lowering and Mach-O handler linking
+  (#1930, #72). Learned on #2727.
+
 - **Call the closure when checking a draft example of pack capture.** A function template that
   only defines a closure does not exercise initializer replay or the expanded call arguments.
   Use the empty and nonempty specializations. For a move init-capture, make the move constructor
@@ -2099,6 +2111,21 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   directive. Keep its source range on the diagnostic and debug paths. Learned on #2721.
 
 ## Evidence and tests
+
+- **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
+  returned a bitmask with bits at 256 and above. Those checks failed while the process
+  reported success. Named observations revealed an incorrect expectation on both compilers
+  and a separate copy defect on ycxx.
+  - Do: report each observation and use a nonzero exit status small enough to survive
+    process exit. Compare surprise failures on the oracle before treating them as compiler bugs.
+  - Learned on #2712.
+
+- **Compile shared fixtures from their original paths.** The int128 and daemon compatibility
+  CTests copied fixtures to temporary directories and lost their relative includes of the
+  runtime check helper.
+  - Do: keep objects and executables in the temporary directory and pass source paths
+    from the fixture directory.
+  - Learned on #2712.
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
   bug was silent: a class with virtual bases dropped its virtual bases' empty subobjects as a

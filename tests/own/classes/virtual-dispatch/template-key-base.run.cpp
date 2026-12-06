@@ -1,3 +1,5 @@
+// CHECKS: call there-unused there-key
+#include "../../coverage-checks.h"
 // #1153: the table of an ordinary class with a key function names members of its class template
 // specialization base that nothing else in the unit uses ([temp.inst], Itanium C++ ABI §5.2.3).
 // PEER: template-key-base-peer.cpp
@@ -17,9 +19,20 @@ int Derived::key() { return 5; }
 int call(Base<short>&);          // the peer's
 Base<short>& made_by_peer();
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   Base<short> here;
-  if (call(here) != 2 + 0) return 1;
+  checks.fail_if("call", bool(call(here) != 2 + 0));
   Base<short>& there = made_by_peer();
-  return there.unused() == 2 && there.key() == 5 ? 0 : 2;
+  checks.check("there-unused", bool(there.unused() == 2));
+  checks.check("there-key", bool(there.key() == 5));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

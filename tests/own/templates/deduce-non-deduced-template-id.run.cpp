@@ -1,3 +1,5 @@
+// CHECKS: one count-2 count-0 both
+#include "../coverage-checks.h"
 // #2509: a parameter whose template parameters all sit in non-deduced contexts inside a
 // template-id takes no part in deduction ([temp.deduct.call]/1, [temp.deduct.type]/5). Its
 // argument converts during overload resolution instead, as `std::format_string<Args...>` does.
@@ -19,10 +21,19 @@ template <class... A> int count(format_string<A...>, A&&...) { return sizeof...(
 template <class A> struct box { A v; };
 template <class A> int both(box<A> b, fs<ti_t<A>>) { return b.v; }
 
-int main() {
-  if (one("{}", 1) != 1) return 1;
-  if (count("{} {}", 1, 'x') != 2) return 2;
-  if (count("") != 0) return 3;  // an empty pack (#2518)
-  if (both(box<int>{4}, "") != 4) return 4;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("one", (one("{}", 1) != 1) ? true : false);
+  checks.fail_if("count-2", (count("{} {}", 1, 'x') != 2) ? true : false);
+  checks.fail_if("count-0", (count("") != 0) ? true : false);  // an empty pack (#2518)
+  checks.fail_if("both", (both(box<int>{4}, "") != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

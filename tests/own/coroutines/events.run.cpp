@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: frame-construction*14 first-suspension*7 return-and-final-suspension*10 completed-frame-destruction*2 suspended-frame-destruction*24
 // The order of a coroutine's events ([dcl.fct.def.coroutine]/5-13): the parameters are moved into
 // the frame, the promise is constructed from those copies (/5), get_return_object
 // runs before initial_suspend, and its result converts to the return type when the ramp returns.

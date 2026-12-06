@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: overflow-arguments mixed-argument-types
 // More arguments than argument registers: the named format string still goes in a register and
 // every argument the ellipsis matches gets its own 8-byte stack slot on Apple arm64, in order.
 // STDOUT: 1 2 3 4 5 6 7 8 9 10 11

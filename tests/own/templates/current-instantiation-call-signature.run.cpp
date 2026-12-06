@@ -1,3 +1,5 @@
+// CHECKS: m-f m-h n-g
+#include "../coverage-checks.h"
 // #2647: a call of a static member function of the current instantiation in a member's
 // declaration, as a template argument (`span<T, rank()>` in libycxx's <mdspan>). The call is
 // value-dependent ([temp.dep.constexpr]/2), and each specialization's member declaration has its
@@ -19,15 +21,24 @@ template <class E> struct M {
 struct E2 { static constexpr int r = 2; };
 struct E3 { static constexpr int r = 3; };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   M<E2> m;
   arr<int, 2> a{{4, 5}};
-  if (m.f(a) != 5 || m.g(a) != 6) return 1;
+  checks.fail_if("m-f", (m.f(a) != 5 || m.g(a) != 6) ? true : false);
   arr<char, 2> c{};
   arr<long, 3> l{{0, 0, 7}};
-  if (m.h(c) != 1 || m.k(l) != 7) return 2;
+  checks.fail_if("m-h", (m.h(c) != 1 || m.k(l) != 7) ? true : false);
   M<E3> n;
   arr<double, 3> d{{1.0, 2.0, 3.0}};
-  if (n.g(d) != 4 || sizeof(n.make()) != 3 * sizeof(short)) return 3;
+  checks.fail_if("n-g", (n.g(d) != 4 || sizeof(n.make()) != 3 * sizeof(short)) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

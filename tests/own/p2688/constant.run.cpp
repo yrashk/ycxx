@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: ordered-values string-values
 // P2688R6 §6.2, §12.4: predicate patterns, comparison categories, constant evaluation and
 // `match constexpr`.
 // FLAGS: -fproposal=p2688r6

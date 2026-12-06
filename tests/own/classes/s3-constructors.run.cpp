@@ -1,3 +1,5 @@
+// CHECKS: zero-num three-num half-num third-num q-num r-num e-num seven-num i-lo j-len k-len
+#include "../coverage-checks.h"
 // δ s3 (#86): constructors with parameters, a default constructor, mem-initializer lists,
 // default member initializers combined with constructors, and the forms `S s(1, 2)`,
 // `S s{1, 2}`, `S s = S(1, 2)`, `S s = {1, 2}` calling a constructor
@@ -27,29 +29,38 @@ struct Interval {
   int len() const { return hi - lo; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<11>;
+
+static int exercise(Coverage& checks) {
   Fraction zero;
-  if (zero.num() != 0 || zero.den() != 1 || zero.reduced()) return 1;
+  checks.fail_if("zero-num", (zero.num() != 0 || zero.den() != 1 || zero.reduced()) ? true : false);
   Fraction three(3);
-  if (three.num() != 3 || three.den() != 1) return 2;
+  checks.fail_if("three-num", (three.num() != 3 || three.den() != 1) ? true : false);
   Fraction half(6, 12);
-  if (half.num() != 1 || half.den() != 2 || !half.reduced()) return 3;
+  checks.fail_if("half-num", (half.num() != 1 || half.den() != 2 || !half.reduced()) ? true : false);
   Fraction third{4, 12};
-  if (third.num() != 1 || third.den() != 3) return 4;
+  checks.fail_if("third-num", (third.num() != 1 || third.den() != 3) ? true : false);
   Fraction q = Fraction(10, 4);
-  if (q.num() != 5 || q.den() != 2) return 5;
+  checks.fail_if("q-num", (q.num() != 5 || q.den() != 2) ? true : false);
   Fraction r = {9, 6};
-  if (r.num() != 3 || r.den() != 2) return 6;
+  checks.fail_if("r-num", (r.num() != 3 || r.den() != 2) ? true : false);
   Fraction e{};
-  if (e.num() != 0 || e.den() != 1) return 7;
+  checks.fail_if("e-num", (e.num() != 0 || e.den() != 1) ? true : false);
   Fraction seven = 7;  // a converting constructor
-  if (seven.num() != 7) return 8;
+  checks.fail_if("seven-num", (seven.num() != 7) ? true : false);
 
   Interval i(9, 2);
-  if (i.lo != 2 || i.hi != 9 || i.len() != 7) return 9;
+  checks.fail_if("i-lo", (i.lo != 2 || i.hi != 9 || i.len() != 7) ? true : false);
   Interval j = Interval(1, 4);
-  if (j.len() != 3) return 10;
+  checks.fail_if("j-len", (j.len() != 3) ? true : false);
   Interval k{5, 5};
-  if (k.len() != 0) return 11;
+  checks.fail_if("k-len", (k.len() != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: int b-setf b-flags compute
+#include "../coverage-checks.h"
 // #1178: the repro of the issue, and ios_base's shape ([class.friend]/6-7, [over.match.oper],
 // [basic.lookup.argdep], [bitmask.types]).
 // EXIT: 0
@@ -43,13 +45,24 @@ static_assert(compute() == Base::oct);
 static_assert(noexcept(~Base::dec));
 static_assert(__is_same(decltype(~Base::dec), Base::fmt));
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   S::E e = S::a;
   e |= S::b;
-  if (int(~e & 3u)) return 1;
+  checks.fail_if("int", (int(~e & 3u)) ? true : false);
   Base b;
-  if (b.setf(Base::hex, Base::fmt(7)) != Base::dec || b.flags() != Base::hex) return 2;
+  checks.fail_if("b-setf", (b.setf(Base::hex, Base::fmt(7)) != Base::dec || b.flags() != Base::hex) ? true : false);
   b.flip(Base::fmt(6));
-  if (b.flags() != Base::oct) return 3;
-  return compute() - Base::oct;
+  checks.fail_if("b-flags", (b.flags() != Base::oct) ? true : false);
+  const int final_status = compute() - Base::oct;
+  checks.check("compute", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

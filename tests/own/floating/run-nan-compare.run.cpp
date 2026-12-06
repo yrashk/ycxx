@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: ordered-and-unordered-comparison nan-self-comparison nan-conversion-to-bool
 // [expr.rel], [expr.eq], [basic.fundamental]: a NaN, made at run time as 0.0 / 0.0, is unordered:
 // every relational comparison and == with it is false, and != is true, even against itself.
 // STDOUT: lt=0 le=0 gt=0 ge=0 eq=0 ne=1

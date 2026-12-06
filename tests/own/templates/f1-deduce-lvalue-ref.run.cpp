@@ -1,3 +1,5 @@
+// CHECKS: ref-kind-1 ref-kind-2 ref-kind-4 ref-kind-3 i-value-10 arr-1 i-value-1 p-value pr-a
+#include "../coverage-checks.h"
 // ζ f1 (#88): deduction for a parameter of type T&: T = int from an int lvalue, T = const int
 // from a const int lvalue, T = int[3] from an array (no decay), T = int* from a pointer; the
 // reference refers to the caller's object ([temp.deduct.call], [temp.deduct.type]).
@@ -31,27 +33,36 @@ void reset(T& p) {
   p.b = 0;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
   int i = 5;
   const int ci = 6;
   int arr[3] = {1, 2, 3};
   int* p = &i;
-  if (ref_kind(i) != 1) return 1;
-  if (ref_kind(ci) != 2) return 2;
-  if (ref_kind(arr) != 4) return 3;
-  if (ref_kind(p) != 3) return 4;
+  checks.fail_if("ref-kind-1", (ref_kind(i) != 1) ? true : false);
+  checks.fail_if("ref-kind-2", (ref_kind(ci) != 2) ? true : false);
+  checks.fail_if("ref-kind-4", (ref_kind(arr) != 4) ? true : false);
+  checks.fail_if("ref-kind-3", (ref_kind(p) != 3) ? true : false);
   twice(i);
-  if (i != 10) return 5;
+  checks.fail_if("i-value-10", (i != 10) ? true : false);
   twice(arr[1]);
-  if (arr[1] != 4) return 6;
+  checks.fail_if("arr-1", (arr[1] != 4) ? true : false);
   int j = 1;
   swap_vals(i, j);
-  if (i != 1 || j != 10) return 7;
+  checks.fail_if("i-value-1", (i != 1 || j != 10) ? true : false);
   int* q = &j;
   swap_vals(p, q);
-  if (p != &j || q != &i) return 8;
+  checks.fail_if("p-value", (p != &j || q != &i) ? true : false);
   Pair pr{4, 5};
   reset(pr);
-  if (pr.a != 0 || pr.b != 0) return 9;
+  checks.fail_if("pr-a", (pr.a != 0 || pr.b != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

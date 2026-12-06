@@ -1,3 +1,6 @@
+// CHECKS: x-value-10 r-value x-value-2 total copies-0 b-data-2 b-data-0 copies-1 y-value b-at
+// CHECKS: which-1 which-2 which-2-2 tmp
+#include "../coverage-checks.h"
 // δ s3 (#86): lvalue references: aliases of locals and members, reference parameters that
 // modify the argument, `const S&` parameters that copy nothing, functions returning a
 // reference that can be assigned through, and overloading on `T&` versus `const T&`
@@ -26,37 +29,46 @@ int& larger(int& a, int& b) { return a > b ? a : b; }
 int which(int&) { return 1; }
 int which(const int&) { return 2; }
 
-int main() {
+using Coverage = ycxx_test::Checks<14>;
+
+static int exercise(Coverage& checks) {
   int x = 1, y = 2;
   int& r = x;
   r = 10;
-  if (x != 10) return 1;
-  if (&r != &x) return 2;
+  checks.fail_if("x-value-10", (x != 10) ? true : false);
+  checks.fail_if("r-value", (&r != &x) ? true : false);
   swap_ints(x, y);
-  if (x != 2 || y != 10) return 3;
+  checks.fail_if("x-value-2", (x != 2 || y != 10) ? true : false);
 
   Big b;
-  if (total(b) != 10) return 4;
-  if (copies != 0) return 5;  // bound directly, no copy
+  checks.fail_if("total", (total(b) != 10) ? true : false);
+  checks.fail_if("copies-0", (copies != 0) ? true : false);  // bound directly, no copy
   b.at(2) = 30;
-  if (b.data[2] != 30 || total(b) != 37) return 6;
+  checks.fail_if("b-data-2", (b.data[2] != 30 || total(b) != 37) ? true : false);
   Big& br = b;
   br.at(0) = 0;
-  if (b.data[0] != 0) return 7;
+  checks.fail_if("b-data-0", (b.data[0] != 0) ? true : false);
   Big c = br;
-  if (copies != 1 || c.sum() != 36) return 8;
+  checks.fail_if("copies-1", (copies != 1 || c.sum() != 36) ? true : false);
 
   larger(x, y) = 0;
-  if (y != 0 || x != 2) return 9;
+  checks.fail_if("y-value", (y != 0 || x != 2) ? true : false);
   int& m = b.data[3];
   m += 1;
-  if (b.at(3) != 5) return 10;
+  checks.fail_if("b-at", (b.at(3) != 5) ? true : false);
 
   const int k = 5;
-  if (which(x) != 1) return 11;
-  if (which(k) != 2) return 12;
-  if (which(7) != 2) return 13;  // a temporary binds only to const int&
+  checks.fail_if("which-1", (which(x) != 1) ? true : false);
+  checks.fail_if("which-2", (which(k) != 2) ? true : false);
+  checks.fail_if("which-2-2", (which(7) != 2) ? true : false);  // a temporary binds only to const int&
   const int& tmp = x + 100;
-  if (tmp != 102) return 14;
+  checks.fail_if("tmp", (tmp != 102) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
