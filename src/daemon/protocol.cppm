@@ -118,6 +118,8 @@ struct ProjectBuildDone {
   bool queries_executed = false;
   bool outputs_published = false;
   std::string preview = {};
+  // Indices of successful tool stderr in the legacy diagnostics array.
+  std::vector<std::size_t> tool_stderr_entries;
 };
 struct StatusRequest {};
 struct ShutdownRequest {};

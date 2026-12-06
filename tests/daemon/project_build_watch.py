@@ -17,7 +17,7 @@ from project_build import (
     env_for, prepare, run_client, tu_outcomes,
 )
 from runtime_dir import runtime_root
-from trace_tui import Tui, plain_lines
+from trace_tui import Tui, plain_lines, set_size
 
 
 class Watch:
@@ -204,7 +204,19 @@ def check_plain_watch(ycxx, scope, env):
 def check_interactive_watch_diagnostics(ycxx, env):
     with tempfile.TemporaryDirectory(prefix='ycxx-project-watch-report-') as workspace:
         scope = Path(workspace).resolve()
-        manifest = 'cpp.executable "app" {\n    sources = ["main.cpp"]\n}\n'
+        sources = '    sources = ["main.cpp", artifact("notice", "source")]'
+        tool_stderr = 'generator prepared source'
+        tool = f'printf "%s\\n" "{tool_stderr}" >&2\nprintf "%s\\n" "int generated() {{ return 0; }}" > "$1"'
+        manifest = f'''\
+cpp.executable "app" {{
+{sources}
+}}
+generate "notice" {{
+    tool = "/bin/sh"
+    args = ["-c", {json.dumps(tool)}, "notice", output("source")]
+    outputs = {{ source = "notice.cpp" }}
+}}
+'''
         source = 'int main() { return 0; }\n'
         (scope / 'build.ycxx').write_text(manifest)
         (scope / 'main.cpp').write_text(source)
@@ -234,7 +246,9 @@ def check_interactive_watch_diagnostics(ycxx, env):
             assert terminal.read_until(lambda out: request_closed(out, 'build 1)'), timeout=15)
             terminal.send(b'g')
             assert terminal.read_until(lambda out: shows_success(out, 'build 1'), timeout=15), plain_lines(terminal.last_frame())
-            bad = manifest.replace('    sources = ["main.cpp"]', '    sources = ["main.cpp"]\n    sources = []')
+            [tool_row] = [pane for row in terminal.last_frame() if tool_stderr in (pane := row.partition('│')[2])]
+            assert '\x1b[1;31m' not in tool_row, tool_row
+            bad = manifest.replace(sources, sources + '\n    sources = []')
             replace_source(scope, 'build.ycxx', bad)
             headline = "build.ycxx:3:5: error: duplicate field 'sources'"
 
@@ -253,6 +267,21 @@ def check_interactive_watch_diagnostics(ycxx, env):
                 if cell == 'request':
                     terminal.send(b'x')
 
+            terminal.send(b'g')
+            assert terminal.read_until(lambda out: shows_report(out, 'request', headline, '31'), timeout=15)
+            set_size(terminal.fd, 44, 175)
+
+            def wraps_colored_help(out):
+                if not out.endswith(b'\x1b[?25l'):
+                    return False
+                pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+                text = 'help: keep one assignment for this field and combine the values if needed'
+                return any('\x1b[1;32m' in first and '\x1b[1;32m' in second
+                           and ' '.join(line.strip() for line in plain_lines((first, second))) == text
+                           for first, second in zip(pane, pane[1:]))
+
+            assert terminal.read_until(wraps_colored_help, timeout=15), plain_lines(terminal.last_frame())
+            set_size(terminal.fd, 44, 250)
             replace_source(scope, 'build.ycxx', manifest)
             assert terminal.read_until(lambda out: request_closed(out, 'build 3,'), timeout=15)
             terminal.send(b'g')

@@ -335,23 +335,6 @@ std::string_view diagnostic_line_sgr(std::string_view line, std::string_view& em
   return emphasis = error_sgr;
 }
 
-// A request's detail pane can include a diagnostic alongside independently rendered output.
-std::string styled_diagnostic_text(std::string_view text) {
-  std::string out;
-  std::string_view emphasis = error_sgr;
-  bool first = true;
-  for (auto part : text | std::views::split('\n')) {
-    if (!first) out += '\n';
-    first = false;
-    const std::string_view line(part.begin(), part.end());
-    if (line.empty()) continue;
-    const auto color = diagnostic_line_sgr(line, emphasis);
-    if (color.empty()) out += line;
-    else out += sgr(Style{true, false}, color, line);
-  }
-  return out;
-}
-
 // `here`: the errors start at this cell (none of its children has any), so the whole line is
 // marked, and its messages follow on their own lines.
 std::string stream_line(const Event& e, const Style& s, bool here = false, std::string_view below = {}, const Rollup& r = {}) {
@@ -748,6 +731,14 @@ class Tree {
       std::string& v = nodes_[it->second].ev.value;
       v = append ? v + text : std::move(text);
     }
+  }
+  // Request diagnostics wrap and receive color in the detail pane, just like a child report.
+  void annotate_diagnostics(std::uint64_t id, std::string text) {
+    request_diagnostics_.insert_or_assign(id, std::move(text));
+  }
+  std::string_view request_diagnostics(std::uint64_t id) const {
+    const auto entry = request_diagnostics_.find(id);
+    return entry == request_diagnostics_.end() ? std::string_view{} : std::string_view(entry->second);
   }
   // A request's end: its span, and its outcome: executed if anything under it ran. Live, the
   // events whose parent never came go under it (`settle`).
@@ -1316,6 +1307,7 @@ class Tree {
   std::optional<BuildMemory> memory_;
   std::set<std::uint64_t> computed_with_errors_;  // cells some node computed with errors
   std::unordered_map<std::uint64_t, std::int32_t> by_id_;
+  std::unordered_map<std::uint64_t, std::string> request_diagnostics_;
   std::unordered_map<std::uint64_t, std::vector<Waiting>> waiting_;  // by the parent's id they wait for
   std::vector<std::int32_t> running_;                               // nodes that may still run
   std::int32_t last_ = -1;                                          // the node that came last
