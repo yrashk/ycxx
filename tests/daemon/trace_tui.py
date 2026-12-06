@@ -260,6 +260,42 @@ def main(ycxx):
     time.sleep(6)
     check(not marker.exists(), 'the command was killed, with what it started')
 
+    signature = '__int128 transmit(__int128 value, ...)'
+    (scope / 'lowered-abi.hpp').write_text(signature + ' {\n  return value;\n}\n')
+    (scope / 'lowered-abi.cpp').write_text('#include "lowered-abi.hpp"\n')
+    abi_command = ['cxx', '--trace-engine=interactive', '--target=x86_64-pc-linux-gnu',
+                   '-ffreestanding', '-c', 'lowered-abi.cpp']
+    t = Tui(ycxx, scope, env, size=(45, 360), command=abi_command)
+    abi_error = 'error: x86-64 System V ABI: 128-bit integers in variadic functions are unsupported'
+    abi_help = 'help: use a non-variadic signature for the 128-bit value'
+
+    def abi_diagnostic_is_visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        return any('\x1b[1;31m' in row and abi_error in row for row in pane)
+
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the ABI error ends the build')
+        before_navigation = len(t.out)
+        t.send(b'x')
+        check(t.read_until(lambda out: len(out) > before_navigation and out.endswith(b'\x1b[?25l')
+                           and abi_diagnostic_is_visible(out), timeout=15),
+              'error navigation draws the complete colored ABI report')
+        pane = [row.partition('│')[2] for row in t.last_frame()]
+        lines = [row.strip() for row in plain_lines(pane)]
+        check('Lower' in lines and sum(abi_error in row for row in lines) == 1 and 'value' not in lines,
+              f'the selected Lower event presents one diagnostic: {lines}')
+        check(any('lowered-abi.hpp:1:1' in row and abi_error in row for row in lines)
+              and any(signature in row for row in lines)
+              and any('\x1b[1;31m' in row and '^~~~~~~~~~~~' in row for row in pane)
+              and any('\x1b[1;32m' in row and abi_help in row for row in pane),
+              f'the ABI trace shows the header excerpt, colored underline, and repair: {lines}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the ABI failure returns the compile error and restores the terminal')
+
     (scope / 'bad.cpp').write_text(
         'template<class T> concept Addable = requires(T a) { a + a; };\n'
         'auto twice(Addable auto x) { return x + x; }\n'

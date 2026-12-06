@@ -3492,3 +3492,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: compare piped text to the live terminal with ANSI and verify the termination behavior
     for hosted reports, default traps, and disabled checks.
   - Learned on #2728.
+
+- **An engine cell can carry the same diagnostic as its error and its value.** Lowering can
+  attach the failed result to both fields in the trace.
+  - Do: render the identical text once in the error pane, where the source and help receive
+    diagnostic colors. Exercise error navigation against the actual terminal frame.
+  - Learned on #2742.

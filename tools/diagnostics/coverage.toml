@@ -229,6 +229,24 @@ name = "trace.lower.errors"
 anchors = ["src/pipeline/back.cppm:792:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking, which stops before lowering." }
 
+[[route.verification]]
+commit = "a34374aa9fe9abf2c7b3b056799229b8cc0de3f2"
+regression = "tests/daemon/trace.py"
+assertion = '''the Lower stream error origin includes the complete ABI diagnostic'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3e0127407b6dbf786f86114d4a1bddb29248470c"
+regression = "tests/daemon/trace.py"
+assertion = '''kinds = ('Build', 'Tu', 'Lower')'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3e0127407b6dbf786f86114d4a1bddb29248470c"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''the selected Lower event presents one diagnostic'''
+surfaces = ["interactive"]
+
 [[route]]
 name = "trace.optimization_unit.errors"
 anchors = ["src/pipeline/back.cppm:806:3 trace-error-callback"]

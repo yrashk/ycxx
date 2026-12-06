@@ -280,6 +280,22 @@ def main(ycxx):
             reused = abi_report(headline, signature, underline, ('Build',))
             check(cold == resident == reused, 'cold, resident and reused ABI reports agree after the header edit')
 
+        plain_abi = cxx(*abi_flags, env=dict(base, YCXX_NO_DAEMON='1'))
+        check(plain_abi.returncode == 1 and plain_abi.stderr == cold, 'the ABI trace matches plain stderr')
+        streamed_abi = cxx('--trace-engine=stream', *abi_flags, env=dict(base, YCXX_NO_DAEMON='1'))
+        stream_lines = streamed_abi.stderr.splitlines()
+        origins = [i for i, line in enumerate(stream_lines)
+                   if 'Lower(f) executed' in line and line.endswith('← error here')]
+        check(streamed_abi.returncode == 1 and len(origins) == 1,
+              f'the ABI stream identifies one Lower error origin: {streamed_abi.stderr}')
+        if len(origins) == 1:
+            expected = plain_abi.stderr.splitlines()
+            first = origins[0] + 1
+            report = stream_lines[first:first + len(expected)]
+            margin = ' ' * (len(report[0]) - len(report[0].lstrip(' '))) if report else ''
+            check([line.removeprefix(margin) for line in report] == expected,
+                  'the Lower stream error origin includes the complete ABI diagnostic')
+
         call = 'receive(x, 7)'
         header.write_text('__int128 receive(__int128, ...);\n__int128 caller(__int128 x) {\n  return ' + call + ';\n}\n')
         abi_report('./diagnostic.h:3:10: error: x86-64 System V ABI: call: 128-bit integers', call,
