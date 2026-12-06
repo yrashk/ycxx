@@ -1707,11 +1707,11 @@ class Browser {
       }
       add("");
     }
-    if (!e.value.empty()) {
+    if (e.value.empty()) {
+      wrapped("no value shown for this kind", "2");
+    } else if (e.value != e.errors) {
       wrapped("value", "1;4");
       wrapped(e.value, "");
-    } else {
-      wrapped("no value shown for this kind", "2");
     }
     return out;
   }

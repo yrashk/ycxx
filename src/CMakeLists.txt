@@ -77,6 +77,9 @@ add_dependencies(ycxxc_lib ycxxc_version)
 add_executable(ycxxc main.cpp)
 set_target_properties(ycxxc PROPERTIES OUTPUT_NAME ycxx RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
 target_link_libraries(ycxxc PRIVATE ycxxc_lib ycxxc_new)
+if(TARGET ycxx_openmp_runtime)
+  add_dependencies(ycxxc ycxx_openmp_runtime)
+endif()
 
 # Mach-O executables export their weak definitions. dyld then resolves each one by name at every
 # launch: ~41k template and inline instantiations, ~135 ms per Debug ycxx process (#1729). The

@@ -140,6 +140,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarc
     DEPENDS ycxx ycxx_abi
     COMMENT "libycxx's runtime for hosted AArch64 Linux executables")
 endif()
+set(YCXXC_OPENMP_BUILD_ARCHIVE "")
+set(YCXXC_OPENMP_INSTALL_ARCHIVE "")
+if(TARGET ycxx_openmp_runtime)
+  include(GNUInstallDirs)
+  get_target_property(_openmp_dir ycxx_openmp_runtime BINARY_DIR)
+  set(YCXXC_OPENMP_BUILD_ARCHIVE "${_openmp_dir}/${CMAKE_STATIC_LIBRARY_PREFIX}ycxx-openmp${CMAKE_STATIC_LIBRARY_SUFFIX}")
+  file(RELATIVE_PATH _openmp_data "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_DATADIR}")
+  if(IS_ABSOLUTE "${CMAKE_INSTALL_DATADIR}" OR IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}")
+    set(_openmp_data "${CMAKE_INSTALL_FULL_DATADIR}")
+  endif()
+  set(YCXXC_OPENMP_INSTALL_ARCHIVE "${_openmp_data}/ycxx/target/x86_64-unknown-linux-gnu/lib/libycxx-openmp.a")
+endif()
 configure_file(runtime.cppm.in ${CMAKE_CURRENT_BINARY_DIR}/runtime.cppm @ONLY)
 
 add_library(ycxxc_pipeline ${YCXXC_COMPONENT_TYPE})
