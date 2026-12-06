@@ -608,6 +608,10 @@ enum class Diag : std::uint32_t {
   instantiated_here [[=message{Severity::error, "instantiation of '{0:n}' required here"}]],
   instantiation_sites_omitted [[=message{Severity::error, "{0} intermediate instantiation sites omitted"}]],
   constant_failure_location [[=message{Severity::error, "constant evaluation failed here"}]],
+
+  // [dcl.attr.unused]
+  unused_label [[=message{Severity::warning, "unused label '{0:n}'", lex::Warning::unused_label}]],
+  unused_local [[=message{Severity::warning, "unused variable '{0:n}'", lex::Warning::unused_variable}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
@@ -672,6 +676,13 @@ constexpr message message_of(Diag d) {
     if (d == [:e:]) m = std::meta::extract<message>(std::meta::annotations_of_with_type(e, ^^message)[0]);
   }
   return m;
+}
+
+inline bool no_errors(std::span<const engine::Diagnostic> diagnostics) {
+  return std::ranges::none_of(diagnostics, [](const engine::Diagnostic& d) {
+    const auto kind = sema_diag_of(d.id);
+    return !kind || message_of(*kind).severity == Severity::error;
+  });
 }
 
 // Whether a diagnostic is a limit of ycxx's rather than of the program: something not supported

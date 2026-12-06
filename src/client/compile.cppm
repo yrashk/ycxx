@@ -169,7 +169,7 @@ namespace {
 // silently. Tests pass `-Wno-pedantic` so that the oracles accept them under `-pedantic-errors`.
 enum class WarningFlag : std::uint8_t {
   all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large,
-  bit_field_width, overflow, literal_range, pedantic, count
+  bit_field_width, overflow, literal_range, unused_variable, unused_label, pedantic, count
 };
 
 struct WarningSelection {
@@ -193,10 +193,12 @@ std::optional<WarningSelection> warning_option(std::string_view arg) {
       {"bitfield-width", WarningFlag::bit_field_width},
       {"overflow", WarningFlag::overflow},
       {"literal-range", WarningFlag::literal_range},
+      {"unused-variable", WarningFlag::unused_variable}, {"unused-label", WarningFlag::unused_label},
       {"pedantic", WarningFlag::pedantic}};
   for (const auto& [name, flag] : names)
     if (arg == name && (!as_error || flag == WarningFlag::enum_too_large || flag == WarningFlag::overflow ||
-                        flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width))
+                        flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width ||
+                        flag == WarningFlag::unused_variable || flag == WarningFlag::unused_label))
       return WarningSelection{flag, enabled, as_error};
   return std::nullopt;
 }
@@ -225,6 +227,8 @@ class WarningOptions {
       case lex::Warning::bit_field_width: return promoted(WarningFlag::bit_field_width);
       case lex::Warning::overflow: return promoted(WarningFlag::overflow);
       case lex::Warning::literal_range: return promoted(WarningFlag::literal_range);
+      case lex::Warning::unused_variable: return promoted(WarningFlag::unused_variable);
+      case lex::Warning::unused_label: return promoted(WarningFlag::unused_label);
       default: return warnings_as_errors_;
     }
   }
@@ -246,6 +250,10 @@ class WarningOptions {
       case lex::Warning::bit_field_width: return selected(WarningFlag::bit_field_width).value_or(true);
       case lex::Warning::overflow: return selected(WarningFlag::overflow).value_or(true);
       case lex::Warning::literal_range: return selected(WarningFlag::literal_range).value_or(true);
+      case lex::Warning::unused_variable:
+        return selected(WarningFlag::unused_variable).value_or(selected(WarningFlag::all).value_or(false));
+      case lex::Warning::unused_label:
+        return selected(WarningFlag::unused_label).value_or(selected(WarningFlag::all).value_or(false));
     }
     std::unreachable();
   }
