@@ -1,4 +1,8 @@
 // [class.union.anon]/1-2 and [expr.prim.id.general]/3
+// CHECKS: shared-storage namespace-member-write wide-member-write bit-field-storage
+// CHECKS: first-bit-field second-bit-field byte-member independent-storage
+#include "../coverage-checks.h"
+
 namespace layouts { using Bits = unsigned; }
 namespace counters {
   using namespace layouts;
@@ -17,21 +21,26 @@ namespace counters {
 }
 
 int main() {
-  if (static_cast<void*>(&counters::count) != static_cast<void*>(&counters::total)) return 1;
+  ycxx_test::Checks<8> checks;
+  checks.fail_if("shared-storage", static_cast<void*>(&counters::count) != static_cast<void*>(&counters::total));
 
   counters::set_count(17);
-  if (counters::count != 17) return 2;
+  checks.fail_if("namespace-member-write", counters::count != 17);
 
   long* total = &counters::total;
   counters::total = 31;
-  if (*total != 31) return 3;
+  checks.fail_if("wide-member-write", *total != 31);
 
   void* storage = &counters::main;
-  if (storage != static_cast<void*>(&counters::other) || storage != static_cast<void*>(&counters::byte)) return 4;
+  checks.fail_if("bit-field-storage", storage != static_cast<void*>(&counters::other) ||
+                                       storage != static_cast<void*>(&counters::byte));
   counters::main = 47;
-  if (counters::main != 47) return 5;
+  checks.fail_if("first-bit-field", counters::main != 47);
   counters::other = 13;
-  if (counters::other != 13) return 6;
+  checks.fail_if("second-bit-field", counters::other != 13);
   counters::byte = 23;
-  return counters::byte != 23 || counters::total != 31;
+  checks.fail_if("byte-member", counters::byte != 23);
+  checks.fail_if("independent-storage", counters::total != 31);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }
