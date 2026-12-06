@@ -1893,14 +1893,37 @@ surfaces = ["terminal"]
 
 [[route.verification]]
 commit = "a895f4b5f70ad781640cdb6d8743171285e7b6ae"
+regression = "tests/unit/pipeline/policies_package.py"
+assertions = [
+    '''for checks in (True, False):''',
+    '''check_runtime_budget_constraint([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],''',
+    '''relocated / "include", root)''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "a895f4b5f70ad781640cdb6d8743171285e7b6ae"
+regression = "tests/unit/pipeline/policies_variants.py"
+assertions = [
+    '''for runtime_checks in (0, 1):''',
+    '''f"-DYCXX_POLICIES_RUNTIME_CHECKS={runtime_checks}"]''',
+    '''check_runtime_budget_constraint(freestanding, include, root)''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "f7c7e2585cc8103418fd86b25a55c50916573c85"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            policy_runtime_budget_constraint(env)''',
     """constraint = 'Maximum > 0'""",
     """binding = 'this specialization supplies Maximum = 0'""",
+    '''assert status == 1 and origin['kind'] == kind and origin['outcome'] == outcome, origin''',
     '''assert origin['errors'] == result['diagnostics'] == report.decode(), (origin, result)''',
     '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored''',
-    '''assert value == {'location': {'uri': unit.as_uri(), 'range': diagnostic['range']}, 'message': binding}, value''',
+    '''use_column = source.splitlines()[2].index(specialization)''',
+    '''assert diagnostic['range'] == use_range, diagnostic''',
+    '''assert value == {'location': {'uri': unit.as_uri(), 'range': use_range}, 'message': binding}, value''',
     '''assert editor.diagnostics(unit, 2, 'a positive runtime budget') == []''',
 ]
 surfaces = ["terminal", "json", "lsp"]
