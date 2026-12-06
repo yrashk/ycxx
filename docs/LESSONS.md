@@ -3273,6 +3273,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
 
+- **A compatibility warning can keep its oracle policy with a better source range.** The
+  over-width bit-field warnings pointed to the member name, or to the colon for an unnamed field.
+  - Do: use the parsed width expression and the evaluated width and capacity. Verify that the
+    compatibility mode, warning flags, and cached build still decide when it is reported.
+  - Learned on #2553.
+
 - **Backend diagnostic ranges must identify the operation that failed lowering.** A function's
   body location points at its opening brace when the x86-64 ABI check rejects the signature.
   Calls such as `get()(x, 7)` also share a start token, although either call could fail lowering.
