@@ -12,15 +12,16 @@ from threading import Thread
 import time
 
 from project_build import (
-    action_keys, check_cold_actions, check_program, check_wire_action, env_for, prepare, tu_outcomes,
+    action_keys, check_cold_actions, check_program, check_wire_action, check_wire_failure, env_for, prepare, tu_outcomes,
 )
 from runtime_dir import runtime_root
 
 
 class Watch:
-    def __init__(self, ycxx, scope, env, *args):
+    def __init__(self, ycxx, scope, env, *args, json_trace=True):
+        trace = ['--trace-engine=json'] if json_trace else []
         self.process = subprocess.Popen(
-            [ycxx, 'build', 'app', '--watch', '--trace-engine=json', *args],
+            [ycxx, 'build', 'app', '--watch', *trace, *args],
             cwd=scope, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             text=True, encoding='utf-8',
         )
@@ -148,8 +149,7 @@ def check_watch(scope, watch):
     previous = executable.read_bytes()
     replace_source(scope, 'schema.txt', 'rejected\n')
     summary, events, _ = watch.build('generator failure', succeeds=False)
-    check_wire_action(summary, events, 'failed')
-    assert any('schema rejected' in diagnostic for diagnostic in summary['diagnostics']), summary
+    check_wire_failure(summary, events, 7, 'exited with status 7', 'note: tool stderr: "schema rejected"')
     assert executable.read_bytes() == previous, 'failed watch build replaced the previous executable'
     check_program(executable, 23)
 
@@ -158,6 +158,29 @@ def check_watch(scope, watch):
     check_wire_action(summary, events)
     check_program(executable, 29)
     watch.idle('successful recovery and artifact publication')
+
+
+def check_plain_watch(ycxx, scope, env):
+    watch = Watch(ycxx, scope, env, json_trace=False)
+    try:
+        first = watch.lines.get(timeout=25)
+        idle = watch.lines.get(timeout=10)
+        assert first.startswith('app is up to date (') and idle.startswith('Watching '), (first, idle)
+        assert ' files | Ctrl-C to stop' in idle and '\x1b' not in first + idle, (first, idle)
+        replace_source(scope, 'schema.txt', 'rejected\n')
+        # The failed action's diagnostic spans several lines; the generator's stderr is a note.
+        lines = [watch.lines.get(timeout=25)]
+        while not lines[-1].startswith('Build failed · app ('):
+            lines.append(watch.lines.get(timeout=10))
+        failure = lines.pop()
+        diagnostic = '\n'.join(lines)
+        assert 'schema rejected' in diagnostic, diagnostic
+        assert failure.startswith('Build failed · app (') and 'previous executable available at' in failure, failure
+        replace_source(scope, 'schema.txt', '17\n')
+        rebuilt = watch.lines.get(timeout=25)
+        assert rebuilt.startswith(('app is up to date (', 'Built app (')), rebuilt
+    finally:
+        watch.close()
 
 
 def main():
@@ -179,12 +202,15 @@ def main():
             encoding='utf-8',
         )
         env = env_for(runtime)
-        watch = Watch(ycxx, scope, env)
         try:
-            check_watch(scope, watch)
-            assert rules_cache.read_text(encoding='utf-8') == 'inspection cache unavailable\n'
+            watch = Watch(ycxx, scope, env)
+            try:
+                check_watch(scope, watch)
+                assert rules_cache.read_text(encoding='utf-8') == 'inspection cache unavailable\n'
+            finally:
+                watch.close()
+            check_plain_watch(ycxx, scope, env)
         finally:
-            watch.close()
             subprocess.run([ycxx, 'ctl', 'shutdown'], cwd=scope, env=env, capture_output=True, timeout=10)
 
 

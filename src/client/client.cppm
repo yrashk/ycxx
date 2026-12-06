@@ -2,6 +2,9 @@
 // LSP server and a control interface. `cxx` sends its request to the scope's daemon, starting it if
 // needed, and runs the same request in-process on any failure; both paths run `compile::run`, so
 // stdout, stderr, the exit status and the outputs are the same.
+module;
+#include <sys/ioctl.h>
+
 export module ycxx.client;
 
 import std;
@@ -9,6 +12,7 @@ import ycxx.execution;
 import ycxx.ast;
 import ycxx.build.inspection;
 import ycxx.build.plan;
+import ycxx.build.project;
 import ycxx.compile;
 import ycxx.daemon;
 import ycxx.engine;
@@ -111,6 +115,25 @@ TraceMode trace_mode_from_environment() {
   return TraceMode::stream;
 }
 
+// A client publication follows all received engine events, including events from a daemon.
+struct TraceTail {
+  std::uint64_t id = 0;
+  std::uint64_t time_ns = 0;
+
+  void observe(std::span<const trace::Event> events) {
+    for (const auto& event : events) {
+      id = std::max(id, event.id);
+      time_ns = std::max(time_ns, event.end_ns);
+    }
+  }
+
+  trace::Event publication(compile::PublicationFailure failure) const {
+    return {.id = id + 1, .kind = "OutputPublication", .key = "compiler outputs",
+            .outcome = engine::Outcome::failed, .start_ns = time_ns, .end_ns = time_ns + failure.duration_ns,
+            .value = {}, .errors = std::move(failure.errors), .span = {}};
+  }
+};
+
 // Where a request's trace goes: printed batch by batch, or gathered for the browser.
 class TraceOut {
  public:
@@ -118,6 +141,7 @@ class TraceOut {
       : mode_(mode), stream_(std::cerr, {mode != TraceMode::json && trace::colors_for(2), true, mode == TraceMode::json}) {}
 
   void events(std::span<const trace::Event> batch) {
+    tail_.observe(batch);
     if (mode_ == TraceMode::interactive) tree_.add(batch);
     else stream_.batch(batch);
   }
@@ -133,12 +157,19 @@ class TraceOut {
   }
   void total(std::uint64_t ns) { total_ = ns; }
   void memory(trace::BuildMemory m) { memory_ = m; }
+  void publication(compile::PublicationFailure failure) {
+    tail_.time_ns = std::max(tail_.time_ns, total_.value_or(0));
+    const auto event = tail_.publication(std::move(failure));
+    events(std::span(&event, 1));
+    total_ = event.end_ns;
+  }
   // A new run of the request (a retry, or the in-process fallback): its trace starts afresh, as
   // event numbers restart in another engine.
   void restart(std::string_view why) {
     if (mode_ == TraceMode::json) std::println(std::cerr, R"({{"restart":{}}})", trace::json_string(why));
     else std::println(std::cerr, "ycxx: {}: tracing it again", why);
     tree_ = {};
+    tail_ = {};
     stream_.reset();
     total_.reset();
     memory_.reset();
@@ -161,6 +192,7 @@ class TraceOut {
   TraceMode mode_;
   trace::Stream stream_;
   trace::Tree tree_;
+  TraceTail tail_;
   std::optional<std::uint64_t> total_;
   std::optional<trace::BuildMemory> memory_;
 };
@@ -238,20 +270,99 @@ std::expected<compile::Done, std::string> through_daemon(const compile::Request&
       }, on_retry, instance, cut);
 }
 
-// `compile::finish` for `--trace-engine=json`, where every stderr line is JSON: outputs written,
-// stdout as it is, the diagnostics and exit status as one line.
-int finish_json(compile::Done& d) {
-  compile::write_outputs(d);
+// `compile::finish` for `--trace-engine=json`: stdout as it is, the diagnostics and exit status
+// as one JSON line after publication has finished.
+int finish_json(const compile::Done& d) {
   std::cout << d.out << std::flush;
   std::println(std::cerr, R"({{"exit_status":{},"diagnostics":{}}})", d.exit_status, trace::json_string(d.err));
   return d.exit_status;
 }
 
-int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode) {
+std::string project_action_text(const daemon::ProjectBuildDone& d, bool colors) {
+  std::string text;
+  if (d.action_diagnostic) pipeline::render_diagnostic(text, *d.action_diagnostic, "ycxx", true, false, colors);
+  return text;
+}
+
+using BuildClock = std::chrono::steady_clock;
+
+bool live_build_terminal() {
+  const char* term = std::getenv("TERM");
+  return trace::is_terminal(2) && (!term || std::string_view(term) != "dumb");
+}
+
+std::string build_duration(BuildClock::duration elapsed) {
+  using namespace std::chrono;
+  if (elapsed < seconds(1)) return std::format("{}ms", duration_cast<milliseconds>(elapsed).count());
+  return std::format("{:.1f}s", duration<double>(elapsed).count());
+}
+
+class BuildLine {
+ public:
+  explicit BuildLine(bool enabled) : enabled_(enabled && live_build_terminal()) {}
+  ~BuildLine() { clear(); }
+  bool enabled() const { return enabled_; }
+
+  void draw(std::string_view text) {
+    struct winsize window{};
+    const auto width = ::ioctl(2, TIOCGWINSZ, &window) == 0 && window.ws_col ? window.ws_col : 80;
+    std::print(std::cerr, "\r\x1b[2K{}", text.substr(0, width - 1));
+    visible_ = true;
+  }
+
+  void clear() {
+    if (std::exchange(visible_, false)) std::print(std::cerr, "\r\x1b[2K");
+  }
+
+ private:
+  bool enabled_;
+  bool visible_ = false;
+};
+
+std::function<void(daemon::ProjectBuildProgress)> project_progress(BuildLine& line, BuildClock::time_point started) {
+  if (!line.enabled()) return {};
+  return [&line, started, next = started + std::chrono::milliseconds(300)](daemon::ProjectBuildProgress progress) mutable {
+    const auto now = BuildClock::now();
+    if (now < next) return;
+    next = now + std::chrono::milliseconds(250);
+    std::string_view phase = "Checking project";
+    switch (progress.phase) {
+      case ycxx::build::BuildPhase::checking: break;
+      case ycxx::build::BuildPhase::running_tools: phase = "Running build tools"; break;
+      case ycxx::build::BuildPhase::compiling: phase = "Checking and building C++"; break;
+      case ycxx::build::BuildPhase::publishing: phase = "Publishing outputs"; break;
+    }
+    line.draw(std::format("{} | {}", phase, build_duration(now - started)));
+  };
+}
+
+std::string project_summary(const daemon::ProjectBuildDone& done, std::string_view target,
+                            BuildClock::duration elapsed, bool color, std::string_view previous = {}) {
+  const auto display = [](std::string_view value) {
+    if (std::ranges::any_of(value, [](unsigned char c) { return c < 32 || c == 127; }))
+      return trace::json_string(value);
+    return std::string(value);
+  };
+  const std::string name = display(target);
+  std::string result;
+  if (done.status != 0) result = std::format("Build failed · {}", name);
+  else if (done.queries_executed || done.actions_executed) result = std::format("Built {}", name);
+  else if (done.outputs_published) result = std::format("Restored outputs for {}", name);
+  else result = std::format("{} is up to date", name);
+
+  std::string tail = std::format(" ({})", build_duration(elapsed));
+  if (!previous.empty()) tail += std::format(" · previous executable available at {}", display(previous));
+  if (!color) return result + tail;
+  return std::format("{}{}\x1b[0m\x1b[2m{}\x1b[0m", done.status == 0 ? "\x1b[32m" : "\x1b[31m", result, tail);
+}
+
+int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::string_view target,
+                   BuildClock::duration elapsed, bool dry_run, std::string_view previous = {}) {
   std::string planning;
   if (d.planning_diagnostic)
     pipeline::render_diagnostic(planning, *d.planning_diagnostic, "ycxx", true, false,
                                 mode != TraceMode::json && compile::diagnostic_terminal());
+  const auto action = project_action_text(d, mode != TraceMode::json && compile::diagnostic_terminal());
   if (mode == TraceMode::json) {
     std::string diagnostics;
     for (const std::string& message : d.diagnostics) {
@@ -262,11 +373,20 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode) {
       if (!diagnostics.empty()) diagnostics += ',';
       diagnostics += trace::json_string(planning);
     }
+    if (!action.empty()) {
+      if (!diagnostics.empty()) diagnostics += ',';
+      diagnostics += trace::json_string(action);
+    }
     std::println(std::cerr, R"({{"status":{},"output":{},"actions_executed":{},"diagnostics":[{}]}})",
                  d.status, trace::json_string(d.output), d.actions_executed, diagnostics);
   } else {
-    for (const std::string& diagnostic : d.diagnostics) std::println(std::cerr, "{}", diagnostic);
+    for (const std::string& diagnostic : d.diagnostics)
+      std::print(std::cerr, "{}{}", diagnostic, diagnostic.ends_with('\n') ? "" : "\n");
     if (!planning.empty()) std::cerr << planning;
+    if (!action.empty()) std::cerr << action;
+    if (dry_run) std::print("{}", d.preview);
+    else if (mode == TraceMode::off)
+      std::println(std::cerr, "{}", project_summary(d, target, elapsed, compile::diagnostic_terminal(), previous));
     if (d.status == 0 && !d.output.empty()) {
       std::println(std::cout, "{}", d.output);
       std::cout << std::flush;
@@ -312,6 +432,7 @@ struct WatchAnswer {
   std::uint64_t started_at = 0;
   std::optional<daemon::WatchedProject> project;
   std::string text;  // diagnostics and output for the browser's detail pane
+  std::optional<compile::PublicationFailure> publication = std::nullopt;
 };
 using WatchBuild = std::function<std::expected<WatchAnswer, std::string>(const WatchRun&)>;
 
@@ -320,7 +441,7 @@ using WatchBuild = std::function<std::expected<WatchAnswer, std::string>(const W
 // required. With the stream, each build prints its trace under a header; with the browser, the
 // builds run on a thread of their own and each becomes a node of a live tree, holding its
 // diagnostics.
-int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& build) {
+int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& build, bool project = false) {
   Interrupt cut;
   const auto build_label = [](std::uint64_t n, std::optional<std::uint64_t> changed) {
     if (n == 1) return std::string("build 1");
@@ -330,9 +451,12 @@ int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& buil
   if (mode != TraceMode::interactive || !trace::is_terminal(0)) {
     std::optional<std::uint64_t> changed;
     const TraceMode each = mode == TraceMode::json ? TraceMode::json : TraceMode::stream;
+    const bool compact = project && mode == TraceMode::off;
+    BuildLine waiting(compact);
+    std::optional<std::size_t> last_count;
     for (std::uint64_t n = 1;; ++n) {
       if (mode == TraceMode::json) std::println(std::cerr, R"({{"build":{},"label":{}}})", n, trace::json_string(build_label(n, changed)));
-      else std::println(std::cerr, "\n── {}", build_label(n, changed));
+      else if (!compact) std::println(std::cerr, "\n── {}", build_label(n, changed));
       std::optional<TraceOut> traced;
       if (mode != TraceMode::off) traced.emplace(each);
       std::uint64_t instance = 0;
@@ -353,6 +477,13 @@ int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& buil
           std::println(std::cerr, R"({{"watching":[{}]}})", list);
           return;
         }
+        if (compact) {
+          const auto text = std::format("Watching {} file{} | Ctrl-C to stop", paths.size(), paths.size() == 1 ? "" : "s");
+          if (waiting.enabled()) waiting.draw(text);
+          else if (last_count != paths.size()) std::println(std::cerr, "{}", text);
+          last_count = paths.size();
+          return;
+        }
         // The project's files by name; the others (system headers) counted.
         std::vector<std::string> own;
         std::size_t others = 0;
@@ -366,6 +497,7 @@ int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& buil
                      others ? std::format(" and {} other file{} (system headers)", others, others == 1 ? "" : "s") : "",
                      "");
       }, d ? d->project : std::nullopt);
+      waiting.clear();
       if (!changed) return 1;
     }
   }
@@ -409,10 +541,32 @@ int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& buil
       // Event numbers restart in another engine (a retry, a new daemon): each run gets a space.
       std::uint64_t run = n << 2;
       std::uint64_t instance = 0;
+      TraceTail tail;
+      std::optional<daemon::TraceBatch> end;
       auto d = build({[&](daemon::TraceBatch&& b) {
+        if (b.end) {
+          end = std::move(b);
+          return;
+        }
+        tail.observe(b.events);
         post({Item::trace, n, run, offset, std::move(b), label, {}});
-      }, [&] { ++run; }, instance, cut, nullptr, true});
+      }, [&] {
+        if (end) post({Item::trace, n, run, offset, std::move(*end), label, {}});
+        ++run;
+        tail = {};
+        end.reset();
+      }, instance, cut, nullptr, true});
       if (cut.is_stopped()) break;
+      if (end) {
+        if (d && d->publication) {
+          tail.time_ns = std::max(tail.time_ns, end->ended_ns);
+          auto event = tail.publication(std::move(*d->publication));
+          end->ended_ns = event.end_ns;
+          daemon::TraceBatch batch{.label = {}, .started_ns = end->started_ns, .events = {std::move(event)}, .memory = {}};
+          post({Item::trace, n, run, offset, std::move(batch), label, {}});
+        }
+        post({Item::trace, n, run, offset, std::move(*end), label, {}});
+      }
       post({Item::done, n, run, offset, {}, label,
             d ? std::move(d->text) : "the daemon could not build it: " + d.error()});
       changed = await_change(root, d ? d->started_at : 0, instance, cut, false, [&](std::vector<std::string> paths) {
@@ -496,8 +650,8 @@ int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& buil
 
 // `--trace-engine=interactive` on a terminal (#939): the browser opens at once and the build runs
 // on a thread of its own, through the daemon (its live batches) or in-process (a `trace::Live`),
-// so the tree fills in while it runs. The outputs are written and the diagnostics printed once the
-// browser is closed; closing it before the build ends waits for the build.
+// so the tree fills in while it runs. The client publishes outputs after compilation so any
+// publication failure appears in the trace. Closing early still waits for the build.
 int browse_compile(compile::Request r, Use use, bool verbose) {
   r.trace = compile::Trace::live;
   struct Shared {
@@ -512,6 +666,8 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
     const memory::Window* window = nullptr;  // in-process: the build's peak so far
     bool ended = false;
     std::expected<compile::Done, std::string> done = std::unexpected(std::string("not built"));
+    std::optional<compile::PublicationFailure> publication;
+    std::uint64_t engine_end_ns = 0;
     int status = -1;  // when the build could not happen: what `cxx` returns
     std::vector<std::string> notes;  // for stderr, once the browser is closed
   } shared;
@@ -533,6 +689,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
         std::lock_guard g(shared.m);
         if (b.end) {
           shared.memory = b.memory;
+          shared.engine_end_ns = b.ended_ns - std::min(b.ended_ns, b.started_ns);
           return;
         }
         trace::rebase(b.events, b.started_ns);
@@ -542,12 +699,14 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
         shared.at = std::chrono::steady_clock::now();
       }, [&] { restart("the daemon was lost; asking a new one"); }, nullptr, nullptr, &said);
       if (d || use == Use::require) {
+        auto publication = d ? compile::write_outputs(*d, r) : std::nullopt;
         std::lock_guard g(shared.m);
         if (!d) {
           shared.notes.push_back(std::format("ycxx: error: the daemon is required (YCXX_DAEMON=require) but failed: {}", d.error()));
           shared.status = 2;
         }
         shared.done = std::move(d);
+        shared.publication = std::move(publication);
         shared.ended = true;
         return;
       }
@@ -567,16 +726,21 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       shared.window = &window;
     }
     compile::Done d = compile::run(r, disk, session, {}, stopped, {}, &live);
+    const auto engine_end_ns = live.now_ns();
+    auto publication = compile::write_outputs(d, r);
     std::lock_guard g(shared.m);
     shared.events.append_range(live.take());
     shared.memory = trace::BuildMemory{memory::process().current, window.peak()};
     shared.live = nullptr;
     shared.window = nullptr;
     shared.done = std::move(d);
+    shared.publication = std::move(publication);
+    shared.engine_end_ns = engine_end_ns;
     shared.ended = true;
   });
 
   trace::Tree tree;
+  TraceTail tail;
   std::uint64_t generation = 0;
   trace::Feed feed;
   feed.source = std::format("building {}", compile::first_input(r.argv).value_or("…"));
@@ -584,6 +748,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
   feed.newest_first = false;  // one request: its cells in the order they started, as after a build
   feed.tick = [&] {
     std::vector<trace::Event> events;
+    std::optional<compile::PublicationFailure> publication;
     std::optional<trace::BuildMemory> mem;
     std::uint64_t now = 0;
     bool ended = false;
@@ -592,6 +757,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       if (shared.generation != generation) {
         generation = shared.generation;
         tree.reset();  // the browser sees it, and lets go of what it held
+        tail = {};
       }
       events.swap(shared.events);
       if (shared.live) {
@@ -604,6 +770,15 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       }
       mem = shared.memory;
       ended = shared.ended;
+      if (ended) {
+        publication = std::exchange(shared.publication, std::nullopt);
+        now = shared.engine_end_ns;
+      }
+    }
+    tail.observe(events);
+    if (publication) {
+      tail.time_ns = std::max(tail.time_ns, now);
+      events.push_back(tail.publication(std::move(*publication)));
     }
     tree.apply(events);
     if (mem) tree.set_memory(*mem);
@@ -679,10 +854,12 @@ int cxx(std::span<const std::string_view> args) {
   // allocation from here on pays only a load and a branch.
   if (trace_mode == TraceMode::off) memory::disable();
 
-  if (auto query = compile::driver_query(argv)) return compile::finish(*query);
+  const bool diagnostic_terminal = compile::diagnostic_terminal();
+  if (auto query = compile::driver_query(argv, diagnostic_terminal))
+    return query->exit_status != 0 && trace_mode == TraceMode::json ? finish_json(*query) : compile::finish(*query);
 
   compile::Request r{std::move(argv), cwd_now(), compile::environment_now(), now_seconds()};
-  r.color_diagnostics = compile::diagnostic_terminal();
+  r.color_diagnostics = diagnostic_terminal;
   if (watch) {
     if (use == Use::off) {
       std::println(std::cerr, "ycxx: error: --watch needs the daemon, which watches the files (YCXX_NO_DAEMON or --no-daemon is set)");
@@ -698,11 +875,13 @@ int cxx(std::span<const std::string_view> args) {
           auto d = through_daemon(r, verbose, run.trace, run.retry, &run.instance, &run.cut);
           if (!d) return std::unexpected(std::move(d.error()));
           WatchAnswer answer{d->report.started_at, std::nullopt, {}};
+          auto publication = compile::write_outputs(*d, r);
           if (run.browsing) {
-            compile::write_outputs(*d);
+            answer.publication = std::move(publication);
             answer.text = d->out + d->err;
             if (answer.text.empty()) answer.text = d->exit_status == 0 ? "built, no diagnostics" : "failed";
           } else {
+            if (run.output && publication) run.output->publication(std::move(*publication));
             if (trace_mode == TraceMode::json) finish_json(*d);
             else compile::finish(*d);
             if (run.output) run.output->finish();
@@ -720,6 +899,8 @@ int cxx(std::span<const std::string_view> args) {
     r.trace = trace_mode == TraceMode::stream ? compile::Trace::events : compile::Trace::values;
   }
   const auto finish = [&](compile::Done& d) {
+    auto publication = compile::write_outputs(d, r);
+    if (traced && publication) traced->publication(std::move(*publication));
     const int status = trace_mode == TraceMode::json ? finish_json(d) : compile::finish(d);
     if (traced) traced->finish();
     return status;
@@ -762,13 +943,15 @@ int cxx(std::span<const std::string_view> args) {
 // Project builds use the resident session so action and compiler results survive requests.
 int build(std::span<const std::string_view> args) {
   constexpr std::string_view usage = "usage: ycxx build <target> [--target TRIPLE] [--watch] [--probe-toolchain]"
-                                     " [--trace-engine=stream|interactive|json]";
+                                     " [--trace-engine=stream|interactive|json]\n"
+                                     "       ycxx build <target> [--target TRIPLE] --dry-run";
   std::string target;
   std::optional<TraceMode> requested_trace;
   std::string invalid;
   const ast::Target* native_target = nullptr;
   bool watch = false;
   bool probe_toolchain = false;
+  bool dry_run = false;
   for (std::size_t i = 0; i < args.size(); ++i) {
     const auto arg = args[i];
     if (arg == "--help") {
@@ -778,6 +961,7 @@ int build(std::span<const std::string_view> args) {
     if (auto mode = trace_mode_named(arg)) requested_trace = *mode;
     else if (arg == "--watch") watch = true;
     else if (arg == "--probe-toolchain") probe_toolchain = true;
+    else if (arg == "--dry-run") dry_run = true;
     else if (project_target_option(arg)) {
       const auto resolved = project_target(args, i);
       if (resolved) native_target = *resolved;
@@ -785,64 +969,92 @@ int build(std::span<const std::string_view> args) {
     } else if (!arg.empty() && !arg.starts_with('-') && target.empty()) target = arg;
     else if (invalid.empty()) invalid = std::format("unexpected argument '{}'\n{}", arg, usage);
   }
-  const TraceMode mode = requested_trace ? *requested_trace : trace_mode_from_environment();
+  const TraceMode mode = dry_run ? TraceMode::off
+                          : requested_trace ? *requested_trace : trace_mode_from_environment();
   const auto fail = [mode](std::string_view message, int status) {
     if (mode == TraceMode::json) std::println(std::cerr, R"({{"error":{}}})", trace::json_string(message));
     else std::println(std::cerr, "ycxx: error: {}", message);
     return status;
   };
   if (!invalid.empty()) return fail(invalid, 2);
-  if (target.empty()) return fail(std::format("a build target is required\n{}", usage), 2);
+  if (target.empty()) return fail(std::format("a build target is required. List targets with 'ycxx show --targets'.\n{}", usage), 2);
+  if (dry_run && (watch || probe_toolchain || requested_trace))
+    return fail("--dry-run cannot be combined with --watch, --probe-toolchain or --trace-engine", 2);
 
   daemon::ProjectBuildRequest request{.cwd = cwd_now(), .target = std::move(target),
                                       .trace = mode != TraceMode::off,
                                       .trace_values = mode == TraceMode::interactive || mode == TraceMode::json,
-                                      .watch = watch, .probe_toolchain = probe_toolchain};
+                                      .watch = watch, .probe_toolchain = probe_toolchain, .dry_run = dry_run,
+                                      .progress = !dry_run && mode == TraceMode::off && live_build_terminal()};
   if (const char* path = std::getenv("PATH")) request.tool_path = path;
   if (native_target) request.target_triple.emplace(native_target->triple);
   if (request.cwd.empty()) return fail("cannot determine the working directory", 1);
   const std::string root = daemon::root_for(std::nullopt, request.cwd);
   if (watch) {
+    std::string last_output;
     return watch_builds(root, mode, [&](const WatchRun& run) -> std::expected<WatchAnswer, std::string> {
       request.trace_live = run.browsing;
+      const auto started = BuildClock::now();
+      BuildLine live(request.progress);
+      const auto on_progress = project_progress(live, started);
       auto d = request_daemon<daemon::ProjectBuildDone>(
-          root, [&](daemon::Connection& c) { return daemon::request_project_build(c, request, run.trace); },
+          root, [&](daemon::Connection& c) { return daemon::request_project_build(c, request, run.trace, on_progress); },
           [](const daemon::Connection&, const daemon::ProjectBuildDone&) {}, run.retry, &run.instance, &run.cut);
+      live.clear();
+      const auto elapsed = BuildClock::now() - started;
       if (!d) return std::unexpected(std::move(d.error()));
+      if (d->status == 0) last_output = d->output;
+      std::error_code ec;
+      std::string_view previous;
+      if (d->status != 0 && !last_output.empty()) {
+        const auto status = std::filesystem::symlink_status(last_output, ec);
+        if (std::filesystem::is_regular_file(status) &&
+            (status.permissions() & std::filesystem::perms::owner_exec) != std::filesystem::perms::none)
+          previous = last_output;
+      }
       WatchAnswer answer{d->started_at, std::move(d->watched_project), {}};
       if (run.browsing) {
-        if (d->status == 0 && !d->output.empty()) answer.text = std::format("built {}\n", d->output);
-        for (const std::string& diagnostic : d->diagnostics) answer.text += diagnostic + "\n";
+        for (const std::string& diagnostic : d->diagnostics) {
+          answer.text += diagnostic;
+          if (!diagnostic.ends_with('\n')) answer.text += '\n';
+        }
         if (d->planning_diagnostic)
           pipeline::render_diagnostic(answer.text, *d->planning_diagnostic, "ycxx", true, false, false);
-        if (answer.text.empty()) answer.text = d->status == 0 ? "built, no diagnostics" : "failed";
+        answer.text += project_action_text(*d, false);
+        answer.text += project_summary(*d, request.target, elapsed, false, previous) + "\n";
+        if (!d->output.empty()) answer.text += d->output;
       } else {
         if (run.output) run.output->finish();
-        finish_project(*d, mode);
+        finish_project(*d, mode, request.target, elapsed, false, previous);
       }
       return answer;
-    });
+    }, true);
   }
+  const auto started = BuildClock::now();
   auto connection = daemon::reach(root, true);
   if (!connection) return fail(std::format("cannot reach the daemon: {}", connection.error()), 1);
 
   std::optional<TraceOut> traced;
   if (request.trace) traced.emplace(mode);
+  BuildLine live(request.progress);
   auto result = daemon::request_project_build(*connection, request, [&](daemon::TraceBatch&& batch) {
     if (traced) traced->batch(std::move(batch));
-  });
+  }, project_progress(live, started));
+  const auto elapsed = BuildClock::now() - started;
+  live.clear();
   if (traced) traced->finish();
   if (!result) return fail(result.error().why, 1);
-  return finish_project(*result, mode);
+  return finish_project(*result, mode, request.target, elapsed, dry_run);
 }
 
 int show(std::span<const std::string_view> args) {
   using ycxx::build::InspectionFormat;
   constexpr std::string_view usage =
-      "usage: ycxx show <target> [--target TRIPLE] [--format=text|json|source|html] [--against FILE]\n"
+      "usage: ycxx show <target> [--target TRIPLE] [--tree | --format=text|json|source|html] [--against FILE]\n"
       "       ycxx show --targets [--format=text|json|html]";
   std::string_view target;
   bool targets = false;
+  bool tree = false;
   bool source_format = false;
   const ast::Target* native_target = nullptr;
   InspectionFormat format = InspectionFormat::text;
@@ -855,6 +1067,8 @@ int show(std::span<const std::string_view> args) {
     }
     if (arg == "--targets" && !targets) {
       targets = true;
+    } else if (arg == "--tree") {
+      tree = true;
     } else if (arg.starts_with("--format=")) {
       const auto named = arg.substr(9);
       if (named == "text") format = InspectionFormat::text;
@@ -884,6 +1098,11 @@ int show(std::span<const std::string_view> args) {
       return 2;
     }
   }
+  if (tree && (targets || against || format != InspectionFormat::text)) {
+    std::println(std::cerr, "ycxx: --tree requires a target and text output without --against\n{}", usage);
+    return 2;
+  }
+  if (tree) format = InspectionFormat::tree;
   if (targets && (!target.empty() || native_target || against || source_format)) {
     std::println(std::cerr, "ycxx: --targets accepts only --format=text, --format=json, or --format=html\n{}", usage);
     return 2;
@@ -907,7 +1126,11 @@ int show(std::span<const std::string_view> args) {
     return ycxx::build::show_project(cwd, target, format, toolchain, against, native_target);
   }();
   if (!shown) {
-    std::println(std::cerr, "ycxx: {}", shown.error());
+    std::string diagnostic;
+    const bool json = format == InspectionFormat::json;
+    pipeline::render_diagnostic(diagnostic, shown.error(), "ycxx", true, false, !json && compile::diagnostic_terminal());
+    if (json) std::println(std::cerr, R"({{"error":{}}})", trace::json_string(diagnostic));
+    else std::cerr << diagnostic;
     return 1;
   }
   std::print("{}", *shown);

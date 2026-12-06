@@ -33,7 +33,8 @@ struct Failure {
 std::expected<compile::Done, Failure> request_compile(Connection& c, const compile::Request& r,
                                                       const std::function<void(TraceBatch&&)>& on_trace = {});
 std::expected<ProjectBuildDone, Failure> request_project_build(
-    Connection& c, const ProjectBuildRequest& r, const std::function<void(TraceBatch&&)>& on_trace = {});
+    Connection& c, const ProjectBuildRequest& r, const std::function<void(TraceBatch&&)>& on_trace = {},
+    const std::function<void(ProjectBuildProgress)>& on_progress = {});
 // Attaches to the daemon's traces (#245); then `next_trace` reads them, one batch at a time,
 // nothing once the daemon has gone. `live`: batches as the requests run (#939).
 std::expected<void, std::string> watch_traces(Connection& c, bool values, bool live = false);
@@ -157,16 +158,29 @@ std::expected<compile::Done, Failure> request_compile(Connection& c, const compi
 }
 
 std::expected<ProjectBuildDone, Failure> request_project_build(
-    Connection& c, const ProjectBuildRequest& r, const std::function<void(TraceBatch&&)>& on_trace) {
+    Connection& c, const ProjectBuildRequest& r, const std::function<void(TraceBatch&&)>& on_trace,
+    const std::function<void(ProjectBuildProgress)>& on_progress) {
   if (!send(c.fd.get(), Kind::project_build, r))
     return std::unexpected(Failure{"cannot send the build request", true});
+  ProjectBuildProgress progress;
   for (;;) {
+    if (on_progress && !wait_readable(c.fd.get(), std::chrono::milliseconds(250))) {
+      on_progress(progress);
+      continue;
+    }
     auto f = receive(c.fd.get());
     if (!f) return std::unexpected(Failure{std::format("the daemon closed the connection: {}", f.error()), true});
     if (f->kind == Kind::trace) {
       auto batch = decode<TraceBatch>(*f);
       if (!batch) return std::unexpected(Failure{"malformed trace", false});
       if (on_trace) on_trace(std::move(*batch));
+      continue;
+    }
+    if (f->kind == Kind::project_build_progress) {
+      const auto update = decode<ProjectBuildProgress>(*f);
+      if (!update) return std::unexpected(Failure{"malformed build progress", false});
+      progress = *update;
+      if (on_progress) on_progress(progress);
       continue;
     }
     if (f->kind != Kind::project_build_done) return std::unexpected(Failure{"unexpected build answer", false});
