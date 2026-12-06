@@ -92,7 +92,7 @@ enum class Diag : std::uint32_t {
   openmp_context [[=message{Severity::error, "experimental OpenMP regions require an ordinary non-constexpr free function"}]],
   openmp_region [[=message{Severity::error, "this statement or expression is not supported inside an OpenMP structured block"}]],
   openmp_parallel_body [[=message{Severity::error, "expected a structured statement after the OpenMP parallel directive"}]],
-  openmp_parallel_clause [[=message{Severity::error, "expected an OpenMP parallel clause num_threads(positive int literal), shared(list), or private(list)"}]],
+  openmp_parallel_clause [[=message{Severity::error, "expected an OpenMP parallel clause num_threads(positive int literal), shared(list), private(list), or default(shared)"}]],
   openmp_data_item [[=message{Severity::error, "the experimental OpenMP data clause requires a named automatic variable"}]],
   openmp_data_conflict [[=message{Severity::error, "an OpenMP variable cannot be both shared and private in the same region"}]],
   openmp_private_type [[=message{Severity::error, "the experimental OpenMP private clause requires a variable of type int"}]],

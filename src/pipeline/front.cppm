@@ -3117,8 +3117,10 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   // The class records are gone by `finish_unit`, which certifies throws and handlers: note here
   // which classes thrown in place, or named by a handler, have type information the unit can name,
   // and their descriptors' shapes. A dynamic class's comes with its table; a polymorphic class
-  // outside those, or one with a virtual base, has none yet (#1780).
-  if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple)
+  // outside those, or one with a virtual base, has none yet (#1780). arm64 Darwin throws and
+  // catches them as well (#1930).
+  if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple ||
+      world.target.triple == ast::aarch64_darwin.triple)
     for (const FunctionDef& f : tu.functions) {
       if (f.body.tree == ast::NodeId::none) continue;
       auto describe = [&](EntityId cls) {
@@ -3585,17 +3587,16 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
   // exceptional obligations, when a call unwinds (#1929, #1932). irgen decides whether a function
   // needs landing pads, and whether its unwind information can cover every obligation; a
   // noexcept function's exception terminates in its frame instead ([except.spec]), while one
-  // written `noexcept(false)` unwinds as any other. arm64 Darwin has the local cleanups' landing
-  // pads too; its throw-expressions and handlers wait for them (#1930).
-  const bool linux_target = world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple;
-  if (linux_target || world.target.triple == ast::aarch64_darwin.triple)
+  // written `noexcept(false)` unwinds as any other. arm64 Darwin has the same landing pads,
+  // throw-expressions and handlers (#1930).
+  if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple ||
+      world.target.triple == ast::aarch64_darwin.triple)
     for (FunctionDef& f : tu.functions) {
       f.unwind_cleanups = f.unwind == UnwindEligibility::none && f.constructor_cleanup == EntityId::none &&
                           f.cleanup_call == ast::NodeId::none && !f.hosted_catch &&
                           f.unwind_through_constructor == EntityId::none;
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
       if (f.unwind_cleanups && !f.guards.empty()) f.guard_abort = runtime.abort();
-      if (!linux_target) continue;
       // Its throw-expressions unwind to its landing pads (#2162).
       if (f.unwind_cleanups)
         f.unwind_throws = certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi,
@@ -3698,10 +3699,10 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   for (const SemaMessage& m : sema.messages) {
     const auto token = std::min<std::size_t>(m.token, region.locs.size() - 1);
     const pp::TokLoc at = region.site(token);
-    // A rejected macro invocation leaves its name behind for recovery. The arity error already
-    // explains that token. Keep undeclared names at every other written position.
-    if (m.details.code == "sema.undeclared" && region.locs[token].expansion == 0 &&
-        std::ranges::contains(region.unexpanded_macro_calls, at)) continue;
+    // Only the token left behind by the rejected call is already explained by its arity error.
+    // Several different tokens can share one outer macro expansion's location.
+    if (m.details.code == "sema.undeclared" &&
+        std::ranges::binary_search(region.unexpanded_macro_calls, token)) continue;
     Message placed{at.offset, m.error, m.text, locations.at(at), m.token, m.warning};
     auto& in = *universe().in;
     placed.source = m.details.range ? locations.tokens(in, *m.details.range) : locations.tokens(token, token);

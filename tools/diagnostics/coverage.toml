@@ -7,6 +7,8 @@ reviewed = [
     "src/pipeline/policy_objects.cppm:182:7 error-result",
     "src/pipeline/policy_objects.cppm:182:7 policy-object-metadata",
     "packages/ycxx-policies/include/ycxx/capabilities.hpp:40:45 policy-runtime",
+    "packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
@@ -137,6 +139,36 @@ surfaces = ["interactive"]
 name = "pp.macro_arity.empty_extra_argument"
 anchors = ["src/pp/unit.cppm:727:64 catalog-use"]
 
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''(4, 28, 1, 1, "macro 'ONE' expects 1 argument, but received 2")'''
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert status == 1 and colored.count(b'\x1b[1;31merror') == len(cases), colored'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''read_reports(origin['errors'])'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert note['location']['range']['start'] == {'line': definition - 1, 'character': 8}, note'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert tui.read_until(counts_visible, timeout=15), plain_lines(tui.last_frame())'''
+surfaces = ["interactive"]
+
 [[route]]
 name = "pp.macro_arity.variadic_missing_argument"
 anchors = ["src/pp/unit.cppm:721:31 catalog-use"]
@@ -147,9 +179,69 @@ regression = "tests/daemon/macro_diagnostics.py"
 assertion = '''b"macro 'VAR' expects at least 2 arguments, but received 1" in failed[2]'''
 surfaces = ["terminal"]
 
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''(5, 24, 3, 2, "macro 'VAR' expects at least 2 arguments, but received 1")'''
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert status == 1 and colored.count(b'\x1b[1;31merror') == len(cases), colored'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''read_reports(origin['errors'])'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert note['location']['range']['start'] == {'line': definition - 1, 'character': 8}, note'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert tui.read_until(counts_visible, timeout=15), plain_lines(tui.last_frame())'''
+surfaces = ["interactive"]
+
 [[route]]
 name = "pp.macro_arity.fixed_missing_argument"
 anchors = ["src/pp/unit.cppm:721:31 catalog-use"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''(6, 21, 5, 3, "macro 'FIXED' expects 2 arguments, but received 1")'''
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert status == 1 and colored.count(b'\x1b[1;31merror') == len(cases), colored'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''read_reports(origin['errors'])'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert note['location']['range']['start'] == {'line': definition - 1, 'character': 8}, note'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "f15abfe1184b7832d854dc367024a2972bbb9269"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert tui.read_until(counts_visible, timeout=15), plain_lines(tui.last_frame())'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "trace.pp.arity_error"
@@ -1578,6 +1670,114 @@ assertion = '''f"the guarantee in '{detached_object.name}' points at a different
 surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
+name = "policy.package.capability.require.standalone_missing_rights"
+anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint", "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint"]
+inapplicable = { lsp = "This route calls the external C++20 compiler directly. The YCXX editor request is covered separately.", json = "Standalone compiler diagnostics do not use the YCXX engine stream.", interactive = "The standalone package has no interactive engine trace." }
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''        check_capability_rights([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/unit/pipeline/policies_capability_rights.py"
+assertions = [
+    '''(2, "missing_requested_rights(Granted, Required) == 0")''',
+    '''(3, "missing_requested_rights(Granted, Required) == 0")''',
+    '''assert rejected.returncode == 1 and cause in rejected.stderr, rejected''',
+    '''assert f"capabilities.hpp:{line}:" in rejected.stderr, rejected''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.capability.require.standalone_empty_rights"
+anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint", "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint"]
+inapplicable = { lsp = "This route calls the external C++20 compiler directly. The YCXX editor request is tracked separately.", json = "Standalone compiler diagnostics do not use the YCXX engine stream.", interactive = "The standalone package has no interactive engine trace." }
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''        check_capability_rights([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/unit/pipeline/policies_capability_rights.py"
+assertions = [
+    '''(0, "Required != 0")''',
+    '''assert rejected.returncode == 1 and cause in rejected.stderr, rejected''',
+    '''assert f"capabilities.hpp:{line}:" in rejected.stderr, rejected''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.capability.require.native_missing_rights"
+anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint", "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_rights(env)''',
+    '''requirement = 'missing_requested_rights(Granted, Required) == 0''',
+    '''assert status == 1 and cause.encode() in report and rights_note.encode() in report, report''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_rights(env)''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert origin['outcome'] == 'reused', origin''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_rights(env)''',
+    '''assert note['location']['uri'] == header.as_uri(), note''',
+    '''assert note['location']['range']['start'] == {'line': rights_line - 1, 'character': 4}, note''',
+    '''assert editor.diagnostics(unit, 2, 'the token grants the corrected requirement') == []''',
+]
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_rights(env)''',
+    '''assert trace.read_until(shows_requirement, timeout=15), plain_lines(trace.last_frame())''',
+    '''and any(rights_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and any(requirement in row for row in plain_lines(pane))''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.package.capability.require.native_empty_rights"
+anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint", "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint"]
+
+[[route.verification]]
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_rights(env)''',
+    '''unit.write_text(source.replace('require<2>', 'require<0>'))''',
+    '''assert f'capabilities.hpp:{zero_line}:5: \x1b[1;36mnote'.encode() in colored and cause.encode() in colored, colored''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.capability.grants.consumer_constraint"
+anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint"]
+
+[[route]]
 name = "policy.package.runtime.capability_scope"
 anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/capabilities.hpp:40:45 policy-runtime"]
 inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
@@ -1788,4 +1988,38 @@ assertions = [
     '''and constraint_marker == rows[i + 1]''',
     """note = 'runtime.hpp:8:59: note: this constraint evaluated to false'""",
 ]
+surfaces = ["interactive"]
+
+[[route]]
+name = "pp.macro_arity.nested_argument_recovery"
+anchors = ["src/pp/unit.cppm:721:31 catalog-use"]
+
+[[route.verification]]
+commit = "193796ff7129c1b01874a749d1d965f6829159b9"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''f'nested.cpp:{at}: error: {undeclared}' for at in ('5:15', '6:19')'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "193796ff7129c1b01874a749d1d965f6829159b9"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert front['errors'] == final['diagnostics'] == plain[2].decode(), (front, final, plain)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "193796ff7129c1b01874a749d1d965f6829159b9"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert sum(d['message'] == undeclared for d in diagnostics) == 2, diagnostics'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "193796ff7129c1b01874a749d1d965f6829159b9"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert tui.read_until(nested_arity_visible, timeout=15), plain_lines(tui.last_frame())'''
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "1686027ba2b85fb4c20a799879d6f8f6256deb3e"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''check_report('\n'.join(plain_lines(final_report.decode().splitlines())))'''
 surfaces = ["interactive"]
