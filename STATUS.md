@@ -6970,6 +6970,9 @@ checked against Clang 23 and GCC 16 probes).
   TU-local. Names and capture layout are checked against Clang objects (`p2-impl-mangle`).
 - Tests: `tests/own/lambda/` (56 spec-only, 1 ABI): 55 pass, 2 XFAIL (default arguments #300,
   block-scope statics #291).
+- Front attributes are parsed before the lambda-declarator. In a template-head requires-clause,
+  trailing attributes following a dependent conversion-function-id belong to the lambda
+  ([expr.prim.lambda.general]/3, #2248).
 - Declaration-scope `static_assert` conditions can invoke their closures, which have internal
   linkage and an assertion-specific discriminator ([#2201](https://github.com/yrashk/ycxx/issues/2201)).
   The interpreter copies supported trivial records into explicit captures with their values and

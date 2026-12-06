@@ -975,6 +975,7 @@ coverage_tests = [
   'own/lambda/sort-comparator.run.cpp',
   'own/lambda/dependent-parameter-record-value.run.cpp',
   'own/lambda/dependent-parameter-record-reference.reject.cpp',
+  'own/lambda/front-attributes.accept.cpp',
   'own/lambda/p2-capture-ref.run.cpp',
   'own/lambda/constexpr-record-copy-capture.accept.cpp',
                   'own/lambda-capture-consteval/returned-closure.run.cpp',

@@ -765,8 +765,6 @@ expr.prim.lambda.closure-9	43cd678563d50221	clang	1	8: static assertion expressi
 expr.prim.lambda.closure-9	43cd678563d50221	gcc	1	8: non-constant condition for static assertion ;; 7: '<lambda(auto:3)> [with auto:3 = int]' called in a constant expression ;; 7: 's' defined 'static' in 'constexpr' context
 expr.prim.lambda.general-1	9e8e1048b01edbc9	clang	0	
 expr.prim.lambda.general-1	9e8e1048b01edbc9	gcc	0	
-expr.prim.lambda.general-2	97e2a37d24b50fa1	clang	1	1: expected ';' after top level declarator
-expr.prim.lambda.general-2	97e2a37d24b50fa1	gcc	1	1: expected ',' or ';' at end of input
 expr.prim.req.compound-2	26202cac84f9a81e	clang	0	
 expr.prim.req.compound-2	26202cac84f9a81e	gcc	0	
 expr.prim.req.general-1	9e151e783c8c6141	clang	0	
