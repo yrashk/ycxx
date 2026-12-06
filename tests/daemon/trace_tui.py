@@ -129,11 +129,51 @@ class Tui:
         return int(m[1]), m[2] == b'1' and m[3] == b'1'
 
 
+def resident_failure_summary(ycxx):
+    world = Env(ycxx)
+    try:
+        scope = world.scope.resolve()
+        (scope / 'seed.cpp').write_text('int good() { return 0; }\n')
+        (scope / 'resident.cpp').write_text('int f() { return unknown; }\n')
+        options = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only']
+        assert world.cxx([*options, 'seed.cpp'], scope, world.daemon)[0] == 0
+        terminal = Tui(ycxx, scope, dict(world.daemon, TERM='xterm-256color', NO_COLOR=''),
+                       size=(36, 360), command=['ctl', 'trace', '--interactive'])
+        cause = "resident.cpp:1:18: error: use of undeclared identifier 'unknown'"
+
+        def request_shows_cause(out):
+            tree = [row.partition('│')[0] for row in Tui.frame_of(out)]
+            return any('request(' in plain and '(error below: ' + cause + ')' in plain and '\x1b[1;31m' in row
+                       for plain, row in zip(plain_lines(tree), tree))
+
+        def selected_source_report(out):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+            rows = [row.strip() for row in plain_lines(pane)]
+            return ('TuFront' in rows and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                    and any('1 | int f() { return unknown; }' in row for row in rows))
+
+        try:
+            assert terminal.read_until(lambda out: b'ycxx trace' in out and b'daemon of' in out, timeout=15)
+            status, _, report = world.cxx([*options, 'resident.cpp'], scope, world.daemon)
+            assert status == 1 and cause in report.decode(), report
+            assert terminal.read_until(request_shows_cause, timeout=15), plain_lines(terminal.last_frame())
+            terminal.send(b'x')
+            assert terminal.read_until(selected_source_report, timeout=15), plain_lines(terminal.last_frame())
+        finally:
+            terminal.send(b'q')
+            status, cooked = terminal.wait()
+            os.close(terminal.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
+    finally:
+        world.close()
+
+
 def plain_lines(frame):
     return [SGR.sub('', l) for l in frame]
 
 
 def main(ycxx):
+    resident_failure_summary(ycxx)
     scope = Path(tempfile.mkdtemp(prefix='ycxx-tui-'))
     (scope / 'a.cpp').write_text(SOURCE)
     env = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'YCXX_DAEMON')}
@@ -631,8 +671,17 @@ def main(ycxx):
         (world.scope / 'a.cpp').write_text(SOURCE)
         (world.scope / 'blocked.d').mkdir()
         watch_env = dict(world.daemon, TERM='xterm-256color', NO_COLOR='', YCXX_THREADS='2')
-        t = Tui(ycxx, world.scope, watch_env, size=(42, 220), options=('--watch', '-MD', '-MF', 'blocked.d'))
+        t = Tui(ycxx, world.scope, watch_env, size=(42, 360), options=('--watch', '-MD', '-MF', 'blocked.d'))
         check(t.read_until(lambda o: b'OutputPublication' in o), 'the watch trace shows a failed output node')
+
+        def compiler_watch_shows_summary(out):
+            tree = [row.partition('│')[0] for row in Tui.frame_of(out)]
+            return any('request(build 1)' in plain and "cannot write dependency file 'blocked.d': it is a directory" in plain
+                       and '(error below: ' in plain and '\x1b[1;31m' in row
+                       for plain, row in zip(plain_lines(tree), tree))
+
+        check(t.read_until(compiler_watch_shows_summary, timeout=15),
+              f'the compiler watch request names the output failure: {plain_lines(t.last_frame())}')
         t.send(b'x')
         check(t.read_until(publication_is_visible, timeout=15),
               f'watch error-origin navigation shows the publication failure in color: {plain_lines(t.last_frame())}')
