@@ -213,14 +213,51 @@ def main(ycxx):
         traced_error('diagnostic.cpp', './diagnostic.h:1:12', 'invalid preprocessing number',
                      ('Build', 'TuFront', 'Pp'), '-fsyntax-only')
         diagnostic.write_text('#include "diagnostic.h"\n')
-        definition = '__int128 f(__int128 x, ...) {\n  return x;\n}\n'
+        signature = '__int128 f(__int128 x, ...)'
+        definition = signature + ' {\n  return x;\n}\n'
         abi_error = 'x86-64 System V ABI: 128-bit integers in variadic functions are unsupported'
-        header.write_text('/*   */\n' + definition)
-        traced_error('diagnostic.cpp', './diagnostic.h:2:29', abi_error,
-                     ('Build', 'Tu', 'Lower'), '--target=x86_64-pc-linux-gnu', '-c')
-        header.write_text('/*\n\n */\n' + definition)
-        traced_error('diagnostic.cpp', './diagnostic.h:4:29', abi_error,
-                     ('Build', 'Tu', 'Lower'), '--target=x86_64-pc-linux-gnu', '-c')
+        abi_help = 'help: use a non-variadic signature for the 128-bit value'
+        abi_flags = ('--target=x86_64-pc-linux-gnu', '-ffreestanding', '-c', 'diagnostic.cpp')
+
+        def abi_report(headline, excerpt, underline, kinds, env=daemon):
+            result = cxx('--trace-engine=json', *abi_flags, env=env)
+            records = [json.loads(line) for line in result.stderr.splitlines() if line.strip()]
+            final = next(o['diagnostics'] for o in records if 'exit_status' in o)
+            check(result.returncode == 1 and all(part in final for part in (headline, excerpt, underline, abi_help)),
+                  f'the final ABI diagnostic explains the written source: {final!r}')
+            for kind in kinds:
+                events = [o for o in records if o.get('kind') == kind and 'errors' in o]
+                check(bool(events) and all(o['errors'] == final for o in events),
+                      f'{kind} uses the same ABI diagnostic: {[o["errors"] for o in events]!r}')
+                if kind == 'Lower':
+                    check(any(o.get('value') == final for o in events) and
+                          all('value' not in o or o['value'] == final for o in events),
+                          f'Lower displays the ABI diagnostic without a second error prefix: {events!r}')
+            return final
+
+        for comment, line in (('/*   */\n', 2), ('/*\n\n */\n', 4)):
+            header.write_text(comment + definition)
+            headline = f'./diagnostic.h:{line}:1: error: {abi_error}'
+            underline = '    | ^' + '~' * (len(signature) - 1) + '\n'
+            kinds = ('Build', 'Tu', 'Lower')
+            cold = abi_report(headline, signature, underline, kinds, env=dict(base, YCXX_NO_DAEMON='1'))
+            resident = abi_report(headline, signature, underline, kinds)
+            reused = abi_report(headline, signature, underline, ('Build',))
+            check(cold == resident == reused, 'cold, resident and reused ABI reports agree after the header edit')
+
+        call = 'receive(x, 7)'
+        header.write_text('__int128 receive(__int128, ...);\n__int128 caller(__int128 x) {\n  return ' + call + ';\n}\n')
+        abi_report('./diagnostic.h:3:10: error: x86-64 System V ABI: call: 128-bit integers', call,
+                   '    |          ^' + '~' * (len(call) - 1) + '\n', ('Build', 'Tu', 'Lower'))
+        header.write_text('__int128 receive(__int128, int);\n__int128 caller(__int128 x) {\n  return ' + call + ';\n}\n')
+        supported = cxx(*abi_flags)
+        check(supported.returncode == 0 and not supported.stderr, f'the fixed signature compiles: {supported.stderr}')
+
+        indirect = 'get()(x, 7)'
+        header.write_text('using Callback = __int128 (*)(__int128, ...);\nCallback get();\n'
+                          '__int128 caller(__int128 x) {\n  return ' + indirect + ';\n}\n')
+        abi_report('./diagnostic.h:4:10: error: x86-64 System V ABI: call: 128-bit integers', indirect,
+                   '    |          ^' + '~' * (len(indirect) - 1) + '\n', ('Build', 'Tu', 'Lower'))
         missing_inputs = ('absent.cpp', './also-absent.cpp')
         (scope / 'readable.cpp').write_text('int value = undeclared;\n')
         args = ('-ffreestanding', '-fsyntax-only', missing_inputs[0], 'readable.cpp', missing_inputs[1])

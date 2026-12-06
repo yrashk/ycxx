@@ -44,6 +44,7 @@ class SourceLocations {
   std::optional<DiagnosticSource> range(pp::TokLoc first, pp::TokLoc last, bool written);
   std::optional<DiagnosticSource> tokens(std::size_t first, std::size_t last);
   std::optional<DiagnosticSource> tokens(ast::Interners& in, engine::DiagnosticRange range);
+  std::optional<engine::DiagnosticRange> signature(ast::Interners& in, ast::Loc body) const;
   std::optional<SourcePosition> at(ast::Interners& in, ast::Loc loc) {
     if (const auto site = source_site(in, region_, items_, loc)) return SourcePosition{site->offset, at(*site)};
     return std::nullopt;
@@ -177,6 +178,20 @@ std::optional<DiagnosticSource> SourceLocations::tokens(ast::Interners& in, engi
     if (in.items.add<ast::ItemId>(it.id) != ast::ItemId(range.first.item)) continue;
     const std::size_t first = std::min<std::size_t>(it.begin + range.first.offset, region_.locs.size() - 1);
     return tokens(first, std::min(first + std::max(1u, range.tokens) - 1, region_.locs.size() - 1));
+  }
+  return std::nullopt;
+}
+
+std::optional<engine::DiagnosticRange> SourceLocations::signature(ast::Interners& in, ast::Loc body) const {
+  if (!body.offset) return std::nullopt;
+  const auto wanted = in.items.fp(body.item);
+  for (const items::Item& item : items_.items) {
+    if (item.id != wanted || item.kind != items::ItemKind::function || !item.has_body()) continue;
+    // A generated function can share this item's identity. Only use the declaration when
+    // its written body starts at the diagnosed definition's body offset.
+    const auto begin = item.declaration_begin() - item.begin;
+    if (item.body_begin - item.begin == body.offset && body.offset > begin)
+      return engine::DiagnosticRange{{static_cast<std::uint32_t>(body.item), begin}, body.offset - begin};
   }
   return std::nullopt;
 }
