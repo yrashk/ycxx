@@ -2334,6 +2334,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         declare_runtime(single.rank);
         declare_runtime(single.barrier);
       }
+      if (node.is<ast::OpenMpCritical>()) {
+        const auto critical = node.get<ast::OpenMpCritical>();
+        declare_runtime(critical.enter);
+        declare_runtime(critical.leave);
+      }
       node.for_each_child(self);
       const bool loop = node.is<ast::OpenMpFor>();
       if (!loop && !node.is<ast::OpenMpParallel>()) return;

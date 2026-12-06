@@ -3295,6 +3295,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   snapshot and related ranges through build and watch as well as inspection. Compare the
   diagnostic text inside each command's output format, and test that repair resumes the build.
 
+- **A library cycle closes at a dependency, away from the declaration header.** Keep the
+  traversed edges in order and carry their authored tokens to the planning report. Identify the
+  rule output for an edge whose authored token is uncertain.
+  - Learned on #2946.
+
 - **A rule package has its own authored manifest (#2700).** Render parser spans against the
   package's workspace-relative filename and mention the rule that required the package. Check
   both an imported rule and a package used as a compiler probe when testing watch recovery.
@@ -3987,3 +3992,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   an object. Probe the object stage and check the enclosing object's value when an oracle accepts
   an explicit `shared` clause.
   - Learned on #2775.
+
+- **Critical names are global and the locks are local to a contention group.** Separate
+  translation units must resolve the same spelling to the same group lock. An
+  independent pthread can enter a critical region under that spelling while the first
+  group holds its lock. Drop the group metadata mutex before waiting on any region lock.
+  - Learned on #2784.

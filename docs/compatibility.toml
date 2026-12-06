@@ -3708,3 +3708,31 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp diagnoses both a shared clause and a reduction on the index."
 limits = "The experimental combined loop covers predeclared automatic int objects in the supported canonical form."
 evidence = ["tests/own/openmp/combined-index.run.cpp", "tests/own/openmp/combined-index.reject.cpp", "tests/own/openmp/combined-index-gcc.run.cpp"]
+
+[[divergence]]
+id = "openmp-unnamed-critical-hint"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §23.2, https://www.openmp.org/spec-html/6.1/openmpse145.html, #2784"
+prior = "Critical regions were unsupported."
+spec = "An unnamed critical may specify the none hint. Diagnose a nonzero hint on an unnamed critical."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts omp_sync_hint_none on an unnamed critical and diagnoses a nonzero hint."
+clang = "Require a name on a critical with any hint."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 diagnoses omp_sync_hint_none on an unnamed critical."
+limits = "The experimental host parser supports the integer and named forms used by atomic hints."
+evidence = ["tests/own/openmp/critical-hint-zero.run.cpp", "tests/own/openmp/critical-hint-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-critical-contention-group"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§1.2 and 23.2, https://www.openmp.org/spec-html/6.1/openmpse145.html, #2784"
+prior = "Critical regions were unsupported."
+spec = "Each initial pthread has an independent contention group for named and unnamed critical locks."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 times out when two initial pthreads rendezvous inside the same named critical."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 times out on the same independent-group probe."
+limits = "All modes bind locks to the contention group."
+evidence = ["tests/own/openmp/critical-contention-groups.run.cpp"]
