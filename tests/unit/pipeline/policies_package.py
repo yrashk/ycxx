@@ -173,6 +173,15 @@ int main(int argc, char**) {
   inspect(moved);
   moved.consume();
   if (argc == 11) moved.consume();
+  if (argc == 12) inspect(owner);  // borrow through the moved-from owner
+  if (argc == 13) {
+    ycxx::ownership::linear_state unconsumed;
+    return 0;
+  }
+  if (argc == 14) {
+    [[maybe_unused]] auto transferred = static_cast<ycxx::ownership::linear_state&&>(moved);
+    return 0;
+  }
 
   auto reader = Store::reader(1);
   if (argc == 2) return Store::get(reader, 2);  // wrong resource scope
@@ -253,32 +262,54 @@ add_executable(hosted_consumer main.cpp budget.cpp)
 target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
 """)
     budget_args = ("read", "with", "used", "budget")
+    observed_spent = b"the resource was moved or consumed"
+    observe_help = b"observe the resource before consuming it, or use its new owner after a move"
+    consumed_spent = b"a previous move or consumption made this state unavailable"
+    consume_help = b"consume the resource only once and use its new owner after a move"
+    linear_obligation = b"a linear resource must be consumed exactly once"
+    linear_help = b"consume the resource or transfer it to another owner on every path out of the scope"
     cases = (
-        (("wrong-scope",), 22, b"capability scope does not match", b"granted for scope 1 and the operation requested scope 2"),
-        (("use", "moved"), 17, b"cannot observe a resource that is no longer live", b"use its new owner after a move"),
-        (("use", "released", "token"), 17, b"cannot observe a resource that is no longer live", b"the resource was moved or consumed"),
-        (budget_args, 17, b"effect budget exhausted", b"this budget allows at most 2 uses"),
-        (("drop", "a", "live", "linear", "owner"), 0, b"a live linear resource reached the end of its scope", b"must be consumed exactly once"),
-        (("read", "from", "the", "inactive", "variant", "arm"), None, b"cannot access an inactive variant alternative", b"the second alternative is active"),
-        (("read", "a", "variant", "after", "taking", "its", "owner"), None, b"cannot access a variant after its active value was taken", b"value returned by take_first() or take_second()"),
-        (("unwind", "with", "a", "live", "linear", "variant", "arm", "open"), 0, b"a live linear resource reached the end of its scope", b"every path out of the scope"),
-        (("again",) * 10, 0, b"cannot consume or transfer a resource that is no longer live", b"consume the resource only once"),
+        (("wrong-scope",), 22, b"capability scope does not match the requested resource",
+         b"the token was granted for scope 1 and the operation requested scope 2",
+         b"use a capability granted for the requested scope"),
+        (("use", "moved"), 17, b"cannot observe a resource that is no longer live", observed_spent, observe_help),
+        (("use", "released", "token"), 17, b"cannot observe a resource that is no longer live", observed_spent, observe_help),
+        (budget_args, 17, b"effect budget exhausted before the next use", b"this budget allows at most 2 uses",
+         b"reduce the number of calls that spend this budget, or raise the limit if the contract permits it"),
+        (("drop", "a", "live", "linear", "owner"), 0, b"a live linear resource reached the end of its scope",
+         linear_obligation, linear_help),
+        (("read", "from", "the", "inactive", "variant", "arm"), None, b"cannot access an inactive variant alternative",
+         b"the operation requested the first alternative and the second alternative is active",
+         b"check holds_first() or holds_second() before accessing or taking an alternative"),
+        (("read", "a", "variant", "after", "taking", "its", "owner"), None,
+         b"cannot access a variant after its active value was taken", None,
+         b"use the value returned by take_first() or take_second()"),
+        (("unwind", "with", "a", "live", "linear", "variant", "arm", "open"), 0,
+         b"a live linear resource reached the end of its scope", linear_obligation, linear_help),
+        (("again",) * 10, 0, b"cannot consume or transfer a resource that is no longer live", consumed_spent, consume_help),
+        (("borrow",) * 11, 0, b"cannot observe a resource that is no longer live", observed_spent, observe_help),
+        (("leave",) * 12, 0, b"a live linear resource reached the end of its scope", linear_obligation, linear_help),
+        (("transfer",) * 13, 0, b"cannot consume or transfer a resource that is no longer live", consumed_spent, consume_help),
     )
 
-    def terminal_budget(executable, env):
+    guard_traps = (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP)
+
+    def terminal_guard(executable, args, env):
         master, terminal = pty.openpty()
         try:
-            result = subprocess.run([executable, *budget_args], stderr=terminal, env=env, timeout=10)
-            assert result.returncode in (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP), result
+            result = subprocess.run([executable, *args], stderr=terminal, env=env, timeout=10)
+            assert result.returncode in guard_traps, result
             output = b""
             while select.select([master], [], [], 0)[0]:
                 output += os.read(master, 4096)
-            return output
+            return output.replace(b"\r\n", b"\n")
         finally:
             os.close(master)
             os.close(terminal)
 
     layout = None
+    terminal_env = dict(os.environ, TERM="xterm-256color")
+    terminal_env.pop("NO_COLOR", None)
     for checks in (True, False):
         mode = root / ("guarded" if checks else "unguarded")
         settings = () if checks else ("-DYCXX_POLICIES_RUNTIME_CHECKS=OFF",)
@@ -310,29 +341,34 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
                 if layout is None:
                     layout = current_layout
                 assert current_layout == layout, (name, mode, current_layout, layout)
-                for args, unguarded_result, headline, detail in cases:
+                for args, unguarded_result, headline, detail, help_text in cases:
                     if not checks and unguarded_result is None:
                         continue  # The guarded variant tests would access inactive storage.
-                    expected = (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP) if checks else (unguarded_result,)
                     result = subprocess.run([executable, *args], capture_output=True, timeout=10)
-                    assert result.returncode in expected, result
                     if checks and hosted:
-                        assert result.stderr.startswith(b"ycxx policies: error: " + headline), result
-                        assert detail in result.stderr and b"help: " in result.stderr and b"\x1b" not in result.stderr, result
+                        assert result.returncode in guard_traps and not result.stdout, result
+                        report = [b"ycxx policies: error: " + headline]
+                        if detail:
+                            report.append(b"note: " + detail)
+                        report.append(b"help: " + help_text)
+                        assert result.stderr == b"\n".join(report) + b"\n", (args, result)
+                        if name == "installed":
+                            colored = terminal_guard(executable, args, terminal_env)
+                            colored_report = (result.stderr
+                                              .replace(b"ycxx policies: error:", b"ycxx policies: \x1b[1;31merror\x1b[0m:")
+                                              .replace(b"\nnote:", b"\n\x1b[1;36mnote\x1b[0m:")
+                                              .replace(b"\nhelp:", b"\n\x1b[1;32mhelp\x1b[0m:"))
+                            assert colored == colored_report, (args, colored, colored_report)
+                    elif checks:
+                        assert result.returncode in guard_traps and not result.stderr and not result.stdout, (args, result)
                     else:
-                        assert not result.stderr, result
+                        assert result.returncode == unguarded_result and not result.stderr and not result.stdout, (args, result)
                 if checks and hosted and name == "installed":
                     reader, writer = os.pipe()
                     os.close(reader)
                     with os.fdopen(writer, "wb") as closed_pipe:
                         broken = subprocess.run([executable, *budget_args], stderr=closed_pipe, timeout=10)
-                    assert broken.returncode in (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP), broken
-                    env = {**os.environ, "TERM": "xterm-256color"}
-                    env.pop("NO_COLOR", None)
-                    colored = terminal_budget(executable, env)
-                    assert b"\x1b[1;31merror\x1b[0m: effect budget exhausted" in colored, colored
-                    assert b"\x1b[1;36mnote\x1b[0m: this budget allows at most 2 uses" in colored, colored
-                    assert b"\x1b[1;32mhelp\x1b[0m: reduce the number of calls" in colored, colored
+                    assert broken.returncode in guard_traps, broken
                     for setting in ({"NO_COLOR": "1"}, {"TERM": "dumb"}):
-                        plain = terminal_budget(executable, {**env, **setting})
+                        plain = terminal_guard(executable, budget_args, {**terminal_env, **setting})
                         assert b"error: effect budget exhausted" in plain and b"\x1b" not in plain, plain
