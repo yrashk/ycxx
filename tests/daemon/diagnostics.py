@@ -1256,15 +1256,15 @@ def policy_capability_rights(env):
     trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(43, 380),
                 command=['cxx', '--trace-engine=interactive', *flags])
     constraint_note = f'{header}:{rights_line}:5: note: this constraint evaluated to false'
+    cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')
 
     def shows_requirement(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-        cyan_rows = plain_lines([row for row in pane if '\x1b[1;36m' in row])
-        # Joining the rows restores the related location even if the pane splits the path.
-        cyan_details = ''.join(''.join(cyan_rows).split())
+        # Reassemble consecutive colored fragments while retaining the original note's spacing.
+        cyan_rows = [match.group(1) if (match := cyan_span.match(row)) else '\n' for row in pane]
         return ('TuFront' in [row.strip() for row in plain_lines(pane)]
                 and any(cause in row and '\x1b[1;31m' in row for row in pane)
-                and ''.join(constraint_note.split()) in cyan_details
+                and constraint_note in ''.join(cyan_rows)
                 and all(constraint_note not in row for row in cyan_rows)
                 and any(requirement in row for row in plain_lines(pane)))
 
