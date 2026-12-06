@@ -14,7 +14,7 @@ lex.ext-2	lex.ext	7	source/lex.tex:2336	reject
 lex.ext-3	lex.ext	9	source/lex.tex:2361	reject	Declare the suffixes assumed by the example and verify the wide-string control's code units.
 basic.def-1	basic.def	2	source/basic.tex:299	accept	
 basic.def-2	basic.def	3	source/basic.tex:339	accept	The draft shows the implicit special members and their equivalent definitions in separate code blocks.
-basic.def.odr-1	basic.def.odr	3	source/basic.tex:450	skip	fragment: both oracles report errors an incomplete example produces (line 3: use of undeclared identifier 'b')
+basic.def.odr-1	basic.def.odr	3	source/basic.tex:450	run	Supply the condition and the required definitions. Execute both branches, observe the reference passed to f, and read the member through the pinned splice.
 basic.def.odr-2	basic.def.odr	5	source/basic.tex:541	reject	
 basic.def.odr-3	basic.def.odr	10	source/basic.tex:638	reject	
 basic.def.odr-4	basic.def.odr	11	source/basic.tex:654	reject	
