@@ -1046,6 +1046,26 @@ auto Sema::bit_cast(QualType destination, Ex source, u32 begin, u32 end, u32 typ
   return node(ast::BitCast{info, destination, at(source, begin), type_at - begin, supported}, begin, end, info);
 }
 
+auto Sema::convert_vector(Ex source, QualType destination, u32 begin, u32 end, u32 type_at) -> Ex {
+  if (!source.ok()) return {NodeId::none, begin, end};
+  const QualType from = types().referee(source.type());
+  const bool source_dependent = has_proven_dependent_type(source) || types().is_dependent(from);
+  const bool destination_dependent = types().is_dependent(destination);
+  // GCC and Clang need an integer or floating vector on both sides, and ycxx has none (#2800), so
+  // a known operand or destination type is an error. Clang says so in a template's definition;
+  // GCC waits for an instantiation, which a discarded branch of `if constexpr` never has
+  // (docs/compatibility.toml, `convertvector-template-definition`).
+  const bool defer = compatibility() == ast::Compatibility::gcc && in_template_definition();
+  if (!defer && (!source_dependent || !destination_dependent)) {
+    diag(source_dependent ? type_at : source.begin, Diag::convertvector_unsupported, source_dependent ? destination : from);
+    return {NodeId::none, begin, end};
+  }
+  // Each instantiation analyses it again with the types known; libycxx's `<simd>` without vector
+  // chunks keeps every use in a discarded branch.
+  return dependent_node({source}, begin, end, destination_dependent ? std::nullopt : std::optional(destination),
+                        ValueCategory::prvalue, destination_dependent ? expr_flag::type_dependent : u8(0));
+}
+
 auto Sema::offset_of(QualType t, NameId name, u32 begin, u32 end, u32 name_at) -> Ex {
   QualType size = builtin(w_->target.size_type);
   if (types().is_dependent(t)) return dependent_node({}, begin, end, size);
@@ -1458,7 +1478,7 @@ auto Sema::tuple_binding_element(u32 hidden, QualType object, u64 i, u32 begin, 
   return TupleElement{init, *element};
 }
 
-auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_) -> std::optional<ClassBinding> {
+auto Sema::class_binding(QualType declared, const Ex& source, std::optional<u64> names, u32 at_) -> std::optional<ClassBinding> {
   if (!source.ok()) return std::nullopt;
   if (dependent(source)) {
     diag(at_, Diag::binding_unsupported_type, source.type());
@@ -1473,8 +1493,8 @@ auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_
   };
   if (auto tuple = tuple_size_of(object, at_)) {
     if (tuple->failed) return std::nullopt;
-    if (names != tuple->size) {
-      diag(at_, Diag::binding_tuple_arity, names, object, tuple->size);
+    if (names && *names != tuple->size) {
+      diag(at_, Diag::binding_tuple_arity, *names, object, tuple->size);
       return std::nullopt;
     }
     if (!checked_hidden()) return std::nullopt;
@@ -1511,8 +1531,8 @@ auto Sema::class_binding(QualType declared, const Ex& source, u64 names, u32 at_
     if (!check_base_path(object, owner, path, paths, at_)) return std::nullopt;
   }
   const ClassRec* record = class_rec(owner);
-  if (names != record->fields.size()) {
-    diag(at_, Diag::binding_member_arity, names, object, u64(record->fields.size()));
+  if (names && *names != record->fields.size()) {
+    diag(at_, Diag::binding_member_arity, *names, object, u64(record->fields.size()));
     return std::nullopt;
   }
   for (const FieldRec& field : record->fields) {

@@ -4972,6 +4972,7 @@ private:
   // declaration here can redeclare or clash with.
   bool same_scope(const ast::DeclSema& d) {
     const sema::Entities& entities = s_.world().entities;
+    if (d.anonymous_union_object != EntityId::none) return entities.rec(d.anonymous_union_object).scope == ns_entity();
     EntityId scope = entities.rec(d.entity).scope;
     // The entity lives in the enumeration, but an unscoped enumerator also binds its name in
     // the enumeration's enclosing scope ([dcl.enum]/12).
@@ -5360,6 +5361,7 @@ private:
   void unnamed_nested_class_member();
   // The unnamed data member an anonymous union `head` declares in class `owner` ([class.union.anon]).
   void anonymous_union_member(const ast::DeclSema& head, EntityId owner);
+  void namespace_anonymous_union();
 
   // A base-clause ([class.derived.general]): `: [virtual] [access] class-name, …`. Each base is a
   // complete class other than this one, named once ([class.mi]/3); its access defaults to
@@ -6111,7 +6113,7 @@ std::optional<Parser::LocalType> Program::define_local_class(u32 owner, u32 inde
   for (u32 m : items_->items[owner].members)
     if (items_->items[m].local_owner == owner && items_->items[m].begin == index) c = m;
   if (c == items::none) return std::nullopt;
-  Parser::LocalType out{std::nullopt, items_->items[c].end};
+  Parser::LocalType out{std::nullopt, items_->items[c].end, items_->items[c].anonymous_union_variable};
   auto block = std::make_shared<sema::OuterBlock>(s.outer_block_here());
   const EntityId scope = block->function;
   if (scope == EntityId::none) {
@@ -9636,6 +9638,24 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
   if (implicit_copy)
     for (QualType t : subobjects)
       if (!types.is_reference(t)) rec.copy_deleted_by_class_subobject |= classes_.copy_of(t).second;
+  // A volatile class member deletes the implicit copy ([class.copy.ctor]/10), and so does a
+  // subobject whose copy it deletes; GCC copies such a member as if it were not volatile. Its
+  // rule then needs every other subobject's copy trivial and usable (volatile-member-call-abi).
+  if (implicit_copy && rec.copy_deleted && !rec.closure && !rec.union_ && !types.is_dependent(ct)) {
+    bool volatile_cause = false, other_cause = false;
+    for (QualType t : subobjects) {
+      if (types.is_reference(t)) {
+        other_cause |= types.rec(t).rvalue_ref;
+        continue;
+      }
+      const QualType element = types.canonical(types.innermost_array_element(t));
+      const sema::ClassRec* sub = types.is_class(element) ? classes_.find(types.class_of(element)) : nullptr;
+      const auto [nontrivial, deleted] = classes_.copy_of(t);
+      if (nontrivial || (deleted && !(sub && sub->copy_deleted_by_volatile_subobject))) other_cause = true;
+      else volatile_cause |= volatile_class(t) || deleted;
+    }
+    rec.copy_deleted_by_volatile_subobject = volatile_cause && !other_cause;
+  }
   if (implicit_copy && rec.defaulted_copy == sema::CopyState::ordinary) {
     bool nontrivial = false;
     for (QualType t : subobjects) {

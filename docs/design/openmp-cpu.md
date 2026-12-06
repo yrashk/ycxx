@@ -203,6 +203,10 @@ parameters. A `private` item is initially an unqualified `int` object. Giving on
 both attributes is invalid. Repeated names with the same attribute have the same effect
 as one name.
 
+[#2759](https://github.com/yrashk/ycxx/issues/2759) accepts one explicit `default(shared)` on
+standalone `parallel`. It selects the same capture behavior as the implicit default. Explicit
+`private` list items still use the worker's private storage.
+
 The worker accesses a `shared` object through the existing capture of its original storage.
 Each implicit task instead begins an independently allocated lifetime for every private
 integer, including the encountering thread in a one-thread team. Its initial value is
@@ -220,6 +224,57 @@ variable. A loop without a reduction uses the team launch already used by standa
 It returns after joining every worker. A loop with an addition reduction still calls the reduction
 entry point and combines one private integer per participant.
 [Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
+
+## Standalone CPU worksharing
+
+[#2758](https://github.com/yrashk/ycxx/issues/2758) adds `omp for` to the canonical integer
+loop subset. Each encountering thread partitions the range using its current rank and team size.
+This works both in the body of `parallel` and in a helper called by the team. The encountering
+thread allocates its own induction storage and executes its assigned iterations in the same
+function. The worksharing region ends at the existing team barrier. The initial slice supports
+the default and static schedules and one positive literal chunk size. The iteration variable
+may be declared in the loop initializer or refer to an existing automatic `int` assigned zero
+there. Its enclosing storage remains available after the worksharing statement.
+[Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
+
+## Single regions
+
+[#2767](https://github.com/yrashk/ycxx/issues/2767) supports `single` and `single nowait` in the
+ordinary-function subset. The implementation-defined selection policy chooses the primary
+thread of the current team, including in a helper called from a region. Every participant
+joins the implicit team barrier after `single`. Bare `nowait` omits that barrier. The parser
+checks direct nesting of worksharing and barrier regions.
+[Single construct](https://www.openmp.org/spec-html/6.1/openmpse113.html)
+
+## Combined loop clauses and inequality bounds
+
+[#2760](https://github.com/yrashk/ycxx/issues/2760) exercises combined loops with
+`num_threads`, `shared` (including local arrays), and `default(shared)`. The canonical
+zero-start, unit-increment loop may use `i != bound` when the bound can be reached.
+The team-size literal follows the same rules as standalone `parallel`. The supported
+combined form with a requested team size uses the non-reducing runtime entry point.
+
+## Nonnegative starts, inclusive ends and standalone nowait
+
+[#2771](https://github.com/yrashk/ycxx/issues/2771) supports a nonnegative literal start and a
+strict or inclusive upper comparison on increasing unit-stride integer loops. Compute the
+nonnegative trip count in the widened representation by subtracting the start from the bound
+and adding one for an inclusive comparison. Both static partitioners schedule logical
+positions. Materialize the private `int` induction value for each visited position after
+adding the start. Standalone `for nowait` omits the implied team barrier.
+[Canonical loop form](https://www.openmp.org/spec-html/6.1/openmpsu48.html) ·
+[Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
+
+## Host atomic reads and writes
+
+[#2761](https://github.com/yrashk/ycxx/issues/2761) translates `atomic read` and `atomic write`
+assignments to the existing native atomic access operations. Ordinary assignment conversion
+still applies, and the addressed object must have a supported integral width and alignment.
+The default order is relaxed. A read can use acquire or sequentially consistent ordering,
+and a write can use release or sequentially consistent ordering. For `acq_rel`, spec and
+GCC modes use the acquire half of a read and the release half of a write. Clang mode
+diagnoses that spelling on both forms, matching the reference probe.
+[OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
 
 ## Unbraced structured statements
 

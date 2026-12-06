@@ -278,6 +278,9 @@ resource is live. Instances of the same issuer type share the scope identifier s
 Use `grants<Granted, Required>` to constrain an adapter's interface. Call
 `authority.template require<Required>(scope)` before accessing the resource. That operation
 requires the rights at compile time and checks the scope and the token's live state at runtime.
+Request at least one right. When the compiler marks the `missing_requested_rights` comparison
+as false, `Required & ~Granted` identifies the requested bits the token does not grant. Use a
+token with all the required rights, or request fewer rights if the operation permits it.
 
 ```cpp
 #include <ycxx/capabilities.hpp>
@@ -389,6 +392,8 @@ Pass the same budget by reference to every mediated adapter that should share it
 The adapter calls `spend()` for each use. Exhausting the budget traps on the next attempted
 spend. Declare the limit in the budget's type, for example
 `ycxx::effects::budget<ReadSettings, 3>`. The counter cannot be copied or moved.
+The runtime maximum must be greater than zero. Omit an effect from the static contract
+to say that the function may never use it.
 The adapter still needs a capability for the resource it accesses.
 
 ## Static usage grades

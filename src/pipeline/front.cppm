@@ -2262,13 +2262,23 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     auto& owner = tu.functions[owner_index];
     if (owner.body.tree == ast::NodeId::none) return;
     std::vector<FunctionDef> workers;
+    const auto declare_runtime = [&](EntityId entity) {
+      if (entity == EntityId::none) return;
+      ast::DeclSema d{};
+      d.entity = entity;
+      d.type = world.entities.rec(entity).type;
+      declare(d, std::nullopt);
+    };
     const auto visit = [&](this auto&& self, const ast::Red& node) -> void {
-      if (node.is<ast::OpenMpBarrier>()) {
-        ast::DeclSema d{};
-        d.entity = node.get<ast::OpenMpBarrier>().runtime;
-        d.type = world.entities.rec(d.entity).type;
-        declare(d, std::nullopt);
-        return;
+      if (node.is<ast::OpenMpBarrier>()) declare_runtime(node.get<ast::OpenMpBarrier>().runtime);
+      if (node.is<ast::OpenMpWorkshare>()) {
+        const auto workshare = node.get<ast::OpenMpWorkshare>();
+        for (const auto entity : {workshare.rank, workshare.threads, workshare.barrier}) declare_runtime(entity);
+      }
+      if (node.is<ast::OpenMpSingle>()) {
+        const auto single = node.get<ast::OpenMpSingle>();
+        declare_runtime(single.rank);
+        declare_runtime(single.barrier);
       }
       node.for_each_child(self);
       const bool loop = node.is<ast::OpenMpFor>();

@@ -61,6 +61,8 @@ export struct TypeLayout {
   bool sysv_stack_record = false;  // by-value MEMORY argument and hidden-pointer result
   bool sysv_x87_record = false;    // X87 then X87UP: by-value MEMORY argument and a result in ST0
   bool sysv_empty_record = false;  // a call-trivial empty record classified as NO_CLASS
+  // Linux: a call-trivial record whose bases and members, through arrays, are all such records
+  bool no_data_record = false;
   bool copy_abi_unknown = false;  // records whose defaulted copy has unresolved triviality
   bool calls_abi_uncertain = false;  // records whose non-triviality for calls is not established
   bool layout_uncertain = false;     // records whose source layout directives are not applied
@@ -1057,7 +1059,7 @@ class Lowering {
     const Node& nd = f_.node(n);
     auto imms = f_.imms_of(n);
     const bool ind = nd.op == Op::call_ind || nd.op == Op::invoke_ind;
-    const bool fixed_direct = !ind && !(nd.flags & bit(Flag::variadic));
+    const bool variadic = nd.flags & bit(Flag::variadic);
     std::vector<ValueId> ops{in(n, 0)};
     auto l1ops = f_.operands_of(n);
     if (ind) ops.push_back(in(n, 1));
@@ -1069,6 +1071,7 @@ class Lowering {
       if (in_words(b_.peek().type(map_[raw(l1ops[i])]))) place_amd64 |= config_.sysv_amd64;
     // L1's last arguments, which the callee's ellipsis matches.
     const std::size_t named = l1ops.size() - std::size_t(imms[ind ? 0 : 1]);
+    std::size_t omitted_ellipsis = 0;     // arguments the ellipsis matches that L2 omits
     std::uint32_t indirect = 0;           // L2's: 1 + the index of the indirect result's address
     std::optional<ValueId> result_dst;    // a class result in registers: where it goes
     ClassPieces result_pieces;
@@ -1098,8 +1101,17 @@ class Lowering {
         if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
         if (!config_.sysv_amd64 && object.contains_explicit_alignment)
           return fail("AAPCS64: explicitly aligned classes by value are not supported yet");
+        // AAPCS64 places an argument the ellipsis matches as a named one, a class that holds no
+        // data in general registers, as Clang does (#641). Other classes and Apple's stack
+        // slots remain (#196); System V AMD64's are checked before lowering.
+        if (class_arg && i >= named && !config_.sysv_amd64 &&
+            !(config_.passes_empty_records && object.no_data_record && object.size <= 16))
+          return fail("a class argument through an ellipsis is not supported yet");
         // L1 already has an object for the argument or result. Omit only its transport.
-        if (omits_class_transport(object, class_result, fixed_direct)) continue;
+        if (omits_class_transport(object, class_result, variadic)) {
+          omitted_ellipsis += i >= named;
+          continue;
+        }
       }
       if (class_result) {
         result_pieces = class_pieces(c);
@@ -1177,7 +1189,7 @@ class Lowering {
     std::vector<std::uint64_t> im;
     if (!ind) im.push_back(imms[0]);
     im.push_back(sext);
-    im.push_back(imms[ind ? 0 : 1]);  // the arguments the ellipsis matches
+    im.push_back(imms[ind ? 0 : 1] - omitted_ellipsis);  // the L2 arguments the ellipsis matches
     im.push_back(indirect);
     Flags flags = nd.flags & bit(Flag::variadic);
     NodeId c = b_.emit(ind ? Op2::call_ind : Op2::call, res, ops, im, flags, {}, o);
@@ -2185,9 +2197,10 @@ class Lowering {
             (!l.empty && !l.sysv_empty_record && (l.sysv_stack_record || l.size > 16)));
   }
   // Apple's Darwin convention omits empty call-trivial arguments (#116). GCC transports the
-  // one-byte empty argument. System V omits a NO_CLASS record in fixed direct calls (#641).
-  bool omits_class_transport(const TypeLayout& l, bool result, bool fixed_direct = true) const {
-    if (config_.sysv_amd64) return fixed_direct && l.sysv_empty_record;
+  // one-byte empty argument. System V omits a NO_CLASS record in every call, through a pointer or
+  // an ellipsis too; GCC and Clang agree on a variadic one only up to 16 bytes (#641).
+  bool omits_class_transport(const TypeLayout& l, bool result, bool variadic = false) const {
+    if (config_.sysv_amd64) return l.sysv_empty_record && (!variadic || l.size <= 16);
     return l.kind == TypeKind::record && l.trivial_calls && l.empty &&
            (result || !config_.passes_empty_argument || (l.size != 1 && !config_.passes_empty_records));
   }
