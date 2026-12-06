@@ -3438,6 +3438,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Keep the raw symbol as a quoted fallback when the name has no supported decoding.
   - Learned on #2718.
 
+- **Independent build entry points need to request planning evidence.** The read-only preview
+  shared the planner with builds but discarded its structured source information by taking only
+  the fallback error string.
+  - Do: verify authored and cached generated failures at the preview entry point. Check that
+    previewing a cold rule leaves the workspace build state empty.
+  - Learned on #2706.
+
 - **Project trace regressions can wait for the diagnostic itself.** The compiler trace's
   completion sentence failed to synchronize the project-build browser in the generated-rule test.
   - Do: wait for the trace to open, navigate to the error origin and check the rule failure,

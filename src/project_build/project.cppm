@@ -1983,6 +1983,37 @@ std::vector<RuleExpansion> current_expansions(
   return current;
 }
 
+std::optional<pipeline::Message> planning_message(std::optional<UnknownManifestField>& field,
+                                                 std::optional<ManifestParseEvidence>& syntax,
+                                                 std::optional<pipeline::Message>& expansion_error) {
+  if (syntax) {
+    auto message = manifest_syntax_diagnostic(syntax->error, syntax->definition, syntax->path);
+    if (!syntax->context.empty()) message.notes.push_back({std::move(syntax->context)});
+    return message;
+  }
+  if (expansion_error) return std::move(expansion_error);
+  if (!field) return std::nullopt;
+
+  pipeline::Message message{
+      .offset = std::nullopt, .text = std::move(field->message), .where = "ycxx", .code = "build.unknown_field"};
+  if (field->snapshot) {
+    const pipeline::LineTable lines(*field->snapshot);
+    const auto offset = static_cast<std::uint32_t>(field->range ? field->range->first : field->location.offset);
+    const auto first = lines.line_column(offset);
+    const auto end = field->range ? lines.line_column(static_cast<std::uint32_t>(field->range->end)) : first;
+    const auto line_begin = lines.start_of(first.line);
+    const auto line_end = field->snapshot->find_first_of("\r\n", line_begin);
+    message.offset = offset;
+    message.where = std::format("{}:{}:{}", field->path, first.line, first.column);
+    message.source = pipeline::DiagnosticSource{
+        field->path, first, end, field->snapshot->substr(line_begin, line_end - line_begin)};
+    message.help = std::move(field->help);
+    if (!field->range) message.notes.push_back({"this field was emitted by the rule invoked here"});
+  }
+  if (!field->context.empty()) message.notes.push_back({std::move(field->context)});
+  return message;
+}
+
 }  // namespace
 
 std::expected<PlanInspection, std::string> inspect_built_project(
@@ -2083,8 +2114,17 @@ ProjectReport Coordinator::preview(
   RuleCompilerFingerprints fingerprints;
   const auto expansions = current_expansions(cwd, {executable_, worker_build_, tool_path}, snapshot,
                                               fingerprints, native_triple);
-  auto planned = plan_with_rules(cwd, target, expansions, nullptr, nullptr, native_triple);
-  if (!planned) return fail(std::move(planned.error()));
+  std::optional<UnknownManifestField> field;
+  std::optional<ManifestParseEvidence> syntax;
+  std::optional<pipeline::Message> expansion_error;
+  auto planned = plan_with_rules(cwd, target, expansions, nullptr, nullptr, native_triple,
+                                 &field, &syntax, &expansion_error);
+  if (!planned) {
+    report.planning_diagnostic = planning_message(field, syntax, expansion_error);
+    if (!report.planning_diagnostic) return fail(std::move(planned.error()));
+    report.status = 1;
+    return report;
+  }
 
   const auto name = [](const std::string& value) { return lsp::dump(lsp::to_json(value)); };
   std::string preview = std::format("Build preview for {} ({})\n", name(target), native_target->triple);
@@ -2615,48 +2655,22 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       watch_snapshots_.insert_or_assign(WatchKey{cwd, target, tool_path, native_triple}, std::move(snapshot));
     }
     if (!prepared) {
-      if (!planning_diagnostic && !syntax && !expansion_error) return fail(prepared.error());
-      auto message = [&] {
-        if (syntax) {
-          auto syntax_message = manifest_syntax_diagnostic(syntax->error, syntax->definition, syntax->path);
-          if (!syntax->context.empty()) syntax_message.notes.push_back({std::move(syntax->context)});
-          return syntax_message;
-        }
-        if (expansion_error) return std::move(*expansion_error);
-        auto& field = *planning_diagnostic;
-        pipeline::Message unknown{
-            .offset = std::nullopt, .text = std::move(field.message), .where = "ycxx", .code = "build.unknown_field"};
-        if (field.snapshot) {
-          const pipeline::LineTable lines(*field.snapshot);
-          const auto offset = static_cast<std::uint32_t>(field.range ? field.range->first : field.location.offset);
-          const auto first = lines.line_column(offset);
-          const auto end = field.range ? lines.line_column(static_cast<std::uint32_t>(field.range->end)) : first;
-          const auto line_begin = lines.start_of(first.line);
-          const auto line_end = field.snapshot->find_first_of("\r\n", line_begin);
-          unknown.offset = offset;
-          unknown.where = std::format("{}:{}:{}", field.path, first.line, first.column);
-          unknown.source = pipeline::DiagnosticSource{
-              field.path, first, end, field.snapshot->substr(line_begin, line_end - line_begin)};
-          unknown.help = std::move(field.help);
-          if (!field.range) unknown.notes.push_back({"this field was emitted by the rule invoked here"});
-        }
-        if (!field.context.empty()) unknown.notes.push_back({std::move(field.context)});
-        return unknown;
-      }();
+      const bool plan_rejected = syntax || expansion_error;
+      auto message = planning_message(planning_diagnostic, syntax, expansion_error);
+      if (!message) return fail(prepared.error());
       if (tracer) {
         engine::TraceEvent event;
         event.id = session_.db().reserve_trace_id();
         event.kind = "ProjectPlan";
         event.key = target;
         event.start = event.end = std::chrono::steady_clock::now();
-        const bool plan_rejected = syntax || expansion_error;
         event.outcome = plan_rejected ? engine::Outcome::failed : engine::Outcome::executed;
-        if (const auto& source = message.source) {
+        if (const auto& source = message->source) {
           const auto& first = source->first;
           const auto& end = source->end;
           event.span = {source->file, first.line, first.column, end.line, end.column};
         }
-        message.append_trace_error(event.errors, tracer);
+        message->append_trace_error(event.errors, tracer);
         tracer->event(std::move(event));
       }
       report.status = 1;
