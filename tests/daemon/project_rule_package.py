@@ -4,6 +4,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 import tempfile
@@ -474,10 +475,13 @@ def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, 
     shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
     assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
 
+    note_color = re.compile(r'\x1b\[1;36m[^\x1b]*note(?:: [^\x1b]*)?\x1b\[0m')
+    caret_color = re.compile(r'\x1b\[1;36m[^\x1b]*\^~~~~~~\x1b\[0m')
+
     def shows_related_excerpts(styled, margin=''):
         rows = [row.removeprefix(margin).rstrip() for row in plain_lines(styled)]
         return all(any(tuple(rows[index:index + 3]) == excerpt
-                       and '\x1b[1;36m' in styled[index] and '\x1b[1;36m' in styled[index + 2]
+                       and note_color.search(styled[index]) and caret_color.search(styled[index + 2])
                        for index in range(len(rows) - 2)) for excerpt in related)
 
     terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
