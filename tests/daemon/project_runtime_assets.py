@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from project_build import check_publication_stream, check_publication_tui, action_keys, check_program, daemon_identity, env_for, run_client, traced_build
+from project_build import check_publication_stream, check_publication_terminal, check_publication_tui, action_keys, check_program, daemon_identity, env_for, run_client, traced_build
 from project_build_watch import Watch, replace_source
 from runtime_dir import runtime_root
 
@@ -171,6 +171,7 @@ def main():
             [event] = [event for event in events if event.get('kind') == 'ProjectPublication']
             assert event['key'] == 'app' and event['outcome'] == 'failed' and event['error_here'], event
             assert event['errors'] == expected_failure, event
+            check_publication_terminal(ycxx, scope, env, expected_failure)
             check_publication_stream(ycxx, scope, env, expected_failure)
             check_publication_tui(ycxx, scope, env,
                                   f"runtime asset '{directory / 'foreign.bin'}' collides with an unrelated entry",

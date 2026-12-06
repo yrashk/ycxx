@@ -319,6 +319,15 @@ def check_nested_scope(ycxx):
                 run_client(ycxx, root, env, 'ctl', 'shutdown', '--root', str(root))
 
 
+def check_publication_terminal(ycxx, scope, env, expected):
+    terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+    status, stdout, colored = terminal_build(ycxx, scope, terminal_env)
+    assert status == 1 and not stdout, (status, stdout, colored)
+    assert b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
+    uncolored = '\n'.join(plain_lines(colored.decode().splitlines())) + '\n'
+    assert expected in uncolored, uncolored
+
+
 def check_publication_stream(ycxx, scope, env, expected):
     result = run_client(ycxx, scope, env, 'build', 'app', '--trace-engine=stream')
     assert result.returncode == 1 and not result.stdout, result
@@ -380,10 +389,7 @@ def check_publication_diagnostic(ycxx):
             assert event['key'] == 'app' and event['outcome'] == 'failed' and event['errors'] == expected, event
             assert event['error_here'] and 'span' not in event, event
 
-            terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
-            status, stdout, colored = terminal_build(ycxx, scope, terminal_env)
-            assert status == 1 and not stdout, (status, stdout, colored)
-            assert b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
+            check_publication_terminal(ycxx, scope, env, expected)
             check_publication_stream(ycxx, scope, env, expected)
             check_publication_tui(ycxx, scope, env, f"the executable destination '{destination}' is a directory",
                                   'move the directory')
