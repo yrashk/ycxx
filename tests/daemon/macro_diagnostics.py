@@ -363,20 +363,27 @@ def missing_headers(env):
             headline = f'{site}:{line}:{column + 1}: error: {cause}: {header}'
             underline = '^' + '~' * (len(written) - 1)
             flags = [*include_paths, '-fsyntax-only', name]
+            preprocess_flags = [*include_paths, '-E', name]
             cold = env.cxx(flags, scope, env.cold)
             assert env.cxx(flags, scope, env.daemon) == cold and cold[0] == 1, cold
             for execution in (env.cold, env.daemon):
-                status, _, stderr = env.cxx([*include_paths, '-E', name], scope, execution)
+                status, output, stderr = env.cxx(preprocess_flags, scope, execution)
                 assert status == 1 and stderr == cold[2], stderr
+                traced = env.cxx(['--trace-engine=json', *preprocess_flags], scope, execution)
+                records = [json.loads(row) for row in traced[2].splitlines()]
+                [final] = [record for record in records if 'exit_status' in record]
+                assert traced[:2] == (status, output) and final['exit_status'] == status, final
+                assert final['diagnostics'].encode() == stderr, final
             report = cold[2].decode()
             assert report.startswith(headline + '\n') and f'| {line_text}\n' in report, report
             assert f'| {" " * column}{underline}\n' in report and f'help: {help_text}' in report, report
             if code != 'pp.include_next_not_found':
                 assert '[cpp.include]' in report, report
 
-            status, colored = terminal(env, flags)
-            assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
-            assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == cold[2], colored
+            for front in (flags, preprocess_flags):
+                status, colored = terminal(env, front)
+                assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
+                assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == cold[2], colored
             for execution, owner in ((env.cold, 'Pp'), (env.daemon, 'Build')):
                 status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
                 records = [json.loads(row) for row in stderr.splitlines()]
