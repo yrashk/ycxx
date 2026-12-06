@@ -3195,3 +3195,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`--target aarch64-unknown-linux-gnu`, `arm64-apple-darwin`) before deciding it still fails,
     and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
   - Learned on #2587.
+
+- **Settle an ABI classification with a mismatched prototype, not with the oracle's code.** For
+  #641 the question was which empty classes take a register or stack slot on x86-64. Reading the
+  code GCC or Clang emit is not allowed for that, so each shape went through an `extern "C"`
+  callee that omits the empty parameter while the caller declares it: if the later arguments
+  still arrive, the class takes no slot. Six shapes in both directions, and one aarch64 run under
+  `qemu-aarch64`, settled it in minutes. The answer was wider than the old one-byte rule: any
+  class whose bases and members are all such classes, two bytes or more, is NO_CLASS.
+  - Do: for a calling-convention question, write a caller and a callee that disagree on purpose
+    about one parameter, build them with each oracle and with ycxx, and run every pairing. Then
+    keep the agreed shapes as a `// PEER:` run test, which checks both directions in CI.
+  - Learned on #641.
