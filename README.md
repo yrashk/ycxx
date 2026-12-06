@@ -8,6 +8,8 @@ run once per translation unit and exit, but to stay resident, hold the whole pro
 in memory, and, when a file changes (reported by a file-system watcher, an editor or a build
 tool), recompute only what that change can affect.
 
+See the reporting style, examples, and contributor expectations in the [diagnostics guide](docs/guide/diagnostics.md).
+
 ## Watch mode demo
 
 Vim edits trigger live rebuilds in ycxx's interactive trace. The demo follows a function through
