@@ -1,3 +1,5 @@
+// CHECKS: order-21 order-31 order-24 order-321
+#include "../coverage-checks.h"
 // #1178, [over.match.oper]/2, [expr.assign]/1: an overloaded compound assignment in operator
 // notation sequences its right operand before its left one.
 // EXIT: 0
@@ -14,16 +16,27 @@ int right() { order = order * 10 + 2; return 7; }
 S right_class() { order = order * 10 + 3; return S{}; }
 S* left_ptr() { order = order * 10 + 4; return &global; }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
     left() += right();
-    if (order != 21 || global.v != 7) return 1;
+    checks.fail_if("order-21", (order != 21 || global.v != 7) ? true : false);
     order = 0;
     left() <<= right_class();
-    if (order != 31) return 2;
+    checks.fail_if("order-31", (order != 31) ? true : false);
     order = 0;
     *left_ptr() += right();
-    if (order != 24) return 3;
+    checks.fail_if("order-24", (order != 24) ? true : false);
     order = 0;
     (left() += right()) <<= right_class();
-    return order == 321 ? 0 : 4;
+    const int final_status = order == 321 ? 0 : 4;
+    checks.check("order-321", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,7 @@
+// CHECKS: namespace-qualified-type alias-canonicalization unsigned-spelling const-spelling
+// CHECKS: pointer-cv-spelling reference-category array-extent array-alias function-parameter-type
+// CHECKS: nested-template-arguments argument-order canonical-ordered-arguments
+#include "../coverage-checks.h"
 // #1361: template argument spellings are canonical, ordered and readable after return.
 // EXIT: 0
 template<class T>
@@ -25,25 +29,34 @@ using IntFunction = void (*)(int);
 using LongFunction = void (*)(long);
 template<class T> struct Box {};
 
-int main() {
+using Coverage = ycxx_test::Checks<12>;
+
+static int exercise(Coverage& checks) {
   const char* first = spelling<left::Item>();
   const char* second = spelling<right::Item>();
   const char* again = spelling<Alias>();
-  if (*first == '\0' || *second == '\0' || same_text(first, second)) return 1;
-  if (!same_text(first, again)) return 2;
+  checks.fail_if("namespace-qualified-type", (*first == '\0' || *second == '\0' || same_text(first, second)) ? true : false);
+  checks.fail_if("alias-canonicalization", (!same_text(first, again)) ? true : false);
 
-  if (same_text(spelling<int>(), spelling<unsigned int>())) return 3;
-  if (same_text(spelling<int>(), spelling<const int>())) return 4;
-  if (same_text(spelling<const int*>(), spelling<int* const>())) return 5;
-  if (same_text(spelling<int&>(), spelling<int&&>())) return 6;
-  if (same_text(spelling<FixedArray>(), spelling<int[3]>())) return 7;
-  if (!same_text(spelling<FixedArray>(), spelling<int[2]>())) return 8;
-  if (same_text(spelling<IntFunction>(), spelling<LongFunction>())) return 9;
-  if (same_text(spelling<Box<left::Item>>(), spelling<Box<right::Item>>())) return 10;
+  checks.fail_if("unsigned-spelling", (same_text(spelling<int>(), spelling<unsigned int>())) ? true : false);
+  checks.fail_if("const-spelling", (same_text(spelling<int>(), spelling<const int>())) ? true : false);
+  checks.fail_if("pointer-cv-spelling", (same_text(spelling<const int*>(), spelling<int* const>())) ? true : false);
+  checks.fail_if("reference-category", (same_text(spelling<int&>(), spelling<int&&>())) ? true : false);
+  checks.fail_if("array-extent", (same_text(spelling<FixedArray>(), spelling<int[3]>())) ? true : false);
+  checks.fail_if("array-alias", (!same_text(spelling<FixedArray>(), spelling<int[2]>())) ? true : false);
+  checks.fail_if("function-parameter-type", (same_text(spelling<IntFunction>(), spelling<LongFunction>())) ? true : false);
+  checks.fail_if("nested-template-arguments", (same_text(spelling<Box<left::Item>>(), spelling<Box<right::Item>>())) ? true : false);
 
   const char* forward = sequence<left::Item, long>();
   const char* reverse = sequence<long, left::Item>();
-  if (same_text(forward, reverse)) return 11;
-  if (!same_text(forward, sequence<Alias, long>())) return 12;
+  checks.fail_if("argument-order", (same_text(forward, reverse)) ? true : false);
+  checks.fail_if("canonical-ordered-arguments", (!same_text(forward, sequence<Alias, long>())) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

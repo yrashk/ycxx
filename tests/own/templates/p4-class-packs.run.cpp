@@ -1,3 +1,5 @@
+// CHECKS: s-f hl-first
+#include "../coverage-checks.h"
 // ζ p4 (#88): class templates with a pack: an empty one, member functions whose parameter pack
 // is the class's, a partial specialization matching a pack, and variable templates with a pack
 // folded over a partial specialization ([temp.variadic], [temp.class], [temp.spec.partial]).
@@ -13,12 +15,21 @@ template<class T, class U> constexpr bool same = false;
 template<class T> constexpr bool same<T, T> = true;
 template<class T, class... Us> constexpr bool any_of = (same<T, Us> || ...);
 static_assert(any_of<int, char, int> && !any_of<int> && !any_of<int, long>);
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   S<int, int> s;
   S<> e;
-  if (s.f(1, 2) != 3 || s.n() != 2 || e.n() != 0 || e.f() != 0) return 1;
+  checks.fail_if("s-f", (s.f(1, 2) != 3 || s.n() != 2 || e.n() != 0 || e.f() != 0) ? true : false);
   Head<List<int, char, long>> hl;
   Head<int> hi;
-  if (hl.first() != 102 || hi.first() != 7) return 2;
+  checks.fail_if("hl-first", (hl.first() != 102 || hi.first() != 7) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

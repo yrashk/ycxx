@@ -1,9 +1,13 @@
+// CHECKS: i-value c-value l-value u d
+#include "../coverage-checks.h"
 // θ step 1 (#279), spec-only: plain `auto` at block scope deduces the initializer's type with top-level cv
 // dropped ([dcl.spec.auto.general], [dcl.type.auto.deduct], [temp.deduct.call]).
 template<class A, class B> struct same { static constexpr bool value = false; };
 template<class A> struct same<A, A> { static constexpr bool value = true; };
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   auto i = 42;
   static_assert(same<decltype(i), int>::value);
   auto c = 'c';
@@ -16,10 +20,17 @@ int main() {
   auto d = ci;
   static_assert(same<decltype(d), int>::value);
   d = 9;
-  if (i != 42) return 1;
-  if (c != 'c') return 2;
-  if (l != 5) return 3;
-  if (u != 7) return 4;
-  if (d != 9 || ci != 3) return 5;
+  checks.fail_if("i-value", (i != 42) ? true : false);
+  checks.fail_if("c-value", (c != 'c') ? true : false);
+  checks.fail_if("l-value", (l != 5) ? true : false);
+  checks.fail_if("u", (u != 7) ? true : false);
+  checks.fail_if("d", (d != 9 || ci != 3) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

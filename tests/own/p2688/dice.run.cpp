@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: first-game-state replay-state repeated-subjects repeated-match-arms repeated-optional-matches
 // P2688R6 §2.1 and the post "Pattern Matching for C++29": match selection statements with value,
 // declaration, wildcard and or-patterns, decomposition, guards and several subjects.
 // FLAGS: -fproposal=p2688r6

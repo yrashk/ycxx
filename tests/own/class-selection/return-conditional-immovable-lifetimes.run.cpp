@@ -1,3 +1,5 @@
+// CHECKS: left right
+#include "../coverage-checks.h"
 // [stmt.return]/2,5, [expr.cond]/1,6,7.1, [class.temporary]/4,11
 unsigned history;
 
@@ -39,10 +41,19 @@ bool check_result(bool left, int payload, unsigned before_destruction) noexcept 
   return history == before_destruction * 10 + 9;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   bool left = check_result(true, 41, 1235678);
   bool right = check_result(false, 73, 1245678);
-  if (!left) return 1;
-  if (!right) return 2;
+  checks.fail_if("left", (!left) ? true : false);
+  checks.fail_if("right", (!right) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

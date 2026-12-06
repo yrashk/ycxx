@@ -1,3 +1,5 @@
+// CHECKS: decltype-c peer-check
+#include "../coverage-checks.h"
 // #209: a comma expression ([expr.comma]) and a C-style cast ([expr.cast]) as operands of a
 // value-dependent template argument, in a pack expansion and in a signature. `<mdspan>`'s
 // `dextents` writes `extents<I, ((void)Ip, dynamic_extent)...>`. Substitution forms the
@@ -27,11 +29,22 @@ template <class T> ic<(T::value, T::value + 1)> d(T) { return {}; }
 template <class T> ic<(int)T::value * 3> e(T) { return {}; }
 
 int peer_check();
-int main() {
-  if (decltype(c(W{}))::value != 2 || decltype(d(W{}))::value != 5 || decltype(e(W{}))::value != 12) return 1;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("decltype-c", (decltype(c(W{}))::value != 2 || decltype(d(W{}))::value != 5 || decltype(e(W{}))::value != 12) ? true : false);
   c(W{});
   d(W{});
   e(W{});
-  return peer_check();
+  const int final_status = peer_check();
+  checks.check("peer-check", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
 // EXIT: 0

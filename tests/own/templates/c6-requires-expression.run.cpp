@@ -1,3 +1,5 @@
+// CHECKS: count-5 count-negative-1 requires-result
+#include "../coverage-checks.h"
 // ζ c6 (#88): a requires-expression's simple, type, compound and nested requirements; a compound
 // requirement's return-type-requirement checks decltype((E)) against its type-constraint
 // ([expr.prim.req]).
@@ -16,8 +18,20 @@ static_assert(HasType<A> && !HasType<int> && Sized<A> && !Sized<B> && !Sized<C> 
 static_assert(Addable<int> && Addable<int*> == false && !Addable<A>);
 template<class T> int count(const T& t) requires Sized<T> { return t.size(); }
 template<class T> int count(const T&) { return -1; }
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   A a{5};
   B b;
-  return count(a) == 5 && count(b) == -1 && requires { a.n; } ? 0 : 1;
+  checks.check("count-5", bool(count(a) == 5));
+  checks.check("count-negative-1", bool(count(b) == -1));
+  checks.check("requires-result", bool(requires { a.n; }));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

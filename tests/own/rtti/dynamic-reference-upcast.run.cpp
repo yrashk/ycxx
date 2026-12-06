@@ -1,3 +1,5 @@
+// CHECKS: base-reference derived-reference const-reference rvalue-reference
+#include "../coverage-checks.h"
 // [expr.dynamic.cast] The result designates the base subobject and retains the requested
 // qualification and reference category.
 struct Prefix { long first; };
@@ -13,9 +15,11 @@ int main() {
     Derived object;
     object.value = 17;
     const Base& reference = dynamic_cast<const Base&>(object);
-    return &reference == static_cast<Base*>(&object)
-        && reference.value == 17
-        && &dynamic_cast<Derived&>(object) == &object
-        && qualify(dynamic_cast<const Base&>(object)) == 1
-        && category(dynamic_cast<const Base&&>(object)) == 2 ? 0 : 1;
+    ycxx_test::Checks<4> checks;
+    checks.check("base-reference", &reference == static_cast<Base*>(&object) && reference.value == 17);
+    checks.check("derived-reference", &dynamic_cast<Derived&>(object) == &object);
+    checks.check("const-reference", qualify(dynamic_cast<const Base&>(object)) == 1);
+    checks.check("rvalue-reference", category(dynamic_cast<const Base&&>(object)) == 2);
+    checks.report();
+    return checks.passed() ? 0 : 1;
 }

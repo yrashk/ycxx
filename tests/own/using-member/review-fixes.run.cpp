@@ -1,3 +1,5 @@
+// CHECKS: d1-a d2-v d3-g d4-st d8 d10
+#include "../coverage-checks.h"
 // Review of #1150: a using-declared copy assignment writes only its base subobject; earlier
 // using-declarations join lookup in an incomplete class; a dependent base's using-declared name
 // is dependent in the template definition, in a class template and a partial specialization;
@@ -53,23 +55,32 @@ struct D8s : X8, Y8 {};
 struct B10 { int operator()(int) { return 1; } int g() { return 2; } };
 struct D10 : B10 { using B10::operator(), B10::g; };
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   int bad = 0;
   D1 d1;
   B b;
   b.x = 1;
   d1 = b;
-  if (d1.a != 10 || d1.x != 1 || d1.y != 5) bad |= 1;
-  if (D2::v != 1) bad |= 2;
+  if (checks.fail_if("d1-a", bool(d1.a != 10 || d1.x != 1 || d1.y != 5))) bad |= 1;
+  if (checks.fail_if("d2-v", bool(D2::v != 1))) bad |= 2;
   D3<Ints> d3;
   E3<S3> e3;
   W3<S3, int> w3;
-  if (d3.g() != 3 || e3.g() != 4 || w3.g() != 11) bad |= 4;
+  if (checks.fail_if("d3-g", bool(d3.g() != 3 || e3.g() != 4 || w3.g() != 11))) bad |= 4;
   D4 d4;
-  if (D4::st<int>(1) != 5 || d4.in() != 3 || d4.t<int>(1) != 3) bad |= 8;
+  if (checks.fail_if("d4-st", bool(D4::st<int>(1) != 5 || d4.in() != 3 || d4.t<int>(1) != 3))) bad |= 8;
   D8s d8s;
-  if (D8{}(1) != 2 || d8s(3) != 3) bad |= 32;
+  if (checks.fail_if("d8", bool(D8{}(1) != 2 || d8s(3) != 3))) bad |= 32;
   D10 d10;
-  if (d10(0) != 1 || d10.g() != 2) bad |= 64;
+  if (checks.fail_if("d10", bool(d10(0) != 1 || d10.g() != 2))) bad |= 64;
   return bad;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

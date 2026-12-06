@@ -1,3 +1,5 @@
+// CHECKS: r-f q-f q-g never
+#include "../../coverage-checks.h"
 // #1153 [temp.expl.spec], [temp.inst]: an explicit specialization of a virtual member takes its
 // slot, and a body that nothing requires is not instantiated with the class.
 // EXIT: 0
@@ -17,11 +19,23 @@ struct D : S<int> {
 static_assert(sizeof(S<char>) == sizeof(void*));  // its g cannot be instantiated
 S<char>* never = nullptr;
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   S<int> s;
   S<int>& r = s;
-  if (r.f() != 7 || r.g() != 8) return 1;
+  checks.fail_if("r-f", bool(r.f() != 7 || r.g() != 8));
   D d;
   S<int>& q = d;
-  return q.f() == 7 && q.g() == 17 && !never ? 0 : 2;
+  checks.check("q-f", bool(q.f() == 7));
+  checks.check("q-g", bool(q.g() == 17));
+  checks.check("never", bool(!never));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

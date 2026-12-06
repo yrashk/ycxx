@@ -1,3 +1,5 @@
+// CHECKS: bank-key peek-5 peek-a
+#include "../coverage-checks.h"
 // [temp.friend]/1, [class.friend]/2: `template <…> friend class X;` makes every specialization of
 // class template X a friend, whether instantiated from its primary template or from a partial
 // specialization, in a class and in a class template. Their member functions and member templates
@@ -73,10 +75,19 @@ int account() {
     return 0;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
     if (int r = account()) return r;
-    if (bank::Key<int, 2>::open(bank::Vault{}) != 42) return 5;
-    if (Peek<int>::look(Box<long>(5)) != 5) return 6;
-    if (Peek<char>::first(Box<char>('a')) != 'a') return 7;
+    checks.fail_if("bank-key", (bank::Key<int, 2>::open(bank::Vault{}) != 42) ? true : false);
+    checks.fail_if("peek-5", (Peek<int>::look(Box<long>(5)) != 5) ? true : false);
+    checks.fail_if("peek-a", (Peek<char>::first(Box<char>('a')) != 'a') ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

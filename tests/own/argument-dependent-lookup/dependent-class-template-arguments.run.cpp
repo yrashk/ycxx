@@ -1,3 +1,6 @@
+// CHECKS: calls-direct pick calls-pick calls-nested calls-defaulted calls-packed
+// CHECKS: calls-parenthesized calls-constant
+#include "../coverage-checks.h"
 // #165, [basic.lookup.argdep], [temp.dep.candidate], [temp.point]
 // EXIT: 0
 namespace tags {
@@ -57,7 +60,9 @@ namespace calls {
 int pick(const wrappers::Carrier<tags::Tag>&) { return 9; }
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   using Direct = wrappers::Carrier<tags::Tag>;
   using Nested = wrappers::Carrier<Direct>;
   using Defaulted = wrappers::DefaultBox<int>;
@@ -68,13 +73,20 @@ int main() {
   Defaulted defaulted;
   Packed packed;
   Constant constant;
-  if (calls::direct(value) != 1) return 1;
-  if (pick(value) != 1) return 2;
-  if (calls::pick(value) != 9) return 3;
-  if (calls::nested(nested) != 2) return 4;
-  if (calls::defaulted(defaulted) != 3) return 5;
-  if (calls::packed(packed) != 4) return 6;
-  if (calls::parenthesized(value) != 5) return 7;
-  if (calls::constant(constant) != 6) return 8;
+  checks.fail_if("calls-direct", (calls::direct(value) != 1) ? true : false);
+  checks.fail_if("pick", (pick(value) != 1) ? true : false);
+  checks.fail_if("calls-pick", (calls::pick(value) != 9) ? true : false);
+  checks.fail_if("calls-nested", (calls::nested(nested) != 2) ? true : false);
+  checks.fail_if("calls-defaulted", (calls::defaulted(defaulted) != 3) ? true : false);
+  checks.fail_if("calls-packed", (calls::packed(packed) != 4) ? true : false);
+  checks.fail_if("calls-parenthesized", (calls::parenthesized(value) != 5) ? true : false);
+  checks.fail_if("calls-constant", (calls::constant(constant) != 6) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

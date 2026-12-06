@@ -1,3 +1,5 @@
+// CHECKS: read-6 read-19
+#include "../../coverage-checks.h"
 // [temp.arg.nontype], [conv.ptr]
 int sensor = 6;
 
@@ -9,10 +11,20 @@ int (*erased_reader())() noexcept {
   return &Erased<static_cast<const void*>(&sensor)>::read;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   auto read = erased_reader();
-  if (read() != 6)
-    return 1;
+  checks.fail_if("read-6", (read() != 6) ? true : false);
   sensor = 19;
-  return read() == 19 ? 0 : 2;
+  const int final_status = read() == 19 ? 0 : 2;
+  checks.check("read-19", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -2407,9 +2407,7 @@ def empty_union(world, gxx):
     fixtures = Path(__file__).with_name('empty_union')
     for case in nested_cases:
         shutil.copyfile(fixtures / case, scope / case)
-    named_default = 'named-trivial-default.run.cpp'
-    union_tests = Path(__file__).resolve().parents[1] / 'own' / 'unions'
-    shutil.copyfile(union_tests / named_default, scope / named_default)
+    named_default = str(Path(__file__).resolve().parents[1] / 'own/unions/named-trivial-default.run.cpp')
     for mode in MODES:
         flags = ['-fcompat=' + mode] + (['-DGCC_MODE'] if mode == 'gcc' else [])
         for target in (LINUX, DARWIN):
@@ -5084,8 +5082,9 @@ int main() {
 def historical_syntax_modes(world, gxx):
     scope = world.scope
     own = Path(__file__).resolve().parents[1] / 'own'
+    duplicate_definition = 'namespaces/c-linkage-duplicate-definition.reject.cpp'
     cases = (
-        ('namespaces/c-linkage-duplicate-definition.reject.cpp', ('gcc',)),
+        (duplicate_definition, ('gcc',)),
         ('templates/s3-review-partial-not-more-specialized.reject.cpp', ('gcc',)),
         ('templates/destructor-specialization-after-use.reject.cpp', ('clang',)),
         ('array-allocation-syntax/void-delete.reject.cpp', ()),
@@ -5115,10 +5114,8 @@ def historical_syntax_modes(world, gxx):
         ('local-classes/class-being-defined.run.cpp', MODES),
         ('templates/t8-make-integer-seq.run.cpp', MODES),
     )
-    checks = []
-    for path, accepted in cases:
-        (scope / Path(path).name).write_text((own / path).read_text())
-        checks.append((Path(path).name, accepted))
+    # Compile shared fixtures in place so their relative includes reach the same headers.
+    checks = [(str(own / path), accepted) for path, accepted in cases]
     controls = (
         ('terminal-switch-label.cpp', ('spec', 'clang'),
          'void f(int n) { switch (n) { case 1: default: } }'),
@@ -5212,7 +5209,7 @@ int g() { const int*&& r = static_cast<int*>(nullptr); return r != nullptr; }
                 command = [*options, '-fsyntax-only', name]
                 cold, warm = (world.cxx(command, scope, env, timeout=40) for env in (world.cold, world.daemon))
                 assert cold == warm and warm[0] == int(mode not in accepted), (mode, target, name, cold, warm)
-            duplicate = [*options, '-c', 'c-linkage-duplicate-definition.reject.cpp', '-o', 'duplicate.o']
+            duplicate = [*options, '-c', str(own / duplicate_definition), '-o', 'duplicate.o']
             cold, warm = (world.cxx(duplicate, scope, env, timeout=40) for env in (world.cold, world.daemon))
             assert cold == warm and warm[0] == 1, (mode, target, cold, warm)
 

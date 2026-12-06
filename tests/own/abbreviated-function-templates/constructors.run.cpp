@@ -1,3 +1,5 @@
+// CHECKS: a out w d-c mixed pack copied-n
+#include "../coverage-checks.h"
 // A placeholder parameter makes a constructor an abbreviated constructor template ([dcl.fct]/22,
 // [class.ctor], #286), in a class or a class template, defined in the class or out of it.
 template <class T> concept Small = sizeof(T) <= 4;
@@ -67,15 +69,24 @@ struct Converting {
 };
 Converting copied = 1.0;
 
-int main() {
-  if (A(1, 2).n != 4 || A(Tag{}, 'c').n != 101) return 1;
-  if (Out(2.0).n != 8 || Outer::make() != 1) return 2;
-  if (W<char>(1).n != 5 || W<int>('c').n != 5) return 3;
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("a", (A(1, 2).n != 4 || A(Tag{}, 'c').n != 101) ? true : false);
+  checks.fail_if("out", (Out(2.0).n != 8 || Outer::make() != 1) ? true : false);
+  checks.fail_if("w", (W<char>(1).n != 5 || W<int>('c').n != 5) ? true : false);
   Deduced d(3, 2.0);
-  if (d.c != 3) return 4;
-  if (Mixed(1, 2.0).n != 12) return 5;
-  if (Pack().n != 0 || Pack(1, 2.0, 'c').n != 3) return 6;
-  if (copied.n != 8) return 7;
+  checks.fail_if("d-c", (d.c != 3) ? true : false);
+  checks.fail_if("mixed", (Mixed(1, 2.0).n != 12) ? true : false);
+  checks.fail_if("pack", (Pack().n != 0 || Pack(1, 2.0, 'c').n != 3) ? true : false);
+  checks.fail_if("copied-n", (copied.n != 8) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
 // EXIT: 0

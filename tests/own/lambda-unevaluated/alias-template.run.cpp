@@ -1,3 +1,5 @@
+// CHECKS: alias-template-pointer alias-value closure-call
+#include "../coverage-checks.h"
 // A lambda in `decltype` in an alias-declaration and an alias template at namespace scope
 // (#1549, [expr.prim.lambda.general]/3). [temp.alias]/5: the closure type differs between the
 // template's specializations even where the lambda is not dependent.
@@ -47,5 +49,10 @@ int main() {
   ptr<int> p = nullptr;
   three x = 0;
   // A closure type named outside its lambda-expression: its call operator has code.
-  return p ? 1 : F{}() + G{}() - 14 + x;
+  ycxx_test::Checks<3> checks;
+  checks.check("alias-template-pointer", p == nullptr);
+  checks.check("alias-value", x == 0);
+  checks.check("closure-call", F{}() == 7 && G{}() == 7);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }

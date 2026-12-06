@@ -1,3 +1,5 @@
+// CHECKS: count-1 count-5 count-23 p-legs
+#include "../../coverage-checks.h"
 // #309 [class.virtual]: classes whose virtual functions are all defined inline in the class,
 // declared in a named namespace and derived from across namespaces.
 // EXIT: 0
@@ -20,14 +22,23 @@ struct Bird : outer::Animal {
 
 int count(outer::Animal& a) { return a.noise(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   outer::Animal a;
   outer::Dog d;
   Bird b;
-  if (count(a) != 1) return 1;
-  if (count(d) != 5) return 2;
-  if (count(b) != 23) return 3;
+  checks.fail_if("count-1", (count(a) != 1) ? true : false);
+  checks.fail_if("count-5", (count(d) != 5) ? true : false);
+  checks.fail_if("count-23", (count(b) != 23) ? true : false);
   outer::Animal* p = &d;
-  if (p->legs() != 4) return 4;
+  checks.fail_if("p-legs", (p->legs() != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

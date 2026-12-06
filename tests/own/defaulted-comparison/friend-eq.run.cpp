@@ -1,3 +1,5 @@
+// CHECKS: a-value-b a-value-c r-value-s r-value-t d-e d-base d-inner d-last d-last-2
+#include "../coverage-checks.h"
 // [class.compare.default], [class.eq], [over.match.oper]: a defaulted equality operator declared
 // as a friend, with parameters of the class type or of `const C&`.
 struct O {
@@ -65,11 +67,28 @@ static_assert(noexcept(R{1, 2} == R{1, 2}));
 static_assert(!noexcept(HasThrowing{} == HasThrowing{}));
 static_assert(__is_same(decltype(O{0} == O{0}), bool));
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
     O a{0}, b{0}, c{3};
     R r{1, 2}, s{1, 2}, t{1, 3};
     Derived d{{1}, {2}, {3, 4, 5}}, e{{1}, {2}, {3, 4, 5}};
     Derived base{{0}, {2}, {3, 4, 5}}, inner{{1}, {9}, {3, 4, 5}}, last{{1}, {2}, {3, 4, 6}};
-    return a == b && !(a == c) && r == s && !(r == t) && d == e && !(d == base) && !(d == inner) &&
-           !(d == last) && d != last ? 0 : 1;
+    checks.check("a-value-b", bool(a == b));
+    checks.check("a-value-c", bool(!(a == c)));
+    checks.check("r-value-s", bool(r == s));
+    checks.check("r-value-t", bool(!(r == t)));
+    checks.check("d-e", bool(d == e));
+    checks.check("d-base", bool(!(d == base)));
+    checks.check("d-inner", bool(!(d == inner)));
+    checks.check("d-last", bool(!(d == last)));
+    checks.check("d-last-2", bool(d != last));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

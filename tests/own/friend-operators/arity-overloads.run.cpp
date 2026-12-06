@@ -1,3 +1,6 @@
+// CHECKS: a-value-1 a-value-3 a-value-5 a-value-7 operator-7 operator-10 operator-1 operator-3
+// CHECKS: p-value
+#include "../coverage-checks.h"
 // #1178, [over.unary]/3, [over.inc]: the unary and binary forms of one operator, and the prefix
 // and postfix forms of ++ and --, are different overloads, each chosen by the operand count.
 // EXIT: 0
@@ -21,17 +24,28 @@ struct BinaryOnly {
 };
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
     n::S a, b;
-    if (+a != 1 || a + b != 2) return 1;
-    if (*a != 3 || a * b != 4) return 2;
-    if (&a != 5 || (a & b) != 6) return 3;
-    if (++a != 7 || --a != 10) return 4;
-    if (operator++(a) != 7 || operator++(a, 0) != 8) return 5;
-    if (operator--(a) != 10 || operator--(a, 0) != 9) return 6;
-    if (operator+(a) != 1 || operator+(a, b) != 2 || operator+=(a, b) != 11) return 7;
-    if (operator*(a) != 3 || operator&(a, b) != 6) return 8;
+    checks.fail_if("a-value-1", (+a != 1 || a + b != 2) ? true : false);
+    checks.fail_if("a-value-3", (*a != 3 || a * b != 4) ? true : false);
+    checks.fail_if("a-value-5", (&a != 5 || (a & b) != 6) ? true : false);
+    checks.fail_if("a-value-7", (++a != 7 || --a != 10) ? true : false);
+    checks.fail_if("operator-7", (operator++(a) != 7 || operator++(a, 0) != 8) ? true : false);
+    checks.fail_if("operator-10", (operator--(a) != 10 || operator--(a, 0) != 9) ? true : false);
+    checks.fail_if("operator-1", (operator+(a) != 1 || operator+(a, b) != 2 || operator+=(a, b) != 11) ? true : false);
+    checks.fail_if("operator-3", (operator*(a) != 3 || operator&(a, b) != 6) ? true : false);
     n::BinaryOnly x;
     n::BinaryOnly* p = &x;
-    return p == __builtin_addressof(x) && (x & *p) == 1 ? 0 : 9;
+    const int final_status = p == __builtin_addressof(x) && (x & *p) == 1 ? 0 : 9;
+    checks.check("p-value", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

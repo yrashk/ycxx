@@ -1,3 +1,5 @@
+// CHECKS: wiped ordered value
+#include "../coverage-checks.h"
 // [dcl.asm], GNU extended asm (#1890): an empty template with input operands and a memory
 // clobber evaluates each operand once, in order, then orders memory like the operand-free form.
 template <class = void>
@@ -14,7 +16,9 @@ int* mark(int& slot) {
   return &slot;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   char secret[8] = "secret";
   void* p = wipe(secret, 0, sizeof secret);
   bool wiped = p == secret && secret[0] == 0 && secret[5] == 0;
@@ -24,5 +28,15 @@ int main() {
 
   long value = 42;
   asm volatile("" :: "r"(value), "m"(value) : "memory");  // `::` separates outputs from inputs
-  return wiped && ordered && value == 42 ? 0 : 1;
+  checks.check("wiped", bool(wiped));
+  checks.check("ordered", bool(ordered));
+  checks.check("value", bool(value == 42));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

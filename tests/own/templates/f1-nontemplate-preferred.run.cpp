@@ -1,3 +1,6 @@
+// CHECKS: h-result-1 h-result-1-2 h-result-1-3 r-result-1 r-result-1-2 p-result-1 p-result-2
+// CHECKS: q-result-1 q-result-2
+#include "../coverage-checks.h"
 // ζ f1 (#88): a non-template function and a function template specialization with equally good
 // conversion sequences: the non-template is better, whether it is declared before or after the
 // template, and for value and reference parameters ([temp.over], [over.match.best]).
@@ -21,19 +24,28 @@ template<class T>
 int q(T&) { return 2; }
 int q(S&) { return 1; }
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
   int i = 0;
-  if (h(5) != 1) return 1;
-  if (h(i) != 1) return 2;
+  checks.fail_if("h-result-1", (h(5) != 1) ? true : false);
+  checks.fail_if("h-result-1-2", (h(i) != 1) ? true : false);
   const int ci = 1;
-  if (h(ci) != 1) return 3;
-  if (r(3) != 1) return 4;
-  if (r(i) != 1) return 5;
+  checks.fail_if("h-result-1-3", (h(ci) != 1) ? true : false);
+  checks.fail_if("r-result-1", (r(3) != 1) ? true : false);
+  checks.fail_if("r-result-1-2", (r(i) != 1) ? true : false);
   char c = 'a';
-  if (p(&c) != 1) return 6;
-  if (p(&i) != 2) return 7;
+  checks.fail_if("p-result-1", (p(&c) != 1) ? true : false);
+  checks.fail_if("p-result-2", (p(&i) != 2) ? true : false);
   S s{1};
-  if (q(s) != 1) return 8;
-  if (q(i) != 2) return 9;
+  checks.fail_if("q-result-1", (q(s) != 1) ? true : false);
+  checks.fail_if("q-result-2", (q(i) != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

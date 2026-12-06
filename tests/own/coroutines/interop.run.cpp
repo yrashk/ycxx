@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: peer-resumption peer-destruction symmetric-transfer-across-compilers
 // Coroutines compiled by the compiler under test and by the oracle Clang (interop-peer.cpp) share
 // one frame ABI (#318): Clang's std::coroutine_handle resumes and destroys this test's frames,
 // and a chain alternating between this test's and Clang's coroutines transfers control through

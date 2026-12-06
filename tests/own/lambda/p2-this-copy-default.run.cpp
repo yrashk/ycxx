@@ -1,3 +1,5 @@
+// CHECKS: s-run s-m
+#include "../coverage-checks.h"
 // θ step 2 (#280), spec-only: `[=, this]` captures locals by copy and the object through `this`, so
 // members are shared with the object while locals are copies ([expr.prim.lambda.capture]).
 struct S {
@@ -11,9 +13,18 @@ struct S {
   }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   S s{7};
-  if (s.run() != 108) return 1;
-  if (s.m != 8) return 2;
+  checks.fail_if("s-run", (s.run() != 108) ? true : false);
+  checks.fail_if("s-m", (s.m != 8) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

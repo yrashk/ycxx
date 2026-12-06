@@ -1,3 +1,5 @@
+// CHECKS: sum-to-55 sum-to-0 grid-12 grid-0 machine-3 machine-0 machine-negative-1
+#include "../coverage-checks.h"
 // #337 (ι): loops made of goto alone ([stmt.goto]): a counting loop, a nested pair, and a
 // state machine whose states are labels.
 // EXIT: 0
@@ -48,13 +50,22 @@ reject:
   return -1;
 }
 
-int main() {
-  if (sum_to(10) != 55) return 1;
-  if (sum_to(0) != 0) return 2;
-  if (grid(3, 4) != 12) return 3;
-  if (grid(0, 4) != 0) return 4;
-  if (machine("banana") != 3) return 5;
-  if (machine("") != 0) return 6;
-  if (machine("aaxa") != -1) return 7;
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("sum-to-55", (sum_to(10) != 55) ? true : false);
+  checks.fail_if("sum-to-0", (sum_to(0) != 0) ? true : false);
+  checks.fail_if("grid-12", (grid(3, 4) != 12) ? true : false);
+  checks.fail_if("grid-0", (grid(0, 4) != 0) ? true : false);
+  checks.fail_if("machine-3", (machine("banana") != 3) ? true : false);
+  checks.fail_if("machine-0", (machine("") != 0) ? true : false);
+  checks.fail_if("machine-negative-1", (machine("aaxa") != -1) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

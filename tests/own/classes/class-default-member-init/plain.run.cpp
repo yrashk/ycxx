@@ -1,3 +1,9 @@
+// CHECKS: braced-slot-key empty-slot-key copied-slot-key functional-slot-key
+// CHECKS: constructed-sum-total parenthesized-sum-total by-list-list-count mixed-before
+// CHECKS: explicit-slot-key listed-slot-key copy-listed-slot-value value-before
+// CHECKS: outer-inner-slot-key holder-held-slot-value elements-pairs-1-key array-2-slot-key
+// CHECKS: from-heap global-slot-key defaulted-slot-key initialized-slot-key
+#include "../../coverage-checks.h"
 // [class.mem.general], [class.base.init]/9, [class.default.ctor]/4, [dcl.init.aggr]/5.1: a
 // default member initializer of class type initializes its member as written, in the implicit
 // default constructor, in a constructor that does not mem-initialize the member, and for an
@@ -37,54 +43,63 @@ struct Written {
 
 Braced global;
 
-int main() {
+using Coverage = ycxx_test::Checks<20>;
+
+static int exercise(Coverage& checks) {
   Braced braced;
-  if (braced.slot.key != 1 || braced.slot.value != 2) return 1;
+  checks.fail_if("braced-slot-key", (braced.slot.key != 1 || braced.slot.value != 2) ? true : false);
   Empty empty;
-  if (empty.slot.key != 0 || empty.slot.value != 0) return 2;
+  checks.fail_if("empty-slot-key", (empty.slot.key != 0 || empty.slot.value != 0) ? true : false);
   Copied copied;
-  if (copied.slot.key != 3 || copied.slot.value != 4) return 3;
+  checks.fail_if("copied-slot-key", (copied.slot.key != 3 || copied.slot.value != 4) ? true : false);
   Functional functional;
-  if (functional.slot.key != 5 || functional.slot.value != 6) return 4;
+  checks.fail_if("functional-slot-key", (functional.slot.key != 5 || functional.slot.value != 6) ? true : false);
   Constructed constructed;
-  if (constructed.sum.total != 9) return 5;
+  checks.fail_if("constructed-sum-total", (constructed.sum.total != 9) ? true : false);
   Parenthesized parenthesized;
-  if (parenthesized.sum.total != 13) return 6;
+  checks.fail_if("parenthesized-sum-total", (parenthesized.sum.total != 13) ? true : false);
   ByList by_list;  // [over.match.list]/1.1: the initializer-list constructor
-  if (by_list.list.count != 3 || by_list.list.total != 6) return 7;
+  checks.fail_if("by-list-list-count", (by_list.list.count != 3 || by_list.list.total != 6) ? true : false);
 
   // Aggregate initialization: the omitted members use their defaults ([dcl.init.aggr]/5.1).
   Mixed mixed{1};
-  if (mixed.before != 1 || mixed.slot.key != 7 || mixed.slot.value != 8 || mixed.after != 9) return 8;
+  checks.fail_if("mixed-before", (mixed.before != 1 || mixed.slot.key != 7 || mixed.slot.value != 8 || mixed.after != 9) ? true : false);
   Mixed explicit_{1, {2, 3}};
-  if (explicit_.slot.key != 2 || explicit_.slot.value != 3 || explicit_.after != 9) return 9;
+  checks.fail_if("explicit-slot-key", (explicit_.slot.key != 2 || explicit_.slot.value != 3 || explicit_.after != 9) ? true : false);
   Braced listed{};
-  if (listed.slot.key != 1 || listed.slot.value != 2) return 10;
+  checks.fail_if("listed-slot-key", (listed.slot.key != 1 || listed.slot.value != 2) ? true : false);
   Braced copy_listed = {};
-  if (copy_listed.slot.value != 2) return 11;
+  checks.fail_if("copy-listed-slot-value", (copy_listed.slot.value != 2) ? true : false);
 
   // Value-initialization zero-initializes the members without defaults first ([dcl.init.general]/9).
   Mixed value = Mixed();
-  if (value.before != 0 || value.slot.key != 7 || value.after != 9) return 12;
+  checks.fail_if("value-before", (value.before != 0 || value.slot.key != 7 || value.after != 9) ? true : false);
 
   Outer outer;
-  if (outer.inner.slot.key != 10 || outer.inner.slot.value != 11) return 13;
+  checks.fail_if("outer-inner-slot-key", (outer.inner.slot.key != 10 || outer.inner.slot.value != 11) ? true : false);
   Holder holder;
-  if (holder.held.slot.value != 2 || holder.constructed.sum.total != 9) return 14;
+  checks.fail_if("holder-held-slot-value", (holder.held.slot.value != 2 || holder.constructed.sum.total != 9) ? true : false);
   Elements elements;
-  if (elements.pairs[1].key != 3 || elements.pairs[1].value != 4) return 15;
+  checks.fail_if("elements-pairs-1-key", (elements.pairs[1].key != 3 || elements.pairs[1].value != 4) ? true : false);
   Braced array[3];
-  if (array[2].slot.key != 1 || array[2].slot.value != 2) return 16;
+  checks.fail_if("array-2-slot-key", (array[2].slot.key != 1 || array[2].slot.value != 2) ? true : false);
   Braced* heap = new Braced;
   const int from_heap = heap->slot.value;
   delete heap;
-  if (from_heap != 2) return 17;
-  if (global.slot.key != 1 || global.slot.value != 2) return 18;
+  checks.fail_if("from-heap", (from_heap != 2) ? true : false);
+  checks.fail_if("global-slot-key", (global.slot.key != 1 || global.slot.value != 2) ? true : false);
 
   // [class.base.init]/9: a mem-initializer takes precedence over the default.
   Written defaulted;
-  if (defaulted.slot.key != 12 || defaulted.slot.value != 13 || defaulted.n != 1) return 19;
+  checks.fail_if("defaulted-slot-key", (defaulted.slot.key != 12 || defaulted.slot.value != 13 || defaulted.n != 1) ? true : false);
   Written initialized(20);
-  if (initialized.slot.key != 20 || initialized.slot.value != 20 || initialized.n != 2) return 20;
+  checks.fail_if("initialized-slot-key", (initialized.slot.key != 20 || initialized.slot.value != 20 || initialized.n != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

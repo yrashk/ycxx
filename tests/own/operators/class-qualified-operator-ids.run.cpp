@@ -1,3 +1,6 @@
+// CHECKS: static-operator from-namespace shape-101 shape-shape a-value a-twice a-operator f-value
+// CHECKS: f-call f-same
+#include "../coverage-checks.h"
 // [expr.prim.id.qual], [over.oper.general], [expr.ref]: an operator-function-id qualified by a
 // class names that class's member operator, as in `C::operator=(r)` from a derived class, through
 // a member alias of a dependent base, and in a member access that suppresses virtual dispatch
@@ -72,27 +75,36 @@ template <class T> struct File : Buffer<T> {
   bool same(const File& other) const { return base::operator==(other); }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<10>;
+
+static int exercise(Coverage& checks) {
   Defaults defaults;
-  if (Static::operator[](4) + Static::operator()(1) != 5) return 1;
-  if (from_namespace + from_subscript + defaults.sum() + Defaults::k != 20) return 1;
+  checks.fail_if("static-operator", (Static::operator[](4) + Static::operator()(1) != 5) ? true : false);
+  checks.fail_if("from-namespace", (from_namespace + from_subscript + defaults.sum() + Defaults::k != 20) ? true : false);
   Circle circle;
   const Shape& shape = circle;
-  if (shape(1) != 101 || shape.Shape::operator()(1) != 1) return 2;
-  if (!(shape == shape) || shape.Shape::operator==(shape)) return 3;
+  checks.fail_if("shape-101", (shape(1) != 101 || shape.Shape::operator()(1) != 1) ? true : false);
+  checks.fail_if("shape-shape", (!(shape == shape) || shape.Shape::operator==(shape)) ? true : false);
 
   Derived a, b;
   b.value = 4;
   a = b;
-  if (a.value != 15) return 4;
-  if (a.twice(1) != 32) return 5;
-  if (!a.operator==(a) || a.operator==(b)) return 6;
+  checks.fail_if("a-value", (a.value != 15) ? true : false);
+  checks.fail_if("a-twice", (a.twice(1) != 32) ? true : false);
+  checks.fail_if("a-operator", (!a.operator==(a) || a.operator==(b)) ? true : false);
 
   File<int> f, g;
   g.value = 4;
   f = g;
-  if (f.value != 5) return 7;
-  if (f.call(1) != 11) return 8;
-  if (!f.same(f) || f.same(g)) return 9;
+  checks.fail_if("f-value", (f.value != 5) ? true : false);
+  checks.fail_if("f-call", (f.call(1) != 11) ? true : false);
+  checks.fail_if("f-same", (!f.same(f) || f.same(g)) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,6 @@
+// CHECKS: f-result-0 f-result-0-2 inits-0 f-result-6 inits-1 f-result-0-3 f-result-7 inits-1-2
+// CHECKS: backward-103 inits-2 backward-105 inits-2-2
+#include "../coverage-checks.h"
 // ι (#291): jumping past the declaration of a static block variable with a dynamic initializer
 // is well-formed ([stmt.dcl]/2 restricts only automatic variables); the skipped variable is not
 // initialized then, and is initialized the first time control does pass through its
@@ -30,19 +33,28 @@ again:
   return t;
 }
 
-int main() {
-  if (f(true) != 0) return 1;
-  if (f(true) != 0) return 2;
-  if (inits != 0) return 3;
-  if (f(false) != 6) return 4;
-  if (inits != 1) return 5;
-  if (f(true) != 0) return 6;
-  if (f(false) != 7) return 7;
-  if (inits != 1) return 8;
+using Coverage = ycxx_test::Checks<12>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("f-result-0", (f(true) != 0) ? true : false);
+  checks.fail_if("f-result-0-2", (f(true) != 0) ? true : false);
+  checks.fail_if("inits-0", (inits != 0) ? true : false);
+  checks.fail_if("f-result-6", (f(false) != 6) ? true : false);
+  checks.fail_if("inits-1", (inits != 1) ? true : false);
+  checks.fail_if("f-result-0-3", (f(true) != 0) ? true : false);
+  checks.fail_if("f-result-7", (f(false) != 7) ? true : false);
+  checks.fail_if("inits-1-2", (inits != 1) ? true : false);
   // Re-passing the declaration through a backward goto does not initialize it again.
-  if (backward(3) != 103) return 9;
-  if (inits != 2) return 10;
-  if (backward(2) != 105) return 11;
-  if (inits != 2) return 12;
+  checks.fail_if("backward-103", (backward(3) != 103) ? true : false);
+  checks.fail_if("inits-2", (inits != 2) ? true : false);
+  checks.fail_if("backward-105", (backward(2) != 105) ? true : false);
+  checks.fail_if("inits-2-2", (inits != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

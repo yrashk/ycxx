@@ -1,3 +1,5 @@
+// CHECKS: ref-ref ref-ref-2 ref-2 rank
+#include "../coverage-checks.h"
 // [temp.friend]/9, [dcl.decl.general]/4, [over.match.viable]/3: a friend function a class template
 // defines may have a trailing requires-clause, read with its parameters in scope. Each
 // specialization's friend has its own constraints, checked when overload resolution considers it,
@@ -31,11 +33,20 @@ static_assert(Ref<const int>{&ia} == Ref<const int>{&ib});
 static_assert(Ref<const int>{&ia} == 2);
 static_assert(rank(Ref<int>{}) == 5 && rank(Ref<char>{}) == 1);
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   int a = 1, b = 1, c = 2;
-  if (!(Ref<int>{&a} == Ref<int>{&b})) return 1;
-  if (Ref<int>{&a} == Ref<int>{&c}) return 2;
-  if (!(Ref<int>{&c} == 2)) return 3;
-  if (rank(Ref<float>{}) != 5) return 4;
+  checks.fail_if("ref-ref", (!(Ref<int>{&a} == Ref<int>{&b})) ? true : false);
+  checks.fail_if("ref-ref-2", (Ref<int>{&a} == Ref<int>{&c}) ? true : false);
+  checks.fail_if("ref-2", (!(Ref<int>{&c} == 2)) ? true : false);
+  checks.fail_if("rank", (rank(Ref<float>{}) != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
