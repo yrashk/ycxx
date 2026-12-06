@@ -24,13 +24,14 @@ import os
 import resource
 import sys
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-limit = 1 << 30
+limit = int(os.environ["YCXX_TEST_ADDRESS_LIMIT"])
 resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 compiler = {ycxx!r}
 os.execv(compiler, [compiler, *sys.argv[1:]])
 ''')
         launcher.chmod(0o700)
-        env = dict(os.environ, YCXX_THREADS='8', YCXX_TRACE_ENGINE='0', NO_COLOR='', TERM='xterm-256color')
+        env = dict(os.environ, YCXX_THREADS='8', YCXX_TRACE_ENGINE='0', NO_COLOR='', TERM='xterm-256color',
+                   YCXX_TEST_ADDRESS_LIMIT=str(1 << 30))
         env.pop('YCXX_CHAOS_SEED', None)
         args = ['cxx', '--no-daemon', '--target=x86_64-pc-linux-gnu', '-ffreestanding', '-fsyntax-only', 'input.cpp']
 
@@ -63,6 +64,12 @@ os.execv(compiler, [compiler, *sys.argv[1:]])
         assert event['outcome'] == 'failed' and 'span' not in event, event
         assert event['errors'] == answer['diagnostics'] == plain.stderr and answer['exit_status'] == 2, records
 
+        streamed = invoke('8', '--trace-engine=stream')
+        header, rendered_cause, rendered_help, *_ = streamed.stderr.splitlines()
+        assert streamed.returncode == 2 and not streamed.stdout, streamed
+        assert 'CompilerWorkers failed' in header and 'error here' in header, streamed.stderr
+        assert rendered_cause.strip() == plain.stderr.splitlines()[0] and rendered_help.strip() == help_text, streamed.stderr
+
         terminal = Tui(str(launcher), scope, env, 'input.cpp', size=(40, 200), options=('--no-daemon', '-ffreestanding'))
 
         def displays_failure(output):
@@ -81,6 +88,21 @@ os.execv(compiler, [compiler, *sys.argv[1:]])
             finally:
                 os.close(terminal.fd)
         assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 2 and cooked, (status, cooked)
+        _, restored_screen, final_report = terminal.out.rpartition(b'\x1b[?1049l')
+        assert restored_screen and b'cannot start the compiler pool' in final_report, final_report
+        assert help_text.removeprefix('help: ').encode() in final_report, final_report
+
+        # A lower cap lets the driver load but makes its 256 MiB interactive thread stack fail.
+        browser = Tui(str(launcher), scope, dict(env, YCXX_TEST_ADDRESS_LIMIT=str(224 << 20)), 'input.cpp',
+                      options=('--no-daemon', '-ffreestanding'))
+        try:
+            status, cooked = browser.wait(timeout=10)
+        finally:
+            os.close(browser.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 2 and cooked, (status, cooked)
+        assert b'cannot start the interactive compiler thread' in browser.out and b'ycxx trace' not in browser.out, browser.out
+        assert b'\x1b[1;31merror' in browser.out and b'\x1b[1;32mhelp' in browser.out, browser.out
+        assert b'retry with --trace-engine=stream' in browser.out, browser.out
 
         retry = invoke('1')
         assert retry.returncode == 0 and not retry.stderr, retry

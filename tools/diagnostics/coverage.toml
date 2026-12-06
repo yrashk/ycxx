@@ -158,6 +158,24 @@ anchors = [
 ]
 inapplicable = { lsp = "The Pp query callback presents engine traces. LSP consumes placed translation-unit diagnostics." }
 
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert any(line.endswith('definitions.hpp:3:9: note: macro defined here') for line in detail), stream'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert f'definitions.hpp:{blank_lines + 1}:9: note: macro defined here' in detail, event'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''the Pp error origin shows the extra argument and definition in color'''
+surfaces = ["interactive"]
+
 [[route]]
 name = "trace.pp.lexical_error"
 anchors = [
@@ -167,6 +185,24 @@ anchors = [
     "src/pp/pp.cppm:735:7 direct-error-buffer",
 ]
 inapplicable = { lsp = "The Pp query callback presents engine traces. LSP consumes placed translation-unit diagnostics." }
+
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''and '2 | "skipped\n    | ^~~~~~~~' in e.get('errors', '') for e in events), events'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "fba89468b7ad5b68f09a0c096af62159b865df9d"
+regression = "tests/daemon/macro_diagnostics.py"
+assertion = '''assert '2 | "skipped' in detail and '| ^~~~~~~~' in detail, stream'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "fba89468b7ad5b68f09a0c096af62159b865df9d"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''the Pp error origin shows the unterminated string in color'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "trace.tu_front.errors"
@@ -192,6 +228,24 @@ inapplicable = { lsp = "The editor runs syntax checking, which stops before the 
 name = "trace.lower.errors"
 anchors = ["src/pipeline/back.cppm:792:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking, which stops before lowering." }
+
+[[route.verification]]
+commit = "a34374aa9fe9abf2c7b3b056799229b8cc0de3f2"
+regression = "tests/daemon/trace.py"
+assertion = '''the Lower stream error origin includes the complete ABI diagnostic'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3e0127407b6dbf786f86114d4a1bddb29248470c"
+regression = "tests/daemon/trace.py"
+assertion = '''kinds = ('Build', 'Tu', 'Lower')'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3e0127407b6dbf786f86114d4a1bddb29248470c"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''the selected Lower event presents one diagnostic'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "trace.optimization_unit.errors"
@@ -556,6 +610,90 @@ commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
 regression = "tests/daemon/project_capability_header.py"
 assertion = '''assert f"while planning rule package '{PACKAGE}' required by rule 'profile'" in failure['errors'], failure'''
 surfaces = ["json"]
+
+[[route]]
+name = "compiler.workers.cold_pool"
+anchors = ["src/client/client.cppm:736:3 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
+inapplicable = { lsp = "This call is made by the compiler command, outside the resident editor server.", interactive = "A live trace terminal uses the separate CompilerWorkers pool inside the browser's builder." }
+
+[[route.verification]]
+commit = "0c29c2a343326c4c98438b884c5a8f0e8bb6164e"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert plain.stderr.startswith(headline) and help_text in plain.stderr, plain.stderr'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "0c29c2a343326c4c98438b884c5a8f0e8bb6164e"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert event['errors'] == answer['diagnostics'] == plain.stderr and answer['exit_status'] == 2, records'''
+surfaces = ["json"]
+
+
+[[route]]
+name = "compiler.workers.cold_pool.stream_trace"
+anchors = ["src/client/client.cppm:736:3 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
+inapplicable = { lsp = "The compiler's stream trace runs outside the editor server.", json = "JSON uses the separately verified trace serializer for this worker startup failure.", interactive = "The interactive trace uses a separate live pool." }
+
+[[route.verification]]
+commit = "9f59b61395945f1026802a050fc9ea42f1f4a1b0"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert 'CompilerWorkers failed' in header and 'error here' in header, streamed.stderr'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "compiler.workers.interactive_pool"
+anchors = ["src/client/client.cppm:550:5 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
+inapplicable = { lsp = "This call serves the compiler's interactive trace.", json = "The live browser creates this pool only when the trace uses an interactive terminal." }
+
+[[route.verification]]
+commit = "0c29c2a343326c4c98438b884c5a8f0e8bb6164e"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert terminal.read_until(displays_failure, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "9f59b61395945f1026802a050fc9ea42f1f4a1b0"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert restored_screen and b'cannot start the compiler pool' in final_report, final_report'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "compiler.workers.interactive_builder"
+anchors = ["src/client/client.cppm:521:3 worker-startup"]
+inapplicable = { lsp = "This thread builds for the compiler's interactive trace.", json = "Streaming JSON takes a separate compile path.", interactive = "The launch must succeed before the browser starts, so a launch failure is reported to the invoking terminal." }
+
+[[route.verification]]
+commit = "9f59b61395945f1026802a050fc9ea42f1f4a1b0"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert b'cannot start the interactive compiler thread' in browser.out and b'ycxx trace' not in browser.out, browser.out'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "client.watch.interactive_builder_startup"
+anchors = ["src/client/client.cppm:395:3 worker-startup"]
+inapplicable = { lsp = "The editor does not launch the command's interactive build watcher.", json = "The JSON watcher follows a separate path.", interactive = "A failed launch prevents the trace browser from starting." }
+
+[[route]]
+name = "client.resident.editor_bridge_startup"
+anchors = ["src/daemon/connect.cppm:233:3 worker-startup"]
+inapplicable = { json = "This is the editor transport and does not create a JSON engine trace.", interactive = "The editor transport does not launch the interactive browser." }
+
+[[route]]
+name = "daemon.request_thread_startup"
+anchors = ["src/daemon/server.cppm:229:7 worker-startup"]
+
+[[route]]
+name = "daemon.workers.resident_pool_startup"
+anchors = ["src/daemon/server.cppm:1104:15 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
+
+[[route]]
+name = "daemon.watch.linux_worker_startup"
+anchors = ["src/daemon/watch_linux.cppm:42:15 worker-startup"]
+
+[[route]]
+name = "project.action.deadline_monitor_startup"
+anchors = ["src/project_build/project.cppm:1969:5 worker-startup"]
+inapplicable = { lsp = "The monitor enforces deadlines for a project action; the C++ editor does not run this action." }
 
 [[route]]
 name = "policy.effect_budget.missing_callee_limit"
