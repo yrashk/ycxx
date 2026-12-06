@@ -417,3 +417,46 @@ commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
 regression = "tests/daemon/trace_tui.py"
 assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
 surfaces = ["interactive"]
+
+
+[[route]]
+name = "compiler.workers.cold_pool"
+anchors = ["src/client/client.cppm:736:3 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
+inapplicable = { lsp = "This call is made by the compiler command, outside the resident editor server.", interactive = "A live trace terminal uses the separate CompilerWorkers pool inside the browser's builder." }
+
+[[route]]
+name = "compiler.workers.interactive_pool"
+anchors = ["src/client/client.cppm:550:5 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
+inapplicable = { lsp = "This call serves the compiler's interactive trace.", json = "The live browser creates this pool only when the trace uses an interactive terminal." }
+
+[[route]]
+name = "compiler.workers.interactive_builder"
+anchors = ["src/client/client.cppm:521:3 worker-startup"]
+inapplicable = { lsp = "This thread builds for the compiler's interactive trace.", json = "Streaming JSON takes a separate compile path.", interactive = "The launch must succeed before the browser starts, so a launch failure is reported to the invoking terminal." }
+
+[[route]]
+name = "client.watch.interactive_builder_startup"
+anchors = ["src/client/client.cppm:395:3 worker-startup"]
+inapplicable = { lsp = "The editor does not launch the command's interactive build watcher.", json = "The JSON watcher follows a separate path.", interactive = "A failed launch prevents the trace browser from starting." }
+
+[[route]]
+name = "client.resident.editor_bridge_startup"
+anchors = ["src/daemon/connect.cppm:233:3 worker-startup"]
+inapplicable = { json = "This is the editor transport and does not create a JSON engine trace.", interactive = "The editor transport does not launch the interactive browser." }
+
+[[route]]
+name = "daemon.request_thread_startup"
+anchors = ["src/daemon/server.cppm:229:7 worker-startup"]
+
+[[route]]
+name = "daemon.workers.resident_pool_startup"
+anchors = ["src/daemon/server.cppm:1104:15 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
+
+[[route]]
+name = "daemon.watch.linux_worker_startup"
+anchors = ["src/daemon/watch_linux.cppm:42:15 worker-startup"]
+
+[[route]]
+name = "project.action.deadline_monitor_startup"
+anchors = ["src/project_build/project.cppm:1969:5 worker-startup"]
+inapplicable = { lsp = "The monitor enforces deadlines for a project action; the C++ editor does not run this action." }

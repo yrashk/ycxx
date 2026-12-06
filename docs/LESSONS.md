@@ -3365,6 +3365,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
   - Learned on #2546.
 
+- **A worker may fail before it can produce a diagnostic (#2709).** Inventory thread and pool
+  construction even when the source contains no error result. Follow the exception through each
+  caller before recording where it becomes observable.
+
 - **The trace detail pane wraps a report independently of the full terminal width.** A budget
   headline crossed rows even in a 240-column terminal because the tree occupies most of the width.
   - Do: match wrapped detail text across rows and check the colors on the rows that carry the
