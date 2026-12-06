@@ -2754,7 +2754,14 @@ group = 'const'
 clauses = ['expr.const.core']
 std = 'C++20'
 ftm = '__cpp_constexpr_dynamic_alloc'
-status = 'missing'
+status = 'partial'
+coverage_tests = [
+  'own/consteval/scalar-allocation/scalar.run.cpp',
+  'own/consteval/scalar-allocation/invalid-lifetimes.reject.cpp',
+  'own/consteval/scalar-allocation/array.accept.cpp',
+  'own/consteval/scalar-allocation/class.accept.cpp',
+]
+note = 'Scalar new and delete work within a constant evaluation. Array and class allocation and library allocators remain open in #321.'
 probe = '''
 constexpr int f() { int* p = new int(3); int v = *p; delete p; return v; }
 static_assert(f() == 3);
