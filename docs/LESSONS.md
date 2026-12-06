@@ -2439,6 +2439,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the same shape without the new feature.
   - Learned on #2184.
 
+- **A by-value exception handler needs its own object.** An integer catch receives the address
+  of the exception object from the runtime, while an ordinary pointer catch receives the
+  adjusted pointer value. Copy the integer or the pointer into separate local storage.
+  Reassign the parameter and rethrow in the regression so the outer handler must see the
+  original exception. Use each handler's type descriptor even in a unit that only catches.
+  - Learned on #2665.
+
 - **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
   whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed
   in C++17. libycxx's mutex uses that form, so four headers stopped on it (#1293).
@@ -3902,17 +3909,6 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the source. Keep stdout and warning policy the same in regular, JSON, and interactive requests.
   - Learned on #2885.
 
-- **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
-  a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
-  Compare cold and resident artifacts to catch missing call dependencies in the outline.
-  - Learned on #2757.
-
-- **Inspect macro expansions before attributing an oracle failure to the feature under test.**
-  The OpenMP firstprivate example reached a glibc assertion that uses the GNU expression marker.
-  A one-line assertion reproduced the same parser failure without OpenMP. Keep assertions active
-  in the resulting libc fixture.
-  - Learned on #1913.
-
 - **A reused project failure can hide the query that reported it.** The final build summary
   still has the link errors even when the trace contains only the reused workspace query.
   - Do: keep the shared linker report on the failed workspace result. Let the trace select the
@@ -3924,3 +3920,25 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: pass the shared records through the daemon and render them in the client. Preserve the
     order and boundaries of the existing JSON entries, and keep tool output in its text stream.
   - Learned on #2900.
+
+- **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
+  a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
+  Compare cold and resident artifacts to catch missing call dependencies in the outline.
+  - Learned on #2757.
+
+- **Inspect macro expansions before attributing an oracle failure to the feature under test.**
+  The OpenMP firstprivate example reached a glibc assertion that uses the GNU expression marker.
+  A one-line assertion reproduced the same parser failure without OpenMP. Keep assertions active
+  in the resulting libc fixture.
+  - Learned on #1913.
+
+- **Atomic updates inherit the operand sequencing of the C++ expression.** A compound
+  assignment evaluates its right operand before computing the object address. Keep that order
+  when lowering to an atomic read-modify-write and evaluate each written operand once.
+  - Learned on #2773.
+
+- **Older hint examples can use bit patterns outside the current OpenMP enumeration.** Check
+  both the advisory semantics and the allowed constant values. Keep the atomic operation
+  unchanged, diagnose invalid bit combinations in spec mode, and record the legacy cases
+  that reference compilers accept.
+  - Learned on #2773.
