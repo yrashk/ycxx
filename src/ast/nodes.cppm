@@ -232,7 +232,7 @@ struct BuiltinCall {
   [[=indeterminately_sequenced]] ChildList args;
 };
 
-// GNU atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
+// Native atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
 enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence };
 struct AtomicCall {
   ExprInfo info;
@@ -539,6 +539,8 @@ struct OpenMpLoop {
   u32 induction;
   u32 reduction;
   u32 chunk;  // Zero selects the contiguous static partition.
+  u32 initial;
+  bool inclusive;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
@@ -547,6 +549,21 @@ struct OpenMpFor {
   Child body;
   SeqId<u32> shared;
   EntityId worker;
+  u32 threads;  // Zero uses the runtime's default request.
+};
+
+struct OpenMpWorkshare {
+  Child loop;
+  Child body;
+  EntityId rank;
+  EntityId threads;
+  EntityId barrier = EntityId::none;
+};
+
+struct OpenMpSingle {
+  Child body;
+  EntityId rank;
+  EntityId barrier = EntityId::none;
 };
 
 struct OpenMpParallel {
@@ -564,6 +581,15 @@ struct OpenMpBarrier {
 // The outlined definition reuses the enclosing part's local indices and source offsets.
 struct OpenMpWorker {
   Child region;
+};
+
+// [stmt.expand]: a dependent body has one pattern. A concrete body has one
+// compound statement per element, preceded by any hidden range declaration.
+struct ExpansionStmt {
+  Child init;
+  Child range;
+  ChildList body;
+  bool dependent;
 };
 
 // [stmt.break], [stmt.cont].
@@ -834,7 +860,7 @@ struct CoroFramePtr {
   ExprInfo info;
 };
 
-using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
+using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
                           ImplicitConversion, ExprStmt, Return, Compound, If, LocalVar, Attribute, LocalRef,
                           Conditional, While, Do, For, Break, Continue, DeclStmt, Declarator, DeclGroup,
                           IfConsteval, StaticAssert, Member, InitList, ValueInit, DefaultInit, This,
@@ -846,8 +872,9 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier>;
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpWorkshare, OpenMpSingle>;
 
+using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);
 
 template <class T>

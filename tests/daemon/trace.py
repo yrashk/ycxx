@@ -304,7 +304,9 @@ def main(ycxx):
         header.write_text('\ninline int f() {\n  return missing;\n}\n')
         traced_error('diagnostic.cpp', './diagnostic.h:3:10', missing, ('Build', 'TuFront'), '-fsyntax-only')
         header.write_text('\n#include "no-such-header.h"\n')
-        traced_error('diagnostic.cpp', './diagnostic.h:2:10', 'file not found', ('Build', 'TuFront', 'Pp'), '-fsyntax-only')
+        traced_error('diagnostic.cpp', './diagnostic.h:2:10',
+                     'no readable header was found in the include search path: "no-such-header.h"',
+                     ('Build', 'TuFront', 'Pp'), '-fsyntax-only')
         # A malformed pasted token can be wider than the header text in which it originated.
         header.write_text('#define A 0')
         diagnostic.write_text('#include "diagnostic.h"\n#define P(a,b) a##b\n#define Q(a,b) P(a,b)\n'

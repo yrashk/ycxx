@@ -131,7 +131,7 @@ def main():
         reject('-c', 'main.cpp', 'chain.a', error='archive inputs require an executable link')
         reject('main.cpp', 'chain.a', '--dynamic-linker=/some/loader', error='archive inputs cannot be combined')
         reject('main.cpp', 'chain.a', 'provider.so', error='archive inputs cannot be combined')
-        reject('main.cpp', 'absent.a', error="cannot read 'absent.a'")
+        reject('main.cpp', 'absent.a', error="cannot read archive 'absent.a'")
 
         # Two members can have the same name. Selection follows physical order even if the
         # index presents the later member first, and includes all definitions of a member.

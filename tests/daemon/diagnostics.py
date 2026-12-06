@@ -360,6 +360,74 @@ def driver_invocations(env):
     assert 'driver.cpp' in (scope / 'deps.d').read_text()
 
 
+def unreadable_link_inputs(env):
+    scope = env.scope
+    target = '--target=x86_64-pc-linux-gnu'
+    flags = (target, '-nostdlib', '-o', 'link-app')
+    (scope / 'directory.o').mkdir()
+    (scope / 'link-source.cpp').write_text('int main() { return 0; }\n')
+    status, _, stderr = env.cxx([target, '-c', 'link-source.cpp', '-o', 'present.o'], scope, env.cold)
+    assert status == 0 and not stderr, stderr
+
+    for args, message, repair in (
+        (('missing.o',), "cannot read object file 'missing.o': No such file or directory",
+         'check the input path, or build the file before linking'),
+        (('directory.o',), "cannot read object file 'directory.o': the path is a directory",
+         'replace the directory with the path to the file you want to link'),
+        (('present.o', 'missing.a'), "cannot read archive 'missing.a': No such file or directory",
+         'check the input path, or build the file before linking'),
+    ):
+        headline = f'ycxx: error: {message}\n'
+        report = headline + f"note: this invocation links to 'link-app'\nhelp: {repair}\n"
+        status, colored = terminal(env, [*flags, *args], LC_ALL='C')
+        assert status == 1 and all(style in colored for style in
+                                   (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report.encode(), colored
+        for mode in (env.cold, env.daemon):
+            env_vars = dict(mode, LC_ALL='C')
+            assert env.cxx([*flags, *args], scope, env_vars) == (1, b'', report.encode())
+            assert env.cxx([*flags, *args, '-fdiagnostics-plain-output'], scope, env_vars) == (1, b'', headline.encode())
+            status, stdout, stderr = env.cxx(['--trace-engine=json', *flags, *args], scope, env_vars)
+            assert status == 1 and not stdout, (status, stdout, stderr)
+            records = [json.loads(line) for line in stderr.splitlines()]
+            [inputs] = [event for event in records if event.get('kind') == 'LinkInputs']
+            assert inputs['key'] == 'link-app' and inputs['outcome'] == 'failed' and 'span' not in inputs, inputs
+            assert inputs['errors'] == report and '\x1b' not in inputs['errors'], inputs
+            [result] = [record for record in records if 'exit_status' in record]
+            assert result == {'exit_status': 1, 'diagnostics': report}, result
+        assert not (scope / 'link-app').exists()
+
+    status, _, stderr = env.cxx(['--trace-engine=stream', target, '-nostdlib', '-o',
+                               'link\napp', 'missing\x1b.o'], scope, dict(env.cold, LC_ALL='C'))
+    assert status == 1 and b'LinkInputs(link\\u{a}app)' in stderr and b'link\napp' not in stderr, stderr
+    assert b"object file 'missing\\u{1b}.o'" in stderr and b'\x1b' not in stderr, stderr
+
+    (scope / 'bad\nformat.o').write_bytes(b'\x7fELF')
+    status, colored = terminal(env, [*flags, 'bad\nformat.o'], LC_ALL='C')
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'bad\\u{a}format.o: truncated ELF header' in colored, colored
+    status, _, stderr = env.cxx(['--trace-engine=stream', *flags, 'bad\nformat.o'], scope, env.cold)
+    assert status == 1 and b'bad\\u{a}format.o: truncated ELF header' in stderr, stderr
+    assert b'bad\nformat.o' not in stderr and b'LinkInputs(link-app)' in stderr, stderr
+
+    (scope / 'bad-link-source.cpp').write_text('int main() { return unknown; }\n')
+    status, _, stderr = env.cxx(['--trace-engine=json', *flags, 'bad-link-source.cpp', 'missing.o'],
+                               scope, env.daemon)
+    records = [json.loads(line) for line in stderr.splitlines()]
+    assert status == 1 and any(event.get('kind') == 'TuFront' and 'unknown' in event.get('errors', '')
+                               for event in records), records
+    assert not any(event.get('kind') == 'LinkInputs' for event in records), records
+
+    # Replace the directory operand with a valid file and rerun the same invocation.
+    (scope / 'directory.o').rmdir()
+    (scope / 'present.o').rename(scope / 'directory.o')
+    status, stdout, stderr = env.cxx(['--trace-engine=json', *flags, 'directory.o'], scope, env.daemon)
+    assert status == 0 and not stdout and (scope / 'link-app').is_file(), (status, stdout, stderr)
+    records = [json.loads(line) for line in stderr.splitlines()]
+    [result] = [record for record in records if 'exit_status' in record]
+    assert result == {'exit_status': 0, 'diagnostics': ''}, result
+    assert not any(event.get('kind') == 'LinkInputs' for event in records), records
+
+
 def instantiation_paths(env):
     header = env.scope / 'template.hpp'
     header.write_text(
@@ -674,12 +742,60 @@ def named_class_constraints(env):
                       'static_assert(Available<1>);\nstatic_assert(!Available<0>);\n')
     assert env.cxx(flags, env.scope, env.daemon) == (0, b'', b'')
 
-    policy_headers = Path(__file__).resolve().parents[2] / 'packages/ycxx-policies/include'
-    source.write_text('#include <ycxx/effects/runtime.hpp>\n'
-                      'struct Send {};\nycxx::effects::budget<Send, 0> quota;\n')
-    budget = env.cxx([*flags, '-I', str(policy_headers)], env.scope, env.cold)
-    assert budget[0] == 1 and b'budget<Send, 0>' in budget[2] and b'Maximum > 0' in budget[2], budget
-    assert b'this specialization supplies Maximum = 0' in budget[2], budget
+
+def policy_runtime_budget_constraint(env):
+    scope = env.scope.resolve()
+    unit = scope / 'runtime-budget.cpp'
+    header = (POLICIES_INCLUDE / 'ycxx' / 'effects' / 'runtime.hpp').resolve()
+    source = '#include <ycxx/effects/runtime.hpp>\nstruct Send;\nycxx::effects::budget<Send, 0> quota;\n'
+    unit.write_text(source)
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+    }]))
+    constraint = 'Maximum > 0'
+    [written] = [(line, text.index(constraint)) for line, text in enumerate(header.read_text().splitlines())
+                 if constraint in text]
+    line, column = written
+    binding = 'this specialization supplies Maximum = 0'
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and b'budget<Send, 0>' in report and constraint.encode() in report, report
+    assert binding.encode() in report, report
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
+
+    for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        records = [json.loads(text) for text in stderr.splitlines()]
+        [origin] = [event for event in records if event.get('error_here')]
+        [result] = [record for record in records if 'exit_status' in record]
+        assert status == 1 and origin['kind'] == kind and origin['outcome'] == outcome, origin
+        assert origin['errors'] == result['diagnostics'] == report.decode(), (origin, result)
+
+    editor = Editor(env, scope)
+    try:
+        editor.open(unit, source)
+        published = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics'
+                                and message['params']['uri'] == unit.as_uri()
+                                and message['params'].get('version') == 1, 'the runtime budget requirement')
+        [diagnostic] = published['params']['diagnostics']
+        assert diagnostic['code'] == 'constraint.unsatisfied', diagnostic
+        specialization = 'budget<Send, 0>'
+        use_column = source.splitlines()[2].index(specialization)
+        use_range = {'start': {'line': 2, 'character': use_column},
+                     'end': {'line': 2, 'character': use_column + len(specialization)}}
+        assert diagnostic['range'] == use_range, diagnostic
+        related, value = diagnostic['relatedInformation']
+        assert related['location'] == {'uri': header.as_uri(), 'range': {
+            'start': {'line': line, 'character': column},
+            'end': {'line': line, 'character': column + len(constraint)},
+        }}, related
+        assert value == {'location': {'uri': unit.as_uri(), 'range': use_range}, 'message': binding}, value
+        editor.change(unit, source.replace('budget<Send, 0>', 'budget<Send, 1>'), 2)
+        assert editor.diagnostics(unit, 2, 'a positive runtime budget') == []
+    finally:
+        assert editor.finish() == 0
 
 
 def editor_snapshot(env):
@@ -1286,6 +1402,113 @@ def policy_capability_rights(env):
     assert b'this specialization supplies Required = 0' in colored, colored
 
 
+def primary_once_warning(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    headline = "'#pragma once' is ignored in the primary source file"
+    repair = 'remove it if this file is never included. It takes effect when another file includes it'
+    cases = (
+        ('once-directive.cpp', '#pragma once', 1, 8, 4),
+        ('once-operator.cpp', '_Pragma("once")', 1, 0, 7),
+        ('once-macro.cpp', '#define ONCE _Pragma("once")\nONCE', 2, 0, 4),
+    )
+    sources = {name: directive + '\nint result;\n' for name, directive, *_ in cases}
+    target = '--target=x86_64-linux-gnu'
+    for name, directive, line, column, width in cases:
+        (scope / name).write_text(sources[name])
+        written_line = directive.splitlines()[line - 1]
+        report = (f'{name}:{line}:{column + 1}: warning: {headline}\n'
+                  f'  {line} | {written_line}\n    | {" " * column}^{"~" * (width - 1)}\nhelp: {repair}\n')
+        for front in ('-E', '-fsyntax-only'):
+            for execution in (env.cold, env.daemon):
+                status, stdout, stderr = env.cxx([target, front, name], scope, execution)
+                assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)
+                status, _, stderr = env.cxx(['--trace-engine=json', target, front, name], scope, execution)
+                records = [json.loads(row) for row in stderr.splitlines()]
+                [result] = [record for record in records if 'exit_status' in record]
+                assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result
+        status, colored = terminal(env, [target, '-fsyntax-only', name])
+        assert status == 0 and b'\x1b[1;33mwarning' in colored and b'\x1b[1;32mhelp' in colored, colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, colored
+        assert env.cxx([target, '-w', '-fsyntax-only', name], scope, env.cold) == (0, b'', b'')
+
+        promoted = [target, '-Werror', '-fsyntax-only', name]
+        expected_error = report.replace(': warning:', ': error:', 1)
+        assert env.cxx(promoted, scope, env.daemon) == (1, b'', expected_error.encode())
+        for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+            status, stdout, stderr = env.cxx(['--trace-engine=json', *promoted], scope, execution)
+            records = [json.loads(row) for row in stderr.splitlines()]
+            [origin] = [event for event in records if event.get('error_here')]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and not stdout and origin['kind'] == owner, (origin, result)
+            assert origin['errors'] == result['diagnostics'] == expected_error, (origin, result)
+
+            status, stdout, stderr = env.cxx(['--trace-engine=json', target, '-Werror', '-E', name], scope, execution)
+            records = [json.loads(row) for row in stderr.splitlines()]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == result['exit_status'] == 1 and b'int result;' in stdout, result
+            assert result['diagnostics'] == expected_error and not any(record.get('error_here') for record in records), records
+
+        # The editor reuses the last resident compile options for this file.
+        assert env.cxx([target, '-fsyntax-only', name], scope, env.daemon) == (0, b'', report.encode())
+
+    for name, _, _, _, width in cases:
+        underline = '^' + '~' * (width - 1)
+
+        def promoted_once_is_visible(out):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+            return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                    and any('\x1b[1;31m' in row and headline in row for row in pane)
+                    and any('\x1b[1;31m' in row and underline in row for row in pane)
+                    and any('\x1b[1;32m' in row and repair in row for row in pane))
+
+        for front in ('-E', '-fsyntax-only'):
+            for promoted in (False, True):
+                flags = ['-Werror'] if promoted else []
+                trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(42, 320),
+                            command=['cxx', '--trace-engine=interactive', target, *flags, front, name])
+                try:
+                    assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+                    if promoted and front == '-fsyntax-only':
+                        trace.send(b'x')
+                        assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())
+                finally:
+                    trace.send(b'q')
+                    status, cooked = trace.wait()
+                    os.close(trace.fd)
+                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == int(promoted) and cooked, (status, cooked)
+                # The final diagnostic is also printed on the restored terminal after the browser closes.
+                _, restored, final_report = trace.out.rpartition(b'\x1b[?1049l')
+                color, label = (b'\x1b[1;31m', b'error') if promoted else (b'\x1b[1;33m', b'warning')
+                assert restored and color + label in final_report and color + underline.encode() in final_report, final_report
+                assert b'\x1b[1;32mhelp' in final_report and repair.encode() in final_report, final_report
+
+    editor = Editor(env, scope)
+    try:
+        for name, _, line, column, width in cases:
+            unit = scope / name
+            editor.open(unit, sources[name])
+            published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                                    and m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                                    'ignored directive in the primary source file')
+            [diagnostic] = published['params']['diagnostics']
+            assert diagnostic['code'] == 'pp.pragma_once_in_main' and diagnostic['severity'] == 2, diagnostic
+            assert diagnostic['range'] == {'start': {'line': line - 1, 'character': column},
+                                           'end': {'line': line - 1, 'character': column + width}}, diagnostic
+            assert headline in diagnostic['message'] and f'help: {repair}' in diagnostic['message'], diagnostic
+            editor.change(unit, 'int result;\n', 2)
+            assert editor.diagnostics(unit, 2, 'remove the ignored directive') == []
+    finally:
+        assert editor.finish() == 0
+
+    (scope / 'guarded.cpp').write_text('#pragma once\nstruct Guarded {};\n')
+    (scope / 'unity.cpp').write_text('#include "guarded.cpp"\n#include "guarded.cpp"\nGuarded guarded;\n')
+    status, _, report = env.cxx([target, '-fsyntax-only', 'guarded.cpp'], scope, env.daemon)
+    assert status == 0 and headline.encode() in report and repair.encode() in report, report
+    assert env.cxx([target, '-Werror', '-fsyntax-only', 'unity.cpp'], scope, env.daemon) == (0, b'', b'')
+
+
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
@@ -1300,6 +1523,7 @@ def main():
             member_constraint_arguments(env)
             named_class_constraints(env)
             driver_invocations(env)
+            unreadable_link_inputs(env)
             archive_invocation(env)
             editor_snapshot(env)
             instantiation_paths(env)
@@ -1310,6 +1534,8 @@ def main():
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
             policy_budget_missing_limit(env)
+            policy_runtime_budget_constraint(env)
+            primary_once_warning(env)
             policy_capability_rights(env)
     finally:
         env.close()

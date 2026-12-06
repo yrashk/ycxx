@@ -353,6 +353,21 @@ void tree() {
   check(g.roots().size() == 1 && g.node(0).group && g.node(0).children.size() == 1, "a request holds its events");
   check(g.node(0).ev.outcome == Outcome::reused && g.node(0).ev.end_ns == 50, "a request that ran nothing is reused");
   check(g.summary().events == 1, "requests are not counted as events");
+  // The project report and watch list can arrive after the engine events have ended.
+  const auto ended = g.version();
+  g.annotate(r1, "Built app");
+  check(g.version() != ended && g.node(0).ev.value == "Built app", "a completed request redraws for its report");
+  const auto reported = g.version();
+  g.annotate(r1, "\nwatching source.cpp", true);
+  check(g.version() != reported && g.node(0).ev.value == "Built app\nwatching source.cpp",
+        "a completed request redraws for its watch list");
+  const auto watching = g.version();
+  g.annotate_diagnostics(r1, "error: missing source");
+  check(g.version() != watching && g.request_diagnostics(r1) == "error: missing source",
+        "a completed request redraws for its diagnostics");
+  const auto diagnosed = g.version();
+  g.annotate_diagnostics(r1, "error: missing source");
+  check(g.version() == diagnosed, "repeating a request diagnostic leaves its version unchanged");
   const std::uint64_t r2 = (std::uint64_t{1} << 63) | 2;
   g.open_group(r2, "#2 cxx a.cpp", 60);
   g.add(std::vector<Event>{ev(20, 0, "Tu", "a.cpp", Outcome::executed)}, r2);

@@ -76,7 +76,7 @@ enum class LexDiag : u32 {
   extra_tokens [[=message{Severity::warning, "extra tokens at end of preprocessing directive"}]],
   // [cpp.include]
   include_expected [[=message{Severity::error, "expected \"FILENAME\" or <FILENAME>"}]],
-  include_not_found [[=message{Severity::error, "file not found"}]],
+  include_not_found [[=message{Severity::error, "no readable header was found in the include search path"}]],
   include_too_deep [[=message{Severity::error, "#include nested too deeply"}]],
   // [cpp.replace]
   macro_name_missing [[=message{Severity::error, "macro name missing"}]],
@@ -121,7 +121,7 @@ enum class LexDiag : u32 {
   module_name_macro [[=message{Severity::error, "a module name cannot be an object-like macro"}]],
   module_name_end [[=message{Severity::error, "a module name must be followed by ';' or '['"}]],
   // [cpp.pragma]
-  pragma_once_in_main [[=message{Severity::warning, "#pragma once in main file"}]],
+  pragma_once_in_main [[=message{Severity::warning, "'#pragma once' is ignored in the primary source file"}]],
   // [cpp.embed]
   embed_bad_parameter [[=message{Severity::error, "invalid embed parameter"}]],
   embed_duplicate_parameter [[=message{Severity::error, "duplicate embed parameter"}]],
@@ -133,6 +133,8 @@ enum class LexDiag : u32 {
   embed_not_found [[=message{Severity::error, "embed resource not found"}]],
   macro_defined_here [[=message{Severity::error, "macro defined here"}]],
   cond_float_out_of_range [[=message{Severity::warning, "'{0:k}' literal overflows and cannot be used in an integer preprocessor expression"}]],
+  include_absolute_not_readable [[=message{Severity::error, "cannot open the header at the absolute path"}]],
+  include_next_not_found [[=message{Severity::error, "#include_next found no readable header later in the include search"}]],
 };
 
 // A diagnostic as the lexer produces it, before it reaches a query's context.

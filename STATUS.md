@@ -3,6 +3,17 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Enumerating and destructuring expansion statements (#325, 2026-12-06)
+
+- `template for` enumerates expression lists and parameter packs. It also destructures arrays
+  and records with public data members. Each element gets a fresh block, and a destructuring
+  initializer is evaluated once, including when the expansion has no elements.
+- The parser checks the body pattern before replay and discards unselected `if constexpr`
+  arms during replay. The expansion's `continue` advances to the next body and its `break`
+  exits the expansion. Tests cover temporary bindings, empty ranges, and returning from an arm.
+- Iterating ranges and tuple-like decomposition remain tracked in #325. Entities that require
+  distinct identities in each instance remain tracked in #80.
+
 ## Experimental OpenMP on x86-64 Linux (#2722, #2739, 2026-12-06)
 
 - `-fopenmp=experimental` enables a combined `parallel for` with static scheduling and an
@@ -1651,8 +1662,15 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   through arrays and unions, are all such classes, up to two eightbytes: an empty class with
   empty bases, several empty bases, or two subobjects of one empty base (NO_CLASS, as with GCC
   16 and Clang 23). Past two eightbytes it is MEMORY, as with Clang; `-fcompat=gcc` keeps it
-  NO_CLASS, as GCC does (docs/compatibility.toml, `empty-class-argument-transport`). A class
-  whose only content is a nonzero unnamed bit-field stays rejected. An empty base next to data
+  NO_CLASS, as GCC does (docs/compatibility.toml, `empty-class-argument-transport`). Calls
+  through pointers and variadic functions transport these classes the same way, as fixed
+  parameters, results and arguments an ellipsis matches; a variadic signature or ellipsis
+  argument takes one of at most 16 bytes only, as GCC's variadic callees disagree with its
+  callers past that. On AArch64 Linux such a class of at most 16 bytes passes through an
+  ellipsis in a register or stack slot of its own, as a named one does, as with Clang; other
+  class arguments through an ellipsis stay rejected there and on arm64 Darwin
+  ([#196](https://github.com/yrashk/ycxx/issues/196)). `va_arg` of a class type stays
+  unsupported (#196). A class whose only content is a nonzero unnamed bit-field stays rejected. An empty base next to data
   members adds nothing to the record's eightbytes.
   An empty class not trivial for calls passes by address and returns through the hidden
   pointer, as any such class does. `tests/own/abi/empty-*.run.cpp` check both directions
@@ -2567,7 +2585,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   [over.match.ref] selects binds the reference to its reference-compatible result: to an lvalue
   first (/5.1.2), else, for an rvalue or const lvalue reference, to an xvalue or materialized
   prvalue (/5.3.2), with no copy of an lvalue or xvalue result. Arguments rank the same binding as a
-  user-defined conversion (`Sema::bind_through_conversion`, #2352). Tests:
+  user-defined conversion (`Sema::bind_through_conversion`, #2352). The second standard
+  conversion breaks a tie when two sequences select the same conversion function or template
+  specialization ([over.ics.rank]/3.3, #2714). It records qualifications, the distance to a base
+  subobject, and the rank of a promotion or conversion. The tests live in
   `tests/own/reference-binding/conversion-function-*`.
 - **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
   `constructor_ics` ranks the converting constructors of an ordinary class without constructor
@@ -3305,8 +3326,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   ([class.copy.ctor]/10, [class.copy.assign]/7). An enclosing class that does not write its own
   copy loses its implicit one with the anonymous union's, and one that writes it copies the
   active member itself. This holds in named unions too.
-- Not yet: pointers to variant members (`&S::x`), anonymous unions at namespace and block scope,
-  and anonymous structs (#1755); a default member initializer on a nontrivial variant of an
+- Block-scope and namespace-scope anonymous unions bind their variant names to members of one
+  unnamed object. In a namespace with external linkage the declaration uses `static`. GCC mode
+  requires `static` in unnamed namespaces too ([class.union.anon]/1–2, #1755).
+- Pointers to variant members (`&S::x`) and anonymous structs are tracked in #1755. A default
+  member initializer on a nontrivial variant of an
   anonymous union (#203 item 1); and changing the active member in constant evaluation (#25). `std::construct_at` on a
   variant member in constant evaluation is #321.
 - Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout),
@@ -4397,9 +4421,14 @@ session's.*
   So `std::pair`'s constrained user-provided assignment operators make it not trivially copyable.
   Under `-fcompat=clang`, a kind with no satisfied declaration is nontrivial, as Clang 23 has it
   (docs/compatibility.toml, `trivially-copyable-unsatisfied-kind`, #2077).
+  A volatile class member whose class writes no copy or move operation, constructor template or
+  assignment template has no implicit operation to select, so the enclosing class's copy and move
+  are ineligible: not trivially copyable and passed by address, as with Clang. Under
+  `-fcompat=gcc` the member counts as if it were not volatile, as GCC 16 has it
+  (docs/compatibility.toml, `volatile-member-call-abi`, #641).
   A selection the facts do not settle stays unknown: a copy taking a non-const
-  reference, a volatile member, a subobject whose class has several eligible declarations of one
-  kind, a union variant member whose operations are not all trivial (#203), and unions needing
+  reference, a volatile member whose class writes a copy or move operation, a subobject whose
+  class has several eligible declarations of one kind, a union variant member whose operations are not all trivial (#203), and unions needing
   default-constructor selection ([class.prop], [special], #218, #2077).
 - A direct `__is_trivially_copyable(T)` produces a `bool` constant for supported concrete
   operands. It peels all array extents, including an unknown outer bound. It accepts existing
@@ -4654,6 +4683,15 @@ gives those bytes the value zero and reads every source byte, as GCC 16 does
 (docs/compatibility.toml, `bit-cast-x87-padding`). IR node flags are 32 bits wide, with a
 compile-time check that every `ir::Flag` fits. The remaining constant-evaluation layouts stay in
 #330. The pinned x87 template branch parses when discarded.
+
+## Vector conversion builtin (#2785)
+
+`__builtin_convertvector(e, T)` parses an expression and a type-id. A use whose operand and
+destination types both depend on a template parameter is checked at instantiation, so libycxx's
+`<simd>` parses its vector-chunk branches, which stay discarded. ycxx has no GNU vector types
+(#2800), so a known operand or destination type is an error, in a template's definition as Clang
+does, or at instantiation as GCC does under `-fcompat=gcc` (docs/compatibility.toml,
+`convertvector-template-definition`). `__has_builtin` answers 0.
 
 ## String length builtin (#531)
 
@@ -5382,8 +5420,9 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   `<wchar.h>`, `<strings.h>` and `bits/pthreadtypes.h` write them. The item splitter and parser
   use the declaration after the marker for lookup, scope and C linkage. The source token remains
   in the item and its identity (`Item::declaration_begin`).
-- A marker within a declaration or expression is diagnosed. Its expression-operand form is not
-  supported yet (#1913).
+- A leading `__extension__` before a cast-expression preserves its type and value category in
+  every compatibility mode. glibc's `assert` uses it before `__PRETTY_FUNCTION__`.
+  [#1913](https://github.com/yrashk/ycxx/issues/1913)
 - The lexer reads the GNU alternate spellings `__inline`, `__inline__`, `__const`, `__const__`,
   `__volatile`, `__volatile__`, `__signed`, `__signed__`, `__asm` and `__asm__` as the keywords
   they name (`lex::keyword`). See `docs/EXTENSIONS.md`.

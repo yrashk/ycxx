@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from policies_capability_rights import check_capability_rights
+from policies_runtime_budget import check_runtime_budget_constraint
 from policies_variant_transfer import check_variant_transfer
 
 
@@ -324,6 +325,8 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
                                relocated / "include", root)
         check_capability_rights([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],
                                 relocated / "include", root)
+        check_runtime_budget_constraint([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],
+                                        relocated / "include", root)
         if checks:
             subprocess.run([compiler, "-std=c++20", "-DYCXX_POLICIES_HOSTED_DIAGNOSTICS=1",
                             "-I", relocated / "include", "-fsyntax-only", signal_macros], check=True, timeout=30)

@@ -2262,13 +2262,23 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     auto& owner = tu.functions[owner_index];
     if (owner.body.tree == ast::NodeId::none) return;
     std::vector<FunctionDef> workers;
+    const auto declare_runtime = [&](EntityId entity) {
+      if (entity == EntityId::none) return;
+      ast::DeclSema d{};
+      d.entity = entity;
+      d.type = world.entities.rec(entity).type;
+      declare(d, std::nullopt);
+    };
     const auto visit = [&](this auto&& self, const ast::Red& node) -> void {
-      if (node.is<ast::OpenMpBarrier>()) {
-        ast::DeclSema d{};
-        d.entity = node.get<ast::OpenMpBarrier>().runtime;
-        d.type = world.entities.rec(d.entity).type;
-        declare(d, std::nullopt);
-        return;
+      if (node.is<ast::OpenMpBarrier>()) declare_runtime(node.get<ast::OpenMpBarrier>().runtime);
+      if (node.is<ast::OpenMpWorkshare>()) {
+        const auto workshare = node.get<ast::OpenMpWorkshare>();
+        for (const auto entity : {workshare.rank, workshare.threads, workshare.barrier}) declare_runtime(entity);
+      }
+      if (node.is<ast::OpenMpSingle>()) {
+        const auto single = node.get<ast::OpenMpSingle>();
+        declare_runtime(single.rank);
+        declare_runtime(single.barrier);
       }
       node.for_each_child(self);
       const bool loop = node.is<ast::OpenMpFor>();
@@ -3670,7 +3680,9 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     const pp::TokLoc at{f, 0, d.at.offset};
     Message m{d.at.offset, spec.severity == lex::Severity::error, pp::render_diagnostic(region, *kind, args),
               locations.at(at), 0, spec.warning};
-    m.source = locations.range(at, at, false);
+    pp::TokLoc last = at;
+    if (args.size() == 3) last.offset = static_cast<std::uint32_t>(args[2]);
+    m.source = locations.range(at, last, false);
     describe_lexical_diagnostic(m, *kind);
     for (const auto& note : d.notes) {
       const auto note_kind = lex::lex_diag_of(note.id);

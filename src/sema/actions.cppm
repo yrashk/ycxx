@@ -3338,6 +3338,29 @@ public:
   void track_unused_local(u32 local, u32 at) {
     unused_locals_.emplace(std::pair(u32(lambdas_.size()), local), at);
   }
+
+  const ClassRec* anonymous_union_record(QualType type, u32 at_) {
+    if (!require_complete(type, at_)) return nullptr;
+    const auto* record = class_rec(types().class_of(type));
+    if (!record || !record->member_declarations_valid) return nullptr;
+    for (const FieldRec& f : record->fields) {
+      if (record->access_of(f.entity) == ast::Access::public_) continue;
+      diag(at_, Diag::anonymous_union_access, f.name);
+      return nullptr;
+    }
+    return record;
+  }
+  // [class.union.anon]/1: bind variant names in this block, with one local holding their storage.
+  u32 declare_anonymous_union(QualType type, std::span<const FieldRec> fields, bool static_, u32 at_) {
+    const u32 object = declare_local(no_name(), type, 0, at_);
+    for (const FieldRec& f : fields) {
+      if (f.name == no_name()) continue;
+      if (static_ && locals_[object].name == no_name()) locals_[object].name = f.name;
+      const u32 variant = declare_local(f.name, f.type, 0, at_);
+      locals_[variant].anonymous_union = object;
+    }
+    return object;
+  }
   // A static block-scope variable's entity ([stmt.dcl]/3): local to the function, or the lambda,
   // being defined, numbered among its statics of that name as Itanium discriminates them
   // (§5.1.6), with no linkage.
@@ -4127,7 +4150,16 @@ public:
   Ex source_expr(u32 ctx, u32 key, u32 begin, u32 end) {
     if (key & capture_bit) return field_expr(ctx - 1, key & ~capture_bit, begin, end);
     unused_locals_.erase({ctx, key});
-    const ast::LocalRec& l = ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key];
+    const auto& locals = ctx == lambdas_.size() ? locals_ : lambdas_[ctx].outer_locals;
+    const ast::LocalRec& l = locals[key];
+    if (l.anonymous_union != ~0u) {
+      const ast::LocalRec& storage = locals[l.anonymous_union];
+      const ExprInfo info{storage.type, ValueCategory::lvalue, 0};
+      const Ex object = storage.entity == EntityId::none
+          ? node(ast::LocalRef{info, l.anonymous_union}, begin, end, info)
+          : node(ast::DeclRef{info, storage.entity}, begin, end, info);
+      return member(object, false, l.name, end, begin, begin);
+    }
     u8 flags = l.flags & local_flag::value_dependent ? expr_flag::dependent : 0;
     ExprInfo info{types().referee(l.type), ValueCategory::lvalue, flags};
     return node(ast::LocalRef{info, key}, begin, end, info);
@@ -5688,8 +5720,15 @@ public:
     int base_depth = 0;       // a derived-to-base conversion's distance ([over.ics.rank]/4.4)
     bool function_ref = false;  // binding to a function lvalue ([over.ics.rank]/3.2.4)
     bool equal_float_rank = false;  // a floating conversion between types of equal rank
+    u8 result_rank = 0;      // rank of the conversion function's result to the parameter type
+    EntityId conversion_function = EntityId::none;
+    ast::SeqId<TemplateArg> conversion_arguments{};
     bool operator<(const Ics& o) const {
       if (rank != o.rank) return rank < o.rank;
+      // Under [over.ics.rank]/3.3, comparing the second standard conversions requires
+      // the same conversion function or template specialization.
+      if (conversion_function != o.conversion_function || conversion_arguments != o.conversion_arguments) return false;
+      if (result_rank != o.result_rank) return result_rank < o.result_rank;
       if (equal_float_rank != o.equal_float_rank) return equal_float_rank;
       if (base_depth && o.base_depth && base_depth != o.base_depth) return base_depth < o.base_depth;
       if (ref && o.ref) {
@@ -6335,6 +6374,9 @@ public:
     return b && !declared(name) ? b : nullptr;
   }
   bool builtin_bit_cast(NameId name) { return ins().names.spelling(name) == lex::builtin_bit_cast_name; }
+  bool builtin_convertvector(NameId name) {
+    return ins().names.spelling(name) == lex::builtin_convertvector_name && !declared(name);
+  }
   bool builtin_offsetof(NameId name) {
     return ins().names.spelling(name) == lex::builtin_offsetof_name && !declared(name);
   }
@@ -6586,6 +6628,7 @@ public:
   }
 
   Ex builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u32 begin, u32 end);
+  Ex openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin);
 
   // Builtins with ordinary expression arguments (docs/EXTENSIONS.md).
   Ex builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args, u32 begin, u32 end, u32 paren_at);
@@ -7240,7 +7283,9 @@ public:
     EntityId owner = EntityId::none;
     // Lookup found the selected function's conversion-function-id in distinct base subobjects.
     bool ambiguous_lookup = false;
+    Ics second{};  // the standard conversion from the selected function's result to the target
   };
+  Ics conversion_function_ics(const ConversionChoice& choice);
   // The conversion functions class member lookup finds in `cls` ([class.conv.fct]/9: they are
   // inherited), one set per conversion-function-id ([class.member.lookup]): a class's own
   // conversion function hides a base's only when both convert to the same type. A conversion
@@ -7616,6 +7661,9 @@ public:
   bool bit_cast_int_pair(QualType to, QualType from, u64 size);
 
   Ex bit_cast(QualType destination, Ex source, u32 begin, u32 end, u32 type_at);
+  // `__builtin_convertvector(source, destination)` (docs/EXTENSIONS.md): dependent while both are
+  // unknown; otherwise diagnosed, as ycxx has no GNU vector types to convert (#2800).
+  Ex convert_vector(Ex source, QualType destination, u32 begin, u32 end, u32 type_at);
 
   // The supported direct-member slice of [support.types.layout]. Its result uses the
   // same target record offsets as code generation and the target's size_t.
@@ -7779,7 +7827,7 @@ public:
     const ClassRec* record = nullptr;
     bool tuple = false;
   };
-  std::optional<ClassBinding> class_binding(QualType declared, const Ex& source, u64 names, u32 at_);
+  std::optional<ClassBinding> class_binding(QualType declared, const Ex& source, std::optional<u64> names, u32 at_);
 
   // [dcl.type.decltype]/1: an unparenthesized id-expression or member access names its entity's
   // declared type; any other expression has its type, as `T&&` for an xvalue and `T&` for an
@@ -8842,11 +8890,31 @@ public:
     return children;
   }
 
+  // Whether a class argument the ellipsis matches is copied into an argument object here: only a
+  // potentially-evaluated one of a trivially copyable class, which the targets can pass (#641).
+  // [expr.call]/12 makes passing a class with a nontrivial copy, move or destructor
+  // conditionally-supported, so its diagnostics stay with the targets (#196). An unevaluated
+  // operand, such as `sizeof(f(std::declval<T&>()))` over `char f(...)`, copies nothing: GCC and
+  // Clang accept it for a class whose copy is deleted, and trait detection relies on that.
+  bool copies_ellipsis_class(QualType t) {
+    if (unevaluated != 0) return false;
+    const ClassRec* record = classes().find(types().class_of(types().canonical(t)));
+    return record && record->trivially_copyable(compatibility()).value_or(false);
+  }
+
   // [expr.call]/12: an argument matched by the ellipsis gets the lvalue conversions, the integral
   // promotions and the floating-point promotion; std::nullptr_t becomes void*; void is no value.
   Ex variadic_argument(Ex e) {
     if (e.ok() && types().is_class(e.type()) && !require_concrete_object(e.type(), e.begin))
       return {NodeId::none, e.begin, e.end};
+    if (e.ok() && types().is_class(e.type()) && !dependent(e) && copies_ellipsis_class(e.type())) {
+      // The lvalue-to-rvalue conversion copy-initializes a class object ([conv.lval]/3.2): an
+      // argument object the caller passes as a parameter's (#641; the targets' support, #196).
+      const QualType object = Types::unqualified(types().canonical(e.type()));
+      Ex value = e.glvalue() ? convert(e, object, e.begin) : e;
+      if (!value.ok() || value.glvalue()) return value;
+      return materialize(value, object, false, true);
+    }
     e = promote(e);
     if (!e.ok()) return e;
     if (types().is(e.type(), Builtin::float_)) return convert_node(e, ast::ConversionKind::floating, builtin(Builtin::double_));

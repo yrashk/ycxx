@@ -178,7 +178,7 @@ def check_watch(ycxx, scope, env, journal, host, other):
 
         replace_source(scope, SCORE_HEADER, f'#include "{REPAIR}"\n')
         summary, events, watched = watch.build('host inventory build discovers a missing include', succeeds=False)
-        assert any('host executable' in item and 'file not found' in item
+        assert any('host executable' in item and f'include search path: "{REPAIR}"' in item
                    for item in summary['diagnostics']), summary
         assert str(scope / REPAIR) in watched, watched
         check_external_actions(events)
