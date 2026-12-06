@@ -7,6 +7,7 @@ export import ycxx.obj;
 export import ycxx.link.elf.shared;
 import std;
 import ycxx.diagnostics;
+import ycxx.link;
 export import ycxx.obj.archive;
 import ycxx.obj.elf;
 
@@ -43,6 +44,11 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
                                                         std::string_view entry = "_start",
                                                         const dynamic_options* dynamic = nullptr,
                                                         std::optional<obj::object> startup = std::nullopt);
+
+// Like `link`, retaining the referring object and symbol when the linker cannot find a definition.
+std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_details(
+    std::span<const obj::object> objects, std::string_view entry, const dynamic_options* dynamic,
+    std::optional<obj::object> startup);
 
 // Emit a leaf x86-64 ET_DYN shared object without imports or loader-time relocations. AArch64
 // shared objects come from the hosted linker (`hosted::options::soname`).
@@ -794,8 +800,9 @@ std::expected<void, std::string> select_comdat_groups(std::span<obj::object> obj
   return {};
 }
 
-std::expected<bytes, std::string> link(std::span<const obj::object> objects, std::string_view entry,
-                                     const dynamic_options* dynamic, std::optional<obj::object> startup) {
+std::expected<bytes, ycxx::link::error> link_with_details(
+    std::span<const obj::object> objects, std::string_view entry, const dynamic_options* dynamic,
+    std::optional<obj::object> startup) {
   if (dynamic) {
     if (!dynamic->interpreter.starts_with('/') || dynamic->interpreter.contains('\0'))
       return std::unexpected("ELF dynamic linking requires an absolute interpreter path");
@@ -885,6 +892,12 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       return std::unexpected(registered.error());
   }
 
+  const auto missing_definition = [](const obj::object& object, std::string_view name) {
+    auto legacy = object_error(object, std::format("undefined symbol {}",
+                                                   diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::elf)));
+    return std::unexpected(ycxx::link::error{std::move(legacy).error(),
+                                            undefined_symbol{std::string(name), object.name, object.arch}});
+  };
   import_indices imports;
   for (const auto& o : objects) {
     for (const auto& s : o.symbols) {
@@ -897,14 +910,10 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       if (!dynamic && name == "_Unwind_Resume")
         return object_error(o, "undefined symbol '_Unwind_Resume': exception landing pads need the C++ runtime's "
                                "unwinder; compile freestanding code with -fno-exceptions");
-      if (!dynamic || s.bind != binding::global)
-        return object_error(o, std::format("undefined symbol {}",
-                                           diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::elf)));
+      if (!dynamic || s.bind != binding::global) return missing_definition(o, name);
       if (imports.contains(name)) continue;
       const auto* provider = provided_symbol(*dynamic, name);
-      if (!provider)
-        return object_error(o, std::format("undefined symbol {}",
-                                           diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::elf)));
+      if (!provider) return missing_definition(o, name);
       if (!provider->supported_function)
         return object_error(o, std::format("unsupported ELF import '{}': expected a default-visible global function", name));
       imports.try_emplace(name);
@@ -1246,6 +1255,13 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
     if (!written) return std::unexpected(written.error());
   }
   return image;
+}
+
+std::expected<bytes, std::string> link(std::span<const obj::object> objects, std::string_view entry,
+                                     const dynamic_options* dynamic, std::optional<obj::object> startup) {
+  return link_with_details(objects, entry, dynamic, std::move(startup)).transform_error([](ycxx::link::error error) {
+    return std::move(error.message);
+  });
 }
 
 std::expected<bytes, std::string> link_shared(std::span<const obj::object> objects, std::string_view soname) {
