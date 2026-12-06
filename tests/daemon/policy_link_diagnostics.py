@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -133,26 +134,27 @@ def check_native_link(world, target, link_options, prefix):
     args = [*link_options, 'first.o', 'second.o', '-o', 'app']
     identity = f"{prefix}_ZN8outbound7publishEi"
     linker_name = identity if prefix else f"'{identity}'"
-    duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"
+    duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name}) in first.o and second.o"
     plain = invoke(*args)
     assert plain.returncode == 1 and not plain.stdout and not (scope / 'app').exists(), plain
-    assert duplicate in plain.stderr and 'second.o' in plain.stderr, plain
-    if prefix:
-        assert 'in first.o and second.o' in plain.stderr, plain
+    assert duplicate in plain.stderr, plain
 
-    def check_json(expected, *link_args, resident=False):
+    def check_json(expected, *link_args, resident=False, kind='Link'):
         traced = invoke(*link_args, '--trace-engine=json', '-fcolor-diagnostics', resident=resident)
         assert traced.returncode == 1 and not traced.stdout, traced
         events = [json.loads(line) for line in traced.stderr.splitlines()]
-        [link] = [event for event in events if event.get('kind') == 'Link' and event.get('error_here')]
+        [origin] = [event for event in events if event.get('error_here')]
         [final] = [event for event in events if 'exit_status' in event]
-        assert link['errors'] == final['diagnostics'] == expected, (link, final, expected)
+        assert origin['kind'] == kind and origin['errors'] == final['diagnostics'] == expected, (origin, final, expected)
+        if kind == 'Build':
+            assert origin['outcome'] == 'reused', origin
         assert final['exit_status'] == 1, final
 
     assert '\x1b' not in plain.stderr, plain
     check_link_stream(invoke(*args, '--trace-engine=stream'), plain.stderr)
     check_json(plain.stderr, *args)
     check_json(plain.stderr, *args, resident=True)
+    check_json(plain.stderr, *args, resident=True, kind='Build')
 
     direct = Tui(ycxx, scope, env, command=[*options, *args])
     try:
@@ -163,24 +165,28 @@ def check_native_link(world, target, link_options, prefix):
     assert b'\x1b[1;31merror' in direct.out and plain.stderr.rstrip() in '\n'.join(
         plain_lines(direct.out.decode().splitlines())), direct.out
 
-    terminal = Tui(ycxx, scope, env, size=(42, 340), command=[*options, *args, '--trace-engine=interactive'])
+    red_report = re.compile(r'\x1b\[1;31m[^\x1b]*' + re.escape(duplicate) + r'[^\x1b]*\x1b\[0m')
+    resident_terminal = dict(world.daemon, TERM='xterm-256color', NO_COLOR='')
+    for kind, settings in (('Link', env), ('Build', resident_terminal)):
+        terminal = Tui(ycxx, scope, settings, size=(42, 380), command=[*options, *args, '--trace-engine=interactive'])
 
-    def shows_duplicate(output):
-        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-        return ('Link' in [row.strip() for row in plain_lines(pane)]
-                and any('\x1b[1;31m' in row and duplicate in row for row in pane))
+        def shows_duplicate(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            rows = [row.strip() for row in plain_lines(pane)]
+            return (kind in rows and (kind != 'Build' or '○ reused' in rows)
+                    and any(red_report.search(row) for row in pane))
 
-    try:
-        assert terminal.read_until(lambda output: b'the build has ended' in output and output.endswith(b'\x1b[?25l'), timeout=15)
-        before = len(terminal.out)
-        terminal.send(b'x')
-        assert terminal.read_until(lambda output: len(output) > before and output.endswith(b'\x1b[?25l')
-                                   and shows_duplicate(output), timeout=15), plain_lines(terminal.last_frame())
-    finally:
-        terminal.send(b'q')
-        status, cooked = terminal.wait()
-        os.close(terminal.fd)
-    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+        try:
+            assert terminal.read_until(lambda output: b'the build has ended' in output and output.endswith(b'\x1b[?25l'), timeout=15)
+            before = len(terminal.out)
+            terminal.send(b'x')
+            assert terminal.read_until(lambda output: len(output) > before and output.endswith(b'\x1b[?25l')
+                                       and shows_duplicate(output), timeout=15), plain_lines(terminal.last_frame())
+        finally:
+            terminal.send(b'q')
+            status, cooked = terminal.wait()
+            os.close(terminal.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
     compile_pair('extern "C" int Z3foov(int n) noexcept { return n; }\n')
     plain = invoke(*args)
@@ -208,9 +214,25 @@ def check_native_link(world, target, link_options, prefix):
         (scope / named).write_bytes((scope / 'second.o').read_bytes())
         name_args = [*link_options, 'first.o', named, '-o', 'app']
         named_failure = invoke(*name_args)
-        assert named_failure.returncode == 1 and named + ': duplicate symbol' in named_failure.stderr, named_failure
+        assert named_failure.returncode == 1 and f"duplicate symbol {c_symbol} in first.o and {named}" in named_failure.stderr, named_failure
         check_json(named_failure.stderr, *name_args)
         check_json(named_failure.stderr, *name_args, resident=True)
+
+        # The earlier input is newly displayed. A terminal control in its name stays visible as text.
+        earlier = 'first-\x1b[31m.o'
+        (scope / earlier).write_bytes((scope / 'first.o').read_bytes())
+        earlier_args = [*link_options, earlier, 'second.o', '-o', 'app']
+        earlier_failure = invoke(*earlier_args)
+        assert earlier_failure.returncode == 1 and r'first-\u{1b}[31m.o' in earlier_failure.stderr, earlier_failure
+        assert '\x1b' not in earlier_failure.stderr, earlier_failure
+        check_json(earlier_failure.stderr, *earlier_args)
+
+        displayed = r'first-\u{1b}[31m.o'
+        (scope / displayed).write_bytes((scope / 'second.o').read_bytes())
+        colliding_labels = [*link_options, earlier, displayed, '-o', 'app']
+        collision = invoke(*colliding_labels)
+        assert collision.returncode == 1 and f'in {displayed} (input #1) and {displayed} (input #2)' in collision.stderr, collision
+        check_json(collision.stderr, *colliding_labels)
 
     (scope / 'missing.cpp').write_text('namespace outbound { int publish(int) noexcept; }\n'
                                       'extern "C" int use() { return outbound::publish(1); }\n'
