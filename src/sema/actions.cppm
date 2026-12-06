@@ -5946,6 +5946,10 @@ public:
       diagnostic.notes.push_back({{}, diag_id(Diag::candidate_omitted), {arg(u64(report.omitted))}});
   }
 
+  void record_deduction_rejection(CandidateRejections& report, EntityId entity,
+                                  std::optional<engine::DiagnosticRange> source, NameId name,
+                                  const CallDeductionFailure& failure, std::span<const ArgShape> shapes);
+
   bool overload_constraints_satisfied(Templates& t, const ast::DeclSema& pattern,
                                       std::span<const TemplateArg> args, CandidateRejections& evidence);
 
@@ -8540,9 +8544,10 @@ public:
         // A function template contributes the specialization deduction gives ([temp.over]/1),
         // or nothing when deduction fails ([temp.deduct.general]).
         Templates t = templates_for_use(callee.begin);
-        auto targs = t.deduce_call(d, shapes, explicit_args, found_defaults(d));
+        CallDeductionFailure deduction;
+        auto targs = t.deduce_call(d, shapes, explicit_args, found_defaults(d), &deduction);
         if (!targs) {
-          rejected(&evidence, d.entity, Diag::candidate_deduction, ConstId::none, candidate);
+          record_deduction_rejection(evidence, d.entity, std::nullopt, candidate, deduction, shapes);
           continue;
         }
         // Its associated constraints are satisfied, or it is not viable ([temp.deduct.general]/5,
