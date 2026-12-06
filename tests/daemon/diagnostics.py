@@ -2,6 +2,7 @@
 import json
 import os
 import pty
+import re
 import select
 import subprocess
 import sys
@@ -27,6 +28,23 @@ SYNTAX = "auto tag() { return 'az'; }\nstruct Record { int value; }\n"
 MISSING_CLASS_SEMICOLON = 'struct Record { int value; }\n'
 MISSING_MACRO_SEMICOLON = '#define RECORD struct Record { int value; }\nRECORD\n'
 POLICIES_INCLUDE = Path(__file__).resolve().parents[2] / 'packages' / 'ycxx-policies' / 'include'
+POLICIES_EXAMPLES = Path(__file__).resolve().parents[2] / 'examples' / 'affine'
+OWNERSHIP_CONTROL_FLAGS = ('-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-I', str(POLICIES_EXAMPLES))
+OWNERSHIP_CONTROL_CASES = (
+    ('switch', "a 'switch' statement", 'switch (n) { case 0: break; default: break; }'),
+    ('goto', "a 'goto' jump", 'goto done;\n  done: ;'),
+    ('done', 'a statement label', 'done: ;'),
+    ('try', "a 'try' block", 'try { (void)0; } catch (...) {}'),
+    ('if consteval', "an 'if consteval' statement", 'if consteval { (void)0; } else { (void)0; }'),
+    ('if !consteval', "an 'if !consteval' statement", 'if !consteval { (void)0; } else { (void)0; }'),
+)
+
+
+def ownership_control_source(statement):
+    return ('#include "permit.hpp"\nusing namespace ycxx_affine;\n'
+            'void run(int n) {\n  auto p = issue();\n  ' + statement + '\n  inspect(p);\n}\n')
+
+
 POLICY_BUDGET = '''\
 #include <ycxx/effects.hpp>
 namespace fx = ycxx::effects;
@@ -38,14 +56,15 @@ using One = fx::set<fx::at_most<Send, 1>>;
   return send(n);
 }
 '''
+POLICY_BUDGET_LOOP = POLICY_BUDGET.replace('  send(n);\n', '  while (n-- > 0) send(n);\n')
 
 
-def terminal(env, args, **variables):
+def terminal(env, args, *, front='cxx', **variables):
     master, slave = pty.openpty()
     try:
         settings = dict(env.daemon, TERM='xterm-256color', NO_COLOR='')
         settings.update(variables)
-        with subprocess.Popen([env.ycxx, 'cxx', *args], cwd=env.scope, env=settings, stderr=slave) as child:
+        with subprocess.Popen([env.ycxx, front, *args], cwd=env.scope, env=settings, stderr=slave) as child:
             # Darwin can drop queued output when the last slave descriptor closes. Keep this
             # descriptor open and drain the master while the child runs.
             chunks = []
@@ -64,7 +83,63 @@ def terminal(env, args, **variables):
         os.close(master)
 
 
+def archive_invocation(env):
+    def run(*args):
+        return subprocess.run([env.ycxx, 'archive', *args], cwd=env.scope, env=dict(env.cold, LC_ALL='C'),
+                              capture_output=True, timeout=30)
+
+    missing_path = run('-o')
+    assert missing_path.returncode == 2 and b"error: '-o' requires a nonempty archive file path" in missing_path.stderr
+    assert b'usage: ycxx archive -o libfoo.a' in missing_path.stderr
+    (env.scope / 'member.cpp').write_text('int archive_test() { return 5; }\n')
+    built = env.cxx(['--target=x86_64-pc-linux-gnu', '-c', 'member.cpp', '-o', 'member.o'], env.scope, env.cold)
+    assert built == (0, b'', b''), built
+    (env.scope / '-member.o').write_bytes((env.scope / 'member.o').read_bytes())
+    unknown = run('-o', 'out.a', 'member.o', '-member.o')
+    assert unknown.returncode == 2 and b"error: unknown option '-member.o'" in unknown.stderr
+    assert b"help: put '--' immediately after the archive path" in unknown.stderr
+    fixed = run('-o', 'out.a', '--', 'member.o', '-member.o')
+    assert fixed.returncode == 0 and fixed.stderr == b'', fixed
+
+    blocked = env.scope / 'archive-directory.a'
+    blocked.mkdir()
+    guard = blocked / 'guard'
+    guard.write_text('keep this file\n')
+    directory = run('-o', blocked.name)
+    assert directory.returncode == 1 and not directory.stdout, directory
+    assert directory.stderr == (b"ycxx archive: error: cannot write archive 'archive-directory.a': it is a directory\n"
+                                b"help: pass an archive file path to '-o'\n"), directory
+    status, report = terminal(env, ['-o', blocked.name], front='archive')
+    assert status == 1 and b'\x1b[1;31merror\x1b[0m:' in report and b'\x1b[1;32mhelp\x1b[0m:' in report, report
+    assert terminal(env, ['-o', blocked.name], front='archive', NO_COLOR='1') == (1, directory.stderr)
+    assert guard.read_text() == 'keep this file\n'
+
+    parent = run('-o', 'absent-parent/out.a')
+    assert parent.returncode == 1 and b"cannot stage archive 'absent-parent/out.a': No such file or directory" in parent.stderr
+    assert b"help: create the destination directory 'absent-parent'" in parent.stderr
+    prior = env.scope / 'out.a'
+    assert run('-o', prior.name).returncode == 0
+    old = prior.read_bytes()
+    absent = run('-o', prior.name, 'absent-member.o')
+    assert absent.returncode == 1 and b"cannot read archive member 'absent-member.o': No such file or directory" in absent.stderr
+    (env.scope / 'bad-member.o').write_bytes(b'\x7fELF')
+    malformed = run('-o', prior.name, 'bad-member.o')
+    assert malformed.returncode == 1 and b"error: bad-member.o: truncated ELF header" in malformed.stderr, malformed
+    assert b"note: while creating archive 'out.a'" in malformed.stderr
+    assert prior.read_bytes() == old and not list(env.scope.glob('.ycxx-archive-*'))
+
+
 def command_line(env):
+    watch_args = ['--watch', '--no-daemon', '-fsyntax-only', 'syntax.cpp']
+    status, watch = terminal(env, watch_args)
+    assert status == 2 and b"\x1b[1;31merror\x1b[0m: '--watch' needs the daemon" in watch, watch
+    assert b"\x1b[1;32mhelp\x1b[0m: remove '--no-daemon'" in watch, watch
+    status, no_color = terminal(env, ['-fno-color-diagnostics', *watch_args])
+    assert status == 2 and b"help: remove '--no-daemon'" in no_color and b'\x1b' not in no_color, no_color
+    status, plain = terminal(env, ['-fdiagnostics-plain-output', *watch_args])
+    assert status == 2 and plain == no_color.splitlines(keepends=True)[0], plain
+    assert terminal(env, ['-o', '-fno-color-diagnostics', *watch_args]) == (2, watch)
+
     def compile_file(path, *flags, status=1):
         args = ['-ffreestanding', '-fsyntax-only', *flags, path]
         cold = env.cxx(args, env.scope, env.cold)
@@ -168,6 +243,73 @@ def class_semicolon_trace(env):
         records = [json.loads(line) for line in stderr.splitlines()]
         [final] = [record for record in records if 'exit_status' in record]
         assert status == 0 and final == {'exit_status': 0, 'diagnostics': ''}, final
+
+
+def driver_invocations(env):
+    scope = env.scope
+    (scope / 'driver.cpp').write_text('int main() { return 0; }\n')
+    target = '--target=x86_64-pc-linux-gnu'
+
+    def rejected(*args):
+        cold = env.cxx([target, *args], scope, env.cold)
+        resident = env.cxx([target, *args], scope, env.daemon)
+        assert cold == resident and cold[0] == 1 and not cold[1], (args, cold, resident)
+        return cold[2]
+
+    for flags, message in (
+        (('-MF', 'deps.d'), b"'-MF' requires '-MD'"),
+        (('-MTdecorated',), b"'-MT' requires '-MD'"),
+        (('-MFdeps.d', '-MT', 'decorated'), b"'-MF' and '-MT' require '-MD'"),
+    ):
+        report = rejected('-fsyntax-only', *flags, 'driver.cpp')
+        assert report.startswith(b'ycxx: error: ' + message + b'\n'), report
+        assert b"help: generate dependencies by compiling one source with '-c -MD'" in report, report
+    assert not (scope / 'deps.d').exists()
+    report = rejected('-E', '-MD', '-MF', 'deps.d', 'driver.cpp')
+    assert report.startswith(b"ycxx: error: '-MD' requires an object-producing '-c' invocation\n"), report
+    assert b"help: compile a source with '-c'" in report and b'remove the dependency-file options' in report, report
+    report = rejected('-fsyntax-only', 'driver.cpp', '-o')
+    assert b"argument to '-o' is missing\nhelp: supply the output file path" in report, report
+    report = rejected('-dynamiclib', 'driver.cpp')
+    assert b"'-dynamiclib' requires an arm64 Darwin link" in report, report
+    assert b"note: this invocation targets 'x86_64-pc-linux-gnu'" in report and b'help:' in report, report
+    report = rejected('--target=arm64-apple-darwin', '-dynamiclib', 'driver.cpp')
+    assert report.startswith(b"ycxx: error: '-dynamiclib' requires '-nostdlib'\n"), report
+    report = rejected('--target=arm64-apple-darwin', '-dynamiclib', '-nostdlib', '-fno-pic', 'driver.cpp')
+    assert report.startswith(b"ycxx: error: '-dynamiclib' source compilation requires '-fPIC' or '-fpic'\n"), report
+    report = rejected('--target=invalid-triple', '-fsyntax-only', 'driver.cpp')
+    assert b"unsupported target 'invalid-triple'\nhelp:" in report and b'arm64-apple-darwin' in report, report
+
+    flags = (target, '-fsyntax-only', '-fcheck-policy', 'driver.cpp')
+    headline = b"ycxx: error: unsupported option '-fcheck-policy'\n"
+    help_text = b"use '-fcheck-policies' to enable YCXX policy checks"
+    text = headline + b'help: ' + help_text + b'\n'
+    assert rejected(*flags[1:], '-also-unknown') == text
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
+    assert terminal(env, [*flags, '-fdiagnostics-color=never']) == (1, text)
+    assert terminal(env, [*flags, '-fdiagnostics-plain-output']) == (1, headline)
+    # The last token is the name requested by '-o', even on an already rejected invocation.
+    status, color_operand = terminal(env, [*flags, '-o', '-fdiagnostics-color=never'])
+    assert status == 1 and color_operand == colored, color_operand
+    (scope / 'flags.rsp').write_text('-fcheck-policy -fdiagnostics-plain-output')
+    assert rejected('-fsyntax-only', '@flags.rsp', 'driver.cpp') == headline
+
+    for mode in (env.cold, env.daemon):
+        status, stdout, stderr = env.cxx(['--trace-engine=json', *flags, '-o', '-dumpmachine'], scope, mode)
+        assert status == 1 and not stdout, (status, stdout, stderr)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [event] = [record for record in records if record.get('kind') == 'Invocation']
+        assert event['outcome'] == 'failed' and event['errors'] == text.decode() and 'span' not in event, event
+        [result] = [record for record in records if 'exit_status' in record]
+        assert result == {'exit_status': 1, 'diagnostics': text.decode()}, result
+        assert records[-1]['summary']['executed'] == 0, records[-1]
+
+    accepted = env.cxx([target, '-fsyntax-only', '-fcheck-policies', 'driver.cpp'], scope, env.cold)
+    assert accepted == (0, b'', b''), accepted
+    accepted = env.cxx([target, '-c', '-MD', '-MF', 'deps.d', '-o', 'driver.o', 'driver.cpp'], scope, env.cold)
+    assert accepted == (0, b'', b'') and (scope / 'driver.o').is_file(), accepted
+    assert 'driver.cpp' in (scope / 'deps.d').read_text()
 
 
 def instantiation_paths(env):
@@ -295,28 +437,202 @@ def editor_multicharacter_literal(env):
 def policy_budget(env):
     scope = env.scope.resolve()
     unit = scope / 'budget.cpp'
-    unit.write_text(POLICY_BUDGET)
     flags = ['-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
-    status, output = terminal(env, ['-fsyntax-only', *flags, unit.name])
-    assert status == 1 and b'\x1b[1;31merror' in output and b'up to 2 times' in output, output
-    assert b'\x1b[1;36mnote' in output and b'\x1b[1;32mhelp' in output, output
 
     (scope / 'compile_commands.json').write_text(json.dumps([{
         'directory': str(scope), 'file': unit.name,
         'arguments': ['c++', *flags, '-c', unit.name, '-o', 'budget.o'],
     }]))
+    for source, headline, location, evidence, help_text in (
+        (POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10',
+         ('8 |   return send(n);', 'budget.cpp:7:3: note: this call may use the effect up to 1 time'),
+         'reduce the effect uses along the path'),
+        (POLICY_BUDGET_LOOP, 'cannot establish a finite usage bound', 'budget.cpp:7:19',
+         ('7 |   while (n-- > 0) send(n);',),
+         'bound the number of effect uses on each path, including calls in loops'),
+    ):
+        unit.write_text(source)
+        args = ['--trace-engine=json', '-fsyntax-only', *flags, unit.name]
+        reports = []
+        for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+            status, _, stderr = env.cxx(args, scope, mode)
+            assert status == 1, stderr
+            [origin] = [event for event in map(json.loads, stderr.splitlines())
+                        if event.get('kind') == 'Build' and event.get('errors')]
+            assert origin['outcome'] == outcome, origin
+            reports.append(origin['errors'])
+        report = reports[0]
+        assert all(result == report for result in reports), reports
+        assert report.startswith(f'{location}: error: contract allows at most 1 use') and headline in report, report
+        assert all(detail in report for detail in evidence) and '^~~~~~~' in report, report
+        assert 'budget.cpp:6:3: note: the limit comes from this effect contract' in report, report
+        assert f'help: {help_text}' in report and '\x1b' not in report, report
+        status, output = terminal(env, ['-fsyntax-only', *flags, unit.name])
+        assert status == 1 and b'\x1b[1;31merror' in output and b'\x1b[1;31m^~~~~~~' in output, output
+        assert b'\x1b[1;36mnote' in output and b'\x1b[1;32mhelp' in output, output
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', output).decode() == report, (output, report)
+
+    unit.write_text(POLICY_BUDGET)
     editor = Editor(env, scope)
+
+    def diagnostics(version):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             f'structured diagnostics for the effect budget at version {version}')
+        return report['params']['diagnostics']
+
     editor.open(unit, POLICY_BUDGET)
-    report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
-                         m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
-                         'structured diagnostics for the effect budget')
-    [diagnostic] = report['params']['diagnostics']
+    [diagnostic] = diagnostics(1)
     assert diagnostic['code'] == 'policy.effect_budget', diagnostic
     assert 'at most 1 use' in diagnostic['message'] and 'up to 2 times' in diagnostic['message'], diagnostic
     assert diagnostic['range'] == {'start': {'line': 7, 'character': 9}, 'end': {'line': 7, 'character': 16}}, diagnostic
     assert [note['location']['range']['start']['line'] for note in diagnostic['relatedInformation']] == [5, 6], diagnostic
-    editor.change(unit, POLICY_BUDGET.replace('  send(n);\n', ''), 2)
-    assert editor.diagnostics(unit, 2, 'effect budget after removing the extra call') == []
+    editor.change(unit, POLICY_BUDGET_LOOP, 2)
+    [unbounded] = diagnostics(2)
+    assert unbounded['code'] == 'policy.effect_budget', unbounded
+    assert 'cannot establish a finite usage bound' in unbounded['message'], unbounded
+    assert unbounded['range'] == {'start': {'line': 6, 'character': 18}, 'end': {'line': 6, 'character': 25}}, unbounded
+    [contract] = unbounded['relatedInformation']
+    assert contract['location']['range']['start'] == {'line': 5, 'character': 2}, contract
+    editor.change(unit, POLICY_BUDGET.replace('  send(n);\n', ''), 3)
+    assert diagnostics(3) == []
+    assert editor.finish() == 0
+
+
+def policy_ownership_control(env):
+    scope = env.scope.resolve()
+    unit = scope / 'ownership-control.cpp'
+    arguments = ['-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS, unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *arguments],
+    }]))
+    editor = Editor(env, scope)
+
+    def diagnostics(version):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             f'ownership control-flow diagnostic at version {version}')
+        return report['params']['diagnostics']
+
+    owner = "affine resource 'p' may still be live when verification stops"
+
+    def editor_report(version, text, headline, shift=0):
+        [finding] = diagnostics(version)
+        assert finding['code'] == 'policy.ownership' and headline in finding['message'], finding
+        assert finding['range'] == {
+            'start': {'line': 4 + shift, 'character': 2},
+            'end': {'line': 4 + shift, 'character': 2 + len(text)},
+        }, finding
+        [note] = finding['relatedInformation']
+        assert note['message'] == owner and note['location']['uri'] == unit.as_uri(), note
+        assert note['location']['range']['start']['line'] == 3 + shift, note
+
+    for version, (text, construct, statement) in enumerate(OWNERSHIP_CONTROL_CASES, 1):
+        source = ownership_control_source(statement)
+        unit.write_text(source)
+        headline = f'ownership checking cannot verify resource lifetimes across {construct}'
+        status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
+        assert status == 1, stderr
+        [build] = [event for event in map(json.loads, stderr.splitlines())
+                   if event.get('kind') == 'Build' and event.get('errors')]
+        report = build['errors']
+        marker = '^' + '~' * (len(text) - 1)
+        assert f'ownership-control.cpp:5:3: error: {headline}' in report, report
+        assert f'|   {marker}\n' in report and owner in report and 'help: ' in report, report
+        assert '\x1b' not in report, report
+        status, colored = terminal(env, arguments)
+        assert status == 1 and f'\x1b[1;31m{marker}'.encode() in colored, colored
+        assert b'\x1b[1;36mnote' in colored and b'\x1b[1;32mhelp' in colored, colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+
+        if version == 1:
+            editor.open(unit, source)
+        else:
+            editor.change(unit, source, version)
+        editor_report(version, text, headline)
+
+    # A layout-only edit moves both ranges without changing the finding.
+    editor.change(unit, '\n' + source, version + 1)
+    editor_report(version + 1, text, headline, shift=1)
+    cleared = version + 2
+    editor.change(unit, ownership_control_source('if (n) inspect(p);'), cleared)
+    assert diagnostics(cleared) == []
+    assert editor.finish() == 0
+
+    spent = ownership_control_source(OWNERSHIP_CONTROL_CASES[0][2]).replace('  inspect(p);\n', '')
+    spent = spent.replace('  auto p = issue();\n', '  auto p = issue();\n  redeem(static_cast<Permit&&>(p));\n')
+    with_live = spent.replace('  switch (n)', '  auto q = issue();\n  switch (n)')
+    for source, expected_owner in ((spent, b''), (with_live, owner.replace("'p'", "'q'").encode())):
+        unit.write_text(source)
+        status, _, report = env.cxx(arguments, scope, env.cold)
+        assert status == 1 and b"across a 'switch' statement" in report, report
+        assert b"affine resource 'p'" not in report, report
+        if expected_owner:
+            assert b'ownership-control.cpp:6:' in report and expected_owner in report, report
+        else:
+            assert b'note:' not in report, report
+
+
+def policy_budget_missing_limit(env):
+    scope = env.scope.resolve()
+    unit = scope / 'missing-limit.cpp'
+    header = scope / 'uncapped.hpp'
+    declaration = '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+struct Send;
+using One = fx::set<fx::at_most<Send, 1>>;
+using Unbounded = fx::set<Send>;
+[[=fx::trusted_contract<Unbounded>{}]] int send(int) noexcept;
+'''
+    body = '''\
+#include "uncapped.hpp"
+[[=fx::contract<One>{}]] int run(int n) noexcept {
+  return send(n);
+}
+'''
+    unit.write_text(body)
+    flags = ['-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name,
+        'arguments': ['c++', *flags, '-c', unit.name, '-o', 'missing-limit.o'],
+    }]))
+    header_line = declaration.count('\n')
+    for blank_lines in (0, 2):
+        header.write_text('\n' * blank_lines + declaration)
+        args = ['--trace-engine=json', '-fsyntax-only', *flags, unit.name]
+        details = []
+        for mode in (env.cold, env.daemon):
+            status, _, stderr = env.cxx(args, scope, mode)
+            assert status == 1, stderr
+            [origin] = [event for event in map(json.loads, stderr.splitlines())
+                        if event.get('kind') == 'Build' and event.get('errors')]
+            details.append(origin['errors'])
+        cold, resident = details
+        assert cold == resident, details
+        assert 'missing-limit.cpp:3:10: error:' in cold and '^~~~~~~' in cold, cold
+        assert f'uncapped.hpp:{header_line + blank_lines}:3: note:' in cold, cold
+        assert '\x1b' not in cold, cold
+
+    editor = Editor(env, scope)
+    editor.open(header, declaration)
+    editor.open(unit, body)
+
+    def diagnostic(version, callee_line):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             'effect budget diagnostic with a related callee contract')
+        [finding] = report['params']['diagnostics']
+        assert finding['code'] == 'policy.effect_budget' and "'send' declares no limit" in finding['message'], finding
+        assert finding['range'] == {'start': {'line': 2, 'character': 9}, 'end': {'line': 2, 'character': 16}}, finding
+        caller, callee = [note['location'] for note in finding['relatedInformation']]
+        assert caller['uri'] == unit.as_uri() and caller['range']['start'] == {'line': 1, 'character': 2}, caller
+        assert callee['uri'] == header.as_uri() and callee['range']['start'] == {'line': callee_line, 'character': 2}, callee
+
+    diagnostic(1, header_line - 1)
+    editor.change(header, '\n\n' + declaration, 2)
+    editor.change(unit, body + '\n', 2)
+    diagnostic(2, header_line + 1)
     assert editor.finish() == 0
 
 
@@ -406,6 +722,54 @@ def editor_quick_fix(env):
     assert editor.finish() == 0
 
 
+def editor_policy_composition(env):
+    scope = env.scope.resolve()
+    unit = scope / 'composition.cpp'
+    header = scope / 'ticket.hpp'
+    declaration = ('#pragma once\n#include <ycxx/ownership.hpp>\nnamespace own = ycxx::ownership;\n'
+                   'struct Ticket {};\nusing TicketRules = own::policy<own::linear<Ticket>>;\n')
+    source = ('#include "ticket.hpp"\n'
+              'using ActiveRules = own::use_policy<TicketRules, own::affine<Ticket>>;\n')
+    header.write_text(declaration)
+    unit.write_text(source)
+    include = Path(__file__).resolve().parents[2] / 'packages' / 'ycxx-policies' / 'include'
+    flags = ['-fcheck-policies', '-I', str(include)]
+    status, report = terminal(env, ['-fsyntax-only', *flags, unit.name])
+    assert status == 1 and b'\x1b[1;31merror' in report and b'declared affine and linear' in report, report
+    assert b'ticket.hpp:5:1: \x1b[1;36mnote' in report and b'\x1b[1;32mhelp' in report, report
+
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name,
+        'arguments': ['c++', *flags, '-c', unit.name, '-o', 'composition.o'],
+    }]))
+    editor = Editor(env, scope)
+    editor.open(header, declaration)
+    editor.open(unit, source)
+
+    def token_range(line):
+        return {'start': {'line': line, 'character': 0}, 'end': {'line': line, 'character': 5}}
+
+    def check_report(version, primary, earlier):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             'policy composition and the preceding declaration')
+        [diagnostic] = report['params']['diagnostics']
+        assert diagnostic['code'] == 'policy.ownership_conflict', diagnostic
+        assert diagnostic['range'] == token_range(primary), diagnostic
+        assert 'activate only one ownership mode' in diagnostic['message'], diagnostic
+        [note] = diagnostic['relatedInformation']
+        assert note['location'] == {'uri': header.as_uri(), 'range': token_range(earlier)}, note
+        assert 'a linear owner must be consumed' in note['message'], note
+
+    check_report(1, 1, 4)
+    editor.change(header, '\n' + declaration, 2)
+    editor.change(unit, '\n' + source, 2)
+    check_report(2, 2, 5)
+    editor.change(unit, source.replace('own::affine<Ticket>', 'own::linear<Ticket>'), 3)
+    assert editor.diagnostics(unit, 3, 'agreeing ownership declarations') == []
+    assert editor.finish() == 0
+
+
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
@@ -417,11 +781,16 @@ def main():
         else:
             command_line(env)
             class_semicolon_trace(env)
+            driver_invocations(env)
+            archive_invocation(env)
             editor_snapshot(env)
             instantiation_paths(env)
             editor_quick_fix(env)
+            editor_policy_composition(env)
             policy_budget(env)
+            policy_ownership_control(env)
             editor_multicharacter_literal(env)
+            policy_budget_missing_limit(env)
     finally:
         env.close()
 

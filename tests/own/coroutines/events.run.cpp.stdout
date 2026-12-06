@@ -1,0 +1,57 @@
+--- run to completion
+Arg1()
+Arg21(move)
+promise(Arg&21,int)
+get_return_object
+Gro()
+initial_suspend
+init.ready
+init.suspend
+Ret(Gro)
+~Gro
+~Gro
+~Arg1
+ramp returned
+init.resume
+Local1()
+body a=21 k=2
+Local2()
+mid.ready
+mid.suspend
+after resume 1
+mid.resume
+~Local2
+Local3()
+return_void
+~Local3
+~Local1
+final_suspend
+final.ready
+final.suspend
+after resume 2 done=1
+~promise
+~Arg21
+--- destroy at mid
+Arg1()
+Arg21(move)
+promise(Arg&21,int)
+get_return_object
+Gro()
+initial_suspend
+init.ready
+init.suspend
+Ret(Gro)
+~Gro
+~Gro
+~Arg1
+init.resume
+Local1()
+body a=21 k=2
+Local2()
+mid.ready
+mid.suspend
+destroying
+~Local2
+~Local1
+~promise
+~Arg21

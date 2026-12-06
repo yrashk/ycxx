@@ -147,8 +147,9 @@ enum class Diag : std::uint32_t {
   bound_not_constant [[=message{Severity::error, "an array bound must be a positive integral constant expression"}]],
   invalid_array_element [[=message{Severity::error, "an array element cannot have type '{0:t}'"}]],
   bit_field_width [[=message{Severity::error, "a bit-field width must be an integral constant expression between 1 and 255"}]],
-  bit_field_excess_width [[=message{Severity::warning, "width of '{0:n}::{1:n}' exceeds its type"}]],
+  bit_field_excess_width [[=message{Severity::warning, "width of '{0:n}::{1:n}' exceeds its type: {2} bits requested, the type has {3} bits"}]],
   bit_field_truncated_width [[=message{Severity::warning, "width of bit-field '{0:n}' ({1} bits) exceeds its type and is truncated to {2} bits", lex::Warning::bit_field_width}]],
+  bit_field_width_help [[=message{Severity::error, "use a width of {0} bits or less, or choose a type that can store the intended values"}]],
   bit_field_declaration [[=message{Severity::error, "only unqualified integer bit-fields in ordinary records are supported"}]],
   bit_field_initializer [[=message{Severity::error, "a default member initializer on a bit-field is not supported yet"}]],
   unnamed_bit_field_width [[=message{Severity::error, "an unnamed bit-field width must be an integral constant expression between 0 and 255"}]],
@@ -356,6 +357,7 @@ enum class Diag : std::uint32_t {
   bind_to_lvalue [[=message{Severity::error, "an rvalue reference to '{0:t}' cannot bind to an lvalue"}]],
   bind_to_rvalue [[=message{Severity::error, "a non-const lvalue reference to '{0:t}' cannot bind to a temporary"}]],
   reference_member_temporary [[=message{Severity::error, "a reference member cannot bind to a temporary in a constructor"}]],
+  return_reference_temporary [[=message{Severity::error, "a returned reference cannot bind to a temporary expression"}]],
   bind_drops_qualifiers [[=message{Severity::error, "binding a reference to '{1:t}' to a value of type '{0:t}' drops qualifiers"}]],
   overload_address [[=message{Severity::error, "the address of the overloaded function '{0:n}' needs a target type"}]],
   immediate_address [[=message{Severity::error, "the address of immediate function '{0:n}' is outside an immediate invocation or context"}]],
@@ -364,6 +366,8 @@ enum class Diag : std::uint32_t {
   ambiguous_name [[=message{Severity::error, "reference to '{0:n}' is ambiguous"}]],
   no_namespace_member [[=message{Severity::error, "no member named '{0:n}' in the namespace"}]],
   no_friend_match [[=message{Severity::error, "friend declaration of '{0:n}' matches no earlier declaration"}]],
+  friend_template_exception_specification [[=message{Severity::error, "friend declaration of '{0:n}' has a different exception specification"}]],
+  inline_friend_requires_prior [[=message{Severity::error, "an inline friend declaration of '{0:n}' requires a prior inline declaration or a definition"}]],
   not_a_namespace [[=message{Severity::error, "'{0:n}' is not a namespace or class"}]],
   static_outside_class [[=message{Severity::error, "'static' can only be specified inside the class definition"}]],
   static_constructor [[=message{Severity::error, "a constructor cannot be 'static'"}]],
@@ -477,21 +481,39 @@ enum class Diag : std::uint32_t {
   builtin_unsupported [[=message{Severity::error, "built-in function '{0:n}' is not supported yet"}]],
   builtin_addressof_pack [[=message{Severity::error, "'__builtin_addressof' cannot use a pack expansion in GCC compatibility mode"}]],
   builtin_nan_string [[=message{Severity::error, "the argument of __builtin_nan must be a string literal spelling an integer"}]],
-  builtin_overflow_operand [[=message{Severity::error, "checked integer builtin requires an argument of type '{0:t}', got '{1:t}'"}]],
-  builtin_overflow_unsigned_operand [[=message{Severity::error, "checked unsigned integer builtin requires a standard unsigned integer operand up to 64 bits, got '{0:t}'"}]],
-  builtin_overflow_unsigned_result [[=message{Severity::error, "checked integer builtin requires a pointer to a writable standard unsigned integer up to 64 bits, got '{0:t}'"}]],
+  builtin_overflow_operand [[=message{Severity::error, "checked integer builtin requires an operand of integral or unscoped enumeration type up to 64 bits, got '{0:t}'"}]],
+  builtin_overflow_result [[=message{Severity::error, "checked integer builtin requires a pointer to a writable integer up to 64 bits other than 'bool', got '{0:t}'"}]],
   builtin_bit_unsigned_operand [[=message{Severity::error, "this GNU bit operation requires an unsigned integer operand but got '{0:t}'"}]],
   builtin_clear_padding_layout [[=message{Severity::error, "'__builtin_clear_padding' of '{0:t}' is not supported yet"}]],
   builtin_clear_padding_operand [[=message{Severity::error, "'__builtin_clear_padding' needs a pointer to a complete, non-const, trivially copyable type, not '{0:t}'"}]],
   builtin_coro_promise_constant [[=message{Severity::error, "'__builtin_coro_promise' needs a constant alignment and a constant direction"}]],
   builtin_coro_promise_alignment [[=message{Severity::error, "'__builtin_coro_promise' needs an alignment that is a power of two"}]],
+  coroutine_in_handler [[=message{Severity::error, "'{0:k}' cannot appear in an exception handler"}]],
+  coroutine_unevaluated [[=message{Severity::error, "'{0:k}' cannot appear in an unevaluated operand"}]],
+  coroutine_outside_function [[=message{Severity::error, "'{0:k}' can appear only in a function body"}]],
+  coroutine_static_init [[=message{Severity::error, "'co_await' cannot appear in the initializer of a static or thread-local variable"}]],
+  coroutine_variadic [[=message{Severity::error, "a coroutine cannot have a parameter list that ends in an ellipsis"}]],
+  coroutine_constexpr [[=message{Severity::error, "a '{0:k}' function cannot be a coroutine"}]],
+  coroutine_special [[=message{Severity::error, "a constructor or destructor cannot be a coroutine"}]],
+  coroutine_main [[=message{Severity::error, "'main' cannot be a coroutine"}]],
+  coroutine_deduced [[=message{Severity::error, "a function with a deduced return type cannot be a coroutine"}]],
+  coroutine_return [[=message{Severity::error, "a coroutine cannot contain a return statement; use 'co_return'"}]],
+  coroutine_traits_missing [[=message{Severity::error, "'std::coroutine_traits' is not declared; include <coroutine>"}]],
+  coroutine_promise_missing [[=message{Severity::error, "'std::coroutine_traits<{0:t}, ...>' has no member type 'promise_type'"}]],
+  coroutine_promise_not_class [[=message{Severity::error, "the promise type '{0:t}' is not a class type"}]],
+  coroutine_handle_missing [[=message{Severity::error, "'std::coroutine_handle' is not declared; include <coroutine>"}]],
+  coroutine_await_suspend [[=message{Severity::error, "'await_suspend' returns '{0:t}', not void, bool or a 'std::coroutine_handle'"}]],
+  coroutine_return_both [[=message{Severity::error, "the promise type '{0:t}' declares both 'return_value' and 'return_void'"}]],
+  coroutine_final_throwing [[=message{Severity::error, "'co_await promise.final_suspend()' must not be potentially-throwing"}]],
+  coroutine_deallocation [[=message{Severity::error, "the promise type '{0:t}' has no usual deallocation function"}]],
   builtin_bit_signed_operand [[=message{Severity::error, "this GNU bit operation requires a signed integer operand but got '{0:t}'"}]],
   builtin_fp_classify_operand [[=message{Severity::error, "floating-point classification requires an operand of floating-point type but got '{0:t}'"}]],
   builtin_fp_compare_operands [[=message{Severity::error, "floating-point comparison requires an operand of floating-point type but got '{0:t}' and '{1:t}'"}]],
   builtin_allocation_not_replaceable [[=message{Severity::error, "call to '{0:n}' does not select a replaceable global allocation function"}]],
   builtin_bit_fallback [[=message{Severity::error, "the fallback argument of a GNU bit count requires an 'int' after integral promotion but got '{0:t}'"}]],
   builtin_atomic_target [[=message{Severity::error, "GNU atomics are not supported on this target"}]],
-  builtin_atomic_pointer [[=message{Severity::error, "this GNU atomic requires a pointer to a naturally aligned integer or enumeration of a width this target supports"}]],
+  builtin_atomic_pointer [[=message{Severity::error, "this GNU atomic requires a pointer to a naturally aligned integer, enumeration or pointer of a native width"}]],
+  builtin_atomic_pointer_bitwise [[=message{Severity::error, "this GNU atomic bitwise operation requires an integer or enumeration object, got '{0:t}'"}]],
   builtin_atomic_const [[=message{Severity::error, "this GNU atomic requires a writable object"}]],
   builtin_atomic_expected [[=message{Severity::error, "compare-exchange requires an expected pointer to unqualified '{0:t}'"}]],
   builtin_atomic_order [[=message{Severity::error, "invalid GNU atomic memory order for this operation"}]],
@@ -587,6 +609,10 @@ enum class Diag : std::uint32_t {
   instantiated_here [[=message{Severity::error, "instantiation of '{0:n}' required here"}]],
   instantiation_sites_omitted [[=message{Severity::error, "{0} intermediate instantiation sites omitted"}]],
   constant_failure_location [[=message{Severity::error, "constant evaluation failed here"}]],
+
+  // [dcl.attr.unused]
+  unused_label [[=message{Severity::warning, "unused label '{0:n}'", lex::Warning::unused_label}]],
+  unused_local [[=message{Severity::warning, "unused variable '{0:n}'", lex::Warning::unused_variable}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
@@ -597,6 +623,8 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
+    case Diag::bit_field_excess_width:
+    case Diag::bit_field_truncated_width: return {"sema.bit_field_excess_width", "class.bit"};
     case Diag::expected_token:
       if (insertion) return {"syntax.missing_class_semicolon", "dcl.pre"};
       break;
@@ -649,6 +677,13 @@ constexpr message message_of(Diag d) {
     if (d == [:e:]) m = std::meta::extract<message>(std::meta::annotations_of_with_type(e, ^^message)[0]);
   }
   return m;
+}
+
+inline bool no_errors(std::span<const engine::Diagnostic> diagnostics) {
+  return std::ranges::none_of(diagnostics, [](const engine::Diagnostic& d) {
+    const auto kind = sema_diag_of(d.id);
+    return !kind || message_of(*kind).severity == Severity::error;
+  });
 }
 
 // Whether a diagnostic is a limit of ycxx's rather than of the program: something not supported

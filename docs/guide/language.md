@@ -27,6 +27,12 @@ On macOS, comparisons and conditional expressions involving object pointers and 
 combine the pointee qualifiers. One with an unscoped enumeration and an integer promotes the
 enumeration. [#1833](https://github.com/yrashk/ycxx/issues/1833)
 
+The C++23 optional `std::float32_t` and `std::float64_t` types are available in spec and GCC
+compatibility modes. Include `<stdfloat>` for the aliases, or use `f32` and `f64` literals. These
+types work in constant expressions, arithmetic, explicit conversions and ordinary function calls.
+Their formats are binary32 and binary64. Each has its own type identity for overload resolution.
+[#351](https://github.com/yrashk/ycxx/issues/351)
+
 ## Statements
 
 On macOS, statements include:
@@ -47,6 +53,9 @@ The facts in this section apply on macOS.
 ### Functions and default arguments
 
 Functions support default arguments, recursion, operator overloading and calls through pointers.
+
+An out-of-class definition of an ordinary member function can add defaults. Calls after
+that definition see the added defaults together with the ones declared in the class.
 
 Default arguments that depend on template parameters are instantiated only when a call uses
 them. This holds for function templates, member function templates, and members and
@@ -321,8 +330,7 @@ Programs can use:
 - the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …);
 - the `__builtin_coro_*` built-ins of `<coroutine>`: a `std::coroutine_handle` resumes, destroys
   and reads the promise of a coroutine that GCC or Clang compiled, and `std::noop_coroutine()`
-  works. ycxx does not compile coroutines themselves yet
-  ([#318](https://github.com/yrashk/ycxx/issues/318)).
+  works.
 
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
 for references, scalars, enumerations, and bounded arrays of destructible types. They give false
@@ -440,6 +448,7 @@ Lambdas in function bodies support:
 - conversion to a pointer to function;
 - generic lambdas (`auto` parameters);
 - template lambdas (`[]<class T>`, `[]<class... U>(U... xs)`);
+- front-attribute syntax before the parameter list, including after a template-head requires-clause;
 - closures passed to and called from function templates.
 
 Closure types get Clang's names ([#1856](https://github.com/yrashk/ycxx/issues/1856)). An
@@ -466,6 +475,21 @@ Programs can use:
 - lambdas in `decltype` and other unevaluated operands of alias-declarations, alias templates,
   member aliases of class templates and function declarators, except a function template's
   ([#1269](https://github.com/yrashk/ycxx/issues/1269)).
+
+## Coroutines
+
+Programs can write coroutines ([#318](https://github.com/yrashk/ycxx/issues/318)) as
+non-template functions and member functions, with:
+
+- `co_await` and `co_return`;
+- `await_suspend` returning `void`, `bool` or a `coroutine_handle`, the last a guaranteed tail
+  call, so symmetric transfer runs in constant stack;
+- the global `operator new` and `operator delete` for the frame;
+- frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
+
+Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates; a
+promise's own `operator new` ([#293](https://github.com/yrashk/ycxx/issues/293)); exceptions
+inside a coroutine, which terminate for now.
 
 ## Casts and conversions
 
@@ -619,6 +643,13 @@ A `constexpr` variable without an initializer is accepted when its class type is
 const-default-constructible, and its value is usable in constant expressions.
 [#1825](https://github.com/yrashk/ycxx/issues/1825)
 
+### Name-independent variables
+
+Automatic variables named `_` can be declared more than once in the same block. Each
+declaration runs its own initializer. After a second declaration, a reference or simple
+capture of `_` in that scope is ambiguous. An inner block can introduce its own binding.
+[#2290](https://github.com/yrashk/ycxx/issues/2290)
+
 ## Built-in functions
 
 The facts in this section apply on macOS unless they name another platform.
@@ -645,10 +676,12 @@ x86-64 and arm64 Linux. The level is a constant from 0 to 65535; GCC accepts a l
 
 ### Checked arithmetic
 
-The checked add and multiply builtins report overflow and store the converted signed `intmax_t`
-result during constant evaluation. In constant expressions and native code they also accept
-standard unsigned operands and a writable unsigned destination with widths up to 64 bits.
-[#1077](https://github.com/yrashk/ycxx/issues/1077) [#1636](https://github.com/yrashk/ycxx/issues/1636)
+The checked add, subtract and multiply builtins (`__builtin_add_overflow` and its siblings)
+take operands of any integer, character, `bool` or unscoped enumeration type and a writable
+integer destination other than `bool`, each up to 64 bits. They store the exact result
+converted to the destination's type and report whether that changed it, in constant
+expressions and native code.
+[#1077](https://github.com/yrashk/ycxx/issues/1077) [#1636](https://github.com/yrashk/ycxx/issues/1636) [#2597](https://github.com/yrashk/ycxx/issues/2597)
 
 ### Bit counting
 
@@ -732,7 +765,9 @@ including one the program replaces, at run time.
 ### Atomics
 
 The GNU `__atomic_*` built-ins libycxx's streams and locales use work on naturally aligned 1-,
-2-, 4- and 8-byte integers and enumerations. They cover:
+2-, 4- and 8-byte integers and enumerations, and on pointers. A pointer's add and subtract forms
+count bytes, as in GCC and Clang, and its AND, OR and XOR forms are refused, as in Clang
+([#2630](https://github.com/yrashk/ycxx/issues/2630)). They cover:
 
 - loads, stores and exchange;
 - compare-exchange;

@@ -27,7 +27,7 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 - Native throwing beyond the Linux `int` slice, typed and multiple handlers, cleanup during
   source-level unwinding, and unwind discovery in ycxx-linked programs.
   [#89](https://github.com/yrashk/ycxx/issues/89) · [#558](https://github.com/yrashk/ycxx/issues/558)
-- Optimization (`-O`) and the extended floating-point types (`std::float16_t`, …).
+- Optimization (`-O`) and the optional extended binary16, bfloat16, and binary128 floating-point types.
 - Automatic Linux CRT and library selection and general-purpose ELF object interoperability.
   [#390](https://github.com/yrashk/ycxx/issues/390)
 - Parity between the two native back ends. x86-64 Linux does not yet pass classes with
@@ -37,6 +37,9 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   full table is [#639](https://github.com/yrashk/ycxx/issues/639).
 
 ## In progress
+
+- OpenMP 6.1 for C++. Work starts with native CPU parallel loops and reductions. The next
+  milestone is `omp target` device offload. [#2720](https://github.com/yrashk/ycxx/issues/2720)
 
 - Compiler diagnostics across parsing, preprocessing, templates, constant evaluation and the
   driver. The rollout tracks representative reports and their regressions.
