@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 
+from policies_capability_rights import check_capability_rights
 from policies_variant_transfer import check_variant_transfer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "daemon"))
@@ -65,6 +66,8 @@ with tempfile.TemporaryDirectory(prefix="ycxx-variant-flow-") as tmp:
     trap_signals = (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP)
     for runtime_checks in (0, 1):
         check_variant_transfer([ycxx, "cxx", "--no-daemon", f"-DYCXX_POLICIES_RUNTIME_CHECKS={runtime_checks}"], include, root)
+        check_capability_rights([ycxx, "cxx", "--no-daemon", "--target=x86_64-linux-gnu", "-ffreestanding",
+                                 f"-DYCXX_POLICIES_RUNTIME_CHECKS={runtime_checks}"], include, root)
     check("chosen", source)
     capability = pathlib.Path(__file__).with_name("policies_variant_capability.cpp").read_text()
     check("capability", capability)

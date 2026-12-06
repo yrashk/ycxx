@@ -7,8 +7,16 @@ namespace ycxx::capabilities {
 using rights_mask = unsigned long long;
 using scope_id = unsigned long long;
 
+namespace detail {
+
+constexpr rights_mask missing_requested_rights(rights_mask granted, rights_mask required) noexcept {
+  return required & ~granted;
+}
+
+}  // namespace detail
+
 template<rights_mask Granted, rights_mask Required>
-concept grants = Required != 0 && (Granted & Required) == Required;
+concept grants = Required != 0 && detail::missing_requested_rights(Granted, Required) == 0;
 
 // The issuer defines the meaning of the scope identifiers and rights in its domain.
 template<class Issuer, rights_mask Granted>
