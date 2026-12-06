@@ -4244,3 +4244,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   a skipped sequence or a sequence that accidentally runs on every worker. Check barrier
   visibility and `nowait` progress independently of the implementation's choice of worker.
   - Learned on #2880.
+
+- **Count OpenMP taskloop tasks independently of worker identities.** Several logical tasks
+  can execute on the same worker. Use a firstprivate counter reset by each task, and verify
+  descendants immediately after the implicit taskgroup before a surrounding team join can
+  complete them.
+  - Learned on #2883.

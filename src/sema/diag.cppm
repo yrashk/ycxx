@@ -116,6 +116,8 @@ enum class Diag : std::uint32_t {
   openmp_flush_list [[=message{Severity::error, "expected a nonempty OpenMP flush list of named variables"}]],
   openmp_flush_extra_tokens [[=message{Severity::warning, "extra tokens at the end of '#pragma omp flush' are ignored"}]],
   openmp_task_clause [[=message{Severity::error, "expected shared, private, firstprivate, depend, literal if, or scalar final on an OpenMP task"}]],
+  openmp_taskloop_clause [[=message{Severity::error, "expected shared, private, firstprivate, or literal num_tasks on OpenMP taskloop"}]],
+  openmp_taskloop_loop [[=message{Severity::error, "expected an OpenMP taskloop with a declared int index and canonical unit step"}]],
   openmp_task_depend [[=message{Severity::error, "expected OpenMP task depend(in, out, or inout: automatic scalar list)"}]],
   openmp_task_body [[=message{Severity::error, "expected a structured statement after the OpenMP task directive"}]],
   openmp_task_capture [[=message{Severity::error, "an OpenMP task value capture requires a supported scalar type"}]],

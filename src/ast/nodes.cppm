@@ -656,6 +656,13 @@ struct OpenMpTaskyield {
   EntityId runtime;
 };
 
+struct OpenMpTaskloopBody {
+  Child loop;
+  Child body;
+  EntityId threads;
+  u32 requested_tasks;
+};
+
 struct OpenMpTaskgroup {
   Child body;
   EntityId enter;
@@ -967,7 +974,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait, OpenMpTaskgroup,
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
-                          OpenMpSections>;
+                          OpenMpSections, OpenMpTaskloopBody>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);
