@@ -500,13 +500,13 @@ def named_class_constraints(env):
         assert 'this specialization supplies Limit = 0' in report and '[temp.constr]' in report, report
         assert requirement in report, report
 
-    for execution in (env.cold, env.daemon):
+    for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
         status, out, traced = env.cxx(['--trace-engine=json', *flags], scope, execution)
         assert status == 1 and not out, (status, out, traced)
         events = [json.loads(line) for line in traced.splitlines()]
-        [front] = [e for e in events if e.get('kind') == 'TuFront' and e.get('error_here')]
+        [origin] = [e for e in events if e.get('kind') == kind and e.get('error_here')]
         [final] = [e for e in events if 'exit_status' in e]
-        assert front['errors'] == final['diagnostics'] == report, (front, final, report)
+        assert origin['outcome'] == outcome and origin['errors'] == final['diagnostics'] == report, (origin, final, report)
 
     status, colored = terminal(env, flags)
     assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
