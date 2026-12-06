@@ -3471,6 +3471,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     previewing a cold rule leaves the workspace build state empty.
   - Learned on #2706.
 
+- **A checked link can emit trace events after its diagnostics record.** Selecting the final
+  JSON line missed valid reports when parallel trace work finished later.
+  - Do: find the diagnostics record by its field and the origin by its failed `Link` event.
+    Compare both with plain stderr, including which object and evidence the report names.
+    The detail pane can wrap a demangled function name and the cause across lines. Check the
+    full cause across those lines and check the red label on the line naming the input object.
+  - Learned on #2717.
+
+- **A standalone policy guard has its own reporting surface.** Run the consuming program to
+  check its diagnostics. The compiler's editor or trace tests exercise a different phase.
+  - Do: compare piped text to the live terminal with ANSI and verify the termination behavior
+    for hosted reports, default traps, and disabled checks.
+  - Learned on #2728.
 - **Project trace regressions can wait for the diagnostic itself.** The compiler trace's
   completion sentence failed to synchronize the project-build browser in the generated-rule test.
   - Do: wait for the trace to open, navigate to the error origin and check the rule failure,
