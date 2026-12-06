@@ -28,7 +28,7 @@ basic.scope.scope-3	basic.scope.scope	6	source/basic.tex:1202	reject
 basic.scope.scope-4	basic.scope.scope	7	source/basic.tex:1240	accept	
 basic.scope.pdecl-1	basic.scope.pdecl	1	source/basic.tex:1273	accept	Place the compound statement in a function for syntax checking. The draft describes undefined behavior, so the test does not execute it.
 basic.scope.pdecl-2	basic.scope.pdecl	2	source/basic.tex:1288	accept	Place the declarations in block scope and check the array bound given in the draft.
-basic.scope.pdecl-3	basic.scope.pdecl	5	source/basic.tex:1316	accept	Put the enum in a nested block and check that its initializer finds the outer x.
+basic.scope.pdecl-3	basic.scope.pdecl	5	source/basic.tex:1316	accept	Check the initialized enumerator and the restored outer variable in nested block scope.
 basic.scope.pdecl-4	basic.scope.pdecl	6	source/basic.tex:1331	accept	
 basic.scope.pdecl-5	basic.scope.pdecl	12	source/basic.tex:1370	accept	
 basic.scope.block-1	basic.scope.block	1	source/basic.tex:1443	run	Run the statements in a function and check the values produced with the two scopes of i.
