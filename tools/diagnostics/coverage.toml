@@ -2,6 +2,10 @@ baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
     "src/lex/literal.cppm:547:13 catalog-use",
     "src/pipeline/policies.cppm:1099:45 policy-analysis-event",
+    "src/pipeline/policy_objects.cppm:180:28 error-result",
+    "src/pipeline/policy_objects.cppm:180:28 policy-object-metadata",
+    "src/pipeline/policy_objects.cppm:182:7 error-result",
+    "src/pipeline/policy_objects.cppm:182:7 policy-object-metadata",
 ]
 
 [[route]]
@@ -417,3 +421,95 @@ commit = "e422b8a1e49265a84b4eb060e95f402119122a0c"
 regression = "tests/daemon/trace_tui.py"
 assertion = """for text, construct, statement in OWNERSHIP_CONTROL_CASES:"""
 surfaces = ["interactive"]
+
+[[route]]
+name = "policy.link.missing_coverage"
+anchors = ["src/pipeline/policy_objects.cppm:180:28 error-result", "src/pipeline/policy_objects.cppm:180:28 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "1840b71219654160baf17260a55434491f0a3c31"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''unmarked_caller.name, "missing checked policy coverage"'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.incomplete_metadata"
+anchors = ["src/pipeline/policy_objects.cppm:182:7 error-result", "src/pipeline/policy_objects.cppm:182:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "1840b71219654160baf17260a55434491f0a3c31"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''incomplete.name, "incomplete checked policy metadata"'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.missing_definition"
+anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "1840b71219654160baf17260a55434491f0a3c31"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''"no supplied object provides an externally visible function definition",'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.multiple_definitions"
+anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "1840b71219654160baf17260a55434491f0a3c31"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"'{observer_object.name}' defines the symbol as strong",'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.weak_definition"
+anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route]]
+name = "policy.link.additional_definitions_omitted"
+anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/policy_objects.cppm:193:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route]]
+name = "policy.link.provider_without_guarantee"
+anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/policy_objects.cppm:200:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "1840b71219654160baf17260a55434491f0a3c31"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"'{covered_without_proof.name}' defines the symbol without a guarantee",'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.forwarded_provider_without_guarantee"
+anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/policy_objects.cppm:200:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "1840b71219654160baf17260a55434491f0a3c31"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"'{unchecked_leaf_object.name}' defines the symbol without a guarantee",'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.contract_mismatch"
+anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/policy_objects.cppm:200:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
+
+[[route.verification]]
+commit = "1840b71219654160baf17260a55434491f0a3c31"
+regression = "tests/unit/pipeline/policies_contracts.py"
+assertion = '''f"the checked signature or contract in '{stale_object.name}' differs",'''
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.detached_guarantee"
+anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/policy_objects.cppm:200:7 policy-object-metadata"]
+inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }

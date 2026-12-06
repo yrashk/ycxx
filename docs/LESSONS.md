@@ -3400,3 +3400,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: underline the construct and name a resource only when the known incoming state supports
     the note. Keep the diagnostic tied to verification of that construct.
   - Learned on #2634.
+
+- **A checked link can emit trace events after its diagnostics record.** Selecting the final
+  JSON line missed valid reports when parallel trace work finished later.
+  - Do: find the diagnostics record by its field and the origin by its failed `Link` event.
+    Compare both with plain stderr, including which object and evidence the report names.
+  - Learned on #2717.
