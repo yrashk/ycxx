@@ -191,6 +191,8 @@ int f(bool c) { const T& r = c ? static_cast<T&&>(T(1)) : static_cast<T&&>(T(2))
             ('agg-cond-elided', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; struct Outer { RefBox b; }; int f(bool c) { Outer o{ c ? T(1).v : T(2).v }; return o.b.r; }'),
             ('agg-cond-array', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox arr[2] = { { T(1).v }, { c ? T(2).v : T(3).v } }; return arr[0].r + arr[1].r; }'),
             ('agg-cond-ref', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { const RefBox& rr = RefBox{ c ? T(1).v : T(2).v }; return rr.r; }'),
+            ('agg-cond-direct-paren', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox rb(RefBox{ c ? T(1).v : T(2).v }); return rb.r; }'),
+            ('agg-cond-ctad-paren', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; template <class U> struct RefBoxT { const U& r; }; int f(bool c) { RefBoxT rb(RefBoxT<int>{ c ? T(1).v : T(2).v }); return rb.r; }'),
         ]:
             source(f'{stem}.cpp', snippet)
             compile(target, '-c', f'{stem}.cpp', '-o', f'{stem}.o', status=1,
@@ -199,6 +201,12 @@ int f(bool c) { const T& r = c ? static_cast<T&&>(T(1)) : static_cast<T&&>(T(2))
         for stem, snippet in [
             ('agg-static-global', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; RefBox g{ T(42).v };'),
             ('agg-static-local', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f() { static RefBox s{ T(42).v }; return s.r; }'),
+            ('agg-static-global-paren', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; RefBox g(RefBox{ T(42).v });'),
+            ('agg-static-local-paren', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f() { static RefBox s(RefBox{ T(42).v }); return s.r; }'),
+            ('agg-static-inline-copy', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; struct S { static inline RefBox g = RefBox{ T(42).v }; }; int f() { return S::g.r; }'),
+            ('agg-static-inline-auto', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; struct S { static inline auto g = RefBox{ T(42).v }; }; int f() { return S::g.r; }'),
+            ('agg-static-ool-paren', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; struct S { static RefBox g; }; RefBox S::g(RefBox{ T(42).v });'),
+            ('agg-static-vartmpl-paren', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; template <class U> RefBox g_var(RefBox{ U(42).v }); int f() { return g_var<T>.r; }'),
         ]:
             source(f'{stem}.cpp', snippet)
             compile(target, '-c', f'{stem}.cpp', '-o', f'{stem}.o', status=1,

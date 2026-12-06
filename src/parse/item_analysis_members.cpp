@@ -1705,7 +1705,8 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
         if (!inst_)
           p_->set_static_initializer(k_, ordinal, {ps_.index(), ps_.dependent_layout_arguments() != layout_arguments});
         at = e.begin;
-        init = s_.convert(e, d.type, at);
+        init = types.is_reference(d.type) ? s_.convert(e, d.type, at)
+                                          : s_.extended_aggregate(s_.convert(e, d.type, at));
       }
       if (!init.ok()) {
         declare_member(ConstId::none, {});
@@ -1867,7 +1868,9 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
     return true;
   }
   if (early) {
-    init = types.has_placeholder(d.type) ? *early : s_.convert(*early, d.type, early->begin);
+    init = types.has_placeholder(d.type) ? *early
+           : types.is_reference(d.type)  ? s_.convert(*early, d.type, early->begin)
+                                         : s_.extended_aggregate(s_.convert(*early, d.type, early->begin));
   } else if (has_init) {
     using Replay = Parser::TemplateArgumentReplay;
     const Parser::TemplateArgumentReplayScope replay(ps_, Replay::variable_initializer);
@@ -1879,7 +1882,8 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
     } else {
       ps_.bump();
       Ex x = ps_.assignment_expression();
-      init = s_.convert(x, d.type, x.begin);
+      init = types.is_reference(d.type) ? s_.convert(x, d.type, x.begin)
+                                        : s_.extended_aggregate(s_.convert(x, d.type, x.begin));
     }
   }
   if (has_init) p_->set_static_initializer(k_, ordinal, {ps_.index(), false});
@@ -2774,7 +2778,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       } else {
         const auto form = aggregate_fallback ? sema::Construction::direct_paren_aggregate
                                              : sema::Construction::direct;
-        init = s_.construct(d.type, std::move(args), open, ps_.pos(), form);
+        init = s_.extended_aggregate(s_.construct(d.type, std::move(args), open, ps_.pos(), form));
       }
     } else if (types.is_array(d.type)) {
       s_.diag(open, Diag::not_supported, Tk::l_paren);

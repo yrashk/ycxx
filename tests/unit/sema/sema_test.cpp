@@ -1000,6 +1000,67 @@ int call_arg_non_extending() {
   const auto mat = unwrap_materialize(unwrap_agg_field(arg0));
   check(mat && mat->extended == 0, "non-extending call argument keeps Materialize::extended == 0");
 
+  // Direct-init from braced aggregate prvalues ([dcl.init.general]/16.6.1, [class.temporary]/6.1)
+  // and in-class static inline copy-init extend reference-member temporaries, while genuine
+  // parenthesized aggregate initialization ([class.temporary]/6.11) does not.
+  Analysed direct(R"cpp(
+struct T {
+  int v;
+  T(int x) : v(x) {}
+  ~T() { v = -1; }
+};
+struct RefBox { const int& r; };
+template <class U> struct RefBoxT { const U& r; };
+struct P2 { int a; int b; };
+int direct_paren_prval() {
+  RefBox rb(RefBox{ T(42).v });
+  return rb.r;
+}
+int direct_paren_ctad() {
+  RefBoxT rb(RefBoxT<int>{ T(42).v });
+  return rb.r;
+}
+RefBox ns_direct_paren(RefBox{ T(42).v });
+struct StaticHolder {
+  static inline RefBox g = RefBox{ T(42).v };
+};
+int paren_agg_non_extending() {
+  P2 p(T(42).v, 1);
+  return p.a + p.b;
+}
+)cpp");
+  check(direct.pre.diags.empty() && direct.diags().empty(), "direct-init aggregate lifetime source analyzes cleanly");
+  auto unwrap_direct_mat = [&](ast::NodeId id) -> std::optional<ast::Materialize> {
+    while (true) {
+      if (direct.is<ast::Materialize>(id)) return direct.get<ast::Materialize>(id);
+      if (direct.is<ast::InitList>(id)) id = direct.children(direct.get<ast::InitList>(id).elems)[0].id;
+      else if (direct.is<ast::Member>(id)) id = direct.get<ast::Member>(id).object.id;
+      else if (direct.is<ast::ImplicitConversion>(id)) id = direct.get<ast::ImplicitConversion>(id).operand.id;
+      else if (direct.is<ast::Paren>(id)) id = direct.get<ast::Paren>(id).operand.id;
+      else return std::nullopt;
+    }
+  };
+  auto local_init_of = [&](ast::u32 top_index) -> ast::NodeId {
+    const auto body_stmts = direct.children(direct.get<ast::Compound>(direct.body(direct.its.top.at(top_index)).tree).stmts);
+    const auto decl = direct.get<ast::DeclStmt>(body_stmts[0].id);
+    return direct.get<ast::LocalVar>(direct.children(decl.decls)[0].id).init.id;
+  };
+  const auto direct_m = unwrap_direct_mat(local_init_of(4));
+  check(direct_m && direct_m->extended == 1, "local direct-init from braced aggregate prvalue marks Materialize extended");
+  const auto ctad_m = unwrap_direct_mat(local_init_of(5));
+  check(ctad_m && ctad_m->extended == 1, "local CTAD direct-init from braced aggregate prvalue marks Materialize extended");
+  const auto ns_decl = direct.get<ast::Declarator>(
+      direct.children(direct.get<ast::DeclGroup>(direct.item(direct.its.top.at(6)).tree).declarators)[0].id);
+  const auto ns_m = unwrap_direct_mat(ns_decl.init.id);
+  check(ns_m && ns_m->extended == 1, "namespace-scope direct-init from braced aggregate prvalue marks Materialize extended");
+  const auto holder_member = direct.its.items[direct.its.top.at(7)].members.at(0);
+  const auto static_decl = direct.get<ast::Declarator>(
+      direct.children(direct.get<ast::DeclGroup>(direct.item(holder_member).tree).declarators)[0].id);
+  const auto static_m = unwrap_direct_mat(static_decl.init.id);
+  check(static_m && static_m->extended == 1, "in-class static inline copy-init from braced aggregate prvalue marks Materialize extended");
+  const auto paren_m = unwrap_direct_mat(local_init_of(8));
+  check(paren_m && paren_m->extended == 0, "parenthesized aggregate initialization keeps Materialize::extended == 0");
+
   // Non-template defaulted friend comparison keeps source-order ADL visibility.
   Analysed nt(R"cpp(
 struct Sub { int x; };

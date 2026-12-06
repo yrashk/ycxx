@@ -3076,7 +3076,10 @@ public:
   }
   // The lists another frame built as drafts of the same builder, as a replayed default member
   // initializer's, which this frame's constant evaluation reads.
-  void adopt_list_elements(Sema& other) { list_elems_.merge(other.list_elems_); }
+  void adopt_list_elements(Sema& other) {
+    list_elems_.merge(other.list_elems_);
+    paren_aggregates_.merge(other.paren_aggregates_);
+  }
 
   // Keep the written origin and the brace-relative child locations. The normalized list
   // also contains synthesized initializers, so its elements alone cannot prove this form.

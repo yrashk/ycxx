@@ -9632,10 +9632,10 @@ public:
           } else if (aggregate_fallback || s_->has_user_ctors(d.type) || !single) {
             const auto form = aggregate_fallback ? sema::Construction::direct_paren_aggregate
                                                  : sema::Construction::direct;
-            init = s_->construct(d.type, std::move(args), open, pos(), form);
+            init = s_->extended_aggregate(s_->construct(d.type, std::move(args), open, pos(), form));
             memberwise = memberwise || aggregate_fallback;
           } else {
-            init = s_->convert(args[0], d.type, open);
+            init = s_->extended_aggregate(s_->convert(args[0], d.type, open));
           }
         } else if (s_->types().is_array(d.type)) {
           s_->diag(open, Diag::not_supported, Tk::l_paren);  // a parenthesized list for an array
@@ -9859,10 +9859,11 @@ public:
       const bool aggregate = !spec.is_static &&
           s_->can_parenthesize_aggregate(d.type, in.args, !spec.is_constexpr && !s_->immediate_context);
       if (!aggregate && !s_->has_user_ctors(d.type) && in.args.size() == 1)
-        init = s_->convert(in.args[0], d.type, in.open);
+        init = s_->extended_aggregate(s_->convert(in.args[0], d.type, in.open));
       else
-        init = s_->construct(d.type, std::move(in.args), in.open, pos(),
-                             aggregate ? sema::Construction::direct_paren_aggregate : sema::Construction::direct);
+        init = s_->extended_aggregate(s_->construct(
+            d.type, std::move(in.args), in.open, pos(),
+            aggregate ? sema::Construction::direct_paren_aggregate : sema::Construction::direct));
     }
     if (!init.ok()) return init;
     constant_local(local, d.type, spec.is_constexpr, init);
