@@ -11,7 +11,8 @@ from process import Env, failures
 from system_includes import LINUX, NATIVE_LINUX
 
 
-HOSTED = (LINUX, '-std=c++26', '-nostdlib++')
+DEFAULT_HOSTED = (LINUX, '-std=c++26')
+HOSTED = (*DEFAULT_HOSTED, '-nostdlib++')
 OPENMP = '-fopenmp=experimental'
 
 POSIX_PROBE = '''\
@@ -477,8 +478,8 @@ int main() {
 '''
 
 
-def build(world, env, *args):
-    result = world.cxx([*HOSTED, *args], world.scope, env, timeout=60)
+def build(world, env, *args, host_flags=HOSTED):
+    result = world.cxx([*host_flags, *args], world.scope, env, timeout=60)
     assert result[0] == 0, (args, result)
     return result[2]
 
@@ -744,16 +745,16 @@ def check_ordinary_call_link(world):
     (world.scope / 'ordinary-callee.cpp').write_text('int adjust_for_rank(int rank) { return rank + 9; }\n')
     (world.scope / 'ordinary-caller.cpp').write_text(ORDINARY_CALL_SOURCE)
     build(world, world.cold, '-c', 'ordinary-callee.cpp', '-o', 'ordinary-callee.o')
-    for env, mode in ((world.cold, 'cold'), (world.daemon, 'resident')):
-        obj = f'ordinary-caller-{mode}.o'
-        output = f'ordinary-call-{mode}'
-        build(world, env, OPENMP, '-c', 'ordinary-caller.cpp', '-o', obj)
-        build(world, env, OPENMP, obj, 'ordinary-callee.o', '-o', output)
-        run_program(world, output, 1, 0)
-    cold_object = (world.scope / 'ordinary-caller-cold.o').read_bytes()
-    cold_program = (world.scope / 'ordinary-call-cold').read_bytes()
-    assert cold_object == (world.scope / 'ordinary-caller-resident.o').read_bytes()
-    assert cold_program == (world.scope / 'ordinary-call-resident').read_bytes()
+    for profile, flags, exceptions in (('default', DEFAULT_HOSTED, ()), ('no-cxx-runtime', HOSTED, ('-fno-exceptions',))):
+        artifacts = {}
+        for env, mode in ((world.cold, 'cold'), (world.daemon, 'resident')):
+            obj = f'ordinary-caller-{profile}-{mode}.o'
+            output = f'ordinary-call-{profile}-{mode}'
+            build(world, env, OPENMP, *exceptions, '-c', 'ordinary-caller.cpp', '-o', obj, host_flags=flags)
+            build(world, env, OPENMP, obj, 'ordinary-callee.o', '-o', output, host_flags=flags)
+            run_program(world, output, 1, 0)
+            artifacts[mode] = ((world.scope / obj).read_bytes(), (world.scope / output).read_bytes())
+        assert artifacts['cold'] == artifacts['resident'], profile
 
 
 def main(ycxx, host):

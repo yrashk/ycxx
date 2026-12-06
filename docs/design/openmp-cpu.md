@@ -236,6 +236,9 @@ functions whose declarations omit `noexcept`. The worker makes an ordinary nativ
 including to symbols defined in another translation unit. A call must honor the OpenMP
 structured block restrictions on entry and exit. The compiler still validates the worker's
 local objects and control flow using the existing structured block walk.
+With exceptions enabled, a potentially throwing call can require the hosted C++ unwind
+support. Compiling the caller with `-fno-exceptions` also supports linking the test with
+`-nostdlib++`.
 [Structured blocks](https://www.openmp.org/spec-html/6.1/openmpse32.html)
 
 ## Acceptance
