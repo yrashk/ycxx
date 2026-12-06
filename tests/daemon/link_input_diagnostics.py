@@ -22,9 +22,9 @@ def check_link_input_failure(env, args, headline, repair=None):
         status, stdout, stderr = env.cxx(['--trace-engine=json', *args], env.scope, environment)
         assert status == 1 and not stdout, (status, stdout, stderr)
         records = [json.loads(line) for line in stderr.splitlines()]
-        [origin] = [event for event in records if event.get('kind') == 'LinkInputs']
+        [origin] = [event for event in records if event.get('error_here')]
         [result] = [record for record in records if 'exit_status' in record]
-        assert origin['outcome'] == 'failed' and origin['key'] == 'app', origin
+        assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin
         assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records
 
     status, colored = terminal(env, args, LC_ALL='C')
@@ -66,15 +66,19 @@ def main(compiler):
         darwin = '--target=arm64-apple-darwin'
         cases = (
             (linux, ('-nostdlib', '--dynamic-linker', '/lib64/ld-linux-x86-64.so.2'),
-             '-shared', 'absent.so', 'shared object'),
-            (darwin, ('-nostdlib++',), '-dynamiclib', 'absent.dylib', 'dynamic library'),
+             '-shared', 'absent.so', 'shared object',
+             'expected a little-endian x86-64 or AArch64 ELF shared object (ET_DYN)'),
+            (darwin, ('-nostdlib++',), '-dynamiclib', 'absent.dylib', 'dynamic library',
+             'expected a thin arm64 Mach-O dylib'),
         )
-        for target, flags, make_shared, absent, kind in cases:
+        for target, flags, make_shared, filename, kind, decode_error in cases:
             assert env.cxx([target, '-c', 'main.cpp', '-o', 'present.o'], env.scope, env.cold) == (0, b'', b'')
-            args = (target, *flags, 'present.o', absent, '-o', 'app')
-            check_link_input_failure(env, args, f"cannot read {kind} '{absent}': No such file or directory",
+            args = (target, *flags, 'present.o', filename, '-o', 'app')
+            check_link_input_failure(env, args, f"cannot read {kind} '{filename}': No such file or directory",
                                      'check the input path, or build the file before linking')
-            build = env.cxx([target, make_shared, '-nostdlib', '-fPIC', 'shared.cpp', '-o', absent], env.scope, env.cold)
+            (env.scope / filename).write_text('not a library')
+            check_link_input_failure(env, args, f'{filename}: {decode_error}')
+            build = env.cxx([target, make_shared, '-nostdlib', '-fPIC', 'shared.cpp', '-o', filename], env.scope, env.cold)
             assert build == (0, b'', b''), build
             repaired = env.cxx(args, env.scope, env.daemon)
             assert repaired == (0, b'', b'') and (env.scope / 'app').is_file(), repaired
