@@ -3896,6 +3896,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   parsing still rejects a transfer across the outlined boundary.
   - Learned on #2755.
 
+- **Standalone preprocessing still needs a trace origin when it fails.** The driver can return
+  a complete `-E` diagnostic even while its trace viewer has no selectable event.
+  - Do: capture the placed errors as the driver renders them, then attach them to an event for
+    the source. Keep stdout and warning policy the same in regular, JSON, and interactive requests.
+  - Learned on #2885.
+
 - **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
   a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
   Compare cold and resident artifacts to catch missing call dependencies in the outline.
