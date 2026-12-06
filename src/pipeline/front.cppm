@@ -3679,7 +3679,9 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     const pp::TokLoc at{f, 0, d.at.offset};
     Message m{d.at.offset, spec.severity == lex::Severity::error, pp::render_diagnostic(region, *kind, args),
               locations.at(at), 0, spec.warning};
-    m.source = locations.range(at, at, false);
+    pp::TokLoc last = at;
+    if (args.size() == 3) last.offset = static_cast<std::uint32_t>(args[2]);
+    m.source = locations.range(at, last, false);
     describe_lexical_diagnostic(m, *kind);
     for (const auto& note : d.notes) {
       const auto note_kind = lex::lex_diag_of(note.id);

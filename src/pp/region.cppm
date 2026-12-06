@@ -175,6 +175,7 @@ struct Diag {
     bool operator==(const MacroArity&) const = default;
   };
   std::optional<MacroArity> macro_arity = std::nullopt;
+  std::optional<u32> last_token_offset = std::nullopt;
   bool operator==(const Diag&) const = default;
 };
 

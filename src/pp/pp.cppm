@@ -97,6 +97,7 @@ struct TextDiagnostic {
   struct Site {
     FileId file;
     u32 offset;
+    std::optional<u32> last_token_offset = std::nullopt;
   };
   Message message;
   lex::LexDiag kind;
@@ -368,8 +369,16 @@ bool has_directive_text(lex::LexDiag kind) {
   return kind == lex::LexDiag::error_directive || kind == lex::LexDiag::warning_directive;
 }
 
+bool names_unavailable_header(lex::LexDiag kind) {
+  return kind == lex::LexDiag::include_not_found || kind == lex::LexDiag::include_absolute_not_readable ||
+         kind == lex::LexDiag::include_next_not_found;
+}
+
 std::string spell_diagnostic(const Spellings& spellings, const Diag& d) {
   if (has_directive_text(d.kind)) return std::string(spellings.name(static_cast<u32>(d.args[0])));
+  if (names_unavailable_header(d.kind))
+    return std::format("{}: {}", lex::render(d.kind, {}),
+                       diagnostics::display_diagnostic_text(spellings.name(static_cast<u32>(d.args[0]))));
   if (const auto& macro = d.macro_arity)
     return std::format("macro '{}' expects {}{} argument{}, but received {}", spellings.name(macro->name),
                        macro->variadic ? "at least " : "", d.args[0], d.args[0] == 1 ? "" : "s", d.args[1]);
@@ -534,7 +543,7 @@ Preprocessed preprocess(std::string_view text, std::string_view path) {
 }
 
 std::string render_diagnostic(const Region& region, lex::LexDiag kind, std::span<const u64> args) {
-  if (args.size() >= 2 && (has_directive_text(kind) || kind == lex::LexDiag::too_few_arguments ||
+  if (args.size() >= 2 && (has_directive_text(kind) || names_unavailable_header(kind) || kind == lex::LexDiag::too_few_arguments ||
                             kind == lex::LexDiag::too_many_arguments)) {
     const auto it = std::ranges::find(region.diagnostic_texts, Fp128{args[0], args[1]},
                                      &std::pair<Fp128, std::string>::first);
@@ -573,7 +582,7 @@ std::pair<std::string, std::vector<TextDiagnostic>> preprocess_to_text(Session& 
   for (const auto& [at, d] : flat.diags) {
     const FileId file = flat.files[d.file];
     TextDiagnostic report{message(s, file, s.spellings.name(flat.file_names[d.file]), d), d.kind,
-                          {file, d.offset}, std::nullopt};
+                          {file, d.offset, d.last_token_offset}, std::nullopt};
     if (d.macro_arity) {
       const TokLoc definition = d.macro_arity->definition;
       report.macro_definition = TextDiagnostic::Site{flat.files[definition.file], definition.offset};
@@ -733,7 +742,7 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
     };
     for (Diag& d : result.diags) {
       const lex::message info = lex::message_of(d.kind);
-      if (has_directive_text(d.kind) || d.macro_arity) {
+      if (has_directive_text(d.kind) || names_unavailable_header(d.kind) || d.macro_arity) {
         std::string text = spell_diagnostic(s.spellings, d);
         const Fp128 key = fingerprint128(text);
         auto& messages = result.region.diagnostic_texts;
@@ -747,7 +756,7 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
         const auto position = input->at(d.offset);
         const std::string& name = d.file == 0 ? src.path : result.region.file_names[d.file];
         message.where = std::format("{}:{}:{}", name, position.line, position.column);
-        message.source = input->range(d.offset, d.offset, false);
+        message.source = input->range(d.offset, d.last_token_offset.value_or(d.offset), false);
       }
       if (d.macro_arity) {
         const TokLoc definition = d.macro_arity->definition;
@@ -763,6 +772,9 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
   for (const Diag& d : p.diags) {
     engine::Diagnostic diagnostic{{file_loc(d.file), d.offset}, lex::diag_id(d.kind),
                                   {engine::diag_arg(d.args[0]), engine::diag_arg(d.args[1])}};
+    // The first two arguments identify the message. An optional third argument carries the end
+    // of a written operand, in the same physical byte coordinates as the start.
+    if (d.last_token_offset) diagnostic.args.push_back(engine::diag_arg(*d.last_token_offset));
     if (const auto& macro = d.macro_arity) {
       const TokLoc at = macro->definition;
       diagnostic.notes.push_back({engine::DiagnosticRange{{file_loc(at.file), at.offset}, 1},

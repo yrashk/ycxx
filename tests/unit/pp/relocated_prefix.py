@@ -125,8 +125,8 @@ static_assert(sizeof(size_t) == sizeof(void*));
                            '-nostdinc++', '-fsyntax-only', 'probe.cpp']
             cold_miss = run(cmd_missing, scope, cold_env)
             warm_miss = run(cmd_missing, scope, daemon_env)
-            assert cold_miss == warm_miss and warm_miss[0] == 1 and b'file not found' in warm_miss[2], (
-                cold_miss, warm_miss)
+            missing = b'no readable header was found in the include search path: <ycxx_relocated_target.hpp>'
+            assert cold_miss == warm_miss and warm_miss[0] == 1 and missing in warm_miss[2], (cold_miss, warm_miss)
         finally:
             stop = run([str(relocated_ycxx), 'ctl', 'shutdown'], scope, base_env)
             assert stop[0] == 0, stop

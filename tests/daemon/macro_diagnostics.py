@@ -1,6 +1,7 @@
 """Check macro arity messages and definition ranges in CLI, editor and trace output."""
 import json
 import os
+import re
 import sys
 
 from diagnostics import terminal
@@ -398,6 +399,134 @@ def editor_case(env):
     assert editor.finish() == 0
 
 
+def missing_headers(env):
+    scope = env.scope.resolve()
+    wrapper = scope / 'wrapper'
+    fallback = scope / 'fallback'
+    wrapper.mkdir()
+    fallback.mkdir()
+    (wrapper / 'chain.hpp').write_text('#include_next <chain.hpp>\n')
+    absolute = f'"{scope / "absolute.hpp"}"'
+    search = 'no readable header was found in the include search path'
+    include_help = 'check the header name and file permissions. If the build omits its directory, add it with -I'
+    cases = (
+        ('angle.cpp', '#include <vendor.hpp>\n', 'angle.cpp', 1, '<vendor.hpp>', '<vendor.hpp>', search,
+         'pp.include_not_found', include_help),
+        ('quoted.cpp', '#include "generated.hpp"\n', 'quoted.cpp', 1, '"generated.hpp"', '"generated.hpp"', search,
+         'pp.include_not_found', include_help),
+        ('expanded.cpp', '#define HEADER <vendor.hpp>\n#include HEADER\n', 'expanded.cpp', 2, 'HEADER', '<vendor.hpp>', search,
+         'pp.include_not_found', include_help),
+        ('argument.cpp', '#define PICK(h) h\n#include PICK(<vendor.hpp>)\n', 'argument.cpp', 2,
+         '<vendor.hpp>', '<vendor.hpp>', search, 'pp.include_not_found', include_help),
+        ('quoted-argument.cpp', '#define PICK(h) h\n#include PICK("generated.hpp")\n', 'quoted-argument.cpp', 2,
+         '"generated.hpp"', '"generated.hpp"', search, 'pp.include_not_found', include_help),
+        ('invocation.cpp', '#define PICK() <vendor.hpp>\n#include PICK()\n', 'invocation.cpp', 2,
+         'PICK()', '<vendor.hpp>', search, 'pp.include_not_found', include_help),
+        ('reordered.cpp', '#define ID(h) h\n#define REV(a,b,c) ID(c b a)\n#include REV(>,vendor.hpp,<)\n',
+         'reordered.cpp', 3, 'REV(>,vendor.hpp,<)', '<vendor.hpp>', search, 'pp.include_not_found', include_help),
+        ('absolute.cpp', f'#include {absolute}\n', 'absolute.cpp', 1, absolute, absolute,
+         'cannot open the header at the absolute path', 'pp.include_absolute_not_readable',
+         'check that this absolute path names a readable file'),
+        ('next.cpp', '#include <chain.hpp>\n', 'wrapper/chain.hpp', 1, '<chain.hpp>', '<chain.hpp>',
+         '#include_next found no readable header later in the include search', 'pp.include_next_not_found',
+         'check the include directory order and make the next copy of the header available'),
+    )
+    include_paths = ['--target=x86_64-linux-gnu', '-Iwrapper', '-Ifallback']
+    # A directory with the correct name is as unusable as an absent file.
+    (scope / 'generated.hpp').mkdir()
+    editor = Editor(env, scope)
+    try:
+        for name, source, site, line, written, header, cause, code, help_text in cases:
+            unit = scope / name
+            unit.write_text(source)
+            line_text = (scope / site).read_text().splitlines()[line - 1]
+            column = line_text.index(written)
+            headline = f'{site}:{line}:{column + 1}: error: {cause}: {header}'
+            underline = '^' + '~' * (len(written) - 1)
+            flags = [*include_paths, '-fsyntax-only', name]
+            preprocess_flags = [*include_paths, '-E', name]
+            cold = env.cxx(flags, scope, env.cold)
+            assert env.cxx(flags, scope, env.daemon) == cold and cold[0] == 1, cold
+            for execution in (env.cold, env.daemon):
+                status, output, stderr = env.cxx(preprocess_flags, scope, execution)
+                assert status == 1 and stderr == cold[2], stderr
+                traced = env.cxx(['--trace-engine=json', *preprocess_flags], scope, execution)
+                records = [json.loads(row) for row in traced[2].splitlines()]
+                [final] = [record for record in records if 'exit_status' in record]
+                assert traced[:2] == (status, output) and final['exit_status'] == status, final
+                assert final['diagnostics'].encode() == stderr, final
+            report = cold[2].decode()
+            assert report.startswith(headline + '\n') and f'| {line_text}\n' in report, report
+            assert f'| {" " * column}{underline}\n' in report and f'help: {help_text}' in report, report
+            if code != 'pp.include_next_not_found':
+                assert '[cpp.include]' in report, report
+
+            for front in (flags, preprocess_flags):
+                status, colored = terminal(env, front)
+                assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
+                assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == cold[2], colored
+            for execution, owner in ((env.cold, 'Pp'), (env.daemon, 'Build')):
+                status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+                records = [json.loads(row) for row in stderr.splitlines()]
+                [origin] = [event for event in records if event.get('error_here')]
+                [result] = [event for event in records if 'exit_status' in event]
+                assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report, origin
+                if owner == 'Build':
+                    assert origin['outcome'] == 'reused', origin
+
+            editor.open(unit, source)
+            uri = (scope / site).as_uri()
+            version = 1 if site == name else None
+            published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                                    and m['params']['uri'] == uri and m['params'].get('version') == version,
+                                    f'the missing {header} header')
+            [error] = published['params']['diagnostics']
+            assert error['code'] == code and f'{cause}: {header}' in error['message'], error
+            assert error['range'] == {'start': {'line': line - 1, 'character': column},
+                                      'end': {'line': line - 1, 'character': column + len(written)}}, error
+            assert f'help: {help_text}' in error['message'], error
+
+            # The details pane occupies less than half the terminal. Leave room for TMPDIR in absolute paths.
+            columns = max(360, 3 * max(len(row.encode()) for row in report.splitlines()))
+            trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(40, columns),
+                        command=['cxx', '--trace-engine=interactive', *flags])
+            try:
+                assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+                trace.send(b'x')
+
+                def shows_header(out):
+                    pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+                    visible = [row.strip() for row in plain_lines(pane)]
+                    caret = f'    | {" " * column}{underline}'
+                    return ('Pp' in visible and f'{line} | {line_text}' in visible
+                            and any(f'\x1b[1;31m{headline}\x1b[0m' in row for row in pane)
+                            and any(f'\x1b[1;31m{caret}\x1b[0m' in row for row in pane)
+                            and any(f'\x1b[1;32mhelp: {help_text}\x1b[0m' in row for row in pane))
+
+                assert trace.read_until(shows_header, timeout=15), plain_lines(trace.last_frame())
+            finally:
+                trace.send(b'q')
+                status, cooked = trace.wait()
+                os.close(trace.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+        (scope / 'generated.hpp').rmdir()
+        for header in ('generated.hpp', 'absolute.hpp', 'fallback/vendor.hpp', 'fallback/chain.hpp'):
+            (scope / header).write_text('#pragma once\n')
+        includer = scope / 'next.cpp'
+        editor.change(includer, includer.read_text() + '\n', 2)
+        assert editor.diagnostics(wrapper / 'chain.hpp', None, 'the next copy clears the wrapper error') == []
+        for name, source, site, *_ in cases:
+            for execution in (env.cold, env.daemon):
+                assert env.cxx([*include_paths, '-fsyntax-only', name], scope, execution) == (0, b'', b'')
+            if site == name:
+                unit = scope / name
+                editor.change(unit, source + '\n', 2)
+                assert editor.diagnostics(unit, 2, 'supplying the header clears the error') == []
+    finally:
+        assert editor.finish() == 0
+
+
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
@@ -407,6 +536,7 @@ def main():
         preprocessor_only(env)
         preprocessor_trace(env)
         editor_case(env)
+        missing_headers(env)
     finally:
         env.close()
 

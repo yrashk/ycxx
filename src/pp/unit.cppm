@@ -2106,6 +2106,36 @@ private:
     line.insert(line.end(), expanded.begin(), expanded.end());
   }
 
+  static std::optional<std::pair<u32, u32>> written_include_range(const Frame& f, std::span<const PTok> operand) {
+    const TokLoc first = operand.front().loc;
+    const TokLoc last = operand.back().loc;
+    bool directly_written = first.expansion == 0;
+    if (first.expansion != 0) {
+      const Expansion& argument = f.out.expansions[first.expansion];
+      const Expansion& call = f.out.expansions[argument.parent];
+      directly_written = argument.kind == ExpansionKind::argument && call.kind == ExpansionKind::function &&
+                         call.site_file == 0 && call.parent == 0 && first.offset > call.site_offset &&
+                         last.offset < call.operand_a;
+    }
+    if (operand.front().tok.kind == Tk::string_lit && first.file == 0 && directly_written) return std::nullopt;
+    if (operand.front().tok.kind == Tk::less && first.file == 0 && first.offset < last.offset && directly_written &&
+        std::ranges::all_of(operand, [&](const PTok& token) {
+          return token.loc.file == first.file && token.loc.expansion == first.expansion;
+        }) && std::ranges::is_sorted(operand, {}, [](const PTok& token) { return token.loc.offset; }))
+      return std::pair{first.offset, last.offset};
+
+    // Nested substitutions can assemble a header out of a different order of written tokens.
+    // In that case, point to the complete outer invocation that produced the header.
+    for (TokLoc at = first; at.expansion != 0;) {
+      const Expansion& expansion = f.out.expansions[at.expansion];
+      if (expansion.kind == ExpansionKind::function && expansion.site_file == 0 && expansion.parent == 0 &&
+          expansion.operand_a != 0)
+        return std::pair{expansion.site_offset, expansion.operand_a - 1};
+      at = {expansion.site_file, expansion.parent, expansion.site_offset};
+    }
+    return std::nullopt;
+  }
+
   // [cpp.include]
   void include(Frame& f, const PTok& d, IncludeForm form) {
     if (f.collecting > 0) {  // [cpp.replace.general]/13 leaves it undefined; Clang rejects it too
@@ -2116,6 +2146,7 @@ private:
     PTok h = lex_next(f, true);
     std::string spelled;
     std::vector<PTok> line;
+    std::size_t used = 0;
     if (h.tok.kind == Tk::header_name && same_line(h)) {
       spelled = s_->spellings.name(h.tok.payload);
       line = rest_of_line(f);
@@ -2124,7 +2155,6 @@ private:
       // [cpp.include]/4: the line is macro-replaced and must form a header name.
       f.pending.push_front(h);
       line = expand_line(f, rest_of_line(f));
-      std::size_t used = 0;
       spelled = header_spelling(line, used);
       if (spelled.size() < 3) {
         report(f, line.empty() ? d : line[0], lex::LexDiag::include_expected);
@@ -2136,11 +2166,20 @@ private:
     form.angled = spelled.starts_with('<');
     std::string_view header = std::string_view(spelled).substr(1, spelled.size() - 2);
     auto r = resolve(s_->files, s_->config, header, form, f.here, f.found_dir);
-    ask(Question{Ask::include, s_->spellings.name(spelled), u32(form.angled) | u32(form.next) << 1,
+    const auto spelling_id = s_->spellings.name(spelled);
+    ask(Question{Ask::include, spelling_id, u32(form.angled) | u32(form.next) << 1,
                  std::to_underlying(f.file), f.found_dir, include_answer(r)});
-    if (!r) {
-      report(f, h, lex::LexDiag::include_not_found);
+    auto unavailable = lex::LexDiag::include_not_found;
+    if (header.starts_with('/')) unavailable = lex::LexDiag::include_absolute_not_readable;
+    else if (form.next) unavailable = lex::LexDiag::include_next_not_found;
+    const auto report_unavailable = [&] {
+      const auto range = used == 0 ? std::nullopt : written_include_range(f, std::span(line).first(used));
+      report(f, range ? range->first : written(f, h), unavailable, spelling_id);
+      if (range) f.out.diags.back().last_token_offset = range->second;
       fatal_ = true;
+    };
+    if (!r) {
+      report_unavailable();
       return;
     }
     bool once = once_.contains(r->file);
@@ -2154,8 +2193,7 @@ private:
     const Files::Content* c = s_->files.content(r->file);
     ask(Question{Ask::content, std::to_underlying(r->file), 0, 0, 0, c ? c->fp : Fp128{}});
     if (!c) {
-      report(f, h, lex::LexDiag::include_not_found);
-      fatal_ = true;
+      report_unavailable();
       return;
     }
     // The presumed name: as spelled, in the includer's presumed directory or the search directory.

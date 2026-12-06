@@ -771,7 +771,7 @@ bool preprocess_unit(Done& d, pp::Session& ps, pp::Host& host, const Options& op
   const auto range = [&](pp::TextDiagnostic::Site site) -> std::optional<pipeline::DiagnosticSource> {
     const auto file = files.find(site.file);
     if (file == files.end()) return std::nullopt;
-    return file->second.range(site.offset, site.offset, false);
+    return file->second.range(site.offset, site.last_token_offset.value_or(site.offset), false);
   };
   d.out += out;
   bool errors = false;
