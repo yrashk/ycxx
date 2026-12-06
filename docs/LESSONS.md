@@ -2154,6 +2154,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template argument, #2616), file that gap and rewrite the test the way the library spells it.
   - Learned on #297.
 
+- **A class item's order can differ from its declarators' order.** In a typedef with a class
+  definition, the item precedes its members, but the typedef names are declared after the body.
+  - Do: check lookup from a nested class member against an outer declaration of the same name,
+    and check that each typedef name becomes visible after its declarator. Replace tests that
+    expected this spelling to be unsupported with a matching cold and incremental accept case.
+  - Learned on #180.
+
 - **A function-try-block can protect work outside the written compound statement.** Its handlers
   also cover a constructor's member initializers or a destructor's subobject destruction.
   - Do: keep those operations inside the protected region, and verify that the handler sees

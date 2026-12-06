@@ -813,6 +813,7 @@ public:
     bool anonymous_union_variable = false;
   };
   std::function<std::optional<LocalType>(u32)> define_class, define_enum;
+  bool in_typedef_linkage_class = false;
 
   // decl-specifier-seq ([dcl.spec.general]) with the simple-type-specifiers of [dcl.type.simple],
   // class names and elaborated-type-specifiers ([dcl.type.elab]), and the cv-qualifiers.
@@ -7695,6 +7696,10 @@ public:
       skip_to_brace_end_of_lambda();
       return Ex{NodeId::none, spec.begin, pos()};
     };
+    if (in_typedef_linkage_class) {
+      s_->diag(spec.begin, Diag::typedef_linkage_class_lambda);
+      return fail();
+    }
     // lambda-capture ([expr.prim.lambda.capture]): a capture-default, then captures.
     if (!is(Tk::r_square)) spec.has_capture = true;
     if ((is(Tk::equal) || is(Tk::amp)) && (kind(1) == Tk::comma || kind(1) == Tk::r_square)) {

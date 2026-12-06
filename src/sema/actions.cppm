@@ -2485,7 +2485,7 @@ public:
         if (member->flags & decl_flag::template_) return std::nullopt;
         return member->type;
       }
-      if (entity.name == name) return types().class_type(naming);
+      if (entity.has_class_tag(name)) return types().class_type(naming);
       const ClassRec incomplete;
       return class_body_type(naming, incomplete, name, at, ClassBodyLookup::qualified_class, /*type_only=*/true).type;
     }
@@ -5096,7 +5096,7 @@ public:
     return nullptr;
   }
   bool static_initializer_has_own_name(NameId name) {
-    return w_->entities.rec(current_class).name == name || name == static_initializer_name_ || own_initializer_static(name);
+    return w_->entities.rec(current_class).has_class_tag(name) || name == static_initializer_name_ || own_initializer_static(name);
   }
   struct NamespaceLambda {
     EntityId scope;
