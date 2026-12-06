@@ -96,6 +96,8 @@ def index(fm, root):
     std_chips = ''.join(f'<button type="button" class="chip" data-f="std" data-v="{s}" aria-pressed="false">{s[3:]}</button>' for s in STANDARDS)
     group_opts = ''.join(f'<option value="{k}">{escape(v)} ({gcount.get(k, 0)})</option>' for k, v in groups.items())
     n = len(fm['features'])
+    jobs = inventory.get('distinct_driver_tests', inventory['distinct_tests'])
+    job_count = f' from {jobs} driver tests' if jobs != inventory['distinct_tests'] else ''
     return f'''<div class="label">Features</div>
 <h1>Every C++ language feature, and how far ycxx has come</h1>
 <p class="lede">{n} features of the pinned C++26 draft at the grain a user names them, ranked older and more used
@@ -103,7 +105,7 @@ first, with their status on <code>main</code>: {counts["done"]} done, {counts["p
 The impact-weighted map score is {cov["weighted"]:.1%}, with a range of {cov["low"]:.1%} to
 {cov["high"]:.1%} depending on the unmeasured partial features.</p>
 <p class="note">{data_state} for <code>{escape(fm["host"])}</code> at <code>{escape(inventory["commit"][:12])}</code> ·
-{inventory["distinct_tests"]} distinct tests · {inventory["draft_skipped"]} draft examples skipped in extraction.</p>
+{inventory["distinct_tests"]} distinct cases{job_count} · {inventory["draft_skipped"]} draft examples skipped in extraction.</p>
 {map_figure(fm)}
 <div class="fb" id="fb">
   <aside class="fb-filters">
@@ -159,18 +161,40 @@ def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
     if fm['inventory']['state'] != 'measured':
         ex = 'measurement unavailable'
     cases = f['coverage_tests']
-    case_summary = f'{sum(t["expected"] == "PASS" for t in cases)} of {len(cases)} pass'
-    case_links = [(f'{REPO_URL}/blob/main/tests/{t["id"]}', t['id'].rsplit('/', 1)[-1],
-                   'pass' if t['expected'] == 'PASS' else 'expected failure') for t in cases]
-    case_items = ''.join(f'<li><a href="{escape(url)}">{escape(name)}</a> · {result}</li>'
-                         for url, name, result in case_links)
+    observed = fm['inventory']['state'] == 'measured'
+    passing = sum(t.get('outcome', t['expected']) == 'PASS' for t in cases)
+    case_summary = f'{passing} of {len(cases)} ' + ('pass' if observed else 'expected to pass')
+    case_links, programs = [], {}
+    for case in cases:
+        path, _, check = case['id'].partition('#')
+        name = path.rsplit('/', 1)[-1]
+        if check:
+            name = f'{check.replace("-", " ")} ({name})'
+        verdict = case.get('outcome', case['expected'])
+        result = ('pass' if observed else 'expected pass') if verdict == 'PASS' else 'expected failure'
+        url = f'{REPO_URL}/blob/main/tests/{path}'
+        case_links.append((url, name, result))
+        programs.setdefault(path, []).append((url, check, result, verdict))
+    case_items = []
+    for path, checks in programs.items():
+        url = checks[0][0]
+        source = f'<a href="{escape(url)}">{escape(path.rsplit("/", 1)[-1])}</a>'
+        if not checks[0][1]:
+            case_items.append(f'<li>{source} · {checks[0][2]}</li>')
+            continue
+        passed = sum(verdict == 'PASS' for _, _, _, verdict in checks)
+        summary = f'{passed} of {len(checks)} ' + ('pass' if observed else 'expected to pass')
+        items = ''.join(f'<li>{escape(check.replace("-", " "))} · {result}</li>'
+                        for _, check, result, _ in checks)
+        case_items.append(f'<li><details><summary>{source} · {summary}</summary>'
+                          f'<ul class="plain">{items}</ul></details></li>')
     case_facts = (f'<div><dt>Conformance cases</dt><dd><details><summary>{case_summary}</summary>'
-                  f'<ul class="plain">{case_items}</ul></details></dd></div>') if cases else ''
+                  f'<ul class="plain">{"".join(case_items)}</ul></details></dd></div>') if cases else ''
     uses = (f'{f["uses"]:,} matches in {f["projects"]} of {len(fm["corpus"])} projects' if f['uses'] is not None
             else ('every program uses it' if f['core'] else 'not measured (no reliable detector)'))
     line = toml_lines.get(f['id'])
     edit = f'{REPO_URL}/blob/main/tools/feature-map/features.toml' + (f'#L{line}' if line else '')
-    probe = (f'<figure class="code"><figcaption>Probe: a whole program that returns 0 when the feature works. '
+    probe = (f'<figure class="code"><figcaption>Smoke probe for the feature. '
              f'CI compiles and runs it with ycxx on every push.</figcaption><pre><code>{cpp(f["probe"].strip())}</code></pre></figure>'
              if f['probe'] else '<p class="note">No probe program yet.</p>')
     pn = ''.join([

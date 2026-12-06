@@ -521,8 +521,10 @@ def peer_objects(test, ctx, tr, timeout, work):
     return objs
 
 
-def run_run(test, ctx, tr, flags, timeout, work):
+def run_run(test, ctx, tr, flags, timeout, work, named_results):
     need(ctx.cut, 'run')
+    if 'CHECKS' in test.directives:
+        flags = [*flags, '-DYCXX_TEST_REPORT_CHECKS=1']
     src, flags, failed = lower_proposals(test, ctx, tr, flags, timeout, work)
     if failed:
         raise Failed(f'ycxx rewrite failed (exit {failed.status})')
@@ -530,12 +532,46 @@ def run_run(test, ctx, tr, flags, timeout, work):
     ok, st, out = build_and_run(ctx.cut, src, ctx, tr, flags, timeout, work)
     if not ok:
         raise Failed(f'did not compile (exit {st})')
-    verify_run(test, tr, st, out)
+    verify_run(test, tr, st, out, named_results)
 
 
-def verify_run(test, tr, st, out):
+def verify_run(test, tr, st, out, named_results=None):
     want = int(test.one('EXIT', '0'))
     stdout = expected_stdout(test)
+    if checks := test.named_checks():
+        if 'STDOUT-CHECKS' in test.directives:
+            wanted = stdout.splitlines(keepends=True) if stdout is not None else []
+            groups = test.check_groups()
+            if len(wanted) != sum(count for _, count in groups):
+                raise Unresolved('STDOUT-CHECKS line counts must cover the stdout expectation')
+            actual = out.splitlines(keepends=True)
+            start, results = 0, {}
+            for name, count in groups:
+                end = start + count
+                if len(actual) >= end or st == want:
+                    results[name] = 'PASS' if actual[start:end] == wanted[start:end] else 'FAIL'
+                start = end
+            for name, verdict in results.items():
+                tr.note(f'YCXX-CHECK {name} {verdict}')
+        else:
+            results, ordinary = {}, []
+            for line in out.splitlines(keepends=True):
+                if not line.startswith('YCXX-CHECK '):
+                    ordinary.append(line)
+                    continue
+                words = line.split()
+                if (len(words) != 3 or words[1] not in checks or words[1] in results
+                        or words[2] not in ('PASS', 'FAIL')):
+                    raise Unresolved(f'invalid or repeated named check: {line.strip()}')
+                results[words[1]] = words[2]
+            missing = [check for check in checks if check not in results]
+            if st == want and missing:
+                raise Unresolved('missing named checks: ' + ', '.join(missing))
+            out = ''.join(ordinary)
+        if named_results is not None:
+            named_results.update(results)
+        if failed := [check for check, verdict in results.items() if verdict == 'FAIL']:
+            raise Failed('named checks failed: ' + ', '.join(failed))
     tr.check(f'exit status {st}, expected {want}' + ('' if stdout is None else '; stdout compared'))
     if st != want:
         raise Failed(f'exit status {st}, expected {want}')
@@ -620,7 +656,7 @@ def check_requirements(test, host, lacks):
             raise Unresolved(f'unknown REQUIRES "{req}"')
 
 
-def execute(test, ctx):
+def execute(test, ctx, *, named_results=None):
     tr = Transcript()
     work = ctx.work / test.id
     shutil.rmtree(work, ignore_errors=True)
@@ -629,6 +665,9 @@ def execute(test, ctx):
     timeout = int(test.one('TIMEOUT', ctx.timeout))
     tr.note(f'# {test.kind} test {test.id} with {ctx.cut.name}')
     try:
+        if checks := test.named_checks():
+            if named_results is not None:
+                named_results.update(dict.fromkeys(checks, 'NOTRUN'))
         if 'DRAFT-PART' in test.directives and test.kind not in ('accept', 'reject', 'preprocess'):
             raise Unresolved('DRAFT-PART needs an accept, reject or preprocess test')
         if 'DRAFT-DIAGNOSTICS' in test.directives and ('DRAFT-UNIT' not in test.directives or test.kind != 'reject'):
@@ -646,7 +685,7 @@ def execute(test, ctx):
         elif test.kind == 'preprocess':
             run_preprocess(test, ctx, tr, flags, timeout, work)
         elif test.kind == 'run':
-            run_run(test, ctx, tr, flags, timeout, work)
+            run_run(test, ctx, tr, flags, timeout, work, named_results)
         elif test.kind == 'diff':
             run_diff(test, ctx, tr, flags, timeout, work)
         elif test.kind == 'incremental':
@@ -676,4 +715,8 @@ def execute(test, ctx):
     if why:
         code = 'XFAIL' if code == 'FAIL' else 'XPASS'
         tr.note(f'{"expected to fail" if code == "XFAIL" else "XPASS: passed but marked XFAIL"}: {why}')
+    if named_results:
+        for check, verdict in named_results.items():
+            if verdict == 'NOTRUN':
+                tr.note(f'YCXX-CHECK {check} NOTRUN')
     return code, tr.output(), tr.steps

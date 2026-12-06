@@ -127,6 +127,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
+- **A runtime fixture can measure several behaviors in one execution.** Give independent
+  outcomes stable names and keep the fixture's compile, exit and stdout checks. Count the
+  named outcomes in the map while scheduling the program once. A program that fails before
+  it reports an outcome supplies no evidence for that check.
+  - Learned on #2712.
+
 - **Call the closure when checking a draft example of pack capture.** A function template that
   only defines a closure does not exercise initializer replay or the expanded call arguments.
   Use the empty and nonempty specializations. For a move init-capture, make the move constructor

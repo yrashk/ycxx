@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: register-and-stack-arguments floating-stack-arguments integer-argument-control
 // [expr.call], [dcl.fct]: functions with more floating parameters than the eight floating argument
 // registers, so the later ones go on the stack; each parameter is weighted by its position, so a
 // lost or swapped argument changes the result.

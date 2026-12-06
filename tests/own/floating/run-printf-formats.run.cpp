@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: double-printf-formats scientific-and-fixed-formatting variadic-float-arguments float-promotion
 // [expr.call]/12: doubles and promoted floats passed to printf through the ellipsis, printed with
 // %f, %e, %g, %a and %.17g, many in one call so some go on the stack.
 // STDOUT: 3.141593 3.141593e+00 3.14159 0x1.921fb54442d18p+1 3.1415926535897931

@@ -1,3 +1,5 @@
+// CHECKS: free-function-definition class-member-definition peer-instantiation
+#include "../coverage-checks.h"
 // PEER: across-units-peer.cpp
 // #2394: an explicit instantiation declaration leaves a non-inline specialization to the unit
 // with its definition ([temp.inst]/1, [temp.explicit]/12), and an explicit instantiation
@@ -20,9 +22,22 @@ template int Made<long>::get();
 
 extern "C" int peer_check();
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+int exercise(Coverage& checks) {
   Box<int> b;
-  if (which(0) != 2) return 1;
-  if (b.which() != 2) return 2;
-  return peer_check();
+  if (checks.fail_if("free-function-definition", which(0) != 2))
+    return 1;
+  if (checks.fail_if("class-member-definition", b.which() != 2))
+    return 2;
+  const int final_status = peer_check();
+  checks.check("peer-instantiation", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

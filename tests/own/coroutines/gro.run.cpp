@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: direct-return-object*2 initial-suspend-order*3 returned-object-destruction
 // A get_return_object() whose prvalue has the coroutine's return type initializes the returned
 // object itself, before initial_suspend, with no move ([dcl.fct.def.coroutine]/7, [dcl.init]);
 // GCC and Clang agree (#318).

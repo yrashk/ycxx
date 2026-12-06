@@ -18,7 +18,8 @@
 #   probe     a whole program that returns 0 when the feature works; `feature-map probe`
 #             builds and runs it with ycxx, and checks it with an oracle first
 #   coverage_tests  paths under tests/ for feature-specific cases that supplement thin draft
-#                   examples. Include supported forms and known gaps where they can be tested.
+#                   examples. A grouped runtime test expands to its named checks, or use
+#                   path#check to select one. Include supported forms and known gaps.
 
 [[group]]
 id = 'lex'
@@ -461,6 +462,19 @@ clauses = ['basic.fundamental', 'lex.fcon', 'conv.fpprom', 'conv.double', 'conv.
 std = 'C++98'
 detect = '\b(?:float|double)\b'
 status = 'done'
+coverage_tests = [
+  'own/floating/run-arith.run.cpp',
+  'own/floating/run-compare.run.cpp',
+  'own/floating/run-compound.run.cpp',
+  'own/floating/run-conditional.run.cpp',
+  'own/floating/run-float-vs-double.run.cpp',
+  'own/floating/run-floating-to-int.run.cpp',
+  'own/floating/run-infinity.run.cpp',
+  'own/floating/run-int-to-floating.run.cpp',
+  'own/floating/run-nan-compare.run.cpp',
+  'own/floating/run-signed-zero.run.cpp',
+  'own/floating/run-subnormal.run.cpp',
+]
 issues = [336, 201, 643, 645]
 note = 'Linux x86-64 supports runtime `float` and `double` arithmetic, comparisons and conversions to and from `bool` and the integer types (#643). x87 `long double` remains in #645, strict exception status in #201.'
 probe = '''
@@ -650,6 +664,9 @@ coverage_tests = [
   'own/static-locals/inline.run.cpp',
   'own/static-locals/mixed.run.cpp',
   'own/static-locals/constexpr-static-address.run.cpp',
+  'own/static-locals/class-array.run.cpp',
+  'own/static-locals/class-lazy.run.cpp',
+  'own/static-locals/with-globals.run.cpp',
 ]
 probe = '''
 int calls = 0;
@@ -673,6 +690,11 @@ coverage_tests = [
   'own/dynamic-init/destructor-order.run.cpp',
   'own/dynamic-init/references.run.cpp',
   'own/dynamic-init/inline-variables.run.cpp',
+  'own/dynamic-init/aggregates-and-arrays.run.cpp',
+  'own/dynamic-init/class-ctor-forms.run.cpp',
+  'own/dynamic-init/exit.run.cpp',
+  'own/dynamic-init/namespaces.run.cpp',
+  'own/dynamic-init/static-member.run.cpp',
 ]
 issues = [367, 368]
 note = 'function references and reference lifetime extension; inline and templated dynamic initialization'
@@ -1186,6 +1208,7 @@ coverage_tests = [
   'own/range-for/adl-only.run.cpp',
   'own/range-for/sentinel.run.cpp',
   'own/range-for/temporary-range.run.cpp',
+  'own/range-for/nested.run.cpp',
 ]
 probe = '''
 struct R { int a[3]; int* begin() { return a; } int* end() { return a + 3; } };
@@ -1275,6 +1298,8 @@ coverage_tests = [
   'own/variadic/definitions.run.cpp',
   'own/variadic/many.run.cpp',
   'own/templates/p4-review-c-ellipsis.run.cpp',
+  'own/variadic/globals.run.cpp',
+  'own/variadic/local-buffer.run.cpp',
 ]
 issues = [196, 399, 647]
 note = 'Apple arm64 defines variadic functions with integer, pointer and `double` `va_arg` (#647). Linux x86-64 supports direct variadic calls and ordinary free definitions with scalar INTEGER and SSE values. Unnamed `float` promotes to `double`, and `va_arg` retrieves integers, pointers and `double`. Indirect calls pass INTEGER and SSE values, with AL set for variadic ones. Aggregate variadic classification remains in #196.'
@@ -2655,7 +2680,32 @@ std = 'C++20'
 ftm = '__cpp_impl_coroutine'
 detect = '\bco_(?:await|yield|return)\b'
 status = 'partial'
-coverage_tests = ['own/coroutines/co-return.run.cpp', 'own/coroutines/co-await.run.cpp', 'own/coroutines/co-yield.run.cpp']
+coverage_tests = [
+  'own/coroutines/co-await.run.cpp',
+  'own/coroutines/co-yield.run.cpp',
+  'own/coroutines/aggregate-promise.reject.cpp',
+  'own/coroutines/allocation.run.cpp',
+  'own/coroutines/builtin-arguments.reject.cpp',
+  'own/coroutines/events.run.cpp',
+  'own/coroutines/example.run.cpp',
+  'own/coroutines/final-awaiter.reject.cpp',
+  'own/coroutines/final-suspend-call.reject.cpp',
+  'own/coroutines/front-end.accept.cpp',
+  'own/coroutines/gro.run.cpp',
+  'own/coroutines/handle-peer.run.cpp',
+  'own/coroutines/handle-peer-wide.run.cpp',
+  'own/coroutines/interop.run.cpp',
+  'own/coroutines/members.run.cpp',
+  'own/coroutines/noop.run.cpp',
+  'own/coroutines/not-coroutines.reject.cpp',
+  'own/coroutines/promise-alignment.reject.cpp',
+  'own/coroutines/promise-allocation.run.cpp',
+  'own/coroutines/promise-offsets.run.cpp',
+  'own/coroutines/promise-rules.reject.cpp',
+  'own/coroutines/static-init.reject.cpp',
+  'own/coroutines/suspension-context.reject.cpp',
+  'own/coroutines/transfer.run.cpp',
+]
 note = 'Non-template coroutines with `co_await` and `co_return` compile, and their frames interoperate with GCC and Clang. Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates, and exceptions inside a coroutine (#318).'
 probe = '''
 #include <coroutine>

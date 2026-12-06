@@ -12,10 +12,66 @@ from pathlib import Path
 from unittest import mock
 
 from . import discover, incremental, kinds, main as driver, state, toolchain
+from .transcript import Transcript
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 FIXTURES = HERE / 'fixtures'
+
+
+class NamedRuntimeChecks(unittest.TestCase):
+    def test_execution_reports_checks_blocked_by_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'group.run.cpp'
+            test = discover.Test('own/group.run.cpp', path, 'own', 'run', {'CHECKS': ['first second']})
+            cut = mock.Mock(name='compiler')
+            cut.name, cut.xfail = 'ycxx', {}
+            ctx = kinds.Ctx(REPO, cut, {}, 'clang', Path(tmp) / 'work', 60)
+            results = {}
+            with mock.patch.object(kinds, 'run_run', side_effect=kinds.Failed('did not compile')):
+                code, output, _ = kinds.execute(test, ctx, named_results=results)
+            self.assertEqual(code, 'FAIL')
+            self.assertEqual(results, {'first': 'NOTRUN', 'second': 'NOTRUN'})
+            self.assertIn('YCXX-CHECK second NOTRUN', output)
+
+    def test_reported_checks_are_independent_of_stdout(self):
+        test = discover.Test('own/group.run.cpp', Path('own/group.run.cpp'), 'own', 'run',
+                             {'CHECKS': ['first second'], 'STDOUT': ['normal output']})
+        results = {}
+        kinds.verify_run(test, Transcript(), 0,
+                         'YCXX-CHECK first PASS\nnormal output\nYCXX-CHECK second PASS\n', results)
+        self.assertEqual(results, {'first': 'PASS', 'second': 'PASS'})
+        with self.assertRaisesRegex(kinds.Failed, 'named checks failed: second'):
+            kinds.verify_run(test, Transcript(), 0,
+                             'YCXX-CHECK first PASS\nnormal output\nYCXX-CHECK second FAIL\n', results)
+        self.assertEqual(results, {'first': 'PASS', 'second': 'FAIL'})
+
+    def test_missing_duplicate_and_unknown_results_fail_closed(self):
+        test = discover.Test('own/group.run.cpp', Path('own/group.run.cpp'), 'own', 'run',
+                             {'CHECKS': ['first second']})
+        for output, error in (
+                ('YCXX-CHECK first PASS\n', 'missing named checks: second'),
+                ('YCXX-CHECK first PASS\nYCXX-CHECK first FAIL\n', 'repeated named check'),
+                ('YCXX-CHECK extra PASS\n', 'invalid or repeated named check')):
+            with self.subTest(output=output), self.assertRaisesRegex(kinds.Unresolved, error):
+                kinds.verify_run(test, Transcript(), 0, output)
+        results = {}
+        with self.assertRaises(kinds.Failed):
+            kinds.verify_run(test, Transcript(), 1, 'YCXX-CHECK first FAIL\n', results)
+        self.assertEqual(results, {'first': 'FAIL'})
+
+    def test_stdout_groups_preserve_later_results_and_extra_lines_fail(self):
+        test = discover.Test('own/group.run.cpp', Path('own/group.run.cpp'), 'own', 'run',
+                             {'STDOUT-CHECKS': ['phase-one*2 phase-two'], 'STDOUT': ['a', 'b', 'c']})
+        results = {}
+        with self.assertRaisesRegex(kinds.Failed, 'named checks failed: phase-one'):
+            kinds.verify_run(test, Transcript(), 0, 'a\nwrong\nc\n', results)
+        self.assertEqual(results, {'phase-one': 'FAIL', 'phase-two': 'PASS'})
+        with self.assertRaisesRegex(kinds.Failed, 'stdout differs'):
+            kinds.verify_run(test, Transcript(), 0, 'a\nb\nc\nextra\n')
+        test.directives['STDOUT-CHECKS'] = ['phase-one phase-two']
+        with self.assertRaisesRegex(kinds.Unresolved, 'line counts'):
+            kinds.verify_run(test, Transcript(), 0, 'a\nb\nc\n')
 
 
 class Fixtures(unittest.TestCase):

@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: formatted-output stdio-stream-output file-stream-output
 // #133: the C header <stdio.h> (the macOS SDK's, through libycxx's search path) compiles: its
 // typedefs, unions, FILE with function-pointer members, attributes and asm labels; printf, puts,
 // fputs and stdout work at run time.

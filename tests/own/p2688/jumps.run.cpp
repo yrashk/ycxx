@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: loop-branches search-result
 // P2688R6 §5.3, §13.2.1: statement handlers can break, continue and return, also when the case
 // projects an alternative.
 // FLAGS: -fproposal=p2688r6
