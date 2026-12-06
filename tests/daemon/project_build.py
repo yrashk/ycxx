@@ -480,11 +480,17 @@ def check_missing_project_targets(ycxx):
             reported = plan['errors']
             assert events[-1]['diagnostics'] == [reported], events
             assert reported.startswith("ycxx: error: unknown target 'appp'\n"), reported
-            assert 'build.ycxx:1:1: note: this target is declared here' in reported, reported
+            assert 'build.ycxx:1:16: note: this target is declared here' in reported, reported
             assert "help: did you mean 'app'? Run 'ycxx show --targets' to list the declared targets\n" in reported
             built = run_client(ycxx, scope, env, 'build', 'appp')
             assert built.returncode == 1 and not built.stdout and built.stderr.startswith(reported + 'Build failed'), built
             check_inspection_and_preview('appp', reported)
+            raw = subprocess.run([os.fsencode(ycxx), b'build', b'bad-\xff', b'--trace-engine=json'],
+                                 cwd=scope, env=env, capture_output=True, timeout=30)
+            assert raw.returncode == 1 and not raw.stdout, raw
+            records = [json.loads(line) for line in raw.stderr.splitlines()]
+            [raw_plan] = [event for event in records if event.get('kind') == 'ProjectPlan']
+            assert raw_plan['key'] == r'bad-\xff' and r"unknown target 'bad-\xff'" in raw_plan['errors'], raw_plan
 
             manifest.write_text(app + 'cpp.executable "appe" {}\n')
             preview = run_client(ycxx, scope, env, 'build', 'appp', '--dry-run')
@@ -492,8 +498,15 @@ def check_missing_project_targets(ycxx):
             assert preview.stderr == ("ycxx: error: unknown target 'appp'\n"
                                       "help: Run 'ycxx show --targets' to list the declared targets\n"), preview
 
+            manifest.write_text(app.replace('}\n', '    deps = ["apq"]\n}\n'))
+            summary, _ = traced_build(ycxx, scope, env, 'non-library dependency suggestion', succeeds=False)
+            [reported] = summary['diagnostics']
+            assert reported.endswith('help: refer to a declared library or add a library declaration for this dependency\n')
+            assert 'note:' not in reported and 'did you mean' not in reported, reported
+
             manifest.write_text(app.replace('}\n', '    deps = ["libary"]\n}\n')
-                                + 'cpp.library "library" {\n    sources = ["core.cpp"]\n}\n')
+                                + 'cpp.library\n    "library" {\n    sources = ["core.cpp"]\n}\n'
+                                + 'cpp.executable "libaryx" {}\n')
             summary, events = traced_build(ycxx, scope, env, 'unknown authored dependency', succeeds=False)
             [plan] = [event for event in events if event.get('kind') == 'ProjectPlan']
             assert plan['outcome'] == 'failed' and plan['span'] == {
@@ -503,8 +516,9 @@ def check_missing_project_targets(ycxx):
             assert ("build.ycxx:3:13: error: unknown target 'libary'\n"
                     '  3 |     deps = ["libary"]\n'
                     '    |             ^~~~~~~~\n') in reported, reported
-            assert 'build.ycxx:5:1: note: this target is declared here' in reported, reported
-            assert '  5 | cpp.library "library" {' in reported, reported
+            assert ('build.ycxx:6:5: note: this target is declared here\n'
+                    '  6 |     "library" {\n'
+                    '    |     ^~~~~~~~~\n') in reported, reported
             assert reported.endswith("help: did you mean 'library'?\n"), reported
             cached, events = traced_build(ycxx, scope, env, 'cached authored dependency', succeeds=False)
             assert cached['diagnostics'] == [reported] and not action_keys(events, 'RuleWorker'), (cached, events)

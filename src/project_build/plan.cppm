@@ -1056,10 +1056,27 @@ class Planner {
     return result;
   }
 
+  Primitive declared_kind(const TargetDecl& declaration) const {
+    const auto resolved = primitives_.find(declaration.name);
+    if (resolved != primitives_.end()) return resolved->second.kind;
+    if (declaration.kind == "generate") return Primitive::generator;
+    if (prefixes_.at("cpp").kind == RulePackageRef::Kind::standard) {
+      if (declaration.kind == "cpp.library") return Primitive::library;
+      if (declaration.kind == "cpp.executable") return Primitive::executable;
+      if (declaration.kind == "cpp.host_executable") return Primitive::host_executable;
+    }
+    return Primitive::unknown;
+  }
+
   [[noreturn]] void missing_target(std::string_view name, SourceLocation at, std::optional<SourceRange> reference) {
     const TargetDecl* match = nullptr;
     for (const auto& [candidate, declaration] : declarations_) {
       if (!one_name_edit(name, candidate)) continue;
+      const auto kind = declared_kind(*declaration);
+      const bool compatible = reference ? kind == Primitive::library
+          : kind == Primitive::executable ||
+            (inspection_ && (kind == Primitive::generator || kind == Primitive::host_executable || kind == Primitive::library));
+      if (!compatible) continue;
       if (match) {
         match = nullptr;
         break;
@@ -1070,13 +1087,13 @@ class Planner {
                           .reference = reference, .suggestion = {}};
     if (match) {
       missing.help = std::format("did you mean '{}'?", match->name);
-      missing.suggestion = ManifestNote{match->header, "this target is declared here"};
+      missing.suggestion = ManifestNote{match->name_range, "this target is declared here"};
     }
     if (!reference) {
       if (match) missing.help += " ";
       missing.help += "Run 'ycxx show --targets' to list the declared targets";
     } else if (!match) {
-      missing.help = "refer to a declared target or add a declaration for this dependency";
+      missing.help = "refer to a declared library or add a library declaration for this dependency";
     }
     auto fallback = std::format("build.ycxx:{}:{}: {}", at.line, at.column, missing.text);
     throw PlanningError{std::move(fallback), {}, {}, std::move(missing)};

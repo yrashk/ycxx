@@ -20,8 +20,10 @@ import ycxx.build.rule_worker;
 import ycxx.build.toolchain_adapter;
 import ycxx.build.toolchain_inputs;
 import ycxx.build.toolchain_matrix;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.hash;
+import ycxx.lex;
 import ycxx.lsp;
 import ycxx.obj.archive;
 import ycxx.pipeline;
@@ -2662,7 +2664,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         engine::TraceEvent event;
         event.id = session_.db().reserve_trace_id();
         event.kind = "ProjectPlan";
-        event.key = target;
+        event.key = lex::unicode::valid_utf8(target) ? target : diagnostics::display_diagnostic_text(target);
         event.start = event.end = std::chrono::steady_clock::now();
         event.outcome = plan_rejected ? engine::Outcome::failed : engine::Outcome::executed;
         if (const auto& source = message->source) {

@@ -90,6 +90,7 @@ struct TargetDecl {
   std::string kind;
   std::string name;
   Record fields;
+  SourceRange name_range{};
 };
 
 struct PluginUse {
@@ -190,7 +191,7 @@ class Parser {
                           "use a distinct name for each target");
       const SourceRange header{at, start, pos_};
       expect('{');
-      result.targets.push_back({at, header, std::move(kind), std::move(name), record(0)});
+      result.targets.push_back({at, header, std::move(kind), std::move(name), record(0), range});
       skip_space();
     }
     return result;
