@@ -315,7 +315,9 @@ Declaring conversion functions:
 
 - In-class conversion functions can name a class type alias as their conversion target,
   including a dependent alias in a class template.
-- In-class conversion functions of classes and class templates accept bare `explicit`.
+- In-class conversion functions and conversion function templates of classes and class templates
+  accept `explicit` and `explicit(condition)`. The condition can depend on the template's
+  parameters, as in `<simd>`'s mask conversions.
 
 Calling conversion functions:
 
@@ -336,8 +338,9 @@ Calling conversion functions:
   template specialization target, such as `view<char>`, converts by value, by reference or as a
   non-deduced operand, through its converting constructors or the source's conversion function.
 
-References bound directly to a conversion function's result and explicit conversion function
-templates are not supported yet.
+References bound directly to a conversion function's result are not supported yet. Neither are
+explicit conversion functions to a class type in a cast or direct-initialization
+([#2824](https://github.com/yrashk/ycxx/issues/2824)).
 [#339](https://github.com/yrashk/ycxx/issues/339) [#1468](https://github.com/yrashk/ycxx/issues/1468)
 [#1761](https://github.com/yrashk/ycxx/issues/1761) [#340](https://github.com/yrashk/ycxx/issues/340) [#1723](https://github.com/yrashk/ycxx/issues/1723)
 [#1724](https://github.com/yrashk/ycxx/issues/1724) [#1891](https://github.com/yrashk/ycxx/issues/1891) [#2474](https://github.com/yrashk/ycxx/issues/2474)

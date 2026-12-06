@@ -61,6 +61,10 @@ struct DeclSpec {
   DeclAttributes attributes;
   std::optional<u32> virtual_at;
   std::optional<u32> explicit_at;
+  // A conversion function's explicit-specifier ([dcl.fct.spec]/3): its value, or none and, in a
+  // member template, the atom of its value-dependent condition, substituted after deduction.
+  std::optional<bool> explicit_value;
+  sema::ConstId explicit_atom = sema::ConstId::none;
   std::optional<u32> mutable_at;
   // An elaborated-type-specifier ([dcl.type.elab]): the class it names, and where its name is.
   bool elaborated = false;
@@ -908,13 +912,25 @@ public:
         break;
       case Tk::kw_inline: once(d.is_inline, k); break;
       case Tk::kw_explicit:
-        if (!class_member || !allow_conversion_id || kind(1) == Tk::l_paren) goto done;
+        if (!class_member || !allow_conversion_id) goto done;
         if (d.explicit_at) {
           s_->diag(pos(), Diag::duplicate_specifier, k);
           d.ok = false;
         } else {
           d.explicit_at = pos();
         }
+        if (kind(1) == Tk::l_paren) {  // `explicit ( constant-expression )` ([dcl.fct.spec]/3)
+          bump();
+          auto spec = explicit_specifier(explicit_atom_wanted);
+          if (!spec) {
+            d.ok = false;
+            goto done;
+          }
+          d.explicit_value = spec->value;
+          d.explicit_atom = spec->atom;
+          continue;
+        }
+        d.explicit_value = true;
         break;
       case Tk::kw_mutable:
         if (!class_member) {
@@ -3836,6 +3852,9 @@ public:
     ~GccSignatureScope() { parser.writing_gcc_template_signature_ = saved; }
   };
   bool writing_gcc_template_signature_ = false;
+  // Whether a member decl-specifier-seq's value-dependent explicit-specifier becomes an atom: in
+  // a member template, whose own parameters it can name.
+  bool explicit_atom_wanted = false;
 
   // Attach the checks after parsing the function's declarator, once its return type is built.
   QualType function_with_return_alias_checks(QualType type, const TypeAliasChecks& checks) {
