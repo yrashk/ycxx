@@ -660,6 +660,13 @@ the originals intact. A variable listed in both `firstprivate` and `lastprivate`
 starts with the encounterer's value in every task. Clang mode follows the observed
 preservation of the original value for this mixed form.
 
+A signed integer addition reduction gives each generated task a zero accumulator.
+The task adds its partial result into a separate group accumulator with a relaxed
+atomic update. The encounterer adds the group result to the original after the
+taskgroup completes. The bounds and task conditions still read the original
+binding. The standard leaves the number of task reduction copies unspecified.
+[Task reduction](https://www.openmp.org/spec-html/6.1/openmpse49.html)
+
 ### Rectangular collapse
 
 A parallel-bound generic loop with `collapse(1)` uses the one-dimensional loop path.

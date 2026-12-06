@@ -4314,3 +4314,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   checked-in coverage inventory can render while a demo recording or playground
   image is unavailable. Test a failed transfer followed by a successful one and
   verify that the partial archive is removed. [#3340](https://github.com/yrashk/ycxx/issues/3340)
+
+- **Task reduction copies can be reused across generated tasks.** Check the final
+  result and when the encounterer can see it. Check the identity in a fresh reduction
+  with one generated task and a zero original so the witness also covers runtimes
+  that use the original in a serialized context.
+  - Learned on #2915.

@@ -4264,3 +4264,17 @@ clang = "Warn and recover as order(concurrent) when the colon is omitted."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns that the missing colon is ignored and compiles both tested modifiers."
 limits = "Supported for, parallel for, and parallel-bound loop order clauses."
 evidence = ["tests/own/openmp/for-order-malformed.reject.cpp", "tests/own/openmp/for-order-missing-colon-gcc.reject.cpp", "tests/own/openmp/for-order-missing-colon-clang.accept.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-reduction-copy-choice"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §8.11, §8.12 and §20.2, https://www.openmp.org/spec-html/6.1/openmpse49.html, #2915"
+prior = "The hosted taskloop did not implement a reduction."
+spec = "Create one private accumulator per generated task and publish the group result after completion."
+gcc = "Use the same permitted allocation as spec mode."
+gcc_observed = "GCC 16.2 reuses a reduction accumulator across generated tasks in the tested serialized and parallel cases."
+clang = "Use the same permitted allocation as spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 reuses accumulators across tasks and uses the original in the tested one-worker case."
+limits = "One signed int addition reduction on the supported hosted taskloop."
+evidence = ["tests/own/openmp/taskloop-reduction-add.run.cpp", "tests/own/openmp/taskloop-reduction-conflict.reject.cpp"]
