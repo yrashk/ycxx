@@ -21,16 +21,16 @@ namespace outbound {
 int publish(int) noexcept;
 int publish(double) noexcept;
 }
-extern "C" int native_send(int) noexcept;
+extern "C" int Z3foov(int) noexcept;
 using PublishInt = int (*)(int) noexcept;
 '''
 
 CALLER = '''\
 #include "policy.hpp"
-int run() noexcept { return outbound::publish(1) + native_send(2); }
+int run() noexcept { return outbound::publish(1) + Z3foov(2); }
 int main() { return run() != 3; }
 using Caller = fx::use_policy<fx::bound<PublishInt, static_cast<PublishInt>(&outbound::publish), Network>,
-                              fx::bound<decltype(&native_send), &native_send, Network>,
+                              fx::bound<decltype(&Z3foov), &Z3foov, Network>,
                               fx::bound<decltype(&run), &run, Network>>;
 '''
 
@@ -38,9 +38,9 @@ PROVIDER = '''\
 #include "policy.hpp"
 int outbound::publish(int n) noexcept { return n; }
 int outbound::publish(double) noexcept { return 7; }
-int native_send(int n) noexcept { return n; }
+int Z3foov(int n) noexcept { return n; }
 using Provider = fx::use_policy<fx::bound<PublishInt, static_cast<PublishInt>(&outbound::publish), NoEffects>,
-                                fx::bound<decltype(&native_send), &native_send, NoEffects>>;
+                                fx::bound<decltype(&Z3foov), &Z3foov, NoEffects>>;
 '''
 
 
@@ -59,8 +59,8 @@ def check_link(ycxx, scope, target, link_options, prefix):
     inputs = [*link_options, 'caller.o', 'provider.o', '-o', 'app']
     plain = invoke(*inputs)
     assert plain.returncode == 1 and not plain.stdout, plain
-    for symbol in ('outbound::publish(int)', prefix + 'native_send'):
-        assert f'caller.o: verified effect bound "{symbol}" has no matching guarantee in provider.o' in plain.stderr, plain
+    for symbol in ('outbound::publish(int)', prefix + 'Z3foov'):
+        assert f"caller.o: verified effect bound '{symbol}' has no matching guarantee in provider.o" in plain.stderr, plain
     assert 'publish(double)' not in plain.stderr and '_ZN8outbound7publishEi' not in plain.stderr, plain
 
     traced = invoke(*inputs, '--trace-engine=json')
@@ -94,7 +94,7 @@ def check_link(ycxx, scope, target, link_options, prefix):
     (scope / 'mangled.o').write_bytes(caller.replace(b'.' + mangled, b'.' + fallback))
     failed = invoke(*link_options, 'mangled.o', 'provider.o', '-o', 'app')
     assert failed.returncode == 1 and not failed.stdout and not (scope / 'app').exists(), failed
-    assert f'mangled.o: verified effect bound "{fallback.decode()}" requires one strong definition' in failed.stderr, failed
+    assert f"mangled.o: verified effect bound '{fallback.decode()}' requires one strong definition" in failed.stderr, failed
 
 
 def main():

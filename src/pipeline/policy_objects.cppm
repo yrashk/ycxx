@@ -1,6 +1,10 @@
 // Checked policy contracts in ordinary ELF and Mach-O objects.
 module;
-#include <cxxabi.h>
+#include <stddef.h>
+
+// The host's Itanium C++ ABI demangler (https://itanium-cxx-abi.github.io/cxx-abi/abi.html#demangler).
+extern "C" char* __cxa_demangle(const char*, char*, size_t*, int*);
+
 module ycxx.pipeline:policy_objects;
 
 import std;
@@ -40,16 +44,22 @@ std::string_view description(PolicyContractKind kind) {
 }
 
 std::string display_contract_symbol(std::string_view symbol, obj::target target) {
-  auto mangled = symbol;
-  if (!obj::is_elf(target) && mangled.starts_with("__Z")) mangled.remove_prefix(1);
-  if (mangled.starts_with("_Z") && !mangled.contains('\0')) {
-    // The host C++ ABI supplies the Itanium decoder, including for cross-target links.
-    const std::string name(mangled);
+  const auto quote = [](std::string_view name) {
+    auto quoted = std::format("{:?}", name);
+    if (!name.contains('\'')) {
+      quoted.front() = '\'';
+      quoted.back() = '\'';
+    }
+    return quoted;
+  };
+  const bool elf = obj::is_elf(target);
+  if (symbol.starts_with(elf ? "_Z" : "__Z") && !symbol.contains('\0')) {
+    const std::string name(elf ? symbol : symbol.substr(1));
     std::unique_ptr<char, decltype(&std::free)> decoded(
-        abi::__cxa_demangle(name.c_str(), nullptr, nullptr, nullptr), &std::free);
-    if (decoded) return std::format("{:?}", std::string_view(decoded.get()));
+        __cxa_demangle(name.c_str(), nullptr, nullptr, nullptr), &std::free);
+    if (decoded) return quote(decoded.get());
   }
-  return std::format("{:?}", symbol);
+  return quote(symbol);
 }
 
 bool text_symbol(const obj::object& object, const obj::symbol& symbol) {
