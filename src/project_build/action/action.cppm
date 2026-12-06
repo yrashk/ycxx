@@ -74,6 +74,7 @@ struct ActionResult {
   std::vector<NamedArtifact> outputs;
   ActionCompletion completion = ActionCompletion::exited;
   std::optional<RequiredOutputFailure> required_output = std::nullopt;
+  std::string cancelled_stderr{};
 };
 
 // Runs a tool in a private working directory within the caller's existing scratch root. The
@@ -82,7 +83,7 @@ struct ActionResult {
 // its ambient filesystem, so the caller needs an input contract before reusing its result.
 ActionResult execute(const Action& action, std::span<const ActionInput> inputs,
                      const std::filesystem::path& scratch_root, ycxx::exec::inplace_stop_token stop = {},
-                     std::optional<std::size_t> log_limit = std::nullopt);
+                     std::optional<std::size_t> log_limit = std::nullopt, bool capture_cancelled_stderr = false);
 
 }  // namespace ycxx::build
 
@@ -326,7 +327,7 @@ std::expected<std::string, std::string> read_log(int dir, const std::string& fil
 
 ActionResult execute(const Action& action, std::span<const ActionInput> inputs,
                      const fs::path& scratch_root, ycxx::exec::inplace_stop_token stop,
-                     std::optional<std::size_t> log_limit) {
+                     std::optional<std::size_t> log_limit, bool capture_cancelled_stderr) {
   auto cmd = prepare(action, inputs);
   if (!cmd) return failed(std::move(cmd.error()));
   if (stop.stop_requested()) return failed("action cancelled", ActionCompletion::cancelled);
@@ -347,7 +348,12 @@ ActionResult execute(const Action& action, std::span<const ActionInput> inputs,
   auto child = spawn(scratch.path, *cmd);
   if (!child) return failed(std::move(child.error()));
   auto status = wait_for(*child, stop);
-  if (stop.stop_requested()) return failed("action cancelled", ActionCompletion::cancelled);
+  if (stop.stop_requested()) {
+    auto result = failed("action cancelled", ActionCompletion::cancelled);
+    if (capture_cancelled_stderr && log_limit)
+      if (auto log = read_log(cwd.value, ".stderr", log_limit)) result.cancelled_stderr = std::move(*log);
+    return result;
+  }
   if (!status) return failed(std::move(status.error()));
 
   auto out = read_log(cwd.value, ".stdout", log_limit);
