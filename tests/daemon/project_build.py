@@ -333,11 +333,12 @@ def check_manifest_field_diagnostic(ycxx):
                     '    |     ^~~~~~~\n'
                     "help: did you mean 'sources'?\n")
         try:
-            preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
-            assert preview.returncode == 1 and not preview.stdout and preview.stderr == expected, preview
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 1 and result.stderr.startswith(expected), result.stderr
             assert result.stderr.removeprefix(expected).startswith('Build failed · app ('), result.stderr
+            # The bundled rule first has to resolve the field schema. The preview reuses that result.
+            preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+            assert preview.returncode == 1 and not preview.stdout and preview.stderr == expected, preview
             summary, events = traced_build(ycxx, scope, env, 'unknown manifest field', succeeds=False)
             assert expected in summary['diagnostics'], summary
             [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
