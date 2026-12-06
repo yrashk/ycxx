@@ -4,7 +4,7 @@
 // expression. Callees' bodies and namespace-scope variables come through `Questions`.
 //
 // The thunk imports the enclosing function's locals usable in constant expressions with their
-// known values. Supported by-value record parameters and direct named automatic receivers can
+// known values. Supported by-value record parameters and named automatic receivers can
 // also supply an object identity while their contents remain unavailable to constant evaluation.
 export module ycxx.sema:eval;
 
@@ -327,20 +327,16 @@ private:
         return {lit->value, 0, true};
       return {};
     }
-    NodeId object_pointer = NodeId::none;
-    bool virtual_receiver = false;
-    if (const auto member = s_->as<ast::MemberCall>(e)) object_pointer = member->object.id;
-    if (const auto call = s_->as<ast::ImmediateVirtualCall>(e)) {
-      object_pointer = call->object.id;
-      virtual_receiver = true;
-    }
-    if (const auto call = s_->as<ast::VirtualMemberCall>(e);
-        call && in.seqs.at(call->selection, 0).function != EntityId::none) {
-      object_pointer = call->object.id;
-      virtual_receiver = true;
-    }
-    const auto receiver = direct_local_receiver(object_pointer);
     ast::Child root = s_->builder().commit(ast::Child{e.id, 0});
+    const ast::Red expression(in.ast, root.id, e.begin);
+    NodeId virtual_object = NodeId::none;
+    if (expression.is<ast::ImmediateVirtualCall>())
+      virtual_object = expression.get<ast::ImmediateVirtualCall>().object.id;
+    if (expression.is<ast::VirtualMemberCall>()) {
+      const auto call = expression.get<ast::VirtualMemberCall>();
+      if (in.seqs.at(call.selection, 0).function != EntityId::none) virtual_object = call.object.id;
+    }
+    const auto virtual_receiver = direct_local_receiver(in.ast, virtual_object);
     if (reference_initializer && irgen::materializes_temporary(in.ast, root.id))
       return {std::nullopt, reason_arg({interp::Reason::local_address, 0, {}})};
     NodeId ret = in.intern(ast::Return{root}, e.width());
@@ -354,11 +350,17 @@ private:
     // the current instantiation, which has no object to import while the template is defined
     // ([temp.dep.type]); `if constexpr (true)` there names none of them (#2564).
     std::vector<bool> named(locals.size());
+    std::vector<bool> member_receivers(locals.size());
     [&](this const auto& self, const ast::Red& node) -> void {
       if (node.is<ast::LocalRef>())
         if (const u32 local = node.get<ast::LocalRef>().local; local < named.size()) named[local] = true;
+      if (s_->in_function_body && node.is<ast::MemberCall>()) {
+        if (const auto local = direct_local_receiver(in.ast, node.get<ast::MemberCall>().object.id);
+            local && *local < member_receivers.size())
+          member_receivers[*local] = true;
+      }
       node.for_each_child(self);
-    }(ast::Red(in.ast, root.id, e.begin));
+    }(expression);
     for (std::size_t i = 0; i < locals.size(); ++i) {
       auto& l = locals[i];
       const bool parameter = (l.flags & local_flag::parameter) &&
@@ -370,12 +372,12 @@ private:
             filtered_values[i].reset();
           }
         } else if (s_->in_function_body) {
-          const bool named_receiver = receiver == i && l.entity == EntityId::none && l.name != s_->no_name() &&
+          const bool named_receiver = (virtual_receiver == i || member_receivers[i]) &&
+                                      l.entity == EntityId::none && l.name != s_->no_name() &&
                                       !(l.flags & ast::local_flag::structured_binding) &&
                                       s_->as<ast::LocalVar>({l.decl}).has_value();
           if ((parameter || named_receiver) && named[i] &&
-              (importable_local_record(l.type, std::nullopt) ||
-               (virtual_receiver && receiver == i && opaque_dynamic_record(l.type))))
+              (importable_local_record(l.type, std::nullopt) || (virtual_receiver == i && opaque_dynamic_record(l.type))))
             opaque_record_locals.push_back(static_cast<u32>(i));
         }
       } else if (parameter && s_->in_function_or_lambda_body() && l.name != s_->no_name() &&
@@ -778,13 +780,13 @@ private:
 
   // An ordinary dot call passes the address of its receiver. Import only that named
   // local, without evaluating its declaration or allocating slots for unrelated locals.
-  std::optional<u32> direct_local_receiver(NodeId object_pointer) {
-    if (object_pointer == NodeId::none) return std::nullopt;
-    const auto pointer = s_->as<ast::Unary>({object_pointer});
-    if (!pointer || pointer->op != ast::UnaryOp::address_of) return std::nullopt;
-    Ex object{pointer->operand.id};
-    while (const auto paren = s_->as<ast::Paren>(object)) object.id = paren->operand.id;
-    if (const auto local = s_->as<ast::LocalRef>(object)) return local->local;
+  static std::optional<u32> direct_local_receiver(const ast::Ast& tree, NodeId object_pointer) {
+    if (!tree.is<ast::Unary>(object_pointer)) return std::nullopt;
+    const auto pointer = tree.get<ast::Unary>(object_pointer);
+    if (pointer.op != ast::UnaryOp::address_of) return std::nullopt;
+    NodeId object = pointer.operand.id;
+    while (tree.is<ast::Paren>(object)) object = tree.get<ast::Paren>(object).operand.id;
+    if (tree.is<ast::LocalRef>(object)) return tree.get<ast::LocalRef>(object).local;
     return std::nullopt;
   }
 

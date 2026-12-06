@@ -104,6 +104,10 @@ class TypeFacts {
     return std::uint32_t(in_->seqs.elements(f.params).size());
   }
   ast::QualType int_type() { return ast::builtin(*in_, ast::Builtin::int_); }
+  ast::QualType void_pointer_type() { return pointer_to(ast::builtin(*in_, ast::Builtin::void_)); }
+  ast::QualType array_type(ast::QualType element, std::uint64_t count) {
+    return ast::array_of(*in_, *target_, element, int_constant(ptrdiff_type(), static_cast<std::int64_t>(count)));
+  }
   ast::QualType bool_type() { return ast::builtin(*in_, ast::Builtin::bool_); }
   ast::QualType ptrdiff_type() { return ast::builtin(*in_, target_->ptrdiff_type); }
   // The format of floating type `q`.

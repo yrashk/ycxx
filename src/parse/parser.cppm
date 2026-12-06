@@ -1603,6 +1603,7 @@ public:
       if (gnu) bump();
       const u32 begin = index();
       const auto end = std_attr ? items::standard_attribute_end(*r_, begin, end_) : std::nullopt;
+      if (r_->openmp && end) diagnose_openmp_attributes(begin, *end);
       bool closed = end.has_value();
       if (end) seek(*end);
       else {
@@ -7981,6 +7982,7 @@ public:
     deep_enough();  // blocks and the statements they hold nest through here
     u32 begin = pos();
     switch (kind()) {
+    case Tk::omp_directive: return openmp_statement();
     case Tk::l_brace: return compound_statement();
     case Tk::semi: bump(); return s_->node(ast::ExprStmt{}, begin, pos());
     case Tk::kw_if: return if_statement();
@@ -8870,6 +8872,9 @@ public:
     expect(Tk::semi);
     return s_->node(ast::Do{sema::Sema::at(body, begin), sema::Sema::at(cond, begin)}, begin, pos());
   }
+
+  void diagnose_openmp_attributes(u32 begin, u32 end);
+  Ex openmp_statement();
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.
   Ex for_statement() {
@@ -10178,6 +10183,7 @@ private:
   u32 end_;
   u32 i_;
   sema::Sema* s_;
+  u32 openmp_ordinal_ = 0;
   sema::Questions* q_ = nullptr;
   LangLinkage linkage_ = LangLinkage::cxx;
   int in_params_ = 0;
