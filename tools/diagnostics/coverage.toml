@@ -563,7 +563,7 @@ anchors = ["src/pipeline/policy_objects.cppm:180:28 error-result", "src/pipeline
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
 
 [[route.verification]]
-commit = "8df792c143bad40d962e524067815a06d0e691d4"
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
 regression = "tests/unit/pipeline/policies_contracts.py"
 assertion = '''unmarked_caller.name, "missing checked policy coverage"'''
 surfaces = ["terminal", "json", "interactive"]
@@ -574,7 +574,7 @@ anchors = ["src/pipeline/policy_objects.cppm:182:7 error-result", "src/pipeline/
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
 
 [[route.verification]]
-commit = "8df792c143bad40d962e524067815a06d0e691d4"
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
 regression = "tests/unit/pipeline/policies_contracts.py"
 assertion = '''incomplete.name, "incomplete checked policy metadata"'''
 surfaces = ["terminal", "json", "interactive"]
@@ -585,7 +585,7 @@ anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
 
 [[route.verification]]
-commit = "8df792c143bad40d962e524067815a06d0e691d4"
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
 regression = "tests/unit/pipeline/policies_contracts.py"
 assertion = '''"no supplied object provides an externally visible function definition",'''
 surfaces = ["terminal", "json", "interactive"]
@@ -596,7 +596,7 @@ anchors = ["src/pipeline/policy_objects.cppm:193:7 error-result", "src/pipeline/
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
 
 [[route.verification]]
-commit = "8df792c143bad40d962e524067815a06d0e691d4"
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
 regression = "tests/unit/pipeline/policies_contracts.py"
 assertion = '''f"'{stale_object.name}' defines the symbol as strong"'''
 surfaces = ["terminal", "json", "interactive"]
@@ -617,7 +617,7 @@ anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
 
 [[route.verification]]
-commit = "8df792c143bad40d962e524067815a06d0e691d4"
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
 regression = "tests/unit/pipeline/policies_contracts.py"
 assertion = '''f"'{covered_without_proof.name}' defines the symbol without a guarantee",'''
 surfaces = ["terminal", "json", "interactive"]
@@ -628,7 +628,7 @@ anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
 
 [[route.verification]]
-commit = "8df792c143bad40d962e524067815a06d0e691d4"
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
 regression = "tests/unit/pipeline/policies_contracts.py"
 assertion = '''f"'{unchecked_leaf_object.name}' defines the symbol without a guarantee",'''
 surfaces = ["terminal", "json", "interactive"]
@@ -639,7 +639,7 @@ anchors = ["src/pipeline/policy_objects.cppm:200:7 error-result", "src/pipeline/
 inapplicable = { lsp = "This failure compares linked objects. A C++ editor request does not perform the link." }
 
 [[route.verification]]
-commit = "8df792c143bad40d962e524067815a06d0e691d4"
+commit = "38f2408845817ef137aed47955b4af8b44c6ae61"
 regression = "tests/unit/pipeline/policies_contracts.py"
 assertion = '''f"the checked signature or contract in '{stale_object.name}' differs",'''
 surfaces = ["terminal", "json", "interactive"]
