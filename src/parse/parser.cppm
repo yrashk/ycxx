@@ -7673,7 +7673,7 @@ public:
       skip_to_brace_end_of_lambda();
       return Ex{NodeId::none, spec.begin, pos()};
     };
-    if (in_expansion_body_) {
+    if (expansion_body_ != ExpansionBody::none) {
       s_->diag(spec.begin, Diag::expansion_entity_unsupported);
       return fail();
     }
@@ -8100,7 +8100,7 @@ public:
       NameId n = name_of(tok());
       bump();
       bump();
-      if (in_expansion_body_) s_->diag(begin, Diag::expansion_entity_unsupported);
+      if (expansion_body_ != ExpansionBody::none) s_->diag(begin, Diag::expansion_entity_unsupported);
       else s_->define_label(n, begin, maybe_unused);
       Ex st = labeled_statement();
       return s_->node(ast::Label{n, sema::Sema::at(st, begin)}, begin, pos());
@@ -8245,7 +8245,7 @@ public:
   // `if constexpr ( condition ) statement else statement` ([stmt.if]/2): the condition is a
   // constant expression contextually converted to bool. While it is value-dependent (a template's
   // definition) both branches are analysed; otherwise only the one it selects is the statement.
-  // In an instantiation the other, discarded, branch is not instantiated: its tokens are skipped.
+  // In a template or expansion instance the discarded branch is not instantiated.
   // Outside templates it is checked, but neither emits code nor demands anything.
   Ex if_constexpr(u32 begin) {
     bump();  // constexpr
@@ -8281,7 +8281,7 @@ public:
                       begin, pos());
     }
     auto discarded = [&] {
-      if (s_->instantiating()) return skip_substatement();
+      if (s_->instantiating() || expansion_body_ == ExpansionBody::instance) return skip_substatement();
       std::size_t n = s_->demands.size();
       // Its return statements deduce nothing: a discarded statement's are not used ([stmt.if]/2).
       ++s_->no_return_deduction;
@@ -8322,6 +8322,7 @@ public:
     };
     if (u32 n = past_attributes(0); n != 0)
       for (u32 j = 0; j < n; ++j) bump();
+    if (is(Tk::kw_template) && kind(1) == Tk::kw_for) bump();
     // A labeled statement: past its labels ([stmt.label]).
     if ((is(Tk::identifier) || is(Tk::kw_default)) && kind(1) == Tk::colon) {
       bump();
@@ -9133,29 +9134,48 @@ public:
     if (!is(Tk::l_brace)) {
       expect(Tk::l_brace);
       valid = false;
-    } else if (!valid || (!dependent && elements.empty())) {
+    } else if (!valid) {
       skip_statement();
     } else {
       const u32 body_at = pos();
-      if (dependent) elements = {Ex{}};
-      for (const Ex& element : elements) {
+      auto parse_instance = [&](const Ex& element, bool pattern) -> Ex {
         i_ = begin_ + body_at;
         s_->push_scope();
         s_->guard_scope();
-        const Ex declaration = expansion_binding(spec, d, element, dependent);
-        const bool outer_expansion = std::exchange(in_expansion_body_, true);
+        const Ex declaration = expansion_binding(spec, d, element, pattern);
+        const auto context = pattern ? ExpansionBody::pattern : ExpansionBody::instance;
+        const auto outer_expansion = std::exchange(expansion_body_, context);
         ++s_->loop_depth;
         const Ex body = compound_statement(/*barrier=*/true);
         --s_->loop_depth;
-        in_expansion_body_ = outer_expansion;
+        expansion_body_ = outer_expansion;
         s_->pop_scope();
-        if (!declaration.ok() || !body.ok()) {
-          valid = false;
-          break;
-        }
+        if (!declaration.ok() || !body.ok()) return {};
         const ast::Child statements[] = {sema::Sema::at(declaration, begin), sema::Sema::at(body, begin)};
-        const Ex instance = s_->node(ast::Compound{s_->builder().list(statements)}, begin, pos());
-        bodies.push_back(sema::Sema::at(instance, begin));
+        return s_->node(ast::Compound{s_->builder().list(statements)}, begin, pos());
+      };
+      if (dependent) {
+        const Ex pattern = parse_instance({}, true);
+        valid = pattern.ok();
+        if (valid) bodies.push_back(sema::Sema::at(pattern, begin));
+      } else {
+        // Check the pattern before replay. This diagnoses non-dependent errors even if a
+        // concrete instance discards the branch or the expansion has no elements.
+        const auto first_local = s_->locals().size();
+        const auto first_demand = s_->demands.size();
+        const auto first_diag = s_->diag_count();
+        ++s_->no_return_deduction;
+        const Ex pattern = parse_instance({}, true);
+        --s_->no_return_deduction;
+        s_->discard_local_declarations(first_local);
+        s_->demands.resize(first_demand);
+        valid = pattern.ok() && !s_->has_error_since(first_diag);
+        for (const Ex& element : elements) {
+          if (!valid) break;
+          const Ex instance = parse_instance(element, false);
+          valid = instance.ok();
+          if (valid) bodies.push_back(sema::Sema::at(instance, begin));
+        }
       }
     }
     s_->pop_scope();
@@ -9670,7 +9690,7 @@ public:
       if (kind(after) == Tk::identifier && kind(after + 1) == Tk::semi) {
         const NameId n = name_of(tok(after));
         const u32 name_at = begin + after;
-        if (in_expansion_body_) {
+        if (expansion_body_ != ExpansionBody::none) {
           s_->diag(name_at, Diag::expansion_entity_unsupported);
         } else if (auto b = s_->innermost_block_type_binding(n)) {
           if (!b->second) s_->diag(name_at, Diag::elaborated_typedef, n);
@@ -9685,7 +9705,7 @@ public:
     }
     deduced_class_ok = true;
     DeclSpec spec = decl_specifiers(false, nullptr, false, false, /*allow_constrained_auto=*/true);
-    if (in_expansion_body_ && (spec.is_static || spec.defined_local_type))
+    if (expansion_body_ != ExpansionBody::none && (spec.is_static || spec.defined_local_type))
       s_->diag(begin, Diag::expansion_entity_unsupported);
     if (is(Tk::l_square) || ((is(Tk::amp) || is(Tk::ampamp)) && kind(1) == Tk::l_square))
       return structured_binding(spec, begin);
@@ -10219,7 +10239,8 @@ public:
   };
   bool body = false;  // the part is a function body, not a declaration part
   bool dependent_decay_copy_body = false;  // a function template's compound statement, before replay
-  bool in_expansion_body_ = false;
+  enum class ExpansionBody { none, pattern, instance };
+  ExpansionBody expansion_body_ = ExpansionBody::none;
   bool substituting_partial_arguments = false;
   bool class_template_base = false;  // class instantiation substitutes or reparses this base type
   bool namespace_alias_type = false;  // the namespace alias instantiation reparses this type-id

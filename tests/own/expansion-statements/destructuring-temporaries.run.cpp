@@ -25,6 +25,9 @@ template<class T> constexpr bool rvalue<T&&> = true;
 
 int first_positive(const Record& record) {
   template for (auto member : record) {
+    if constexpr (false) template for (auto value : {99}) {
+      return value;
+    }
     if (member > 0) return member;
   }
   return -1;
