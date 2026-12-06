@@ -340,8 +340,11 @@ public:
   virtual const ClassRec* adl_class(EntityId c, bool at_instantiation) = 0;
   // Earlier friend declarations in a class whose member list is still being read.
   virtual std::vector<DeclId> earlier_adl_friends(EntityId, NameId) { return {}; }
-  // The declaration of a class's friend `f`: a class template specialization's own (#259).
-  virtual ast::DeclSema friend_decl(const ast::MemberRec& f) { return decl_sema(f.decl); }
+  // A class template specialization's declaration of its friend, or the nominated namespace's
+  // reachable redeclarations of a qualified friend template.
+  virtual ast::DeclSema friend_decl(Sema&, const ast::MemberRec& f, bool /*at_instantiation*/) {
+    return decl_sema(f.decl);
+  }
   // In an instantiation, whether the call at `offset` was dependent in the template definition.
   virtual bool dependent_call(u32 /*offset*/) { return false; }
   // Whether instantiation has given up at its nesting limit, which was diagnosed ([temp.inst]/16):
@@ -8484,7 +8487,7 @@ public:
     for (EntityId cls : associations.classes) {
       if (const ClassRec* rec = q_->adl_class(cls, at_instantiation)) {
         for (const ast::MemberRec& f : rec->adl_friends)
-          if (w_->entities.rec(f.entity).name == name) add_friend(q_->friend_decl(f));
+          if (w_->entities.rec(f.entity).name == name) add_friend(q_->friend_decl(*this, f, at_instantiation));
       } else if (!at_instantiation) {
         for (DeclId f : q_->earlier_adl_friends(cls, name)) add_friend(q_->decl_sema(f));
       }
