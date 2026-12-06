@@ -43,10 +43,10 @@ def run_client(ycxx, cwd, env, *args):
                           text=True, encoding='utf-8', timeout=120)
 
 
-def terminal_build(ycxx, scope, env, *args):
+def terminal_command(ycxx, scope, env, *args):
     master, slave = pty.openpty()
     try:
-        with subprocess.Popen([ycxx, 'build', 'app', *args], cwd=scope, env=env, stderr=slave,
+        with subprocess.Popen([ycxx, *args], cwd=scope, env=env, stderr=slave,
                               stdout=subprocess.PIPE) as client:
             os.close(slave)
             slave = None
@@ -70,6 +70,10 @@ def terminal_build(ycxx, scope, env, *args):
         if slave is not None:
             os.close(slave)
         os.close(master)
+
+
+def terminal_build(ycxx, scope, env, *args):
+    return terminal_command(ycxx, scope, env, 'build', 'app', *args)
 
 
 def prepare(scope):
@@ -493,6 +497,16 @@ def check_manifest_syntax_diagnostic(ycxx):
                     '  2 |     sources = ["main.cpp"]\n'
                     '    |     ^~~~~~~\n'
                     'help: keep one assignment for this field and combine the values if needed\n')
+        terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+        colors = {'error': '31', 'note': '36', 'help': '32'}
+
+        def check_ansi(diagnostic, *args):
+            status, stdout, colored = terminal_command(ycxx, scope, terminal_env, *args)
+            assert status == 1 and not stdout, (status, stdout, colored)
+            assert all(f'\x1b[1;{color}m{name}'.encode() in colored
+                       for name, color in colors.items() if f'{name}:' in diagnostic), colored
+            return '\n'.join(plain_lines(colored.decode().splitlines())) + '\n'
+
         def check_views(diagnostic):
             preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
             assert preview.returncode == 1 and not preview.stdout and preview.stderr == diagnostic, preview
@@ -505,16 +519,11 @@ def check_manifest_syntax_diagnostic(ycxx):
                 encoded = run_client(ycxx, scope, env, 'show', target, '--format=json')
                 assert encoded.returncode == 1 and not encoded.stdout, encoded
                 assert json.loads(encoded.stderr) == {'error': diagnostic}, encoded
+                assert check_ansi(diagnostic, 'show', target) == diagnostic
 
         def check_syntax_surfaces(label, diagnostic, span):
-            terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
-            colors = {'error': '31', 'note': '36', 'help': '32'}
             labels = [name for name in colors if f'{name}:' in diagnostic]
-            status, stdout, colored = terminal_build(ycxx, scope, terminal_env)
-            assert status == 1 and not stdout, (status, stdout, colored)
-            assert all(f'\x1b[1;{colors[name]}m{name}'.encode() in colored for name in labels), colored
-            assert '\n'.join(plain_lines(colored.decode().splitlines())).startswith(
-                diagnostic + 'Build failed · app ('), colored
+            assert check_ansi(diagnostic, 'build', 'app').startswith(diagnostic + 'Build failed · app (')
 
             summary, events = traced_build(ycxx, scope, env, label, succeeds=False)
             [plan] = [event for event in events if event.get('kind') == 'ProjectPlan']
@@ -591,7 +600,7 @@ def check_manifest_syntax_diagnostic(ycxx):
             for byte, message, excerpt, underline, help_text in (
                 (b'\t', 'tab inside a quoted string', 'a "a    b" {}', '^~~~',
                  r'use \t for a tab in the string'),
-                (b'\x01', 'control character 0x01 inside a quoted string', r'a "a\u{1}b" {}', '^~~~~~',
+                (b'\x01', 'control character 0x01 inside a quoted string', r'a "a\u{1}b" {}', '^~~~~',
                  'remove this character or replace it with the intended text'),
             ):
                 manifest.write_bytes(b'a "a' + byte + b'b" {}\n')
