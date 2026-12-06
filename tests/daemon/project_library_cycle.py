@@ -129,10 +129,10 @@ def check_cycle(ycxx, scope, env):
     assert not repaired['diagnostics'] and output.read_bytes() == published, repaired
 
 
-def check_generated_edge(ycxx, scope, env):
+def check_generated_edge(ycxx, scope, env, compiler):
     package = scope / 'rules'
     package.mkdir()
-    write_package(package, 'cxx()')
+    write_package(package, json.dumps(str(compiler)))
     (package / 'rules.cc').write_text('''\
 #include "ycxx_rule_api.h"
 
@@ -157,7 +157,9 @@ extern "C" int ycxx_rule_plan_v1(const ycxx_rule_host_v1* host) {
     for case, executes in (('resolve the generated dependency', True),
                            ('reuse the rule result that generated the dependency', False)):
         summary, events = traced_build(ycxx, scope, env, case, succeeds=False)
-        [plan] = [event for event in events if event.get('error_here')]
+        origins = [event for event in events if event.get('error_here')]
+        assert len(origins) == 1, (case, origins)
+        [plan] = origins
         assert summary['diagnostics'] == [report] and plan['errors'] == report, (summary, plan)
         assert plan['kind'] == 'ProjectPlan' and plan['outcome'] == 'failed' and 'span' not in plan, plan
         assert ('right' in action_keys(events, 'RuleWorker')) == executes, (case, events)
@@ -174,13 +176,14 @@ extern "C" int ycxx_rule_plan_v1(const ycxx_rule_host_v1* host) {
 
 def main():
     ycxx = Path(sys.argv[1]).resolve()
+    compiler = Path(sys.argv[2]).absolute()
     with (tempfile.TemporaryDirectory(prefix='ycxx-library-cycle-') as root,
           tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime):
         scope = Path(root).resolve()
         env = env_for(runtime)
         try:
             check_cycle(ycxx, scope, env)
-            check_generated_edge(ycxx, scope, env)
+            check_generated_edge(ycxx, scope, env, compiler)
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
