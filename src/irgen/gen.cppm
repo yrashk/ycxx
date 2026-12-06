@@ -2475,8 +2475,8 @@ class Gen {
     const auto integer = facts_.int_type();
     push_scope();
     const auto count = openmp_count(full_expression([&] { return rvalue(child(control, loop.bound)); }));
-    const auto rank = *call_fn(directive.rank, integer, {}, ImplicitObject::none, true);
-    const auto threads = *call_fn(directive.threads, integer, {}, ImplicitObject::none, true);
+    const auto rank = *call_fn(directive.rank, integer, {});
+    const auto threads = *call_fn(directive.threads, integer, {});
     const auto index = begin_object(integer, ir::Init::indeterminate);
     start_lifetime(index);
     const auto enclosing = slots_[loop.induction];
