@@ -364,6 +364,10 @@ def unreadable_link_inputs(env):
     ):
         headline = f'ycxx: error: {message}\n'
         report = headline + f"note: this invocation links to 'link-app'\nhelp: {repair}\n"
+        status, colored = terminal(env, [*flags, *args], LC_ALL='C')
+        assert status == 1 and all(style in colored for style in
+                                   (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report.encode(), colored
         for mode in (env.cold, env.daemon):
             env_vars = dict(mode, LC_ALL='C')
             assert env.cxx([*flags, *args], scope, env_vars) == (1, b'', report.encode())
@@ -378,16 +382,14 @@ def unreadable_link_inputs(env):
             assert result == {'exit_status': 1, 'diagnostics': report}, result
         assert not (scope / 'link-app').exists()
 
-    status, colored = terminal(env, [*flags, 'directory.o'], LC_ALL='C')
-    assert status == 1 and all(style in colored for style in
-                               (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), colored
-
     status, _, stderr = env.cxx(['--trace-engine=stream', target, '-nostdlib', '-o',
                                'link\napp', 'missing\x1b.o'], scope, dict(env.cold, LC_ALL='C'))
     assert status == 1 and b'LinkInputs(link\\u{a}app)' in stderr and b'link\napp' not in stderr, stderr
     assert b"object file 'missing\\u{1b}.o'" in stderr and b'\x1b' not in stderr, stderr
 
     (scope / 'bad\nformat.o').write_bytes(b'\x7fELF')
+    status, colored = terminal(env, [*flags, 'bad\nformat.o'], LC_ALL='C')
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'bad\\u{a}format.o: truncated ELF header' in colored, colored
     status, _, stderr = env.cxx(['--trace-engine=stream', *flags, 'bad\nformat.o'], scope, env.cold)
     assert status == 1 and b'bad\\u{a}format.o: truncated ELF header' in stderr, stderr
     assert b'bad\nformat.o' not in stderr and b'LinkInputs(link-app)' in stderr, stderr
