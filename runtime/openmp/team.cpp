@@ -406,9 +406,8 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   const Controls parent = current_controls();
   unsigned size = active_level >= parent.max_active_level ? 1u : requested != 0 ? requested : parent.threads.first;
   if (parent.dynamic && size > online_threads) size = online_threads;
-  // Clang preserves the final state for a deliberately serialized team. A request
-  // reduced only because other workers are busy still starts a fresh task context.
-  const bool serial_final = preserve_serial_final && (size == 1 || parent.thread_limit == 1) &&
+  // Clang preserves final state for an explicit one-thread clause and a global limit of one.
+  const bool serial_final = preserve_serial_final && (requested == 1 || parent.thread_limit == 1) &&
                             current_task && current_task->final;
   ContentionGroup& group = current_group();
   size = reserve_workers(group, size, parent.thread_limit);

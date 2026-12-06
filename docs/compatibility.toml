@@ -3940,6 +3940,20 @@ spec = "Start a fresh implicit task when entering a parallel region, including a
 gcc = "Use the same final state as spec mode."
 gcc_observed = "GCC 16.2 clears final state inside both active and serialized nested teams and restores it at exit."
 clang = "Preserve final state for a requested one-thread team or a globally limited one-thread team. Start fresh state in active teams and teams reduced solely by other workers being busy."
-clang_observed = "Clang 23.1.7 with -fopenmp-version=61 preserves the final state when the nested team requests one worker or OMP_THREAD_LIMIT is one. It clears final state in an active nested team and in the tested nested team serialized by contention."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 preserves the final state when the nested team requests one worker or OMP_THREAD_LIMIT is one. It clears final state in an active nested team and in the tested launches serialized by contention, an active-level limit, or an inherited thread request."
 limits = "Hosted tied tasks and CPU parallel regions. Covers the tested explicit request, worker limit, and final-state inquiry."
 evidence = ["tests/own/openmp/task-final-serialized-spec.run.cpp", "tests/own/openmp/task-final-serialized-gcc.run.cpp", "tests/own/openmp/task-final-serialized-clang.run.cpp", "tests/own/openmp/task-final-parallel.run.cpp"]
+
+[[divergence]]
+id = "openmp-task-bare-final"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.7, https://www.openmp.org/spec-html/6.1/openmpsu127.html, #2853"
+prior = "The host did not implement final state on tasks."
+spec = "Treat the final clause without an operand as final(true)."
+gcc = "Require a parenthesized final operand."
+gcc_observed = "GCC 16.2 diagnoses bare final and executes the same task with final(true)."
+clang = "Require a parenthesized final operand."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 diagnoses bare final and executes the same task with final(true)."
+limits = "Hosted tied tasks and the supported literal or named integer final operands."
+evidence = ["tests/own/openmp/task-final-bare.run.cpp", "tests/own/openmp/task-final-bare-gcc.reject.cpp", "tests/own/openmp/task-final-bare-clang.reject.cpp"]

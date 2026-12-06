@@ -356,7 +356,13 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
       continue;
     }
     if (task && take("final")) {
-      if (result.task_final || !take("(") || clauses.empty()) return malformed();
+      if (result.task_final) return malformed();
+      if (!take("(")) {
+        if (s_->compatibility() != ast::Compatibility::spec) return malformed();
+        result.task_final = s_->bool_literal(true, begin, begin + 1);
+        continue;
+      }
+      if (clauses.empty()) return malformed();
       const auto operand = clauses.front();
       clauses = clauses.subspan(1);
       if (!take(")")) return malformed();
@@ -419,7 +425,7 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
       attributes |= attribute;
       const auto type = s_->types().canonical(s_->local(ref->local).type);
       if ((privatize || firstprivate) && type != integer && type != single_precision && type != double_precision &&
-          !(task && s_->types().is_pointer(type))) {
+          !(task && openmp_task_value_type(type))) {
         s_->diag(begin, task ? Diag::openmp_task_capture
                              : firstprivate ? Diag::openmp_firstprivate_type : Diag::openmp_private_type);
         return std::nullopt;
@@ -456,6 +462,15 @@ bool Parser::openmp_task_shared(u32 local) const {
     if (workshare->induction == local || std::ranges::binary_search(workshare->private_locals, local))
       return false;
   return true;
+}
+
+bool Parser::openmp_task_value_type(QualType type) const {
+  if (s_->types().is_pointer(type)) return true;
+  const auto builtin = s_->types().builtin_of(type);
+  if (!builtin || type != s_->builtin(*builtin)) return false;
+  const auto& target = s_->world().target;
+  return *builtin == sema::Builtin::float_ || *builtin == sema::Builtin::double_ ||
+         (ast::is_integral(*builtin) && ast::width_of(target, *builtin) <= u32{target.pointer_size} * 8u);
 }
 
 Ex Parser::openmp_workshare_body(Ex init, std::span<const u32> private_locals) {
@@ -603,8 +618,7 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
       continue;
     }
     const auto type = s_->types().canonical(s_->local(local).type);
-    if (!s_->types().is_pointer(type) && type != s_->builtin(sema::Builtin::int_) &&
-        type != s_->builtin(sema::Builtin::float_) && type != s_->builtin(sema::Builtin::double_)) {
+    if (!openmp_task_value_type(type)) {
       s_->diag(begin, Diag::openmp_task_capture);
       return body;
     }

@@ -8984,6 +8984,7 @@ public:
   bool openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>& clauses,
                               std::vector<ast::OpenMpDependence>& dependences);
   bool openmp_task_shared(u32 local) const;
+  bool openmp_task_value_type(QualType type) const;
   Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
