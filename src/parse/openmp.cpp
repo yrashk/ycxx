@@ -315,7 +315,7 @@ Ex Parser::openmp_statement() {
       return for_statement();
     }
     if (std::ranges::binary_search(parallel->shared_locals, local->local)) {
-      s_->diag(begin, Diag::openmp_data_conflict);
+      s_->diag(begin, Diag::openmp_shared_reduction);
       return for_statement();
     }
     reduction = local->local;
