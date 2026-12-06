@@ -166,10 +166,7 @@ public:
         } else {
           Diag d = r.diags[diag];
           d.file = files(d.file);
-          if (auto& macro = d.macro_arity) {
-            macro->definition = map(macro->definition);
-            if (macro->written_call) macro->written_call = map(*macro->written_call);
-          }
+          if (auto& macro = d.macro_arity) macro->definition = map(macro->definition);
           out_->diags.emplace_back(static_cast<u32>(out_->tokens.size()), d);
           ++diag;
         }
@@ -376,6 +373,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   auto emit = [&](Tok t, std::size_t i, std::optional<TokLoc> site = std::nullopt) {
     t.flags &= u8(tok_flag::line_start | tok_flag::space_before | tok_flag::alt | tok_flag::continued | tok_flag::directive);
     const TokLoc location = site ? *site : pp[i].loc;
+    if (!site && pp[i].rejected_macro_call) r.unexpanded_macro_calls.push_back(static_cast<u32>(r.tokens.size()));
     r.tokens.push_back(t);
     r.locs.push_back(location);
     if (!flat.has_line_builtin && !flat.has_location_builtin) return;
