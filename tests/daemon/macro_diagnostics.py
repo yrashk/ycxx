@@ -294,6 +294,68 @@ def preprocessor_only(env):
     assert suppressed == (0, warning[1], b''), suppressed
 
 
+def preprocessor_trace(env):
+    errors = 'preprocess-errors.cpp'
+    warnings = 'preprocess-warning.cpp'
+    success = 'preprocess-success.cpp'
+    missing = 'preprocess-missing.cpp'
+    (env.scope / errors).write_text('int before;\n#error first failure\n#error second failure\nint after;\n')
+    (env.scope / warnings).write_text('#warning configuration notice\nint still_visible;\n')
+    (env.scope / success).write_text('int independent;\n')
+    flags = ['-ffreestanding', '-E']
+    failure_args = [*flags, errors, missing, success]
+    readable = env.cxx([*flags, errors], env.scope, env.cold)
+    absent = env.cxx([*flags, missing], env.scope, env.cold)
+    failed_sources = [(errors, readable[2].decode()), (missing, absent[2].decode())]
+    assert readable[0] == absent[0] == 1 and b'error: first failure' in readable[2], failed_sources
+    assert b'error: second failure' in readable[2] and b'cannot read' in absent[2], failed_sources
+
+    def check_json(args, status, expected):
+        reference = env.cxx(args, env.scope, env.cold)
+        assert reference[0] == status, reference
+        for execution in (env.cold, env.daemon):
+            traced = env.cxx(['--trace-engine=json', *args], env.scope, execution)
+            records = [json.loads(line) for line in traced[2].splitlines()]
+            [final] = [record for record in records if 'exit_status' in record]
+            owners = [record for record in records if record.get('error_here')]
+            assert traced[:2] == reference[:2] and final['exit_status'] == status, final
+            assert final['diagnostics'].encode() == reference[2], final
+            assert all(o['kind'] == 'Preprocess' and o['outcome'] == 'failed' for o in owners), owners
+            assert [(o['key'], o['errors']) for o in owners] == expected, owners
+        return reference
+
+    failed = check_json(failure_args, 1, failed_sources)
+    assert all(decl in failed[1] for decl in (b'int before;', b'int after;', b'int independent;')), failed
+    clean = check_json([*flags, success], 0, [])
+    assert b'int independent;' in clean[1] and not clean[2], clean
+    warning = check_json([*flags, warnings], 0, [])
+    assert b'warning: configuration notice' in warning[2], warning
+    promoted = warning[2].decode().replace(': warning:', ': error:')
+    assert check_json([*flags, '-Werror', warnings], 1, [(warnings, promoted)])[1] == warning[1]
+
+    headline = f'{errors}:2:2: error: first failure'
+    trace = Tui(env.ycxx, env.scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 260),
+                command=['cxx', '--trace-engine=interactive', *flags, errors])
+
+    def selected(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        visible = [row.strip() for row in plain_lines(pane)]
+        return ('Preprocess' in visible and '2 | #error first failure' in visible
+                and any(f'\x1b[1;31m{headline}\x1b[0m' in row for row in pane)
+                and any('\x1b[1;31m    |  ^~~~~\x1b[0m' in row for row in pane)
+                and any(f'\x1b[1;31m{errors}:3:2: error: second failure\x1b[0m' in row for row in pane))
+
+    try:
+        assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
 def editor_case(env):
     scope = env.scope.resolve()
     editor = Editor(env, scope)
@@ -323,6 +385,7 @@ def main():
         argument_count_variants(env)
         nested_recovery(env)
         preprocessor_only(env)
+        preprocessor_trace(env)
         editor_case(env)
     finally:
         env.close()
