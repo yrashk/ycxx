@@ -8960,6 +8960,7 @@ public:
     const OpenMpWorkshareContext* parent;
     std::span<const u32> private_locals;
     std::optional<u32> induction;
+    bool concurrent;
   };
   struct OpenMpDataClauses {
     u32 threads = 0;
@@ -8985,7 +8986,7 @@ public:
                               std::vector<ast::OpenMpDependence>& dependences);
   bool openmp_task_shared(u32 local) const;
   bool openmp_task_value_type(QualType type) const;
-  Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals);
+  Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals, bool concurrent);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
@@ -9001,7 +9002,8 @@ public:
   Ex openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.
-  Ex for_statement(std::optional<std::span<const u32>> openmp_private = std::nullopt) {
+  Ex for_statement(std::optional<std::span<const u32>> openmp_private = std::nullopt,
+                   bool openmp_concurrent = false) {
     u32 begin = pos();
     bump();
     expect(Tk::l_paren);
@@ -9028,7 +9030,7 @@ public:
     if (!is(Tk::r_paren)) inc = s_->discarded(expression());  // a discarded-value expression ([stmt.for])
     expect(Tk::r_paren);
     ++s_->loop_depth;
-    Ex body = openmp_private ? openmp_workshare_body(init, *openmp_private) : substatement();
+    Ex body = openmp_private ? openmp_workshare_body(init, *openmp_private, openmp_concurrent) : substatement();
     --s_->loop_depth;
     s_->pop_scope();
     return s_->node(ast::For{sema::Sema::at(init, begin), sema::Sema::at(cond, begin), sema::Sema::at(inc, begin),

@@ -146,6 +146,7 @@ enum class Diag : std::uint32_t {
   openmp_generic_loop_clause [[=message{Severity::error, "expected bind(parallel), order(concurrent), private, lastprivate, or integer reduction on OpenMP loop"}]],
   openmp_generic_loop_binding [[=message{Severity::error, "OpenMP loop requires bind(parallel) or a closely enclosing parallel construct"}]],
   openmp_concurrent_api [[=message{Severity::error, "an OpenMP runtime call is not allowed in a concurrent loop"}]],
+  openmp_concurrent_nesting [[=message{Severity::error, "this OpenMP construct is not allowed inside a concurrent loop"}]],
   openmp_lastprivate_index [[=message{Severity::error, "lastprivate requires the predeclared OpenMP worksharing index without another private clause"}]],
   openmp_lastprivate_shared [[=message{Severity::error, "an OpenMP lastprivate index must be shared in the enclosing parallel region"}]],
   openmp_workshare_nesting [[=message{Severity::error, "an OpenMP worksharing region cannot be closely nested in another worksharing region"}]],

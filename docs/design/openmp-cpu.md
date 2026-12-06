@@ -251,8 +251,8 @@ entry point and combines one private integer per participant.
 [#2859](https://github.com/yrashk/ycxx/issues/2859) lowers `omp loop` with
 `bind(parallel)` through the current team's static worksharing path. A loop
 closely nested in a plain `parallel` construct inherits that binding. The
-binding team completes all iterations before continuing. The supported subset
-reuses private scalar data, induction `lastprivate`, and integer addition reduction.
+binding team completes all iterations at the implied worksharing barrier. The
+supported subset reuses private scalar data, induction `lastprivate`, and integer addition reduction.
 Explicit `order(concurrent)` follows the same execution rules as the default order.
 Spec and GCC modes diagnose direct calls to the OpenMP runtime inside this loop.
 [Loop construct](https://www.openmp.org/spec-html/6.1/openmpse120.html) ·

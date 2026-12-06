@@ -178,6 +178,12 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
         s_->local(index).entity == EntityId::none) captures.insert(index);
   };
   auto check = [&](this auto&& walk, const ast::Red& node) -> void {
+    if (region == OpenMpRegion::concurrent_loop &&
+        (node.is<ast::OpenMpTask>() || node.is<ast::OpenMpTaskwait>() || node.is<ast::OpenMpTaskgroup>() ||
+         node.is<ast::OpenMpTaskyield>() || node.is<ast::OpenMpCritical>() || node.is<ast::OpenMpMasked>())) {
+      s_->diag(node.offset(), Diag::openmp_concurrent_nesting);
+      return;
+    }
     if ((region == OpenMpRegion::task && (node.is<ast::OpenMpBarrier>() || node.is<ast::OpenMpWorkshare>() ||
                                         node.is<ast::OpenMpSingle>() || node.is<ast::OpenMpMasked>())) ||
         (region == OpenMpRegion::combined_loop && node.is<ast::OpenMpTask>())) {
@@ -485,7 +491,7 @@ bool Parser::openmp_task_value_type(QualType type) const {
          (ast::is_integral(*builtin) && ast::width_of(target, *builtin) <= u32{target.pointer_size} * 8u);
 }
 
-Ex Parser::openmp_workshare_body(Ex init, std::span<const u32> private_locals) {
+Ex Parser::openmp_workshare_body(Ex init, std::span<const u32> private_locals, bool concurrent) {
   std::optional<u32> induction;
   if (init.ok()) {
     const auto root = s_->builder().commit(init.id);
@@ -500,7 +506,7 @@ Ex Parser::openmp_workshare_body(Ex init, std::span<const u32> private_locals) {
         induction = openmp_local_ref(tree.get<ast::Assign>(assignment).lhs.id);
     }
   }
-  const OpenMpWorkshareContext context{openmp_workshare_context_, private_locals, induction};
+  const OpenMpWorkshareContext context{openmp_workshare_context_, private_locals, induction, concurrent};
   struct RestoreContext {
     const OpenMpWorkshareContext*& current;
     const OpenMpWorkshareContext* saved;
@@ -895,6 +901,10 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
   else if (!s_->openmp_function()) {
     s_->diag(begin, Diag::openmp_context);
     valid = false;
+  } else if (openmp_workshare_context_ && openmp_workshare_context_->concurrent &&
+             s_->compatibility() == ast::Compatibility::gcc) {
+    s_->diag(begin, Diag::openmp_concurrent_nesting);
+    valid = false;
   }
   if (is(Tk::r_brace) || is(Tk::eof)) {
     if (valid) {
@@ -1224,7 +1234,7 @@ Ex Parser::openmp_statement() {
 
   const u32 first_local = static_cast<u32>(s_->locals().size());
   const Ex loop = combined || serial_unroll ? for_statement()
-                                            : for_statement(std::span<const u32>(data->private_locals));
+                                            : for_statement(std::span<const u32>(data->private_locals), generic);
   if (!loop.ok()) return loop;
   auto& builder = s_->builder();
   const auto& tree = s_->ins().ast;
