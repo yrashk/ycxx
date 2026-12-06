@@ -554,6 +554,10 @@ struct OpenMpParallel {
   u32 threads;  // Zero uses the runtime's default request.
 };
 
+struct OpenMpBarrier {
+  EntityId runtime;
+};
+
 // The outlined definition reuses the enclosing part's local indices and source offsets.
 struct OpenMpWorker {
   Child region;
@@ -836,7 +840,7 @@ struct CoroFramePtr {
   ExprInfo info;
 };
 
-using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
+using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
                           ImplicitConversion, ExprStmt, Return, Compound, If, LocalVar, Attribute, LocalRef,
                           Conditional, While, Do, For, Break, Continue, DeclStmt, Declarator, DeclGroup,
                           IfConsteval, StaticAssert, Member, InitList, ValueInit, DefaultInit, This,
@@ -848,8 +852,9 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop, ExpansionStmt>;
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier>;
 
+using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);
 
 template <class T>

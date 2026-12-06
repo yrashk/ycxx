@@ -161,6 +161,39 @@ per-iteration body lowering so `continue` reaches the next iteration in its chun
 all chunks for a worker into the same private reduction value. The unchunked schedule retains
 its contiguous partition. [Static scheduling](https://www.openmp.org/spec-html/6.1/openmpsu126.html)
 
+## Contention groups and dynamic adjustment
+
+[#2747](https://github.com/yrashk/ycxx/issues/2747) gives each host initial thread a
+contention group. Nested teams share their enclosing group's budget. The positive numeric
+`OMP_THREAD_LIMIT` sets that budget and is exposed by `omp_get_thread_limit`. The default
+and fallback are `INT_MAX`. Each team reserves its new workers together under a mutex and
+returns that capacity after joining. The encountering thread already occupies one place
+in the group. When the budget restricts a request, use the available capacity.
+
+Initialize `omp_get_dynamic` from a case-insensitive `OMP_DYNAMIC` value. The default and
+fallback are false. The task-local setter's value carries into child tasks. When dynamic
+adjustment is enabled, also cap the request at the number of online processors. An
+active-level limit can still force a team of one. Count reservations until their workers
+have joined so simultaneous nested launches respect the same budget.
+[Thread limits](https://www.openmp.org/spec-html/6.1/openmpsu12.html) ·
+[Team size algorithm](https://www.openmp.org/spec-html/6.1/openmpsu113.html) ·
+[Dynamic adjustment](https://www.openmp.org/spec-html/6.1/openmpsu10.html)
+
+## Explicit team barriers
+
+[#2748](https://github.com/yrashk/ycxx/issues/2748) recognizes an unassociated `#pragma omp barrier`
+with no operands in the supported free functions. A barrier becomes a typed statement and lowers
+to an effectful call to the private CPU runtime. The current participant determines the binding
+team, including when a barrier is encountered in a function called from a parallel region.
+The parser diagnoses a barrier lexically inside the supported worksharing loop.
+
+Each team with more than one thread initializes a reusable POSIX barrier before publishing the
+team and destroys it after joining. `pthread_barrier_wait` provides release/acquire synchronization
+for each encounter without sharing state across nested teams. The initial thread and a serialized
+team are single-thread bindings. Programs must have each participant encounter the same sequence
+of barriers. Explicit tasks, cancellation, and OMPT remain host coverage work under #2723.
+[Explicit barrier](https://www.openmp.org/spec-html/6.1/openmpsu141.html)
+
 ## Acceptance
 
 - Run a loop with an odd trip count and a nonzero original accumulator. Record who visits each

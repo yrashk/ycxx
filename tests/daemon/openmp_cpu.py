@@ -1,4 +1,4 @@
-"""Exercise OpenMP CPU teams and their resident inputs (#2722, #2739, #2741, #2746)."""
+"""Exercise OpenMP CPU teams, worksharing and their resident inputs."""
 
 import json
 import os
@@ -16,6 +16,7 @@ OPENMP = '-fopenmp=experimental'
 
 POSIX_PROBE = '''\
 #include <pthread.h>
+#include <stdlib.h>
 
 static pthread_t encountering_thread;
 static pthread_t threads[2];
@@ -23,6 +24,7 @@ static bool arrived[2];
 static int different_threads;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+static pthread_barrier_t group_rendezvous;
 
 extern "C" void begin_thread_check() noexcept {
     encountering_thread = pthread_self();
@@ -55,6 +57,49 @@ extern "C" int check_thread(int rank, int team_size) noexcept {
     int result = different_threads;
     pthread_mutex_unlock(&mutex);
     return result;
+}
+
+extern "C" void begin_group_check() noexcept {
+    if (pthread_barrier_init(&group_rendezvous, nullptr, 2) != 0)
+        abort();
+}
+
+extern "C" void wait_for_other_group() noexcept {
+    const int result = pthread_barrier_wait(&group_rendezvous);
+    if (result != 0 && result != PTHREAD_BARRIER_SERIAL_THREAD)
+        abort();
+}
+
+extern "C" void end_group_check() noexcept {
+    if (pthread_barrier_destroy(&group_rendezvous) != 0)
+        abort();
+}
+
+extern "C" {
+using GroupWork = void(int*) noexcept;
+}
+
+struct GroupCall {
+    GroupWork* worker;
+    int* output;
+};
+
+extern "C" {
+static void* run_group(void* opaque) noexcept {
+    const auto* call = static_cast<const GroupCall*>(opaque);
+    call->worker(call->output);
+    return nullptr;
+}
+}
+
+extern "C" void run_independent_groups(GroupWork* worker, int* outputs) noexcept {
+    pthread_t thread;
+    GroupCall call{worker, outputs + 1};
+    if (pthread_create(&thread, nullptr, run_group, &call) != 0)
+        abort();
+    worker(outputs);
+    if (pthread_join(thread, nullptr) != 0)
+        abort();
 }
 '''
 
@@ -244,7 +289,70 @@ int main(int argc, char** argv) {
     int processors = 0;
     for (const char* digit = argv[1]; *digit; ++digit)
         processors = processors * 10 + *digit - '0';
-    return omp_get_max_threads() != processors || omp_get_max_active_levels() != 1;
+    return omp_get_max_threads() != processors || omp_get_max_active_levels() != 1 ||
+           omp_get_thread_limit() != __INT_MAX__ || omp_get_dynamic() != 0;
+}
+'''
+
+CONTENTION_GROUP = '''\
+#include <omp.h>
+
+extern "C" void begin_group_check() noexcept;
+extern "C" void wait_for_other_group() noexcept;
+extern "C" void end_group_check() noexcept;
+extern "C" {
+using GroupWork = void(int*) noexcept;
+void run_independent_groups(GroupWork* worker, int* outputs) noexcept;
+}
+
+void nested_team(int* size, int* level) noexcept {
+#pragma omp parallel num_threads(3)
+    {
+        if (omp_get_thread_num() == 0) {
+            *size = omp_get_num_threads();
+            *level = omp_get_active_level();
+            // Keep the reservation alive until the sibling team has joined the check.
+            wait_for_other_group();
+        }
+    }
+}
+
+extern "C" void independent_team(int* size) noexcept {
+    omp_set_dynamic(0);
+#pragma omp parallel num_threads(4)
+    {
+        if (omp_get_thread_num() == 0) {
+            *size = omp_get_num_threads();
+            wait_for_other_group();
+        }
+    }
+}
+
+int main(int argc, char** argv) {
+    if (argc != 2 || omp_get_thread_limit() != 4 || (omp_get_dynamic() != 0) != (argv[1][0] == '1'))
+        return 1;
+    omp_set_dynamic(0);
+    int teams[2] = {};
+    int active[2] = {};
+    begin_group_check();
+#pragma omp parallel num_threads(2)
+    {
+        int rank = omp_get_thread_num();
+        if (rank >= 0 && rank < 2)
+            nested_team(teams + rank, active + rank);
+    }
+    end_group_check();
+    if (!((teams[0] == 3 && teams[1] == 1 && active[0] == 2 && active[1] == 1) ||
+          (teams[1] == 3 && teams[0] == 1 && active[1] == 2 && active[0] == 1)))
+        return 2;
+
+    // The encounters overlap. The first team can only return the full count if the earlier
+    // reservations were released. The other team needs a separate contention group.
+    int independent[2] = {};
+    begin_group_check();
+    run_independent_groups(independent_team, independent);
+    end_group_check();
+    return independent[0] != 4 || independent[1] != 4 || omp_get_dynamic() != 0 ? 3 : 0;
 }
 '''
 
@@ -280,6 +388,36 @@ int main() {
 }
 '''
 
+BARRIER_SOURCE = '''\
+#include <omp.h>
+#include "barrier-config.h"
+
+void rendezvous() noexcept {
+#pragma omp barrier
+    EXTRA_BARRIER
+}
+
+int unchanged_barrier_neighbor() noexcept {
+    return 19;
+}
+
+int main() {
+    rendezvous();
+    int arrival[2] = {};
+    int compared[2] = {};
+#pragma omp parallel num_threads(2)
+    {
+        int rank = omp_get_thread_num();
+        arrival[rank] = rank + 3;
+        rendezvous();
+        compared[rank] = arrival[1 - rank];
+#pragma omp barrier
+        arrival[rank] = -1;
+    }
+    return compared[0] != 4 || compared[1] != 3 || unchanged_barrier_neighbor() != 19;
+}
+'''
+
 
 def build(world, env, *args):
     result = world.cxx([*HOSTED, *args], world.scope, env, timeout=60)
@@ -287,14 +425,14 @@ def build(world, env, *args):
     return result[2]
 
 
-def run_program(world, output, workers, expected, *args, max_active_levels=None):
+def run_program(world, output, workers, expected, *args, max_active_levels=None, thread_limit=None, dynamic=None):
     env = dict(world.cold)
-    env.pop('OMP_NUM_THREADS', None)
-    if workers is not None:
-        env['OMP_NUM_THREADS'] = str(workers)
-    env.pop('OMP_MAX_ACTIVE_LEVELS', None)
-    if max_active_levels is not None:
-        env['OMP_MAX_ACTIVE_LEVELS'] = str(max_active_levels)
+    for name, value in (('OMP_NUM_THREADS', workers), ('OMP_MAX_ACTIVE_LEVELS', max_active_levels),
+                        ('OMP_THREAD_LIMIT', thread_limit), ('OMP_DYNAMIC', dynamic)):
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = str(value)
     result = subprocess.run([world.scope / output, *args], cwd=world.scope, env=env,
                             capture_output=True, timeout=15)
     assert result.returncode == expected, (output, workers, expected, result)
@@ -454,6 +592,46 @@ def check_chunk_macro_edit(world):
     assert output.read_bytes() == warm, 'the chunk size produced different warm and cold executables'
 
 
+def check_contention_groups(world):
+    (world.scope / 'contention-group.cpp').write_text(CONTENTION_GROUP)
+    build(world, world.cold, OPENMP, 'contention-group.cpp', 'probe.o', '-o', 'contention-group')
+    for dynamic, expected in (('FaLsE', '0'), ('TrUe', '1'), ('invalid', '0')):
+        run_program(world, 'contention-group', 1, 0, expected,
+                    max_active_levels=2, thread_limit=4, dynamic=dynamic)
+    processors = str(max(1, os.sysconf('SC_NPROCESSORS_ONLN')))
+    run_program(world, 'default-controls', None, 0, processors, thread_limit=0, dynamic='invalid')
+
+
+def check_barrier_edit(world):
+    source = world.scope / 'barrier.cpp'
+    source.write_text(BARRIER_SOURCE)
+    header = world.scope / 'barrier-config.h'
+    output = world.scope / 'barrier-program'
+
+    def compile_barrier(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, OPENMP, *flags, source.name, '-o', output.name)
+
+    header.write_text('#define EXTRA_BARRIER\n')
+    compile_barrier(world.daemon)
+    run_program(world, output.name, 1, 0)
+    initial = output.read_bytes()
+    build(world, world.cold, OPENMP, '-c', source.name, '-o', 'barrier.o')
+    build(world, world.cold, OPENMP, 'barrier.o', '-o', 'split-barrier')
+    run_program(world, 'split-barrier', 1, 0)
+
+    header.write_text('#define EXTRA_BARRIER _Pragma("omp barrier")\n')
+    trace = compile_barrier(world.daemon, '--trace-engine=json')
+    assert 'executed' in codegen_outcomes(trace, 'rendezvous'), trace
+    neighbor = codegen_outcomes(trace, 'unchanged_barrier_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 1, 0)
+    edited = output.read_bytes()
+    assert edited != initial, 'adding a barrier left the executable unchanged'
+    compile_barrier(world.cold)
+    assert output.read_bytes() == edited, 'adding a barrier produced different warm and cold executables'
+
+
 def main(ycxx, host):
     # PARITY: #2723. The first OpenMP CPU slice runs on hosted x86-64 Linux.
     if not NATIVE_LINUX:
@@ -467,6 +645,8 @@ def main(ycxx, host):
         check_parallel_macro_edit(world)
         check_team_controls(world)
         check_chunk_macro_edit(world)
+        check_contention_groups(world)
+        check_barrier_edit(world)
         check_diagnostic_range(world)
         world.same_daemon('OpenMP macro edit and diagnostics', pid)
     finally:

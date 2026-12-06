@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <unistd.h>
 
 extern "C" {
@@ -27,6 +28,13 @@ struct ThreadRequests {
 struct Controls {
   ThreadRequests threads;
   int max_active_level;
+  unsigned thread_limit;
+  bool dynamic;
+};
+
+struct ContentionGroup {
+  pthread_mutex_t mutex;
+  unsigned busy;
 };
 
 struct Team {
@@ -35,8 +43,10 @@ struct Team {
   unsigned size;
   int level;
   int active_level;
+  ContentionGroup* group;
   pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
   pthread_cond_t formation = PTHREAD_COND_INITIALIZER;
+  pthread_barrier_t barrier{};
   bool formed = false;
   bool cancelled = false;
 };
@@ -51,8 +61,10 @@ struct Participant {
 
 thread_local Participant* current_participant;
 thread_local Controls initial_task;
+thread_local ContentionGroup initial_group{PTHREAD_MUTEX_INITIALIZER, 1};
 pthread_once_t environment_once = PTHREAD_ONCE_INIT;
 Controls environment_controls;
+unsigned online_threads;
 
 [[noreturn]] void fail(const char* operation) noexcept {
   fprintf(stderr, "ycxx OpenMP: %s failed\n", operation);
@@ -71,9 +83,7 @@ const char* parse_number(const char* text, long& number) noexcept {
   return end;
 }
 
-ThreadRequests read_thread_requests() noexcept {
-  const long processors = sysconf(_SC_NPROCESSORS_ONLN);
-  const unsigned fallback = processors > 0 && processors <= INT_MAX ? static_cast<unsigned>(processors) : 1u;
+ThreadRequests read_thread_requests(unsigned fallback) noexcept {
   const char* setting = getenv("OMP_NUM_THREADS");
   if (!setting) return {fallback, nullptr, 0};
 
@@ -98,17 +108,26 @@ ThreadRequests read_thread_requests() noexcept {
   }
 }
 
-extern "C" {
-static void read_environment_controls() noexcept {
-  const ThreadRequests threads = read_thread_requests();
-  int max_active_level = threads.tail_size ? INT_MAX : 1;
-  if (const char* setting = getenv("OMP_MAX_ACTIVE_LEVELS")) {
+int environment_number(const char* name, int minimum, int fallback) noexcept {
+  if (const char* setting = getenv(name)) {
     long number;
     const char* end = parse_number(setting, number);
-    if (end && *end == '\0' && number >= 0 && number <= INT_MAX)
-      max_active_level = static_cast<int>(number);
+    if (end && *end == '\0' && number >= minimum && number <= INT_MAX)
+      return static_cast<int>(number);
   }
-  environment_controls = {threads, max_active_level};
+  return fallback;
+}
+
+extern "C" {
+static void read_environment_controls() noexcept {
+  const long processors = sysconf(_SC_NPROCESSORS_ONLN);
+  online_threads = processors > 0 && processors <= INT_MAX ? static_cast<unsigned>(processors) : 1u;
+  const ThreadRequests threads = read_thread_requests(online_threads);
+  const int max_active_level = environment_number("OMP_MAX_ACTIVE_LEVELS", 0, threads.tail_size ? INT_MAX : 1);
+  const int thread_limit = environment_number("OMP_THREAD_LIMIT", 1, INT_MAX);
+  const char* dynamic = getenv("OMP_DYNAMIC");
+  environment_controls = {threads, max_active_level, static_cast<unsigned>(thread_limit),
+                          dynamic && strcasecmp(dynamic, "true") == 0};
 }
 }
 
@@ -119,6 +138,23 @@ Controls& current_controls() noexcept {
     initial_task = environment_controls;
   }
   return initial_task;
+}
+
+unsigned reserve_workers(ContentionGroup& group, unsigned requested, unsigned limit) noexcept {
+  if (requested == 1) return 1;
+  check(pthread_mutex_lock(&group.mutex), "locking the contention group");
+  const unsigned available = limit - group.busy + 1;
+  const unsigned size = requested < available ? requested : available;
+  group.busy += size - 1;
+  check(pthread_mutex_unlock(&group.mutex), "unlocking the contention group");
+  return size;
+}
+
+void release_workers(ContentionGroup& group, unsigned size) noexcept {
+  if (size == 1) return;
+  check(pthread_mutex_lock(&group.mutex), "locking the contention group");
+  group.busy -= size - 1;
+  check(pthread_mutex_unlock(&group.mutex), "unlocking the contention group");
 }
 
 void enter(Participant& participant) noexcept {
@@ -147,11 +183,14 @@ static void* thread_entry(void* data) noexcept {
 void run_team(void* environment, Worker* worker, unsigned requested, int* original) noexcept {
   const int active_level = omp_get_active_level();
   const Controls parent = current_controls();
-  const unsigned size = active_level >= parent.max_active_level ? 1u
-                           : requested != 0 ? requested : parent.threads.first;
-  const Controls child{parent.threads.nested(), parent.max_active_level};
+  unsigned size = active_level >= parent.max_active_level ? 1u : requested != 0 ? requested : parent.threads.first;
+  if (parent.dynamic && size > online_threads) size = online_threads;
+  ContentionGroup& group = current_participant ? *current_participant->team->group : initial_group;
+  size = reserve_workers(group, size, parent.thread_limit);
+  const Controls child{parent.threads.nested(), parent.max_active_level, parent.thread_limit, parent.dynamic};
   Team team{.environment = environment, .worker = worker, .size = size,
-            .level = omp_get_level() + 1, .active_level = active_level + (size > 1)};
+            .level = omp_get_level() + 1, .active_level = active_level + (size > 1), .group = &group};
+  if (size > 1) check(pthread_barrier_init(&team.barrier, nullptr, size), "creating the team barrier");
   auto* participants = static_cast<Participant*>(calloc(team.size, sizeof(Participant)));
   if (!participants) fail("allocating the team");
   participants[0].team = &team;
@@ -177,6 +216,7 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   for (unsigned rank = 1; rank < started; ++rank) {
     check(pthread_join(participants[rank].thread, nullptr), "joining a worker");
   }
+  release_workers(group, size);
   if (complete && original) {
     int sum = *original;
     for (unsigned rank = 0; rank < team.size; ++rank) sum += participants[rank].partial;
@@ -184,6 +224,7 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   }
   check(pthread_cond_destroy(&team.formation), "destroying the team condition variable");
   check(pthread_mutex_destroy(&team.mutex), "destroying the team mutex");
+  if (size > 1) check(pthread_barrier_destroy(&team.barrier), "destroying the team barrier");
   free(participants);
   if (!complete) fail("creating a worker");
 }
@@ -230,6 +271,24 @@ extern "C" int omp_get_max_active_levels() noexcept {
 
 extern "C" int omp_get_supported_active_levels() noexcept {
   return INT_MAX;
+}
+
+extern "C" int omp_get_thread_limit() noexcept {
+  return static_cast<int>(current_controls().thread_limit);
+}
+
+extern "C" void omp_set_dynamic(int dynamic_threads) noexcept {
+  current_controls().dynamic = dynamic_threads != 0;
+}
+
+extern "C" int omp_get_dynamic() noexcept {
+  return current_controls().dynamic;
+}
+
+extern "C" void __ycxx_omp_barrier_v1() noexcept {
+  if (!current_participant || current_participant->team->size == 1) return;
+  const int status = pthread_barrier_wait(&current_participant->team->barrier);
+  if (status != PTHREAD_BARRIER_SERIAL_THREAD) check(status, "waiting at the team barrier");
 }
 
 extern "C" void __ycxx_omp_parallel_v1(void* environment, Worker* worker, unsigned requested) noexcept {

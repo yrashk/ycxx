@@ -489,17 +489,22 @@ Programs can use:
 
 ## Coroutines
 
-Programs can write coroutines ([#318](https://github.com/yrashk/ycxx/issues/318)) as
-non-template functions and member functions, with:
+Programs can write coroutines ([#318](https://github.com/yrashk/ycxx/issues/318)) as functions,
+member functions, function templates, lambdas and generic lambdas, with:
 
-- `co_await` and `co_return`;
+- `co_await`, `co_yield` and `co_return`;
+- the promise's `await_transform`, and member or non-member `operator co_await`;
 - `await_suspend` returning `void`, `bool` or a `coroutine_handle`, the last a guaranteed tail
   call, so symmetric transfer runs in constant stack;
 - the global `operator new` and `operator delete` for the frame;
 - frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
 
-Not yet: `co_yield`, `await_transform`, `operator co_await`, coroutine lambdas and templates; a
-promise's own `operator new` ([#293](https://github.com/yrashk/ycxx/issues/293)); exceptions
+A lambda's closure is passed to its promise's constructor, as the draft says and GCC does;
+`-fcompat=clang` leaves it out, as Clang does.
+
+Not yet: a function parameter pack among a coroutine's parameters
+([#2685](https://github.com/yrashk/ycxx/issues/2685)); a promise's own `operator new`
+([#293](https://github.com/yrashk/ycxx/issues/293)), which `std::generator` needs; exceptions
 inside a coroutine, which terminate for now.
 
 ## Casts and conversions
