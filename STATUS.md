@@ -30,20 +30,24 @@ What is true of the code today. Work in progress and its owners are tracked in
   ([dcl.fct.def.coroutine]/5): an exception after the initial await resumes reaches
   `promise.unhandled_exception()`, after the objects created since are destroyed, and the
   coroutine goes on to its final suspend point. `initial-await-resume-called` is a flag in the
-  frame. Before it is set the handler rethrows: the ramp destroys the returned object, the
-  promise and the parameter copies, newest first ([except.ctor]/2), and frees the frame, as it
-  does when a copy's or the promise's construction or `get_return_object()` throws.
+  frame. Before it is set the handler rethrows and tells the ramp, through a flag on the ramp's
+  stack, that the frame is still its own: the ramp destroys the returned object, the promise and
+  the parameter copies, newest first ([except.ctor]/2), and frees the frame, as it does when a
+  copy's or the promise's construction or `get_return_object()` throws. An exception from a
+  coroutine that an `await_suspend` transferred to leaves the suspended frame to its handle.
 - An exception that leaves `unhandled_exception()` suspends the coroutine at a final suspend
   point of its own (`coro.suspend_unwind`, /14): the resumer gets it, `done()` is true and
   `destroy()` ends the frame. A noexcept coroutine terminates only when the exception leaves
-  the ramp. Clang 23 frees the frame in the ramp's case (#2607), terminates in a noexcept
-  coroutine's resumption and runs the handler before destroying the initial awaiter; ycxx
+  the ramp, a reading that waits for #2818 (Clang terminates on a resumption). Clang 23 frees
+  the frame in the ramp's case (#2607) and departs from the draft in four more cases; ycxx
   follows the draft and GCC in every mode (docs/compatibility.toml, `coroutine-exceptions`).
-- `coro.start` has an unwind edge, the ramp's pads read the flag, and `lower` keeps an invoke's
-  normal block in its block's run: values flow between them directly and a save window goes on
-  into it. Try blocks, function-try-blocks and `throw;` work inside coroutine bodies.
+- `coro.start` has an unwind edge, and `lower` keeps an invoke's normal block in its block's
+  run: values flow between them directly, a save window goes on into it, and the invoke's
+  results reach their frame slots there. Try blocks, function-try-blocks and `throw;` work
+  inside coroutine bodies.
 - A coroutine whose exceptions would need cleanup the landing pads cannot express is generated
-  as before, without pads: an exception in it terminates. arm64 Darwin waits for #1930.
+  as before, without pads: an exception in it terminates silently (#2819). arm64 Darwin waits
+  for #1930.
 
 ## Coroutines: co_yield, lambdas and templates (#318, slice 5, 2026-12-05)
 
