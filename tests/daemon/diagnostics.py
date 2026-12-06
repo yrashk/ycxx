@@ -476,6 +476,92 @@ def instantiation_paths(env):
     assert 'instantiate.cpp:4:' not in nested_unevaluated, nested_unevaluated
 
 
+def named_class_constraints(env):
+    header = env.scope / 'positive.hpp'
+    source = env.scope / 'class-constraints.cpp'
+    requirement = 'template<class Tag, unsigned Limit> requires (Limit > 0)'
+    definition = requirement + '\nstruct Budget {};\n'
+    specialization = 'Budget<int, 0>'
+    written = specialization + ' value;\n'
+    prefix = '#include "positive.hpp"\n'
+    flags = ['-ffreestanding', '-fsyntax-only', source.name]
+
+    for blank in ('', '\n'):
+        header.write_text(blank + definition)
+        source.write_text(prefix + blank + written)
+        cold = env.cxx(flags, env.scope, env.cold)
+        warm = env.cxx(flags, env.scope, env.daemon)
+        assert cold == warm and cold[0] == 1, (cold, warm)
+        report = cold[2].decode()
+        assert f'{source.name}:{2 + len(blank)}:1: error: the constraints of \'Budget\' are not satisfied' in report, report
+        assert '| ^' + '~' * (len(specialization) - 1) + '\n' in report, report
+        assert f'{header.name}:{1 + len(blank)}:' in report and 'note: this constraint evaluated to false' in report, report
+        assert 'this specialization supplies Limit = 0' in report and '[temp.constr]' in report, report
+        assert requirement in report, report
+
+    traced = env.cxx(['--trace-engine=json', *flags], env.scope, env.cold)
+    events = [json.loads(line) for line in traced[2].splitlines()]
+    assert any('Limit > 0' in e.get('errors', '') and 'this constraint evaluated to false' in e.get('errors', '')
+               for e in events if e.get('kind') == 'TuFront'), events
+
+    editor = Editor(env, env.scope.resolve())
+    # An editor's names: the scope resolved, as macOS's /var is /private/var.
+    editor.open(header.resolve(), definition)
+    editor.open(source.resolve(), prefix + written)
+    published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                            m['params']['uri'] == source.resolve().as_uri() and m['params']['diagnostics'],
+                            'failed concrete class template and its constraint source')
+    [diagnostic] = published['params']['diagnostics']
+    assert diagnostic['code'] == 'constraint.unsatisfied', diagnostic
+    assert diagnostic['range'] == {'start': {'line': 1, 'character': 0},
+                                   'end': {'line': 1, 'character': len(specialization)}}, diagnostic
+    related, binding = diagnostic['relatedInformation']
+    assert related['location']['uri'] == header.resolve().as_uri(), diagnostic
+    assert related['location']['range']['start'] == {'line': 0, 'character': requirement.index('Limit > 0')}, diagnostic
+    assert binding['location'] == {'uri': source.resolve().as_uri(), 'range': diagnostic['range']}, diagnostic
+    assert 'Limit = 0' in binding['message'], diagnostic
+    assert editor.finish() == 0
+
+    for declaration in ('template<class> struct Holder {};\nHolder<Budget<int, 0>> value;\n',
+                        'template<> struct Budget<int, 0> {};\n'):
+        source.write_text(prefix + declaration)
+        rejected = env.cxx(flags, env.scope, env.daemon)
+        width = len(specialization) - ('>>' in declaration)
+        column = declaration.splitlines()[-1].index(specialization)
+        marker = ('| ' + ' ' * column + '^' + '~' * (width - 1) + '\n').encode()
+        assert rejected[0] == 1 and marker in rejected[2], rejected
+
+    compound = 'template<unsigned N> requires ((N == 1 || N == 0) && N > 0)\n'
+    source.write_text(compound + 'struct Choice {};\nChoice<0> value;\n')
+    rejected = env.cxx(flags, env.scope, env.cold)
+    assert rejected == env.cxx(flags, env.scope, env.daemon) and rejected[0] == 1, rejected
+    failure = f'{source.name}:1:{compound.index("N > 0") + 1}: note: this constraint evaluated to false'
+    assert failure.encode() in rejected[2], rejected
+
+    concept_source = 'template<int X> concept Positive = X > 0;\n'
+    source.write_text(concept_source + 'template<int X, int Y> requires Positive<Y>\n'
+                      'struct Shape {};\nShape<7, 0> value;\n')
+    rejected = env.cxx(flags, env.scope, env.daemon)
+    assert rejected[0] == 1, rejected
+    details = rejected[2].decode()
+    assert f'{source.name}:1:{concept_source.index("X > 0") + 1}: note: this constraint evaluated to false' in details, details
+    assert f'{source.name}:4:1: note: this specialization supplies X = 7' in details, details
+    assert f'{source.name}:4:1: note: this specialization supplies Y = 0' in details, details
+    assert details.count('4 | Shape<7, 0> value;') == 1, details
+
+    source.write_text(prefix + 'Budget<int, 1> value;\n'
+                      'template<unsigned N> concept Available = requires { typename Budget<int, N>; };\n'
+                      'static_assert(Available<1>);\nstatic_assert(!Available<0>);\n')
+    assert env.cxx(flags, env.scope, env.daemon) == (0, b'', b'')
+
+    policy_headers = Path(__file__).resolve().parents[2] / 'packages/ycxx-policies/include'
+    source.write_text('#include <ycxx/effects/runtime.hpp>\n'
+                      'struct Send {};\nycxx::effects::budget<Send, 0> quota;\n')
+    budget = env.cxx([*flags, '-I', str(policy_headers)], env.scope, env.cold)
+    assert budget[0] == 1 and b'budget<Send, 0>' in budget[2] and b'Maximum > 0' in budget[2], budget
+    assert b'this specialization supplies Maximum = 0' in budget[2], budget
+
+
 def editor_snapshot(env):
     scope = env.scope.resolve()
     editor = Editor(env, scope)
@@ -1000,6 +1086,7 @@ def main():
         else:
             command_line(env)
             class_semicolon_trace(env)
+            named_class_constraints(env)
             driver_invocations(env)
             archive_invocation(env)
             editor_snapshot(env)
