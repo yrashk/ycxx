@@ -28,3 +28,6 @@ auto qualified_grid = sample::Grid<long, 3, 4>{}; //! error: template 'Grid' acc
 
 template<class T> concept Candidate = true;
 static_assert(Candidate<7>);              //! error: argument 1 to template 'Candidate' must be a type
+
+template<template<class, int> class Build>
+using MissingInTemplate = Build<int>;     //! error: template 'Build' requires an argument for parameter 2
