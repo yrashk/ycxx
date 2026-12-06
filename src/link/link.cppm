@@ -28,6 +28,7 @@ export module ycxx.link;
 
 export import ycxx.obj;
 export import ycxx.obj.archive;
+import ycxx.diagnostics;
 import ycxx.obj.macho;
 import ycxx.link.sha256;
 import ycxx.hash;
@@ -605,7 +606,10 @@ private:
         const auto& prev_obj = objs_[it->second.obj];
         const auto& prev = prev_obj.symbols[it->second.sym];
         if (prev.weak && !s.weak) it->second = {i, j};
-        else if (!prev.weak && !s.weak) fail(std::format("duplicate symbol {} in {} and {}", name, prev_obj.name, o.name));
+        else if (!prev.weak && !s.weak)
+          fail(std::format("duplicate symbol {} in {} and {}",
+                           diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::macho),
+                           prev_obj.name, o.name));
         else if (prev.weak && s.weak && is_common(o, s) && is_common(prev_obj, prev) &&
                  o.sections[*s.section].size() > prev_obj.sections[*prev.section].size()) {
           it->second = {i, j};  // tentative definitions merge to the largest
@@ -636,7 +640,9 @@ private:
       // loader binds a missing weak import to 0.
       if (!ordinal && weak && !opts_.dylibs.empty()) ordinal = 1;
       if (ordinal) wanted.emplace(name, std::pair{*ordinal, weak});
-      else fail(std::format("undefined symbol {}, referenced from {}", name, objs_[first].name));
+      else fail(std::format("undefined symbol {}, referenced from {}",
+                            diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::macho),
+                            objs_[first].name));
     }
     constexpr std::size_t max_name_bytes = 1u << 23;  // dyld_chained_import::name_offset
     std::size_t name_bytes = 1;  // the pool begins with a NUL

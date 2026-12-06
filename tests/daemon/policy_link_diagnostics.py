@@ -1,4 +1,4 @@
-"""Check readable names in linked policy contract diagnostics on ELF and Mach-O."""
+"""Check readable names in native and checked-policy link diagnostics on ELF and Mach-O."""
 
 import json
 import os
@@ -97,6 +97,82 @@ def check_link(ycxx, scope, target, link_options, prefix):
     assert f"mangled.o: verified effect bound '{fallback.decode()}' requires one strong definition" in failed.stderr, failed
 
 
+def check_native_link(ycxx, scope, target, link_options, prefix):
+    env = dict(os.environ, TERM='xterm-256color', YCXX_THREADS='2')
+    env.pop('NO_COLOR', None)
+    options = ['cxx', '--no-daemon', f'--target={target}']
+
+    def invoke(*args):
+        return subprocess.run([ycxx, *options, *args], cwd=scope, env=env, text=True,
+                              capture_output=True, timeout=30)
+
+    def compile_pair(definition):
+        for name, source in (('first', definition + '\nint main() { return 0; }\n'), ('second', definition)):
+            (scope / (name + '.cpp')).write_text(source)
+            compiled = invoke('-ffreestanding', '-c', name + '.cpp', '-o', name + '.o')
+            assert compiled.returncode == 0, compiled.stderr
+
+    compile_pair('namespace outbound { int publish(int n) noexcept { return n; } }\n')
+    args = [*link_options, 'first.o', 'second.o', '-o', 'app']
+    identity = f"{prefix}_ZN8outbound7publishEi"
+    linker_name = identity if prefix else f"'{identity}'"
+    duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"
+    plain = invoke(*args)
+    assert plain.returncode == 1 and not plain.stdout and not (scope / 'app').exists(), plain
+    assert duplicate in plain.stderr and 'second.o' in plain.stderr, plain
+    if prefix:
+        assert 'in first.o and second.o' in plain.stderr, plain
+    traced = invoke(*args, '--trace-engine=json')
+    assert traced.returncode == 1 and not traced.stdout, traced
+    events = [json.loads(line) for line in traced.stderr.splitlines()]
+    [link] = [event for event in events if event.get('kind') == 'Link' and event.get('error_here')]
+    assert link['errors'] == plain.stderr, (link, plain)
+
+    direct = Tui(ycxx, scope, env, command=[*options, *args])
+    try:
+        status, cooked = direct.wait()
+    finally:
+        os.close(direct.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+    assert b'\x1b[1;31merror' in direct.out and plain.stderr.rstrip() in '\n'.join(
+        plain_lines(direct.out.decode().splitlines())), direct.out
+
+    terminal = Tui(ycxx, scope, env, size=(42, 340), command=[*options, *args, '--trace-engine=interactive'])
+
+    def shows_duplicate(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return ('Link' in [row.strip() for row in plain_lines(pane)]
+                and any('\x1b[1;31m' in row and duplicate in row for row in pane))
+
+    try:
+        assert terminal.read_until(lambda output: b'the build has ended' in output and output.endswith(b'\x1b[?25l'), timeout=15)
+        before = len(terminal.out)
+        terminal.send(b'x')
+        assert terminal.read_until(lambda output: len(output) > before and output.endswith(b'\x1b[?25l')
+                                   and shows_duplicate(output), timeout=15), plain_lines(terminal.last_frame())
+    finally:
+        terminal.send(b'q')
+        status, cooked = terminal.wait()
+        os.close(terminal.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    compile_pair('extern "C" int Z3foov(int n) noexcept { return n; }\n')
+    plain = invoke(*args)
+    assert plain.returncode == 1 and not plain.stdout and not (scope / 'app').exists(), plain
+    c_symbol = prefix + 'Z3foov' if prefix else "'Z3foov'"
+    assert f'duplicate symbol {c_symbol}' in plain.stderr and 'linker name' not in plain.stderr, plain
+
+    (scope / 'missing.cpp').write_text('namespace outbound { int publish(int) noexcept; }\n'
+                                      'extern "C" int use() { return outbound::publish(1); }\n'
+                                      'int main() { return use(); }\n')
+    missing_flags = ['-shared', '-fPIC', '-nostdlib'] if prefix else link_options
+    missing_output = 'libmissing.dylib' if prefix else 'missing'
+    missing = invoke('-ffreestanding', *missing_flags, 'missing.cpp', '-o', missing_output)
+    assert missing.returncode == 1 and not missing.stdout and not (scope / missing_output).exists(), missing
+    assert f"undefined symbol 'outbound::publish(int)' (linker name {linker_name})" in missing.stderr, missing
+    assert 'missing.o' in missing.stderr, missing
+
+
 def main():
     ycxx = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory(prefix='ycxx-policy-link-') as directory:
@@ -106,6 +182,8 @@ def main():
         (scope / 'provider.cpp').write_text(PROVIDER)
         check_link(ycxx, scope, 'x86_64-linux-gnu', ['-nostdlib'], '')
         check_link(ycxx, scope, 'arm64-apple-darwin', [], '_')
+        check_native_link(ycxx, scope, 'x86_64-linux-gnu', ['-nostdlib'], '')
+        check_native_link(ycxx, scope, 'arm64-apple-darwin', [], '_')
 
 
 if __name__ == '__main__':

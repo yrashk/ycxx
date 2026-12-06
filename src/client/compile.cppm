@@ -1447,8 +1447,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   }
   const pipeline::Linked& image = *built->linked;
   if (!image.errors.empty() || !image.diagnostics.empty()) {
-    for (const std::string& e : image.errors) std::format_to(std::back_inserter(d.err), "ycxx: error: {}\n", e);
     Renderer render(d.err, "ycxx", *opts, r.color_diagnostics, diagnostics);
+    for (const std::string& e : image.errors) render.file_level(e);
     for (const pipeline::Message& m : image.diagnostics) render.diagnostic(m);
     d.exit_status = 1;
     return d;

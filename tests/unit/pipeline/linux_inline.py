@@ -57,7 +57,7 @@ def weak_runtime_providers(scope, libycxx, host_cxx, readelf, compile, link, sym
         run('./program', status=31)
         run(host_cxx, '-no-pie', 'weak-main.o', *order, '-o', 'host-program')
         run('./host-program', status=31)
-    link('weak-main.o', 'strong-provider.o', 'duplicate-provider.o', status=1, error="duplicate symbol '_Z8selectedv'")
+    link('weak-main.o', 'strong-provider.o', 'duplicate-provider.o', status=1, error="duplicate symbol 'selected()' (linker name '_Z8selectedv')")
 
 
 def main():
@@ -222,7 +222,7 @@ int main() { return demand(33) - 42; }
                 text += 'int main() { return ordinary(0); }\n'
             (Path(temp) / source).write_text(text)
             compile(source, f'{name}.o')
-        link('strong1.o', 'strong2.o', status=1, error="duplicate symbol '_Z8ordinaryi'")
+        link('strong1.o', 'strong2.o', status=1, error="duplicate symbol 'ordinary(int)' (linker name '_Z8ordinaryi')")
 
         data = fixtures / 'inline-data'
         data_sections = {'_ZN4data11initializedE': '.data', '_ZN4data16zero_initializedE': '.bss',
@@ -292,7 +292,7 @@ int main() { return demand(33) - 42; }
             assert entry[4] == 'GLOBAL' and (entry[6] != 'UND') == (name == 'main'), (name, entry)
         compile(constructors / 'peer.cpp', 'duplicate-ctor.o', '-DDUPLICATE_CONSTRUCTOR')
         for objects in (('ctor-main.o', 'duplicate-ctor.o'), ('duplicate-ctor.o', 'ctor-main.o')):
-            link(*objects, status=1, error=f"duplicate symbol '{strong_ctor}'")
+            link(*objects, status=1, error=f"linker name '{strong_ctor}'")
 
         destructors = fixtures / 'inline-destructors'
         for fixture, binding, names in (
@@ -326,7 +326,7 @@ int main() { return demand(33) - 42; }
         link('strong-dtor-first.o', 'strong-dtor-second.o')
         run('./program')
         compile(ordinary / 'second.cpp', 'duplicate-dtor.o', '-DDUPLICATE_DESTRUCTOR')
-        link('strong-dtor-first.o', 'duplicate-dtor.o', status=1, error="duplicate symbol '_ZN5OwnerD1Ev'")
+        link('strong-dtor-first.o', 'duplicate-dtor.o', status=1, error="duplicate symbol 'Owner::~Owner()' (linker name '_ZN5OwnerD1Ev')")
 
         specialized = destructors / 'specialized'
         symbol = '_ZN4CellIiED1Ev'
@@ -342,7 +342,7 @@ int main() { return demand(33) - 42; }
                 entry = symbols(obj)[symbol]
                 assert entry[4] == binding and entry[6] != 'UND', (obj, entry)
             if binding == 'GLOBAL':
-                link(main_obj, peer_obj, status=1, error=f"duplicate symbol '{symbol}'")
+                link(main_obj, peer_obj, status=1, error=f"linker name '{symbol}'")
             else:
                 for objects in ((main_obj, peer_obj), (peer_obj, main_obj)):
                     link(*objects)
@@ -373,7 +373,7 @@ int main() { return demand(33) - 42; }
                     entry = table[name]
                     assert entry[4] == binding and entry[6] != 'UND', entry
             if case == 'strong-member':
-                link(*objects, status=1, error="duplicate symbol '_ZN7ProfileILj2EE5limitE'")
+                link(*objects, status=1, error="linker name '_ZN7ProfileILj2EE5limitE'")
             else:
                 for order in (objects, objects[::-1]):
                     link(*order)
@@ -411,7 +411,7 @@ int main() { return demand(33) - 42; }
                     assert entry[4] == binding and entry[6] != 'UND', entry
             for order in (objects, objects[::-1]):
                 if case == 'strong':
-                    link(*order, status=1, error=f"duplicate symbol '{public_spend}'")
+                    link(*order, status=1, error=f"linker name '{public_spend}'")
                 else:
                     link(*order)
                     run('./program')

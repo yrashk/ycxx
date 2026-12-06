@@ -3523,3 +3523,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: report an unknown command target with invocation context and instructions to list targets.
     Underline a written dependency name where its spelling survives rule lowering.
   - Learned on #2730.
+
+- **A readable function signature can represent several linker names.** The Itanium ABI gives
+  constructor and destructor variants distinct names even when they demangle to the same signature.
+  - Do: place the readable name first in a native link error and retain the exact linker name
+    as context. Use the object format when removing its external-name prefix.
+  - Learned on #2754.

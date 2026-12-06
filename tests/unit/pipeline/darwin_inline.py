@@ -172,7 +172,7 @@ int main() { return g() - 2; }
             assert table.get(strong_ctor) == ('external', name == 'main'), (name, table.get(strong_ctor))
         compile(constructors / 'peer.cpp', 'duplicate-ctor.o', '-DDUPLICATE_CONSTRUCTOR')
         for objects in (('ctor-main.o', 'duplicate-ctor.o'), ('duplicate-ctor.o', 'ctor-main.o')):
-            run(ycxx, 'cxx', *objects, '-o', 'program', status=1, error=f'duplicate symbol {strong_ctor}')
+            run(ycxx, 'cxx', *objects, '-o', 'program', status=1, error=f'linker name {strong_ctor}')
 
         destructors = fixtures / 'inline-destructors'
         for fixture, binding, names in (
@@ -203,7 +203,7 @@ int main() { return g() - 2; }
         links('strong-dtor-first.o', 'strong-dtor-second.o')
         compile(ordinary / 'second.cpp', 'duplicate-dtor.o', '-DDUPLICATE_DESTRUCTOR')
         run(ycxx, 'cxx', 'strong-dtor-first.o', 'duplicate-dtor.o', '-o', 'program', status=1,
-            error='duplicate symbol __ZN5OwnerD1Ev')
+            error="duplicate symbol 'Owner::~Owner()' (linker name __ZN5OwnerD1Ev)")
 
         specialized = destructors / 'specialized'
         symbol = '__ZN4CellIiED1Ev'
@@ -220,7 +220,7 @@ int main() { return g() - 2; }
                 assert entry == binding, (obj, symbol, entry)
             if binding == strong:
                 run(ycxx, 'cxx', main_obj, peer_obj, '-o', 'program', status=1,
-                    error=f'duplicate symbol {symbol}')
+                    error=f'linker name {symbol}')
             else:
                 links(main_obj, peer_obj)
 
@@ -276,7 +276,7 @@ int use() { return with_static() + with_lambda(1) + twice(2) + int(twice(2L)) + 
                 text += 'int main() { return ordinary(0); }\n'
             (Path(temp) / f'{name}.cpp').write_text(text)
             compile(f'{name}.cpp', f'{name}.o')
-        run(ycxx, 'cxx', 'strong1.o', 'strong2.o', '-o', 'program', status=1, error='duplicate symbol __Z8ordinaryi')
+        run(ycxx, 'cxx', 'strong1.o', 'strong2.o', '-o', 'program', status=1, error="duplicate symbol 'ordinary(int)' (linker name __Z8ordinaryi)")
         compile(data / 'bindings.cpp', 'data-controls.o')
         table = symbols('data-controls.o')
         for name in ('__ZN6Public6scalarE', '_relocated', '__Z11specializedI9NamedTypeE'):
@@ -304,7 +304,7 @@ int use() { return with_static() + with_lambda(1) + twice(2) + int(twice(2L)) + 
                 for name, binding in expected.items():
                     assert table.get(name) == binding, (obj, name, table.get(name))
             if case == 'strong-member':
-                run(ycxx, 'cxx', *objects, '-o', 'program', status=1, error='duplicate symbol __ZN7ProfileILj2EE5limitE')
+                run(ycxx, 'cxx', *objects, '-o', 'program', status=1, error='linker name __ZN7ProfileILj2EE5limitE')
             else:
                 links(*objects)
 
@@ -333,7 +333,7 @@ int use() { return with_static() + with_lambda(1) + twice(2) + int(twice(2L)) + 
                     assert table.get(name) == binding, (obj, name, table.get(name))
             if case == 'strong':
                 for order in (objects, objects[::-1]):
-                    run(ycxx, 'cxx', *order, '-o', 'program', status=1, error=f'duplicate symbol {public_spend}')
+                    run(ycxx, 'cxx', *order, '-o', 'program', status=1, error=f'linker name {public_spend}')
             else:
                 links(*objects)
 
