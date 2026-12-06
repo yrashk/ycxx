@@ -261,7 +261,7 @@ def check_witness_failure_report(summary, events, cause, help_text, child_stderr
     return expected
 
 
-def check_timed_out_witness_terminal(ycxx, scope, env, expected, cause, help_text, child_stderr):
+def check_witness_failure_terminal(ycxx, scope, env, expected, cause, help_text, child_stderr):
     terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
     status, stdout, colored = terminal_build(ycxx, scope, terminal_env)
     assert status == 1 and not stdout, (status, stdout, colored)
@@ -289,8 +289,12 @@ def check_timed_out_witness_terminal(ycxx, scope, env, expected, cause, help_tex
                 and styled(pane, '1;36', f'note: tool stderr: "{child_stderr}"')
                 and styled(pane, '1;32', 'help: ' + help_text))
 
+    def witness_has_failed(output):
+        tree = [row.partition('│')[0] for row in Tui.frame_of(output)]
+        return any(f'RuleWitness({EXPORT}) failed' in row for row in plain_lines(tree))
+
     try:
-        assert terminal.read_until(lambda output: b'the build has ended' in output, timeout=35), terminal.last_frame()
+        assert terminal.read_until(witness_has_failed, timeout=35), plain_lines(terminal.last_frame())
         terminal.send(b'x')
         assert terminal.read_until(selected_witness, timeout=15), plain_lines(terminal.last_frame())
     finally:
@@ -346,7 +350,10 @@ def check_witness_action_failures(ycxx, scope, env):
             log = f"printf '%s\\n' '{child_stderr}' >&2\n" if child_stderr else ''
             replace_analyzer(scope, f'#!/bin/sh\n{log}kill -TERM "$$"\n', mode)
             summary, events = traced_build(ycxx, scope, env, 'a witness dies by signal', succeeds=False)
-            check_witness_failure_report(summary, events, 'was terminated by SIGTERM', signal_help, child_stderr)
+            cause = 'was terminated by SIGTERM'
+            expected = check_witness_failure_report(summary, events, cause, signal_help, child_stderr)
+            if child_stderr:
+                check_witness_failure_terminal(ycxx, scope, env, expected, cause, signal_help, child_stderr)
 
         prefix = 'analyzer evidence '
         replace_analyzer(scope, f"#!/bin/sh\nprintf '%s%070000d' '{prefix}' 0 >&2\n"
@@ -373,7 +380,7 @@ def check_witness_action_failures(ycxx, scope, env):
             check_native_reused(events, executable, published)
         finally:
             watch.close()
-        check_timed_out_witness_terminal(ycxx, scope, env, expected, cause, timeout_help, 'analyzer still scanning')
+        check_witness_failure_terminal(ycxx, scope, env, expected, cause, timeout_help, 'analyzer still scanning')
     finally:
         replace_analyzer(scope, original, mode)
     summary, events = traced_build(ycxx, scope, env, 'recovered witness')
