@@ -349,27 +349,31 @@ def preprocessor_trace(env):
     assert [line.strip() for line in lines[origin + 1:origin + 1 + len(report_lines)]] == [
         line.strip() for line in report_lines], streamed
 
-    headline = f'{errors}:2:2: error: first failure'
-    trace = Tui(env.ycxx, env.scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 260),
-                command=['cxx', '--trace-engine=interactive', *flags, errors])
+    for source, colored_rows, plain_rows in (
+        (errors, (f'{errors}:2:2: error: first failure', f'{errors}:3:2: error: second failure', '    |  ^~~~~'),
+         ('2 | #error first failure', '3 | #error second failure')),
+        (missing, (f"ycxx: error: cannot read '{missing}'",), ()),
+    ):
+        status, report = terminal(env, [*flags, source])
+        assert status == 1 and b'\x1b[1;31merror\x1b[0m' in report, report
+        trace = Tui(env.ycxx, env.scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 260),
+                    command=['cxx', '--trace-engine=interactive', *flags, source])
 
-    def selected(out):
-        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-        visible = [row.strip() for row in plain_lines(pane)]
-        return ('Preprocess' in visible and '2 | #error first failure' in visible
-                and any(f'\x1b[1;31m{headline}\x1b[0m' in row for row in pane)
-                and any('\x1b[1;31m    |  ^~~~~\x1b[0m' in row for row in pane)
-                and any(f'\x1b[1;31m{errors}:3:2: error: second failure\x1b[0m' in row for row in pane))
+        def selected(out):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+            visible = [row.strip() for row in plain_lines(pane)]
+            return ('Preprocess' in visible and all(row in visible for row in plain_rows)
+                    and all(any(f'\x1b[1;31m{wanted}\x1b[0m' in row for row in pane) for wanted in colored_rows))
 
-    try:
-        assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
-        trace.send(b'x')
-        assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())
-    finally:
-        trace.send(b'q')
-        status, cooked = trace.wait()
-        os.close(trace.fd)
-    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
 
 def editor_case(env):
