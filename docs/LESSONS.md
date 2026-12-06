@@ -649,6 +649,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **Match the release flags when a module consumer reports a warning.** GCC 16 diagnosed
+  an uninitialized result after inlining floating-literal type selection at `-O3`. The
+  Dev build suppresses this warning class and passed the runtime cases.
+  - Do: first compile the affected implementation unit with the failing release flags,
+    keeping its module inputs, then confirm that the fix removes the diagnostic there.
+  - Learned on #2302.
+
 - **Check the violation before the runtime terminates.** With enforce contracts, a replacement
   handler can check the assertion kind and source location and exit with a test result. This
   distinguishes a call to the handler from an early trap. GCC diagnoses a manifestly
@@ -1247,6 +1254,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #318.
 
 ## Data the front end needs
+
+- **Check type identity and transport separately for extended floating types.** Binary32 and
+  binary64 use the same numeric formats as `float` and `double`. A test of only the result value
+  can miss a type aliasing error that changes overloads and symbols. Check type identity and
+  arithmetic rank in a constant expression. Check native rounding with a runtime operand near
+  the loss-of-precision boundary, passed through an ordinary function. GCC can keep extra
+  precision in a binary16 literal comparison, so assign it to the named type first. Exercise a
+  libc include before `<stdfloat>` to cover glibc's fallback typedefs for the GNU compatibility
+  version. Learned on #2302.
 
 - **When a gate of many conditions refuses, find out which one before relaxing any.** The
   constant evaluator's "does not evaluate 'alloc'" for a class with private members (#2530)
@@ -2065,6 +2081,22 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     When a reduced test fails on a second gap (here a dependent `__is_constructible` in a default
     template argument, #2616), file that gap and rewrite the test the way the library spells it.
   - Learned on #297.
+
+- **A new conversion rule must reach every implicit conversion, not only `convert`.** #2302 made
+  a lower-rank floating conversion explicit-only in `Sema::convert` and `Sema::ics`. Compound
+  assignment converts only its right operand to the computation type and never converted the
+  result back, so `F32 x; x += 1.0;` still compiled. Before #2302 every arithmetic pair converted
+  implicitly, so no one had needed that check.
+  - Do: when a conversion stops being implicit, grep for each place that computes a type
+    without calling `convert` (compound assignment, list initialization) and add a reject
+    test for each.
+  - Learned on #2329.
+
+- **A directive may change a function with every C++ token preserved.** In the OpenMP design,
+  `-E` retained pragmas separately while item identity hashed C++ body tokens. An edit to a
+  reduction clause could therefore leave a cached body eligible for reuse. Hash the expanded
+  directive and its placement in the body, and test a macro edit whose only use is in the
+  directive. Keep its source range on the diagnostic and debug paths. Learned on #2721.
 
 ## Evidence and tests
 
@@ -3048,6 +3080,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   package's workspace-relative filename and mention the rule that required the package. Check
   both an imported rule and a package used as a compiler probe when testing watch recovery.
 
+- **Rule expansion failures need both sides of the invocation (#2617).** Point to the rule call
+  in the workspace and label the offending output using the exact generated text. Reuse the failed
+  plan report when replaying a saved expansion and test that watch preserves the earlier executable.
+
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call
@@ -3429,3 +3465,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: underline the construct and name a resource only when the known incoming state supports
     the note. Keep the diagnostic tied to verification of that construct.
   - Learned on #2634.
+
+- **An object-only policy report can show the function signature.** The checked link has the
+  ABI symbol and the object format even after the written declaration is unavailable.
+  - Do: decode Itanium C++ names for display only, accounting for Mach-O's extra underscore.
+    Keep the raw symbol as a quoted fallback when the name has no supported decoding.
+  - Learned on #2718.
+
+- **Independent build entry points need to request planning evidence.** The read-only preview
+  shared the planner with builds but discarded its structured source information by taking only
+  the fallback error string.
+  - Do: verify authored and cached generated failures at the preview entry point. Check that
+    previewing a cold rule leaves the workspace build state empty.
+  - Learned on #2706.

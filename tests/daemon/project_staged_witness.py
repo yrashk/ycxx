@@ -216,6 +216,29 @@ def check_builds(ycxx, scope, env, journal):
     check_watch(ycxx, scope, env, journal, initial, stable_key)
 
 
+def check_rejected_witness_definition(ycxx, scope, env, journal):
+    rule = scope / RULE
+    original = rule.read_text(encoding='utf-8')
+    previous = (scope / NATIVE).read_bytes()
+    recorded = journal_bytes(journal)
+    binding = '    export = "score"\n'
+    assert original.count(binding) == 1, original
+    rule.write_text(original.replace(binding, 2 * binding), encoding='utf-8')
+    try:
+        summary, events = traced_build(ycxx, scope, env, 'reject malformed witness definition', succeeds=False)
+        [event] = [entry for entry in events if entry.get('kind') == 'ProjectPlan']
+        assert event['outcome'] == 'failed' and event['span'] == {
+            'file': 'build.ycxx', 'line': 5, 'column': 1, 'end_line': 5, 'end_column': 25,
+        }, event
+        [report] = summary['diagnostics']
+        assert report == event['errors'] and "invalid expansion for 'observed': duplicate field 'export'" in report, report
+        assert "rule package 'rules/package'" in report and '<generated rule output>:5:5:' in report, report
+        assert 'observed' in action_keys(events, 'RuleWorker') and not action_keys(events, 'RuleWitness'), events
+        assert (scope / NATIVE).read_bytes() == previous and journal_bytes(journal) == recorded
+    finally:
+        rule.write_text(original, encoding='utf-8')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with (
@@ -228,6 +251,7 @@ def main():
         prepare(scope, journal)
         try:
             check_builds(ycxx, scope, env, journal)
+            check_rejected_witness_definition(ycxx, scope, env, journal)
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
