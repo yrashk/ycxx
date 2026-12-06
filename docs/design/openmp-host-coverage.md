@@ -1,0 +1,28 @@
+# OpenMP 6.1 host coverage
+
+The baseline is the [OpenMP 6.1 specification](https://www.openmp.org/spec-html/6.1/openmp.html).
+[#2723](https://github.com/yrashk/ycxx/issues/2723) tracks host conformance, including
+implementation-defined behavior and tooling. The experimental mode currently targets hosted
+x86-64 Linux. The target milestone tracks device constructs, mapping, execution and fallback.
+[#2724](https://github.com/yrashk/ycxx/issues/2724) · [#2725](https://github.com/yrashk/ycxx/issues/2725) · [#2726](https://github.com/yrashk/ycxx/issues/2726)
+
+| Requirement | Experimental host coverage | Evidence and tracking |
+| --- | --- | --- |
+| §5.1 Directive format | Expand `#pragma omp` and `_Pragma` operands. Include expanded operands in the function body identity. | [Preprocessing fixture](../../tests/own/openmp/pragma-expansion.pp.cpp) · [Resident clause edits](../../tests/daemon/openmp_cpu.py) |
+| §6.4.1 Canonical loops | The initial combined loop uses an `int` induction variable, zero initialization, a strict upper bound and a unit increment. | [Static loop and visits](../../tests/own/openmp/static-reduction.run.cpp) · [Rejections](../../tests/own/openmp/loop-restrictions.reject.cpp) · [#2722](https://github.com/yrashk/ycxx/issues/2722) |
+| Chapters 7 and 8. Storage and reductions | Capture enclosing shared variables through their addresses. Each loop participant has a private induction variable and one private integer addition accumulator. Combine partial results after joining. | [Named reduction checks](../../tests/own/openmp/static-reduction.run.cpp) · [#2722](https://github.com/yrashk/ycxx/issues/2722) |
+| §18.1 Parallel regions | Support the combined loop and standalone `parallel` in an ordinary free function. Use a compound statement and accept a positive decimal `num_threads` literal on standalone regions. Form and join a POSIX thread team. | [Team queries and captures](../../tests/own/openmp/parallel-region.run.cpp) · [Rejections](../../tests/own/openmp/parallel-region.reject.cpp) · [Physical workers and artifact parity](../../tests/daemon/openmp_cpu.py) · [#2739](https://github.com/yrashk/ycxx/issues/2739) |
+| Chapters 3 and 4. Team controls | Use a positive single-value `OMP_NUM_THREADS` request or the online processor count. With the active-depth limit of one, a size-one outer team permits an active nested team, and an active outer team serializes nested entry through a call. | [Nested execution and restoration](../../tests/own/openmp/parallel-nesting.run.cpp) · [#2739](https://github.com/yrashk/ycxx/issues/2739) |
+| §19.6 Worksharing loops | For the initial combined loop, `schedule(static)` without a chunk size partitions the iterations into at most one contiguous chunk per thread. | [Physical workers and uneven ranges](../../tests/daemon/openmp_cpu.py) · [#2722](https://github.com/yrashk/ycxx/issues/2722) |
+| Chapters 26 and 27. Runtime interface | Provide `<omp.h>` for rank, team size, parallel level, active level and `omp_in_parallel`. The standalone runtime archive links under `-nostdlib++`. | [Public inquiry declarations](../../resources/linux/include/omp.h) · [Inquiries inside and outside a team](../../tests/own/openmp/parallel-region.run.cpp) · [Separate linking](../../tests/daemon/openmp_cpu.py) · [#2739](https://github.com/yrashk/ycxx/issues/2739) |
+
+## Remaining host requirements
+
+- Complete the directive and clause forms, C++ placement and nesting, canonical loop forms,
+  data environments, general reductions, worksharing and scheduling.
+- Add host synchronization, atomics and memory ordering, tasking, dependencies and
+  cancellation. Cover SIMD, loop transforms, teams, allocators and the remaining host routines.
+- Cover host runtime interoperability, OMPT, OMPD and the applicable implementation-defined
+  decisions. Record the supported host and the conformance tests before advertising the version.
+
+The remaining requirements belong to [#2723](https://github.com/yrashk/ycxx/issues/2723).

@@ -2263,14 +2263,14 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     if (owner.body.tree == ast::NodeId::none) return;
     std::vector<FunctionDef> workers;
     const auto visit = [&](this auto&& self, const ast::Red& node) -> void {
-      if (!node.is<ast::OpenMpFor>()) {
+      const bool loop = node.is<ast::OpenMpFor>();
+      if (!loop && !node.is<ast::OpenMpParallel>()) {
         node.for_each_child(self);
         return;
       }
-      const auto loop = node.get<ast::OpenMpFor>();
       ast::DeclSema d{};
-      d.entity = loop.worker;
-      d.type = world.entities.rec(loop.worker).type;
+      d.entity = loop ? node.get<ast::OpenMpFor>().worker : node.get<ast::OpenMpParallel>().worker;
+      d.type = world.entities.rec(d.entity).type;
       d.kind = ast::DeclKind::function;
       d.linkage = ast::Linkage::internal;
       d.storage = ast::Storage::static_;
@@ -2288,9 +2288,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
 
       const auto v = world.types.builtin(sema::Builtin::void_);
       const auto vp = world.types.pointer(v);
-      const QualType args[] = {vp, world.types.pointer(d.type), world.types.pointer(runtime.int_())};
-      if (owner.openmp_runtime == EntityId::none)
-        owner.openmp_runtime = runtime.declared("__ycxx_omp_parallel_reduce_add_int_v1",
+      const QualType args[] = {vp, world.types.pointer(d.type), loop ? world.types.pointer(runtime.int_())
+                                                                  : world.types.builtin(sema::Builtin::unsigned_int)};
+      auto& entry = loop ? owner.openmp_runtime : owner.openmp_parallel_runtime;
+      if (entry == EntityId::none)
+        entry = runtime.declared(loop ? "__ycxx_omp_parallel_reduce_add_int_v1" : "__ycxx_omp_parallel_v1",
             world.types.function(v, args, false, ast::LangLinkage::c, ast::Cv::none, ast::RefQual::none, true), true);
 
       ast::Builder builder(ins);
