@@ -448,9 +448,10 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       for (const sema::BaseRec& b : record.bases) shape.bases.push_back(b.cls);
       const auto call_rule = unit_source.config.calls();
       // GCC's rule for a copy deleted by a class subobject; not its trivial template move (#2079).
+      // GCC's copy of a volatile class member passes in registers, as a nonvolatile one does.
       const bool gcc_differs = classes.trivial_for_calls(c, ast::CallTriviality::gcc) &&
                                !classes.trivial_for_calls(c, ast::CallTriviality::itanium) &&
-                               !record.move_template_nontrivial;
+                               !record.move_template_nontrivial && !record.copy_deleted_by_volatile_subobject;
       shape.trivial_calls = classes.trivial_for_calls(c, call_rule);
       shape.gcc_stack_calls = target_is_linux && call_rule == ast::CallTriviality::gcc && gcc_differs;
       shape.layout_uncertain = uncertain.contains(c);

@@ -33,7 +33,7 @@ inline int use() noexcept {
 UNIT_A = '#include "members.h"\nint a() { return use(); }\n'
 UNIT_B = '#include "members.h"\nint ends = 0;\nint a();\nint main() { return a() == 11 && use() == 11 ? 0 : 1; }\n'
 # Refused on x86-64 Linux: a potentially throwing call with a cleanup, and nested-record parameters.
-UNSUPPORTED = {'template-virtual', 'volatile-class'}
+UNSUPPORTED = {'template-virtual'}
 
 
 def definitions_once(nm, obj, scope, env):

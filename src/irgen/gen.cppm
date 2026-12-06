@@ -1463,6 +1463,9 @@ class Gen {
     } else if (is<ast::OpenMpWorkshare>(a)) {
       if constexpr (!F::evaluating_constants) openmp_workshare(a);
       else unsupported(a, "an OpenMP worksharing loop outside native compilation");
+    } else if (is<ast::OpenMpSingle>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_single(a);
+      else unsupported(a, "an OpenMP single region outside native compilation");
     } else if (is<ast::StaticInit>(a)) {
       static_init(a);
     } else if (is<ast::Break>(a) || is<ast::Continue>(a)) {
@@ -2485,6 +2488,22 @@ class Gen {
     slots_[loop.induction] = enclosing;
     pop_scope();
     call_fn(directive.barrier, integer, {}, ImplicitObject::none, true);
+  }
+
+  void openmp_single(At a) {
+    const auto single = get<ast::OpenMpSingle>(a);
+    const auto integer = facts_.int_type();
+    const auto rank = *call_fn(single.rank, integer, {});
+    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, int_constant(integer, 0)},
+                               {std::to_underlying(ir::Pred::eq)});
+    const auto body = new_block(), join = new_block();
+    cond_br(selected, edge(body), edge(join));
+    enter(body);
+    substmt(child(a, single.body));
+    if (live_) br(join);
+    enter(join);
+    if (single.barrier != ast::EntityId::none)
+      call_fn(single.barrier, integer, {}, ImplicitObject::none, true);
   }
 
   void openmp_worker(At a, std::uint32_t first) {

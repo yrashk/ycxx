@@ -57,7 +57,8 @@ std::optional<u32> Parser::openmp_local_ref(NodeId id) {
 }
 
 ast::SeqId<u32> Parser::openmp_shared(NodeId root, u32 offset, std::optional<u32> first_local,
-                                    std::optional<OpenMpLoopLocals> loop, std::span<const u32> private_locals) {
+                                    std::optional<OpenMpLoopLocals> loop, std::span<const u32> private_locals,
+                                    bool single) {
   std::set<u32> shared;
   const auto writes_loop_input = [&](NodeId operand) {
     if (!loop) return false;
@@ -65,11 +66,11 @@ ast::SeqId<u32> Parser::openmp_shared(NodeId root, u32 offset, std::optional<u32
     return index && (*index == loop->induction || index == loop->bound);
   };
   auto check = [&](this auto&& walk, const ast::Red& node) -> void {
-    if (loop && node.is<ast::OpenMpBarrier>()) {
+    if ((loop || single) && node.is<ast::OpenMpBarrier>()) {
       s_->diag(node.offset(), Diag::openmp_barrier_nesting);
       return;
     }
-    if (loop && node.is<ast::OpenMpWorkshare>()) {
+    if ((loop || single) && (node.is<ast::OpenMpWorkshare>() || node.is<ast::OpenMpSingle>())) {
       s_->diag(node.offset(), Diag::openmp_workshare_nesting);
       return;
     }
@@ -199,6 +200,13 @@ std::optional<Parser::OpenMpParallelClauses> Parser::openmp_parallel_clauses(
   return result;
 }
 
+bool Parser::openmp_has_structured_body(NodeId root) {
+  const auto& tree = s_->ins().ast;
+  return tree.is<ast::Compound>(root) || tree.is<ast::ExprStmt>(root) || tree.is<ast::If>(root) ||
+         tree.is<ast::IfConsteval>(root) || tree.is<ast::Switch>(root) || tree.is<ast::For>(root) ||
+         tree.is<ast::While>(root) || tree.is<ast::Do>(root);
+}
+
 Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
   const auto parsed = openmp_parallel_clauses(begin, clauses);
   if (is(Tk::r_brace) || is(Tk::eof) || (!parsed && !is(Tk::l_brace))) {
@@ -214,10 +222,7 @@ Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken>
   if (!parsed || !body.ok()) return body;
   auto& builder = s_->builder();
   const auto root = builder.commit(body.id);
-  const auto& tree = s_->ins().ast;
-  if (!tree.is<ast::Compound>(root) && !tree.is<ast::ExprStmt>(root) && !tree.is<ast::If>(root) &&
-      !tree.is<ast::IfConsteval>(root) && !tree.is<ast::Switch>(root) && !tree.is<ast::For>(root) &&
-      !tree.is<ast::While>(root) && !tree.is<ast::Do>(root)) {
+  if (!openmp_has_structured_body(root)) {
     s_->diag(begin, Diag::openmp_parallel_body);
     return body;
   }
@@ -242,6 +247,34 @@ Ex Parser::openmp_barrier_statement(u32 begin, bool has_operands) {
   }
   const auto runtime = openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
   return s_->node(ast::OpenMpBarrier{runtime}, begin, pos());
+}
+
+Ex Parser::openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  if (is(Tk::r_brace) || is(Tk::eof)) {
+    s_->diag(begin, Diag::openmp_single_body);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  const bool nowait = clauses.size() == 1 && clauses.front().spelling == "nowait";
+  if (!clauses.empty() && !nowait) {
+    s_->diag(begin, Diag::openmp_single_clause);
+    return substatement();
+  }
+  if (!s_->openmp_function()) {
+    s_->diag(begin, Diag::openmp_context);
+    return substatement();
+  }
+  const auto body = substatement();
+  if (!body.ok()) return body;
+  auto& builder = s_->builder();
+  const auto root = builder.commit(body.id);
+  if (!openmp_has_structured_body(root)) {
+    s_->diag(begin, Diag::openmp_single_body);
+    return body;
+  }
+  openmp_shared(root, body.begin, std::nullopt, std::nullopt, {}, /*single=*/true);
+  const auto rank = openmp_runtime_entity("omp_get_thread_num", sema::Builtin::int_);
+  const auto barrier = nowait ? EntityId::none : openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
+  return s_->node(ast::OpenMpSingle{{builder.adopt(root), body.begin - begin}, rank, barrier}, begin, pos());
 }
 
 Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
@@ -295,6 +328,7 @@ Ex Parser::openmp_statement() {
     return true;
   };
   if (word("barrier")) return openmp_barrier_statement(begin, next < directive.size());
+  if (word("single")) return openmp_single_statement(begin, std::span(directive).subspan(next));
   if (word("atomic")) return openmp_atomic_statement(begin, std::span(directive).subspan(next));
   const bool combined = word("parallel");
   if (combined && !word("for")) return openmp_parallel_statement(begin, std::span(directive).subspan(next));
