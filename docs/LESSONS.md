@@ -3540,6 +3540,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     each applicable surface before counting the path as verified.
   - Learned on #2556.
 
+- **A diagnostic can guide parsing without originating a report.** Tentative parsing and
+  substitution inspect records already produced by the compiler. Classify the predicate on its
+  pinned lines and keep the producers and presentation paths available for coverage.
+  - Learned on #2863.
+
 - **A public diagnostics example should be reproducible on main.** The compiler, editor, and
   engine trace develop at different rates.
   - Do: use verified reports in the guide, explain which view shows which evidence, and link
