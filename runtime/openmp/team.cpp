@@ -13,6 +13,22 @@ using Worker = int(void* environment, unsigned rank, unsigned team_size) noexcep
 
 namespace {
 
+struct ThreadRequests {
+  unsigned first;
+  const unsigned* tail;
+  size_t tail_size;
+
+  ThreadRequests nested() const noexcept {
+    if (tail_size == 0) return *this;
+    return {*tail, tail + 1, tail_size - 1};
+  }
+};
+
+struct Controls {
+  ThreadRequests threads;
+  int max_active_level;
+};
+
 struct Team {
   void* environment;
   Worker* worker;
@@ -30,9 +46,13 @@ struct Participant {
   Team* team;
   unsigned rank;
   int partial;
+  Controls controls;
 };
 
-thread_local const Participant* current_participant;
+thread_local Participant* current_participant;
+thread_local Controls initial_task;
+pthread_once_t environment_once = PTHREAD_ONCE_INIT;
+Controls environment_controls;
 
 [[noreturn]] void fail(const char* operation) noexcept {
   fprintf(stderr, "ycxx OpenMP: %s failed\n", operation);
@@ -43,22 +63,66 @@ void check(int result, const char* operation) noexcept {
   if (result != 0) fail(operation);
 }
 
-unsigned team_size(unsigned requested, int active_level) noexcept {
-  // The experimental runtime uses a maximum active level of one.
-  if (active_level != 0) return 1;
-  if (requested != 0) return requested;
-  if (const char* setting = getenv("OMP_NUM_THREADS")) {
-    char* end;
-    const long count = strtol(setting, &end, 10);
-    while (isspace(static_cast<unsigned char>(*end))) ++end;
-    if (*end == '\0' && count > 0 && count <= INT_MAX) return static_cast<unsigned>(count);
+const char* parse_number(const char* text, long& number) noexcept {
+  char* end;
+  number = strtol(text, &end, 10);
+  if (text == end) return nullptr;
+  while (isspace(static_cast<unsigned char>(*end))) ++end;
+  return end;
+}
+
+ThreadRequests read_thread_requests() noexcept {
+  const long processors = sysconf(_SC_NPROCESSORS_ONLN);
+  const unsigned fallback = processors > 0 && processors <= INT_MAX ? static_cast<unsigned>(processors) : 1u;
+  const char* setting = getenv("OMP_NUM_THREADS");
+  if (!setting) return {fallback, nullptr, 0};
+
+  size_t tail_size = 0;
+  for (const char* pos = setting; *pos; ++pos)
+    if (*pos == ',') ++tail_size;
+  auto* tail = tail_size ? static_cast<unsigned*>(calloc(tail_size, sizeof(unsigned))) : nullptr;
+  if (tail_size && !tail) fail("allocating thread requests");
+
+  unsigned first = 0;
+  for (size_t index = 0;; ++index) {
+    long number;
+    const char* end = parse_number(setting, number);
+    if (!end || number <= 0 || number > INT_MAX || *end != (index == tail_size ? '\0' : ',')) {
+      free(tail);
+      return {fallback, nullptr, 0};
+    }
+    if (index == 0) first = static_cast<unsigned>(number);
+    else tail[index - 1] = static_cast<unsigned>(number);
+    if (index == tail_size) return {first, tail, tail_size};
+    setting = end + 1;
   }
-  const long count = sysconf(_SC_NPROCESSORS_ONLN);
-  return count > 0 && count <= INT_MAX ? static_cast<unsigned>(count) : 1u;
+}
+
+extern "C" {
+static void read_environment_controls() noexcept {
+  const ThreadRequests threads = read_thread_requests();
+  int max_active_level = threads.tail_size ? INT_MAX : 1;
+  if (const char* setting = getenv("OMP_MAX_ACTIVE_LEVELS")) {
+    long number;
+    const char* end = parse_number(setting, number);
+    if (end && *end == '\0' && number >= 0 && number <= INT_MAX)
+      max_active_level = static_cast<int>(number);
+  }
+  environment_controls = {threads, max_active_level};
+}
+}
+
+Controls& current_controls() noexcept {
+  if (current_participant) return current_participant->controls;
+  if (initial_task.threads.first == 0) {
+    check(pthread_once(&environment_once, read_environment_controls), "initializing team controls");
+    initial_task = environment_controls;
+  }
+  return initial_task;
 }
 
 void enter(Participant& participant) noexcept {
-  const auto* previous = current_participant;
+  auto* previous = current_participant;
   current_participant = &participant;
   const Team& team = *participant.team;
   participant.partial = team.worker(team.environment, participant.rank, team.size);
@@ -82,17 +146,22 @@ static void* thread_entry(void* data) noexcept {
 
 void run_team(void* environment, Worker* worker, unsigned requested, int* original) noexcept {
   const int active_level = omp_get_active_level();
-  const unsigned size = team_size(requested, active_level);
+  const Controls parent = current_controls();
+  const unsigned size = active_level >= parent.max_active_level ? 1u
+                           : requested != 0 ? requested : parent.threads.first;
+  const Controls child{parent.threads.nested(), parent.max_active_level};
   Team team{.environment = environment, .worker = worker, .size = size,
             .level = omp_get_level() + 1, .active_level = active_level + (size > 1)};
   auto* participants = static_cast<Participant*>(calloc(team.size, sizeof(Participant)));
   if (!participants) fail("allocating the team");
   participants[0].team = &team;
+  participants[0].controls = child;
   unsigned started = 1;
   for (; started < team.size; ++started) {
     auto& participant = participants[started];
     participant.team = &team;
     participant.rank = started;
+    participant.controls = child;
     if (pthread_create(&participant.thread, nullptr, thread_entry, &participant) != 0) break;
   }
 
@@ -139,6 +208,28 @@ extern "C" int omp_get_active_level() noexcept {
 
 extern "C" int omp_in_parallel() noexcept {
   return omp_get_active_level() != 0;
+}
+
+extern "C" void omp_set_num_threads(int num_threads) noexcept {
+  if (num_threads > 0) current_controls().threads.first = static_cast<unsigned>(num_threads);
+}
+
+extern "C" int omp_get_max_threads() noexcept {
+  return static_cast<int>(current_controls().threads.first);
+}
+
+extern "C" void omp_set_max_active_levels(int max_levels) noexcept {
+  if (max_levels < 0) return;
+  const int active = omp_get_active_level();
+  current_controls().max_active_level = max_levels < active ? active : max_levels;
+}
+
+extern "C" int omp_get_max_active_levels() noexcept {
+  return current_controls().max_active_level;
+}
+
+extern "C" int omp_get_supported_active_levels() noexcept {
+  return INT_MAX;
 }
 
 extern "C" void __ycxx_omp_parallel_v1(void* environment, Worker* worker, unsigned requested) noexcept {
