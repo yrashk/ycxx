@@ -8842,7 +8842,11 @@ public:
   // [expr.call]/12: an argument matched by the ellipsis gets the lvalue conversions, the integral
   // promotions and the floating-point promotion; std::nullptr_t becomes void*; void is no value.
   Ex variadic_argument(Ex e) {
-    if (e.ok() && types().is_class(e.type()) && !require_concrete_object(e.type(), e.begin))
+    // The lvalue-to-rvalue conversion copy-initializes an object of the class ([conv.lval]/3.2),
+    // which an abstract class cannot have ([class.abstract]/3). An unevaluated operand creates
+    // no object, so `sizeof(f(std::declval<Abstract&>()))` over `char f(...)` and detection by
+    // `decltype` accept it, as GCC 16 and Clang 23 do (#2821).
+    if (e.ok() && unevaluated == 0 && types().is_class(e.type()) && !require_concrete_object(e.type(), e.begin))
       return {NodeId::none, e.begin, e.end};
     e = promote(e);
     if (!e.ok()) return e;
