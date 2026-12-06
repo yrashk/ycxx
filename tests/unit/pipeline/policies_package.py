@@ -277,11 +277,13 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
         (("transfer",) * 13, 0, b"cannot consume or transfer a resource that is no longer live", b"a previous move or consumption"),
     )
 
+    guard_traps = (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP)
+
     def terminal_guard(executable, args, env):
         master, terminal = pty.openpty()
         try:
             result = subprocess.run([executable, *args], stderr=terminal, env=env, timeout=10)
-            assert result.returncode in (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP), result
+            assert result.returncode in guard_traps, result
             output = b""
             while select.select([master], [], [], 0)[0]:
                 output += os.read(master, 4096)
@@ -327,10 +329,9 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
                 for args, unguarded_result, headline, detail in cases:
                     if not checks and unguarded_result is None:
                         continue  # The guarded variant tests would access inactive storage.
-                    expected = (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP) if checks else (unguarded_result,)
                     result = subprocess.run([executable, *args], capture_output=True, timeout=10)
-                    assert result.returncode in expected, result
                     if checks and hosted:
+                        assert result.returncode in guard_traps, result
                         assert result.stderr.startswith(b"ycxx policies: error: " + headline), result
                         assert detail in result.stderr and b"help: " in result.stderr and b"\x1b" not in result.stderr, result
                         if name == "installed":
@@ -340,14 +341,16 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
                                               .replace(b"\nnote:", b"\n\x1b[1;36mnote\x1b[0m:")
                                               .replace(b"\nhelp:", b"\n\x1b[1;32mhelp\x1b[0m:"))
                             assert colored == colored_report, (args, colored, colored_report)
+                    elif checks:
+                        assert result.returncode in guard_traps and not result.stderr, (args, result)
                     else:
-                        assert not result.stderr, result
+                        assert result.returncode == unguarded_result and not result.stderr, (args, result)
                 if checks and hosted and name == "installed":
                     reader, writer = os.pipe()
                     os.close(reader)
                     with os.fdopen(writer, "wb") as closed_pipe:
                         broken = subprocess.run([executable, *budget_args], stderr=closed_pipe, timeout=10)
-                    assert broken.returncode in (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP), broken
+                    assert broken.returncode in guard_traps, broken
                     for setting in ({"NO_COLOR": "1"}, {"TERM": "dumb"}):
                         plain = terminal_guard(executable, budget_args, {**terminal_env, **setting})
                         assert b"error: effect budget exhausted" in plain and b"\x1b" not in plain, plain
