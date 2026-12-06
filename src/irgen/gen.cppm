@@ -1450,6 +1450,8 @@ class Gen {
     } else if (is<ast::For>(a)) {
       auto f = get<ast::For>(a);
       loop(a, f.init, f.condition, f.increment, f.body, false);
+    } else if (is<ast::ExpansionStmt>(a)) {
+      expansion_stmt(a);
     } else if (is<ast::OpenMpFor>(a)) {
       if constexpr (!F::evaluating_constants && requires { facts_.array_type(facts_.void_pointer_type(), 1); })
         openmp_parallel_for(a);
@@ -1463,6 +1465,9 @@ class Gen {
     } else if (is<ast::OpenMpWorkshare>(a)) {
       if constexpr (!F::evaluating_constants) openmp_workshare(a);
       else unsupported(a, "an OpenMP worksharing loop outside native compilation");
+    } else if (is<ast::OpenMpSingle>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_single(a);
+      else unsupported(a, "an OpenMP single region outside native compilation");
     } else if (is<ast::StaticInit>(a)) {
       static_init(a);
     } else if (is<ast::Break>(a) || is<ast::Continue>(a)) {
@@ -2328,6 +2333,29 @@ class Gen {
     bool in_loop = true;        // false for a switch outside every loop: no `continue`
   };
 
+  // [stmt.break], [stmt.cont]: an expansion's break exits the whole expansion.
+  // Its continue leaves this instance's scope and reaches the next instance.
+  void expansion_stmt(At a) {
+    const auto expansion = get<ast::ExpansionStmt>(a);
+    if (expansion.dependent) unsupported(a, "with a dependent expansion statement");
+    push_scope();
+    stmt(child(a, expansion.init));
+    stmt(child(a, expansion.range));
+    const ir::BlockId exit = new_block();
+    const auto depth = scopes_.size();
+    for (ast::Child instance : ast_.children(expansion.body)) {
+      const ir::BlockId next = new_block();
+      loops_.push_back({next, exit, depth, depth});
+      stmt(child(a, instance));
+      loops_.pop_back();
+      if (live_) br(next);
+      enter(next);
+    }
+    if (live_) br(exit);
+    enter(exit);
+    pop_scope();
+  }
+
   ValueId openmp_pointer(ValueId value, ast::QualType pointee) {
     const auto pointer = facts_.pointer_to(pointee);
     return pure(ir::Op::ptr_cast, pointer, {value}, {word(ty(pointer))});
@@ -2485,6 +2513,22 @@ class Gen {
     slots_[loop.induction] = enclosing;
     pop_scope();
     call_fn(directive.barrier, integer, {}, ImplicitObject::none, true);
+  }
+
+  void openmp_single(At a) {
+    const auto single = get<ast::OpenMpSingle>(a);
+    const auto integer = facts_.int_type();
+    const auto rank = *call_fn(single.rank, integer, {});
+    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, int_constant(integer, 0)},
+                               {std::to_underlying(ir::Pred::eq)});
+    const auto body = new_block(), join = new_block();
+    cond_br(selected, edge(body), edge(join));
+    enter(body);
+    substmt(child(a, single.body));
+    if (live_) br(join);
+    enter(join);
+    if (single.barrier != ast::EntityId::none)
+      call_fn(single.barrier, integer, {}, ImplicitObject::none, true);
   }
 
   void openmp_worker(At a, std::uint32_t first) {

@@ -558,6 +558,12 @@ struct OpenMpWorkshare {
   EntityId barrier;
 };
 
+struct OpenMpSingle {
+  Child body;
+  EntityId rank;
+  EntityId barrier = EntityId::none;
+};
+
 struct OpenMpParallel {
   Child body;
   SeqId<u32> shared;
@@ -573,6 +579,15 @@ struct OpenMpBarrier {
 // The outlined definition reuses the enclosing part's local indices and source offsets.
 struct OpenMpWorker {
   Child region;
+};
+
+// [stmt.expand]: a dependent body has one pattern. A concrete body has one
+// compound statement per element, preceded by any hidden range declaration.
+struct ExpansionStmt {
+  Child init;
+  Child range;
+  ChildList body;
+  bool dependent;
 };
 
 // [stmt.break], [stmt.cont].
@@ -843,7 +858,7 @@ struct CoroFramePtr {
   ExprInfo info;
 };
 
-using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
+using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
                           ImplicitConversion, ExprStmt, Return, Compound, If, LocalVar, Attribute, LocalRef,
                           Conditional, While, Do, For, Break, Continue, DeclStmt, Declarator, DeclGroup,
                           IfConsteval, StaticAssert, Member, InitList, ValueInit, DefaultInit, This,
@@ -855,8 +870,9 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpWorkshare>;
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpWorkshare, OpenMpSingle>;
 
+using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);
 
 template <class T>

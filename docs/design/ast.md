@@ -897,11 +897,12 @@ the `Loc` of the call in `J`. `class_def(S)` is built from it when `injected_def
 
 ### 7.4 Expansion statements
 
-`ExpansionStmt{Child decl; Child range; ChildList body}` (P1306, [stmt.expand]). If the range is
-dependent, `body` is the **pattern**: a dependent tree in which the expansion variable is a
-`DepName`. Otherwise `body` holds the **instances**, one fresh tree per element (§6.4), each at
-offset 0 of the pattern's tokens. Never both. The IR sees instances only. Local entities inside
-the instances are numbered in expanded traversal order (§4.3; §12 has the mangling question).
+`ExpansionStmt{Child init; Child range; ChildList body; bool dependent}` represents [stmt.expand].
+For a dependent range, `body` holds the pattern with a dependent expansion variable. For a
+concrete range, it holds one compound statement per element, each with its own binding and
+scope. The range declaration holds the initializer alive through the expanded bodies. The IR
+lowers the concrete instances in order. Numbering and mangling entities declared in expansion
+instances remain tracked in [#80](https://github.com/yrashk/ycxx/issues/80).
 
 ### 7.5 Contracts
 

@@ -46,6 +46,9 @@ On macOS, statements include:
 On macOS, ranges can be arrays or classes with member `begin` and `end` or free `begin` and `end`
 found by argument-dependent lookup.
 
+`template for` supports enumerating lists and packs and destructuring arrays and records with
+public data members. Each element has its own scope. [#325](https://github.com/yrashk/ycxx/issues/325)
+
 On hosted x86-64 Linux, compile and link with `ycxx cxx -fopenmp=experimental` to use standalone
 `#pragma omp parallel` with an optional positive decimal `num_threads` literal. Its body can be
 a block, an expression statement, or a selection or iteration statement. A parallel region can
@@ -745,6 +748,11 @@ them, such as `<charconv>`'s byte view of a floating value, and from a `bool` or
 
 `__builtin_bit_cast` preserves the representation of `int` and `unsigned int` scalars, including
 through libycxx's `std::bit_cast`. [#1531](https://github.com/yrashk/ycxx/issues/1531)
+
+`__builtin_convertvector(e, T)` parses in templates, such as `<simd>`'s discarded vector
+branches, but ycxx has no GNU vector types to convert yet, so a use with known types is an error.
+[#2785](https://github.com/yrashk/ycxx/issues/2785)
+[#2800](https://github.com/yrashk/ycxx/issues/2800)
 
 ### String and memory functions
 

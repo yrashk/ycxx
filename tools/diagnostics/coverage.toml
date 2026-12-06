@@ -1,5 +1,8 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
+    "src/lex/diag.cppm:124:3 LexDiag-warning",
+    "src/pp/unit.cppm:2084:33 catalog-use",
+    "src/pp/unit.cppm:1244:51 catalog-use",
     "src/lex/literal.cppm:547:13 catalog-use",
     "src/pipeline/policies.cppm:1099:45 policy-analysis-event",
     "src/pipeline/policy_objects.cppm:180:28 error-result",
@@ -10,6 +13,7 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime",
+    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:8:49 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
@@ -107,6 +111,159 @@ surfaces = ["interactive"]
 [[route]]
 name = "parser.missing_class_semicolon.proposal_source"
 anchors = ["src/parse/parser.cppm:185:47 catalog-use"]
+
+[[route]]
+name = "pp.pragma_once_in_main.directive.preprocess"
+anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:2084:33 catalog-use"]
+inapplicable = { lsp = "The editor uses syntax-only compilation. It cannot request preprocessed output." }
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)"]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert result['diagnostics'] == expected_error and not any(record.get('error_here') for record in records), records"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "pp.pragma_once_in_main.directive.syntax"
+anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:2084:33 catalog-use"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)"]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert origin['errors'] == result['diagnostics'] == expected_error, (origin, result)"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report", "assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())"]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert diagnostic['code'] == 'pp.pragma_once_in_main' and diagnostic['severity'] == 2, diagnostic", "'end': {'line': line - 1, 'character': column + width}"]
+surfaces = ["lsp"]
+
+[[route]]
+name = "pp.pragma_once_in_main.operator.preprocess"
+anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:1244:51 catalog-use"]
+inapplicable = { lsp = "The editor uses syntax-only compilation. It cannot request preprocessed output." }
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)"]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert result['diagnostics'] == expected_error and not any(record.get('error_here') for record in records), records"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "pp.pragma_once_in_main.operator.syntax"
+anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:1244:51 catalog-use"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)"]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert origin['errors'] == result['diagnostics'] == expected_error, (origin, result)"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report", "assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())"]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert diagnostic['code'] == 'pp.pragma_once_in_main' and diagnostic['severity'] == 2, diagnostic", "'end': {'line': line - 1, 'character': column + width}"]
+surfaces = ["lsp"]
+
+[[route]]
+name = "pp.pragma_once_in_main.operator_from_macro.preprocess"
+anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:1244:51 catalog-use"]
+inapplicable = { lsp = "The editor uses syntax-only compilation. It cannot request preprocessed output." }
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)"]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert result['diagnostics'] == expected_error and not any(record.get('error_here') for record in records), records"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "pp.pragma_once_in_main.operator_from_macro.syntax"
+anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:1244:51 catalog-use"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)"]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert origin['errors'] == result['diagnostics'] == expected_error, (origin, result)"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report", "assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())"]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert diagnostic['code'] == 'pp.pragma_once_in_main' and diagnostic['severity'] == 2, diagnostic", "'end': {'line': line - 1, 'character': column + width}"]
+surfaces = ["lsp"]
 
 [[route]]
 name = "pp.macro_arity.extra_argument"
@@ -540,6 +697,29 @@ assertions = [
 ]
 surfaces = ["terminal"]
 
+[[route.verification]]
+commit = "5950c549251b75a8e137799f2756d7bba750a541"
+regression = "tests/daemon/link_input_diagnostics.py"
+assertions = [
+    '''    main(sys.argv[1])''',
+    '''check_link_input_failure(env, (linux, '-nostdlib', malformed, '-o', 'app'),''',
+    ''''bad\\u{a}format.o: truncated ELF header')''',
+    '''[origin] = [event for event in records if event.get('error_here')]''',
+    '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
+    '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
+    '''assert ui.read_until(selected, timeout=15), plain_lines(ui.last_frame())''',
+]
+surfaces = ["json", "interactive"]
+
+[[route.verification]]
+commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+regression = "tests/daemon/CMakeLists.txt"
+assertions = [
+    '''add_test(NAME daemon.link_input_diagnostics''',
+    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+]
+surfaces = ["json", "interactive"]
+
 [[route]]
 name = "driver.link_inputs.hosted_runtime_resolution"
 anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
@@ -556,9 +736,130 @@ anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
 inapplicable = { lsp = "The editor does not open compiler runtime archives for source diagnostics." }
 
 [[route]]
-name = "driver.link_inputs.explicit_shared_library"
+name = "driver.link_inputs.unreadable_elf_shared_object"
 anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
-inapplicable = { lsp = "The editor does not open shared libraries for source diagnostics." }
+inapplicable = { lsp = "The editor does not open ELF shared objects for source diagnostics." }
+
+[[route.verification]]
+commit = "5950c549251b75a8e137799f2756d7bba750a541"
+regression = "tests/daemon/link_input_diagnostics.py"
+assertions = [
+    ''''-shared', 'absent.so', 'shared object',''',
+    '''check_link_input_failure(env, args, f"cannot read {kind} '{filename}': No such file or directory",''',
+    '''    main(sys.argv[1])''',
+    '''[origin] = [event for event in records if event.get('error_here')]''',
+    '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
+    '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == expected.encode(), colored''',
+    '''and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(text), line) for line in pane)''',
+    '''assert ui.read_until(selected, timeout=15), plain_lines(ui.last_frame())''',
+    '''assert repaired == (0, b'', b'') and (env.scope / 'app').is_file(), repaired''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+regression = "tests/daemon/CMakeLists.txt"
+assertions = [
+    '''add_test(NAME daemon.link_input_diagnostics''',
+    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "driver.link_inputs.malformed_elf_shared_object"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor does not open ELF shared objects for source diagnostics." }
+
+[[route.verification]]
+commit = "5950c549251b75a8e137799f2756d7bba750a541"
+regression = "tests/daemon/link_input_diagnostics.py"
+assertions = [
+    ''''expected a little-endian x86-64 or AArch64 ELF shared object (ET_DYN)'),''',
+    '''(env.scope / filename).write_text('not a library')''',
+    '''check_link_input_failure(env, args, f'{filename}: {decode_error}')''',
+    '''    main(sys.argv[1])''',
+    '''[origin] = [event for event in records if event.get('error_here')]''',
+    '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
+    '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == expected.encode(), colored''',
+    '''and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(text), line) for line in pane)''',
+    '''assert ui.read_until(selected, timeout=15), plain_lines(ui.last_frame())''',
+    '''assert repaired == (0, b'', b'') and (env.scope / 'app').is_file(), repaired''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+regression = "tests/daemon/CMakeLists.txt"
+assertions = [
+    '''add_test(NAME daemon.link_input_diagnostics''',
+    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "driver.link_inputs.unreadable_macho_dylib"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor does not open Mach-O dylibs for source diagnostics." }
+
+[[route.verification]]
+commit = "5950c549251b75a8e137799f2756d7bba750a541"
+regression = "tests/daemon/link_input_diagnostics.py"
+assertions = [
+    ''''-dynamiclib', 'absent.dylib', 'dynamic library',''',
+    '''check_link_input_failure(env, args, f"cannot read {kind} '{filename}': No such file or directory",''',
+    '''    main(sys.argv[1])''',
+    '''[origin] = [event for event in records if event.get('error_here')]''',
+    '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
+    '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == expected.encode(), colored''',
+    '''and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(text), line) for line in pane)''',
+    '''assert ui.read_until(selected, timeout=15), plain_lines(ui.last_frame())''',
+    '''assert repaired == (0, b'', b'') and (env.scope / 'app').is_file(), repaired''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+regression = "tests/daemon/CMakeLists.txt"
+assertions = [
+    '''add_test(NAME daemon.link_input_diagnostics''',
+    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "driver.link_inputs.malformed_macho_dylib"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "The editor does not open Mach-O dylibs for source diagnostics." }
+
+[[route.verification]]
+commit = "5950c549251b75a8e137799f2756d7bba750a541"
+regression = "tests/daemon/link_input_diagnostics.py"
+assertions = [
+    ''''expected a thin arm64 Mach-O dylib'),''',
+    '''(env.scope / filename).write_text('not a library')''',
+    '''check_link_input_failure(env, args, f'{filename}: {decode_error}')''',
+    '''    main(sys.argv[1])''',
+    '''[origin] = [event for event in records if event.get('error_here')]''',
+    '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
+    '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == expected.encode(), colored''',
+    '''and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(text), line) for line in pane)''',
+    '''assert ui.read_until(selected, timeout=15), plain_lines(ui.last_frame())''',
+    '''assert repaired == (0, b'', b'') and (env.scope / 'app').is_file(), repaired''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+regression = "tests/daemon/CMakeLists.txt"
+assertions = [
+    '''add_test(NAME daemon.link_input_diagnostics''',
+    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+]
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "driver.freestanding_link.buffer"
@@ -2050,6 +2351,68 @@ commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
 regression = "tests/unit/pipeline/policies_package.py"
 assertion = '''(("unwind", "with", "a", "live", "linear", "variant", "arm", "open"), 0,'''
 surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.budget.positive_maximum"
+anchors = ["packages/ycxx-policies/include/ycxx/effects/runtime.hpp:8:49 policy-package-constraint"]
+
+[[route.verification]]
+commit = "a895f4b5f70ad781640cdb6d8743171285e7b6ae"
+regression = "tests/unit/pipeline/policies_runtime_budget.py"
+assertions = [
+    '''static_assert(CanNameRuntimeBudget<1>);''',
+    '''static_assert(!CanNameRuntimeBudget<0>);''',
+    '''assert "Maximum > 0" in rejected.stderr and "Maximum = 0" in rejected.stderr, rejected''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "a895f4b5f70ad781640cdb6d8743171285e7b6ae"
+regression = "tests/unit/pipeline/policies_package.py"
+assertions = [
+    '''for checks in (True, False):''',
+    '''check_runtime_budget_constraint([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],''',
+    '''relocated / "include", root)''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "a895f4b5f70ad781640cdb6d8743171285e7b6ae"
+regression = "tests/unit/pipeline/policies_variants.py"
+assertions = [
+    '''for runtime_checks in (0, 1):''',
+    '''f"-DYCXX_POLICIES_RUNTIME_CHECKS={runtime_checks}"]''',
+    '''check_runtime_budget_constraint(freestanding, include, root)''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "f7c7e2585cc8103418fd86b25a55c50916573c85"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_runtime_budget_constraint(env)''',
+    """constraint = 'Maximum > 0'""",
+    """binding = 'this specialization supplies Maximum = 0'""",
+    '''assert status == 1 and origin['kind'] == kind and origin['outcome'] == outcome, origin''',
+    '''assert origin['errors'] == result['diagnostics'] == report.decode(), (origin, result)''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored''',
+    '''use_column = source.splitlines()[2].index(specialization)''',
+    '''assert diagnostic['range'] == use_range, diagnostic''',
+    '''assert value == {'location': {'uri': unit.as_uri(), 'range': use_range}, 'message': binding}, value''',
+    '''assert editor.diagnostics(unit, 2, 'a positive runtime budget') == []''',
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "36db40f5f0aabe3b27b9f49626569010e5669e45"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    ''''TuFront' in rows''',
+    '''and any('8 | template<class Tag, unsigned long long Maximum> requires (Maximum > 0)' == rows[i]''',
+    '''and any('this specialization supplies Maximum = 0' in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and rejected_budget_visible(out), timeout=15)''',
+]
+surfaces = ["interactive"]
 
 [[route]]
 name = "policy.package.runtime.effect_budget"

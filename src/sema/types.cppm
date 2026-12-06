@@ -1127,6 +1127,9 @@ struct ClassRec {
   EntityId copy_ctor = EntityId::none;
   bool copy_deleted = false;
   bool copy_deleted_by_class_subobject = false;
+  // The implicit copy is deleted only because no implicit operation takes a volatile class
+  // member, which GCC copies as if it were not volatile (volatile-member-call-abi, #641).
+  bool copy_deleted_by_volatile_subobject = false;
   CopyState defaulted_copy = CopyState::ordinary;
   bool defaulted_copy_const = true;  // whether the implicit copy constructor takes `const C&` ([class.copy.ctor]/7)
   // The move constructor ([class.copy.ctor]/8): whether one is declared and not deleted, and
@@ -1524,6 +1527,8 @@ public:
       return false;
     // GCC passes classes with implicitly deleted subobject copies directly in this case.
     if (rule == ast::CallTriviality::gcc && c->copy_deleted_by_class_subobject && !c->move_nontrivial) return true;
+    // GCC copies a volatile class member as if it were not volatile: trivially.
+    if (rule == ast::CallTriviality::gcc && c->copy_deleted_by_volatile_subobject) return true;
     return !c->copy_deleted || c->move_usable;
   }
 
