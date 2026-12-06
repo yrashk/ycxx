@@ -2665,7 +2665,8 @@ auto Sema::constant_probe_value(Ex operand, bool runtime_invariant) -> std::opti
   return value;
 }
 
-auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u32 begin, u32 end) -> Ex {
+auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u32 begin, u32 end,
+                              bool rhs_before_address) -> Ex {
   using enum lex::AtomicBuiltin;
   using ir::MemOrder;
   using ir::Rmw;
@@ -2797,7 +2798,7 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
   const ExprInfo info{*result, ValueCategory::prvalue, 0};
   return node(ast::AtomicCall{info, operation, std::to_underlying(order.value_or(MemOrder::seq_cst)),
                              std::to_underlying(failure.value_or(MemOrder::relaxed)), std::to_underlying(update),
-                             returns_new, b_->list(children)}, begin, end, info);
+                             returns_new, rhs_before_address, b_->list(children)}, begin, end, info);
 }
 
 auto Sema::openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin) -> Ex {
@@ -2845,6 +2846,63 @@ auto Sema::openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin) -> E
   auto result = builtin_atomic_call(read ? lex::AtomicBuiltin::load : lex::AtomicBuiltin::store,
                                    args, call_begin, call_end);
   if (read && result.ok()) result = assign(AsgOp::assign, destination, result, assignment_expr.begin);
+  return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
+}
+
+auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin) -> Ex {
+  using enum lex::AtomicBuiltin;
+  if (compatibility() == ast::Compatibility::clang &&
+      (order == ir::MemOrder::acquire || order == ir::MemOrder::acq_rel)) {
+    diag(begin, Diag::openmp_atomic_order);
+    return body;
+  }
+  const auto bad_update = [&] {
+    diag(begin, Diag::openmp_atomic_update);
+    return body;
+  };
+  const auto statement = as<ast::ExprStmt>(body);
+  if (!statement || statement->expr.id == NodeId::none) return bad_update();
+  auto expression = conversion_operand(body, statement->expr);
+  while (const auto paren = as<ast::Paren>(expression)) expression = conversion_operand(expression, paren->operand);
+
+  lex::AtomicBuiltin operation;
+  Ex object;
+  Ex operand;
+  const auto integer = builtin(Builtin::int_);
+  if (const auto unary = as<ast::Unary>(expression)) {
+    switch (unary->op) {
+      case ast::UnaryOp::pre_inc:
+      case ast::UnaryOp::post_inc: operation = fetch_add; break;
+      case ast::UnaryOp::pre_dec:
+      case ast::UnaryOp::post_dec: operation = fetch_sub; break;
+      default: return bad_update();
+    }
+    object = conversion_operand(expression, unary->operand);
+    operand = literal(integer, w_->values.integer(integer, 1), ValueCategory::prvalue, begin, begin);
+  } else if (const auto assignment = as<ast::Assign>(expression)) {
+    if (!types().is_integral(types().canonical(assignment->computation))) return bad_update();
+    switch (assignment->op) {
+      case ast::AssignOp::add: operation = fetch_add; break;
+      case ast::AssignOp::sub: operation = fetch_sub; break;
+      case ast::AssignOp::bit_and: operation = fetch_and; break;
+      case ast::AssignOp::bit_or: operation = fetch_or; break;
+      case ast::AssignOp::bit_xor: operation = fetch_xor; break;
+      default: return bad_update();
+    }
+    object = conversion_operand(expression, assignment->lhs);
+    operand = conversion_operand(expression, assignment->rhs);
+  } else {
+    return bad_update();
+  }
+
+  const auto type = types().canonical(object.type());
+  if (!object.glvalue() || !types().is_integral(type) || types().is(type, Builtin::bool_)) return bad_update();
+  const auto address = builtin_address_of(object, object.begin, object.end, object.begin);
+  if (!address.ok()) return body;
+  const auto ordering = literal(integer, w_->values.integer(integer, std::to_underlying(order)),
+                                ValueCategory::prvalue, begin, begin);
+  std::vector<Ex> args{address, operand, ordering};
+  const auto result = builtin_atomic_call(operation, args, begin, body.end, /*rhs_before_address=*/true);
   return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
 }
 

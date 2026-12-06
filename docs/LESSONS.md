@@ -2439,6 +2439,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the same shape without the new feature.
   - Learned on #2184.
 
+- **A by-value exception handler needs its own object.** An integer catch receives the address
+  of the exception object from the runtime, while an ordinary pointer catch receives the
+  adjusted pointer value. Copy the integer or the pointer into separate local storage.
+  Reassign the parameter and rethrow in the regression so the outer handler must see the
+  original exception. Use each handler's type descriptor even in a unit that only catches.
+  - Learned on #2665.
+
 - **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
   whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed
   in C++17. libycxx's mutex uses that form, so four headers stopped on it (#1293).
@@ -3902,6 +3909,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   parsing still rejects a transfer across the outlined boundary.
   - Learned on #2755.
 
+- **An interactive note can wrap inside its source location.** Give the fixture a long path,
+  verify the ANSI color on the wrapped rows, and check the complete note after joining them.
+  The ordinary terminal and editor checks can still require the exact location.
+  - Learned on #2846.
+
 - **Standalone preprocessing still needs a trace origin when it fails.** The driver can return
   a complete `-E` diagnostic even while its trace viewer has no selectable event.
   - Do: capture the placed errors as the driver renders them, then attach them to an event for
@@ -3919,7 +3931,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   in the resulting libc fixture.
   - Learned on #1913.
 
-- **An interactive note can wrap inside its source location.** Give the fixture a long path,
-  verify the ANSI color on the wrapped rows, and check the complete note after joining them.
-  The ordinary terminal and editor checks can still require the exact location.
-  - Learned on #2846.
+- **Atomic updates inherit the operand sequencing of the C++ expression.** A compound
+  assignment evaluates its right operand before computing the object address. Keep that order
+  when lowering to an atomic read-modify-write and evaluate each written operand once.
+  - Learned on #2773.
+
+- **Older hint examples can use bit patterns outside the current OpenMP enumeration.** Check
+  both the advisory semantics and the allowed constant values. Keep the atomic operation
+  unchanged, diagnose invalid bit combinations in spec mode, and record the legacy cases
+  that reference compilers accept.
+  - Learned on #2773.

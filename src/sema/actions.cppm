@@ -6640,8 +6640,10 @@ public:
     return false;
   }
 
-  Ex builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u32 begin, u32 end);
+  Ex builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u32 begin, u32 end,
+                         bool rhs_before_address = false);
   Ex openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin);
+  Ex openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin);
 
   // Builtins with ordinary expression arguments (docs/EXTENSIONS.md).
   Ex builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args, u32 begin, u32 end, u32 paren_at);
