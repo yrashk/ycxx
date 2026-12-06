@@ -195,7 +195,17 @@ def check_reference_compilers(compilers, report, timeout, required):
             compilers[name] = replace(compiler, exe=None, why_missing=reason)
 
 
-def baseline_passes(path, suite, pin, cases):
+def select_cases(cases, paths):
+    if not paths:
+        return cases
+    requested = set(paths)
+    unknown = requested - {case.path.as_posix() for case in cases}
+    if unknown:
+        raise ValueError('unknown OpenMP case paths: ' + ', '.join(sorted(unknown)))
+    return [case for case in cases if case.path.as_posix() in requested]
+
+
+def baseline_passes(path, suite, pin, cases, selected=None):
     if path is None:
         return set()
     data = json.loads(path.read_text(encoding='utf-8'))
@@ -206,18 +216,22 @@ def baseline_passes(path, suite, pin, cases):
         passed = {row['path'] for row in data['examples'] if row['compilers']['ycxx']['verdict'] == 'pass'}
     except (KeyError, TypeError) as e:
         raise ValueError(f'{path} is missing OpenMP example results') from e
-    if digests != {case.path.as_posix(): case.sha256 for case in cases}:
+    all_digests = {case.path.as_posix(): case.sha256 for case in cases}
+    selected_digests = all_digests if selected is None else {case.path.as_posix(): case.sha256 for case in selected}
+    if digests != all_digests and digests != selected_digests:
         raise ValueError(f'{path} has different OpenMP example sources')
-    return passed
+    return passed & selected_digests.keys()
 
 
-def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_oracles, baseline):
+def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_oracles, baseline, paths):
     root = root.resolve()
     cases = vv_cases(root) if suite == 'vv' else arb_cases(root)
     pin = VV_PIN if suite == 'vv' else ARB_PIN
     flags = ('-I', root / 'ompvv') if suite == 'vv' else ()
     skip_status = VV_SKIP_STATUS if suite == 'vv' else None
-    previous_passes = baseline_passes(baseline, suite, pin, cases)
+    selected = select_cases(cases, paths)
+    previous_passes = baseline_passes(baseline, suite, pin, cases, selected)
+    cases = selected
     if list_only:
         for case in cases:
             ui.line(f'{case.path}\t{case.language}\t{case.operation}\t{case.expected}\t{case.deferred}')
@@ -244,7 +258,15 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
             ui.status(f'  {index}/{len(cases)} {case.path}')
     regressed = sorted(row['path'] for row in rows
                        if row['path'] in previous_passes and row['compilers']['ycxx']['verdict'] != 'pass')
+    reference_passes = Counter()
+    for row in rows:
+        if row['expected'] != 'success':
+            continue
+        passed = tuple(name for name in ('clang', 'gcc') if row['compilers'][name]['verdict'] == 'pass')
+        if passed:
+            reference_passes[' and '.join(passed)] += 1
     data = {'suite': suite, 'upstream_pin': pin, 'ycxx_mode': mode, 'regressions': regressed,
+            'positive_reference_passes': dict(reference_passes),
             'compilers': {name: compiler.version for name, compiler in compilers.items()}, 'examples': rows}
     (report / 'report.json').write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
     with (report / 'report.tsv').open('w', encoding='utf-8') as table:
@@ -256,6 +278,9 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
     for name in compilers:
         totals = Counter(row['compilers'][name]['verdict'] for row in rows)
         ui.info(name, ', '.join(f'{count} {outcome}' for outcome, count in sorted(totals.items())))
+    ui.info('positive reference passes', f'{reference_passes.total()} on either compiler, '
+            f'{reference_passes["clang and gcc"]} on both, {reference_passes["clang"]} on Clang only, '
+            f'{reference_passes["gcc"]} on GCC only')
     ui.info('report', str(report / 'report.tsv'))
     for path in regressed:
         ui.fail('OpenMP regression', path)

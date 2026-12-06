@@ -94,6 +94,14 @@ behavior. Reports are written under `build/test-logs/openmp-arb-*` and `build/te
 Supply `--openmp-baseline /path/to/report.json` to fail if a previously passing ycxx case
 regresses. Baselines use the same suite revision and source digests. Without a baseline the
 command reports the current coverage, including observations of unsupported features.
+For a focused run, repeat `--openmp-case` with exact suite-relative paths. A focused run can
+use a full-suite baseline or a baseline covering the same selection. The report counts positive
+cases passing on both reference compilers and cases passing on each reference alone.
+
+```sh
+tools/test --openmp-arb /path/to/Examples --require-oracles \
+  --openmp-case synchronization/sources/barrier_regions.1.c
+```
 
 ### Another target
 

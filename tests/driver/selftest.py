@@ -37,6 +37,11 @@ class OpenMpExternalOracles(unittest.TestCase):
                     for name, outcome in (('first.cpp', 'pass'), ('conditional.cpp', 'conditional-pass'))]
             baseline.write_text(json.dumps({'suite': 'arb', 'upstream_pin': 'pin', 'examples': rows}))
             self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases), {'first.cpp'})
+            selected = openmp_oracles.select_cases(cases, ['conditional.cpp', 'conditional.cpp'])
+            self.assertEqual(selected, cases[1:])
+            self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, selected), set())
+            with self.assertRaisesRegex(ValueError, 'unknown OpenMP case paths: missing.cpp'):
+                openmp_oracles.select_cases(cases, ['missing.cpp'])
             with self.assertRaisesRegex(ValueError, 'different OpenMP example sources'):
                 openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases[:1])
 

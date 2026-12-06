@@ -98,6 +98,8 @@ def parse_args(argv):
                                 help='probe host cases in the pinned OpenMP VV source directory')
     p.add_argument('--openmp-baseline', type=Path, metavar='REPORT',
                    help='fail an external OpenMP run if a previously passing ycxx case regresses')
+    p.add_argument('--openmp-case', action='append', default=[], metavar='PATH',
+                   help='select an exact suite-relative OpenMP case path (repeatable)')
     p.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 4)
     p.add_argument('--timeout', type=int, default=60, help='seconds per command (TIMEOUT: overrides)')
     p.add_argument('-v', '--verbose', action='store_true', help='print every test\'s transcript')
@@ -404,8 +406,8 @@ def _main(argv):
     if not use_private_daemon and os.environ.get('YCXX_TEST_DAEMON') != '1':
         os.environ['YCXX_NO_DAEMON'] = '1'
     ui = UI()
-    if args.openmp_baseline and not (args.openmp_arb or args.openmp_vv):
-        ui.fail('OpenMP oracles', '--openmp-baseline requires --openmp-arb or --openmp-vv')
+    if (args.openmp_baseline or args.openmp_case) and not (args.openmp_arb or args.openmp_vv):
+        ui.fail('OpenMP oracles', '--openmp-baseline and --openmp-case require --openmp-arb or --openmp-vv')
         return EXIT_USAGE
     if args.openmp_arb or args.openmp_vv:
         from . import openmp_oracles
@@ -427,7 +429,7 @@ def _main(argv):
                     os.environ['YCXX_DAEMON'] = 'require'
                 regressed = openmp_oracles.run(args.openmp_arb or args.openmp_vv, REPO, compilers, ui,
                                               args.jobs, args.timeout, args.list, suite, args.require_oracles,
-                                              args.openmp_baseline)
+                                              args.openmp_baseline, args.openmp_case)
             finally:
                 if daemon:
                     daemon.close(compilers['ycxx'].exe)
