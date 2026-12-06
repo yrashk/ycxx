@@ -1,5 +1,8 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
+    "src/lex/diag.cppm:124:3 LexDiag-warning",
+    "src/pp/unit.cppm:2084:33 catalog-use",
+    "src/pp/unit.cppm:1244:51 catalog-use",
     "src/lex/literal.cppm:547:13 catalog-use",
     "src/pipeline/policies.cppm:1099:45 policy-analysis-event",
     "src/pipeline/policy_objects.cppm:180:28 error-result",
@@ -108,6 +111,159 @@ surfaces = ["interactive"]
 [[route]]
 name = "parser.missing_class_semicolon.proposal_source"
 anchors = ["src/parse/parser.cppm:185:47 catalog-use"]
+
+[[route]]
+name = "pp.pragma_once_in_main.directive.preprocess"
+anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:2084:33 catalog-use"]
+inapplicable = { lsp = "The editor uses syntax-only compilation. It cannot request preprocessed output." }
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)"]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert result['diagnostics'] == expected_error and not any(record.get('error_here') for record in records), records"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "pp.pragma_once_in_main.directive.syntax"
+anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:2084:33 catalog-use"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)"]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert origin['errors'] == result['diagnostics'] == expected_error, (origin, result)"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report", "assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())"]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert diagnostic['code'] == 'pp.pragma_once_in_main' and diagnostic['severity'] == 2, diagnostic", "'end': {'line': line - 1, 'character': column + width}"]
+surfaces = ["lsp"]
+
+[[route]]
+name = "pp.pragma_once_in_main.operator.preprocess"
+anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:1244:51 catalog-use"]
+inapplicable = { lsp = "The editor uses syntax-only compilation. It cannot request preprocessed output." }
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)"]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert result['diagnostics'] == expected_error and not any(record.get('error_here') for record in records), records"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "pp.pragma_once_in_main.operator.syntax"
+anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:1244:51 catalog-use"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)"]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert origin['errors'] == result['diagnostics'] == expected_error, (origin, result)"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report", "assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())"]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert diagnostic['code'] == 'pp.pragma_once_in_main' and diagnostic['severity'] == 2, diagnostic", "'end': {'line': line - 1, 'character': column + width}"]
+surfaces = ["lsp"]
+
+[[route]]
+name = "pp.pragma_once_in_main.operator_from_macro.preprocess"
+anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:1244:51 catalog-use"]
+inapplicable = { lsp = "The editor uses syntax-only compilation. It cannot request preprocessed output." }
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)"]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert result['diagnostics'] == expected_error and not any(record.get('error_here') for record in records), records"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "pp.pragma_once_in_main.operator_from_macro.syntax"
+anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:1244:51 catalog-use"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)"]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result", "assert origin['errors'] == result['diagnostics'] == expected_error, (origin, result)"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report", "assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())"]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "c7ac86dd7138d275f7045af065404b4702c6d78b"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert diagnostic['code'] == 'pp.pragma_once_in_main' and diagnostic['severity'] == 2, diagnostic", "'end': {'line': line - 1, 'character': column + width}"]
+surfaces = ["lsp"]
 
 [[route]]
 name = "pp.macro_arity.extra_argument"
@@ -310,6 +466,26 @@ inapplicable = { lsp = "The editor consumes the placed diagnostic records withou
 name = "trace.build.errors"
 anchors = ["src/pipeline/session.cppm:88:3 trace-error-callback", "src/pipeline/session.cppm:89:3 trace-error-callback"]
 inapplicable = { lsp = "The editor consumes the placed diagnostic records without invoking the trace renderer." }
+
+[[route]]
+name = "trace.project.native_link_failure.cached_workspace"
+anchors = ["src/pipeline/executable.cppm:130:3 trace-error-callback", "src/pipeline/executable.cppm:775:52 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the project's native linker." }
+
+[[route.verification]]
+commit = "7d33de9ce628fe819a3d253825242cdb9f2cedb5"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_cached_link_diagnostic(ycxx)''',
+    "assert link['kind'] == 'Link' and link['outcome'] == 'executed', link",
+    "assert workspace_event['kind'] == 'WorkspaceBuild' and workspace_event['outcome'] == 'reused', workspace_event",
+    "assert workspace_event['errors'] == report and reused['diagnostics'] == fresh['diagnostics'], reused",
+    "assert [row.lstrip() for row in trace_lines[origin + 1:origin + 1 + len(lines)]] == lines, streamed",
+    "assert browser.read_until(reused_report_is_visible, timeout=15)",
+    '''f'\x1b[1;31m{line}\x1b[0m' in row''',
+    "assert (scope / output).is_file(), repaired",
+]
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "trace.function_gen.errors"

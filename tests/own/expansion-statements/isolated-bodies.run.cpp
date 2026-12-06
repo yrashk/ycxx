@@ -1,7 +1,7 @@
 // CHECKS: address-0 address-0-address address-0-0 address-1
 #include "../coverage-checks.h"
 // [stmt.expand]/6. Each expanded body owns its own static local.
-// XFAIL: ycxx expansion statements are unsupported (#325).
+// XFAIL: ycxx Static locals need separate expansion-instance entities (#325, #80).
 using Coverage = ycxx_test::Checks<4>;
 
 static int exercise(Coverage& checks) {

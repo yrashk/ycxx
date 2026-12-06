@@ -139,6 +139,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   temporary unwind fixture needs Darwin exception lowering and Mach-O handler linking
   (#1930, #72). Learned on #2727.
 
+- **Check expansion patterns and their concrete instances.** Concrete element types determine
+  which `if constexpr` arm survives, while non-dependent errors belong to the pattern.
+  - Do: check a type-dependent discarded arm, a non-dependent error, and a nested expansion
+    in the discarded arm. Learned on #325.
+
 - **Call the closure when checking a draft example of pack capture.** A function template that
   only defines a closure does not exercise initializer replay or the expanded call arguments.
   Use the empty and nonempty specializations. For a move init-capture, make the move constructor
@@ -2033,6 +2038,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: test the ranking with an ambiguous pair as well as a winning one. A trial inherits the
     initialization's own gaps: #2474 turns an ambiguity into a choice.
   - Learned on #231.
+- **Rank the result after identifying its conversion function.** Comparing reference
+  qualifications alone picked a winner between different conversion functions. Dropping the
+  result's standard conversion made an exact reference binding tie with a base conversion,
+  and a promotion tie with a conversion.
+  - Do carry both the selected function and its deduced arguments into overload ranking.
+    Reuse the standard conversion sequence already computed for its result. Exercise the
+    chosen overload at runtime and check ambiguity between distinct specializations.
+  - Learned on #2714.
 - **A new kind of member template inherits every check written for the old one.** Member alias
   templates were the only member templates whose template-id is a type, and six lookup sites
   tested `kind == type_alias && template_` to mean "a member type template". A member class
@@ -3776,6 +3789,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and compare the unordered team sizes. A second round with two initial pthreads checks that
   the first reservation was released and that the groups have independent budgets.
   - Learned on #2747.
+
+- **An ignored once directive can be written as a pragma or a pragma operator.** Both spellings
+  need the same advice during preprocessing and compilation. A `.cpp` can be compiled directly
+  and included in a unity build, which still uses the directive to suppress repeated inclusion.
+  - Learned on #2850.
 
 - **A linker input can fail before a Link event exists.** A directory named like an object file
   once reached the ELF parser and produced a truncated-header error. A missing object failed the
