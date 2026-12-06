@@ -187,6 +187,7 @@ Errors and warnings start with `file:line:col`. Source excerpts, related notes a
 follow when the compiler has that information. Terminal output highlights the severity and source
 underlines in color. Use `-fno-color-diagnostics` or set `NO_COLOR` to turn off color, and use
 `-fdiagnostics-plain-output` for one line per diagnostic.
+For annotated reports, editor fixes, and trace views, see [Compiler diagnostics](diagnostics.md).
 
 When a primary source file can't be read, the compiler and the engine's build trace both show
 the input path as it was passed on the command line. [#2220](https://github.com/yrashk/ycxx/issues/2220)
