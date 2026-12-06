@@ -52,6 +52,9 @@ can be compared with the checkout and rendered as a standalone HTML report.
 - Use `ycxx show app --format=html` to follow resolved library and named artifact dependencies
   back to their declarations.
 - Add `--against before.json` to compare dependency counts with a saved JSON plan.
+- If library dependencies form a cycle, the report marks the `deps` entry that closes it and
+  lists the dependencies that lead back to it. Select the `ProjectPlan` error in the interactive
+  trace to see those locations in color.
 
 ### The HTML report
 

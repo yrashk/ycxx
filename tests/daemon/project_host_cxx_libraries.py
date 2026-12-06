@@ -264,7 +264,12 @@ def check_cycle(ycxx, scope, journal, env, other):
     try:
         summary, events = traced_build(ycxx, scope, env, 'reject a cycle in a host library',
                                        *target_args(other), succeeds=False)
-        assert any("dependency cycle at 'left'" in item for item in summary['diagnostics']), summary
+        [report] = summary['diagnostics']
+        assert "error: 'common' depends on 'left', closing a C++ library dependency cycle" in report, report
+        assert "note: 'left' depends on 'common' here" in report, report
+        assert "note: while planning host executable 'scanner'" in report, report
+        [origin] = [event for event in events if event.get('error_here')]
+        assert origin['kind'] == 'ProjectPlan' and origin['outcome'] == 'failed' and origin['errors'] == report, origin
         check_external_actions(events)
         assert not action_keys(events, 'Link') and not RAN & tu_outcomes(events, SCANNER), events
         assert not journal.exists() and not (scope / executable(other)).exists()

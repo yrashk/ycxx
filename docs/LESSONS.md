@@ -3295,6 +3295,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   snapshot and related ranges through build and watch as well as inspection. Compare the
   diagnostic text inside each command's output format, and test that repair resumes the build.
 
+- **A library cycle closes at a dependency, away from the declaration header.** Keep the
+  traversed edges in order and carry their authored tokens to the planning report. Mark generated
+  dependencies by their rule when no dependency token was written.
+  - Learned on #2946.
+
 - **A rule package has its own authored manifest (#2700).** Render parser spans against the
   package's workspace-relative filename and mention the rule that required the package. Check
   both an imported rule and a package used as a compiler probe when testing watch recovery.
