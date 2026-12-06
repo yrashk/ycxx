@@ -146,6 +146,21 @@ an active-level limit below its active depth, use its current active depth as th
 [Active-level limit](https://www.openmp.org/spec-html/6.1/openmpsu13.html) ·
 [Team routines](https://www.openmp.org/spec-html/6.1/openmpch27.html)
 
+## Cyclic static chunks
+
+[#2746](https://github.com/yrashk/ycxx/issues/2746) adds `schedule(static, chunk)` to the
+canonical integer reduction loop. Accept one positive decimal `int` literal after expansion.
+Store the optional size with the induction variable, reduction variable and invariant upper
+bound in the typed loop data. Its value reaches the function body identity and the outlined
+worker through that data.
+
+Thread `r` in a team of size `p` starts at `r * chunk`. After processing a chunk, it advances
+by `p * chunk`. Use widened integers for both calculations and cap each end at the trip count.
+Narrow the start and end only when the start is within the iteration space. Reuse the
+per-iteration body lowering so `continue` reaches the next iteration in its chunk. Accumulate
+all chunks for a worker into the same private reduction value. The unchunked schedule retains
+its contiguous partition. [Static scheduling](https://www.openmp.org/spec-html/6.1/openmpsu126.html)
+
 ## Acceptance
 
 - Run a loop with an odd trip count and a nonzero original accumulator. Record who visits each
