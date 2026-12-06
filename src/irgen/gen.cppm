@@ -256,8 +256,11 @@ class Gen {
       : in_(in), ast_(in.ast), fn_(fn), facts_(facts), planned_bypasses_(planned_bypasses), capture_(capture) {}
 
   std::expected<FunctionIr, Refusal> run() {
+    // A coroutine's frame has no landing pads yet: an exception in it terminates (#318).
+    coroutine_function_ = fn_.body.tree != ast::NodeId::none && ast_.is<ast::CoroutineBody>(fn_.body.tree);
     const bool unwind_capable = !fn_.thunk && !fn_.hosted_catch && fn_.cleanup_call == ast::NodeId::none &&
-                                fn_.constructor_cleanup == ast::EntityId::none && fn_.exceptions_enabled;
+                                fn_.constructor_cleanup == ast::EntityId::none && fn_.exceptions_enabled &&
+                                !coroutine_function_;
     unwinding_ = fn_.unwind_cleanups && unwind_capable && !noexcept_function();
     catching_ = fn_.catches && unwind_capable && (unwinding_ || noexcept_function());
     try {
@@ -604,7 +607,8 @@ class Gen {
     for (uint32_t i = 0; fn_.thunk && i < slots_.size(); ++i) {
       if (slots_[i]) continue;
       const ast::LocalRec rec = in_.seqs.at(fn_.body.locals, i);
-      if (rec.flags & ast::local_flag::requires_parameter) continue;
+      // A block-scope static keeps its identity when the thunk evaluates an initializer.
+      if (rec.entity != ast::EntityId::none || (rec.flags & ast::local_flag::requires_parameter)) continue;
       ast::QualType t = rec.type;
       if (std::ranges::binary_search(fn_.opaque_record_locals, i)) {
         const bool reference = facts_.is_reference(t);
@@ -635,7 +639,7 @@ class Gen {
         continue;
       // An enclosing automatic nullptr_t can be converted without reading its object (CWG 2907).
       // Give that synthetic object ordinary automatic storage's initial fill ([basic.indet]).
-      bool automatic_nullptr = rec.entity == ast::EntityId::none && is_nullptr(t);
+      bool automatic_nullptr = is_nullptr(t);
       Place p = begin_object(t, automatic_nullptr ? ir::Init::erroneous : ir::Init::indeterminate);
       if (i < fn_.local_values.size() && fn_.local_values[i]) {
         store(initializing_place(p), constant(t, *fn_.local_values[i]));
@@ -657,6 +661,11 @@ class Gen {
         start_lifetime(binding);
         jump_bindings_.emplace(local, binding);
       }
+    if (fn_.body.tree != ast::NodeId::none && ast_.is<ast::CoroutineBody>(fn_.body.tree)) {
+      coroutine_body({fn_.body.tree, fn_.body_offset}, params);
+      if (!gotos_.empty()) throw Unsupported{"a goto to a label that is not defined"};
+      return;
+    }
     if (capture_) {
       full_expression([&] {
         const At thunk{fn_.body.tree, fn_.body_offset};
@@ -683,6 +692,170 @@ class Gen {
         live_ = false;
       }
     }
+  }
+
+  // ------------------------------------------------------------------ coroutines
+
+  // A coroutine ([dcl.fct.def.coroutine]/5–13; docs/design/coroutines.md): one unsplit body, which
+  // `lower` splits into the ramp, resume and destroy functions. The ramp allocates the frame,
+  // copies the parameters into it and constructs the promise there, then keeps
+  // get_return_object()'s result; `coro.start` runs the body until it first suspends or ends.
+  // The body owns the frame: each way out of it destroys what is alive, then the promise and the
+  // copies, and frees the frame. The ramp then makes its result, touching only its own stack.
+  void coroutine_body(At a, std::span<const ast::ParamSema> params) {
+    const auto cb = get<ast::CoroutineBody>(a);
+    std::vector<At> parts, copies;
+    for (ast::Child c : ast_.children(cb.parts)) parts.push_back(child(a, c));
+    for (ast::Child c : ast_.children(cb.copies)) copies.push_back(child(a, c));
+    const auto part = [&](ast::CoroutinePart p) { return parts.at(std::to_underlying(p)); };
+    coroutine_.emplace();
+    coroutine_->originals = slots_;
+    const ValueId memory = full_expression([&] { return rvalue(part(ast::CoroutinePart::allocation)); });
+    // The frame's own objects: the copies (/13), which the body names instead of the parameters,
+    // and the promise (/5).
+    push_scope();
+    for (At c : copies) {
+      Position at(*this, c.offset);
+      local_var(c);
+    }
+    for (uint32_t i = 0, k = 0; i < params.size(); ++i)
+      if (!facts_.is_reference(params[i].type)) slots_[i] = slots_[get<ast::LocalVar>(copies.at(k++)).local];
+    local_var(part(ast::CoroutinePart::promise));
+    const ValueId begin[] = {memory, slots_[cb.promise]->ptr};
+    stateful(ir::Op::coro__begin, {}, begin);
+    std::vector<Ending> frame = std::move(scopes_.back());
+    drop_scope();
+    // /7: get_return_object() initializes the result directly, or is kept for the conversion.
+    push_scope();
+    const ast::QualType rt = facts_.return_type(fn_.decl.type);
+    const At gro = part(ast::CoroutinePart::get_return_object);
+    std::optional<ValueId> result;
+    if (is<ast::LocalVar>(gro)) local_var(gro);
+    else if (cls(rt) == TypeClass::void_) full_expression([&] { discard(gro); return 0; });
+    else if (result_) full_expression([&] { initialize(*result_, gro, false); return 0; });
+    else result = full_expression([&] { return rvalue(gro); });
+    const ir::BlockId body = new_block(), ramp = new_block();
+    const ValueId state[] = {state_};
+    const ir::SuccRef start[] = {{body, {}}, {ramp, {}}};
+    emit(ir::Op::coro__start, {}, state, {}, 0, start);
+    live_ = false;
+
+    // The body, with the frame's objects in a scope of their own.
+    enter(body);
+    push_scope();
+    scopes_.back() = std::move(frame);
+    coroutine_->frame_depth = scopes_.size() - 1;
+    coroutine_->final_block = new_block();
+    coroutine_->deallocation = part(ast::CoroutinePart::deallocation);
+    full_expression([&] { discard(part(ast::CoroutinePart::initial)); return 0; });
+    stmt(part(ast::CoroutinePart::body));
+    if (live_) {
+      // Flowing off the end is `co_return;` when return_void is declared ([stmt.return.coroutine]/3).
+      const At fall = part(ast::CoroutinePart::return_void);
+      if (fall.id != NodeId::none) {
+        full_expression([&] { discard(fall); return 0; });
+        exit_scopes(coroutine_->frame_depth + 1);
+        br(coroutine_->final_block);
+      } else {
+        emit(ir::Op::unreachable, {}, {});
+        live_ = false;
+      }
+    }
+    enter(coroutine_->final_block);
+    full_expression([&] { discard(part(ast::CoroutinePart::final_)); return 0; });
+    coroutine_end();
+    drop_scope();
+
+    // The ramp's result, after the body first suspends or ends.
+    enter(ramp);
+    const At conversion = part(ast::CoroutinePart::conversion);
+    if (conversion.id != NodeId::none) {
+      if (result_) full_expression([&] { initialize(*result_, conversion, false); return 0; });
+      else result = full_expression([&] { return rvalue(conversion); });
+    }
+    pop_scope();
+    ret_(cls(rt) == TypeClass::void_ || result_ ? std::nullopt : result);
+  }
+
+  // The end of a coroutine: the frame's objects are destroyed, the frame is freed, and control
+  // returns to the resumer.
+  void coroutine_end() {
+    exit_scopes(coroutine_->frame_depth);
+    full_expression([&] { discard(coroutine_->deallocation); return 0; });
+    const ValueId state[] = {state_};
+    emit(ir::Op::coro__end, {}, state);
+    live_ = false;
+  }
+
+  // An await expression ([expr.await]/5): `resume` makes its result from await_resume().
+  template <class Resume>
+  auto co_await_(At a, Resume&& resume) {
+    if (!coroutine_) unsupported(a, "outside a coroutine body");
+    const auto ca = get<ast::CoAwait>(a);
+    std::vector<At> parts;
+    for (ast::Child c : ast_.children(ca.parts)) parts.push_back(child(a, c));
+    // e: the awaiter, `o` after its materialization.
+    slots_.at(ca.awaiter) = lvalue(parts.at(std::to_underlying(ast::AwaitPart::operand)));
+    const ValueId ready = rvalue(parts.at(std::to_underlying(ast::AwaitPart::ready)));
+    const ir::BlockId suspend = new_block(), resumed = new_block(), destroyed = new_block();
+    cond_br(ready, edge(resumed), edge(suspend));
+    // The coroutine is suspended from `coro.save` on; `await_suspend` may already resume or
+    // destroy it, so nothing after the call touches the frame (D5 of the design).
+    enter(suspend);
+    const bool final = ca.kind == ast::AwaitKind::final_;
+    const std::uint32_t index = coroutine_->next_index++;
+    const std::uint64_t save[] = {index, final ? 1u : 0u};
+    stateful(ir::Op::coro__save, {}, {}, save);
+    // Resuming a coroutine at its final suspend point is undefined ([coroutine.handle.resumption]).
+    const ir::BlockId resume_at = final ? new_block() : resumed;
+    const At suspend_call = parts.at(std::to_underlying(ast::AwaitPart::suspend));
+    switch (ca.suspend) {
+      case ast::SuspendKind::void_:
+        full_expression([&] { discard(suspend_call); return 0; });
+        suspend_point(ir::Op::coro__suspend, std::nullopt, index, resume_at, destroyed);
+        break;
+      case ast::SuspendKind::bool_: {
+        // `false` resumes the coroutine at once.
+        const ValueId suspends = full_expression([&] { return rvalue(suspend_call); });
+        const ir::BlockId go = new_block();
+        cond_br(suspends, edge(go), edge(resumed));
+        enter(go);
+        suspend_point(ir::Op::coro__suspend, std::nullopt, index, resume_at, destroyed);
+        break;
+      }
+      case ast::SuspendKind::handle: {
+        // The returned handle's coroutine is resumed in place of this one (a tail call).
+        const ValueId address = full_expression([&] { return rvalue(suspend_call); });
+        suspend_point(ir::Op::coro__transfer, address, index, resume_at, destroyed);
+        break;
+      }
+    }
+    if (final) {
+      enter(resume_at);
+      emit(ir::Op::unreachable, {}, {});
+      live_ = false;
+    }
+    // Destroying the coroutine here ends every object alive at this point, innermost first.
+    enter(destroyed);
+    for (auto level = temps_.rbegin(); level != temps_.rend(); ++level)
+      for (auto t = level->rbegin(); t != level->rend(); ++t) {
+        if (t->obligation) continue;
+        if (t->conditional) if_nonnull(t->place.ptr, [&] { end_lifetime(*t); });
+        else end_lifetime(*t);
+      }
+    coroutine_end();
+    enter(resumed);
+    return resume(parts.at(std::to_underlying(ast::AwaitPart::resume)));
+  }
+
+  void suspend_point(ir::Op op, std::optional<ValueId> address, std::uint32_t index, ir::BlockId resume,
+                     ir::BlockId destroy) {
+    std::vector<ValueId> ops{state_};
+    if (address) ops.push_back(*address);
+    const std::uint64_t imms[] = {index};
+    const ir::SuccRef succs[] = {{resume, {}}, {destroy, {}}};
+    emit(op, {}, ops, imms, 0, succs);
+    live_ = false;
   }
 
   ir::NodeId last_node() const { return ir::NodeId(uint32_t(debug_.loc.size() - 1)); }
@@ -800,7 +973,7 @@ class Gen {
   // matches every exception. With no handler matching, the exception goes on, through the pads of
   // the objects between, to the enclosing try block's dispatch ([except.throw]/2), or leaves the
   // frame: it resumes unwinding, or in a noexcept frame calls std::terminate ([except.spec]/5).
-  // A handler names a class by reference, or is catch (...) (#2454).
+  // A handler names a class by reference or value, or is catch (...).
   void try_block(At a) {
     const auto block = get<ast::TryBlock>(a);
     const auto handlers = ast_.children(block.handlers);
@@ -808,9 +981,8 @@ class Gen {
       const At handler_at = child(a, h);
       const auto handler = get<ast::Handler>(handler_at);
       if (handler.kind == ast::HandlerKind::catch_all) continue;
-      if (handler.kind != ast::HandlerKind::typed || !facts_.is_reference(handler.type) ||
-          cls(facts_.referee(handler.type)) != TypeClass::record)
-        unsupported(handler_at, "of a type other than a class reference or catch (...)");
+      if (handler.kind != ast::HandlerKind::typed || cls(handler_object_type(handler.type)) != TypeClass::record)
+        unsupported(handler_at, "of a type other than a class object, class reference or catch (...)");
       // The unit names the class's `type_info` (front's `certify_handlers`).
       if (!std::ranges::binary_search(fn_.handler_classes, handler_class(handler.type)))
         unsupported(handler_at, "of a class whose type information the unit cannot name");
@@ -833,7 +1005,7 @@ class Gen {
       const At handler_at = child(a, h);
       const auto handler = get<ast::Handler>(handler_at);
       caught_all = handler.kind == ast::HandlerKind::catch_all;
-      const ast::QualType object_type = caught_all ? void_type : facts_.referee(handler.type);
+      const ast::QualType object_type = caught_all ? void_type : handler_object_type(handler.type);
       const std::uint64_t type[] = {word(caught_all ? void_type : handler_class(handler.type))};
       const auto match = stateful(ir::Op::eh__match, matched, operands, type, caught_all ? ir::bit(ir::Flag::catch_all) : 0);
       if (!caught_all) {
@@ -860,40 +1032,59 @@ class Gen {
     }
     enter(after);
   }
+  // The adjusted exception object keeps a reference handler's qualifiers. A value handler's
+  // top-level qualifiers apply to the parameter it constructs ([except.handle]).
+  ast::QualType handler_object_type(ast::QualType type) {
+    return facts_.is_reference(type) ? facts_.referee(type) : ty(type);
+  }
   // The type a class handler's `eh.match` names: its class, unqualified ([except.handle]/3).
-  ast::QualType handler_class(ast::QualType type) { return ast::without_cv(ty(facts_.referee(type))); }
-  // A handler's body: it enters the catch, binds its variable to the exception object
-  // `__cxa_begin_catch` returns, adjusted to the handler's class ([except.handle]/15–16), and
-  // ends the catch at every exit.
+  ast::QualType handler_class(ast::QualType type) { return ast::without_cv(ty(handler_object_type(type))); }
+  // A reference binds to the adjusted exception object `__cxa_begin_catch` returns. A class
+  // parameter is initialized before that call activates the handler (Itanium EH ABI §2.5.3).
   void handle(At handler_at, const ast::Handler& handler, ValueId exception, ast::QualType object_type) {
+    Position position(*this, handler_at.offset);
     const ir::Ty object[] = {vty(facts_.pointer_to(object_type))};
     const ValueId operands[] = {exception};
-    const auto begin = stateful(ir::Op::catch__begin, object, operands);
     push_scope();
     Ending active{};
     active.place.ptr = exception;
     active.end_catch = true;
     scopes_.back().push_back(active);
-    if (handler.kind == ast::HandlerKind::typed && handler.local < slots_.size())
+    if (handler.parameter.id != NodeId::none) {
+      const auto adjusted = stateful(ir::Op::catch__object, object, operands);
+      slots_[handler.exception_object] = Place{b_.result(adjusted, 1), object_type};
+      // Any exception from the initialization terminates before the handler becomes active
+      // ([except.terminate]). This try has no unwinding cleanups.
+      tries_.push_back({terminate_pad(/*match_all=*/true), scopes_.size(), temps_.size()});
+      local_var(child(handler_at, handler.parameter));
+      tries_.pop_back();
+    }
+    const auto begin = stateful(ir::Op::catch__begin, object, operands);
+    if (handler.parameter.id == NodeId::none && handler.kind == ast::HandlerKind::typed && handler.local < slots_.size())
       slots_[handler.local] = Place{b_.result(begin, 1), object_type};
     stmt(child(handler_at, handler.body));
     pop_scope();
   }
-  // Where a noexcept frame's exception that no handler takes goes ([except.spec]/5): it enters the
-  // exception's catch, so that std::current_exception() names it ([except.handle]/7), and calls
-  // std::terminate.
-  ir::BlockId terminate_pad() {
-    if (terminate_pad_) return *terminate_pad_;
-    if (fn_.terminate == ast::EntityId::none) throw Unsupported{"a noexcept function's try block without std::terminate"};
+  // Activate the exception before calling std::terminate ([except.handle]). An exception from
+  // handler initialization has a catch-all action so the personality selects this frame.
+  ir::BlockId terminate_pad(bool match_all = false) {
+    auto& pad = match_all ? handler_init_terminate_pad_ : terminate_pad_;
+    if (pad) return *pad;
+    if (fn_.terminate == ast::EntityId::none) throw Unsupported{"a terminating handler without std::terminate"};
     const ir::Ty params[] = {ir::Ty::state(), ir::Ty::exn()};
-    terminate_pad_ = b_.add_block(params);
+    pad = b_.add_block(params);
     const auto saved_block = block_;
     const auto saved_state = state_;
     const bool saved_live = live_;
-    enter(*terminate_pad_);
+    enter(*pad);
     const auto void_type = ast::builtin(facts_.interners(), ast::Builtin::void_);
     const ir::Ty object[] = {vty(facts_.pointer_to(void_type))};
-    const ValueId exception[] = {b_.param(*terminate_pad_, 1)};
+    const ValueId exception[] = {b_.param(*pad, 1)};
+    if (match_all) {
+      const ir::Ty matched[] = {vty(facts_.bool_type())};
+      const std::uint64_t type[] = {word(void_type)};
+      stateful(ir::Op::eh__match, matched, exception, type, ir::bit(ir::Flag::catch_all));
+    }
     stateful(ir::Op::catch__begin, object, exception);
     const std::uint64_t imms[] = {word(fn_.terminate), 0, 0, 0};
     stateful(ir::Op::call, {}, {}, imms, ir::bit(ir::Flag::not_constexpr));
@@ -901,7 +1092,7 @@ class Gen {
     block_ = saved_block;
     state_ = saved_state;
     live_ = saved_live;
-    return *terminate_pad_;
+    return *pad;
   }
 
   void hosted_catch(At a) {
@@ -1219,6 +1410,14 @@ class Gen {
       ret_(v);
       selecting_initializer_ = was_selecting;
       selecting_return_ = was_selecting_return;
+    } else if (is<ast::CoReturn>(a)) {
+      // [stmt.return.coroutine]/2: the call, then on to the final suspend point.
+      if (!coroutine_) unsupported(a, "outside a coroutine body");
+      const auto r = get<ast::CoReturn>(a);
+      full_expression([&] { discard(child(a, r.operand)); return 0; });
+      full_expression([&] { discard(child(a, r.call)); return 0; });
+      exit_scopes(coroutine_->frame_depth + 1);
+      br(coroutine_->final_block);
     } else if (is<ast::If>(a)) {
       if_(a);
     } else if (is<ast::IfConsteval>(a)) {
@@ -1683,6 +1882,13 @@ class Gen {
     Unmodeled elements(*this, cls(p.type) == TypeClass::array && destructor_of(p.type) != ast::EntityId::none &&
                                   !is<ast::InitList>(strip_parens(e)));
     if (is<ast::Paren>(e)) return initialize(p, child(e, get<ast::Paren>(e).operand), zeroed, select_class);
+    if (is<ast::CoAwait>(e)) {
+      co_await_(e, [&](At r) {
+        initialize(p, r, zeroed, select_class);
+        return 0;
+      });
+      return;
+    }
     if (is<ast::DefaultArg>(e))
       return pinned([&] { initialize(p, child(e, get<ast::DefaultArg>(e).arg), zeroed, select_class); });
     if (is<ast::DefaultSourceContext>(e))
@@ -2439,6 +2645,9 @@ class Gen {
     }
     if (is<ast::Paren>(a)) return rvalue_or_void(child(a, get<ast::Paren>(a).operand));
     if (is<ast::DefaultArg>(a)) return pinned([&] { return rvalue_or_void(child(a, get<ast::DefaultArg>(a).arg)); });
+    if (is<ast::CoAwait>(a)) return co_await_(a, [&](At r) { return rvalue_or_void(r); });
+    if (is<ast::CoroFrameSize>(a)) return pure(ir::Op::coro__size, t, {});
+    if (is<ast::CoroFramePtr>(a)) return pure(ir::Op::coro__frame, t, {});
     if (is<ast::DefaultSourceContext>(a)) return with_default_source(a, [&](At arg) { return rvalue_or_void(arg); });
     if (is<ast::ImplicitConversion>(a)) return conversion(a);
     if (is<ast::DynamicCastVoid>(a)) return dynamic_cast_void(a);
@@ -2581,29 +2790,26 @@ class Gen {
           return string_length(t, info(arg).type, rvalue(arg));
         }
         case ast::BuiltinOp::add_overflow:
+        case ast::BuiltinOp::sub_overflow:
         case ast::BuiltinOp::mul_overflow: {
+          // Sema widened the operands to a 128-bit type that holds the exact result, unsigned
+          // when both operands are; its value converted to the destination's type is stored.
           const At left = child(a, args[0]);
           const ValueId operands[] = {rvalue(left), rvalue(child(a, args[1]))};
           const At output = child(a, args[2]);
           const ValueId destination = rvalue(output);
           const ast::QualType integer = info(left).type;
-          if (ast::builtin_of(in_, integer) == ast::Builtin::unsigned_int128) {
-            // Sema widened the operands to hold the exact unsigned result.
-            const auto op = b.op == ast::BuiltinOp::add_overflow ? ir::Op::add : ir::Op::mul;
-            const ValueId exact = pure(op, integer, {operands[0], operands[1]});
-            const ast::QualType object = facts_.pointee(info(output).type);
-            const ast::QualType narrowed_type = ast::without_cv(ty(object));
-            const ValueId narrowed = arithmetic(integer, narrowed_type, exact);
-            const ValueId restored = arithmetic(narrowed_type, integer, narrowed);
-            const ValueId overflow = pure(ir::Op::icmp, t, {exact, restored}, {word(ir::Pred::ne)});
-            store({destination, object}, narrowed, ir::bit(ir::Flag::call_body));
-            return overflow;
-          }
-          const ir::Ty results[] = {vty(integer), vty(t)};
-          const auto op = b.op == ast::BuiltinOp::add_overflow ? ir::Op::sadd_overflow : ir::Op::smul_overflow;
-          const ir::NodeId checked = emit(op, results, operands);
-          store({destination, integer}, b_.result(checked), ir::bit(ir::Flag::call_body));
-          return b_.result(checked, 1);
+          const auto op = b.op == ast::BuiltinOp::add_overflow   ? ir::Op::add
+                          : b.op == ast::BuiltinOp::sub_overflow ? ir::Op::sub
+                                                                 : ir::Op::mul;
+          const ValueId exact = pure(op, integer, {operands[0], operands[1]});
+          const ast::QualType object = facts_.pointee(info(output).type);
+          const ast::QualType narrowed_type = ast::without_cv(ty(object));
+          const ValueId narrowed = arithmetic(integer, narrowed_type, exact);
+          const ValueId restored = arithmetic(narrowed_type, integer, narrowed);
+          const ValueId overflow = pure(ir::Op::icmp, t, {exact, restored}, {word(ir::Pred::ne)});
+          store({destination, object}, narrowed, ir::bit(ir::Flag::call_body));
+          return overflow;
         }
         case ast::BuiltinOp::clear_padding: {
           // Sema gives the padding as runs of bytes with the bits to clear: whole bytes are
@@ -2652,6 +2858,15 @@ class Gen {
           }
           return std::nullopt;
         }
+        case ast::BuiltinOp::return_address:
+        case ast::BuiltinOp::frame_address: {
+          // Sema gave the level as an `unsigned int` literal.
+          const std::uint64_t level[] = {in_.values.get<ast::VInt>(get<ast::Literal>(child(a, args[0])).value).bits.lo};
+          const ir::Ty r[] = {vty(t)};
+          const ValueId ops[] = {state_};
+          const auto op = b.op == ast::BuiltinOp::return_address ? ir::Op::return_address : ir::Op::frame_address;
+          return b_.result(emit(op, r, ops, level));
+        }
         case ast::BuiltinOp::coro_done:
         case ast::BuiltinOp::coro_resume:
         case ast::BuiltinOp::coro_destroy:
@@ -2682,19 +2897,31 @@ class Gen {
     }
 
     const ast::QualType object = facts_.pointee(info(child(a, args[0])).type);
-    const auto integer = ast::without_cv(ty(object));
+    const ast::QualType element = ast::without_cv(ty(object));
+    // A pointer object is accessed as the integer of its width, and its arithmetic counts bytes
+    // (GNU's `__atomic` builtins on pointers, as by `uintptr_t`).
+    const bool pointer = cls(element) == TypeClass::pointer;
+    const auto integer = pointer ? facts_.ptrdiff_type() : element;
+    const auto as_integer = [&](ValueId v) { return pointer ? pure(ir::Op::ptr_to_int, integer, {v}) : v; };
+    const auto as_element = [&](ValueId v) { return pointer ? pure(ir::Op::int_to_ptr, element, {v}) : v; };
+    const bool offset = pointer && operation.op == ast::AtomicOp::rmw && ir::Rmw(operation.update) != ir::Rmw::xchg;
+    if (operation.op != ast::AtomicOp::load && !offset) {
+      ValueId& desired = values[operation.op == ast::AtomicOp::compare_exchange ? 2 : 1];
+      desired = as_integer(desired);
+    }
     const ir::Flags flags = access_flags(object);
     const ir::Ty word_result[]{vty(integer)};
     const std::uint64_t access[]{word(integer), operation.order};
     switch (operation.op) {
       case ast::AtomicOp::load:
-        return b_.result(stateful(ir::Op::atomic__load, word_result, std::span(values).first(1), access, flags), 1);
+        return as_element(
+            b_.result(stateful(ir::Op::atomic__load, word_result, std::span(values).first(1), access, flags), 1));
       case ast::AtomicOp::store:
         stateful(ir::Op::atomic__store, {}, std::span(values).first(2), access, flags);
         return std::nullopt;
       case ast::AtomicOp::compare_exchange: {
         const Place expected{values[1], facts_.pointee(info(child(a, args[1])).type)};
-        const ValueId compare = load(expected, ir::bit(ir::Flag::call_body));
+        const ValueId compare = as_integer(load(expected, ir::bit(ir::Flag::call_body)));
         const ValueId operands[]{values[0], compare, values[2]};
         const ir::Ty results[]{vty(integer), vty(facts_.bool_type())};
         const std::uint64_t orders[]{word(integer), operation.order, operation.failure_order};
@@ -2703,7 +2930,7 @@ class Gen {
         const auto miss = new_block(), done = new_block();
         cond_br(success, edge(done), edge(miss));
         enter(miss);
-        store(expected, b_.result(cas, 1), ir::bit(ir::Flag::call_body));
+        store(expected, as_element(b_.result(cas, 1)), ir::bit(ir::Flag::call_body));
         br(done);
         enter(done);
         return success;
@@ -2712,7 +2939,7 @@ class Gen {
         const std::uint64_t update[]{word(integer), operation.update, operation.order};
         const auto n = stateful(ir::Op::atomic__rmw, word_result, std::span(values).first(2), update, flags);
         const auto old = b_.result(n, 1);
-        if (!operation.returns_new) return old;
+        if (!operation.returns_new) return as_element(old);
         ir::Op arithmetic;
         switch (ir::Rmw(operation.update)) {
           case ir::Rmw::add: arithmetic = ir::Op::add; break;
@@ -2723,7 +2950,7 @@ class Gen {
           default: std::unreachable();
         }
         // The GNU operations use modular arithmetic even for signed operands.
-        return pure(arithmetic, integer, {old, values[1]});
+        return as_element(pure(arithmetic, integer, {old, values[1]}));
       }
       case ast::AtomicOp::fence: std::unreachable();
     }
@@ -3485,6 +3712,17 @@ class Gen {
     auto n = get<ast::NewObject>(a);
     At init = child(a, n.init);
     ast::QualType p = n.info.type;
+    ast::QualType t = facts_.pointee(p);
+    if constexpr (F::evaluating_constants) {
+      // [expr.const.core]: a non-placement scalar new-expression omits the call
+      // to the selected replaceable allocator during constant evaluation.
+      if (!n.placement && cls(t) != TypeClass::record) {
+        Place object = begin_object(t, ir::Init::indeterminate, ir::Storage::dynamic);
+        initialize(object, init, false);
+        begin_lifetime(object);
+        return object.ptr;
+      }
+    }
     // The initialization may throw, and [expr.new]/28 then calls the deallocation function: an
     // `Obligation` while the object is initialized, in a frame with landing pads (#1932, #1135).
     // Elsewhere the frame has no unwind information, so such an exception terminates the
@@ -3515,7 +3753,6 @@ class Gen {
     // Evaluation stops at an ordinary allocator or at storage reuse. A namespace-scope
     // initializer can then fall back to runtime without evaluating the new-initializer.
     if (fn_.thunk) return object;
-    ast::QualType t = facts_.pointee(p);
     // [expr.new]/20: an allocation function with a non-throwing exception specification reports
     // failure by returning null; the object is then not initialized and the result is null.
     std::optional<ir::BlockId> join;
@@ -3652,9 +3889,21 @@ class Gen {
   }
 
   void delete_object(At a) {
-    if (fn_.thunk) unsupported(a, "in constant evaluation");
     auto d = get<ast::DeleteObject>(a);
     At operand = child(a, d.address);
+    if constexpr (F::evaluating_constants) {
+      if (cls(facts_.pointee(info(operand).type)) != TypeClass::record) {
+        ValueId object = rvalue(operand);
+        if_nonnull(object, [&] {
+          ValueId operands[] = {object};
+          stateful(ir::Op::obj__end, {}, operands);
+          std::uint64_t storage[] = {std::to_underlying(ir::Storage::dynamic)};
+          stateful(ir::Op::dealloc, {}, operands, storage);
+        });
+        return;
+      }
+    }
+    if (fn_.thunk) unsupported(a, "in constant evaluation");
     ValueId object = rvalue(operand);
     if_nonnull(object, [&] {
       // [expr.delete]/6: the destructor ends the object, then its storage is released.
@@ -3695,6 +3944,7 @@ class Gen {
     return spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0;
   }
   bool noexcept_function() { return !potentially_throwing_type(fn_.decl.type); }
+  bool coroutine_function_ = false;
 
   // While emitting the end of objects' lifetimes, normally or on an unwind edge, a throwing
   // destructor would leave the others in an order no landing pad here expresses.
@@ -3796,12 +4046,17 @@ class Gen {
   std::optional<ir::BlockId> unwind_destination(bool may_throw) {
     throws_ = throws_ || may_throw;
     if (may_throw && !tries_.empty()) {
+      const Try& t = tries_.back();
+      if (handler_init_terminate_pad_ == t.dispatch) {
+        // In particular, leave any temporary used as a constructor argument alive.
+        handled_ = true;
+        return t.dispatch;
+      }
       // Inside a try block, the objects created in it are destroyed on the way to its handler
       // ([except.ctor]/1); the ones outside wait for the handler's exit.
       if (cleaning_ || unmodeled_)
         throw Unsupported{"an exception a handler catches here would need cleanup that landing pads do not express"};
       handled_ = true;
-      const Try& t = tries_.back();
       return landing_pad(pending_cleanups(t.scopes, t.temps), t.dispatch);
     }
     if (!unwinding_ || !may_throw) return std::nullopt;
@@ -3895,8 +4150,9 @@ class Gen {
     if (unwinding_) return false;  // landing pads destroy them, or the function is generated again
 
     const auto checks = fn_.unwind_cleanup_checks;
-    // An exception terminates in a noexcept function ([except.spec]); its locals need no cleanup.
-    if (noexcept_function()) return false;
+    // An exception terminates in a noexcept function ([except.spec]), and for now in a coroutine
+    // (#318); its locals need no cleanup.
+    if (noexcept_function() || coroutine_function_) return false;
     const bool check_unwind = checks == UnwindCleanupChecks::all_calls ||
                               (checks == UnwindCleanupChecks::aggregate_defaults && in_aggregate_default_);
     return check_unwind && std::ranges::any_of(scopes_, [](const auto& scope) {
@@ -4295,12 +4551,20 @@ class Gen {
     ast::ExprInfo ei = info(a);
     if (ei.category == ast::ValueCategory::prvalue) unsupported(a, "as a prvalue where a glvalue is expected");
     ast::QualType t = ei.type;
+    if (is<ast::CoAwait>(a)) return co_await_(a, [&](At r) { return lvalue(r); });
+    if (is<ast::CoroParam>(a)) {
+      // A parameter itself, not its copy ([dcl.fct.def.coroutine]/9, /13).
+      const auto local = get<ast::CoroParam>(a).local;
+      if (!coroutine_ || local >= coroutine_->originals.size() || !coroutine_->originals[local])
+        unsupported(a, "naming a parameter outside a coroutine's prologue");
+      return *coroutine_->originals[local];
+    }
     if (is<ast::LocalRef>(a)) {
       uint32_t i = get<ast::LocalRef>(a).local;
       if (i >= slots_.size()) unsupported(a, "naming a local that is not declared yet");
       if (!slots_[i]) {
         const ast::LocalRec rec = in_.seqs.at(fn_.body.locals, i);
-        if (!fn_.thunk && rec.entity != ast::EntityId::none && !facts_.is_reference(rec.type))
+        if (rec.entity != ast::EntityId::none && !facts_.is_reference(rec.type))
           return static_place(rec);
         unsupported(a, "naming a local that is not declared yet");
       }
@@ -4513,6 +4777,17 @@ class Gen {
   ast::EntityId pending_constructor_table_ = ast::EntityId::none;  // installed before the first member
   std::optional<Place> result_;              // the object a class result initializes
   uint32_t byval_params_ = 0, result_param_ = 0;  // as ir::Function's
+  // The coroutine being emitted (`coroutine_body`): the scope of the frame's objects, the block
+  // that evaluates the final await, the next suspend point's index, and the parameters'
+  // objects, which `CoroParam` names.
+  struct Coroutine {
+    std::size_t frame_depth = 0;
+    ir::BlockId final_block{};
+    std::uint32_t next_index = 1;
+    At deallocation{};
+    std::vector<std::optional<Place>> originals;
+  };
+  std::optional<Coroutine> coroutine_;
   std::vector<std::vector<Ending>> temps_;   // the open full-expressions' temporaries
   std::vector<At> epilogue_;                 // a destructor's DestroyMember statements
   std::optional<Place> initialized_member_;  // a constructor's exceptional cleanup only
@@ -4544,6 +4819,7 @@ class Gen {
   std::map<std::vector<PadKey>, ir::BlockId> pads_;
   std::optional<ir::BlockId> resume_pad_;
   std::optional<ir::BlockId> terminate_pad_;  // a noexcept frame's, for its try blocks (#2454)
+  std::optional<ir::BlockId> handler_init_terminate_pad_;  // catches an exception from initializing a handler parameter
   int pinned_ = 0;                           // depth inside trees from other items (`Position`)
   uint32_t source_line_ = 0;                 // outermost active default argument's invocation line
   ast::ConstId source_descriptor_ = ast::ConstId::none;  // its descriptor address

@@ -48,6 +48,7 @@ import ycxx.pp;
 import ycxx.sema;
 import ycxx.target.aarch64;
 import ycxx.target.x86_64;
+import :diagnostic;
 import :lines;
 import :mangle;
 
@@ -378,10 +379,19 @@ struct BackError {
   std::optional<ast::Loc> at;
   std::string message;
   std::optional<SourcePosition> source{};
+  std::optional<DiagnosticSource> range{};
+  std::string help{};
 
+  Message diagnostic() const {
+    std::optional<std::uint32_t> offset;
+    if (source) offset = source->offset;
+    return {.offset = offset, .text = message, .where = source ? source->where : std::string{},
+            .source = range, .help = help};
+  }
   std::string detail() const {
-    if (source && !source->where.empty()) return std::format("{}: {}", source->where, message);
-    return message;
+    std::string out;
+    diagnostic().append_trace_error(out, nullptr);
+    return out;
   }
 };
 
@@ -703,7 +713,17 @@ class QueryLayout {
 struct FnKey {
   TuId tu;
   EntityId fn = EntityId::none;
+  // A coroutine's L2 functions (#318): 0 is the function itself (its ramp), 1 its resume function
+  // and 2 its destroy function, which `Lower` splits from its one L1 body.
+  std::uint8_t piece = 0;
   bool operator==(const FnKey&) const = default;
+
+  // A function's own key hashes as before the pieces were added.
+  friend void hash_into(Hasher& h, const FnKey& k) noexcept {
+    hash_append(h, k.tu);
+    hash_append(h, k.fn);
+    if (k.piece != 0) h.uint(k.piece);
+  }
 };
 
 // Names in engine traces (#245): a unit by its source file, a function by its qualified name
@@ -789,6 +809,7 @@ struct FunctionSourceQ {
 struct Generated {
   std::optional<irgen::FunctionIr> ir;
   std::optional<BackError> error;
+  bool plain_immediate_template = false;  // FunctionDef::plain_immediate_template
 };
 struct FunctionGen {
   using Key = FnKey;
@@ -805,6 +826,7 @@ struct FunctionIrValue {
   bool unwinds = false;     // irgen::FunctionIr::unwinds
   bool terminates = false;  // irgen::FunctionIr::terminates
   bool throws = false;      // irgen::FunctionIr::throws
+  bool plain_immediate_template = false;  // FunctionDef::plain_immediate_template
 };
 struct FunctionIr {
   using Key = FnKey;
@@ -829,6 +851,11 @@ struct Lowered {
   std::optional<BackError> error;
   bool unreachable_immediate = false;
   std::vector<RuntimeUse> runtime{};  // in order of first use
+  // A coroutine's resume and destroy functions (#318): their entities, which have local symbols,
+  // and, in its own key's value, their bodies, which `FnKey::piece` 1 and 2 return. `objects` and
+  // `runtime` cover all three.
+  std::vector<EntityId> pieces{};
+  std::vector<L2Body> piece_bodies{};
 };
 struct Lower {
   using Key = FnKey;
@@ -943,7 +970,7 @@ struct Tu {
   static engine::query_task<Value> run(engine::Ctx& cx, Key k);
   static std::string errors(const Value& v) {  // for traces (#245)
     std::string out;
-    for (const BackError& e : v.errors) out += e.detail() + "\n";
+    for (const BackError& e : v.errors) out += e.detail();
     return out;
   }
 };
@@ -1001,10 +1028,30 @@ engine::query_task<std::optional<SourceLocations>> error_locations(engine::Ctx& 
   co_return SourceLocations(cx, source, file, region, items);
 }
 
-engine::query_task<BackError> located_error(engine::Ctx& cx, TuId tu, std::optional<ast::Loc> at, std::string message) {
-  BackError error{at, std::move(message)};
-  if (at)
-    if (auto locations = co_await error_locations(cx, tu)) error.source = locations->at(*universe().in, *at);
+engine::query_task<BackError> located_error(engine::Ctx& cx, TuId tu, std::optional<ast::Loc> at,
+                                          std::string message, std::uint32_t tokens = 0, std::string help = {}) {
+  BackError error{at, std::move(message), {}, {}, std::move(help)};
+  if (at) {
+    if (auto locations = co_await error_locations(cx, tu)) {
+      auto& in = *universe().in;
+      error.source = locations->at(in, *at);
+      if (tokens) error.range = locations->tokens(in, {{static_cast<std::uint32_t>(at->item), at->offset}, tokens});
+    }
+  }
+  co_return error;
+}
+
+engine::query_task<BackError> located_signature_error(engine::Ctx& cx, TuId tu, ast::Loc body,
+                                                    std::string message, std::string help) {
+  BackError error{body, std::move(message), {}, {}, std::move(help)};
+  if (auto locations = co_await error_locations(cx, tu)) {
+    auto& in = *universe().in;
+    if (auto signature = locations->signature(in, body)) {
+      error.at = ast::Loc{body.item, signature->first.offset};
+      error.range = locations->tokens(in, *signature);
+    }
+    error.source = locations->at(in, *error.at);
+  }
   co_return error;
 }
 
@@ -1762,7 +1809,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
                                         std::move(f.error().message));
     co_return Generated{std::nullopt, std::move(error)};
   }
-  co_return Generated{std::move(*f), std::nullopt};
+  co_return Generated{std::move(*f), std::nullopt, d.plain_immediate_template};
 }
 
 namespace {
@@ -1774,12 +1821,12 @@ std::string unnamed(std::string text) {
 }  // namespace
 
 std::string FunctionIr::show(const FunctionIrValue& v) {
-  if (v.error) return "error: " + v.error->detail();
+  if (v.error) return v.error->detail();
   return v.body ? unnamed(ir::print(EntityId::none, *v.body)) : std::string();
 }
 
 std::string Lower::show(const Lowered& v) {
-  if (v.error) return "error: " + v.error->detail();
+  if (v.error) return v.error->detail();
   return v.body ? unnamed(l2::print(EntityId::none, v.body->f)) : std::string();
 }
 
@@ -1839,7 +1886,8 @@ std::string Optimized::show(const Machine& m) {
 engine::query_task<FunctionIrValue> FunctionIr::run(engine::Ctx& cx, FnKey k) {
   const Generated& g = co_await cx.fetch<FunctionGen>(k);
   if (!g.ir) co_return FunctionIrValue{std::nullopt, g.error};
-  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates, g.ir->throws};
+  co_return FunctionIrValue{g.ir->body, std::nullopt, g.ir->unwinds, g.ir->terminates, g.ir->throws,
+                            g.plain_immediate_template};
 }
 
 engine::query_task<ir::FunctionDebug> FunctionDebug::run(engine::Ctx& cx, FnKey k) {
@@ -1859,6 +1907,13 @@ bool linux_integer_scalar(ir::TypeLayout l) {
 }
 
 enum class LinuxSignatureUse { definition, direct_call, indirect_call };
+constexpr std::string_view linux_variadic_int128 = "128-bit integers in variadic functions are unsupported";
+
+std::string linux_signature_help(std::string_view error) {
+  if (error == linux_variadic_int128)
+    return "use a non-variadic signature for the 128-bit value, or use a supported type if it preserves the value";
+  return {};
+}
 
 // Check the original signature of each function and call before lowering erases the types.
 std::string_view linux_signature_error(const ast::Interners& in, const QueryLayout& layout, QualType type,
@@ -1876,15 +1931,14 @@ std::string_view linux_signature_error(const ast::Interners& in, const QueryLayo
   auto error_for = [&](QualType value, bool result) -> std::string_view {
     auto builtin = ast::builtin_of(in, value);
     // An x87 long double passes in memory and returns in ST0 (AMD64 psABI §3.2.3, X87 class).
-    if (builtin == ast::Builtin::float_ || builtin == ast::Builtin::double_ || builtin == ast::Builtin::long_double)
-      return {};
+    if (builtin && ast::is_value_floating(*builtin)) return {};
     auto l = layout.type(value);
     if (l.unusable_class_alignment) return "a class whose requested alignment has no usable object layout";
     if (l.copy_abi_unknown)
       return result ? "defaulted copy ABI classification is unavailable for the result"
                     : "defaulted copy ABI classification is unavailable for a parameter";
     if (f.variadic && l.kind == ir::TypeKind::integer && l.size == 16)  // #1172
-      return "128-bit integers in variadic functions are unsupported";
+      return linux_variadic_int128;
     if ((result && l.kind == ir::TypeKind::void_) || linux_integer_scalar(l) ||
         (allow_aggregates && (l.sysv_eightbytes || l.sysv_stack_record || l.sysv_x87_record))) return {};
     if (fixed_direct && l.sysv_empty_record) return {};
@@ -1928,9 +1982,29 @@ std::string_view linux_ellipsis_error(const ast::Interners& in, const QueryLayou
   return {};
 }
 
+std::uint32_t written_call_tokens(const ast::Interners& in, const FunctionDef& def, ast::Loc at, EntityId callee) {
+  if (at.item != def.item || def.body.tree == ast::NodeId::none) return 0;
+  std::uint32_t tokens = 0;
+  ast::Red(in.ast, def.body.tree, def.body_offset).find(at.offset, [&](const ast::Red& node) {
+    for (const ast::Red* cursor = &node; cursor && cursor->offset() == at.offset; cursor = cursor->parent()) {
+      if (!cursor->is<ast::Call>() || cursor->get<ast::Call>().function != callee) continue;
+      // Nested calls can start at the same token. Use a span only when the callee
+      // distinguishes the written call that produced the failure.
+      if (tokens) { tokens = 0; return; }
+      tokens = cursor->width();
+    }
+  });
+  return tokens;
+}
+
 }  // namespace
 
 engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
+  if (k.piece != 0) {  // a coroutine's resume or destroy function, split with its ramp
+    const Lowered& whole = co_await cx.fetch<Lower>(FnKey{k.tu, k.fn});
+    if (!whole.body || k.piece > whole.piece_bodies.size()) co_return Lowered{std::nullopt, {}, whole.error};
+    co_return Lowered{whole.piece_bodies[k.piece - 1], whole.objects, std::nullopt, false, whole.runtime, whole.pieces};
+  }
   const FunctionIrValue& f = co_await cx.fetch<FunctionIr>(k);
   const auto* source_config = unit_config(cx, k.tu);
   const ast::Target& target = source_config ? *source_config->target : *universe().target;
@@ -1951,18 +2025,11 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   config.eight_byte_stack_slots = aapcs64_linux;
   config.aapcs64_va_list = aapcs64_linux;
   config.binary128 = aapcs64_linux;
-  if (f.body) {
-    const auto checked = std::ranges::find_if(f.body->nodes, [](ir::Op op) {
-      return op == ir::Op::sadd_overflow || op == ir::Op::smul_overflow;
-    }, &ir::Node::op);
-    if (checked != f.body->nodes.end()) {
-      const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
-      // A retained immediate caller can reference this definition. Keep its ABI and symbol
-      // while constant evaluation continues to execute the original L1.
-      if (src.def.plain_immediate_template)
-        config.unreachable_body = ir::NodeId(std::uint32_t(checked - f.body->nodes.begin()));
-    }
-  }
+  // A retained immediate caller can reference this definition, which never runs natively
+  // ([expr.const.imm]). Keep its ABI and symbol while constant evaluation continues to execute
+  // the original L1: its body can call immediate functions that have no native definition.
+  // FunctionIr carries the flag so that Lower reads no FunctionSourceQ off Linux.
+  if (f.body && !f.body->nodes.empty() && f.plain_immediate_template) config.unreachable_body = ir::NodeId(0);
   if (target_is_linux) {
     const ast::Interners& in = *universe().in;
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
@@ -1977,7 +2044,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     if (auto error = linux_signature_error(in, layout, type, LinuxSignatureUse::definition, ordinary); !error.empty()) {
       auto message = layout.overflowed() ? std::string("object size exceeds target limit")
                                          : std::format("x86-64 System V ABI: {}", error);
-      auto located = co_await located_error(cx, k.tu, ast::Loc{def.item, def.body_offset}, std::move(message));
+      auto located = co_await located_signature_error(cx, k.tu, ast::Loc{def.item, def.body_offset}, std::move(message),
+                                                     layout.overflowed() ? std::string{} : linux_signature_help(error));
       co_return Lowered{std::nullopt, {}, std::move(located)};
     }
     if (!f.body) co_return Lowered{std::nullopt, {}, f.error};
@@ -2026,7 +2094,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
       auto at = i < debug.loc.size() ? debug.loc[i] : ast::Loc{def.item, def.body_offset};
       auto message = layout.overflowed() ? std::string("object size exceeds target limit")
                                          : std::format("x86-64 System V ABI: call: {}", error);
-      auto located = co_await located_error(cx, k.tu, at, std::move(message));
+      auto located = co_await located_error(cx, k.tu, at, std::move(message), written_call_tokens(in, def, at, callee_id),
+                                           layout.overflowed() ? std::string{} : linux_signature_help(error));
       co_return Lowered{std::nullopt, {}, std::move(located)};
     }
     config.sysv_amd64 = true;
@@ -2062,11 +2131,32 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     // Every AArch64 Linux frame has its unwind information (aarch64::FrameUnwind), so a throw
     // with nothing to destroy unwinds through it as well (#2162).
     if (def.unwind_throws && tu.throw_runtime) config.throw_runtime = &*tu.throw_runtime;
-  } else if (!config.unreachable_body && std::ranges::contains(f.body->nodes, ir::Op::invoke, &ir::Node::op)) {
+  } else if (!config.unreachable_body && std::ranges::any_of(f.body->nodes, unwinds_to_pad)) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     if (src.def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
+    // arm64 Darwin's local cleanups' landing pads, as on Linux (#1930).
+    if (src.def.unwind_cleanups) {
+      const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
+      config.unwind_cleanups = true;
+      config.cleanup_resume = tu.cleanup_resume;
+    }
   }
-  auto l2 = ir::lower(*f.body, k.fn, layout, config);
+  // A coroutine splits into its ramp, which is its own symbol, and its resume and destroy
+  // functions, whose entities are made here from its own (docs/design/coroutines.md).
+  std::vector<EntityId> pieces;
+  std::vector<l2::Function> piece_l2;
+  auto l2 = [&]() -> std::expected<l2::Function, ir::LowerError> {
+    if (!ir::is_coroutine(*f.body)) return ir::lower(*f.body, k.fn, layout, config);
+    ast::Interners& in = *universe().in;
+    for (std::string_view piece : {"resume", "destroy"})
+      pieces.push_back(in.entities.add<EntityId>(
+          ast::mix(ast::mix(ast::seed("ycxx.pipeline.coroutine"), ast::seed(piece)), in.entities.fp(k.fn))));
+    auto split = ir::lower_coroutine(*f.body, k.fn, {pieces[0], pieces[1]}, layout, config);
+    if (!split) return std::unexpected(split.error());
+    piece_l2.push_back(std::move(split->resume));
+    piece_l2.push_back(std::move(split->destroy));
+    return std::move(split->ramp);
+  }();
   if (layout.overflowed()) {
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
     auto error = co_await located_error(cx, k.tu, ast::Loc{src.def.item, src.def.body_offset},
@@ -2083,14 +2173,24 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   }
   // Both targets' general registers hold 64 bits: an `i128` becomes two of them (#1172).
   std::vector<RuntimeUse> runtime;
-  auto legal = ir::legalize(std::move(*l2), ir::Int128Support{}, [&](ir::Runtime r) {
-    auto used = std::ranges::find(runtime, r, &RuntimeUse::function);
-    if (used != runtime.end()) return used->entity;
-    const EntityId e = universe().in->entities.add<EntityId>(
-        ast::mix(ast::seed("ycxx.pipeline.runtime"), ast::seed(ir::name_of(r))));
-    runtime.push_back({r, e});
-    return e;
-  });
+  auto legalize = [&](l2::Function body) {
+    return ir::legalize(std::move(body), ir::Int128Support{}, [&](ir::Runtime r) {
+      auto used = std::ranges::find(runtime, r, &RuntimeUse::function);
+      if (used != runtime.end()) return used->entity;
+      const EntityId e = universe().in->entities.add<EntityId>(
+          ast::mix(ast::seed("ycxx.pipeline.runtime"), ast::seed(ir::name_of(r))));
+      runtime.push_back({r, e});
+      return e;
+    });
+  };
+  auto legal = legalize(std::move(*l2));
+  std::vector<L2Body> piece_bodies;
+  for (l2::Function& piece : piece_l2) {
+    if (!legal) break;
+    auto legal_piece = legalize(std::move(piece));
+    if (!legal_piece) legal = std::unexpected(legal_piece.error());
+    else piece_bodies.push_back(L2Body{std::move(*legal_piece)});
+  }
   if (!legal) {
     // The L2 node came from an L1 node, whose position it takes.
     const ir::FunctionDebug& debug = co_await cx.fetch<FunctionDebug>(k);
@@ -2100,7 +2200,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     co_return Lowered{std::nullopt, {}, std::move(error)};
   }
   co_return Lowered{L2Body{std::move(*legal)}, {layout.objects().begin(), layout.objects().end()}, std::nullopt,
-                    config.unreachable_body.has_value(), std::move(runtime)};
+                    config.unreachable_body.has_value(), std::move(runtime), std::move(pieces),
+                    std::move(piece_bodies)};
 }
 
 // The entities a function's code refers to (address and direct call operands).
@@ -2194,7 +2295,7 @@ engine::query_task<UnitRef> UnitQ::run(engine::Ctx& cx, FnKey k) {
   std::vector<SymbolKey> asked;
   for (const SymbolReference& r : refs)
     if (!std::ranges::contains(lowered.objects, r.entity, &ConstantObjectUse::entity) &&
-        !std::ranges::contains(asked, r.entity, &SymbolKey::entity))
+        !std::ranges::contains(lowered.pieces, r.entity) && !std::ranges::contains(asked, r.entity, &SymbolKey::entity))
       asked.push_back({k.tu, r.entity});
   const auto access = co_await cx.par_map<SymbolAccessQ>(asked);
   for (auto [e, op] : refs) {
@@ -3495,6 +3596,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       if (l.unreachable_immediate) unreachable_immediate.insert(keys[i].fn);
       use_entity(ir::raw(keys[i].fn), false);
       for (const auto& ref : references(l.body->f)) use_entity(ir::raw(ref.entity));
+      for (const L2Body& piece : l.piece_bodies)
+        for (const auto& ref : references(piece.f)) use_entity(ir::raw(ref.entity));
     }
   };
   {
@@ -3600,14 +3703,32 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     for (const ConstantObjectUse& u : uses)
       if (!std::ranges::contains(objects, u.object, &ConstantObjectUse::object)) objects.push_back(u);
   };
+  // A coroutine's resume and destroy functions follow it, with local symbols named after its own
+  // (#318).
+  std::vector<EntityId> code_entities;  // by `fns`: the entity whose symbol names the code
+  std::set<EntityId> coroutines;
   {
     const auto ls = co_await cx.par_map<Lower>(fns);  // all hits
-    for (const Lowered& l : ls) {
+    std::vector<FnKey> with_pieces;
+    std::vector<const FunctionDef*> piece_definitions;
+    for (std::size_t i = 0; i < fns.size(); ++i) {
+      const Lowered& l = ls[i];
+      with_pieces.push_back(fns[i]);
+      piece_definitions.push_back(definitions[i]);
+      code_entities.push_back(fns[i].fn);
       if (!l.body) continue;
       use(l.objects);
       for (const RuntimeUse& r : l.runtime)
         if (!std::ranges::contains(runtime, r.entity, &RuntimeUse::entity)) runtime.push_back(r);
+      if (!l.pieces.empty()) coroutines.insert(fns[i].fn);
+      for (std::size_t p = 0; p < l.pieces.size(); ++p) {
+        with_pieces.push_back({id, fns[i].fn, std::uint8_t(p + 1)});
+        piece_definitions.push_back(definitions[i]);
+        code_entities.push_back(l.pieces[p]);
+      }
     }
+    fns = std::move(with_pieces);
+    definitions = std::move(piece_definitions);
   }
   for (const RuntimeUse& r : runtime)
     symbols.push_back({r.entity, std::format("{}{}", elf ? "" : "_", ir::name_of(r.function)), obj::binding::global});
@@ -3840,6 +3961,13 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
                                          encoding, e->name.size(), e->name, disc),
                        binding});
   }
+  for (std::size_t i = 0; i < fns.size(); ++i) {
+    if (fns[i].piece == 0) continue;
+    const auto named = std::ranges::find(symbols, fns[i].fn, &aarch64::Symbol::entity);
+    if (named == symbols.end()) continue;  // its function's name was refused above
+    symbols.push_back({code_entities[i], named->name + (fns[i].piece == 1 ? ".resume" : ".destroy"),
+                       obj::binding::local});
+  }
   if (tu.owned_virtual_table && !virtual_table && errors.empty())
     errors.push_back({std::nullopt, "the owned virtual table has no symbol name"});
   if (!errors.empty()) co_return co_await locate_errors(cx, id, std::move(out));
@@ -3865,7 +3993,9 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     for (std::size_t i = 0; i < fns.size(); ++i)
       if (definitions[i]->unwind == UnwindEligibility::none) unwinds[i] = aarch64::FrameUnwind::undescribed;
   if ((arch == obj::target::aarch64_linux || arch == obj::target::x86_64_linux) && exceptions) {
-    const auto irs = co_await cx.par_map<FunctionIr>(fns);
+    const auto irs = co_await cx.par_map<FunctionIr>(fns | std::views::transform([&](FnKey fn) {
+      return FnKey{fn.tu, fn.fn};
+    }));
     for (std::size_t i = 0; i < fns.size(); ++i) {
       // The entity's record has a destructor's implicit exception specification too.
       const auto entity = by_id.find(ir::raw(definitions[i]->entity));
@@ -3881,9 +4011,25 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       if (arch == obj::target::x86_64_linux && unwinds[i] == aarch64::FrameUnwind::terminates &&
           !irs[i].get().throws)
         unwinds[i] = aarch64::FrameUnwind::through;
+      // An exception does not leave a coroutine's frames yet (#318, slice 6): it terminates.
+      if (coroutines.contains(fns[i].fn) && irs[i].get().throws) unwinds[i] = aarch64::FrameUnwind::terminates;
     }
   }
-  const auto weak_definition = [&](const FunctionDef& def) {
+  // An arm64 Darwin frame irgen gave pads for every pending object lets an exception through
+  // where no pad takes it, as a certified cleanup-free one does: it gets an FDE when it makes
+  // calls (#1930). Any other frame has none, so an exception terminates there, a noexcept
+  // function's included ([except.spec]/5).
+  std::vector<bool> darwin_through(fns.size(), false);
+  if (arch == obj::target::aarch64_macos && exceptions) {
+    // A coroutine's resume and destroy functions share its FunctionIr.
+    const auto irs = co_await cx.par_map<FunctionIr>(fns | std::views::transform([&](FnKey fn) {
+      return FnKey{fn.tu, fn.fn};
+    }));
+    for (std::size_t i = 0; i < fns.size(); ++i)
+      darwin_through[i] = irs[i].get().unwinds && !irs[i].get().terminates;
+  }
+  const auto weak_definition = [&](const FunctionDef& def, FnKey key) {
+    if (key.piece != 0) return false;  // a coroutine's local resume or destroy function
     if (def.coalesced || def.explicit_weak) return true;
     if (!unreachable_immediate.contains(def.entity) || def.decl.contracts != ast::NodeId::none ||
         in.seqs.size(def.decl.annotations) != 0)
@@ -3899,10 +4045,11 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       std::vector<LinuxFunction> code;
       for (std::size_t i = 0; i < fns.size(); ++i) {
         const auto& def = *definitions[i];
+        const bool own = fns[i].piece == 0;
         const auto base_name = base_object_names.find(def.entity);
-        const std::string_view name = base_name == base_object_names.end() ? std::string_view{} : base_name->second;
-        const bool catch_int = def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value();
-        code.push_back({fns[i].fn, &*ms[i].get().linux_code, weak_definition(def), unwinds[i], name, catch_int});
+        const std::string_view name = !own || base_name == base_object_names.end() ? std::string_view{} : base_name->second;
+        const bool catch_int = own && def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value();
+        code.push_back({code_entities[i], &*ms[i].get().linux_code, weak_definition(def, fns[i]), unwinds[i], name, catch_int});
       }
       return assemble_linux(tu.name, code, data, symbols, virtual_table, keyless_type_info, asm_hidden, dynamic_tables,
                             template_parameter_objects);
@@ -3910,10 +4057,13 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     std::vector<aarch64::CompiledFunction> code;
     for (std::size_t i = 0; i < fns.size(); ++i) {
       const auto& def = *definitions[i];
-      code.push_back({.entity = fns[i].fn, .code = *ms[i].get().code,
-                      .cleanup_free_unwind = def.unwind == UnwindEligibility::cleanup_free,
-                      .weak = weak_definition(def), .unwind = unwinds[i],
-                      .catch_int = def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value()});
+      const bool own = fns[i].piece == 0;
+      code.push_back({.entity = code_entities[i], .code = *ms[i].get().code,
+                      .cleanup_free_unwind = (own && def.unwind == UnwindEligibility::cleanup_free) ||
+                                             (darwin_through[i] && !ms[i].get().code->calls.empty()),
+                      .weak = weak_definition(def, fns[i]), .unwind = unwinds[i],
+                      .catch_int = own && def.unwind == UnwindEligibility::hosted_catch &&
+                                   def.hosted_catch->int_binding.has_value()});
     }
     auto o = aarch64::assemble(tu.name, code, data, symbols, arch);
     if (!o) return o;

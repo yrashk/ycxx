@@ -432,11 +432,14 @@ struct Ops {
     QualType t = imm_type(f, n);
     auto storage = ir::Storage(imms(f, n)[1]);
     auto init = ir::Init(imms(f, n)[2]);
-    if (storage != ir::Storage::automatic && storage != ir::Storage::temporary) return m.unsupported(n);
+    const bool dynamic = storage == ir::Storage::dynamic && constant(m);
+    if (storage != ir::Storage::automatic && storage != ir::Storage::temporary && !dynamic) return m.unsupported(n);
     // Lay out the record independently of cv. The object below retains it for access checks.
     // On an array, the flag orders its flat elements' field initializations; on a record, its
     // scalar array fields'.
     const auto& shape = m.shape(t);
+    if (dynamic && shape.kind != M::Kind::integer && shape.kind != M::Kind::floating && shape.kind != M::Kind::pointer)
+      return m.unsupported(n);
     const bool ordered = has(f, n, ir::Flag::ordered_subobjects);
     const bool scalar_array_record = ordered && shape.kind != M::Kind::array;
     const QualType record_type = ast::without_cv(t);
@@ -458,7 +461,7 @@ struct Ops {
     const u64 leaves = record ? record->ncells : extent.cells;
     if (!m.can_allocate(leaves) || (leaves == 0 && !record && !array_record) || (array_record && extent.bytes == 0))
       return m.unsupported(n);
-    u32 o = m.make_object(t, M::Origin::automatic, record, array_record);
+    u32 o = m.make_object(t, dynamic ? M::Origin::dynamic : M::Origin::automatic, record, array_record);
     M::Object& ob = m.objects_[o];
     ob.local_scalar_array_record = scalar_array_record;
     ob.ordered_record_array = ordered && array_record;
@@ -475,6 +478,17 @@ struct Ops {
 
   static Flow dealloc(M& m, Frame& f, N n) {
     Value p = m.operand(f, n, 1);
+    if (ir::Storage(imms(f, n)[0]) == ir::Storage::dynamic) {
+      if (!constant(m)) return m.unsupported(n);
+      if (p.kind != VKind::object || p.bits != 0 || p.past ||
+          m.objects_[p.ref].origin != M::Origin::dynamic || !m.objects_[p.ref].storage)
+        return m.fail(Reason::invalid_deallocation);
+      const auto& pointer = m.shape(m.type_of(f, f.fn->operands_of(n)[1]));
+      if (pointer.kind != M::Kind::pointer || !m.similar(pointer.inner, m.objects_[p.ref].type))
+        return m.fail(Reason::access_type);
+      m.objects_[p.ref].storage = false;
+      return Flow::next;
+    }
     if (p.kind != VKind::object || p.bits != 0 || p.past || !m.objects_[p.ref].storage ||
         m.objects_[p.ref].origin != M::Origin::automatic)
       return m.fail(Reason::ill_formed);
@@ -795,6 +809,8 @@ struct Ops {
   static Flow va_end(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow asm_(M& m, Frame&, N n) { return constant(m) ? m.fail(Reason::asm_) : m.unsupported(n); }
   static Flow compiler_memory_barrier(M& m, Frame& f, N n) { return asm_(m, f, n); }
+  static Flow frame_address(M& m, Frame&, N n) { return constant(m) ? m.fail(Reason::frame_query) : m.unsupported(n); }
+  static Flow return_address(M& m, Frame&, N n) { return constant(m) ? m.fail(Reason::frame_query) : m.unsupported(n); }
 
   // ---------------------------------------------------------------- constant evaluation
 
@@ -821,16 +837,13 @@ struct Ops {
 
   static Flow eh__match(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow eh__ptr(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow catch__object(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow catch__begin(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow catch__end(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow coro__size(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow coro__frame(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow coro__begin(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__promise(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__from_promise(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__address(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__from_address(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__resume(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__destroy(M& m, Frame&, N n) { return m.unsupported(n); }
-  static Flow coro__done(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow coro__save(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow meta__call(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow meta__effect(M& m, Frame&, N n) { return m.unsupported(n); }
 
@@ -866,6 +879,11 @@ struct Ops {
   // Returns to the caller, whose call node receives the state, then the values.
   static Flow ret(M& m, Frame& f, N n) {
     auto ops = f.fn->operands_of(n);
+    // [expr.const.core]: storage may survive a call but must be released by the
+    // end of the whole constant evaluation.
+    if (m.frames_.size() == 1 && constant(m) && std::ranges::any_of(m.objects_, [](const M::Object& object) {
+          return object.origin == M::Origin::dynamic && object.storage;
+        })) return m.fail(Reason::unreleased_allocation);
     if (m.frames_.size() == 1 && m.entry_result_) {
       if (ops.size() != 1) return m.fail(Reason::ill_formed);
       if (Flow fl = m.capture_result(*m.entry_result_); fl != Flow::next) return fl;
@@ -916,7 +934,9 @@ struct Ops {
   static Flow exc__free(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow rethrow(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow resume(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow coro__start(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow coro__suspend(M& m, Frame&, N n) { return m.unsupported(n); }
+  static Flow coro__transfer(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow coro__end(M& m, Frame&, N n) { return m.unsupported(n); }
 };
 

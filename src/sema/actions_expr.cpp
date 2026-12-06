@@ -44,11 +44,22 @@ bool Sema::narrows_floating(const Ex& from, Builtin a, Builtin b) {
 auto Sema::float_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
   using enum lex::FloatSuffix;
   const lex::FloatSuffix suffix = lit.float_suffix;
-  const Builtin k = suffix == f ? Builtin::float_ : suffix == l ? Builtin::long_double : Builtin::double_;
-  const ast::FloatFormat want = suffix == f ? ast::FloatFormat::binary32 : ast::FloatFormat::binary64;
+  Builtin k = Builtin::double_;
+  switch (suffix) {
+    case none: break;
+    case f: k = Builtin::float_; break;
+    case l: k = Builtin::long_double; break;
+    case f16: k = Builtin::float16; break;
+    case f32: k = Builtin::float32; break;
+    case f64: k = Builtin::float64; break;
+    case f128: k = Builtin::float128; break;
+    case bf16: k = Builtin::bfloat16; break;
+  }
+  const ast::FloatFormat want = suffix == f || suffix == f32 ? ast::FloatFormat::binary32 : ast::FloatFormat::binary64;
   const ast::FloatFormat format = w_->target[k].format;
   const bool extended = suffix == l && (format == ast::FloatFormat::x87_extended || format == ast::FloatFormat::binary128);
-  if ((suffix != none && suffix != f && suffix != l) || (!extended && format != want)) {
+  if ((!ast::is_standard_floating(k) && !ast::supports_extended_float(k, compatibility())) ||
+      (!extended && format != want)) {
     diag(begin, Diag::extended_float_not_supported);
     return {NodeId::none, begin, end};
   }
@@ -195,6 +206,10 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
   if (types().is_pointer(from) && types().is_pointer(target) && types().is_void(types().pointee(from)) &&
       types().is_object(types().pointee(target)) && cv_within(object_cv(types().pointee(from)), object_cv(types().pointee(target))))
     return convert_node(v, ast::ConversionKind::pointer, target);
+  // [expr.static.cast]: explicitly converting between floating types may lower the rank.
+  if (types().is_value_floating(from) && types().is_value_floating(target) &&
+      !ast::implicit_float_conversion(w_->target, *types().builtin_of(from), *types().builtin_of(target)))
+    return arithmetic_conversion(v, target);
   Ex converted = convert(v, to, at_);
   // An explicit cast to the field's declared type produces a new prvalue without its width.
   if (converted.ok() && converted.info.bit_width)
@@ -266,9 +281,12 @@ auto Sema::dynamic_cast_to(Ex e, QualType to, u32 begin, u32 end) -> Ex {
   const auto base = src != dst ? base_path(src, dst, paths) : std::nullopt;
   if (src == dst || base) {
     if (pointer) return convert(e, target, begin);
-    if (base && !check_base_path(source, dst, base, paths, begin)) return fail;
-    diag(begin, Diag::not_supported, lex::Tk::kw_dynamic_cast);
-    return fail;
+    if (!check_enclosing_locals(e)) return fail;
+    const bool rvalue_reference = types().rec(target).rvalue_ref;
+    if (base) e = to_base(e, dst, begin, /*binding_lvalue_reference=*/!rvalue_reference);
+    if (!e.ok()) return e;
+    const auto category = rvalue_reference ? ValueCategory::xvalue : ValueCategory::lvalue;
+    return convert_node(e, ast::ConversionKind::qualification, destination, category);
   }
   const auto* record = class_rec(src);
   if (!record || !record->polymorphic) {
@@ -1321,14 +1339,15 @@ auto Sema::array_binding(QualType declared, Ex source, u64 names, u32 at_) -> st
   return std::pair{type, convert_node(source, ast::ConversionKind::array_copy, type)};
 }
 
-auto Sema::check_binding_lifetime(Ex e, bool unsupported_path, std::optional<u32> reference_member_at) -> bool {
+auto Sema::check_binding_lifetime(Ex e, bool unsupported_path, std::optional<u32> forbidden_at,
+                                  Diag forbidden) -> bool {
   auto check = [&](Child child, bool unsupported = false) {
     return check_binding_lifetime({child.id, e.begin + child.at, e.end, {}}, unsupported_path || unsupported,
-                                  reference_member_at);
+                                  forbidden_at, forbidden);
   };
   if (auto m = as<ast::Materialize>(e)) {
-    if (reference_member_at) {
-      diag(*reference_member_at, Diag::reference_member_temporary);
+    if (forbidden_at) {
+      diag(*forbidden_at, forbidden);
       return false;
     }
     if (unsupported_path) {
@@ -1352,7 +1371,7 @@ auto Sema::check_binding_lifetime(Ex e, bool unsupported_path, std::optional<u32
   if (auto s = as<ast::Subscript>(e)) {
     Ex base{s->base.id, e.begin + s->base.at, e.end, {}};
     if (auto c = as<ast::ImplicitConversion>(base); c && c->conversion == ast::ConversionKind::array_to_pointer)
-      return check_binding_lifetime({c->operand.id, base.begin + c->operand.at, e.end, {}}, true, reference_member_at);
+      return check_binding_lifetime({c->operand.id, base.begin + c->operand.at, e.end, {}}, true, forbidden_at, forbidden);
   }
   return true;
 }
@@ -2787,6 +2806,14 @@ auto Sema::assign(AsgOp op, Ex l, Ex r, u32 op_at) -> Ex {
         Builtin right = sema::promoted(w_->target, *types().builtin_of(tr), rv.info.bit_width);
         Builtin common = common_integer(w_->target, left, right);
         computation = builtin(common);
+        // [expr.assign]: `E1 op= E2` is `E1 = E1 op E2`, so the result converts back to E1's
+        // type, and [conv.double] has no implicit conversion that lowers the rank there.
+        if (const Builtin destination = *types().builtin_of(tl);
+            ast::is_floating(common) && ast::is_floating(destination) &&
+            !ast::implicit_float_conversion(w_->target, common, destination)) {
+          diag(op_at, Diag::no_conversion, computation, lt);
+          return {NodeId::none, begin, end};
+        }
         c = convert(rv, computation, r.begin);
       }
     } else if ((op == AsgOp::add || op == AsgOp::sub) && is_object_pointer(tl) && types().is_integral(tr)) {
@@ -3258,9 +3285,16 @@ auto Sema::with_adl(Ex callee, NameId name, std::span<const Ex> args, bool depen
     if (prior == set.end()) {
       set.push_back(d);
       changed = true;
-    } else if (d.params != prior->params && default_count(d) > default_count(*prior)) {
-      *prior = d;
-      changed = true;
+    } else {
+      const bool more_function_defaults = d.params != prior->params && default_count(d) > default_count(*prior);
+      ast::DeclSema candidate = more_function_defaults ? d : *prior;
+      const ast::DeclSema& other = more_function_defaults ? *prior : d;
+      if ((candidate.flags & decl_flag::template_) && candidate.template_params != other.template_params)
+        candidate = with_template_defaults(candidate, std::span(&other, 1), w_->entities.rec(d.entity).scope);
+      if (more_function_defaults || candidate.template_params != prior->template_params) {
+        *prior = candidate;
+        changed = true;
+      }
     }
   };
   auto add = [&](bool at_instantiation) {
