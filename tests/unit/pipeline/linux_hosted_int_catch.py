@@ -182,7 +182,10 @@ def main():
             # A short handler is refused as a typed handler (#89), since Linux lowers only a try
             # block with one catch (...) itself (#2184); a same-unit callee leaves the hosted
             # handler's shape.
-            refusals = {'short': 'of a type other than a class reference or catch (...)', 'same-unit': 'with a retained try block'}
+            refusals = {
+                'short': 'of a type other than a class object, class reference or catch (...)',
+                'same-unit': 'with a retained try block',
+            }
             for edit, shape in ((catch_all, 'catch-all'), (short, 'short'), (typed, 'typed'),
                                 (same_unit, 'same-unit'), (typed, 'typed')):
                 source.write_bytes(edit)

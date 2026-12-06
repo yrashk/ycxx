@@ -37,7 +37,8 @@ class token {
   void require([[maybe_unused]] scope_id scope) const noexcept {
 #if YCXX_POLICIES_RUNTIME_CHECKS
     state_.observe();
-    if (scope != scope_) ownership::detail::ownership_violation();
+    if (scope != scope_)
+      ownership::detail::ownership_violation(ownership::detail::guard_violation::scope_mismatch, scope_, scope);
 #endif
   }
 

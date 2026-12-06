@@ -223,6 +223,8 @@ enum class BuiltinOp : u8 {
   // function they call with the frame), or for `coro_promise` the signed offset from its operand to
   // the result.
   coro_done, coro_resume, coro_destroy, coro_promise,
+  // GNU `__builtin_sub_overflow`, as `add_overflow` and `mul_overflow`.
+  sub_overflow,
 };
 struct BuiltinCall {
   ExprInfo info;
@@ -731,8 +733,71 @@ enum class HandlerKind : u8 { typed, catch_all, invalid };
 struct Handler {
   HandlerKind kind;
   QualType type;  // builtin void for a catch-all or invalid declaration
-  u32 local;  // no local for an abstract declaration or catch (...)
+  u32 local;  // no local for catch (...) or an unnamed reference or scalar
+  u32 exception_object;  // the adjusted exception object for a by-value class parameter, or ~0u
+  Child parameter;  // a class parameter's initialization, including for an unnamed parameter
   Child body;
+};
+
+// Coroutines ([dcl.fct.def.coroutine], [expr.await], [expr.yield], [stmt.return.coroutine];
+// docs/design/coroutines.md). An await-expression once its operand is an awaiter: `co_await`
+// as written, the operand of a `co_yield` (`promise.yield_value(e)`), or the initial or final
+// await of the replacement body.
+enum class AwaitKind : u8 { plain, yield, initial, final_ };
+// What `await_suspend` returns ([expr.await]/3): for `handle`, `parts[2]` already calls
+// `.address()` on the returned `coroutine_handle<Z>`, so it is a `void*`.
+enum class SuspendKind : u8 { void_, bool_, handle };
+enum class AwaitPart : u8 { operand, ready, suspend, resume };
+struct CoAwait {
+  ExprInfo info;  // the await-resume expression's type and value category ([expr.await]/4)
+  u32 awaiter;  // the hidden reference local bound to `e`, the awaiter ([expr.await]/3)
+  AwaitKind kind;
+  SuspendKind suspend;
+  // By `AwaitPart`: `o` materialized as `e`; `e.await_ready()` contextually converted to bool;
+  // `e.await_suspend(h)`; `e.await_resume()`.
+  [[=sequenced]] ChildList parts;
+};
+
+// `co_return` ([stmt.return.coroutine]): `call` is `promise.return_value(e)` or
+// `promise.return_void()`; `operand` is an operand of type void, evaluated first, or none.
+struct CoReturn {
+  Child operand;
+  Child call;
+};
+
+// The parts of a coroutine's replacement body ([dcl.fct.def.coroutine]/5), by index.
+enum class CoroutinePart : u8 {
+  allocation,         // the allocation function's call (/9)
+  deallocation,       // the deallocation function's call (/12)
+  promise,            // the promise's LocalVar (/5)
+  get_return_object,  // `promise.get_return_object()` (/7)
+  conversion,         // the result object from the stored `get_return_object()`, or none (/7)
+  initial,            // the initial await expression
+  body,               // the function-body as written
+  unhandled,          // `promise.unhandled_exception()`
+  final_,             // the final await expression
+  return_void,        // `promise.return_void()` for flowing off the end, or none ([stmt.return.coroutine]/3)
+  count
+};
+// The function's body root when it is a coroutine: `copies` are the parameter copies' LocalVars
+// in parameter order (/13); a LocalRef to a non-reference parameter in `parts` means its copy.
+struct CoroutineBody {
+  u32 promise;  // the promise's local
+  ChildList copies;
+  ChildList parts;  // by `CoroutinePart`; a missing part is none
+};
+// In a CoroutineBody's prologue: an lvalue naming the original parameter `local` (/9, /13).
+struct CoroParam {
+  ExprInfo info;
+  u32 local;
+};
+// In a CoroutineBody's allocation and deallocation calls: the frame's size, a `std::size_t`
+// prvalue, and its address, a `void*` prvalue. Lowering supplies both (/9, /12).
+struct CoroFrameSize {
+  ExprInfo info;
+};
+struct CoroFramePtr {
+  ExprInfo info;
 };
 
 using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
@@ -745,7 +810,8 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           NewArray, DeleteArray, DelegatingInit, VirtualMemberCall, Throw, TryBlock, Handler,
                           DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer, Asm,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
-                          ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal>;
+                          ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
+                          CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr>;
 
 static_assert(Nodes::size < max_node_kinds);
 

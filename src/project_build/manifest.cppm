@@ -8,6 +8,7 @@ export namespace ycxx::build {
 struct SourceLocation {
   std::size_t line = 1;
   std::size_t column = 1;  // one-based byte column
+  std::size_t offset = 0;
 };
 
 struct SourceRange {
@@ -16,9 +17,24 @@ struct SourceRange {
   std::size_t end;
 };
 
-struct ManifestError {
-  SourceLocation location;
+struct ManifestNote {
+  SourceRange range;
   std::string message;
+};
+
+struct ManifestError {
+  SourceRange range;
+  std::string message;
+  std::optional<ManifestNote> note{};
+  std::string help{};
+  std::optional<std::string> assignment_field{};
+};
+
+struct ManifestParseEvidence {
+  ManifestError error;
+  std::string definition;
+  std::string path = "build.ycxx";
+  std::string context{};
 };
 
 struct Glob {
@@ -131,30 +147,43 @@ class Parser {
 
   Manifest document() {
     Manifest result;
-    std::set<std::string> names;
-    std::set<std::string> aliases;
+    std::map<std::string, SourceRange> names;
+    std::map<std::string, SourceRange> aliases;
     skip_space();
     while (pos_ != text_.size()) {
       const auto at = location();
       std::string kind = identifier();
       if (kind == "use") {
-        if (identifier() != "plugin") fail(location(), "expected plugin import");
+        const auto plugin_keyword = next_point();
+        if (identifier() != "plugin")
+          fail({plugin_keyword.location, plugin_keyword.first, pos_}, "expected plugin import");
         expect('(');
         auto package = string();
         expect(')');
-        if (identifier() != "as") fail(location(), "expected 'as' in plugin import");
+        const auto as = next_point();
+        if (identifier() != "as") fail({as.location, as.first, pos_}, "expected 'as' in plugin import");
         const auto alias_at = next_location();
+        const auto first = pos_;
         auto alias = identifier();
-        if (alias.contains('.')) fail(alias_at, "plugin alias must be a single name");
-        if (!aliases.insert(alias).second) fail(alias_at, std::format("duplicate plugin alias '{}'", alias));
+        const SourceRange range{alias_at, first, pos_};
+        if (alias.contains('.')) fail(range, "plugin alias must be a single name");
+        const auto [previous, inserted] = aliases.try_emplace(alias, range);
+        if (!inserted) fail(range, std::format("duplicate plugin alias '{}'", alias),
+                            ManifestNote{previous->second, "first declaration of this alias"},
+                            "use a distinct alias for each plugin import");
         result.plugins.push_back({at, std::move(package), std::move(alias)});
         skip_space();
         continue;
       }
       const auto name_at = next_location();
+      const auto first = pos_;
       std::string name = string();
-      if (name.empty()) fail(name_at, "target name is empty");
-      if (!names.insert(name).second) fail(name_at, std::format("duplicate target '{}'", name));
+      const SourceRange range{name_at, first, pos_};
+      if (name.empty()) fail(range, "target name is empty");
+      const auto [previous, inserted] = names.try_emplace(name, range);
+      if (!inserted) fail(range, std::format("duplicate target '{}'", name),
+                          ManifestNote{previous->second, "first declaration of this target"},
+                          "use a distinct name for each target");
       expect('{');
       result.targets.push_back({at, std::move(kind), std::move(name), record(0)});
       skip_space();
@@ -167,10 +196,15 @@ class Parser {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
   }
 
-  SourceLocation location() const { return {line_, column_}; }
+  SourceLocation location() const { return {line_, column_, pos_}; }
   SourceLocation next_location() {
     skip_space();
     return location();
+  }
+  SourceRange point() const { return {location(), pos_, pos_}; }
+  SourceRange next_point() {
+    skip_space();
+    return point();
   }
 
   char advance() {
@@ -208,16 +242,20 @@ class Parser {
     return true;
   }
 
-  void expect(char c) {
-    if (!consume(c)) fail(location(), std::format("expected '{}'", c));
+  void expect(char c, std::optional<ManifestNote> note = std::nullopt) {
+    if (!consume(c)) {
+      const auto end = std::min(pos_ + 1, text_.size());
+      fail(SourceRange{location(), pos_, end}, std::format("expected '{}'", c), std::move(note));
+    }
   }
 
-  [[noreturn]] static void fail(SourceLocation at, std::string why) {
-    throw ManifestError{at, std::move(why)};
+  [[noreturn]] static void fail(SourceRange range, std::string why,
+                                std::optional<ManifestNote> note = std::nullopt, std::string help = {}) {
+    throw ManifestError{range, std::move(why), std::move(note), std::move(help)};
   }
 
   std::string identifier() {
-    if (!letter(peek())) fail(location(), "expected a name");
+    if (!letter(peek())) fail(point(), "expected a name");
     const std::size_t begin = pos_;
     do {
       advance();
@@ -233,50 +271,59 @@ class Parser {
     std::string result;
     while (pos_ < text_.size()) {
       const auto at = location();
+      const auto first = pos_;
       const char c = advance();
       if (c == '"') return result;
-      if (static_cast<unsigned char>(c) < 0x20) fail(at, "control character in string");
+      if (static_cast<unsigned char>(c) < 0x20) fail({at, first, pos_}, "control character in string");
       if (c != '\\') {
         result += c;
         continue;
       }
-      if (pos_ == text_.size()) fail(at, "unterminated escape");
+      if (pos_ == text_.size()) fail(SourceRange{at, first, pos_}, "unterminated escape");
       switch (advance()) {
         case '"': result += '"'; break;
         case '\\': result += '\\'; break;
         case 'n': result += '\n'; break;
         case 'r': result += '\r'; break;
         case 't': result += '\t'; break;
-        default: fail(at, "invalid string escape");
+        default: fail(SourceRange{at, first, pos_}, "invalid string escape", std::nullopt,
+                      R"(use \" for a quotation mark, \\ for a backslash, or \n, \r, and \t for whitespace)");
       }
     }
-    fail(location(), "unterminated string");
+    fail(point(), "unterminated string");
   }
 
   Record record(int depth) {
     Record result;
-    std::set<std::string> fields;
+    std::map<std::string, SourceRange> fields;
     while (!consume('}')) {
       const auto at = location();
       const auto first = pos_;
       std::string key = peek() == '"' ? string() : identifier();
-      const auto end = pos_;
-      if (!fields.insert(key).second) fail(at, std::format("duplicate field '{}'", key));
-      expect('=');
+      const SourceRange range{at, first, pos_};
+      const auto [previous, inserted] = fields.try_emplace(key, range);
+      if (!inserted) fail(range, std::format("duplicate field '{}'", key),
+                          ManifestNote{previous->second, "first assignment of this field"},
+                          "keep one assignment for this field and combine the values if needed");
+      if (!consume('='))
+        throw ManifestError{{location(), pos_, std::min(pos_ + 1, text_.size())}, "expected '='",
+                            {}, {}, std::move(key)};
       auto entry = value(depth + 1);
-      entry.field_name = SourceRange{at, first, end};
+      entry.field_name = range;
       result.emplace_back(std::move(key), std::move(entry));
       consume(',');
     }
     return result;
   }
 
-  List list(int depth) {
+  List list(int depth, SourceRange opening) {
     List result;
+    const auto expect_close = [&] { expect(']', ManifestNote{opening, "list opened here"}); };
     while (!consume(']')) {
+      if (pos_ == text_.size()) expect_close();
       result.push_back(value(depth + 1));
       if (!consume(',')) {
-        expect(']');
+        expect_close();
         break;
       }
     }
@@ -284,18 +331,18 @@ class Parser {
   }
 
   std::string pattern() {
-    const auto at = next_location();
+    const auto at = next_point();
     std::string result = string();
     const auto parts = split_pattern(result);
-    if (!parts) fail(at, parts.error());
+    if (!parts) fail({at.location, at.first, pos_}, parts.error());
     return result;
   }
 
   Glob glob() {
     Glob result{.pattern = pattern(), .exclusions = {}};
     if (consume(',')) {
-      const auto at = next_location();
-      if (identifier() != "exclude") fail(at, "expected 'exclude'");
+      const auto at = next_point();
+      if (identifier() != "exclude") fail({at.location, at.first, pos_}, "expected 'exclude'");
       expect('=');
       expect('[');
       while (!consume(']')) {
@@ -310,10 +357,11 @@ class Parser {
   }
 
   Value value(int depth) {
-    const auto at = next_location();
-    if (depth > 64) fail(at, "value nested too deeply");
+    const auto opening = next_point();
+    const auto at = opening.location;
+    if (depth > 64) fail(opening, "value nested too deeply");
     if (peek() == '"') return {at, string()};
-    if (consume('[')) return {at, list(depth)};
+    if (consume('[')) return {at, list(depth, SourceRange{at, pos_ - 1, pos_})};
     if (consume('{')) return {at, record(depth)};
     const auto name = identifier();
     if (name == "glob") {
@@ -328,13 +376,13 @@ class Parser {
       expect(',');
       auto output = string();
       expect(')');
-      if (target.empty() || output.empty()) fail(at, "empty artifact target or output");
+      if (target.empty() || output.empty()) fail(opening, "empty artifact target or output");
       return {at, ArtifactRef{std::move(target), std::move(output)}};
     }
     if (name == "cxx") {
       expect('(');
       if (consume(')')) return {at, CxxTool{}};
-      const auto compiler_at = next_location();
+      const auto compiler_at = next_point();
       auto compiler = string();
       if (compiler.empty()) fail(compiler_at, "empty compiler selector");
       expect(')');
@@ -342,11 +390,11 @@ class Parser {
     }
     if (name == "probe") {
       expect('(');
-      const auto package_at = next_location();
+      const auto package_at = next_point();
       auto package = string();
       if (package.empty()) fail(package_at, "empty probe package target");
       expect(',');
-      const auto probe_at = next_location();
+      const auto probe_at = next_point();
       auto probe = string();
       if (probe.empty()) fail(probe_at, "empty probe id");
       expect(')');
@@ -354,11 +402,11 @@ class Parser {
     }
     if (name == "value") {
       expect('(');
-      const auto target_at = next_location();
+      const auto target_at = next_point();
       auto target = string();
       if (target.empty()) fail(target_at, "empty value target");
       expect(',');
-      const auto field_at = next_location();
+      const auto field_at = next_point();
       auto field = string();
       if (field.empty()) fail(field_at, "empty value export name");
       expect(')');
@@ -368,7 +416,7 @@ class Parser {
       expect('(');
       auto binding = string();
       expect(')');
-      if (binding.empty()) fail(at, "empty action argument binding");
+      if (binding.empty()) fail(opening, "empty action argument binding");
       if (name == "input") return {at, InputArg{std::move(binding)}};
       return {at, OutputArg{std::move(binding)}};
     }
@@ -378,7 +426,7 @@ class Parser {
       if (name == "host_triple") return {at, HostTriple{}};
       return {at, TargetTriple{}};
     }
-    fail(at, std::format("unknown value '{}'", name));
+    fail({at, opening.first, pos_}, std::format("unknown value '{}'", name));
   }
 
   std::string_view text_;

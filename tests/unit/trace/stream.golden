@@ -55,6 +55,8 @@
 =           UnitIndexQ(golden.cpp) reused
 =         TuSourceIn(golden.cpp) reused
 =         SourceOf(golden.cpp) reused
+*         UnitNonthrowingFunctions(golden.cpp) executed
+=           TuUnit(golden.cpp) reused
 =     TuSourceIn(golden.cpp) reused
 =     SourceOf(golden.cpp) reused
 =     UnitShapes(golden.cpp) reused
@@ -87,6 +89,8 @@
 =     OptLevel(aarch64_macos) reused
 *     Optimized({<fp>, aarch64_macos, 0}) executed
 =       CostModelIn(aarch64_macos) reused
+=   FunctionIr(square) reused
+=   FunctionIr(main) reused
 * Link(0) executed
 =   ProgramIn(0) reused
 +   Tu(golden.cpp) verified
@@ -140,6 +144,8 @@
 =             UnitIndexQ(golden.cpp) reused
 =           TuSourceIn(golden.cpp) reused
 =           SourceOf(golden.cpp) reused
++           UnitNonthrowingFunctions(golden.cpp) verified
+=             TuUnit(golden.cpp) reused
 =       TuSourceIn(golden.cpp) reused
 =       SourceOf(golden.cpp) reused
 =       UnitShapes(golden.cpp) reused
@@ -168,7 +174,9 @@
 =             SourceOf(golden.cpp) reused
 =       OptLevel(aarch64_macos) reused
 #       Optimized({<fp>, aarch64_macos, 0}) durable
-trace: 32 executed, 26 verified, 107 reused, 4 durable
+=     FunctionIr(square) reused
+=     FunctionIr(main) reused
+trace: 33 executed, 27 verified, 113 reused, 4 durable
 ## again: the request's own cells are reused
 + TuFront(golden.cpp) verified
 =   TuSourceIn(golden.cpp) reused
@@ -247,6 +255,8 @@ trace: 1 verified, 8 reused
 =           UnitIndexQ(golden.cpp) reused
 =         TuSourceIn(golden.cpp) reused
 =         SourceOf(golden.cpp) reused
++         UnitNonthrowingFunctions(golden.cpp) verified
+=           TuUnit(golden.cpp) reused
 =     TuSourceIn(golden.cpp) reused
 =     SourceOf(golden.cpp) reused
 =     UnitShapes(golden.cpp) reused
@@ -275,7 +285,9 @@ trace: 1 verified, 8 reused
 =           SourceOf(golden.cpp) reused
 =     OptLevel(aarch64_macos) reused
 #     Optimized({<fp>, aarch64_macos, 0}) durable
+=   FunctionIr(square) reused
+=   FunctionIr(main) reused
 + Link(0) verified
 =   ProgramIn(0) reused
 =   Tu(golden.cpp) reused
-trace: 2 executed, 4 cutoff, 22 verified, 65 reused, 4 durable
+trace: 2 executed, 4 cutoff, 23 verified, 68 reused, 4 durable

@@ -266,9 +266,12 @@ auto Sema::dynamic_cast_to(Ex e, QualType to, u32 begin, u32 end) -> Ex {
   const auto base = src != dst ? base_path(src, dst, paths) : std::nullopt;
   if (src == dst || base) {
     if (pointer) return convert(e, target, begin);
-    if (base && !check_base_path(source, dst, base, paths, begin)) return fail;
-    diag(begin, Diag::not_supported, lex::Tk::kw_dynamic_cast);
-    return fail;
+    if (!check_enclosing_locals(e)) return fail;
+    const bool rvalue_reference = types().rec(target).rvalue_ref;
+    if (base) e = to_base(e, dst, begin, /*binding_lvalue_reference=*/!rvalue_reference);
+    if (!e.ok()) return e;
+    const auto category = rvalue_reference ? ValueCategory::xvalue : ValueCategory::lvalue;
+    return convert_node(e, ast::ConversionKind::qualification, destination, category);
   }
   const auto* record = class_rec(src);
   if (!record || !record->polymorphic) {
@@ -1321,14 +1324,15 @@ auto Sema::array_binding(QualType declared, Ex source, u64 names, u32 at_) -> st
   return std::pair{type, convert_node(source, ast::ConversionKind::array_copy, type)};
 }
 
-auto Sema::check_binding_lifetime(Ex e, bool unsupported_path, std::optional<u32> reference_member_at) -> bool {
+auto Sema::check_binding_lifetime(Ex e, bool unsupported_path, std::optional<u32> forbidden_at,
+                                  Diag forbidden) -> bool {
   auto check = [&](Child child, bool unsupported = false) {
     return check_binding_lifetime({child.id, e.begin + child.at, e.end, {}}, unsupported_path || unsupported,
-                                  reference_member_at);
+                                  forbidden_at, forbidden);
   };
   if (auto m = as<ast::Materialize>(e)) {
-    if (reference_member_at) {
-      diag(*reference_member_at, Diag::reference_member_temporary);
+    if (forbidden_at) {
+      diag(*forbidden_at, forbidden);
       return false;
     }
     if (unsupported_path) {
@@ -1352,7 +1356,7 @@ auto Sema::check_binding_lifetime(Ex e, bool unsupported_path, std::optional<u32
   if (auto s = as<ast::Subscript>(e)) {
     Ex base{s->base.id, e.begin + s->base.at, e.end, {}};
     if (auto c = as<ast::ImplicitConversion>(base); c && c->conversion == ast::ConversionKind::array_to_pointer)
-      return check_binding_lifetime({c->operand.id, base.begin + c->operand.at, e.end, {}}, true, reference_member_at);
+      return check_binding_lifetime({c->operand.id, base.begin + c->operand.at, e.end, {}}, true, forbidden_at, forbidden);
   }
   return true;
 }
@@ -3258,9 +3262,16 @@ auto Sema::with_adl(Ex callee, NameId name, std::span<const Ex> args, bool depen
     if (prior == set.end()) {
       set.push_back(d);
       changed = true;
-    } else if (d.params != prior->params && default_count(d) > default_count(*prior)) {
-      *prior = d;
-      changed = true;
+    } else {
+      const bool more_function_defaults = d.params != prior->params && default_count(d) > default_count(*prior);
+      ast::DeclSema candidate = more_function_defaults ? d : *prior;
+      const ast::DeclSema& other = more_function_defaults ? *prior : d;
+      if ((candidate.flags & decl_flag::template_) && candidate.template_params != other.template_params)
+        candidate = with_template_defaults(candidate, std::span(&other, 1), w_->entities.rec(d.entity).scope);
+      if (more_function_defaults || candidate.template_params != prior->template_params) {
+        *prior = candidate;
+        changed = true;
+      }
     }
   };
   auto add = [&](bool at_instantiation) {

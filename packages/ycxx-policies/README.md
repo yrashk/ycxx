@@ -26,6 +26,24 @@ To vendor the source, copy this directory into your project and use
 `add_subdirectory(vendor/ycxx-policies)`. Link the same interface target. A non-CMake build can
 add this directory's `include` path to the compiler's include search path.
 
+## Explain runtime guard failures
+
+Hosted applications can link `YCXXPolicies::hosted_diagnostics` in place of
+`YCXXPolicies::policies`. The hosted target reports the reason for a guard violation to stderr
+before the guard terminates the program. With direct compiler invocation, add
+`-DYCXX_POLICIES_HOSTED_DIAGNOSTICS=1` and link the C runtime. On POSIX toolchains that need
+separate thread flags, also add `-pthread`. Use the same setting across all translation units and
+dependencies in an executable that include these headers. The default
+`YCXXPolicies::policies` target keeps the trap-only path usable in bare executables.
+
+For example, calling `spend()` twice on a `budget<Send, 1>` reports the limit and what to change.
+
+```text
+ycxx policies: error: effect budget exhausted before the next use
+note: this budget allows at most 1 use
+help: reduce the number of calls that spend this budget, or raise the limit if the contract permits it
+```
+
 ## Compile out runtime guards
 
 Runtime guards are enabled by default. Configure an installed or vendored CMake
@@ -210,8 +228,9 @@ can select the owner for a field or an array element in a checked native build.
 
 Include `<ycxx/ownership/variant.hpp>` for a local choice between two owner types.
 Construct `ownership::variant<Receipt, Permit>` with `ownership::first_t{}` and a receipt
-or with `ownership::second_t{}` and a permit. Each alternative needs a nonthrowing
-move and destruction when it is selected.
+or with `ownership::second_t{}` and a permit. The selected alternative must be constructible
+from the supplied rvalue and destructible without throwing. The constructor's assertion names
+the alternative when this obligation fails.
 
 Use `holds_first()` or `holds_second()` to identify the active alternative. The
 corresponding accessor borrows it by const reference. End the borrow before taking

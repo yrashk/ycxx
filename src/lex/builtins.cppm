@@ -175,7 +175,7 @@ enum class BuiltinFunction : std::uint8_t {
   fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
   fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered, clear_padding,
   return_address, frame_address,
-  coro_done, coro_resume, coro_destroy, coro_promise,
+  coro_done, coro_resume, coro_destroy, coro_promise, sub_overflow,
 };
 
 enum class AtomicBuiltin : std::uint8_t {
@@ -421,6 +421,7 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{.name = "__builtin_constant_p", .function = BuiltinFunction::constant_p, .advertised = false},
     BuiltinFunctionInfo{.name = "__builtin_add_overflow", .function = BuiltinFunction::add_overflow, .advertised = false},
     BuiltinFunctionInfo{.name = "__builtin_mul_overflow", .function = BuiltinFunction::mul_overflow, .advertised = false},
+    BuiltinFunctionInfo{.name = "__builtin_sub_overflow", .function = BuiltinFunction::sub_overflow, .advertised = false},
     BuiltinFunctionInfo{builtin_line_name, BuiltinFunction::source_line},
     BuiltinFunctionInfo{builtin_source_location_name, BuiltinFunction::source_location},
     BuiltinFunctionInfo{.name = "__atomic_load_n", .function = BuiltinFunction::atomic,

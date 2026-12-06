@@ -1,7 +1,26 @@
+['expr.call-4']
+fingerprint = "767c5b4db98f0ce8"
+reason = 'Run the chained string replacements and check the original assertion as the exit status.'
+kind = 'run'
+replace = [
+    { from = 'void f() {', to = 'int main() {' },
+    { from = 'assert(s == "I have heard it works only if you believe in it");', to = 'return s == "I have heard it works only if you believe in it" ? 0 : 1;' },
+]
+
 ['conv.lval-2']
 fingerprint = "3d2b2a9a0c60d587"
 reason = 'Include the declaration of memcpy. Check syntax only because the draft illustrates undefined behavior.'
 prepend = "#include <string.h>\n"
+
+['expr.prim.lambda.general-3']
+fingerprint = '8a741b709fa1242c'
+reason = 'Provide the block scope assumed by the capture-default and check both valid return types.'
+prepend = 'void example() {'
+append = '''
+  int (*by_value)(int) = x1;
+  int& by_reference = x3();
+}
+'''
 
 ['expr.prim.lambda.closure-1']
 fingerprint = "0184370066491455"
@@ -47,6 +66,32 @@ kind = 'run'
 files = { 'expr.prim.lambda.closure-8.run.cpp.stdout' = '3' }
 replace = [{ from = 'GL_int(3);', to = 'int main() { return GL_int(3) != 3; }' }]
 
+['expr.prim.lambda.capture-5']
+fingerprint = "c468d9e6a1acef8e"
+reason = 'Instantiate both boolean specializations and observe the captured value for the entered branch and the fallback for both discarded branches.'
+kind = 'run'
+append = '''
+
+struct Wide { char bytes[8]; };
+
+template<bool B, class Arg>
+int observe(int n, Arg input) {
+  return [=](auto a) {
+    if constexpr (B && sizeof(a) > 4)
+      return n;
+    return -1;
+  }(input);
+}
+
+int main() {
+  f<false>(17);
+  f<true>(20);
+  return observe<true>(23, Wide{}) != 23 ||
+         observe<false>(23, Wide{}) != -1 ||
+         observe<true>(23, char{}) != -1;
+}
+'''
+
 ['expr.prim.lambda.capture-11']
 fingerprint = "882136e7b99d7df4"
 reason = 'Place the captures and their variables in block scope and check the draft’s output.'
@@ -87,6 +132,11 @@ int main() {
          observed[2] != 41 || observed[3] != 42;
 }
 '''
+
+['expr.prim.lambda.general-2']
+fingerprint = "ef821c6ff6067909"
+reason = 'Terminate the declaration so the syntax test reaches the lambda front-attribute disambiguation.'
+append = ';'
 
 ['expr.prim.req.compound-1']
 fingerprint = "03e1725285de9a0d"
@@ -154,7 +204,6 @@ prepend = "#include <type_traits>\n"
 replace = [{ from = '... &B::i ...', to = 'static_assert(std::is_same_v<decltype(&B::i), int A::*>);' },
            { from = 'int a;', to = "int main() {\nint a;" }]
 append = "return !b;\n}"
-xfail = 'this use of a pointer-to-member value is not supported yet'
 
 ['expr.new-1']
 fingerprint = "be696884de85654d"
@@ -178,6 +227,29 @@ xfail = "The valid parenthesized allocation reports 'new' is not supported yet."
 fingerprint = "246f4d1d428ad5a2"
 reason = 'Declare the callee that consumes the allocated buffers. Both allocation examples can then be syntax-checked.'
 prepend = "void g(char*, char*, char*);\n"
+
+['expr.mptr.oper-1']
+fingerprint = "8d5fddd8f501963a"
+reason = 'Supply a receiver and a pointer to its member function, then check which object the call updates.'
+kind = 'run'
+xfail = 'forming and applying the member-function pointer is unsupported (#411)'
+prepend = '''
+struct T {
+  int value;
+  void add(int n) { value += n; }
+};
+
+int main() {
+  T object{7};
+  T other{11};
+  T* ptr_to_obj = &object;
+  void (T::*ptr_to_mfct)(int) = &T::add;
+'''
+replace = [{ from = '(ptr_to_obj->*ptr_to_mfct)(10);', to = '  (ptr_to_obj->*ptr_to_mfct)(10);' }]
+append = '''
+  return object.value == 17 && other.value == 11 ? 0 : 1;
+}
+'''
 
 ['expr.yield-1']
 fingerprint = "42ad4f7ca0c6ecd6"
