@@ -1585,17 +1585,19 @@ anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-pac
 inapplicable = { lsp = "This route calls the external C++20 compiler directly. The YCXX editor request is covered separately.", json = "Standalone compiler diagnostics do not use the YCXX engine stream.", interactive = "The standalone package has no interactive engine trace." }
 
 [[route.verification]]
-commit = "d8c1526c4debc11fa5d554fe817787f3a6207170"
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
 regression = "tests/unit/pipeline/policies_package.py"
 assertion = '''        check_capability_rights([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],'''
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "d8c1526c4debc11fa5d554fe817787f3a6207170"
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
 regression = "tests/unit/pipeline/policies_capability_rights.py"
 assertions = [
-    '''(2, "missing_requested_rights"), (3, "missing_requested_rights")''',
+    '''(2, "missing_requested_rights(Granted, Required) == 0")''',
+    '''(3, "missing_requested_rights(Granted, Required) == 0")''',
     '''assert rejected.returncode == 1 and cause in rejected.stderr, rejected''',
+    '''assert f"capabilities.hpp:{line}:" in rejected.stderr, rejected''',
 ]
 surfaces = ["terminal"]
 
@@ -1605,17 +1607,18 @@ anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-pac
 inapplicable = { lsp = "This route calls the external C++20 compiler directly. The YCXX editor request is tracked separately.", json = "Standalone compiler diagnostics do not use the YCXX engine stream.", interactive = "The standalone package has no interactive engine trace." }
 
 [[route.verification]]
-commit = "d8c1526c4debc11fa5d554fe817787f3a6207170"
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
 regression = "tests/unit/pipeline/policies_package.py"
 assertion = '''        check_capability_rights([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],'''
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "d8c1526c4debc11fa5d554fe817787f3a6207170"
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
 regression = "tests/unit/pipeline/policies_capability_rights.py"
 assertions = [
     '''(0, "Required != 0")''',
     '''assert rejected.returncode == 1 and cause in rejected.stderr, rejected''',
+    '''assert f"capabilities.hpp:{line}:" in rejected.stderr, rejected''',
 ]
 surfaces = ["terminal"]
 
@@ -1624,18 +1627,18 @@ name = "policy.package.capability.require.native_missing_rights"
 anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint", "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint"]
 
 [[route.verification]]
-commit = "d8c1526c4debc11fa5d554fe817787f3a6207170"
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            policy_capability_rights(env)''',
     '''requirement = 'missing_requested_rights(Granted, Required) == 0''',
-    '''assert status == 1 and cause.encode() in report and requirement.encode() in report, report''',
+    '''assert status == 1 and cause.encode() in report and rights_note.encode() in report, report''',
     '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored''',
 ]
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "d8c1526c4debc11fa5d554fe817787f3a6207170"
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            policy_capability_rights(env)''',
@@ -1645,23 +1648,23 @@ assertions = [
 surfaces = ["json"]
 
 [[route.verification]]
-commit = "d8c1526c4debc11fa5d554fe817787f3a6207170"
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            policy_capability_rights(env)''',
     '''assert note['location']['uri'] == header.as_uri(), note''',
-    '''assert requirement in header.read_text().splitlines()[note['location']['range']['start']['line']], note''',
+    '''assert note['location']['range']['start'] == {'line': rights_line - 1, 'character': 4}, note''',
     '''assert editor.diagnostics(unit, 2, 'the token grants the corrected requirement') == []''',
 ]
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "d8c1526c4debc11fa5d554fe817787f3a6207170"
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            policy_capability_rights(env)''',
     '''assert trace.read_until(shows_requirement, timeout=15), plain_lines(trace.last_frame())''',
-    '''and any('note: this constraint' in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and any(rights_note in row and '\x1b[1;36m' in row for row in pane)''',
     '''and any(requirement in row for row in plain_lines(pane))''',
 ]
 surfaces = ["interactive"]
@@ -1671,12 +1674,12 @@ name = "policy.package.capability.require.native_empty_rights"
 anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint", "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint"]
 
 [[route.verification]]
-commit = "d8c1526c4debc11fa5d554fe817787f3a6207170"
+commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            policy_capability_rights(env)''',
     '''unit.write_text(source.replace('require<2>', 'require<0>'))''',
-    '''assert b'Required != 0' in colored and cause.encode() in colored, colored''',
+    '''assert f'capabilities.hpp:{zero_line}:5: \x1b[1;36mnote'.encode() in colored and cause.encode() in colored, colored''',
 ]
 surfaces = ["terminal"]
 
