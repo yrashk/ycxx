@@ -494,7 +494,7 @@ anchors = ["src/project_build/publication.cppm:366:14 error-result"]
 inapplicable = { lsp = "The C++ editor request checks source without publishing project outputs." }
 
 [[route]]
-name = "trace.model.project_watch.failed_child_summary"
+name = "trace.model.failed_child_summary"
 anchors = ["src/trace/model.cppm:730:9 trace-event-error"]
 inapplicable = { terminal = "Only the interactive watch groups request trees and renders this summary. The CLI and stream watch use separate summary paths.", lsp = "The editor does not render the interactive watch request tree.", json = "JSON watch emits engine events and the result separately, without synthesizing a request group." }
 
@@ -507,6 +507,22 @@ assertions = [
     ''''request(build 2, after' in row and '(error below: ' + headline + ')' in row''',
     '''for cell in ('request', 'ProjectPlan'):''',
     '''shows_report(out, cell, headline, '31')''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "trace.model.compiler_watch.failed_child_summary"
+anchors = ["src/trace/model.cppm:730:9 trace-event-error"]
+inapplicable = { terminal = "Plain compiler watch does not build the interactive request tree.", lsp = "The editor does not render compiler watch requests.", json = "JSON watch emits the compiler's result and engine events without an interactive request node." }
+
+[[route.verification]]
+commit = "85084fa078d9c4d7003be144ec2d47d7197b73f5"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    '''options=('--watch', '-MD', '-MF', 'blocked.d'))''',
+    ''''request(build 1)' in plain and "cannot write dependency file 'blocked.d': it is a directory" in plain''',
+    '''check(t.read_until(compiler_watch_shows_summary, timeout=15),''',
+    '''watch error-origin navigation shows the publication failure in color''',
 ]
 surfaces = ["interactive"]
 
