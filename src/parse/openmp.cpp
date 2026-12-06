@@ -64,6 +64,10 @@ ast::SeqId<u32> Parser::openmp_shared(NodeId root, u32 offset, u32 first_local,
     return index && (*index == loop->induction || index == loop->bound);
   };
   auto check = [&](this auto&& walk, const ast::Red& node) -> void {
+    if (loop && node.is<ast::OpenMpBarrier>()) {
+      s_->diag(node.offset(), Diag::openmp_barrier_nesting);
+      return;
+    }
     bool unsupported = node.is<ast::Return>() || node.is<ast::Goto>() || node.is<ast::Label>() ||
                        node.is<ast::Throw>() || node.is<ast::TryBlock>() || node.is<ast::CoReturn>() ||
                        node.is<ast::CoAwait>() || node.is<ast::Lambda>() || node.is<ast::OpenMpFor>() ||
@@ -152,6 +156,20 @@ Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken>
                                       openmp_worker_entity(), threads}, begin, pos());
 }
 
+Ex Parser::openmp_barrier_statement(u32 begin, bool has_operands) {
+  if (has_operands || !s_->openmp_function()) {
+    s_->diag(begin, has_operands ? Diag::openmp_barrier_operands : Diag::openmp_context);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  constexpr auto linkage = ast::LangLinkage::c;
+  const auto type = s_->types().function(s_->builtin(sema::Builtin::void_), {}, false, linkage,
+                                         ast::Cv::none, ast::RefQual::none, true);
+  const auto name = s_->ins().names.intern("__ycxx_omp_barrier_v1");
+  const auto runtime = s_->world().entities.entity({sema::EntityKind::function, name, type, linkage,
+                                                   ast::Linkage::external, {}, EntityId::none});
+  return s_->node(ast::OpenMpBarrier{runtime}, begin, pos());
+}
+
 Ex Parser::openmp_statement() {
   const u32 begin = pos();
   const auto& directive = r_->openmp_directives[tok().payload];
@@ -162,6 +180,7 @@ Ex Parser::openmp_statement() {
     ++next;
     return true;
   };
+  if (word("barrier")) return openmp_barrier_statement(begin, next < directive.size());
   if (!word("parallel")) {
     s_->diag(begin, Diag::openmp_directive);
     return s_->node(ast::ExprStmt{}, begin, pos());
