@@ -3376,6 +3376,10 @@ public:
     return local.type;
   }
   std::span<const ast::LocalRec> locals() const { return locals_; }
+  bool openmp_function() {
+    return current_function != EntityId::none && current_class == EntityId::none && lambdas_.empty() &&
+           !templated() && !q_->is_constexpr(current_function);
+  }
   // Names used only for declarator or requires-expression checking leave no runtime locals.
   void discard_local_declarations(std::size_t first) {
     locals_.resize(first);

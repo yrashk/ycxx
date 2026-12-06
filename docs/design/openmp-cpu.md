@@ -8,6 +8,12 @@ tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723) and
 [#659](https://github.com/yrashk/ycxx/issues/659). Device compilation and mapping are the
 [offload design](https://github.com/yrashk/ycxx/issues/2724).
 
+On a native x86-64 Linux build, enable the CPU slice when compiling OpenMP source and
+when linking the executable. For example, `ycxx cxx -fopenmp=experimental sum.cpp -o sum`
+builds a hosted program, and `OMP_NUM_THREADS=4 ./sum` requests a four-thread team. The
+driver selects `libycxx-openmp.a` from the target runtime files. The archive uses POSIX
+threads and also links with `-nostdlib++`.
+
 ## Mode and front end
 
 1. Use `-fopenmp=experimental` to select the partial CPU implementation. The default mode uses
@@ -31,16 +37,17 @@ tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723) and
    [Item identity](ast.md) · [Per-function queries](../../src/pipeline/back.cppm)
 4. Parse the directive at statement entry, reusing the existing C++ `for` parser for the
    associated statement. Sema checks the canonical loop shape before producing a typed OpenMP
-   node. Initially accept `parallel for` and `parallel+for` with explicit `schedule(static)`
+   node. Initially accept `parallel for` with explicit `schedule(static)`
    and one `reduction(+:name)`. The loop declares an `int` initialized to zero, uses `i < bound`
-   with an invariant `int` bound, and increments by one. Sema binds the reduction list item in
-   the enclosing scope and validates its type as an ordinary non-volatile local `int`. Use
+   with an invariant local `int` or an `int` literal, and increments by one. Sema binds the
+   reduction list item in the enclosing scope and checks for a mutable non-volatile local `int`. Use
    resolved local identities to distinguish the private induction variable, the private
    reduction copy and shared enclosing objects. Diagnose unsupported constructs or placement
    in the enabled mode, including recognized OpenMP attribute spellings, at the directive or
    clause. Check the structured-block restrictions, including early exits and jumps that escape
-   the region. Require calls in the slice to have a non-throwing exception specification and
-   reject bodies requiring exception or nontrivial lifetime handling.
+   the region. Diagnose direct writes to the induction variable or loop bound. Require calls in
+   the slice to have a non-throwing exception specification and reject bodies requiring exception
+   or nontrivial lifetime handling.
    [Canonical loop form](https://www.openmp.org/spec-html/6.1/openmpsu48.html) ·
    [Compound names and clauses](https://www.openmp.org/spec-html/6.1/openmpse158.html) ·
    [Clause association](https://www.openmp.org/spec-html/6.1/openmpse159.html)
