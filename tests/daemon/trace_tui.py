@@ -52,7 +52,9 @@ class Tui:
     writes how it ended and the terminal's modes then (`DONE status=… icanon=… echo=…`): a slave
     read by anyone else after the leader exits is revoked on macOS."""
 
-    def __init__(self, ycxx, scope, env, source='a.cpp', size=(30, 120), options=()):
+    def __init__(self, ycxx, scope, env, source='a.cpp', size=(30, 120), options=(), command=None):
+        if command is None:
+            command = ['cxx', '--trace-engine=interactive', *COMPILE, *options, source, '-o', 'a.o']
         self.fd, slave = os.openpty()
         set_size(self.fd, *size)
         r, w = os.pipe()
@@ -67,7 +69,7 @@ class Tui:
             child = os.fork()
             if child == 0:
                 os.chdir(scope)
-                os.execve(ycxx, [ycxx, 'cxx', '--trace-engine=interactive', *COMPILE, *options, source, '-o', 'a.o'], env)
+                os.execve(ycxx, [ycxx, *command], env)
             os.write(w, str(child).encode())
             os.close(w)
             _, status = os.waitpid(child, 0)
