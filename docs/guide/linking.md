@@ -200,8 +200,14 @@ and calls through pointers. Supported records have:
 These records pass in GPRs and XMM registers. Trivially copyable records over 16 bytes pass on
 the stack and return through memory.
 
-- Fixed direct calls also support naturally laid out one-byte empty classes as parameters and
-  results, including captureless closure results.
+- Fixed direct calls also support empty classes as parameters and results, including
+  captureless closure results. That covers classes whose bases and members are all empty classes,
+  such as the `overloaded` idiom `struct X : F, G { using F::operator(), G::operator(); }`. Like
+  GCC and Clang, ycxx passes them in no register or stack slot up to 16 bytes, and empty bases
+  beside data members add nothing. A larger one, such as `struct { E e[17]; }`, passes on the
+  stack and returns through memory as with Clang; GCC passes nothing, and so does
+  `-fcompat=gcc`: build objects that exchange such classes with GCC in that mode.
+  [#641](https://github.com/yrashk/ycxx/issues/641)
 - Supported classes that are not trivial for calls pass through memory, as on macOS. That
   includes classes made so by a member class, an array of them or a base class, for example
   through the member's user-provided copy constructor or destructor.

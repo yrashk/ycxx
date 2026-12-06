@@ -209,6 +209,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   allocator differs from the omitted primary's allocator. Keep that distinction, and check that
   the explicit alias and deduced primary calls both compile. Learned on #2242.
 
+- **Resolve ordinary deductions before applying an array bound's type fallback.** Binding the
+  bound's type while matching one argument makes the result depend on argument order. Keep the
+  bound with its deduction candidate, then convert it to the selected type before comparing
+  values. Check both argument orders and an independently deduced conflict. Learned on #1407.
+
 - **Give draft examples the scope their syntax requires.** The lambda return deduction example's
   successful capture-default needs block scope. A reviewed harness can provide it, preserve the
   braced-return diagnostic, and check the two intended return types. Learned on #2239.
@@ -2113,6 +2118,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template argument, #2616), file that gap and rewrite the test the way the library spells it.
   - Learned on #297.
 
+- **A function-try-block can protect work outside the written compound statement.** Its handlers
+  also cover a constructor's member initializers or a destructor's subobject destruction.
+  - Do: keep those operations inside the protected region, and verify that the handler sees
+    the function's parameters and obeys its separate return and rethrow rules.
+  - Learned on #2651.
+
 - **A partial feature can pick a different overload without any error.** The first version of
   inherited constructors added only the nominated base's own constructors. `struct C : B { using
   B::B; }` with `B : A { using A::A; B(long); }` compiled, and `C(1)` silently ran `B(long)`
@@ -3509,6 +3520,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`--target aarch64-unknown-linux-gnu`, `arm64-apple-darwin`) before deciding it still fails,
     and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
   - Learned on #2587.
+
+- **Settle an ABI classification with a mismatched prototype, not with the oracle's code.** For
+  #641 the question was which empty classes take a register or stack slot on x86-64. Reading the
+  code GCC or Clang emit is not allowed for that, so each shape went through an `extern "C"`
+  callee that omits the empty parameter while the caller declares it: if the later arguments
+  still arrive, the class takes no slot. Six shapes in both directions, and one aarch64 run under
+  `qemu-aarch64`, settled it in minutes. The answer was wider than the old one-byte rule: any
+  class whose bases and members are all such classes is NO_CLASS up to two eightbytes. Review
+  then found that past two eightbytes the oracles split (Clang: MEMORY; GCC: still NO_CLASS),
+  and that the new rule had made `struct { E e[17]; }` match neither: no probe had a shape that
+  big, or one whose only content is an unnamed bit-field.
+  - Do: for a calling-convention question, write a caller and a callee that disagree on purpose
+    about one parameter, build them with each oracle and with ycxx, and run every pairing. Probe
+    each size class boundary (1, 2, 8, 16, 17 and 64 bytes) and every member kind that layout
+    stores apart (unnamed bit-fields, `[[no_unique_address]]`), not just the shapes the issue
+    names. Then keep the agreed shapes as a `// PEER:` run test, which checks both directions in
+    CI, and record any split in docs/compatibility.toml.
+  - Learned on #641.
 
 - **A temporary path on macOS is not its resolved path.** macOS's temporary directory
   `/var/folders/...` is a symlink to `/private/var/folders/...`. A selftest built its expected

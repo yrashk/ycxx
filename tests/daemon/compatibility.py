@@ -5128,6 +5128,42 @@ int main() {
                 assert linked.returncode == 0, (mode, target, linked)
                 executed = subprocess.run([scope / 'empty-class'], cwd=scope, capture_output=True, timeout=20)
                 assert executed.returncode == 0, (mode, target, executed)
+    # Past two eightbytes, a class of empty classes is MEMORY in spec and clang modes, as with
+    # Clang, and NO_CLASS under -fcompat=gcc, as with GCC (#641).
+    (scope / 'empty-memory-provider.cpp').write_text('''
+struct E {};
+struct Big { E e[17]; };
+long seen;
+long ycxx_take(long a, long b, long c, long d, long e, long f, Big, long g) { return a + f * 10 + g * 100; }
+Big ycxx_make(long x) { seen = x; return {}; }
+''')
+    (scope / 'empty-memory-caller.cpp').write_text('''
+struct E {};
+struct Big { E e[17]; };
+extern long seen;
+long ycxx_take(long, long, long, long, long, long, Big, long);
+Big ycxx_make(long);
+int main() {
+  if (ycxx_take(1, 2, 3, 4, 5, 6, Big{}, 7) != 761) return 1;
+  (void)ycxx_make(42);
+  return seen == 42 ? 0 : 2;
+}
+''')
+    for mode in MODES:
+        command = [LINUX, '-fcompat=' + mode, '-c', 'empty-memory-provider.cpp', '-o', 'empty-memory.o']
+        objects = []
+        for env in (world.cold, world.daemon):
+            result = world.cxx(command, scope, env, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            objects.append((scope / 'empty-memory.o').read_bytes())
+        assert objects[0] == objects[1], mode
+        peer = gxx if mode == 'gcc' else clang
+        if peer and NATIVE_LINUX:
+            linked = subprocess.run([peer, '-std=c++26', 'empty-memory-caller.cpp', 'empty-memory.o', '-o',
+                                     'empty-memory'], cwd=scope, capture_output=True, timeout=40)
+            assert linked.returncode == 0, (mode, linked)
+            executed = subprocess.run([scope / 'empty-memory'], cwd=scope, capture_output=True, timeout=20)
+            assert executed.returncode == 0, (mode, executed)
 
 
 def historical_syntax_modes(world, gxx):
