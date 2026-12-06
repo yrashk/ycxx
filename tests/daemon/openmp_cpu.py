@@ -1,0 +1,339 @@
+"""Exercise OpenMP CPU teams and their resident inputs (#2722, #2739)."""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from process import Env, failures
+from system_includes import LINUX, NATIVE_LINUX
+
+
+HOSTED = (LINUX, '-std=c++26', '-nostdlib++')
+OPENMP = '-fopenmp=experimental'
+
+POSIX_PROBE = '''\
+#include <pthread.h>
+
+static pthread_t encountering_thread;
+static pthread_t threads[2];
+static bool arrived[2];
+static int different_threads;
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+
+extern "C" void begin_thread_check() noexcept {
+    encountering_thread = pthread_self();
+    arrived[0] = false;
+    arrived[1] = false;
+    different_threads = 0;
+}
+
+extern "C" int check_thread(int rank, int team_size) noexcept {
+    if (rank < 0 || rank >= team_size)
+        return 0;
+    pthread_t self = pthread_self();
+    if (bool(pthread_equal(self, encountering_thread)) != (rank == 0))
+        return 0;
+    if (team_size == 1 || rank >= 2)
+        return 1;
+
+    pthread_mutex_lock(&mutex);
+    if (!arrived[rank]) {
+        threads[rank] = self;
+        arrived[rank] = true;
+        if (arrived[1 - rank]) {
+            // The first participant is still in this rendezvous at comparison time.
+            different_threads = !pthread_equal(threads[0], threads[1]);
+            pthread_cond_broadcast(&ready);
+        }
+    }
+    while (!arrived[1 - rank])
+        pthread_cond_wait(&ready, &mutex);
+    int result = different_threads;
+    pthread_mutex_unlock(&mutex);
+    return result;
+}
+'''
+
+WORKERS = '''\
+#include <omp.h>
+extern "C" void begin_thread_check() noexcept;
+extern "C" int check_thread(int rank, int team_size) noexcept;
+
+int check_loop(int bound, int expected_team, int expected_total) {
+    begin_thread_check();
+    int visits[7] = {-1, -1, -1, -1, -1, -1, -1};
+    int total = 11;
+#pragma omp parallel for schedule(static) reduction(+:total)
+    for (int i = 0; i < bound; ++i) {
+        int rank = omp_get_thread_num();
+        int team = omp_get_num_threads();
+        visits[i] = -2;
+        if (team == expected_team && check_thread(rank, team))
+            visits[i] = rank;
+        total += i + 1;
+    }
+    if (total != expected_total)
+        return 0;
+
+    int iteration = 0;
+    for (int rank = 0; rank < expected_team; ++rank) {
+        int chunk = bound / expected_team;
+        if (rank < bound % expected_team)
+            ++chunk;
+        for (int offset = 0; offset < chunk; ++offset) {
+            if (visits[iteration] != rank)
+                return 0;
+            ++iteration;
+        }
+    }
+    for (int i = bound; i < 7; ++i) {
+        if (visits[i] != -1)
+            return 0;
+    }
+    return 1;
+}
+
+int main(int argc, char** argv) {
+    if (argc != 2 || omp_get_thread_num() != 0 || omp_get_num_threads() != 1)
+        return 1;
+    int team = argv[1][0] - '0';
+    if (!check_loop(7, team, 39))
+        return 2;
+    if (!check_loop(0, team, 11))
+        return 3;
+    if (!check_loop(3, team, 17))
+        return 4;
+    return omp_get_thread_num() != 0 || omp_get_num_threads() != 1;
+}
+'''
+
+PARALLEL_SOURCE = '''\
+#include <omp.h>
+#include "team.h"
+
+extern "C" void begin_thread_check() noexcept;
+extern "C" int check_thread(int rank, int team_size) noexcept;
+
+int unchanged_parallel_neighbor(int x) { return x * 2 + 1; }
+
+int main() {
+    if (unchanged_parallel_neighbor(2) != 5)
+        return 7;
+    begin_thread_check();
+    int observed[2] = {};
+#pragma omp parallel num_threads(REQUEST)
+    {
+        int rank = omp_get_thread_num();
+        int size = omp_get_num_threads();
+        if (rank >= 0 && rank < 2 && size <= 2 && omp_get_level() == 1 &&
+            omp_get_active_level() == (size > 1) && (omp_in_parallel() != 0) == (size > 1) &&
+            check_thread(rank, size))
+            observed[rank] = size;
+    }
+    if (omp_get_level() != 0 || omp_in_parallel())
+        return 8;
+    if (observed[0] == 2 && observed[1] == 2)
+        return 2;
+    if (observed[0] == 1 && observed[1] == 0)
+        return 1;
+    if (observed[0] == 0 && observed[1] == 0)
+        return 0;
+    return 9;
+}
+'''
+
+MACRO_SOURCE = '''\
+#include "result.h"
+
+int unchanged_neighbor(int x) { return x * 3 + 1; }
+
+int changed_region(int bound) {
+    int first = 7;
+    int second = 19;
+    int values[7] = {};
+#pragma omp parallel for schedule(static) reduction(+:RESULT)
+    for (int i = 0; i < bound; ++i) {
+        values[i] = first + 100 * second;
+    }
+    for (int i = 1; i < bound; ++i) {
+        if (values[i] != values[0])
+            return -1;
+    }
+    if (first != 7 || second != 19)
+        return -1;
+    return values[0];
+}
+
+int main() {
+    if (unchanged_neighbor(2) != 7)
+        return 1;
+    int value = changed_region(7);
+    if (value == 1900)
+        return 19;
+    if (value == 7)
+        return 7;
+    if (value == 1907)
+        return 17;
+    return 2;
+}
+'''
+
+BAD_DIRECTIVE = '''\
+void diagnose(int bound) {
+    int total = 0;
+#pragma omp parallel for schedule(dynamic) reduction(+:total)
+    for (int i = 0; i < bound; ++i) {
+        total += i;
+    }
+}
+'''
+
+
+def build(world, env, *args):
+    result = world.cxx([*HOSTED, *args], world.scope, env, timeout=60)
+    assert result[0] == 0, (args, result)
+    return result[2]
+
+
+def run_program(world, output, workers, expected, *args):
+    env = dict(world.cold, OMP_NUM_THREADS=str(workers))
+    result = subprocess.run([world.scope / output, *args], cwd=world.scope, env=env,
+                            capture_output=True, timeout=15)
+    assert result.returncode == expected, (output, workers, expected, result)
+
+
+def check_workers(world, host):
+    (world.scope / 'probe.cpp').write_text(POSIX_PROBE)
+    (world.scope / 'workers.cpp').write_text(WORKERS)
+    peer = subprocess.run([host, '-std=c++26', '-pthread', '-fno-exceptions', '-fno-lto',
+                           '-c', 'probe.cpp', '-o', 'probe.o'], cwd=world.scope, env=world.cold,
+                          capture_output=True, timeout=60)
+    assert peer.returncode == 0, peer
+
+    build(world, world.cold, OPENMP, 'workers.cpp', 'probe.o', '-o', 'workers')
+    build(world, world.cold, OPENMP, '-c', 'workers.cpp', '-o', 'workers.o')
+    build(world, world.cold, OPENMP, 'workers.o', 'probe.o', '-o', 'split-workers')
+    for executable in ('workers', 'split-workers'):
+        for size in (1, 3, 8):
+            # The process timeout bounds the rendezvous if a required worker never arrives.
+            run_program(world, executable, size, 0, str(size))
+
+
+def codegen_outcomes(trace, function):
+    events = [json.loads(line) for line in trace.splitlines() if line]
+    return {event['outcome'] for event in events
+            if event.get('kind') == 'Codegen' and event.get('key') == function}
+
+
+def check_macro_edit(world):
+    (world.scope / 'macro.cpp').write_text(MACRO_SOURCE)
+    header = world.scope / 'result.h'
+    output = world.scope / 'macro-program'
+    args = ('macro.cpp', '-o', output.name)
+
+    def compile_macro(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, *flags, *args)
+
+    header.write_text('#define RESULT first\n')
+    first_trace = compile_macro(world.daemon, OPENMP, '--trace-engine=json')
+    assert 'executed' in codegen_outcomes(first_trace, 'unchanged_neighbor'), first_trace
+    run_program(world, output.name, 3, 19)
+    pid = world.pid()
+
+    header.write_text('#define RESULT second\n')
+    edited_trace = compile_macro(world.daemon, OPENMP, '--trace-engine=json')
+    neighbor = codegen_outcomes(edited_trace, 'unchanged_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 3, 7)
+    warm = output.read_bytes()
+    compile_macro(world.cold, OPENMP)
+    assert output.read_bytes() == warm, 'the macro edit produced different warm and cold executables'
+
+    compile_macro(world.daemon, OPENMP, '-fno-openmp')
+    run_program(world, output.name, 3, 17)
+    compile_macro(world.daemon, OPENMP)
+    run_program(world, output.name, 3, 7)
+    assert output.read_bytes() == warm, 'restoring the experimental mode changed the edited executable'
+    return pid
+
+
+def check_parallel_macro_edit(world):
+    (world.scope / 'parallel.cpp').write_text(PARALLEL_SOURCE)
+    header = world.scope / 'team.h'
+    output = world.scope / 'parallel-program'
+
+    def compile_parallel(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, OPENMP, *flags, 'parallel.cpp', 'probe.o', '-o', output.name)
+
+    header.write_text('#define REQUEST 2\n')
+    first_trace = compile_parallel(world.daemon, '--trace-engine=json')
+    assert 'executed' in codegen_outcomes(first_trace, 'unchanged_parallel_neighbor'), first_trace
+    # Two workers must form even when the environment requests one. The POSIX helper
+    # checks that both ranks are live on distinct threads before either can report success.
+    run_program(world, output.name, 1, 2)
+    build(world, world.cold, OPENMP, '-c', 'parallel.cpp', '-o', 'parallel.o')
+    build(world, world.cold, OPENMP, 'parallel.o', 'probe.o', '-o', 'split-parallel')
+    run_program(world, 'split-parallel', 1, 2)
+
+    header.write_text('#define REQUEST 1\n')
+    edited_trace = compile_parallel(world.daemon, '--trace-engine=json')
+    neighbor = codegen_outcomes(edited_trace, 'unchanged_parallel_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 3, 1)
+    warm = output.read_bytes()
+    compile_parallel(world.cold)
+    assert output.read_bytes() == warm, 'the team request produced different warm and cold executables'
+
+    # The linked program can call the inquiry routines even when this object was compiled
+    # with its pragma ignored. Select the runtime at the separate link.
+    build(world, world.daemon, OPENMP, '-fno-openmp', '-c', 'parallel.cpp', '-o', 'serial.o')
+    build(world, world.daemon, OPENMP, 'serial.o', 'probe.o', '-o', 'serial-parallel')
+    run_program(world, 'serial-parallel', 3, 0)
+    compile_parallel(world.daemon)
+    run_program(world, output.name, 3, 1)
+    assert output.read_bytes() == warm, 'restoring the experimental mode changed the team executable'
+
+
+def check_diagnostic_range(world):
+    source = world.scope / 'diagnose.cpp'
+    args = (*HOSTED, OPENMP, '-fsyntax-only', source.name)
+    expected_column = None
+    for extra_lines in (0, 2):
+        source.write_text(BAD_DIRECTIVE.replace('#pragma', '\n' * extra_lines + '#pragma'))
+        cold = world.cxx(args, world.scope, world.cold, timeout=60)
+        warm = world.cxx(args, world.scope, world.daemon, timeout=60)
+        assert cold == warm and warm[0] == 1, (cold, warm)
+        sites = re.findall(rb'diagnose\.cpp:(\d+):(\d+): error:', warm[2])
+        assert len(sites) == 1, warm
+        line, column = map(int, sites[0])
+        assert line == 3 + extra_lines, warm
+        if expected_column is None:
+            expected_column = column
+        assert column == expected_column, warm
+
+
+def main(ycxx, host):
+    # PARITY: #2723. The first OpenMP CPU slice runs on hosted x86-64 Linux.
+    if not NATIVE_LINUX:
+        return 0
+    world = Env(str(Path(ycxx).resolve()))
+    for env in (world.base, world.cold, world.daemon):
+        env.update(LC_ALL='C', YCXX_THREADS='2')
+    try:
+        check_workers(world, host)
+        pid = check_macro_edit(world)
+        check_parallel_macro_edit(world)
+        check_diagnostic_range(world)
+        world.same_daemon('OpenMP macro edit and diagnostics', pid)
+    finally:
+        world.close()
+    return bool(failures)
+
+
+if __name__ == '__main__':
+    sys.exit(main(*sys.argv[1:]))

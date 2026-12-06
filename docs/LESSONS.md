@@ -1279,6 +1279,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     that consumes the state, such as a call, not with a pure value.
   - Learned on #318.
 
+- **A POSIX runtime archive can acquire a C++ exception dependency.** The bootstrap compiler
+  emitted `__gxx_personality_v0` for calls in the OpenMP team archive's `noexcept` C entry point.
+  A ycxx link with `-nostdlib++` exposed the dependency. Build this runtime with
+  `-fno-exceptions`. Verify the archive in a native link with `-nostdlib++`. Learned on #2722.
+
+- **OpenMP parallel depth and active depth answer different questions.** A size-one region
+  increases the parallel depth. The active-level limit compares against enclosing teams with
+  more than one participant. Test both an active team entered from a size-one region and
+  nested serialization from an active region. Check the caller's inquiries after each join.
+  Learned on #2739.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
@@ -1808,6 +1819,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   yet". A probe matrix with one wrapped form per case found it at once.
   - Do: when a rule holds for every use of a name ([expr.const] for unknown references), import
     the name, not the one position a fast path recognizes, and test the form inside an operator.
+  - On #2151, walk the expression to find named automatic receivers of ordinary member calls.
+    Verify calls under an operator and in an argument, including a value read that must fail.
 - **A parser mode that every template-id resets cannot describe what encloses the argument.**
   On #2133, `template_argument_list` resets `template_argument_replay_` to `none`, so a template
   argument could not tell that it sat in an initializer each specialization reads again, and a
@@ -2107,6 +2120,30 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     When a reduced test fails on a second gap (here a dependent `__is_constructible` in a default
     template argument, #2616), file that gap and rewrite the test the way the library spells it.
   - Learned on #297.
+
+- **A partial feature can pick a different overload without any error.** The first version of
+  inherited constructors added only the nominated base's own constructors. `struct C : B { using
+  B::B; }` with `B : A { using A::A; B(long); }` compiled, and `C(1)` silently ran `B(long)`
+  instead of `A(int)`, which B inherits. Only the draft example with two inheritance paths
+  showed that the base's inherited constructors are among those it names. The symbol names
+  had the same problem: precomputing `CI1 1B` as a string hid the base from the substitution
+  table, and that only showed in a signature that names the base again (`B(B*, int)` is
+  `CI11BEPS0_i` for GCC).
+  - Review then found the /9 exclusion inverted. A copy ran a forwarding template, and only a
+    run-time test that recorded which constructor ran could show it. The draft example was an
+    accept test that passed for an unrelated reason.
+  - Do: for a feature that adds overload candidates, run each draft example of its clauses and a
+    case where two candidates differ only by conversion, and check at run time which one ran, not
+    just that it compiles. Test each rule that removes candidates from both sides: one case it
+    removes and one it keeps. Check the other initialization forms too (copy-initialization, a
+    by-value argument, a return). For a new name component, probe a signature that repeats it,
+    with a namespaced and a template base, in every `-fcompat` mode.
+  - The second review found that a derived constructor template with other constraints hid the
+    base's: hiding used the helper that partial ordering uses, which ignores constraints. Do:
+    decide hiding and correspondence by the identity redeclarations use (`EntityRec::head` and
+    `constraints`), never a looser helper. Test both sides: a different type-constraint or
+    requires-clause keeps the base's template, and the same ones hide it.
+  - Learned on #308.
 
 - **A new conversion rule must reach every implicit conversion, not only `convert`.** #2302 made
   a lower-rank floating conversion explicit-only in `Sema::convert` and `Sema::ics`. Compound
@@ -3133,6 +3170,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Report the stage that failed when replacing an archive (#2527).** Capture the filesystem
   reason before cleaning up staging files. Use the user's destination path when reporting the
   error and name the operation that failed.
+- **Startup warnings belong to the caller's output route (#2512).** Return a diagnostic from
+  configuration parsing so a cold compile can include it in its JSON result. A resident process
+  reports its startup settings in its own log.
 - **Resolve the output mode before reporting launcher settings (#2526).** Carry option and
   environment diagnostics through mode selection so an invocation can report the effective setting
   and keep every stderr record parseable in JSON mode.
@@ -3359,6 +3399,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     each applicable surface before counting the path as verified.
   - Learned on #2556.
 
+- **A public diagnostics example should be reproducible on main.** The compiler, editor, and
+  engine trace develop at different rates.
+  - Do: use verified reports in the guide, explain which view shows which evidence, and link
+    readers to the coverage issue for gaps.
+  - Learned on #2763.
+
 - **Effect budget checks can stop before counting calls.** A callee can supply no finite limit,
   and the checker can encounter a `goto` or `switch` before it can verify the caller's limit.
   - Do: carry the limiting contract into both reports. Point at the callee contract or the
@@ -3423,6 +3469,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     bodies. Give the constrained members separate definitions and verify that
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
+
+- **A demand without a written call can still have a written ancestor.** A failed member
+  specialization omitted both its member-call site and the outer call that required it.
+  Taking the address of a specialization could also hide the outer call from the report.
+  - Do: record the span of a selected written member call and walk across demands that lack
+    spans when assembling the instantiation notes. Test edits in both the header and caller.
+  - Learned on #2230.
 
 - **A qualified template friend needs an existing namespace declaration.** Match the template
   head, type and constraints before granting access. The friend remains the namespace's entity.
@@ -3491,6 +3544,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and the resulting infinity or zero, and check each compatibility mode's warning controls.
   The `f32` and `f64` suffixes have their own types even when they share storage formats with
   `float` and `double`. Keep those names in preprocessor diagnostics too.
+- **A trace summary can repeat a preprocessing error from its child (#2708).** Check the
+  Pp event that owns the report and its excerpt in the text stream and interactive trace.
+  Verify related notes in the same event when the report has them.
+
+- **A worker may fail before it can produce a diagnostic (#2709).** Inventory thread and pool
+  construction even when the source contains no error result. Follow the exception through each
+  caller before recording where it becomes observable.
 
 - **The trace detail pane wraps a report independently of the full terminal width.** A budget
   headline crossed rows even in a 240-column terminal because the tree occupies most of the width.
@@ -3498,6 +3558,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     severity, underline, note, and help. When two reports have equally long spans, check the
     source lines as well as the underlines.
   - Learned on #2586.
+
+- **A per-call effect limit can fail verification before the checker can count uses (#2710).**
+  Test the actual blocking statement in the editor and trace. For a callee with no limit, check
+  that the report retains the contract in the caller as well as the one in the callee's file.
 
 - **An ownership checker can stop while a resource is still live.** A generic unsupported-flow
   message hides which construct stopped verification and which ownership evidence the checker had.
@@ -3537,3 +3601,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: report an unknown command target with invocation context and instructions to list targets.
     Underline a written dependency name where its spelling survives rule lowering.
   - Learned on #2730.
+- **An engine cell can carry the same diagnostic as its error and its value.** Lowering can
+  attach the failed result to both fields in the trace.
+  - Do: render the identical text once in the error pane, where the source and help receive
+    diagnostic colors. Exercise error navigation against the actual terminal frame.
+  - Learned on #2742.
+
+- **CI can run the test driver from a shallow checkout.** The inventory scanner's regression
+  originally needed a historical commit that the ARM job's two-commit checkout lacked.
+  - Do: exercise scanner rules with self-contained input in unit tests. Use the pinned inventory
+    audit in a checkout that contains the baseline to verify the source anchors.
+  - Learned on #2709.

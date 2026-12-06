@@ -3,6 +3,17 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Experimental OpenMP on x86-64 Linux (#2722, #2739, 2026-12-06)
+
+- `-fopenmp=experimental` enables a combined `parallel for` with static scheduling and an
+  integer addition reduction, and standalone `parallel` with an optional positive decimal
+  `num_threads` literal. Both forms use native outlined workers and POSIX thread teams.
+- `<omp.h>` provides five inquiries for team size, thread rank, parallel level and active
+  regions. The runtime restores the caller's inquiry state after nested entry through a
+  function call and links in hosted programs compiled with `-nostdlib++`.
+- The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
+  implementation choices, and the remaining OpenMP 6.1 work under #2723.
+
 ## Coroutines compile (#318, slice 4, 2026-12-05)
 
 - irgen emits one unsplit L1 function per coroutine: `coro.size`, `coro.begin`, `coro.start`,
@@ -7535,7 +7546,33 @@ for calls and for selection against a static function-pointer target.
   each is checked and introduced as a single using-declarator is; an empty pack declares nothing.
   `...` after a declarator that names no pack, and a pack named without `...`, are diagnosed
   (#2587; `tests/own/using-member/pack-expansion.*`).
-- Not yet: inheriting constructors (#308); member
+- Inheriting constructors (#308; `tests/own/inherited-constructors/`): a using-declarator names a
+  direct base's constructors when its name repeats the last component of its nested-name-specifier,
+  even when that component is a typedef-name for the base (`using base::base;`) or a template-id
+  (`using B<T>::B;`) ([namespace.udecl]/3, [class.qual]/2). `member_using_declarator` records the
+  base in `ClassRec::inheriting_bases`; a repeat in the class is diagnosed (/10). A class with
+  inherited constructors has user constructors for conversions, copy-initialization included
+  (`D d = 4;`, through `converting_constructor_ics`), and is not an aggregate. `Sema::construct`
+  adds the base's constructors and constructor-template specializations as candidates
+  (`Candidate::inherited`). That includes those the base inherits in turn, unless a constructor or
+  constructor template with the same parameter-type-list (and template-head) in a class along the
+  way hides them (/11), the implicit default constructor included. For one argument it leaves out
+  one whose first parameter is a reference to P, where the declaring class is P or a base of P and P
+  is the class or a base of it ([over.match.funcs.general]/9): the base's copy constructors, and a
+  forwarding template deduced for the class. A constructor of the class beats an inherited one with
+  the same parameter types ([over.match.best.general]/2.7). Access is the base constructor's,
+  checked at the use (/19). For the chosen candidate, `Program::inheriting_constructor` declares the
+  derived class's constructor on first use (`SpecialMember::inheriting_constructor`). Its body
+  (`implicit_default_constructor` with the base) calls that same base constructor
+  (`Sema::inherited_target_`) with the forwarded parameters, and initializes the rest as the
+  implicit default constructor would ([class.inhctor.init]). The body is analysed at the use, and
+  an error in it, such as a member with no default constructor, is reported there as a deleted
+  constructor. It is named `CI1 <base type>` for the class that declares the inherited
+  constructor, with a template's arguments and signature (compatibility row
+  `inheriting-constructor-symbol`). Virtual bases, C-variadic base constructors and the extra
+  move of by-value class parameters are #2690. A derived constructor template in a class template
+  does not hide a base's from a class of another template depth yet (#2690).
+- Not yet: member
   templates named by a using-declarator, an enumerator of a non-base enumeration
   (`using button::up;`), and elaborated type specifiers naming a member type a using-declarator
   introduced (`struct D::X`) (#1425). Conversions do not consider a class with bases

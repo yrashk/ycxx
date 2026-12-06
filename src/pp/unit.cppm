@@ -1245,6 +1245,7 @@ private:
       else mark_once(f.file);
       return;
     }
+    expand_openmp_pragma(f, toks);
     Passthrough p{static_cast<u32>(f.out.tokens.size()), {}};
     p.tokens.push_back(PTok{Tok{Tk::hash, tok_flag::line_start, 0}, op.loc, false});
     p.tokens.push_back(PTok{Tok{Tk::identifier, 0, s_->spellings.name("pragma")}, op.loc, false});
@@ -2088,12 +2089,21 @@ private:
       extra_tokens(f, line, 1);
       return;
     }
+    expand_openmp_pragma(f, line);
     Passthrough p{static_cast<u32>(f.out.tokens.size()), {}};
     p.tokens.push_back(hash);
     p.tokens.push_back(word);
     p.tokens.back().tok.flags &= u8(~tok_flag::space_before);  // `#pragma`, as Clang prints it
     p.tokens.insert(p.tokens.end(), line.begin(), line.end());
     f.out.passthrough.push_back(std::move(p));
+  }
+
+  // OpenMP 6.1 §5.1 expands the directive specification while preserving the `omp` introducer.
+  void expand_openmp_pragma(Frame& f, std::vector<PTok>& line) {
+    if (!s_->config.openmp || line.empty() || !is_name(line.front(), "omp")) return;
+    auto expanded = expand_line(f, std::vector<PTok>(line.begin() + 1, line.end()));
+    line.resize(1);
+    line.insert(line.end(), expanded.begin(), expanded.end());
   }
 
   // [cpp.include]
