@@ -6087,6 +6087,13 @@ public:
   // rvalue reference also to a temporary initialized from `e`, which lives as long as the
   // reference when `extend` ([class.temporary]/6).
   Ex bind_reference(Ex e, QualType r, u32 at_, bool extend = false);
+  // [dcl.init.ref]/5.1.2, /5.3.2: a reference of type `r` to a type not reference-related to
+  // class object `e`'s binds to the result of the conversion function [over.match.ref] selects,
+  // when that is reference-compatible: no temporary for a glvalue result. None when no candidate
+  // is viable, and `e` converts to a temporary instead (/5.4.1).
+  std::optional<Ex> bind_through_conversion(Ex e, QualType r, u32 at_, bool extend);
+  // Whether [over.match.ref] has a candidate for that binding: an Ics that is user-defined.
+  bool reference_conversion_viable(const Ex& e, QualType r);
 
   // A temporary a reference is bound to through its subobject (`const int& m = A().x`) lives as
   // long as the reference too ([class.temporary]/6): the `Materialize` under `.` and parentheses,
@@ -7047,7 +7054,12 @@ public:
     bool ambiguous = false;
   };
   std::vector<ConversionSet> conversion_sets(EntityId cls);
-  std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_, bool direct = false);
+  // For a reference `target`, the candidates are [over.match.ref]'s: those that yield a
+  // reference-compatible lvalue (`Yield::lvalue`, [dcl.init.ref]/5.1.2) or rvalue
+  // (`Yield::rvalue`, /5.3.2).
+  enum class Yield : u8 { lvalue, rvalue };
+  std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_, bool direct = false,
+                                                    Yield yield = Yield::lvalue);
   // The call of the conversion function `choice` selects on object `e`, converted to `to`.
   Ex call_conversion(Ex e, const ConversionChoice& choice, QualType to, u32 at_) {
     if (choice.ambiguous_lookup) {
