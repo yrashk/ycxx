@@ -648,9 +648,14 @@ struct OpenMpTask {
   EntityId submit;
 };
 
+struct OpenMpTaskReductionItem {
+  u32 local = OpenMpLoop::no_reduction;
+  EntityId global = EntityId::none;
+};
+
 struct OpenMpTaskReductionBody {
   Child body;
-  u32 local;
+  OpenMpTaskReductionItem item;
   EntityId find;
   EntityId bind;
 };
@@ -690,7 +695,7 @@ struct OpenMpTaskgroup {
   Child body;
   EntityId enter;
   EntityId leave;
-  u32 reduction = OpenMpLoop::no_reduction;
+  OpenMpTaskReductionItem reduction;
 };
 
 // The outlined definition reuses the enclosing part's local indices and source offsets.

@@ -2494,6 +2494,19 @@ class Gen {
     return pure(ir::Op::ptr_cast, pointer, {value}, {word(ty(pointer))});
   }
 
+  Place global_place(ast::EntityId entity, ast::QualType type) {
+    if (openmp_reduction_global_ && openmp_reduction_global_->first == entity)
+      return openmp_reduction_global_->second;
+    return {pure(ir::Op::global, facts_.pointer_to(type), {}, {word(entity)}), type};
+  }
+
+  Place openmp_task_reduction_original(At a, ast::OpenMpTaskReductionItem item) {
+    if (item.global != ast::EntityId::none) return global_place(item.global, facts_.int_type());
+    const auto original = slots_[item.local];
+    if (!original) unsupported(a, "an OpenMP task reduction without original storage");
+    return *original;
+  }
+
   ValueId openmp_environment(At a, std::span<const std::uint32_t> captures, std::optional<Place> controls = std::nullopt,
                              std::span<const std::uint32_t> firstprivate = {}) {
     const auto opaque = facts_.void_pointer_type();
@@ -2671,9 +2684,8 @@ class Gen {
       }
     }
     if (reduction) {
-      const auto original = slots_[reduction->local];
-      if (!original) unsupported(a, "an OpenMP task reduction without original storage");
-      const ValueId argument[] = {original->ptr};
+      const auto original = openmp_task_reduction_original(a, reduction->item);
+      const ValueId argument[] = {original.ptr};
       const auto sum = *call_fn(reduction->find, facts_.pointer_to(facts_.int_type()), argument);
       store(openmp_task_slot(environment, i, opaque), openmp_pointer(sum, opaque_pointee));
     }
@@ -3206,10 +3218,10 @@ class Gen {
     const auto group = get<ast::OpenMpTaskgroup>(a);
     const auto opaque = facts_.void_pointer_type();
     const auto handle = [&] {
-      if (group.reduction == ast::OpenMpLoop::no_reduction) return *call_fn(group.enter, opaque, {});
-      const auto original = slots_[group.reduction];
-      if (!original) unsupported(a, "an OpenMP taskgroup reduction without original storage");
-      const ValueId argument[] = {original->ptr};
+      if (group.reduction.local == ast::OpenMpLoop::no_reduction && group.reduction.global == ast::EntityId::none)
+        return *call_fn(group.enter, opaque, {});
+      const auto original = openmp_task_reduction_original(a, group.reduction);
+      const ValueId argument[] = {original.ptr};
       return *call_fn(group.enter, opaque, argument);
     }();
     substmt(child(a, group.body));
@@ -3282,7 +3294,13 @@ class Gen {
       }
       std::optional<Place> partial, accumulator;
       if (reduction) {
-        partial = openmp_scalar_slot(reduction->local, integer);
+        if (reduction->item.global != ast::EntityId::none) {
+          partial = begin_object(integer, ir::Init::zero);
+          start_lifetime(*partial);
+          openmp_reduction_global_.emplace(reduction->item.global, *partial);
+        } else {
+          partial = openmp_scalar_slot(reduction->item.local, integer);
+        }
         accumulator = openmp_capture(environment, index + static_cast<std::uint32_t>(lastprivate.size()), integer);
         const ValueId arguments[] = {partial->ptr, accumulator->ptr};
         call_fn(reduction->bind, integer, arguments, ImplicitObject::none, true);
@@ -3308,6 +3326,7 @@ class Gen {
         stateful(ir::Op::atomic__rmw, result, values, update, access_flags(accumulator->type));
       }
       if (live_) ret_(int_constant(integer, 0));
+      openmp_reduction_global_.reset();
       return;
     }
     if (is<ast::OpenMpParallel>(region)) {
@@ -5776,7 +5795,7 @@ class Gen {
       // A function designator's address is the function's ([conv.func], [expr.unary.op]).
       if (cls(t) == TypeClass::function) return {pure(ir::Op::func_addr, ptr, {}, {word(d.entity)}), t};
       // A namespace-scope variable: its address is a constant of the entity ([basic.stc.static]).
-      return {pure(ir::Op::global, ptr, {}, {word(d.entity)}), t};
+      return global_place(d.entity, t);
     }
     if (is<ast::Literal>(a)) {
       // A string literal names a static array object ([lex.string]).
@@ -5935,6 +5954,7 @@ class Gen {
   std::map<ast::NameId, LabelInfo> labels_;
   std::vector<PendingGoto> gotos_;                 // before their labels
   std::vector<std::optional<Place>> slots_;  // by local index
+  std::optional<std::pair<ast::EntityId, Place>> openmp_reduction_global_;
   const std::set<uint32_t>* planned_bypasses_;
   ConstantByteCapture* capture_;
   std::set<uint32_t> bypassed_locals_;       // discovered from scope transitions during first emission

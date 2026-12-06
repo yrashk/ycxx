@@ -4359,3 +4359,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   descendant may name an ancestor's reduction copy. Resolve the target when
   the task is generated and retain the group through descendant completion.
   - Learned on #2920.
+
+- **File-scope task reduction items have both original and private addresses.**
+  Resolve direct access in the participating body to its private address. A
+  separate helper naming the object uses its namespace-scope address and the
+  runtime finds the enclosing reduction. Test the lifetime of helper-generated
+  children at the implicit taskgroup.
+  - Learned on #2922.

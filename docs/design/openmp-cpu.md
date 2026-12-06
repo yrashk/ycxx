@@ -688,6 +688,11 @@ adds the sum to the original. Bounds and task conditions still see the
 encounterer's binding. The standard leaves the number of copies unspecified.
 [Task reduction](https://www.openmp.org/spec-html/6.1/openmpse49.html) · [In reduction](https://www.openmp.org/spec-html/6.1/openmpse50.html)
 
+A participating worker redirects direct reads, writes, and address-taking for a
+listed mutable namespace-scope `int` to its private value. A helper that directly
+names the namespace-scope object still supplies its original address, which
+resolves through the active taskgroup chain.
+
 ### Rectangular collapse
 
 A parallel-bound generic loop with `collapse(1)` uses the one-dimensional loop path.

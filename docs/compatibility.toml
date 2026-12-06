@@ -4374,3 +4374,17 @@ clang = "When an opening parenthesis follows nogroup, warn and ignore the rest o
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns about extra tokens after nogroup. When these tokens begin with a parenthesis, it discards them and every subsequent tested clause."
 limits = "Extra parenthesized tokens after nogroup on a hosted taskloop."
 evidence = ["tests/own/openmp/taskloop-nogroup-extra-spec.reject.cpp", "tests/own/openmp/taskloop-nogroup-extra-gcc.reject.cpp", "tests/own/openmp/taskloop-nogroup-extra-clang.accept.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-global-reduction-helper-descendants"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §8.12 and §20.2, https://www.openmp.org/spec-html/6.1/openmpse50.html, #2922"
+prior = "Task reductions accepted automatic locals and references to their storage."
+spec = "A task generated in a helper can participate using the namespace-scope storage identity. The implicit taskgroup joins its completion."
+gcc = "Use the same taskgroup and storage semantics as spec mode."
+gcc_observed = "GCC 16.2 passes the published dynamic enclosure case and the independent helper with taskwait at worker caps 1, 2, and 8. Its runtime segfaults on the separate helper without taskwait in the tested initial-thread taskloop."
+clang = "Use the same taskgroup and storage semantics as spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 passes the published case and both independent helpers at all three worker caps."
+limits = "One namespace-scope int under taskgroup task_reduction or the implicit group of taskloop reduction."
+evidence = ["tests/own/openmp/taskgroup-reduction-global.run.cpp", "tests/own/openmp/taskgroup-reduction-global-descendant.run.cpp"]
