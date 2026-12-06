@@ -852,6 +852,7 @@ Ex Parser::openmp_sections_body(u32 begin, bool nowait) {
   }
   bump();
   const auto mode = s_->compatibility();
+  s_->push_scope();
   const auto is_section = [&] {
     if (!is(Tk::omp_directive)) return false;
     const auto& operands = r_->openmp_directives[tok().payload];
@@ -867,7 +868,10 @@ Ex Parser::openmp_sections_body(u32 begin, bool nowait) {
       bump();
     }
     const auto first = pos();
-    s_->push_scope();
+    // Clang keeps a leading unmarked type declaration in the enclosing compound's scope.
+    const bool enclosing_type_scope = mode == ast::Compatibility::clang && !marked &&
+                                      (is(Tk::kw_using) || is(Tk::kw_typedef));
+    if (!enclosing_type_scope) s_->push_scope();
     std::vector<ast::Child> statements;
     bool parsed_statement = false;
     while (!is(Tk::r_brace) && !at_end() && !is_section()) {
@@ -879,7 +883,7 @@ Ex Parser::openmp_sections_body(u32 begin, bool nowait) {
       if (pos() == before) bump();
       parsed_statement = true;
     }
-    s_->pop_scope();
+    if (!enclosing_type_scope) s_->pop_scope();
     if (!parsed_statement && mode != ast::Compatibility::spec) s_->diag(marker, Diag::openmp_section_empty);
     auto& builder = s_->builder();
     const auto sequence = s_->node(ast::Compound{builder.list(statements)}, first, pos());
@@ -888,6 +892,7 @@ Ex Parser::openmp_sections_body(u32 begin, bool nowait) {
     sequences.push_back({builder.adopt(root), first - begin});
   }
   expect(Tk::r_brace);
+  s_->pop_scope();
   const auto rank = openmp_runtime_entity("omp_get_thread_num", sema::Builtin::int_);
   const auto threads = openmp_runtime_entity("omp_get_num_threads", sema::Builtin::int_);
   const auto barrier = nowait ? EntityId::none : openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);

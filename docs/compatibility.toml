@@ -4067,5 +4067,19 @@ gcc = "Accept multiple unbraced statements in a sequence. Require at least one s
 gcc_observed = "GCC 16.2 compiles multiple unbraced statements in a section. It rejects empty sections and a marker followed by another marker or the ending brace."
 clang = "Require a single statement per sequence and accept an empty outer compound."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 rejects the second of multiple unbraced statements and a marked empty section. It accepts an empty outer compound."
-limits = "Standalone and combined host sections with ordinary structured block sequences and separate section-local declaration scopes."
+limits = "Standalone and combined host sections with ordinary structured block sequences. Leading unmarked type-alias scope has a separate entry."
 evidence = ["tests/own/openmp/sections-unbraced-spec.run.cpp", "tests/own/openmp/sections-unbraced-gcc.run.cpp", "tests/own/openmp/sections-unbraced-clang.reject.cpp", "tests/own/openmp/sections-empty-spec.run.cpp", "tests/own/openmp/sections-empty-gcc.reject.cpp", "tests/own/openmp/sections-empty-clang.accept.cpp", "tests/own/openmp/sections-empty-marked-gcc.reject.cpp", "tests/own/openmp/sections-empty-marked-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-sections-leading-type-alias-scope"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §19.3 and §19.3.1, https://www.openmp.org/spec-html/6.1/openmpse115.html, #2880"
+prior = "Host sections were unsupported."
+spec = "Parse a type alias declared in each sequence within that sequence's scope."
+gcc = "Keep each tested type alias local to its sequence."
+gcc_observed = "GCC 16.2 rejects uses in later sequences of aliases declared with using or typedef in the first marked or unmarked sequence."
+clang = "Keep a leading unmarked using or typedef declaration visible in the enclosing sections compound. Scope explicit marked sequences independently."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts the uses of unmarked leading aliases and rejects the marked forms. It executes the tested using and typedef witnesses at worker caps 1, 2, and 8."
+limits = "Unmarked leading using and typedef declarations in standalone or combined sections. Cross-sequence automatic object lifetimes are outside this extension."
+evidence = ["tests/own/openmp/sections-leading-alias-clang.run.cpp", "tests/own/openmp/sections-leading-alias-spec.reject.cpp", "tests/own/openmp/sections-leading-alias-gcc.reject.cpp", "tests/own/openmp/sections-marked-alias-clang.reject.cpp"]
