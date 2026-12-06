@@ -45,9 +45,9 @@ threads and also links with `-nostdlib++`.
    reduction copy and shared enclosing objects. Diagnose unsupported constructs or placement
    in the enabled mode, including recognized OpenMP attribute spellings, at the directive or
    clause. Check the structured-block restrictions, including early exits and jumps that escape
-   the region. Diagnose direct writes to the induction variable or loop bound. Require calls in
-   the slice to have a non-throwing exception specification and reject bodies requiring exception
-   or nontrivial lifetime handling.
+   the region. Diagnose direct writes to the induction variable or loop bound. Direct calls to
+   ordinary free functions use the native function ABI. Structured bodies that require exception
+   handling or nontrivial lifetime handling remain part of the host conformance work in #2723.
    [Canonical loop form](https://www.openmp.org/spec-html/6.1/openmpsu48.html) ·
    [Compound names and clauses](https://www.openmp.org/spec-html/6.1/openmpse158.html) ·
    [Clause association](https://www.openmp.org/spec-html/6.1/openmpse159.html)
@@ -227,6 +227,15 @@ entry point and combines one private integer per participant.
 statements as the associated body of standalone `parallel`. The C++ substatement parser supplies
 the implicit scope. The resulting statement uses the existing OpenMP capture walk and outlining
 path. Validation still checks that control flow cannot branch into or out of the structured block.
+[Structured blocks](https://www.openmp.org/spec-html/6.1/openmpse32.html)
+
+## Direct function calls
+
+[#2757](https://github.com/yrashk/ycxx/issues/2757) accepts direct calls to supported free
+functions whose declarations omit `noexcept`. The worker makes an ordinary native call,
+including to symbols defined in another translation unit. A call must honor the OpenMP
+structured block restrictions on entry and exit. The compiler still validates the worker's
+local objects and control flow using the existing structured block walk.
 [Structured blocks](https://www.openmp.org/spec-html/6.1/openmpse32.html)
 
 ## Acceptance

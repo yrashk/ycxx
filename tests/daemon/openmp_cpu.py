@@ -460,6 +460,22 @@ int main() {
 }
 '''
 
+ORDINARY_CALL_SOURCE = '''\
+#include <omp.h>
+
+int adjust_for_rank(int rank);
+
+int main() {
+    int results[2] = {-1, -1};
+#pragma omp parallel num_threads(2)
+    {
+        int rank = omp_get_thread_num();
+        results[rank] = adjust_for_rank(rank);
+    }
+    return results[0] != 9 || results[1] != 10;
+}
+'''
+
 
 def build(world, env, *args):
     result = world.cxx([*HOSTED, *args], world.scope, env, timeout=60)
@@ -724,6 +740,22 @@ def check_schedule_edit(world):
     assert output.read_bytes() == edited, 'the schedule edit produced different warm and cold executables'
 
 
+def check_ordinary_call_link(world):
+    (world.scope / 'ordinary-callee.cpp').write_text('int adjust_for_rank(int rank) { return rank + 9; }\n')
+    (world.scope / 'ordinary-caller.cpp').write_text(ORDINARY_CALL_SOURCE)
+    build(world, world.cold, '-c', 'ordinary-callee.cpp', '-o', 'ordinary-callee.o')
+    for env, mode in ((world.cold, 'cold'), (world.daemon, 'resident')):
+        obj = f'ordinary-caller-{mode}.o'
+        output = f'ordinary-call-{mode}'
+        build(world, env, OPENMP, '-c', 'ordinary-caller.cpp', '-o', obj)
+        build(world, env, OPENMP, obj, 'ordinary-callee.o', '-o', output)
+        run_program(world, output, 1, 0)
+    cold_object = (world.scope / 'ordinary-caller-cold.o').read_bytes()
+    cold_program = (world.scope / 'ordinary-call-cold').read_bytes()
+    assert cold_object == (world.scope / 'ordinary-caller-resident.o').read_bytes()
+    assert cold_program == (world.scope / 'ordinary-call-resident').read_bytes()
+
+
 def main(ycxx, host):
     # PARITY: #2723. The first OpenMP CPU slice runs on hosted x86-64 Linux.
     if not NATIVE_LINUX:
@@ -741,6 +773,7 @@ def main(ycxx, host):
         check_barrier_edit(world)
         check_data_clause_edit(world)
         check_schedule_edit(world)
+        check_ordinary_call_link(world)
         check_diagnostic_range(world)
         world.same_daemon('OpenMP macro edit and diagnostics', pid)
     finally:
