@@ -3675,6 +3675,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Verify the owning Link event and the report shown to the caller for each path.
   - Learned on #2774.
 
+- **Two nested teams can make sequential tests miss contention-group overcommit.** Either team
+  can legally reserve the remaining workers first. Hold both primary threads at a rendezvous
+  and compare the unordered team sizes. A second round with two initial pthreads checks that
+  the first reservation was released and that the groups have independent budgets.
+  - Learned on #2747.
+
 - **A class constraint diagnostic spans the use and the declaration.** Both locations can move
   while the editor keeps its buffers open.
   - Do: observe the moved ranges at the specific editor version. Check the complete report at
