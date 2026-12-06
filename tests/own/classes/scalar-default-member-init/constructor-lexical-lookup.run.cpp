@@ -1,3 +1,6 @@
+// CHECKS: record-ordinary record-qualified record-associated record-incomplete record-enclosing
+// CHECKS: record-constant record-body
+#include "../../coverage-checks.h"
 // [class.mem.general], [basic.lookup.unqual], [basic.lookup.qual], [basic.lookup.argdep]
 namespace Earlier {
 struct Arg {};
@@ -44,8 +47,23 @@ Arg argument;
 
 Settings::Record::Record() noexcept { body = pick(0); }
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   Settings::Record record;
-  return record.ordinary != 1 || record.qualified != 2 || record.associated != 3 || record.incomplete != 4 ||
-         record.enclosing != 5 || record.constant != 6 || record.body != 7;
+  checks.fail_if("record-ordinary", bool(record.ordinary != 1));
+  checks.fail_if("record-qualified", bool(record.qualified != 2));
+  checks.fail_if("record-associated", bool(record.associated != 3));
+  checks.fail_if("record-incomplete", bool(record.incomplete != 4));
+  checks.fail_if("record-enclosing", bool(record.enclosing != 5));
+  checks.fail_if("record-constant", bool(record.constant != 6));
+  checks.fail_if("record-body", bool(record.body != 7));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

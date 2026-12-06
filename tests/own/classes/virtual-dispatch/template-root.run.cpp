@@ -1,3 +1,5 @@
+// CHECKS: b-f p-f i-get r-get sizeof-b
+#include "../../coverage-checks.h"
 // #1153 [class.virtual], [temp.inst]: a class template that declares virtual functions.
 // EXIT: 0
 
@@ -36,20 +38,31 @@ protected:
   virtual int f() { return 1; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   sb<char> s;
   D d;
   B<int>& b = d;
-  if (b.f() != 2) return 1;
+  checks.fail_if("b-f", (b.f() != 2) ? true : false);
   B<long> plain;
   B<long>* p = &plain;
-  if (p->f() != 1L) return 2;
+  checks.fail_if("p-f", (p->f() != 1L) ? true : false);
   Buffer<int> i;
   i.set(40);
-  if (i.get() != 40 || i.through_this() != 40) return 3;
+  checks.fail_if("i-get", (i.get() != 40 || i.through_this() != 40) ? true : false);
   Upper u;
   u.set('x');
   Buffer<char>& r = u;
-  if (r.get() != 'X' || r.through_this() != 70) return 4;
-  return sizeof(B<char>) == sizeof(void*) && sizeof(sb<char>) == sizeof(void*) ? 0 : 5;
+  checks.fail_if("r-get", (r.get() != 'X' || r.through_this() != 70) ? true : false);
+  const int final_status = sizeof(B<char>) == sizeof(void*) && sizeof(sb<char>) == sizeof(void*) ? 0 : 5;
+  checks.check("sizeof-b", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

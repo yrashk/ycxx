@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: initialization-order main-entry reverse-destruction-order
 // ι (#94), spec-only: namespace-scope objects are destroyed after main returns, in the reverse
 // order of the completion of their constructors ([basic.start.term], [basic.start.main]); an object
 // assigned to in main is destroyed with its new state.

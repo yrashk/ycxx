@@ -1,24 +1,36 @@
+// CHECKS: int-identity char-identity char-return-type long-return-type pointer-parameter
+// CHECKS: pointer-return-type int-array-bound char-array-bound
+#include "../coverage-checks.h"
 // θ step 3 (#281), spec-only: a lambda with a template-parameter-list has a function call operator
 // template with those template parameters; T is deduced from each call's argument
 // ([expr.prim.lambda.general], [expr.prim.lambda.closure], [temp.deduct.call]).
 template<class A, class B> struct same { static constexpr bool value = false; };
 template<class A> struct same<A, A> { static constexpr bool value = true; };
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+int exercise(Coverage& checks) {
   auto id = []<class T>(T x) { return x; };
-  if (id(5) != 5) return 1;
-  if (id('q') != 'q') return 2;
-  if (!same<decltype(id('q')), char>::value) return 3;
-  if (!same<decltype(id(5L)), long>::value) return 4;
+  checks.check("int-identity", !(id(5) != 5));
+  checks.check("char-identity", !(id('q') != 'q'));
+  checks.check("char-return-type", !(!same<decltype(id('q')), char>::value));
+  checks.check("long-return-type", !(!same<decltype(id(5L)), long>::value));
   auto ptr = []<typename T>(T* p) { return *p; };
   int i = 11;
   char c = 'x';
-  if (ptr(&i) != 11 || ptr(&c) != 'x') return 5;
-  if (!same<decltype(ptr(&c)), char>::value) return 6;
+  checks.check("pointer-parameter", !(ptr(&i) != 11 || ptr(&c) != 'x'));
+  checks.check("pointer-return-type", !(!same<decltype(ptr(&c)), char>::value));
   auto size = []<class T, int N>(T (&a)[N]) { return N * 100 + static_cast<int>(sizeof(T)); };
   int a3[3] = {};
   char a5[5] = {};
-  if (size(a3) != 300 + static_cast<int>(sizeof(int))) return 7;
-  if (size(a5) != 501) return 8;
+  checks.check("int-array-bound", !(size(a3) != 300 + static_cast<int>(sizeof(int))));
+  checks.check("char-array-bound", !(size(a5) != 501));
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

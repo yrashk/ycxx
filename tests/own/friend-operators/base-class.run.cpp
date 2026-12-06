@@ -1,3 +1,5 @@
+// CHECKS: l-result l-value r-value l-v l-value-1009 l-value-9 b-result int-m b-mid
+#include "../coverage-checks.h"
 // #1178, [basic.lookup.argdep]/3: a class's direct and indirect bases are associated with it, so
 // a base's hidden friends apply to a derived operand.
 // EXIT: 0
@@ -24,19 +26,30 @@ struct Derived : a::Base {
 struct Leaf : Derived {};
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
     b::Leaf l;
-    if (~l != 11) return 1;
-    if (!l) return 2;
+    checks.fail_if("l-result", (~l != 11) ? true : false);
+    checks.fail_if("l-value", (!l) ? true : false);
     a::Base& r = ++l;
-    if (&r != &l || l.v != 2) return 3;
+    checks.fail_if("r-value", (&r != &l || l.v != 2) ? true : false);
     (l += 3) += 4;
-    if (l.v != 9) return 4;
-    if (+l != 1009) return 5;
-    if ((l &= l) != 9) return 6;
-    if (~b::Leaf{} != 11) return 7;
+    checks.fail_if("l-v", (l.v != 9) ? true : false);
+    checks.fail_if("l-value-1009", (+l != 1009) ? true : false);
+    checks.fail_if("l-value-9", ((l &= l) != 9) ? true : false);
+    checks.fail_if("b-result", (~b::Leaf{} != 11) ? true : false);
     b::Leaf::Bits m = b::Leaf::Bits::x;
     m |= b::Derived::Bits::y;
-    if (int(m) != 3) return 8;
-    return b::Mid{}.through() == 22 ? 0 : 9;
+    checks.fail_if("int-m", (int(m) != 3) ? true : false);
+    const int final_status = b::Mid{}.through() == 22 ? 0 : 9;
+    checks.check("b-mid", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

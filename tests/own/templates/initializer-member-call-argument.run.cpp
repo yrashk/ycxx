@@ -1,3 +1,5 @@
+// CHECKS: s j-result
+#include "../coverage-checks.h"
 // A value-dependent template argument that has no dependent form of its own, such as a member
 // call `value<T>.stop_possible()`, in an initializer each specialization reads again: a variable
 // template's, a static member template's and a class template's static data member's, lambdas
@@ -31,8 +33,17 @@ static_assert(S<N>::u == 2 && S<Y>::u == 4);
 static_assert(!all<N, N> && all<N, Y> && !all<>);
 static_assert(lambda<N> == 3 && lambda<Y> == 5);
 
-int main() {
-  if (S<N>::t != 4 || S<Y>::t != 6) return 1;
-  if (!j<N> || j<Y>) return 2;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("s", (S<N>::t != 4 || S<Y>::t != 6) ? true : false);
+  checks.fail_if("j-result", (!j<N> || j<Y>) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

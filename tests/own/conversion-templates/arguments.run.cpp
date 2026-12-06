@@ -1,3 +1,5 @@
+// CHECKS: take pick scalar
+#include "../coverage-checks.h"
 // #340 item 3: a conversion function template makes a function viable through a user-defined
 // conversion sequence ([over.best.ics]/2, [over.ics.user]), and an exact match beats it
 // ([over.ics.rank]/2).
@@ -13,8 +15,20 @@ int scalar(double d) { return int(d); }
 struct S {
   template <class T> operator T() const { return T(9); }
 };
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   R<int> a{4};
   S s;
-  return take(a) == 5 && pick(a) == 1 && scalar(s) == 9 ? 0 : 1;
+  checks.check("take", bool(take(a) == 5));
+  checks.check("pick", bool(pick(a) == 1));
+  checks.check("scalar", bool(scalar(s) == 9));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

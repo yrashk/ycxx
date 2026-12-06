@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: member-initialization-order main-entry member-destruction-order
 // ι (#94), spec-only: static data members defined out of class with a dynamic initializer
 // (`int C::m = f();`) are initialized before main, in the order of their definitions among the
 // other namespace-scope variables of the translation unit, and a class-type one is destroyed in

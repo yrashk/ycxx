@@ -1,3 +1,5 @@
+// CHECKS: a-at read-const a-which ca-which ca-at b-put-1 b-put-2
+#include "../coverage-checks.h"
 // ζ c2 (#88): member functions of a class template overloaded on the object's const
 // qualification: at(i) returns T& on a modifiable object and const T& on a const one, chosen by
 // the implicit object parameter; also an overload on the parameter's type T versus char, which
@@ -22,17 +24,26 @@ struct Box {
 
 int read_const(const Arr<int, 2>& a) { return a.at(1); }
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   Arr<int, 2> a{{1, 2}};
   a.at(0) = 5;
-  if (a.at(0) != 5) return 1;
-  if (read_const(a) != 2) return 2;
-  if (a.which() != 1) return 3;
+  checks.fail_if("a-at", (a.at(0) != 5) ? true : false);
+  checks.fail_if("read-const", (read_const(a) != 2) ? true : false);
+  checks.fail_if("a-which", (a.which() != 1) ? true : false);
   const Arr<int, 2>& ca = a;
-  if (ca.which() != 2) return 4;
-  if (&ca.at(1) != &a.data[1]) return 5;
+  checks.fail_if("ca-which", (ca.which() != 2) ? true : false);
+  checks.fail_if("ca-at", (&ca.at(1) != &a.data[1]) ? true : false);
   Box<long> b{0L};
-  if (b.put(3L) != 1) return 6;
-  if (b.put('c') != 2) return 7;
+  checks.fail_if("b-put-1", (b.put(3L) != 1) ? true : false);
+  checks.fail_if("b-put-2", (b.put('c') != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,6 @@
+// CHECKS: f-result f-value-2 f-value-2-2 f-value-2-3 f-value-1 m-result-1 m-result-1-2 m-value-1
+// CHECKS: m-value-2 m-value-1-2 d d2 inside
+#include "../coverage-checks.h"
 // #1178, [over.match.oper], [over.match.best]: overload resolution between a member operator
 // and a hidden friend; either may be strictly better.
 // EXIT: 0
@@ -49,25 +52,36 @@ struct Inside {
     int use2(Base2& b) const { return b ^= 1; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<13>;
+
+static int exercise(Coverage& checks) {
     FriendBetter f;
     const FriendBetter& cf = f;
-    if (~f != 2 || ~cf != 1 || ~FriendBetter{} != 1) return 1;
-    if (++f != 2 || ++cf != 1) return 2;
-    if ((f += 1) != 2 || (f += 1L) != 1) return 3;
-    if ((f *= f) != 2 || (FriendBetter{} *= f) != 1) return 4;
-    if (!f != 1 || !FriendBetter{} != 2) return 5;
+    checks.fail_if("f-result", (~f != 2 || ~cf != 1 || ~FriendBetter{} != 1) ? true : false);
+    checks.fail_if("f-value-2", (++f != 2 || ++cf != 1) ? true : false);
+    checks.fail_if("f-value-2-2", ((f += 1) != 2 || (f += 1L) != 1) ? true : false);
+    checks.fail_if("f-value-2-3", ((f *= f) != 2 || (FriendBetter{} *= f) != 1) ? true : false);
+    checks.fail_if("f-value-1", (!f != 1 || !FriendBetter{} != 2) ? true : false);
     MemberBetter m;
     const MemberBetter c{};
-    if (~m != 1 || ~c != 2 || ~MemberBetter{} != 1) return 6;
-    if (--m != 1 || --c != 2) return 7;
-    if ((m -= 1) != 1 || (m -= 1.0) != 2) return 8;
-    if (*m != 2 || *MemberBetter{} != 1) return 9;
-    if ((m &= m) != 1 || (m &= 2) != 2) return 10;
+    checks.fail_if("m-result-1", (~m != 1 || ~c != 2 || ~MemberBetter{} != 1) ? true : false);
+    checks.fail_if("m-result-1-2", (--m != 1 || --c != 2) ? true : false);
+    checks.fail_if("m-value-1", ((m -= 1) != 1 || (m -= 1.0) != 2) ? true : false);
+    checks.fail_if("m-value-2", (*m != 2 || *MemberBetter{} != 1) ? true : false);
+    checks.fail_if("m-value-1-2", ((m &= m) != 1 || (m &= 2) != 2) ? true : false);
     Derived d;
-    if (+d != 2 || (d |= 1) != 2) return 11;
+    checks.fail_if("d", (+d != 2 || (d |= 1) != 2) ? true : false);
     Derived2 d2;
-    if (!d2 != 1 || (d2 ^= 1) != 1) return 12;
+    checks.fail_if("d2", (!d2 != 1 || (d2 ^= 1) != 1) ? true : false);
     Base2 b2;
-    return Inside().use(b2) == 2 && Inside().use2(b2) == 2 ? 0 : 13;
+    const int final_status = Inside().use(b2) == 2 && Inside().use2(b2) == 2 ? 0 : 13;
+    checks.check("inside", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

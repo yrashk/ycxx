@@ -1,3 +1,5 @@
+// CHECKS: wf-n-v wf-n-get-81 wf-n-get-43 multi-m-d-get multi-m-d-tmpl ot-n-get
+#include "../coverage-checks.h"
 // Runtime verification of nested-class complete-class default arguments ([class.mem.general]/8,
 // [dcl.fct.default]): ordinary, by-value deferred field, multi-level nesting, constructors,
 // member templates, and class template with by-value nested field.
@@ -42,17 +44,26 @@ struct OuterT {
   static constexpr int later = 200;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   WithField wf;
-  if (wf.n.v != 40) return 1;
-  if (wf.n.get() != 81) return 2;
-  if (wf.n.get(3) != 43) return 3;
+  checks.fail_if("wf-n-v", (wf.n.v != 40) ? true : false);
+  checks.fail_if("wf-n-get-81", (wf.n.get() != 81) ? true : false);
+  checks.fail_if("wf-n-get-43", (wf.n.get(3) != 43) ? true : false);
 
   Multi multi;
-  if (multi.m.d.get() != 105) return 4;
-  if (multi.m.d.tmpl<int>() != int(sizeof(int)) + 10) return 5;
+  checks.fail_if("multi-m-d-get", (multi.m.d.get() != 105) ? true : false);
+  checks.fail_if("multi-m-d-tmpl", (multi.m.d.tmpl<int>() != int(sizeof(int)) + 10) ? true : false);
 
   OuterT<int> ot;
-  if (ot.n.get() != 200 + int(sizeof(int))) return 6;
+  checks.fail_if("ot-n-get", (ot.n.get() != 200 + int(sizeof(int))) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

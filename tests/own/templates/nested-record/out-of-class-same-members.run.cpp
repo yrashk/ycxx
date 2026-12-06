@@ -1,3 +1,5 @@
+// CHECKS: in-peek out-flush nin-peek
+#include "../../coverage-checks.h"
 // #1892: two class templates' member classes of the same name, each defined outside its class
 // (`template <…> class O<…>::I { … };`, [temp.mem.class]), with members declared alike, as
 // basic_istream's and basic_ostream's sentry are. Each definition's members are its own class's
@@ -60,9 +62,21 @@ template <class C> int n::In<C>::peek() {
   return ok ? 3 : -1;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   In<char, int> in;
   Out<char, int> out;
   n::In<char> nin;
-  return in.peek() == 10 && out.flush() == 20 && nin.peek() == 3 ? 0 : 1;
+  checks.check("in-peek", bool(in.peek() == 10));
+  checks.check("out-flush", bool(out.flush() == 20));
+  checks.check("nin-peek", bool(nin.peek() == 3));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

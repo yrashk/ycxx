@@ -1,3 +1,5 @@
+// CHECKS: a-f a-g d-f
+#include "../coverage-checks.h"
 // #2170: a non-template member's requires-clause is not instantiated with its class
 // ([temp.inst]/17). Its conjuncts are checked in order ([temp.constr.op]/2), so a mapping after an
 // unsatisfied conjunct, here `Seq<size_v<T>>` with `Size<T>` incomplete, is never instantiated.
@@ -26,13 +28,24 @@ template <class U> struct A {
   A(const A&) = default;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   A<int> a;
   A<long> b;
   A<int> c = a;
-  if (a.f() != 1 || b.f() != 2 || c.f() != 1) return 1;
+  checks.fail_if("a-f", (a.f() != 1 || b.f() != 2 || c.f() != 1) ? true : false);
   // WidePair<long> subsumes Wide<long>: the more constrained member is chosen.
-  if (a.g() != 5 || b.g() != 4) return 2;
+  checks.fail_if("a-g", (a.g() != 5 || b.g() != 4) ? true : false);
   A<long> d = b;
-  return d.f() == 2 ? 0 : 3;
+  const int final_status = d.f() == 2 ? 0 : 3;
+  checks.check("d-f", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

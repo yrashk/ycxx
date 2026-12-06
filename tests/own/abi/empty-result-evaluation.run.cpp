@@ -1,3 +1,5 @@
+// CHECKS: value trace
+#include "../coverage-checks.h"
 // EXIT: 0
 
 unsigned long trace = 0;
@@ -20,12 +22,22 @@ Empty make(int a, int b, int c, int d, int e, int f, int g) {
   return {};
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Empty value = make(first_argument(), 22, 33, 44, 55, 66, 77);
   const Empty& bound = make(first_argument(), 22, 33, 44, 55, 66, 77);
   make(first_argument(), 22, 33, 44, 55, 66, 77);
 
-  if (&value == &bound)
-    return 1;
-  return trace == 123123123UL ? 0 : 2;
+  checks.fail_if("value", (&value == &bound) ? true : false);
+  const int final_status = trace == 123123123UL ? 0 : 2;
+  checks.check("trace", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

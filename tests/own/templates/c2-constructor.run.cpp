@@ -1,3 +1,5 @@
+// CHECKS: a-v b-v c-v d-v e-v f-at
+#include "../coverage-checks.h"
 // ζ c2 (#88): constructors of a class template, defined in the class with the injected-class-name
 // and outside it as Box<T>::Box, with mem-initializers of dependent type, overloaded on the
 // number of parameters, and a default constructor; locals are constructed directly
@@ -24,18 +26,27 @@ struct Filled {
   T at(int i) const { return data[i]; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   Box<int> a;
-  if (a.v != 0 || a.which != 1) return 1;
+  checks.fail_if("a-v", (a.v != 0 || a.which != 1) ? true : false);
   Box<int> b(5);
-  if (b.v != 5 || b.which != 2) return 2;
+  checks.fail_if("b-v", (b.v != 5 || b.which != 2) ? true : false);
   Box<int> c(2, 3);
-  if (c.v != 5 || c.which != 3) return 3;
+  checks.fail_if("c-v", (c.v != 5 || c.which != 3) ? true : false);
   Box<long> d{7L};
-  if (d.v != 7L || d.which != 2) return 4;
+  checks.fail_if("d-v", (d.v != 7L || d.which != 2) ? true : false);
   Box<char> e('a', 1);
-  if (e.v != 'b' || e.which != 3) return 5;
+  checks.fail_if("e-v", (e.v != 'b' || e.which != 3) ? true : false);
   Filled<int, 4> f(6);
-  if (f.at(0) != 6 || f.at(3) != 6) return 6;
+  checks.fail_if("f-at", (f.at(0) != 6 || f.at(3) != 6) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

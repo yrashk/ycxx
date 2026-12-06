@@ -1,3 +1,5 @@
+// CHECKS: three-way-less v-n m n-result
+#include "../coverage-checks.h"
 // #1178, from the review: [over.match.best], [over.match.oper], [temp.dep.candidate].
 // EXIT: 0
 // A reversed candidate is ranked with the direct one when the operands are dependent expressions.
@@ -39,16 +41,27 @@ struct N {
   template <class T> friend int operator~(T&) { return 2; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   three_way::A a{1};
   three_way::F f{1};
   int i = 1;
-  if (!three_way::less(&a, &i) || !three_way::less(&f, &i)) return 1;
+  checks.fail_if("three-way-less", (!three_way::less(&a, &i) || !three_way::less(&f, &i)) ? true : false);
   V v;
   v += 2;
   ++v;
-  if (v.n != 3 || !v != true || -V{} != 5) return 2;
-  if (!M{} != true) return 3;
+  checks.fail_if("v-n", (v.n != 3 || !v != true || -V{} != 5) ? true : false);
+  checks.fail_if("m", (!M{} != true) ? true : false);
   N n;
-  return ~n == 2 ? 0 : 4;
+  const int final_status = ~n == 2 ? 0 : 4;
+  checks.check("n-result", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

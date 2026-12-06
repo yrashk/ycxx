@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: ordinary-promise-alignment*5 over-aligned-promise-offsets*3
 // __builtin_coro_promise moves between a frame and its promise by the frame header's size (two
 // pointers) rounded up to the promise's alignment, and back ([coroutine.handle.promise], #318).
 // STDOUT: align 1: 16 back 1

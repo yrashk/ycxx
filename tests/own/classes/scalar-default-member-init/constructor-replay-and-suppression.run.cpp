@@ -1,3 +1,5 @@
+// CHECKS: trace-123 trace-143
+#include "../../coverage-checks.h"
 int trace;
 int mark(int event, int value) {
   trace = trace * 10 + event;
@@ -14,10 +16,20 @@ struct Settings {
       : summary(mark(3, earlier + limit)), limit(mark(4, replacement)), earlier(mark(1, 7)) {}
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Settings omitted;
-  if (trace != 123 || omitted.limit != 14 || omitted.summary != 21) return 1;
+  checks.fail_if("trace-123", (trace != 123 || omitted.limit != 14 || omitted.summary != 21) ? true : false);
   trace = 0;
   Settings overridden(41);
-  if (trace != 143 || overridden.limit != 41 || overridden.summary != 48) return 2;
+  checks.fail_if("trace-143", (trace != 143 || overridden.limit != 41 || overridden.summary != 48) ? true : false);
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,6 @@
+// CHECKS: kv-value-6 kv-value-7 constant-value outer templated ptr-operator m-slot-key through
+// CHECKS: destroyed
+#include "../coverage-checks.h"
 // #2150: `x->m` for a class object `x` is `(x.operator->())->m`, repeated while the result is a
 // class object ([over.ref], [expr.ref]/2). Data members, member function calls, conversion
 // functions and destructor calls all go through it.
@@ -63,25 +66,36 @@ template <class T> struct Map {
 
 template <class P> int through(const P& p) { return p->value; }
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
   KV kv{2, 5};
   Ptr ptr{&kv};
   ptr->value += 1;
-  if (kv.value != 6 || ptr->sum() != 8) return 1;
+  checks.fail_if("kv-value-6", (kv.value != 6 || ptr->sum() != 8) ? true : false);
   ptr->slot() = 7;
-  if (kv.value != 7) return 2;
+  checks.fail_if("kv-value-7", (kv.value != 7) ? true : false);
   const KV other{10, 20};
   const Ptr constant{&kv, &other};
-  if (constant->value != 20 || constant->sum() != 30) return 3;
-  if (Outer{&kv}->value != 7 || Outer{&kv}->sum() != 9) return 4;
-  if (Templated{&kv}->key != 2 || Derived{{&kv}}->value != 7) return 5;
-  if (ptr->operator long() != 200) return 6;
+  checks.fail_if("constant-value", (constant->value != 20 || constant->sum() != 30) ? true : false);
+  checks.fail_if("outer", (Outer{&kv}->value != 7 || Outer{&kv}->sum() != 9) ? true : false);
+  checks.fail_if("templated", (Templated{&kv}->key != 2 || Derived{{&kv}}->value != 7) ? true : false);
+  checks.fail_if("ptr-operator", (ptr->operator long() != 200) ? true : false);
   Map<KV> m;
   m[4] = 9;
-  if (m.slot.key != 4 || m.slot.value != 9) return 7;
-  if (through(Iter<KV>{&kv}) != 7 || through(Derived{{&kv}}) != 7) return 8;
+  checks.fail_if("m-slot-key", (m.slot.key != 4 || m.slot.value != 9) ? true : false);
+  checks.fail_if("through", (through(Iter<KV>{&kv}) != 7 || through(Derived{{&kv}}) != 7) ? true : false);
   KV* heap = new KV{1, 1};
   Ptr{heap}->~KV();
   ::operator delete(heap);
-  return destroyed == 1 ? 0 : 9;
+  const int final_status = destroyed == 1 ? 0 : 9;
+  checks.check("destroyed", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

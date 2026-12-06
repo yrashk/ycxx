@@ -1,3 +1,5 @@
+// CHECKS: times p-value twice-one zero-or-int
+#include "../coverage-checks.h"
 // ζ s3 (#88): variable templates: a constexpr initializer evaluated for each specialization,
 // default arguments, one variable template's initializer naming another, a specialization's
 // address, and a namespace's variable template named with a qualified template-id
@@ -26,10 +28,21 @@ static_assert(num::one<int> + num::one<long> == 2);
 
 long twice_one() { return num::one<long> + *&num::one<long>; }
 
-int main() {
-  if (times<int, 4> != 8) return 1;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("times", (times<int, 4> != 8) ? true : false);
   const int* p = &zero<int>;
-  if (*p != 0) return 2;
-  if (twice_one() != 2) return 3;
-  return zero_or_int<long> ? 0 : 4;
+  checks.fail_if("p-value", (*p != 0) ? true : false);
+  checks.fail_if("twice-one", (twice_one() != 2) ? true : false);
+  const int final_status = zero_or_int<long> ? 0 : 4;
+  checks.check("zero-or-int", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

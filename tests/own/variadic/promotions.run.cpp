@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: default-argument-promotions wide-integer-arguments
 // The default argument promotions ([expr.call]/12, [conv.prom]): bool, char, signed char,
 // unsigned char, short and unsigned short arguments matched by an ellipsis become int; wider ones
 // keep their type.

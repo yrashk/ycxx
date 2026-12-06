@@ -1,3 +1,5 @@
+// CHECKS: s-describe t-describe q-describe p-sides p-base-sides r-both t-both q-parent p-weight
+#include "../../coverage-checks.h"
 // #309 [class.virtual], [expr.call]: a virtual call through implicit `this` dispatches to the
 // final overrider; a qualified name (`Base::f()` with implicit `this`) suppresses virtual dispatch.
 // EXIT: 0
@@ -20,20 +22,29 @@ struct Square : Triangle {
   int parent() { return Triangle::sides(); }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+static int exercise(Coverage& checks) {
   Shape s;
   Triangle t;
   Square q;
-  if (s.describe() != 1) return 1;
-  if (t.describe() != 31) return 2;
-  if (q.describe() != 43) return 3;
+  checks.fail_if("s-describe", (s.describe() != 1) ? true : false);
+  checks.fail_if("t-describe", (t.describe() != 31) ? true : false);
+  checks.fail_if("q-describe", (q.describe() != 43) ? true : false);
   Shape* p = &q;
-  if (p->sides() != 4) return 4;
-  if (p->base_sides() != 0) return 6;
+  checks.fail_if("p-sides", (p->sides() != 4) ? true : false);
+  checks.fail_if("p-base-sides", (p->base_sides() != 0) ? true : false);
   Triangle& r = q;
-  if (r.both() != 4) return 8;
-  if (t.both() != 3) return 9;
-  if (q.parent() != 3) return 10;
-  if (p->weight() != 3) return 11;
+  checks.fail_if("r-both", (r.both() != 4) ? true : false);
+  checks.fail_if("t-both", (t.both() != 3) ? true : false);
+  checks.fail_if("q-parent", (q.parent() != 3) ? true : false);
+  checks.fail_if("p-weight", (p->weight() != 3) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

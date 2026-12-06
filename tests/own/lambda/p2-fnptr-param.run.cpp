@@ -1,3 +1,5 @@
+// CHECKS: apply-result fold-result-10 fold-result-24 a-0
+#include "../coverage-checks.h"
 // θ step 2 (#280), spec-only: a captureless lambda passed where a parameter of pointer-to-function type
 // is expected converts implicitly ([expr.prim.lambda.closure], [over.ics.user], [expr.call]).
 int apply(int (*f)(int), int x) { return f(x); }
@@ -10,12 +12,21 @@ void each(void (*f)(int&), int* a, int n) {
   for (int i = 0; i < n; ++i) f(a[i]);
 }
 
-int main() {
-  if (apply([](int v) { return v + 5; }, 1) != 6) return 1;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("apply-result", (apply([](int v) { return v + 5; }, 1) != 6) ? true : false);
   int a[4] = {1, 2, 3, 4};
-  if (fold([](int x, int y) { return x + y; }, a, 4) != 10) return 2;
-  if (fold([](int x, int y) { return x * y; }, a, 4) != 24) return 3;
+  checks.fail_if("fold-result-10", (fold([](int x, int y) { return x + y; }, a, 4) != 10) ? true : false);
+  checks.fail_if("fold-result-24", (fold([](int x, int y) { return x * y; }, a, 4) != 24) ? true : false);
   each([](int& r) { r = -r; }, a, 4);
-  if (a[0] != -1 || a[3] != -4) return 4;
+  checks.fail_if("a-0", (a[0] != -1 || a[3] != -4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
