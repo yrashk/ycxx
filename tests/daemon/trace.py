@@ -82,8 +82,9 @@ def worker_settings(ycxx):
 
 
 def json_trace_with_non_utf8_path(ycxx):
+    # PARITY: by design: Linux filesystems can preserve raw non-UTF-8 filename bytes.
     if sys.platform != 'linux':
-        return  # Exercise a filesystem that permits raw bytes in filenames.
+        return
     world = Env(ycxx)
     try:
         filename = os.fsdecode(b'source-\xff.cpp')
