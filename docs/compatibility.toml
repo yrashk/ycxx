@@ -3764,3 +3764,17 @@ clang = "Same as GCC."
 clang_observed = "Clang 23.1 with -fopenmp-version=61 diagnoses a repeated item across shared and private on parallel for."
 limits = "This support covers the experimental combined loop and automatic int private variables."
 evidence = ["tests/own/openmp/combined-private.run.cpp", "tests/own/openmp/combined-shared-private.run.cpp"]
+
+[[divergence]]
+id = "openmp-masked-worksharing-nesting"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.6 and Appendix C, https://www.openmp.org/spec-html/6.1/openmpap3.html, #2797"
+prior = "The masked directive was unsupported."
+spec = "Permit masked inside a worksharing loop. Masked selects threads and is not a team-executed construct."
+gcc = "Diagnose a masked region closely nested in a worksharing region."
+gcc_observed = "GCC 16.2 accepts both loop forms at syntax checking and rejects both during object compilation."
+clang = "Same as GCC."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 rejects both loop forms at syntax checking."
+limits = "The experimental host subset supports signed decimal int filters. Team-executed directives inside masked are unsupported."
+evidence = ["tests/own/openmp/masked.run.cpp", "tests/own/openmp/masked-worksharing.run.cpp"]
