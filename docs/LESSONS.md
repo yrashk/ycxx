@@ -1306,6 +1306,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   narrowing it, and clamp the chunk end before the body. A short loop with an `INT_MAX` chunk
   and several workers exercises the bound without a long-running test. Learned on #2746.
 
+- **A capability constraint can report which requested rights a token lacks.** Give the
+  missing-bit check a descriptive name, preserving the constrained overload and private issuance.
+  Check a partially authorized request and an empty request across portable compilers and YCXX.
+  - Learned on #2546.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
