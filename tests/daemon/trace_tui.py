@@ -472,14 +472,18 @@ def main(ycxx):
     def rejected_budget_visible(out):
         pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
         rows = [row.strip() for row in plain_lines(pane)]
+        headline = "budget-zero.cpp:3:16: error: the constraints of 'budget' are not satisfied"
+        note = 'runtime.hpp:8:59: note: this constraint evaluated to false'
+        budget_marker = '| ' + ' ' * 15 + '^~~~~~~~~~~~~~~'
+        constraint_marker = '| ' + ' ' * 58 + '^~~~~~~~~~~'
         return ('TuFront' in rows
-                and any('budget-zero.cpp:3:16:' in row and '\x1b[1;31m' in row for row in pane)
+                and any(headline in row and '\x1b[1;31m' in row for row in pane)
                 and any('3 | ycxx::effects::budget<Send, 0> quota;' == rows[i]
-                        and '\x1b[1;31m' in pane[i + 1] and '^~~~~~~~~~~~~~~' in rows[i + 1]
+                        and '\x1b[1;31m' in pane[i + 1] and budget_marker == rows[i + 1]
                         for i in range(len(rows) - 1))
-                and any('runtime.hpp:8:59:' in row and '\x1b[1;36m' in row for row in pane)
+                and any(note in row and '\x1b[1;36m' in row for row in pane)
                 and any('8 | template<class Tag, unsigned long long Maximum> requires (Maximum > 0)' == rows[i]
-                        and '\x1b[1;36m' in pane[i + 1] and '^~~~~~~~~~~' in rows[i + 1]
+                        and '\x1b[1;36m' in pane[i + 1] and constraint_marker == rows[i + 1]
                         for i in range(len(rows) - 1))
                 and any('this specialization supplies Maximum = 0' in row and '\x1b[1;36m' in row for row in pane))
 

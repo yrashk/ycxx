@@ -514,28 +514,32 @@ def named_class_constraints(env):
 
     editor = Editor(env, scope)
     try:
-        def editor_constraint(version, blank_lines):
+        def editor_constraint(version, source_shift, header_shift):
             published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
                                     m['params']['uri'] == source.as_uri() and m['params']['version'] == version,
                                     'failed concrete class template and its constraint source')
             [diagnostic] = published['params']['diagnostics']
             assert diagnostic['code'] == 'constraint.unsatisfied', diagnostic
-            line = 1 + blank_lines
+            line = 1 + source_shift
             assert diagnostic['range'] == {'start': {'line': line, 'character': 0},
                                            'end': {'line': line, 'character': len(specialization)}}, diagnostic
             related, binding = diagnostic['relatedInformation']
             assert related['location']['uri'] == header.as_uri(), diagnostic
-            assert related['location']['range']['start'] == {
-                'line': blank_lines, 'character': requirement.index('Limit > 0')}, diagnostic
+            constraint = 'Limit > 0'
+            column = requirement.index(constraint)
+            assert related['location']['range'] == {
+                'start': {'line': header_shift, 'character': column},
+                'end': {'line': header_shift, 'character': column + len(constraint)},
+            }, diagnostic
             assert binding['location'] == {'uri': source.as_uri(), 'range': diagnostic['range']}, diagnostic
             assert 'Limit = 0' in binding['message'], diagnostic
 
         editor.open(header, definition)
         editor.open(source, prefix + written)
-        editor_constraint(1, 0)
-        editor.change(header, '\n' + definition, 2)
+        editor_constraint(1, 0, 0)
+        editor.change(header, '\n\n' + definition, 2)
         editor.change(source, prefix + '\n' + written, 2)
-        editor_constraint(2, 1)
+        editor_constraint(2, 1, 2)
     finally:
         assert editor.finish() == 0
 
