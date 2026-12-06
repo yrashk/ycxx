@@ -18,6 +18,9 @@ int omp_get_max_threads(void) __YCXX_OMP_NOTHROW;
 void omp_set_max_active_levels(int max_levels) __YCXX_OMP_NOTHROW;
 int omp_get_max_active_levels(void) __YCXX_OMP_NOTHROW;
 int omp_get_supported_active_levels(void) __YCXX_OMP_NOTHROW;
+int omp_get_thread_limit(void) __YCXX_OMP_NOTHROW;
+void omp_set_dynamic(int dynamic_threads) __YCXX_OMP_NOTHROW;
+int omp_get_dynamic(void) __YCXX_OMP_NOTHROW;
 
 #undef __YCXX_OMP_NOTHROW
 #ifdef __cplusplus
