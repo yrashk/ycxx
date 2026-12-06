@@ -611,13 +611,17 @@ struct OpenMpBarrier {
   EntityId runtime;
 };
 
+struct OpenMpDependence {
+  u32 local;
+  bool writes;
+};
+
 struct OpenMpTask {
   Child body;
   SeqId<u32> shared;
   SeqId<u32> private_locals;
   SeqId<u32> firstprivate_locals;
-  SeqId<u32> dependence_reads;
-  SeqId<u32> dependence_writes;
+  SeqId<OpenMpDependence> dependences;
   EntityId worker;
   EntityId submit;
 };

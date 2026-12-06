@@ -2412,9 +2412,8 @@ class Gen {
     return pure(ir::Op::ptr_cast, pointer, {value}, {word(ty(pointer))});
   }
 
-  ValueId openmp_environment(At a, ast::SeqId<std::uint32_t> shared, std::optional<Place> controls = std::nullopt,
+  ValueId openmp_environment(At a, std::span<const std::uint32_t> captures, std::optional<Place> controls = std::nullopt,
                              std::span<const std::uint32_t> firstprivate = {}) {
-    const auto captures = in_.seqs.elements(shared);
     const auto opaque = facts_.void_pointer_type();
     const auto opaque_pointee = facts_.pointee(opaque);
     const std::uint32_t prefix = controls ? 1 : 0;
@@ -2452,7 +2451,7 @@ class Gen {
     const auto bound = subobject(controls, ir::Step::elem, 1, integer);
     store(first, full_expression([&] { return rvalue(child(control, loop.initial)); }));
     store(bound, full_expression([&] { return rvalue(child(control, loop.bound)); }));
-    const auto environment = openmp_environment(a, directive.shared, controls);
+    const auto environment = openmp_environment(a, in_.seqs.elements(directive.shared), controls);
     if (loop.has_reduction()) {
       if (!slots_[loop.reduction] || fn_.openmp_runtime == ast::EntityId::none)
         unsupported(a, "an OpenMP reduction without a runtime binding");
@@ -2477,7 +2476,7 @@ class Gen {
   void openmp_parallel(At a) {
     const auto region = get<ast::OpenMpParallel>(a);
     push_scope();
-    const auto environment = openmp_environment(a, region.shared, std::nullopt,
+    const auto environment = openmp_environment(a, in_.seqs.elements(region.shared), std::nullopt,
                                                 in_.seqs.elements(region.firstprivate_locals));
     openmp_launch(a, environment, region.worker, region.threads);
     pop_scope();
@@ -2486,6 +2485,18 @@ class Gen {
   Place openmp_task_slot(Place environment, std::uint32_t index, ast::QualType type) {
     const auto position = indexed_element(environment, int_constant(facts_.ptrdiff_type(), index));
     return {openmp_pointer(position.ptr, type), type};
+  }
+
+  std::array<ValueId, 4> openmp_dependence_arguments(At a, ast::SeqId<ast::OpenMpDependence> dependences) {
+    std::vector<std::uint32_t> reads, writes;
+    for (const auto& dependence : in_.seqs.elements(dependences))
+      (dependence.writes ? writes : reads).push_back(dependence.local);
+    const auto opaque = facts_.void_pointer_type();
+    const auto size = facts_.size_type();
+    return {openmp_pointer(openmp_environment(a, reads), opaque),
+            int_constant(size, static_cast<std::int64_t>(reads.size())),
+            openmp_pointer(openmp_environment(a, writes), opaque),
+            int_constant(size, static_cast<std::int64_t>(writes.size()))};
   }
 
   void openmp_task(At a) {
@@ -2516,13 +2527,8 @@ class Gen {
         int_constant(facts_.size_type(), static_cast<std::int64_t>(count * facts_.pointer_size())),
         pure(ir::Op::func_addr, opaque, {}, {word(task.worker)})};
     std::size_t argument_count = 3;
-    const auto read_count = in_.seqs.size(task.dependence_reads);
-    const auto write_count = in_.seqs.size(task.dependence_writes);
-    if (read_count != 0 || write_count != 0) {
-      args[3] = openmp_pointer(openmp_environment(a, task.dependence_reads), opaque);
-      args[4] = int_constant(facts_.size_type(), static_cast<std::int64_t>(read_count));
-      args[5] = openmp_pointer(openmp_environment(a, task.dependence_writes), opaque);
-      args[6] = int_constant(facts_.size_type(), static_cast<std::int64_t>(write_count));
+    if (in_.seqs.size(task.dependences) != 0) {
+      std::ranges::copy(openmp_dependence_arguments(a, task.dependences), args.begin() + argument_count);
       argument_count = args.size();
     }
     call_fn(task.submit, facts_.int_type(), std::span(args).first(argument_count), ImplicitObject::none, true);

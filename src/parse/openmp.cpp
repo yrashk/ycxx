@@ -239,8 +239,9 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
     if (node.is<ast::LocalRef>()) capture(node.get<ast::LocalRef>().local);
     if (node.is<ast::OpenMpTask>()) {
       const auto task = node.get<ast::OpenMpTask>();
-      for (const auto locals : {task.shared, task.firstprivate_locals, task.dependence_reads, task.dependence_writes})
+      for (const auto locals : {task.shared, task.firstprivate_locals})
         for (const auto local : s_->ins().seqs.elements(locals)) capture(local);
+      for (const auto& dependence : s_->ins().seqs.elements(task.dependences)) capture(dependence.local);
       return;
     }
     if (node.is<ast::OpenMpWorkshare>()) {
@@ -305,7 +306,6 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
       if (!take("(")) return invalid_dependence();
       const bool writes = take("out") || take("inout");
       if ((!writes && !take("in")) || !take(":")) return invalid_dependence();
-      auto& locations = writes ? result.dependence_writes : result.dependence_reads;
       do {
         if (clauses.empty() || clauses.front().kind != Tk::identifier) return invalid_dependence();
         const auto name = s_->ins().names.intern(clauses.front().spelling);
@@ -317,7 +317,7 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
         auto type = s_->types().canonical(s_->local(ref->local).type);
         if (s_->types().is_reference(type)) type = s_->types().canonical(s_->types().referee(type));
         if (!s_->types().is_scalar(type)) return invalid_dependence();
-        locations.push_back(ref->local);
+        result.dependences.push_back({ref->local, writes});
       } while (take(","));
       if (!take(")")) return invalid_dependence();
       continue;
@@ -563,15 +563,15 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
   const auto size = s_->builtin(s_->world().target.size_type);
   const auto callback = s_->types().pointer(s_->world().entities.rec(worker).type);
   const auto locations = s_->types().pointer(opaque);
-  const bool dependences = !data->dependence_reads.empty() || !data->dependence_writes.empty();
+  const bool dependences = !data->dependences.empty();
   const QualType args[] = {opaque, size, callback, locations, size, locations, size};
   const auto submit = openmp_runtime_entity(dependences ? "__ycxx_omp_task_submit_depend_v1" : "__ycxx_omp_task_submit_v1",
                                             void_type, std::span(args).first(dependences ? 7 : 3));
   return s_->node(ast::OpenMpTask{{builder.adopt(root), body.begin - begin}, builder.seq(std::span<const u32>(shared)),
                                   builder.seq(std::span<const u32>(data->private_locals)),
                                   builder.seq(std::span<const u32>(firstprivate)),
-                                  builder.seq(std::span<const u32>(data->dependence_reads)),
-                                  builder.seq(std::span<const u32>(data->dependence_writes)), worker, submit}, begin, pos());
+                                  builder.seq(std::span<const ast::OpenMpDependence>(data->dependences)), worker, submit},
+                  begin, pos());
 }
 
 Ex Parser::openmp_taskwait_statement(u32 begin, bool has_operands) {
