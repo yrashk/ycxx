@@ -4,7 +4,7 @@
 <defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#e1e0d9"/><line x1="0" y1="0" x2="0" y2="6" stroke="#8c8a83" stroke-width="2"/></pattern></defs>
 <rect width="1280" height="860" rx="8" fill="#ffffff"/>
 <text x="16" y="30" font-size="20" font-weight="600" fill="#1f2328">Impact-weighted coverage: 81%</text>
-<text x="16" y="50" font-size="12" fill="#59636e">181 features: 70 done, 97 partial, 14 missing · unmeasured partial rows (hatched) count as ½: 80.5% to 80.5% if all 0 or all 1 · numbers are the table's #</text>
+<text x="16" y="50" font-size="12" fill="#59636e">181 features: 70 done, 97 partial, 14 missing · unmeasured partial rows (hatched) count as ½: 80.6% to 80.6% if all 0 or all 1 · numbers are the table's #</text>
 <rect x="830" y="20" width="4.5" height="10" fill="#c4352f"/>
 <rect x="834" y="20" width="4.5" height="10" fill="#c74138"/>
 <rect x="838" y="20" width="4.5" height="10" fill="#ca4b41"/>
@@ -84,7 +84,7 @@
 <text x="293.2" y="162.0" font-size="10" fill="#ffffff">aliases,</text>
 <text x="293.2" y="173.0" font-size="10" fill="#ffffff">using-declar…</text>
 </g>
-<g><title>#28 Aggregate initialization of arrays and classes: partial, coverage 90% (conformance cases 16/17), usage 4.72</title>
+<g><title>#28 Aggregate initialization of arrays and classes: partial, coverage 90% (conformance cases 17/17), usage 4.72</title>
 <rect x="19.0" y="180.0" width="92.5" height="73.6" rx="2" fill="#4777b6"/>
 <text x="22.0" y="195.0" font-size="13.0" font-weight="600" fill="#ffffff">28</text>
 <text x="22.0" y="207.0" font-size="10" fill="#ffffff">Aggregate</text>
@@ -231,7 +231,7 @@
 <text x="22.0" y="550.1" font-size="10" fill="#ffffff">initializer</text>
 <text x="22.0" y="561.1" font-size="10" fill="#ffffff">lists</text>
 </g>
-<g><title>#19 Classes: data members, member functions, `this`, static members: done, coverage 100% (draft examples 20/28), usage 4.95</title>
+<g><title>#19 Classes: data members, member functions, `this`, static members: done, coverage 100% (draft examples 21/28), usage 4.95</title>
 <rect x="19.0" y="584.1" width="87.7" height="80.9" rx="2" fill="#1c5cab"/>
 <text x="22.0" y="599.1" font-size="13.0" font-weight="600" fill="#ffffff">19</text>
 <text x="22.0" y="611.1" font-size="10" fill="#ffffff">Classes: data</text>
@@ -1269,11 +1269,11 @@
 <g><title>#172 Header units (`import &lt;header&gt;;`): missing, coverage 0%, usage 0.25</title>
 <rect x="1227.7" y="718.5" width="33.3" height="6.5" rx="2" fill="#c4352f"/>
 </g>
-<text x="1180.8" y="742.1" font-size="11" font-weight="600" fill="#1f2328">Corout…<tspan dx="5" font-weight="400" fill="#59636e">10%</tspan></text>
-<g><title>#118 Coroutines (`co_await`, `co_yield`, `co_return`) and `&lt;coroutine&gt;`: partial, coverage 10% (draft examples 0/4), usage 3.06</title>
-<rect x="1180.8" y="747.1" width="80.2" height="35.3" rx="2" fill="#cf5e52"/>
-<text x="1183.8" y="762.1" font-size="13.0" font-weight="600" fill="#ffffff">118</text>
-<text x="1183.8" y="774.1" font-size="10" fill="#ffffff">Coroutines …</text>
+<text x="1180.8" y="742.1" font-size="11" font-weight="600" fill="#1f2328">Corout…<tspan dx="5" font-weight="400" fill="#59636e">25%</tspan></text>
+<g><title>#118 Coroutines (`co_await`, `co_yield`, `co_return`) and `&lt;coroutine&gt;`: partial, coverage 25% (draft examples 1/4), usage 3.06</title>
+<rect x="1180.8" y="747.1" width="80.2" height="35.3" rx="2" fill="#da9184"/>
+<text x="1183.8" y="762.1" font-size="13.0" font-weight="600" fill="#0b0b0b">118</text>
+<text x="1183.8" y="774.1" font-size="10" fill="#0b0b0b">Coroutines …</text>
 </g>
 <text x="1180.8" y="799.3" font-size="11" font-weight="600" fill="#1f2328">Contrac…<tspan dx="5" font-weight="400" fill="#59636e">0%</tspan></text>
 <g><title>#159 Contracts: `pre`, `post`, `contract_assert`, violation handling: missing, coverage 0% (draft examples 0/9), usage 1.85</title>
