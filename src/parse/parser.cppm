@@ -9075,6 +9075,7 @@ public:
   std::optional<ast::OpenMpLoopSizes> openmp_transform_sizes(
       std::span<const pp::OpenMpToken> clauses, bool allow_one_dimension);
   Ex openmp_stripe_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
                            OpenMpRegion region = OpenMpRegion::unroll, u32 chunk = 0);
   Ex openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);

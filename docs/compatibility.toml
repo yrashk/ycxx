@@ -4430,3 +4430,17 @@ clang = "Use contiguous rectangular tiles for two sizes. Preserve the original i
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles both unchanged examples and traverses the independent two-dimensional case in contiguous tiles. The one-dimensional strided case preserves the source order."
 limits = "Standalone stripe with one or two positive literal sizes and declared signed-int indices."
 evidence = ["tests/own/openmp/host-stripe.run.cpp", "tests/own/openmp/host-stripe-gcc.run.cpp", "tests/own/openmp/host-stripe-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-fuse-traversal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§6.4.8 and 17.5, https://www.openmp.org/spec-html/6.1/openmpse100.html, #2962"
+prior = "The hosted parser diagnosed fuse as unsupported."
+spec = "Interleave the selected depth-one loops in logical iteration order, omitting iterations after each input loop ends."
+gcc = "Execute the associated C++ compound in its source order."
+gcc_observed = "GCC 16.2 ignores both fuse forms and reports ignored pragmas with -Wunknown-pragmas."
+clang = "Interleave the selected depth-one loops as in spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 interleaves the unequal-length loops and applies the tested looprange. It warns and ignores the depth token on the separate two-dimensional ARB case."
+limits = "Standalone depth-one fusion with declared signed-int indices and a literal looprange."
+evidence = ["tests/own/openmp/host-fuse.run.cpp", "tests/own/openmp/host-fuse-gcc.run.cpp", "tests/own/openmp/host-fuse-clang.run.cpp"]

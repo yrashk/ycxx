@@ -1588,6 +1588,8 @@ class Gen {
       if constexpr (!F::evaluating_constants) openmp_tile(a);
     } else if (is<ast::OpenMpStripe>(a)) {
       if constexpr (!F::evaluating_constants) openmp_stripe(a);
+    } else if (is<ast::OpenMpFuse>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_fuse(a);
       else unsupported(a, "an OpenMP tile outside native compilation");
     } else if (is<ast::OpenMpSimd>(a)) {
       if constexpr (!F::evaluating_constants) openmp_simd(a);
@@ -3253,6 +3255,56 @@ class Gen {
       slots_[outer_local] = original_outer;
       slots_[inner_local] = original_inner;
     }
+    pop_scope();
+  }
+
+  void openmp_fuse(At a) {
+    const auto fuse = get<ast::OpenMpFuse>(a);
+    const auto wide = facts_.ptrdiff_type();
+    const auto integer = facts_.int_type();
+    const auto zero = int_constant(wide, 0);
+    push_scope();
+    for (const auto loop : ast_.children(fuse.before)) stmt(child(a, loop));
+    if (!live_) {
+      pop_scope();
+      return;
+    }
+    struct FusedLoop {
+      At body;
+      OpenMpRange range;
+      std::uint32_t local;
+      std::optional<Place> original;
+      Place index;
+    };
+    std::vector<FusedLoop> loops;
+    auto count = zero;
+    for (const auto edge : ast_.children(fuse.loops)) {
+      const auto loop = child(a, edge);
+      const auto entry = get<ast::OpenMpFuseLoop>(loop);
+      const auto control = child(loop, entry.control);
+      const auto range = openmp_range(control);
+      const auto local = get<ast::OpenMpLoop>(control).induction;
+      const auto original = slots_[local];
+      loops.push_back({child(loop, entry.body), range, local, original, openmp_scalar_slot(local, integer)});
+      count = pure(ir::Op::select, wide, {openmp_less(count, range.count), range.count, count});
+    }
+    const auto head = new_block({wide}), body = new_block(), exit = new_block();
+    br(head, {zero});
+    enter(head);
+    const auto index = b_.param(head, 1);
+    cond_br(openmp_less(index, count), edge(body), edge(exit));
+    enter(body);
+    for (const auto& loop : loops) {
+      const auto visit = new_block(), next = new_block();
+      cond_br(openmp_less(index, loop.range.count), edge(visit), edge(next));
+      enter(visit);
+      openmp_iteration(loop.body, loop.index, index, loop.range.first, next, exit, loop.range.step);
+      enter(next);
+    }
+    br(head, {arith(ast::BinaryOp::add, wide, index, int_constant(wide, 1))});
+    enter(exit);
+    for (const auto& loop : loops) slots_[loop.local] = loop.original;
+    for (const auto loop : ast_.children(fuse.after)) stmt(child(a, loop));
     pop_scope();
   }
 

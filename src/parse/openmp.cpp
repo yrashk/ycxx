@@ -333,7 +333,8 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
       while (parent) {
         if (!case_label && (parent->is<ast::While>() || parent->is<ast::Do>() || parent->is<ast::For>())) break;
         if (cont && (parent->is<ast::OpenMpWorkshare>() || parent->is<ast::OpenMpUnroll>() ||
-                     parent->is<ast::OpenMpTile>() || parent->is<ast::OpenMpStripe>())) break;
+                     parent->is<ast::OpenMpTile>() || parent->is<ast::OpenMpStripe>() ||
+                     parent->is<ast::OpenMpFuseLoop>())) break;
         if (!cont && parent->is<ast::Switch>()) break;
         parent = parent->parent();
       }
@@ -829,7 +830,7 @@ bool Parser::openmp_has_structured_body(NodeId root) {
          tree.is<ast::IfConsteval>(root) || tree.is<ast::Switch>(root) || tree.is<ast::For>(root) ||
          tree.is<ast::While>(root) || tree.is<ast::Do>(root) || tree.is<ast::OpenMpCritical>(root) ||
          tree.is<ast::OpenMpTask>(root) || tree.is<ast::OpenMpUnroll>(root) || tree.is<ast::OpenMpSimd>(root) ||
-         tree.is<ast::OpenMpTile>(root) || tree.is<ast::OpenMpStripe>(root) ||
+         tree.is<ast::OpenMpTile>(root) || tree.is<ast::OpenMpStripe>(root) || tree.is<ast::OpenMpFuse>(root) ||
          tree.is<ast::OpenMpSingle>(root) ||
          tree.is<ast::OpenMpMasked>(root) || tree.is<ast::OpenMpWorkshare>(root) || tree.is<ast::OpenMpSections>(root) ||
          tree.is<ast::OpenMpTaskgroup>(root);
@@ -2119,6 +2120,78 @@ Ex Parser::openmp_stripe_statement(u32 begin, std::span<const pp::OpenMpToken> c
   return s_->node(ast::OpenMpStripe{sema::Sema::at(controls, begin), body, *sizes}, begin, pos());
 }
 
+Ex Parser::openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  if (s_->compatibility() == ast::Compatibility::gcc) return substatement();
+  std::optional<u32> first, count;
+  bool depth = false;
+  const auto valid = [&] {
+    while (!clauses.empty()) {
+      if (!first && clauses.size() >= 6 && clauses[0].spelling == "looprange" &&
+          clauses[1].kind == Tk::l_paren && clauses[3].kind == Tk::comma && clauses[5].kind == Tk::r_paren) {
+        first = positive_decimal(clauses[2].spelling);
+        count = positive_decimal(clauses[4].spelling);
+        if (!first || !count) return false;
+        clauses = clauses.subspan(6);
+      } else if (!depth && clauses.size() >= 4 && clauses[0].spelling == "depth" &&
+                 clauses[1].kind == Tk::l_paren && clauses[2].spelling == "1" && clauses[3].kind == Tk::r_paren) {
+        depth = true;
+        clauses = clauses.subspan(4);
+      } else return false;
+      if (!clauses.empty() && clauses[0].kind == Tk::comma) {
+        clauses = clauses.subspan(1);
+        if (clauses.empty()) return false;
+      }
+    }
+    return true;
+  }();
+  if (!valid) s_->diag(begin, Diag::openmp_fuse_clause);
+  if (!is(Tk::l_brace)) {
+    s_->diag(begin, Diag::openmp_fuse_loops);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  const auto statement = compound_statement();
+  if (!statement.ok() || !valid) return statement;
+  if (!s_->openmp_function()) {
+    s_->diag(begin, Diag::openmp_context);
+    return statement;
+  }
+  auto& builder = s_->builder();
+  const auto& tree = s_->ins().ast;
+  const auto root = builder.commit(statement.id);
+  const auto loops = tree.children(tree.get<ast::Compound>(root).stmts);
+  const auto offset = first.value_or(1) - 1;
+  const auto length = count.value_or(static_cast<u32>(loops.size()));
+  if (offset >= loops.size() || length > loops.size() - offset) {
+    s_->diag(begin, Diag::openmp_fuse_range);
+    return statement;
+  }
+  if (std::ranges::any_of(loops, [&](ast::Child loop) { return !tree.is<ast::For>(loop.id); })) {
+    s_->diag(begin, Diag::openmp_fuse_loops);
+    return statement;
+  }
+  std::vector<ast::Child> before, fused, after;
+  const auto preserve = [&](ast::Child loop) {
+    return ast::Child{builder.adopt(loop.id), statement.begin + loop.at - begin};
+  };
+  for (const auto loop : loops.first(offset)) before.push_back(preserve(loop));
+  for (const auto loop : loops.subspan(offset + length)) after.push_back(preserve(loop));
+  for (const auto loop : loops.subspan(offset, length)) {
+    const auto loop_begin = statement.begin + loop.at;
+    const auto loop_end = loop_begin + tree.width(loop.id);
+    const auto original = tree.get<ast::For>(loop.id);
+    const auto control = openmp_canonical_control(loop.id, loop_begin, loop_end, OpenMpCanonicalForm::strided);
+    if (!control || !tree.is<ast::DeclStmt>(original.init.id)) {
+      s_->diag(loop_begin, Diag::openmp_fuse_loops);
+      return statement;
+    }
+    openmp_captures(original.body.id, loop_begin + control->body.at, std::nullopt,
+                    OpenMpLoopLocals{control->induction, std::nullopt, control->inputs}, {}, OpenMpRegion::unroll);
+    const auto fused_loop = s_->node(ast::OpenMpFuseLoop{control->loop, control->body}, loop_begin, loop_end);
+    fused.push_back(sema::Sema::at(fused_loop, begin));
+  }
+  return s_->node(ast::OpenMpFuse{builder.list(before), builder.list(fused), builder.list(after)}, begin, pos());
+}
+
 Ex Parser::openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                   OpenMpRegion region, u32 chunk) {
   const auto before = s_->diag_count();
@@ -2355,6 +2428,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   if (word("assume")) return openmp_assume_statement(begin, std::span(directive).subspan(next));
   if (word("tile")) return openmp_tile_statement(begin, std::span(directive).subspan(next));
   if (word("stripe")) return openmp_stripe_statement(begin, std::span(directive).subspan(next));
+  if (word("fuse")) return openmp_fuse_statement(begin, std::span(directive).subspan(next));
   if (word("teams")) {
     const bool distribute = word("distribute");
     return openmp_teams_statement(begin, std::span(directive).subspan(next), distribute);
