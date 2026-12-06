@@ -1290,9 +1290,13 @@ Ex Parser::openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
     const auto name = s_->ins().names.intern(spelling);
     const auto expression = s_->name_expr(name, begin, begin + 1);
     const auto local = s_->as<ast::LocalRef>(expression);
-    if (!local || std::ranges::contains(lastprivate, local->local) ||
-        std::ranges::binary_search(data.private_locals, local->local)) {
+    if (!local || std::ranges::binary_search(data.private_locals, local->local)) {
       if (expression.ok()) s_->diag(begin, Diag::openmp_lastprivate_index);
+      return for_statement();
+    }
+    if (std::ranges::contains(lastprivate, local->local)) {
+      if (s_->compatibility() == ast::Compatibility::clang) continue;
+      s_->diag(begin, Diag::openmp_lastprivate_duplicate);
       return for_statement();
     }
     if (!shared_original(local->local)) {
@@ -1456,7 +1460,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
       clauses_ok = schedule = clauses_ok && word(")");
     } else if (!generic && !combined && !nowait && word("nowait")) {
       nowait = true;
-    } else if (!combined && lastprivate_names.empty() && word("lastprivate")) {
+    } else if (!combined && word("lastprivate")) {
       clauses_ok = word("(");
       while (clauses_ok) {
         clauses_ok = next < directive.size() && directive[next].kind == Tk::identifier;
@@ -1622,7 +1626,8 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   const auto canonical_error = [&] { s_->diag(loop.begin, Diag::openmp_loop); return loop; };
   if (!tree.is<ast::For>(root)) return canonical_error();
   const auto f = tree.get<ast::For>(root);
-  if (f.init.id == NodeId::none || f.condition.id == NodeId::none || !tree.is<ast::Binary>(f.condition.id) ||
+  const auto comparison = openmp_value_child(f.condition);
+  if (f.init.id == NodeId::none || !tree.is<ast::Binary>(comparison.id) ||
       f.increment.id == NodeId::none || f.body.id == NodeId::none)
     return canonical_error();
   std::optional<u32> induction;
@@ -1676,7 +1681,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     s_->diag(loop.begin, Diag::openmp_index_data);
     return loop;
   }
-  const auto condition = tree.get<ast::Binary>(f.condition.id);
+  const auto condition = tree.get<ast::Binary>(comparison.id);
   const bool inclusive = condition.op == ast::BinaryOp::le;
   const auto bound = s_->expression_info(condition.rhs.id);
   std::vector<u32> control_inputs;
@@ -1707,7 +1712,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
                                         combined ? std::optional(first_local) : std::nullopt,
                                         OpenMpLoopLocals{*induction, reduction, control_inputs}, data->private_locals,
                                         region);
-  const u32 bound_at = loop.begin + f.condition.at + condition.rhs.at;
+  const u32 bound_at = loop.begin + comparison.at + condition.rhs.at;
   if (serial_unroll && unroll.mode == OpenMpUnrollMode::bare) return loop;
   if (serial_unroll && !tree.is<ast::DeclStmt>(f.init.id)) return canonical_error();
   const auto bound_end = bound_at + tree.width(condition.rhs.id);
