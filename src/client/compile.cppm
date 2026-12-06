@@ -538,6 +538,12 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
   }
   // Without '-nostdlib', a Linux executable links the target C runtime (#390, #1991).
   o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared;
+  if (o.pp.openmp && (o.stop == Options::Stop::object || o.stop == Options::Stop::link) &&
+      o.pp.target != &ast::x86_64_linux)
+    return bad_target_mode("native experimental OpenMP requires x86-64 Linux",
+                           "select '--target=x86_64-pc-linux-gnu' or use '-fsyntax-only'");
+  if (o.pp.openmp && o.stop == Options::Stop::link && !o.hosted_linux)
+    return bad("experimental OpenMP requires a hosted executable link");
   if (o.hosted_linux && linux_link && !o.sysroot.empty())
     return bad("'--sysroot' is not supported for hosted x86-64 Linux links yet; their C runtime is the one "
                            "ycxx was built with");
@@ -1300,6 +1306,15 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         else ok = add(kind == Kind::object ? opts->objects[index] : opts->archives[index], false, false, 0);
       }
       for (const auto& path : opts->libraries) ok = ok && add(path, false, false, 0);
+      if (ok && config.openmp) {
+        auto path = pipeline::openmp_runtime_archive(pp::detail::executable_path().value_or(""));
+        if (path.empty()) {
+          bad_input = "this build of ycxx has no OpenMP runtime archive";
+          ok = false;
+        } else {
+          ok = add(path, true, false, 0);
+        }
+      }
       if (!opts->nostdlibxx)
         for (const auto& path : runtime.cxx) ok = ok && add(path, true, false, 0);
       for (const auto& path : runtime.system) ok = ok && add(path, true, false, 0);
