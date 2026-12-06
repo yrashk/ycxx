@@ -3218,6 +3218,10 @@ class Gen {
 
     const ast::QualType object = facts_.pointee(info(child(a, args[0])).type);
     const ast::QualType element = ast::without_cv(ty(object));
+    if (operation.op == ast::AtomicOp::floating_update) {
+      openmp_floating_update(operation, object, element, info(child(a, args[1])).type, values[0], values[1]);
+      return std::nullopt;
+    }
     // A pointer object is accessed as the integer of its width, and its arithmetic counts bytes
     // (GNU's `__atomic` builtins on pointers, as by `uintptr_t`).
     const bool pointer = cls(element) == TypeClass::pointer;
@@ -3272,9 +3276,36 @@ class Gen {
         // The GNU operations use modular arithmetic even for signed operands.
         return as_element(pure(arithmetic, integer, {old, values[1]}));
       }
-      case ast::AtomicOp::fence: std::unreachable();
+      case ast::AtomicOp::fence:
+      case ast::AtomicOp::floating_update: std::unreachable();
     }
     std::unreachable();
+  }
+
+  void openmp_floating_update(ast::AtomicCall operation, ast::QualType object, ast::QualType storage,
+                              ast::QualType computation, ValueId address, ValueId operand) {
+    const auto bits = facts_.float_bits_type(storage, false);
+    if (!bits) throw Unsupported{"an OpenMP atomic update on this floating representation"};
+    const auto flags = access_flags(object);
+    const ir::Ty load_results[]{vty(*bits)};
+    const ValueId load_args[]{address};
+    const std::uint64_t access[]{word(*bits), std::to_underlying(ir::MemOrder::relaxed)};
+    const auto read = stateful(ir::Op::atomic__load, load_results, load_args, access, flags);
+    const auto retry = new_block({*bits}), done = new_block();
+    br(retry, {b_.result(read, 1)});
+    enter(retry);
+    const auto expected = b_.param(retry, 1);
+    const auto old = arithmetic(storage, computation, pure(ir::Op::bit_cast, storage, {expected}));
+    const auto op = ir::Rmw(operation.update) == ir::Rmw::add ? ast::BinaryOp::add : ast::BinaryOp::sub;
+    const auto value = operation.reverse_operands ? arith(op, computation, operand, old)
+                                                  : arith(op, computation, old, operand);
+    const auto desired = pure(ir::Op::bit_cast, *bits, {arithmetic(computation, storage, value)});
+    const ir::Ty results[]{vty(*bits), vty(facts_.bool_type())};
+    const ValueId args[]{address, expected, desired};
+    const std::uint64_t orders[]{word(*bits), operation.order, operation.failure_order};
+    const auto cas = stateful(ir::Op::atomic__cmpxchg, results, args, orders, flags);
+    cond_br(b_.result(cas, 2), edge(done), edge(retry, {b_.result(cas, 1)}));
+    enter(done);
   }
 
   // Sema proved that the fields fill both representations in target byte order. Use
