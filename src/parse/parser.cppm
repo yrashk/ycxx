@@ -8931,12 +8931,12 @@ public:
   struct OpenMpLoopLocals {
     u32 induction;
     std::optional<u32> reduction;
-    std::span<const u32> bound_inputs;
+    std::span<const u32> control_inputs;
   };
   enum class OpenMpRegion { ordinary, single, masked, task, combined_loop, unroll };
   NodeId openmp_value_operand(NodeId id);
   std::optional<u32> openmp_local_ref(NodeId id);
-  bool openmp_bound_inputs(NodeId id, std::vector<u32>& inputs);
+  bool openmp_control_inputs(NodeId id, std::vector<u32>& inputs);
   std::vector<u32> openmp_captures(NodeId root, u32 offset, std::optional<u32> first_local,
                                    std::optional<OpenMpLoopLocals> loop = std::nullopt,
                                    std::span<const u32> private_locals = {}, OpenMpRegion region = OpenMpRegion::ordinary,
