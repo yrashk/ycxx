@@ -506,6 +506,41 @@ def check_manifest_syntax_diagnostic(ycxx):
                 assert encoded.returncode == 1 and not encoded.stdout, encoded
                 assert json.loads(encoded.stderr) == {'error': diagnostic}, encoded
 
+        def check_syntax_surfaces(label, diagnostic, span):
+            terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+            colors = {'error': '31', 'note': '36', 'help': '32'}
+            labels = [name for name in colors if f'{name}:' in diagnostic]
+            status, stdout, colored = terminal_build(ycxx, scope, terminal_env)
+            assert status == 1 and not stdout, (status, stdout, colored)
+            assert all(f'\x1b[1;{colors[name]}m{name}'.encode() in colored for name in labels), colored
+            assert '\n'.join(plain_lines(colored.decode().splitlines())).startswith(
+                diagnostic + 'Build failed · app ('), colored
+
+            summary, events = traced_build(ycxx, scope, env, label, succeeds=False)
+            [plan] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert plan['outcome'] == 'failed' and plan['error_here'] and plan['span'] == span, plan
+            assert plan['errors'] == diagnostic and summary['diagnostics'] == [diagnostic], (plan, summary)
+
+            terminal = Tui(str(ycxx), scope, terminal_env, size=(42, 200),
+                           command=['build', 'app', '--trace-engine=interactive'])
+
+            def shows_project_plan_report(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.removeprefix(' ').rstrip() for row in plain_lines(pane)]
+                return ('ProjectPlan' in rows and diagnostic in '\n'.join(rows) + '\n'
+                        and all(any(f'\x1b[1;{colors[name]}m' in row and f'{name}:' in row
+                                    for row in pane) for name in labels))
+
+            try:
+                assert terminal.read_until(lambda out: b'ycxx trace' in out, timeout=15)
+                terminal.send(b'x')
+                assert terminal.read_until(shows_project_plan_report, timeout=15), plain_lines(terminal.last_frame())
+            finally:
+                terminal.send(b'q')
+                status, cooked = terminal.wait()
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
         try:
             check_views(expected)
             summary, events = traced_build(ycxx, scope, env, 'duplicate manifest field', succeeds=False)
@@ -536,14 +571,40 @@ def check_manifest_syntax_diagnostic(ycxx):
             manifest.write_bytes(b'\r \n@\n')
             expected_point = 'build.ycxx:3:1: error: expected a name\n  3 | @\n    | ^\n'
             check_views(expected_point)
+            check_syntax_surfaces('bad name', expected_point, {
+                'file': 'build.ycxx', 'line': 3, 'column': 1, 'end_line': 3, 'end_column': 1})
 
-            manifest.write_bytes(b'a "oops\r\n')
-            summary, events = traced_build(ycxx, scope, env, 'CRLF inside a quoted name', succeeds=False)
-            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
-            assert 'error: control character in string' in event['errors'], event
-            assert event['span'] == {'file': 'build.ycxx', 'line': 1, 'column': 8,
-                                     'end_line': 2, 'end_column': 1}, event
-            assert summary['diagnostics'] == [event['errors']], summary
+            for ending in (b'\n', b'\r\n'):
+                manifest.write_bytes(b'a "oops' + ending)
+                line_break = ('build.ycxx:1:8: error: line break inside a quoted string\n'
+                              '  1 | a "oops\n'
+                              '    |        ^ …\n'
+                              'build.ycxx:1:3: note: this string starts here\n'
+                              '  1 | a "oops\n'
+                              '    |   ^\n'
+                              r'help: close the string before the line break or use \n or \r to write it as an escape'
+                              '\n')
+                check_views(line_break)
+                check_syntax_surfaces('line break inside a quoted name', line_break, {
+                    'file': 'build.ycxx', 'line': 1, 'column': 8, 'end_line': 2, 'end_column': 1})
+
+            for byte, message, excerpt, underline, help_text in (
+                (b'\t', 'tab inside a quoted string', 'a "a    b" {}', '^~~~',
+                 r'use \t for a tab in the string'),
+                (b'\x01', 'control character 0x01 inside a quoted string', r'a "a\u{1}b" {}', '^~~~~~',
+                 'remove this character or replace it with the intended text'),
+            ):
+                manifest.write_bytes(b'a "a' + byte + b'b" {}\n')
+                control = (f'build.ycxx:1:5: error: {message}\n'
+                           f'  1 | {excerpt}\n'
+                           f'    |     {underline}\n'
+                           'build.ycxx:1:3: note: this string starts here\n'
+                           f'  1 | {excerpt}\n'
+                           '    |   ^\n'
+                           f'help: {help_text}\n')
+                check_views(control)
+                check_syntax_surfaces(message, control, {
+                    'file': 'build.ycxx', 'line': 1, 'column': 5, 'end_line': 1, 'end_column': 6})
 
             manifest.write_text('cpp.executable "app" {\n    sources ["main.cpp"]\n}\n')
             assignment = ('build.ycxx:2:13: error: expected \'=\' after field "sources"\n'
@@ -551,6 +612,8 @@ def check_manifest_syntax_diagnostic(ycxx):
                           '    |             ^\n'
                           "help: insert '= ' at build.ycxx:2:13\n")
             check_views(assignment)
+            check_syntax_surfaces('missing assignment delimiter', assignment, {
+                'file': 'build.ycxx', 'line': 2, 'column': 13, 'end_line': 2, 'end_column': 14})
 
             manifest.write_text('cpp.executable "app" {\n    sources 💥\n}\n', encoding='utf-8')
             summary, events = traced_build(ycxx, scope, env, 'unexpected scalar', succeeds=False)
