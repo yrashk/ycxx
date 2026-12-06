@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory() as directory:
         ("effectful_continue", "One", "for (; n; send(n)) continue; return 0;", "cannot establish a finite usage bound"),
         ("nested_break", "One", "while (n-- > 0) { do { send(n); break; } while (n); } return 0;", "cannot establish a finite usage bound"),
         ("effectful_loop", "Two", "while (n-- > 0) send(n); return 0;", "cannot establish a finite usage bound"),
-        ("switch", "One", "switch (n) { case 0: return send(n); } return 0;", "without goto or switch"),
+        ("switch", "One", "switch (n) { case 0: return send(n); } return 0;", "cannot verify that limit through 'switch'"),
         ("recursive", "One", "if (n > 0) return run(n - 1); return send(n);", None),
         ("recursive_spend", "One", "if (n > 0) { send(n); return run(n - 1); } return 0;", "contract allows at most 1 use of effect"),
     ):
@@ -167,8 +167,36 @@ with tempfile.TemporaryDirectory() as directory:
     syntax(write("private_profile.cpp", inherited_profile.replace("protected:", "private:")),
            error="'Limits' is a private member of 'Defaults'")
 
-    syntax(write("unbounded.cpp", declaration.replace("BOUND", "One").replace("trusted_contract<One>", "trusted_contract<Unbounded>")
-                 .replace("BODY", "return send(n);")), error="has no finite usage grade for effect 'Send'")
+    callee = write("unbounded.hpp", """\
+        #include "grades.hpp"
+        [[=fx::trusted_contract<Unbounded>{}]] int send(int) noexcept;
+    """)
+    unbounded = write("unbounded.cpp", """\
+        #include "unbounded.hpp"
+        [[=fx::contract<One>{}]] int run(int n) noexcept {
+          return send(n);
+        }
+    """)
+    message = syntax(unbounded, error="contract allows at most 1 use of effect 'Send' per call, "
+                                      "but 'send' declares no limit for this effect")
+    assert f"{unbounded}:3:10: error:" in message and "3 |   return send(n);\n    |          ^~~~~~~" in message, message
+    assert f"{unbounded}:2:3: note: the limit comes from this effect contract" in message, message
+    assert f"{callee}:2:3: note: the called function's contract lists this effect without a per-call limit" in message, message
+    assert "help: declare a finite limit on the called function" in message, message
+    callee.write_text(callee.read_text().replace('trusted_contract<Unbounded>', 'trusted_contract<One>'))
+    syntax(unbounded)
+
+    for keyword, body, replacement in (
+        ('switch', 'switch (n) { case 0: return send(n); } return 0;', 'selection with if and else'),
+        ('goto', 'if (n) goto done; send(n); done: return 0;', 'use conditionals, loops, or early returns'),
+    ):
+        path = write(f"budget-{keyword}.cpp", declaration.replace("BOUND", "One").replace("BODY", body))
+        source_line = path.read_text().splitlines()[2]
+        first = source_line.index(keyword)
+        message = syntax(path, error=f"cannot verify that limit through '{keyword}'")
+        assert f"{path}:3:{first + 1}: error:" in message, message
+        assert f"    | {' ' * first}^{'~' * (len(keyword) - 1)}\n" in message, message
+        assert "note: the limit comes from this effect contract" in message and replacement in message, message
     syntax(write("overflow.cpp", """\
         #include "grades.hpp"
         using Maximum = fx::set<fx::at_most<Send, 18446744073709551615ULL>>;
@@ -213,6 +241,22 @@ with tempfile.TemporaryDirectory() as directory:
             write(rules.name, rules_source.replace("&send, One", "&send, Two"))
             error = "contract allows at most 1 use of effect"
             assert invoke(args, error, env) == syntax(rules, caller, error=error)
+
+            external_contract = """\
+                #include "grades.hpp"
+                [[=fx::trusted_contract<Unbounded>{}]] int send(int) noexcept;
+            """
+            bounded_caller = write("external-callee.cpp", unbounded.read_text().replace('"unbounded.hpp"', '"grades.hpp"'))
+            external = root / "external-contract.cpp"
+            external_args = [*base, "--daemon=require", "-fsyntax-only", external, bounded_caller]
+            error = "'send' declares no limit for this effect"
+            for blank_lines in (0, 2):
+                write(external.name, '\n' * blank_lines + textwrap.dedent(external_contract))
+                report = invoke(external_args, error, env)
+                assert report == syntax(external, bounded_caller, error=error), report
+                assert f"{bounded_caller}:2:3: note: the limit comes from this effect contract" in report, report
+                assert (f"{external}:{2 + blank_lines}:3: note: the called function's contract lists this effect"
+                        in report), report
 
             initial_limit = "struct LoopConfig { static constexpr unsigned limit = 2u; };\n"
             header = write("loop_limit.hpp", initial_limit)

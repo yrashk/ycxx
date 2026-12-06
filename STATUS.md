@@ -1395,6 +1395,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   observation requirements and guarantees through each forwarding function. The checked link
   matches them to unique strong definitions in explicit input objects. One forwarded observation
   can also require a verified effect bound from the selected provider.
+  Checked-link diagnostics identify the requiring object and any conflicting provider,
+  distinguish missing coverage from invalid metadata or a mismatched contract, and explain
+  how to rebuild or align the inputs. The CLI and engine trace share the report. [#2479](https://github.com/yrashk/ycxx/issues/2479)
   Local arrays and aggregates track registered owners by nested field and literal-index
   paths such as `queue.groups[1].tasks[0]`. Initializing, borrowing, transferring, and
   consuming a subobject follow the same checks as individual named resources.
@@ -2732,7 +2735,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - A class defined in a block ([class.local]) is an item of its own
   ([design](docs/design/local-classes.md), decided by Fable): the splitter cuts the class-specifier
   out of the function body, consteval block or declaration (a lambda in an initializer) that holds
-  it (`Splitter::local_classes`, `Item::local_owner`), and its members are member items. The name
+  it (`Splitter::local_types`, `Item::local_owner`), and its members are member items. The name
   index puts it on a level of its own (`ns::(local k)`), so no lookup outside its block finds it.
 - The body's analysis defines it where the class-specifier is (`Parser::define_class`,
   `Program::define_local_class`): an entity local to the function or lambda
@@ -2768,8 +2771,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Tests: `tests/own/local-classes` (39 spec-only, Clang 23 and GCC 16 agree; 3 for libycxx's
   shapes and 1 from the review), `tests/own/abi/local-class-names.run.cpp` (a Clang peer), `unit.items` (the
   splitter), and the δ tests `s1-locals-scopes` and `s1-elaborated`.
-- Not yet: block-scope enumerations ([#1442](https://github.com/yrashk/ycxx/issues/1442)), a
-  member class of a local class defined later in the block
+- Not yet: a member class of a local class defined later in the block
   ([#1443](https://github.com/yrashk/ycxx/issues/1443)), local classes with virtual functions
   ([#1155](https://github.com/yrashk/ycxx/issues/1155)), and the discriminators where Clang and
   GCC disagree ([#1448](https://github.com/yrashk/ycxx/issues/1448)).
@@ -2805,6 +2807,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 
 ## Classes, δ step 4a: enumerations (#86, 2026-11-18)
 
+- Unnamed enums in ordinary function bodies use the same enum analysis as namespace definitions.
+  The initializer sees the surrounding block and earlier enumerators. The completed enumerators
+  are visible through the end of the block. Distinct definitions keep distinct type identities.
+  Named and scoped local enums and local enums in templated functions remain in
+  [#1442](https://github.com/yrashk/ycxx/issues/1442).
 - `TEnum{entity}` in `types`; sema's enumeration table (`Classes::enum_rec`: scoped or not, the
   underlying type, fixed or chosen to hold the values, the enumerators and their values).
 - Unscoped and scoped enumerations (`enum class`, `enum struct`), fixed underlying types,
@@ -3212,13 +3219,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   leaves the member unconstructed unless a mem-initializer names it ([class.base.init]/9), and
   its written destructor leaves it alive ([class.dtor]/13). Placement new and an explicit
   destructor call manage it, and constant evaluation lays such a class out.
-- Every mode applies the deletion rules GCC and Clang implement. The union's implicit default
+- Anonymous unions still apply the deletion rules GCC and Clang implement. The union's implicit default
   constructor is deleted by a variant with a nontrivial, deleted or missing default constructor
   when no variant has a default member initializer. Its destructor is deleted by a nontrivial
   variant destructor. An enclosing class that does not write the member is deleted with it. The
-  default-constructor rule also covers named unions and classes with a member of their type. The
-  pinned draft's trivial union members (P3074) are #203 (`docs/compatibility.toml`,
-  `trivial-union-special-members`).
+  default-constructor rule also covers named unions and classes with a member of their type
+  in GCC and Clang modes. In spec mode, a named union with no variant default member
+  initializer has an implicit default constructor even when a variant has a nontrivial,
+  deleted or missing default constructor (#2285). Anonymous union constructors and the rest
+  of the P3074 destructor rules are #203 (`docs/compatibility.toml`, `trivial-union-special-members`).
 - A variant member can also have a nontrivial copy or move constructor or assignment (#2146), as
   `std::map<std::string, …>`'s nodes need. It deletes the union's matching implicit operation
   ([class.copy.ctor]/10, [class.copy.assign]/7). An enclosing class that does not write its own
@@ -6642,8 +6651,12 @@ dependent expression, typed by its target when that is not dependent. It is chec
 template is instantiated ([[temp.dep.expr]](https://eel.is/c++draft/temp.dep.expr) ·
 [#2107](https://github.com/yrashk/ycxx/issues/2107)).
 
-Keyless destinations, reference casts, `typeid`, non-null constant evaluation, and Darwin
-parity are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
+Statically determined `dynamic_cast` pointer and reference upcasts work for accessible,
+unambiguous nonvirtual bases. Reference results preserve the requested qualifiers and
+lvalue or xvalue category. [#2296](https://github.com/yrashk/ycxx/issues/2296)
+
+Keyless destinations, reference downcasts, `typeid`, non-null constant evaluation, and Darwin
+parity for the runtime casts are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
 [#659](https://github.com/yrashk/ycxx/issues/659).
 
 ## Deduced polymorphic lambda results (#569)
@@ -6865,6 +6878,10 @@ static argument tracked in #1301 and #209.
 - **Variables:** block scope (`= e`, `(e)`, `{e}`; the name is declared first, so its own
   initializer cannot use it), namespace scope and variable templates (`= e`, `{e}`), static data
   members; several declarators must deduce one type.
+- **Name-independent locals** ([basic.scope.scope], #2290): automatic variables named `_`
+  can repeat in the same block. Each initializer runs. A use or simple capture is ambiguous
+  after the second declaration, and an inner block can introduce its own binding.
+  The other name-independent forms, including structured bindings, remain in #302.
 - **Constrained block variables** (#286): `C auto x = expression;` uses a prior bare unqualified
   type concept. Sema evaluates the constraint on the invented parameter before completing the
   variable type, including for cv- and reference-qualified declarators. Namespace declarations,
@@ -6957,6 +6974,9 @@ checked against Clang 23 and GCC 16 probes).
   TU-local. Names and capture layout are checked against Clang objects (`p2-impl-mangle`).
 - Tests: `tests/own/lambda/` (56 spec-only, 1 ABI): 55 pass, 2 XFAIL (default arguments #300,
   block-scope statics #291).
+- Front attributes are parsed before the lambda-declarator. In a template-head requires-clause,
+  trailing attributes following a dependent conversion-function-id belong to the lambda
+  ([expr.prim.lambda.general]/3, #2248).
 - Declaration-scope `static_assert` conditions can invoke their closures, which have internal
   linkage and an assertion-specific discriminator ([#2201](https://github.com/yrashk/ycxx/issues/2201)).
   The interpreter copies supported trivial records into explicit captures with their values and
@@ -7166,10 +7186,14 @@ values, end to end; results match Clang's bit for bit.
   (`Evaluator::closure_callee` for the part being analysed, `Program::closure_ir` otherwise),
   and closure members are constexpr. The interpreter evaluates closure objects (#338); captures by
   reference wait on it (#262).
-- Tests: `tests/own/lambda/p3-*` (33 spec-only + 6 own, one an ABI test against Clang objects):
-  all but 6 pass; those are XFAIL (default arguments #300,
-  dependent `decltype` #199, a generic lambda's conversion #339, explicit
-  template arguments #347).
+- Explicit template arguments work on named call operators, including
+  `f.operator()<3>()` and `f.template operator()<3>()` (#347). An explicit empty list
+  selects only template candidates.
+- Generic lambda calls can use a default such as `T::member` or `sizeof(T)` for an
+  omitted non-type template argument (#2438).
+- The `tests/own/lambda/p3-*` tests cover these calls and include an ABI test against Clang
+  objects. Expected failures include default arguments (#300), dependent `decltype` (#199)
+  and generic lambda conversions (#339).
 - **Packs:** `auto... xs` invents a template parameter pack and `[]<class... Ts>(Ts... xs)`
   declares one; a specialization's parameters are the pack's elements (`open_generic`), and the
   body's expansions are those its definition recorded (`GenericClosure::expansions`, kept in the
@@ -7272,9 +7296,15 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   meanwhile takes its implicit destructor's specification once the deferred one is known, and
   a nested default member initializer used before the enclosing class is complete is rejected
   (CWG1397).
+- An out-of-class definition of an ordinary member function adds defaults to those declared in
+  the class at the point of the definition. The pinned [dcl.fct.default] case checks duplicate
+  rejection and the runtime fixture checks the combined defaults (#354).
+- The pinned [temp.inst] rejection checks the diagnostic at the default argument used by the
+  final call (#2235).
 - Not yet: lambdas in deferred member defaults (#338); a class template's destructor
-  specification naming a later member (#1268); defaults added by an out-of-class
-  or qualified definition (#354); defaults added after a using-declaration (#362, the oracles disagree).
+  specification naming a later member (#1268); defaults added by qualified namespace definitions
+  or out-of-class constructor definitions (#354); defaults added after a using-declaration
+  (#362, the oracles disagree).
 - Tests: `tests/own/default-args/` (spec-only, with XFAILs for #354, #357 and #102), including
   `class-template-*` and `function-template-*` for #356.
 

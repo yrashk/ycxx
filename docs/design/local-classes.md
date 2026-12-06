@@ -79,7 +79,18 @@ DECISIONS §6.5); the session checked them against Clang 23 and GCC 16 and wrote
 
 ## Not yet
 
-Block-scope enumerations (#1442); a member class of a local class defined later in the block
-(#1443); local classes with virtual functions (#1155); which uses of an enclosing constant are
+A member class of a local class defined later in the block (#1443); local classes with virtual
+functions (#1155); which uses of an enclosing constant are
 odr-uses, shared with lambdas (#1447). Constant evaluation of objects with class
 or array subobjects (#1140) limits local aggregates of those shapes in constant expressions too.
+
+## Unnamed block-scope enumerations (#1442)
+
+The splitter gives an unnamed enum-specifier in an ordinary function body its own `enum_def`
+item. The owner's analysis supplies its block at the enum-head and introduces the completed
+unscoped enumerators at the block's current depth. The enum item uses the ordinary enumerator
+parser and value evaluation. Its initializer lookup first sees earlier enumerators, then the
+recorded block. The type is identified by its owning function and its lexical ordinal there.
+Leaving the block removes its enumerator names from unqualified lookup.
+
+Named and scoped local enums, and enum definitions in templated function bodies, remain in #1442.
