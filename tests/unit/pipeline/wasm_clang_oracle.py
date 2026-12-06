@@ -128,8 +128,43 @@ extern "C" __int128 abi_i128(__int128 a, unsigned __int128 b, int32_t k);
 // 5. long double (IEEE binary128)
 extern "C" long double abi_f128(long double a, long double b, bool pick_b);
 
-// 6. Variadic functions
+// 6. Variadic functions (scalars, 128-bit, singletons, indirect structs, _Complex)
+struct SingleI8 { int8_t c; };
+struct SingleF32 { float f; };
+struct SingleF64 { double d; };
+struct SmallPair { int8_t a; int16_t b; };
 extern "C" int64_t abi_varargs(int32_t n, ...);
+extern "C" int32_t abi_varargs_agg(int32_t tag, ...);
+
+// 6b. Itanium §5.1.8 substitutions for _BitInt(N) and _Complex T
+struct MangleTag {};
+int32_t abi_mangle_complex(_Complex double a, _Complex double b);
+int32_t abi_mangle_bitint(_BitInt(16) a, _BitInt(16) b);
+int32_t abi_mangle_mixed(_Complex double a, _Complex double b, MangleTag* p, MangleTag* q);
+
+// 6c. Diamond virtual inheritance under -fno-rtti (construction vtables)
+struct VTop {
+  int32_t top;
+  VTop(int32_t t);
+  virtual ~VTop();
+  virtual int32_t get() const;
+};
+struct VLeft : virtual VTop {
+  int32_t l;
+  VLeft(int32_t t, int32_t a);
+  ~VLeft() override;
+};
+struct VRight : virtual VTop {
+  int32_t r;
+  VRight(int32_t t, int32_t b);
+  ~VRight() override;
+};
+struct VDiamond : VLeft, VRight {
+  int32_t d;
+  VDiamond(int32_t t, int32_t a, int32_t b, int32_t c);
+  ~VDiamond() override;
+  int32_t get() const override;
+};
 
 // 7. PMF & 8. Virtual calls + MI thunks + 9. Ctor/Dtor returning this
 struct VBase1 {
@@ -221,6 +256,45 @@ extern "C" int64_t abi_varargs(int32_t n, ...) {
   va_end(ap);
   return sum;
 }
+
+extern "C" int32_t abi_varargs_agg(int32_t tag, ...) {
+  va_list ap;
+  va_start(ap, tag);
+  int32_t a = va_arg(ap, int32_t);
+  SingleI8 s8 = va_arg(ap, SingleI8);
+  SingleI32 s32 = va_arg(ap, SingleI32);
+  SingleF32 sf32 = va_arg(ap, SingleF32);
+  SingleF64 sf64 = va_arg(ap, SingleF64);
+  SmallPair sp = va_arg(ap, SmallPair);
+  Pair pr = va_arg(ap, Pair);
+  OverAligned oa = va_arg(ap, OverAligned);
+  SingleUnion u1 = va_arg(ap, SingleUnion);
+  MultiUnion u2 = va_arg(ap, MultiUnion);
+  _Complex float cf = va_arg(ap, _Complex float);
+  _Complex double cd = va_arg(ap, _Complex double);
+  int32_t tail = va_arg(ap, int32_t);
+  va_end(ap);
+  return a + int32_t(s8.c) + s32.v + int32_t(sf32.f) + int32_t(sf64.d) +
+         int32_t(sp.a) + int32_t(sp.b) + pr.a + int32_t(pr.b) + oa.v +
+         int32_t(u1.d) + int32_t(u2.d) + int32_t(__real__ cf) + int32_t(__imag__ cf) +
+         int32_t(__real__ cd) + int32_t(__imag__ cd) + tail;
+}
+
+int32_t abi_mangle_complex(_Complex double a, _Complex double b) {
+  return int32_t(__real__ a) * 10 + int32_t(__imag__ b);
+}
+int32_t abi_mangle_bitint(_BitInt(16), _BitInt(16)) { return 16; }
+int32_t abi_mangle_mixed(_Complex double a, _Complex double b, MangleTag* p, MangleTag* q) {
+  return int32_t(__real__ a + __real__ b) + (p == q ? 100 : 0);
+}
+
+VTop::VTop(int32_t t) : top(t) {}
+VTop::~VTop() {}
+int32_t VTop::get() const { return top; }
+VLeft::VLeft(int32_t t, int32_t a) : VTop(t), l(a) {}
+VLeft::~VLeft() {}
+VRight::VRight(int32_t t, int32_t b) : VTop(t), r(b) {}
+VRight::~VRight() {}
 
 VBase1::VBase1(int32_t v) : x(v) {}
 VBase1::~VBase1() {}
@@ -320,6 +394,34 @@ extern "C" int32_t test_varargs() {
   return int32_t(s);  // 780
 }
 
+extern "C" int32_t test_varargs_agg() {
+  MultiUnion u2{};
+  u2.d = 19.0;
+  return abi_varargs_agg(0, int32_t(1), SingleI8{-2}, SingleI32{3}, SingleF32{4.0f}, SingleF64{5.0},
+                         SmallPair{6, 7}, Pair{8, 9}, OverAligned{10}, SingleUnion{12.0}, u2,
+                         __builtin_complex(13.0f, 14.0f), __builtin_complex(15.0, 16.0), int32_t(17));
+  // 1 - 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 12 + 19 + 13 + 14 + 15 + 16 + 17 = 157
+}
+
+extern "C" int32_t test_mangle_subs() {
+  MangleTag tag{};
+  _BitInt(16) bi{};
+  return abi_mangle_complex(__builtin_complex(3.0, 1.0), __builtin_complex(2.0, 7.0)) +
+         abi_mangle_bitint(bi, bi) +
+         abi_mangle_mixed(__builtin_complex(4.0, 0.0), __builtin_complex(5.0, 0.0), &tag, &tag);
+  // 37 + 16 + 109 = 162
+}
+
+VDiamond::VDiamond(int32_t t, int32_t a, int32_t b, int32_t c) : VTop(t), VLeft(t, a), VRight(t, b), d(c) {}
+VDiamond::~VDiamond() {}
+int32_t VDiamond::get() const { return top + l + r + d; }
+
+extern "C" int32_t test_diamond_no_rtti() {
+  VDiamond dm(10, 20, 30, 40);
+  const VTop* p = &dm;
+  return p->get();  // 100
+}
+
 extern "C" int32_t test_oop_pmf() {
   VDerived d(10, 20, 30);
   int32_t m1 = abi_pmf_call(d, &VBase1::add1, 5);   // 15
@@ -331,6 +433,10 @@ extern "C" int32_t test_oop_pmf() {
 extern "C" int32_t test_comdat_weak() {
   return comdat_add(10, 20) + callee_comdat(1, 2) + weak_override(5);  // 33 + 6 + 12 = 51
 }
+"""
+
+CUSTOM_EXPORT_CPP = r"""
+extern "C" __attribute__((export_name("my_exported_fn"))) int32_t orig_fn(int32_t x) { return x + 10; }
 """
 
 CTOR_A_CPP = r"""
@@ -377,7 +483,8 @@ def main():
 
         abi_exports = [
             "test_scalars", "test_singletons", "test_indirect",
-            "test_i128", "test_f128", "test_varargs", "test_oop_pmf", "test_comdat_weak",
+            "test_i128", "test_f128", "test_varargs", "test_varargs_agg",
+            "test_mangle_subs", "test_diamond_no_rtti", "test_oop_pmf", "test_comdat_weak",
         ]
         abi_checks = [
             ("test_scalars", (), 53271),
@@ -386,6 +493,9 @@ def main():
             ("test_i128", (), 3600),
             ("test_f128", (), 128),
             ("test_varargs", (), 780),
+            ("test_varargs_agg", (), 157),
+            ("test_mangle_subs", (), 162),
+            ("test_diamond_no_rtti", (), 100),
             ("test_oop_pmf", (), 266),
             ("test_comdat_weak", (), 51),
         ]
@@ -454,6 +564,22 @@ def main():
                 args.ycxx, args.wasm_ld, args.wasm_validate, args.wasmtime,
                 triple, is_64, [c_ca, y_cb], ["test_ctors"], tmp, f"{tag}_ctor_cy", [("test_ctors", (), 12345)],
             )
+
+            # Custom export_name on Clang .o linked by ycxx native Wasm linker (with and without --gc-sections)
+            exp_src = tmp / "custom_export.cpp"
+            exp_src.write_text("#include \"abi.hpp\"\n" + CUSTOM_EXPORT_CPP)
+            c_exp = tmp / f"c_exp_{tag}.o"
+            compile_clang(args.clangxx, triple, exp_src, c_exp, inc + ("-O2",))
+            validate_wasm(args.wasm_validate, c_exp, is_64)
+            for gc_flag, gc_tag in [((), "gc"), (("-Wl,--no-gc-sections",), "nogc")]:
+                out_exp = tmp / f"c_exp_{tag}_{gc_tag}.wasm"
+                run([
+                    args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                    "-nostdlib", "-Wl,--no-entry", *gc_flag, str(c_exp), "-o", str(out_exp),
+                ])
+                validate_wasm(args.wasm_validate, out_exp, is_64)
+                got_exp = invoke(args.wasmtime, out_exp, "my_exported_fn", (5,))
+                assert got_exp == "15", f"{tag} ({gc_tag}) custom export_name: got {got_exp}, expected 15"
 
     print("unit.wasm_clang_abi_oracle: PASS")
 

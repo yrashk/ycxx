@@ -31,6 +31,41 @@ def invoke(wasmtime, path, fn, args=()):
     return lines[-1] if lines else ""
 
 
+def read_wasm_exports(path):
+    data = path.read_bytes()
+    assert data[:8] == b"\x00asm\x01\x00\x00\x00", f"bad wasm header in {path}"
+    pos = 8
+    def uleb():
+        nonlocal pos
+        val = 0
+        shift = 0
+        while True:
+            b = data[pos]
+            pos += 1
+            val |= (b & 0x7F) << shift
+            if (b & 0x80) == 0:
+                return val
+            shift += 7
+    exports = set()
+    while pos < len(data):
+        sec_id = data[pos]
+        pos += 1
+        sec_len = uleb()
+        sec_end = pos + sec_len
+        if sec_id == 7:  # Export section
+            count = uleb()
+            for _ in range(count):
+                nlen = uleb()
+                name = data[pos:pos + nlen].decode("utf-8")
+                pos += nlen
+                _kind = data[pos]
+                pos += 1
+                _idx = uleb()
+                exports.add(name)
+        pos = sec_end
+    return exports
+
+
 FREESTANDING_SRC = r"""
 using uptr = __UINTPTR_TYPE__;
 using iptr = __INTPTR_TYPE__;
@@ -153,6 +188,46 @@ ARCHIVE_MEMBER_SRC = r"""
 extern "C" int ext_helper(int x) { return x + 23; }
 """
 
+MEMBER_ATTRS_SRC = r"""
+typedef _BitInt(16) my_bi16;
+_BitInt(16) g_bi16;
+
+static int g_member_ctor = 0;
+
+struct MemberHolder {
+  _BitInt(16) m_bi{};
+  [[clang::export_name("m_exp_cxx")]] static int f_cxx(int x) { return x + 1; }
+  [[using clang: export_name("m_exp_using")]] static int f_using(int x) { return x + 2; }
+  __attribute__((export_name("m_exp_gnu"))) static int f_gnu(int x) { return x + 3; }
+  [[gnu::used]] static int f_used(int x) { return x + 4; }
+  [[gnu::visibility("hidden")]] static int f_hidden(int x) { return x + 5; }
+  [[gnu::constructor(101)]] static void f_ctor() { g_member_ctor += 11; }
+};
+
+extern "C" void __wasm_call_ctors();
+
+static int tls_counter() {
+  thread_local int count = 0;
+  return ++count;
+}
+
+extern "C" __attribute__((export_name("run_members"))) int run_members(int x) {
+  __wasm_call_ctors();
+  my_bi16 local_bi{};
+  (void)local_bi;
+  int t1 = tls_counter();
+  int t2 = tls_counter();
+  return MemberHolder::f_cxx(x) + MemberHolder::f_hidden(x) + g_member_ctor + t1 * 10 + t2;
+}
+"""
+
+BAD_STATIC_DATA_EXPORT_SRC = r"""
+struct BadDataExport {
+  [[clang::export_name("bad_var")]] static int x;
+};
+int BadDataExport::x = 1;
+"""
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -211,6 +286,40 @@ def main():
             validate(args.wasm_validate, out_l_wasm, is_64)
             got_l = invoke(args.wasmtime, out_l_wasm, "run_all")
             assert got_l == "123", f"{triple} (-L/-l): expected 123, got {got_l!r}"
+
+            # Verify leading class member attributes (export_name, used, hidden, constructor),
+            # _BitInt declarations, and block-scope thread_local static storage duration.
+            mem_src = tmp / "members.cpp"
+            mem_src.write_text(MEMBER_ATTRS_SRC)
+            mem_wasm = tmp / f"members_{tag}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", "-Wl,--export-dynamic",
+                str(mem_src), "-o", str(mem_wasm),
+            ])
+            validate(args.wasm_validate, mem_wasm, is_64)
+            exports = read_wasm_exports(mem_wasm)
+            for name in ("m_exp_cxx", "m_exp_using", "m_exp_gnu", "run_members", "_ZN12MemberHolder6f_usedEi"):
+                assert name in exports, f"{triple}: missing expected export {name!r} in {sorted(exports)}"
+            assert "_ZN12MemberHolder8f_hiddenEi" not in exports, (
+                f"{triple}: hidden member function was exported under --export-dynamic: {sorted(exports)}"
+            )
+            assert invoke(args.wasmtime, mem_wasm, "m_exp_cxx", (10,)) == "11"
+            assert invoke(args.wasmtime, mem_wasm, "m_exp_using", (10,)) == "12"
+            assert invoke(args.wasmtime, mem_wasm, "m_exp_gnu", (10,)) == "13"
+            assert invoke(args.wasmtime, mem_wasm, "_ZN12MemberHolder6f_usedEi", (10,)) == "14"
+            # (10+1) + (10+5) + 11 + (1*10 + 2) = 11 + 15 + 11 + 12 = 49
+            assert invoke(args.wasmtime, mem_wasm, "run_members", (10,)) == "49"
+
+            # Verify export_name on class static data member is rejected cleanly.
+            bad_src = tmp / "bad_static_data_export.cpp"
+            bad_src.write_text(BAD_STATIC_DATA_EXPORT_SRC)
+            bad_o = tmp / f"bad_static_data_export_{tag}.o"
+            bad_proc = subprocess.run(
+                [args.ycxx, "cxx", "--no-daemon", f"--target={triple}", "-c", str(bad_src), "-o", str(bad_o)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            assert bad_proc.returncode != 0, f"{triple}: expected export_name on static data member to fail"
 
         # Verify hosted WASI targets: clear diagnostic without -nostdlib; -c and -nostdlib work.
         for triple, is_64 in [("wasm32-wasip1", False), ("wasm64-wasip1", True)]:

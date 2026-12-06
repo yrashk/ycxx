@@ -53,10 +53,21 @@ static __attribute__((constructor(101))) void ctor_101() {}
 struct Holder {
   [[gnu::used]] static int member_used() { return 17; }
   [[clang::export_name("member_exp")]] static int member_exp() { return 18; }
+  [[using clang: export_name("member_exp_using")]] static int member_exp_using() { return 19; }
+  __attribute__((export_name("member_exp_gnu"))) static int member_exp_gnu() { return 20; }
+  [[gnu::visibility("hidden")]] static int member_hidden() { return 21; }
+  [[gnu::constructor(101)]] static void member_ctor() {}
 };
+
+int block_tls_counter() {
+  thread_local int c = 0;
+  return ++c;
+}
 
 int use_all(int x) {
   return static_fn() + imp_1(x) + imp_2(x) + imp_3(x) + imp_4(x) + imp_5(x) +
          vis_default() + vis_hidden() + vis_hidden_exported() + used_fn() +
-         used_var + used_var2 + weak_def_var + Holder::member_used() + Holder::member_exp();
+         used_var + used_var2 + weak_def_var + Holder::member_used() + Holder::member_exp() +
+         Holder::member_exp_using() + Holder::member_exp_gnu() + Holder::member_hidden() +
+         block_tls_counter();
 }

@@ -337,6 +337,37 @@ void unsupported_bit_fields() {
   check(Analysed("struct F { unsigned : 1, : 0; char c; };").diags().empty(), "unnamed bit-fields (#307)");
   check(Analysed("struct F { unsigned a : 3; unsigned b : 5; }; constexpr F f{3, 4}; static_assert(f.a == 3 && f.b == 4);").diags().empty(),
         "constexpr bit-field evaluation");
+  check(Analysed(R"cpp(
+struct Inner { int a : 3; unsigned b : 3; };
+struct Outer { int x : 5; Inner in; };
+constexpr int test_nested() {
+  Outer o{15, {-1, 7u}};
+  o.in.a = 7;   // 3-bit signed wraps to -1
+  o.in.b = 11u; // 3-bit unsigned masks to 3
+  return o.x * 100 + o.in.a * 10 + static_cast<int>(o.in.b);
+}
+static_assert(test_nested() == 1493);
+constexpr int test_array() {
+  Inner arr[2] = {{-1, 7u}, {3, 5u}};
+  arr[1].a = 4;   // 3-bit signed wraps to -4
+  arr[0].b = 9u;  // 3-bit unsigned masks to 1
+  return arr[0].a * 100 + static_cast<int>(arr[0].b) * 10 + arr[1].a;
+}
+static_assert(test_array() == -94);
+)cpp").diags().empty(),
+        "constexpr nested and array bit-field masking/sign-extension");
+  check(!Analysed(R"cpp(
+struct Bf { int a : 3; };
+constexpr int bad_null_bf() {
+  Bf* p = nullptr;
+  p->a = 1;
+  return 0;
+}
+constexpr int v = bad_null_bf();
+)cpp").diags().empty(),
+        "constexpr null-pointer bit-field write is rejected");
+  check(!Analysed("alignas(1ULL << 32) int too_aligned = 0;").diags().empty(),
+        "alignas exceeding 2^29 is rejected instead of truncating to zero");
   for (std::string_view source : {
            "unsigned* test(F& f) { return &(f.a); }",
            "unsigned* test(F& f) { return &(f.a = 1); }",
