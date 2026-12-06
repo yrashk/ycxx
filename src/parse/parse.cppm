@@ -1880,6 +1880,18 @@ public:
   // `base`, declared on first use with the base constructor's function type and defined as a
   // defaulted constructor is (`defaulted_constructors_`).
   EntityId inheriting_constructor(EntityId cls, EntityId base, EntityId base_ctor, QualType type);
+  // Whether the inheriting constructor `ctor` is ill-formed: its definition, analysed now, has an
+  // error, such as a member with no default constructor. Its use reports it, so the definition's
+  // own diagnostics, which have no location of their own, are dropped.
+  bool inheriting_constructor_deleted(EntityId ctor) {
+    const auto found = defaulted_constructors_.find(ctor);
+    if (found == defaulted_constructors_.end()) return false;
+    defaulted_constructor_body(found->second);
+    auto& body = *found->second.body;
+    if (body.value.tree != NodeId::none) return false;
+    body.diags.clear();
+    return true;
+  }
   struct InheritedConstructor {
     EntityId base = EntityId::none;
     EntityId base_ctor = EntityId::none;
@@ -3026,6 +3038,7 @@ public:
   EntityId inheriting_constructor(EntityId cls, EntityId base, EntityId base_ctor, QualType type) override {
     return p_->inheriting_constructor(cls, base, base_ctor, type);
   }
+  bool inheriting_constructor_deleted(EntityId ctor) override { return p_->inheriting_constructor_deleted(ctor); }
   bool defaults_pending(EntityId f, std::size_t parameter) override {
     const EntityId templ = p_->world().entities.rec(f).templ;
     auto tokens = p_->member_default_tokens_.find(f);
@@ -4295,6 +4308,7 @@ public:
   EntityId inheriting_constructor(EntityId cls, EntityId base, EntityId base_ctor, QualType type) override {
     return at_.inheriting_constructor(cls, base, base_ctor, type);
   }
+  bool inheriting_constructor_deleted(EntityId ctor) override { return at_.inheriting_constructor_deleted(ctor); }
   std::optional<bool> replay_destructor_exception(sema::Sema& caller, EntityId cls, u32 at) override {
     return at_.replay_destructor_exception(caller, cls, at);
   }
@@ -7155,8 +7169,13 @@ EntityId Program::inheriting_constructor(EntityId cls, EntityId base, EntityId b
   const u32 item = pattern != class_patterns_.end() ? pattern->second : written->second;
   sema::Types& types = w_->types;
   const sema::TypeRec fn = types.rec(type);
-  // A C variadic constructor's arguments cannot be forwarded ([class.inhctor.init]/1).
+  // A C variadic constructor's arguments cannot be forwarded ([class.inhctor.init]/1), and a
+  // virtual base's constructor is not supported yet (#2690).
   if (fn.variadic) return EntityId::none;
+  if (const auto* record = classes_.find(cls)) {
+    const auto direct = std::ranges::find(record->bases, base, &sema::BaseRec::cls);
+    if (direct == record->bases.end() || direct->virtual_) return EntityId::none;
+  }
   ast::Builder b(w_->ins, &arena_);
   std::vector<ast::ParamSema> params;
   for (std::size_t i = 0; i < fn.params.size(); ++i)

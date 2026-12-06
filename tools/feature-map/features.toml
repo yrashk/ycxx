@@ -1913,18 +1913,23 @@ clauses = ['namespace.udecl', 'class.inhctor.init']
 std = 'C++11'
 ftm = '__cpp_inheriting_constructors'
 detect = '''\busing\s+(?:typename\s+)?(?:[\w:]+::)?(\w+)(?:<[^;]*>)?::\1\s*;'''
-status = 'missing'
+status = 'partial'
 coverage_tests = [
   'own/inherited-constructors/initialization-order.run.cpp',
   'own/inherited-constructors/hiding.run.cpp',
   'own/inherited-constructors/access.reject.cpp',
+  'own/inherited-constructors/through-bases.run.cpp',
+  'own/inherited-constructors/template-constructor.run.cpp',
+  'own/inherited-constructors/copy-exclusion.run.cpp',
+  'own/inherited-constructors/copy-initialization.run.cpp',
+  'own/inherited-constructors/own-constructor-preferred.run.cpp',
 ]
-note = 'The compiler rejects constructor using-declarations before selecting a base constructor or initializing the derived object.'
+note = 'Constructors of non-virtual direct bases are inherited, constructor templates and constructors a base inherits included. Virtual bases, C-variadic base constructors and the extra move of a by-value class parameter remain (#2690).'
 probe = '''
 struct B { int v; B(int x) : v(x) {} }; struct D : B { using B::B; };
 int main() { D d(3); return d.v - 3; }
 '''
-issues = [308]
+issues = [308, 2690]
 
 [[feature]]
 id = 'class-member-using'

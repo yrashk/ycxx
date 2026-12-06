@@ -2108,13 +2108,14 @@ class Mangler {
   ast::EntityId inherited_ = ast::EntityId::none;
  private:
   // A <ctor-dtor-name>: `C1` as it is, or `CI1 <base class type>` for an inheriting constructor.
-  // GCC makes the type a substitution candidate, as the ABI's <type> is; Clang does not.
+  // GCC makes the type a substitution candidate, as the ABI's <type> is. Clang does not, though
+  // it keeps the candidates within it (a template-name, a namespace); the type is the last one.
   std::expected<std::string, std::string> ctor_dtor_name(std::string_view name) {
     if (inherited_ == ast::EntityId::none) return std::string(name);
-    auto saved = candidates_;
+    const std::size_t before = candidates_.size();
     auto base = type(const_cast<ast::Interners&>(in_).intern_type(ast::TClass{inherited_}));
     if (!base) return base;
-    if (compatibility_ == ast::Compatibility::clang) candidates_ = std::move(saved);
+    if (compatibility_ == ast::Compatibility::clang && candidates_.size() > before) candidates_.pop_back();
     return std::string(name) + *base;
   }
 };

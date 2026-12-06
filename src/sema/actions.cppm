@@ -240,6 +240,8 @@ public:
   virtual EntityId inheriting_constructor(EntityId /*cls*/, EntityId /*base*/, EntityId /*base_ctor*/, QualType /*type*/) {
     return EntityId::none;
   }
+  // Whether that constructor's definition is ill-formed, so that using it is an error.
+  virtual bool inheriting_constructor_deleted(EntityId /*ctor*/) { return false; }
   // Whether calling function `f` omitting parameter `parameter` is allowed at the current
   // complete-class default-argument site (diagnosing forward non-template defaults).
   virtual bool check_member_default_order(Sema&, EntityId, std::size_t, u32) { return true; }
@@ -5513,6 +5515,8 @@ public:
     // What a candidate of class template argument deduction is generated from
     // ([over.match.class.deduct]), for [over.match.best.general]/2.10-2.12.
     GuideKind guide = GuideKind::none;
+    // A constructor a base declares, inherited ([namespace.udecl]/3), for [over.match.best.general]/2.7.
+    bool inherited = false;
     // How many arguments a call must give ([over.match.viable]/2.3).
     std::size_t required(std::size_t params) const {
       std::size_t k = params;
@@ -5652,6 +5656,9 @@ public:
     const EntityId entity = types().class_of(t);
     const ClassRec* record = class_rec(entity);
     if (!record || !record->user_ctors || w_->entities.rec(entity).templ != EntityId::none) return std::nullopt;
+    // Inherited constructors convert too ([over.match.copy]/1.1, [namespace.udecl]/3): a trial
+    // copy-initialization selects among them.
+    if (!record->inheriting_bases.empty()) return std::nullopt;
     for (const MemberDeclRec& member : record->members)
       if (member.is_ctor && member.is_template) return std::nullopt;
     for (const MemberDeclRec& member : record->members) {
@@ -5947,12 +5954,25 @@ public:
         return a12 && !a21;
       }
       const std::size_t nargs = arguments_of(viable[a].first).size();
+      // [over.match.best.general]/2.7: a constructor of the class over one it inherits, when the
+      // parameters for the arguments have the same types.
+      const auto own_constructor = [&] {
+        if (f1.inherited || !f2.inherited) return false;
+        const TypeRec t1 = types().rec(f1.type), t2 = types().rec(f2.type);
+        for (std::size_t i = 0; i < nargs; ++i) {
+          if (i >= t1.params.size() || i >= t2.params.size()) return t1.params.size() <= i && t2.params.size() <= i;
+          if (types().canonical(t1.params[i]) != types().canonical(t2.params[i])) return false;
+        }
+        return true;
+      };
       // [over.match.best.general]/2.6: of non-template functions with the same parameter-type-lists,
       // the more constrained ([temp.constr.order]).
       if (!f1.pattern && !f2.pattern && (f1.constraints != ConstId::none || f2.constraints != ConstId::none) &&
           same_parameter_types(f1.type, f2.type)) {
         Templates t = templates();
-        return t.subsumes(f1.constraints, f2.constraints) && !t.subsumes(f2.constraints, f1.constraints);
+        const bool forward = t.subsumes(f1.constraints, f2.constraints);
+        const bool backward = t.subsumes(f2.constraints, f1.constraints);
+        if (forward != backward) return forward;
       }
       if (f1.pattern && f2.pattern) {
         Templates t = templates();
@@ -5964,11 +5984,14 @@ public:
           ConstId c1 = f1.pattern->constraints, c2 = f2.pattern->constraints;
           const bool forward = template_at_least_as_constrained(t, c1, c2);
           const bool backward = template_at_least_as_constrained(t, c2, c1);
-          if (forward != backward || f1.guide == GuideKind::none) return forward && !backward;
+          if (forward != backward) return forward && !backward;
+          if (f1.guide == GuideKind::none) return own_constructor();
         }
-        if (f1.guide == GuideKind::none) return false;
-      } else if (f1.pattern || f1.guide == GuideKind::none) {
+        if (f1.guide == GuideKind::none) return own_constructor();
+      } else if (f1.pattern) {
         return false;
+      } else if (f1.guide == GuideKind::none) {
+        return !f2.pattern && own_constructor();
       }
       // [over.match.best.general]/2.10-2.12: of the candidates of class template argument
       // deduction, one generated from a deduction-guide, then the copy deduction candidate, then one
@@ -8065,6 +8088,14 @@ public:
   // conversions ([over.match.ctor], [over.best.ics]/4), as `view v(s)` through `s.operator view()`.
   // The next `resolve` reads and clears it, so nested ones keep the copy-initialization rule.
   bool constructor_argument_conversions_ = false;
+  // Set for an inheriting constructor's body ([class.inhctor.init]/1): the base's constructor it
+  // calls, and the constructor a base declares that it is or inherits. The next `construct` reads
+  // and clears it, selects only that constructor, and leaves access to the use ([namespace.udecl]/19).
+  struct InheritedTarget {
+    EntityId ctor = EntityId::none;
+    EntityId origin = EntityId::none;
+  };
+  InheritedTarget inherited_target_{};
 
   enum class AsgOp : u8 { assign, mul, div, rem, add, sub, shl, shr, bit_and, bit_xor, bit_or };
 

@@ -1529,6 +1529,7 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
 
 auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Construction form, ConstructorDestination destination) -> Ex {
   Ex fail{NodeId::none, begin, end};
+  const InheritedTarget only = std::exchange(inherited_target_, {});
   const bool list = form == Construction::direct_list || form == Construction::copy_list;
   const bool copy_init = form == Construction::copy;
   const bool polymorphic_base = destination == ConstructorDestination::polymorphic_base;
@@ -1647,23 +1648,39 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       if (fr.params.empty() && !fr.variadic && !own_class->user_ctors) return true;  // the implicit default constructor
       return std::ranges::any_of(own_class->members, [&](const MemberDeclRec& own) { return own.is_ctor && !own.is_template && same(own.type); });
     };
+    // A constructor template with an equivalent template-head and parameter-type-list hides one
+    // of the base's too (/11).
+    const auto template_hidden_by = [&](const ClassRec* own_class, const ast::DeclSema& td) {
+      return std::ranges::any_of(own_class->members, [&](const MemberDeclRec& own) {
+        if (!own.is_ctor || !own.is_template) return false;
+        const auto own_template = q_->template_decl(own.entity);
+        return own_template && equivalent_for_constraints(*own_template, td);
+      });
+    };
     const auto hidden = [&](const TypeRec& fr) {
       return std::ranges::any_of(at.hiding, [&](const ClassRec* own_class) { return hidden_by(own_class, fr); });
     };
-    // [over.match.funcs.general]/9: not one whose first parameter is a reference to the base or
-    // to a class it derives from, for a single argument (the base's copy and move constructors).
+    // [over.match.funcs.general]/9: for a single argument, not one whose first parameter is a
+    // reference to cv P, where the declaring class is P or a base of P, and P is this class or a
+    // base of it: the base's copy and move constructors, and a forwarding constructor template
+    // deduced for this class.
     const auto excluded = [&](const TypeRec& fr) {
       if (args.size() != 1 || fr.params.empty() || !types().is_reference(fr.params[0])) return false;
       const QualType p = Types::unqualified(types().canonical(types().referee(fr.params[0])));
       if (!types().is_class(p)) return false;
+      const EntityId pc = types().class_of(p);
       int paths = 0;
-      return types().class_of(p) == base || base_path(base, types().class_of(p), paths).has_value();
+      const bool declaring_related = pc == base || base_path(pc, base, paths).has_value();
+      paths = 0;
+      return declaring_related && (pc == c || base_path(c, pc, paths).has_value());
     };
     for (const MemberDeclRec& m : br->members) {
       if (!m.is_ctor || (copy_init && m.is_explicit)) continue;
       if (m.is_template) {
         auto tmpl = q_->template_decl(m.entity);
         if (!tmpl || (copy_init && tmpl->explicit_condition == ConstId::none && tmpl->is_explicit)) continue;
+        if (std::ranges::any_of(at.hiding, [&](const ClassRec* own_class) { return template_hidden_by(own_class, *tmpl); }))
+          continue;
         const ast::DeclSema& td = patterns.emplace_back(*tmpl);
         Templates t = templates();
         auto targs = t.deduce_call(td, shapes, {}, m.defaults);
@@ -1688,6 +1705,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
         if (copy_init && (k.is_explicit || sr.params.empty() || k.required(sr.params.size()) > 1)) continue;
         if (sr.params.size() == 1 && Types::unqualified(types().canonical(sr.params[0])) == bt) continue;
         k.entity = specialization(td, *targs, *st);
+        k.inherited = true;
         inherited.emplace(cands.size(), at.path);
         cands.push_back(std::move(k));
       } else {
@@ -1701,6 +1719,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
         if (copy_init && (m.is_explicit || fr.params.empty() || required > 1)) continue;
         if (args.size() < required || (args.size() > fr.params.size() && !fr.variadic)) continue;
         if (m.ineligible || !trailing_constraints_satisfied(m.constraints)) continue;
+        k.inherited = true;
         inherited.emplace(cands.size(), at.path);
         cands.push_back(std::move(k));
       }
@@ -1742,6 +1761,19 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       diag(begin, Diag::base_initializer_list_constructor);
       return fail;
     }
+  }
+  if (only.ctor != EntityId::none) {
+    // An inheriting constructor's body calls the constructor selected where it was used.
+    std::vector<Candidate> kept;
+    std::map<std::size_t, std::vector<EntityId>> kept_paths;
+    for (std::size_t i = 0; i < cands.size(); ++i) {
+      const auto path = inherited.find(i);
+      if (cands[i].entity != (path != inherited.end() ? only.origin : only.ctor)) continue;
+      if (path != inherited.end()) kept_paths.emplace(kept.size(), path->second);
+      kept.push_back(cands[i]);
+    }
+    cands = std::move(kept);
+    inherited = std::move(kept_paths);
   }
   const bool paren_aggregate = form == Construction::direct_paren_aggregate;
   const auto unresolved = diag_count();
@@ -1791,7 +1823,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   // An inherited constructor has its base constructor's access ([namespace.udecl]/19).
   const auto inherited_from = inherited.find(*chosen);
   const EntityId access_class = inherited_from != inherited.end() ? inherited_from->second.back() : c;
-  if (k.entity != EntityId::none &&
+  if (k.entity != EntityId::none && only.ctor == EntityId::none &&
       !check_access(access_class, k.pattern ? k.pattern->entity : k.entity, w_->entities.rec(access_class).name, begin))
     return fail;
   if (polymorphic_base || lambda_result) {
@@ -1935,6 +1967,12 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     if (callee != EntityId::none) callee = q_->inheriting_constructor(c, path.front(), callee, k.type);
     if (callee == EntityId::none) {
       diag(begin, Diag::not_supported, lex::Tk::kw_using);
+      return fail;
+    }
+    // Defined as a defaulted default constructor is, apart from the base: deleted where that
+    // definition would be ill-formed ([class.inhctor.init]/1, [class.default.ctor]/2).
+    if (q_->inheriting_constructor_deleted(callee)) {
+      diag(begin, Diag::deleted_constructor, ut);
       return fail;
     }
   }
@@ -3660,7 +3698,8 @@ auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
     // it. Converting constructors compete with them only where none is viable here (#1724).
     if (types().is_class(e.type()) && !initializes(target, e) && !base_depth(e.type(), target))
       if (auto choice = select_conversion(e, target, at_)) {
-        const auto constructor = cr && cr->user_ctors ? constructor_ics(std::span(&e, 1), target, Construction::copy)
+        const auto constructor = cr && (cr->user_ctors || !cr->inheriting_bases.empty())
+                                     ? constructor_ics(std::span(&e, 1), target, Construction::copy)
                                                       : std::optional(Ics{});
         if (constructor && !constructor->viable) return call_conversion(e, *choice, to, at_);
         // Whether a converting constructor is viable is not known without deduction, as for a
@@ -3674,7 +3713,7 @@ auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
       }
     // A copy through a constructor that is not trivial, or one converting another type
     // ([class.conv.ctor]). An implicit copy constructor does not take a volatile object.
-    if (cr && (cr->user_ctors || (initializes(target, e) && Types::is_volatile(types().canonical(e.type()))) || cr->copy_ctor != EntityId::none || cr->copy_deleted ||
+    if (cr && (cr->user_ctors || !cr->inheriting_bases.empty() || (initializes(target, e) && Types::is_volatile(types().canonical(e.type()))) || cr->copy_ctor != EntityId::none || cr->copy_deleted ||
                cr->defaulted_copy != CopyState::ordinary))
       return construct(target, {e}, e.begin, e.end, Construction::copy);
     if (!initializes(target, e)) {

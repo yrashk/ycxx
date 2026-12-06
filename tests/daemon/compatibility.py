@@ -2551,23 +2551,35 @@ int main() { return plus(C{}).value + linear<5>().value - 14; }
 # #308: an inheriting constructor is `CI1 <base class type>` (Itanium C++ ABI §5.1.4.3), named for
 # the class declaring the constructor it inherits, through a base that inherits it in turn. GCC
 # makes that type and a constructor template's <template-prefix> substitution candidates, as
-# spec mode does; Clang makes neither one.
+# spec mode does. Clang makes neither one, but keeps the candidates within the type (a
+# template-name, a namespace).
 INHERITING_CONSTRUCTOR_NAMES = '''\
 struct B { int v; B(B* p, int t) : v(t) {} template <class U> B(U* p, U q, B* r) : v(int(*p) + int(q)) {} };
 struct D : B { using B::B; };
 struct E : D { using D::D; };
+template <class T> struct W { int v; template <class U> W(U u, W*) : v(int(u)) {} };
+struct X : W<int> { using W<int>::W; };
+namespace ns {
+template <class T> struct N { int v; N(T t, N*, ns::N<T>*) : v(int(t)) {} };
+}
+template <class T> struct M : ns::N<T> { using ns::N<T>::N; };
 int use() {
   int x = 2;
   D a(nullptr, 1);
   D b(&x, 3, nullptr);
   E c(nullptr, 4);
-  return a.v + b.v + c.v;
+  X w(1L, nullptr);
+  M<int> m(2, nullptr, nullptr);
+  return a.v + b.v + c.v + w.v + m.v;
 }
 '''
 INHERITING_CONSTRUCTOR_SYMBOLS = {
-    'spec': ('_ZN1DCI11BEPS0_i', '_ZN1DCI11BIiEEPT_S2_PS0_', '_ZN1ECI11BEPS0_i'),
-    'gcc': ('_ZN1DCI11BEPS0_i', '_ZN1DCI11BIiEEPT_S2_PS0_', '_ZN1ECI11BEPS0_i'),
-    'clang': ('_ZN1DCI11BEP1Bi', '_ZN1DCI11BIiEEPT_S0_P1B', '_ZN1ECI11BEP1Bi'),
+    'spec': ('_ZN1DCI11BEPS0_i', '_ZN1DCI11BIiEEPT_S2_PS0_', '_ZN1ECI11BEPS0_i', '_ZN1XCI11WIiEIlEET_PS1_',
+             '_ZN1MIiECI1N2ns1NIiEEEiPS3_S4_'),
+    'gcc': ('_ZN1DCI11BEPS0_i', '_ZN1DCI11BIiEEPT_S2_PS0_', '_ZN1ECI11BEPS0_i', '_ZN1XCI11WIiEIlEET_PS1_',
+            '_ZN1MIiECI1N2ns1NIiEEEiPS3_S4_'),
+    'clang': ('_ZN1DCI11BEP1Bi', '_ZN1DCI11BIiEEPT_S0_P1B', '_ZN1ECI11BEP1Bi', '_ZN1XCI11WIiEIlEET_PS0_IiE',
+              '_ZN1MIiECI1N2ns1NIiEEEiPNS2_IiEES4_'),
 }
 
 

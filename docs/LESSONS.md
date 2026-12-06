@@ -2036,10 +2036,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   had the same problem: precomputing `CI1 1B` as a string hid the base from the substitution
   table, and that only showed in a signature that names the base again (`B(B*, int)` is
   `CI11BEPS0_i` for GCC).
+  - Review then found the /9 exclusion inverted. A copy ran a forwarding template, and only a
+    run-time test that recorded which constructor ran could show it. The draft example was an
+    accept test that passed for an unrelated reason.
   - Do: for a feature that adds overload candidates, run each draft example of its clauses and a
-    case where two candidates differ only by conversion, and check the result at run time, not just
-    that it compiles. For a new name component, probe a signature that repeats it, in every
-    `-fcompat` mode.
+    case where two candidates differ only by conversion, and check at run time which one ran, not
+    just that it compiles. Test each rule that removes candidates from both sides: one case it
+    removes and one it keeps. Check the other initialization forms too (copy-initialization, a
+    by-value argument, a return). For a new name component, probe a signature that repeats it,
+    with a namespaced and a template base, in every `-fcompat` mode.
   - Learned on #308.
 
 ## Evidence and tests

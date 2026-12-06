@@ -7501,20 +7501,28 @@ for calls and for selection against a static function-pointer target.
   direct base's constructors when its name repeats the last component of its nested-name-specifier,
   even when that component is a typedef-name for the base (`using base::base;`) or a template-id
   (`using B<T>::B;`) ([namespace.udecl]/3, [class.qual]/2). `member_using_declarator` records the
-  base in `ClassRec::inheriting_bases`. A class with inherited constructors has user constructors
-  for conversions and is not an aggregate. `Sema::construct` adds the base's constructors and
-  constructor-template specializations as candidates. That includes those the base inherits in
-  turn, unless a constructor with the same parameter-type-list in a class along the way hides them
-  (/11), the implicit default constructor included. It leaves out a base's copy and move
-  constructors for one argument ([over.match.funcs.general]/9). Access is the base constructor's
-  (/19). For the chosen candidate, `Program::inheriting_constructor` declares the derived class's
-  constructor on first use (`SpecialMember::inheriting_constructor`). Its body
-  (`implicit_default_constructor` with the base) forwards each parameter to the base's
-  construction and initializes the rest as the implicit default constructor would
-  ([class.inhctor.init]). It is named `CI1 <base type>` for the class that declares the inherited
+  base in `ClassRec::inheriting_bases`; a repeat in the class is diagnosed (/10). A class with
+  inherited constructors has user constructors for conversions, copy-initialization included
+  (`D d = 4;`, through `converting_constructor_ics`), and is not an aggregate. `Sema::construct`
+  adds the base's constructors and constructor-template specializations as candidates
+  (`Candidate::inherited`). That includes those the base inherits in turn, unless a constructor or
+  constructor template with the same parameter-type-list (and template-head) in a class along the
+  way hides them (/11), the implicit default constructor included. For one argument it leaves out
+  one whose first parameter is a reference to P, where the declaring class is P or a base of P and P
+  is the class or a base of it ([over.match.funcs.general]/9): the base's copy constructors, and a
+  forwarding template deduced for the class. A constructor of the class beats an inherited one with
+  the same parameter types ([over.match.best.general]/2.7). Access is the base constructor's,
+  checked at the use (/19). For the chosen candidate, `Program::inheriting_constructor` declares the
+  derived class's constructor on first use (`SpecialMember::inheriting_constructor`). Its body
+  (`implicit_default_constructor` with the base) calls that same base constructor
+  (`Sema::inherited_target_`) with the forwarded parameters, and initializes the rest as the
+  implicit default constructor would ([class.inhctor.init]). The body is analysed at the use, and
+  an error in it, such as a member with no default constructor, is reported there as a deleted
+  constructor. It is named `CI1 <base type>` for the class that declares the inherited
   constructor, with a template's arguments and signature (compatibility row
   `inheriting-constructor-symbol`). Virtual bases, C-variadic base constructors and the extra
-  move of by-value class parameters are #2690.
+  move of by-value class parameters are #2690. A derived constructor template in a class template
+  does not hide a base's from a class of another template depth yet (#2690).
 - Not yet: member
   templates named by a using-declarator, an enumerator of a non-base enumeration
   (`using button::up;`), and elaborated type specifiers naming a member type a using-declarator

@@ -3397,6 +3397,7 @@ auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor, Entit
     } else {
       const QualType bt = types.class_type(inherited_from);
       const auto* record = p_->classes_.find(inherited_from);
+      s_.inherited_target_ = {p_->inherited_ctor_targets_.at(ctor.entity).base_ctor, p_->inherited_constructor_origin(ctor.entity)};
       const Ex init = s_.construct(bt, std::move(args), 0, 0, sema::Construction::direct,
                                    record && record->dynamic ? sema::ConstructorDestination::polymorphic_base
                                                              : sema::ConstructorDestination::object);

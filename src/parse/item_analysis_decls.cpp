@@ -1145,8 +1145,12 @@ auto ItemAnalysis::member_using_declarator(const ast::DeclSema& c, EntityId ce, 
       s_.diag(at, Diag::using_not_base, *sc->type, types.class_type(ce));
       return false;
     }
+    // A repeat, in this member-declaration or another of the class, redeclares it (/10).
+    const bool elsewhere = std::ranges::any_of(p_->member_inheriting_ctors_, [&](const auto& entry) {
+      return entry.first.first != k_ && entry.first.second == std::to_underlying(ce) && std::ranges::contains(entry.second, b);
+    });
     auto& bases = p_->member_inheriting_ctors_[{k_, std::to_underlying(ce)}];
-    if (std::ranges::contains(bases, b)) {
+    if (elsewhere || std::ranges::contains(bases, b)) {
       s_.diag(at, Diag::redeclared_member, *name);
       return false;
     }
