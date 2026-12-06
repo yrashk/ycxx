@@ -4333,6 +4333,9 @@ public:
   // The satisfaction of an atomic constraint is checked ([temp.constr.atomic]): its parameter
   // mapping binds the parameters it names, perhaps none.
   bool satisfying_atom = false;
+  // Set while replaying an atom that can explain a rejected function template candidate.
+  // Record the bound values its expression actually names.
+  std::vector<engine::DiagnosticNote>* constraint_binding_notes = nullptr;
   // `t` with a generic lambda's template parameters (`head`, at its depth) at depth 0, as they
   // are mangled inside its closure type's name (Itanium C++ ABI §5.1.8).
   QualType rebased(QualType t, std::span<const ast::TemplateParamSema> head) {

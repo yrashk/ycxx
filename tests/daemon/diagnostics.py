@@ -27,6 +27,21 @@ AMBIGUOUS = 'void choose(int, long);\nvoid choose(long, int);\nvoid f() { choose
 SYNTAX = "auto tag() { return 'az'; }\nstruct Record { int value; }\n"
 MISSING_CLASS_SEMICOLON = 'struct Record { int value; }\n'
 MISSING_MACRO_SEMICOLON = '#define RECORD struct Record { int value; }\nRECORD\n'
+MEMBER_CONSTRAINT_HEADER = '''\
+template<unsigned Granted, unsigned Required>
+concept Fits = (Granted & Required) == Required;
+
+template<unsigned Granted, unsigned Unused = 17>
+struct Gate {
+  template<unsigned Required> requires (Fits<Granted, Required> && Required != 0)
+  int take(int) const;
+
+  template<unsigned Filter> requires (Filter == 0)
+  int take(double) const;
+};
+struct Child : Gate<1> {};
+'''
+MEMBER_CONSTRAINT_CALL = 'int read(const Child& gate) { return gate.take<3>(1); }\n'
 POLICIES_INCLUDE = Path(__file__).resolve().parents[2] / 'packages' / 'ycxx-policies' / 'include'
 POLICIES_EXAMPLES = Path(__file__).resolve().parents[2] / 'examples' / 'affine'
 OWNERSHIP_CONTROL_FLAGS = ('-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-I', str(POLICIES_EXAMPLES))
@@ -474,6 +489,90 @@ def instantiation_paths(env):
     assert nested_unevaluated.count('required here') == 2, nested_unevaluated
     assert 'instantiate.cpp:5:' in nested_unevaluated and 'instantiate.cpp:7:' in nested_unevaluated, nested_unevaluated
     assert 'instantiate.cpp:4:' not in nested_unevaluated, nested_unevaluated
+
+
+def member_constraint_arguments(env):
+    scope = env.scope.resolve()
+    header = scope / 'member-gate.hpp'
+    source = scope / 'member-constraint.cpp'
+    text = '#include "member-gate.hpp"\n' + MEMBER_CONSTRAINT_CALL
+    header.write_text(MEMBER_CONSTRAINT_HEADER)
+    source.write_text(text)
+    args = ['-ffreestanding', '-fsyntax-only', source.name]
+    wanted = ('Granted = 1', 'Required = 3', 'Filter = 3')
+
+    status, _, stderr = env.cxx(args, scope, env.cold)
+    report = stderr.decode()
+    assert status == 1 and "no matching function for call to 'take'" in report, report
+    assert report.count("candidate 'take' has unsatisfied constraints") == 2, report
+    assert report.count('this constraint evaluated to false') == 2, report
+    notes = [line.split('note: this specialization supplies ')[-1] for line in report.splitlines()
+             if 'note: this specialization supplies ' in line]
+    assert tuple(notes) == wanted, report
+    first, second = report.split("candidate 'take' has unsatisfied constraints")[1:]
+    assert all(value in first for value in wanted[:2]) and wanted[2] not in first, report
+    assert wanted[2] in second and all(value not in second for value in wanted[:2]), report
+    assert 'gate.take<3>(1)' in report and '[over.match.viable]' in report, report
+
+    status, colored = terminal(env, args)
+    assert status == 1 and b'\x1b[1;31merror' in colored, colored
+    assert all(any(b'\x1b[1;36mnote' in line and value.encode() in line for line in colored.splitlines())
+               for value in wanted), colored
+    for mode, kind, outcome in ((env.cold, 'TuFront', 'executed'),
+                                (env.daemon, 'Build', 'reused')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *args], scope, mode)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [owner] = [event for event in records if event.get('kind') == kind]
+        [result] = [record for record in records if 'exit_status' in record]
+        assert owner['outcome'] == outcome and owner['errors'] == report, owner
+        assert status == 1 and result == {'exit_status': 1, 'diagnostics': report}, result
+
+    editor = Editor(env, scope)
+    editor.open(header, MEMBER_CONSTRAINT_HEADER)
+    editor.open(source, text)
+
+    def editor_report(version, shift):
+        def received(message):
+            params = message.get('params', {})
+            if (message.get('method') != 'textDocument/publishDiagnostics' or params.get('uri') != source.as_uri()
+                    or params.get('version') != version or not params.get('diagnostics')):
+                return False
+            return any(item['location']['range']['start']['line'] == 1 + shift
+                       for item in params['diagnostics'][0].get('relatedInformation', [])
+                       if item['message'].endswith('Granted = 1'))
+
+        [diagnostic] = editor.wait(received, 'bound values from both member template candidates')['params']['diagnostics']
+        related = diagnostic['relatedInformation']
+        [granted, required, filtered] = [note for note in related if 'this specialization supplies ' in note['message']]
+        assert [note['message'].split('supplies ')[-1] for note in (granted, required, filtered)] == list(wanted), related
+        [first, second] = [note for note in related if note['message'] == 'this constraint evaluated to false']
+        assert granted['location'] == required['location'] == first['location'], related
+        assert filtered['location'] == second['location'], related
+        for note, index, expression in ((first, 1, '(Granted & Required) == Required'), (second, 8, 'Filter == 0')):
+            column = MEMBER_CONSTRAINT_HEADER.splitlines()[index].index(expression)
+            assert note['location'] == {'uri': header.as_uri(), 'range': {
+                'start': {'line': index + shift, 'character': column},
+                'end': {'line': index + shift, 'character': column + len(expression)},
+            }}, related
+
+    editor_report(1, 0)
+    editor.change(header, '\n' + MEMBER_CONSTRAINT_HEADER, 2)
+    editor.change(source, '\n' + text, 2)
+    editor_report(2, 1)
+    valid = text.replace('take<3>(1)', 'take<0>(1)')
+    editor.change(source, valid, 3)
+    assert editor.diagnostics(source, 3, 'a different overload meets the constraint') == []
+    assert editor.finish() == 0
+
+    for accepted in (valid, text.replace('take<3>(1)', 'take<1>(1)')):
+        source.write_text(accepted)
+        assert env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+    # A plain class has no outer template head, but its member still binds its own argument.
+    source.write_text('struct Local { template<unsigned Flags> requires (Flags == 0) int read() const; };\n'
+                      'int read(const Local& local) { return local.read<4>(); }\n')
+    status, _, stderr = env.cxx(args, scope, env.daemon)
+    assert status == 1 and b'note: this specialization supplies Flags = 4' in stderr, stderr
 
 
 def named_class_constraints(env):
@@ -1107,6 +1206,7 @@ def main():
         else:
             command_line(env)
             class_semicolon_trace(env)
+            member_constraint_arguments(env)
             named_class_constraints(env)
             driver_invocations(env)
             archive_invocation(env)

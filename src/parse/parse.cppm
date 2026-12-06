@@ -8559,6 +8559,9 @@ public:
   // `substitution_failed`, if given, is set when the expression is invalid for the mapping.
   std::optional<bool> run(std::vector<engine::Diagnostic>& hard, bool* substitution_failed = nullptr);
   auto release_requirement_failure() { return std::move(ps_.failed_requirement); }
+  std::vector<engine::DiagnosticNote> release_constraint_bindings() {
+    return evaluated_false_ ? std::move(binding_notes_) : std::vector<engine::DiagnosticNote>{};
+  }
 
 private:
   // An explicit-specifier's condition with the arguments substituted ([dcl.fct.spec]). Where it
@@ -8591,6 +8594,8 @@ private:
   ast::VAtom atom_;
   std::optional<bool> fold_;
   std::vector<sema::Expansion> expansions_;
+  std::vector<engine::DiagnosticNote> binding_notes_;
+  bool evaluated_false_ = false;
   bool explicit_specifier_ = false;
 };
 
@@ -8630,10 +8635,14 @@ std::optional<bool> Program::atom_satisfied(ConstId c, u32 point) {
         }
       }
     }
+    const engine::DiagnosticRange written{{std::to_underlying(atom.item), atom.begin}, atom.end - atom.begin};
+    for (auto& binding : analysis.release_constraint_bindings()) {
+      binding.range = written;
+      notes.push_back(std::move(binding));
+    }
     if (auto requirement = analysis.release_requirement_failure()) {
       notes.push_back(std::move(*requirement));
-    } else notes.push_back({engine::DiagnosticRange{{std::to_underlying(atom.item), atom.begin}, atom.end - atom.begin},
-                          sema::diag_id(Diag::constraint_false), {}});
+    } else notes.push_back({written, sema::diag_id(Diag::constraint_false), {}});
   }
   if (!r || !hard.empty()) atom_errors_.insert(key);
   // A limit met in the atom's tokens may have been met already where they were first analysed.
