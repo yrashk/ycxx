@@ -616,6 +616,30 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
       clauses = clauses.subspan(end + 1);
       continue;
     }
+    if (construct == OpenMpDataConstruct::parallel && s_->compatibility() != ast::Compatibility::gcc) {
+      if (take("message")) {
+        if (result.parallel_message || !take("(") || clauses.empty() || clauses.front().kind != Tk::string_lit)
+          return malformed();
+        const auto& spelling = clauses.front().spelling;
+        if (spelling.size() < 2 || spelling.front() != '"' || spelling.back() != '"') return malformed();
+        lex::Literal literal{};
+        literal.spelling = spelling;
+        std::array run{&literal};
+        bool invalid = false;
+        lex::concatenate_strings(run, [&](std::size_t, u32, lex::LexDiag, u64, u64) { invalid = true; });
+        clauses = clauses.subspan(1);
+        if (invalid || literal.bad || !take(")")) return malformed();
+        result.parallel_message = s_->rvalue(s_->string_literal(literal, begin, begin + 1));
+        continue;
+      }
+      if (take("severity")) {
+        if (result.parallel_warning || !take("(")) return malformed();
+        const bool warning = take("warning");
+        if ((!warning && !take("fatal")) || !take(")")) return malformed();
+        result.parallel_warning = warning;
+        continue;
+      }
+    }
     if (taskloop && take("nogroup")) {
       if (result.taskloop_nogroup) return malformed();
       result.taskloop_nogroup = true;
@@ -946,20 +970,31 @@ Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken>
   ast::Child worker_body{builder.adopt(root), body.begin - begin};
   if (parsed->parallel_condition || parsed->strict_threads) {
     auto runtime = EntityId::none;
+    Ex message;
     const bool clang = s_->compatibility() == ast::Compatibility::clang;
+    const bool warning = parsed->parallel_warning.value_or(false);
+    const bool custom = parsed->strict_threads && (warning || parsed->parallel_message);
     if (clang || parsed->strict_threads) {
       const auto void_type = s_->builtin(sema::Builtin::void_);
+      const auto bool_type = s_->builtin(sema::Builtin::bool_);
+      const auto char_type = s_->types().add_cv(s_->builtin(sema::Builtin::char_), ast::Cv::const_);
+      const auto message_type = s_->types().pointer(char_type);
       const QualType params[] = {s_->types().pointer(void_type), s_->types().pointer(s_->world().entities.rec(worker).type),
-                                 s_->builtin(sema::Builtin::unsigned_int), s_->builtin(sema::Builtin::bool_)};
-      const auto entry = parsed->strict_threads
-          ? (clang ? "__ycxx_omp_parallel_strict_clang_v1" : "__ycxx_omp_parallel_strict_v1")
-          : "__ycxx_omp_parallel_if_clang_v1";
-      runtime = openmp_runtime_entity(entry, void_type, params);
+                                 s_->builtin(sema::Builtin::unsigned_int), bool_type, message_type, bool_type};
+      auto entry = "__ycxx_omp_parallel_if_clang_v1";
+      if (custom) {
+        entry = clang ? "__ycxx_omp_parallel_diagnostic_clang_v1" : "__ycxx_omp_parallel_diagnostic_v1";
+        message = parsed->parallel_message ? *parsed->parallel_message :
+                  s_->convert(s_->nullptr_literal(begin, begin + 1), message_type, begin);
+      } else if (parsed->strict_threads) {
+        entry = clang ? "__ycxx_omp_parallel_strict_clang_v1" : "__ycxx_omp_parallel_strict_v1";
+      }
+      runtime = openmp_runtime_entity(entry, void_type, std::span(params).first(custom ? 6 : 4));
     }
     const auto condition = parsed->parallel_condition ? *parsed->parallel_condition
         : s_->bool_literal(true, begin, begin + 1);
     const auto configured = s_->node(ast::OpenMpParallelConditionBody{
-        worker_body, sema::Sema::at(condition, begin), runtime}, begin, pos());
+        worker_body, sema::Sema::at(condition, begin), runtime, sema::Sema::at(message, begin), warning}, begin, pos());
     worker_body = sema::Sema::at(configured, begin);
   }
   return s_->node(ast::OpenMpParallel{worker_body, shared, private_locals,

@@ -2779,7 +2779,8 @@ class Gen {
   }
 
   void openmp_launch(At a, ValueId environment, ast::EntityId worker, std::uint32_t threads,
-                     std::optional<ValueId> enabled = std::nullopt, ast::EntityId conditional = ast::EntityId::none) {
+                     std::optional<ValueId> enabled = std::nullopt, ast::EntityId conditional = ast::EntityId::none,
+                     std::optional<ValueId> message = std::nullopt, bool warning = false) {
     if (fn_.openmp_parallel_runtime == ast::EntityId::none)
       unsupported(a, "an OpenMP parallel region without a runtime binding");
     const auto number_type = ast::builtin(facts_.interners(), ast::Builtin::unsigned_int);
@@ -2787,7 +2788,13 @@ class Gen {
     auto requested = int_constant(number_type, threads);
     if (conditional != ast::EntityId::none) {
       const ValueId args[] = {environment, entry, requested, *enabled};
-      call_fn(conditional, facts_.int_type(), args, ImplicitObject::none, true);
+      if (message) {
+        const ValueId diagnostic[] = {environment, entry, requested, *enabled, *message,
+                                      int_constant(facts_.bool_type(), warning)};
+        call_fn(conditional, facts_.int_type(), diagnostic, ImplicitObject::none, true);
+      } else {
+        call_fn(conditional, facts_.int_type(), args, ImplicitObject::none, true);
+      }
       return;
     }
     if (enabled) requested = pure(ir::Op::select, number_type, {*enabled, requested, int_constant(number_type, 1)});
@@ -2798,17 +2805,21 @@ class Gen {
   void openmp_parallel(At a) {
     const auto region = get<ast::OpenMpParallel>(a);
     push_scope();
-    std::optional<ValueId> enabled;
+    std::optional<ValueId> enabled, message;
     auto runtime = ast::EntityId::none;
+    bool warning = false;
     const auto body = child(a, region.body);
     if (is<ast::OpenMpParallelConditionBody>(body)) {
       const auto configured = get<ast::OpenMpParallelConditionBody>(body);
       enabled = full_expression([&] { return condition(child(body, configured.condition)); });
+      if (configured.message.id != ast::NodeId::none)
+        message = full_expression([&] { return rvalue(child(body, configured.message)); });
+      warning = configured.warning;
       runtime = configured.runtime;
     }
     const auto environment = openmp_environment(a, in_.seqs.elements(region.shared), std::nullopt,
                                                 in_.seqs.elements(region.firstprivate_locals));
-    openmp_launch(a, environment, region.worker, region.threads, enabled, runtime);
+    openmp_launch(a, environment, region.worker, region.threads, enabled, runtime, message, warning);
     pop_scope();
   }
 

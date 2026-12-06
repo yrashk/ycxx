@@ -690,6 +690,8 @@ struct OpenMpParallelConditionBody {
   Child body;
   Child condition;
   EntityId runtime;
+  Child message;
+  bool warning = false;
 };
 
 struct OpenMpTeams {

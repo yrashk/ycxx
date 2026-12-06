@@ -4581,3 +4581,17 @@ clang = "Accept strict, diagnose relaxed, and form the available team for a capp
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 rejects relaxed, continues with a smaller team under worker or active-level limits, and aborts the false-if probe with a strict request greater than one."
 limits = "Literal one-dimensional standalone parallel requests. Message and severity clauses are tracked separately."
 evidence = ["tests/own/openmp/parallel-strict.run.cpp", "tests/own/openmp/parallel-strict-clang.run.cpp", "tests/own/openmp/parallel-strict-gcc.reject.cpp", "tests/own/openmp/parallel-strict-relaxed-clang.reject.cpp"]
+
+[[case]]
+id = "openmp-host-parallel-error-action"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§16.3–16.4 and 18.1.2, https://www.openmp.org/spec-html/6.1/openmpse91.html, #2974"
+prior = "The hosted parallel parser did not accept message or severity."
+spec = "Emit a diagnostic on a failed strict thread request, include the requested message, and select warning or fatal action."
+gcc = "Reject the message and severity clauses on parallel."
+gcc_observed = "GCC 16.2 rejects both clauses."
+clang = "Report a strict false-condition diagnostic with the supplied message and severity. Suppress the user diagnostic for a capped active request."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 reports the custom warning on a strict false-condition request. A capped active request can produce the independent thread-cap warning."
+limits = "Standalone parallel regions with an ordinary narrow string literal message."
+evidence = ["tests/own/openmp/parallel-message.run.cpp", "tests/own/openmp/parallel-message-clang.run.cpp", "tests/own/openmp/parallel-message-gcc.reject.cpp"]
