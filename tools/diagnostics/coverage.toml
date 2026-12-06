@@ -1569,6 +1569,30 @@ anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project
 inapplicable = { lsp = "This watch request observes the project build definition outside the C++ editor protocol." }
 
 [[route.verification]]
+commit = "97bf3f6d3166c60b79045acd67596b7ba2dfc22f"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''    check_imported_manifest_watch(ycxx, scope, env, f'{PACKAGE}/build.ycxx', duplicate_package.decode(), 8,''',
+    '''f"while planning rule package '{PACKAGE}/rules' required by rule 'app'"''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "97bf3f6d3166c60b79045acd67596b7ba2dfc22f"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''assert all(piece in terminal.out for piece in colored), terminal.out''',
+    '''assert headline in output and earlier_note in output and context in output and rejected_source in output, output''',
+    '''armed = browser.read_until(lambda out: request_succeeded(out, 'build 1', watched=True), timeout=15)''',
+    '''and any('^~~~~~~' in row and '\x1b[1;31m' in row for row in pane)''',
+    '''and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and any(repair in row and '\x1b[1;32m' in row for row in pane)''',
+    '''assert browser.read_until(request_report, timeout=15), plain_lines(browser.last_frame())''',
+    '''assert browser.read_until(lambda out: request_succeeded(out, 'build 3,'), timeout=15)''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
 commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''assert summary['diagnostics'] == [refreshed], (summary, events)'''
@@ -1578,6 +1602,30 @@ surfaces = ["json"]
 name = "project.manifest.capability_package.watch.duplicate_field"
 anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
 inapplicable = { lsp = "This watch request observes the package that provides project build probes." }
+
+[[route.verification]]
+commit = "97bf3f6d3166c60b79045acd67596b7ba2dfc22f"
+regression = "tests/daemon/project_capability_header.py"
+assertions = [
+    '''    check_imported_manifest_watch(ycxx, scope, env, PACKAGE_MANIFEST, malformed_package, 10,''',
+    '''f"while planning rule package '{PACKAGE}' required by rule 'profile'"''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "97bf3f6d3166c60b79045acd67596b7ba2dfc22f"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''assert all(piece in terminal.out for piece in colored), terminal.out''',
+    '''assert headline in output and earlier_note in output and context in output and rejected_source in output, output''',
+    '''armed = browser.read_until(lambda out: request_succeeded(out, 'build 1', watched=True), timeout=15)''',
+    '''and any('^~~~~~~' in row and '\x1b[1;31m' in row for row in pane)''',
+    '''and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and any(repair in row and '\x1b[1;32m' in row for row in pane)''',
+    '''assert browser.read_until(request_report, timeout=15), plain_lines(browser.last_frame())''',
+    '''assert browser.read_until(lambda out: request_succeeded(out, 'build 3,'), timeout=15)''',
+]
+surfaces = ["terminal", "interactive"]
 
 [[route.verification]]
 commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
