@@ -790,6 +790,62 @@ def check_missing_project_targets(ycxx):
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
 
+def check_cached_link_diagnostic(ycxx):
+    triple = 'arm64-apple-darwin'
+    args = [f'--target={triple}']
+    with tempfile.TemporaryDirectory(prefix='ycxx-project-link-report-') as workspace, \
+            tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        env = env_for(runtime)
+        (scope / 'build.ycxx').write_text('cpp.executable "app" { sources = ["main.cpp", "other.cpp"] }\n')
+        (scope / 'main.cpp').write_text('int alpha() { return 1; }\nint beta() { return 2; }\n'
+                                        'int main() { return alpha() + beta(); }\n')
+        other = scope / 'other.cpp'
+        other.write_text('int alpha() { return 3; }\nint beta() { return 4; }\n')
+        try:
+            fresh, events = traced_build(ycxx, scope, env, 'first native link fails', *args, succeeds=False)
+            [link] = [event for event in events if event.get('error_here')]
+            assert link['kind'] == 'Link' and link['outcome'] == 'executed', link
+            first, second = fresh['diagnostics']
+            assert first.startswith("duplicate symbol 'alpha()'") and second.startswith("duplicate symbol 'beta()'"), fresh
+            report = f'ycxx: error: {first}\nycxx: error: {second}\n'
+            assert link['errors'] == report, link
+
+            reused, events = traced_build(ycxx, scope, env, 'unchanged native link stays failed', *args, succeeds=False)
+            [workspace_event] = [event for event in events if event.get('error_here')]
+            assert workspace_event['kind'] == 'WorkspaceBuild' and workspace_event['outcome'] == 'reused', workspace_event
+            assert workspace_event['errors'] == report and reused['diagnostics'] == fresh['diagnostics'], reused
+            assert not any(event.get('kind') == 'Link' for event in events), events
+
+            lines = report.splitlines()
+            columns = max(340, 3 * (max(map(len, lines)) + 4))
+            browser = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, columns),
+                          command=['build', 'app', '--trace-engine=interactive', *args])
+
+            def reused_report_is_visible(out):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+                return ('WorkspaceBuild' in [row.strip() for row in plain_lines(pane)]
+                        and all(any(f'\x1b[1;31m{line}\x1b[0m' in row for row in pane) for line in lines))
+
+            try:
+                assert browser.read_until(lambda out: b'ycxx trace' in out and out.endswith(b'\x1b[?25l'), timeout=15)
+                browser.send(b'x')
+                assert browser.read_until(reused_report_is_visible, timeout=15), plain_lines(browser.last_frame())
+            finally:
+                browser.send(b'q')
+                status, cooked = browser.wait()
+                os.close(browser.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            other.write_text('int unrelated() { return 5; }\n')
+            output = f'.ycxx/targets/{triple}/out/app'
+            repaired, events = traced_build(ycxx, scope, env, 'repair the duplicate definitions', *args, output=output)
+            assert not repaired['diagnostics'] and not any(event.get('error_here') for event in events), repaired
+            assert (scope / output).is_file(), repaired
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix='ycxx-project-') as workspace:
@@ -820,6 +876,7 @@ def main():
     check_publication_escaped_path(ycxx)
     check_manifest_syntax_diagnostic(ycxx)
     check_missing_project_targets(ycxx)
+    check_cached_link_diagnostic(ycxx)
 
 
 if __name__ == '__main__':

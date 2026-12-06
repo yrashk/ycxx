@@ -462,6 +462,7 @@ struct Demand {
   bool prepare = false;
   std::vector<std::uint8_t> image;
   std::vector<std::string> errors;
+  std::string link_report;
 };
 
 void append_module_unit(std::vector<ModuleUnitDependencies>& graph, std::map<pp::FileId, std::size_t>& units,
@@ -651,6 +652,8 @@ struct WorkspaceBuild {
   using Key = WorkspacePlan::Key;
   using Value = Demand;
 
+  static const std::string& errors(const Value& value) { return value.link_report; }
+
   static engine::query_task<Value> run(engine::Ctx& cx, const Key& key) {
     const auto& snapshot = cx.fetch<WorkspacePlan>(key);
     const auto& plan = snapshot.resolved;
@@ -685,10 +688,11 @@ struct WorkspaceBuild {
     if (native.linked) {
       demand.image = native.linked->image;
       demand.errors = native.linked->errors;
+      if (demand.image.empty()) demand.link_report = pipeline::Link::errors(*native.linked);
     }
-    if (demand.image.empty()) {
+    if (demand.image.empty() && demand.errors.empty()) {
       std::string errors = pipeline::Build::errors(native);
-      if (!errors.empty() && demand.errors.empty()) demand.errors.push_back(std::move(errors));
+      if (!errors.empty()) demand.errors.push_back(std::move(errors));
     }
     co_return demand;
   }

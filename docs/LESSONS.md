@@ -3848,3 +3848,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   A one-line assertion reproduced the same parser failure without OpenMP. Keep assertions active
   in the resulting libc fixture.
   - Learned on #1913.
+
+- **A reused project failure can hide the query that reported it.** The final build summary
+  still has the link errors even when the trace contains only the reused workspace query.
+  - Do: keep the shared linker report on the failed workspace result. Let the trace select the
+    original linker when it ran and the reused workspace when it is the only event present.
+  - Learned on #2890.
