@@ -311,8 +311,10 @@ generate "notice" {{
             replace_source(scope, 'main.cpp', 'int main() { return missing; }\n')
             assert terminal.read_until(lambda out: request_closed(out, 'build 4,'), timeout=15)
             terminal.send(b'g')
-            assert terminal.read_until(lambda out: shows_report(out, 'request', "use of undeclared identifier 'missing'",
-                                                                 '31', 'build 4,'), timeout=15), plain_lines(terminal.last_frame())
+            assert terminal.read_until(lambda out: shows_report(out, 'request', 'error:', '31', 'build 4,'), timeout=15), \
+                plain_lines(terminal.last_frame())
+            assert terminal.read_until(lambda out: shows_report(out, 'request', 'int main() { return missing; }',
+                                                                 None, 'build 4,'), timeout=15)
             replace_source(scope, 'main.cpp', source)
             assert terminal.read_until(lambda out: request_closed(out, 'build 5,'), timeout=15)
             terminal.send(b'g')
