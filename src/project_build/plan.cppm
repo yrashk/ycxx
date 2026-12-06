@@ -229,11 +229,24 @@ struct MissingTarget {
   std::optional<ManifestNote> suggestion;
 };
 
+struct LibraryDependency {
+  std::string from;
+  std::string to;
+  SourceLocation location;
+  std::optional<SourceRange> written;
+};
+
+struct LibraryDependencyCycle {
+  std::vector<LibraryDependency> edges;
+  std::optional<std::string> host;
+};
+
 struct PlanningError {
   std::string message;
   std::optional<UnknownManifestField> field{};
   std::optional<ExpansionFailure> expansion{};
   std::optional<MissingTarget> missing_target{};
+  std::optional<LibraryDependencyCycle> library_cycle{};
 };
 
 struct WatchObservations {
@@ -451,10 +464,26 @@ struct CxxTraversal {
   std::vector<SourcePlan>& sources;
   bool generated;
   HostExecutablePlan* host = nullptr;
-  std::set<std::string> active = {};
+  std::map<std::string, std::size_t, std::less<>> active = {};
+  std::vector<LibraryDependency> dependencies = {};
   std::map<std::string, CxxTargetPlan> finished = {};
   std::size_t next_order = 0;
 };
+
+std::string library_dependency_text(const LibraryDependency& edge) {
+  if (edge.written) return std::format("'{}' depends on '{}'", edge.from, edge.to);
+  return std::format("the rule output for '{}' depends on '{}'", edge.from, edge.to);
+}
+
+[[noreturn]] void reject_library_cycle(const CxxTraversal& traversal, std::size_t first) {
+  const auto edges = std::span(traversal.dependencies).subspan(first);
+  const auto& closing = edges.back();
+  auto fallback = std::format("build.ycxx:{}:{}: {}, closing a C++ library dependency cycle",
+                              closing.location.line, closing.location.column, library_dependency_text(closing));
+  LibraryDependencyCycle cycle{{edges.begin(), edges.end()},
+                               traversal.host ? std::optional{traversal.host->name} : std::nullopt};
+  throw PlanningError{.message = std::move(fallback), .library_cycle = std::move(cycle)};
+}
 
 struct ArtifactOperand {
   const ArtifactRef& ref;
@@ -1642,8 +1671,8 @@ class Planner {
 
   const CxxTargetPlan& cxx_target(const TargetDecl& decl, Primitive kind, CxxTraversal& traversal) {
     if (const auto it = traversal.finished.find(decl.name); it != traversal.finished.end()) return it->second;
-    if (!traversal.active.insert(decl.name).second)
-      fail(decl.location, std::format("dependency cycle at '{}'", decl.name));
+    const auto [active, inserted] = traversal.active.emplace(decl.name, traversal.dependencies.size());
+    if (!inserted) reject_library_cycle(traversal, active->second);
     if (kind != Primitive::host_executable)
       check_fields(decl, {"sources", "deps", "public_include_dirs", "generated_headers", "runtime_assets",
                           "link_inputs", "public_link_inputs", "proposals", "public_proposals", "compat"});
@@ -1745,7 +1774,9 @@ class Planner {
             dependency(decl, dep.name, "deps", value.location);
           }
           ++position;
+          traversal.dependencies.push_back({decl.name, dep.name, value.location, value.written_string});
           const auto& inherited = cxx_target(dep, dep_kind, traversal);
+          traversal.dependencies.pop_back();
           target.dependencies.push_back(&inherited);
           // One compatibility mode for a target and its libraries.
           if (target.compatibility_declared || !target.compatibility_from.empty()) {
@@ -1877,6 +1908,33 @@ struct ManifestDiagnosticSource {
 void capture_planning_error(std::optional<diagnostics::Message>* diagnostic, const PlanningError& error,
                             std::string_view snapshot) {
   if (!diagnostic) return;
+  if (const auto& cycle = error.library_cycle) {
+    const auto& closing = cycle->edges.back();
+    diagnostics::Message message{
+        .offset = std::nullopt,
+        .text = diagnostics::display_diagnostic_text(
+            library_dependency_text(closing) + ", closing a C++ library dependency cycle"),
+        .where = std::format("build.ycxx:{}:{}", closing.location.line, closing.location.column),
+        .code = "build.library_cycle",
+        .help = "remove a dependency in the cycle or move shared code into a library both targets can use"};
+    const bool source_available = std::in_range<std::uint32_t>(snapshot.size());
+    const ManifestDiagnosticSource source{source_available ? snapshot : std::string_view{}, "build.ycxx"};
+    if (closing.written && source_available) {
+      message.offset = static_cast<std::uint32_t>(closing.written->first);
+      message.source = source.range(*closing.written);
+      message.where = std::format("build.ycxx:{}:{}", message.source->first.line, message.source->first.column);
+    }
+    for (const auto& edge : cycle->edges | std::views::take(cycle->edges.size() - 1)) {
+      auto text = diagnostics::display_diagnostic_text(library_dependency_text(edge));
+      if (edge.written && source_available) message.notes.push_back({std::move(text) + " here", source.range(*edge.written)});
+      else message.notes.push_back({std::move(text)});
+    }
+    if (cycle->host)
+      message.notes.push_back({diagnostics::display_diagnostic_text(
+          std::format("while planning host executable '{}'", *cycle->host))});
+    *diagnostic = std::move(message);
+    return;
+  }
   if (const auto& missing = error.missing_target) {
     diagnostics::Message message{
         .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(missing->text), .where = "ycxx",
