@@ -1306,6 +1306,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   narrowing it, and clamp the chunk end before the body. A short loop with an `INT_MAX` chunk
   and several workers exercises the bound without a long-running test. Learned on #2746.
 
+- **A miscompiled function's IR is in the JSON trace.** ycxx has no flag that prints IR, and a
+  stripped executable's backtrace names nothing. Build with
+  `YCXX_NO_DAEMON=1 ycxx cxx --trace-engine=json a.cpp -o a 2> a.json`: each `FunctionIr` event's
+  `value` is the function's L1 text, and each `Lower` event's is its L2 text, a coroutine's three
+  pieces included. Reduce the program first, with `setvbuf(stdout, 0, _IONBF, 0)` so a crash
+  keeps its output. On #318 slice 6 the L2 text showed a value used outside its block within a
+  minute, after a quarter of an hour of reducing by hand.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and

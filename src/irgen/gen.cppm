@@ -258,18 +258,29 @@ class Gen {
       : in_(in), ast_(in.ast), fn_(fn), facts_(facts), planned_bypasses_(planned_bypasses), capture_(capture) {}
 
   std::expected<FunctionIr, Refusal> run() {
-    // A coroutine's frame has no landing pads yet: an exception in it terminates (#318).
+    // A coroutine's frame has landing pads where its unit has the handler runtime, for the
+    // replacement body's handler (`coroutine_body`); elsewhere an exception in it terminates
+    // (arm64 Darwin, #1930).
     coroutine_function_ = fn_.body.tree != ast::NodeId::none && ast_.is<ast::CoroutineBody>(fn_.body.tree);
     const bool unwind_capable = !fn_.thunk && !fn_.hosted_catch && fn_.cleanup_call == ast::NodeId::none &&
                                 fn_.constructor_cleanup == ast::EntityId::none && fn_.exceptions_enabled &&
-                                !coroutine_function_;
+                                (!coroutine_function_ || fn_.catches);
     unwinding_ = fn_.unwind_cleanups && unwind_capable && !noexcept_function();
     catching_ = fn_.catches && unwind_capable && (unwinding_ || noexcept_function());
+    // A coroutine whose exceptions would need cleanup the pads cannot express is generated
+    // without them, as before its exceptions were supported: an exception in it terminates.
+    const auto terminating_coroutine = [&] {
+      FunctionInput without = fn_;
+      without.catches = false;
+      return Gen(in_, without, facts_, planned_bypasses_, capture_).run();
+    };
     try {
       body();
     } catch (const Unsupported& u) {
+      if (coroutine_function_ && catching_) return terminating_coroutine();
       return std::unexpected(Refusal{std::format("function_ir: {} is not supported yet", u.what), u.at});
     }
+    if (unwind_incomplete_ && coroutine_function_ && catching_) return terminating_coroutine();
     if (unwind_incomplete_) {
       // A handler needs the frame's unwind information, which the function without pads lacks.
       if (handled_)
@@ -704,12 +715,24 @@ class Gen {
 
   // ------------------------------------------------------------------ coroutines
 
-  // A coroutine ([dcl.fct.def.coroutine]/5–13; docs/design/coroutines.md): one unsplit body, which
+  // A coroutine ([dcl.fct.def.coroutine]/5–14; docs/design/coroutines.md): one unsplit body, which
   // `lower` splits into the ramp, resume and destroy functions. The ramp allocates the frame,
   // copies the parameters into it and constructs the promise there, then keeps
   // get_return_object()'s result; `coro.start` runs the body until it first suspends or ends.
   // The body owns the frame: each way out of it destroys what is alive, then the promise and the
   // copies, and frees the frame. The ramp then makes its result, touching only its own stack.
+  //
+  // Exceptions (`coroutine_eh`): the body's handler is the replacement body's catch (...), which
+  // rethrows while initial-await-resume-called, a flag in the frame, is false, and otherwise calls
+  // `promise.unhandled_exception()`. An exception that leaves that call suspends the coroutine at
+  // a final suspend point of its own (`coro.suspend_unwind`, /14). The handler rethrows only
+  // while the ramp runs the body for the first time and the coroutine has not suspended (the
+  // initial await has not resumed): it tells the ramp through a flag on the ramp's stack, and the
+  // ramp destroys the returned object, then the promise and the copies, the reverse order of their
+  // construction ([except.ctor]/2), and frees the frame. So does an exception from the ramp's own
+  // part, the copies' and the promise's construction and get_return_object(). Any other exception
+  // that reaches the ramp leaves a suspended coroutine, whose frame its handle owns: one from
+  // unhandled_exception(), or one from another coroutine an `await_suspend` transferred to.
   void coroutine_body(At a, std::span<const ast::ParamSema> params) {
     const auto cb = get<ast::CoroutineBody>(a);
     std::vector<At> parts, copies;
@@ -718,43 +741,107 @@ class Gen {
     const auto part = [&](ast::CoroutinePart p) { return parts.at(std::to_underlying(p)); };
     coroutine_.emplace();
     coroutine_->originals = slots_;
+    coroutine_->deallocation = part(ast::CoroutinePart::deallocation);
+    const bool eh = coroutine_eh();
     const ValueId memory = full_expression([&] { return rvalue(part(ast::CoroutinePart::allocation)); });
-    // The frame's own objects: the copies (/13), which the body names instead of the parameters,
-    // and the promise (/5).
-    push_scope();
-    for (At c : copies) {
-      Position at(*this, c.offset);
-      local_var(c);
-    }
-    for (uint32_t i = 0, k = 0; i < params.size(); ++i)
-      if (!facts_.is_reference(params[i].type)) slots_[i] = slots_[get<ast::LocalVar>(copies.at(k++)).local];
-    local_var(part(ast::CoroutinePart::promise));
-    const ValueId begin[] = {memory, slots_[cb.promise]->ptr};
-    stateful(ir::Op::coro__begin, {}, begin);
-    std::vector<Ending> frame = std::move(scopes_.back());
-    drop_scope();
-    // /7: get_return_object() initializes the result directly, or is kept for the conversion.
-    push_scope();
-    const ast::QualType rt = facts_.return_type(fn_.decl.type);
-    const At gro = part(ast::CoroutinePart::get_return_object);
+    // An exception from the ramp's part frees the frame after its pads (`frame_freed`).
+    const std::optional<ir::BlockId> freed = eh && unwinding_ ? std::optional(frame_freed()) : std::nullopt;
+    std::vector<Ending> frame, ramp;
     std::optional<ValueId> result;
-    if (is<ast::LocalVar>(gro)) local_var(gro);
-    else if (cls(rt) == TypeClass::void_) full_expression([&] { discard(gro); return 0; });
-    else if (result_) full_expression([&] { initialize(*result_, gro, false); return 0; });
-    else result = full_expression([&] { return rvalue(gro); });
-    const ir::BlockId body = new_block(), ramp = new_block();
-    const ValueId state[] = {state_};
-    const ir::SuccRef start[] = {{body, {}}, {ramp, {}}};
-    emit(ir::Op::coro__start, {}, state, {}, 0, start);
-    live_ = false;
+    const ast::QualType rt = facts_.return_type(fn_.decl.type);
+    const ir::BlockId body = new_block(), ramp_block = new_block();
+    {
+      // The frame's own objects: the copies (/13), which the body names instead of the
+      // parameters, the promise (/5) and the flag.
+      push_scope();
+      const std::size_t frame_level = scopes_.size() - 1;
+      if (freed) tries_.push_back({*freed, frame_level, temps_.size()});
+      for (At c : copies) {
+        Position at(*this, c.offset);
+        local_var(c);
+      }
+      for (uint32_t i = 0, k = 0; i < params.size(); ++i)
+        if (!facts_.is_reference(params[i].type)) slots_[i] = slots_[get<ast::LocalVar>(copies.at(k++)).local];
+      local_var(part(ast::CoroutinePart::promise));
+      if (eh) {
+        // initial-await-resume-called, false until the initial await resumes (/5).
+        const Place flag = begin_object(facts_.bool_type(), ir::Init::indeterminate);
+        start_lifetime(flag);
+        store(flag, int_constant(facts_.bool_type(), 0));
+        coroutine_->resumed_flag = flag;
+      }
+      if (freed) {
+        // Where the handler's rethrow tells the ramp that the frame is still the ramp's: a
+        // pointer to the ramp's own flag (`owned` below).
+        const Place owner = begin_object(facts_.pointer_to(facts_.bool_type()), ir::Init::indeterminate);
+        start_lifetime(owner);
+        coroutine_->ramp_owner = owner;
+      }
+      const ValueId begin[] = {memory, slots_[cb.promise]->ptr};
+      stateful(ir::Op::coro__begin, {}, begin);
+      // /7: get_return_object() initializes the result directly, or is kept for the conversion.
+      // An exception after it destroys the result object first ([except.ctor]/2).
+      push_scope();
+      // The ramp's flag, on its own stack: the body sets it only on the handler's rethrow, while
+      // the ramp runs the body for the first time and the frame is not suspended. The ramp reads
+      // it, never the frame, once the exception reaches it: the frame may be another's by then.
+      std::optional<Place> owned;
+      if (freed) {
+        owned = begin_object(facts_.bool_type(), ir::Init::indeterminate);
+        start_lifetime(*owned);
+        store(*owned, int_constant(facts_.bool_type(), 0));
+        store(*coroutine_->ramp_owner, owned->ptr);
+      }
+      Obligation returned(*this);
+      const At gro = part(ast::CoroutinePart::get_return_object);
+      if (is<ast::LocalVar>(gro)) local_var(gro);
+      else if (cls(rt) == TypeClass::void_) full_expression([&] { discard(gro); return 0; });
+      else if (result_) {
+        full_expression([&] { initialize(*result_, gro, false); return 0; });
+        returned.destroy(*result_, destructor_of(rt));
+      } else result = full_expression([&] { return rvalue(gro); });
+      if (freed) tries_.pop_back();
+      // `coro.start`'s exception is one the body's handler rethrew before the initial await
+      // resumed, the frame still alive and the ramp's (`owned`). Otherwise the coroutine is
+      // suspended and its frame is its handle's: at a final suspend point (/14), or at a suspend
+      // point whose `await_suspend` transferred to another coroutine that let the exception out.
+      // The ramp ends its own objects, then the frame's in the first case.
+      std::vector<ir::SuccRef> start{{body, {}}, {ramp_block, {}}};
+      if (freed) {
+        std::vector<Ending> objects;
+        for (const Ending& e : scopes_[frame_level])
+          if (cleans(e)) objects.push_back(e);
+        const ir::BlockId frame_objects = landing_pad(objects, *freed);
+        const ir::BlockId check = guarded_frame(*owned, frame_objects);
+        start.push_back({landing_pad(pending_cleanups(frame_level + 1, temps_.size()), check), {}});
+      }
+      const ValueId state[] = {state_};
+      emit(ir::Op::coro__start, {}, state, {}, 0, start);
+      live_ = false;
+      // `returned` ends here, before the scopes leave the stack.
+    }
+    ramp = std::move(scopes_.back());
+    drop_scope();
+    frame = std::move(scopes_.back());
+    drop_scope();
 
-    // The body, with the frame's objects in a scope of their own.
+    // The body, with the frame's objects in a scope of their own. Its pads are its own: the
+    // ramp's are not reached from the body.
     enter(body);
+    auto ramp_pads = std::exchange(pads_, {});
+    auto ramp_resume = std::exchange(resume_pad_, std::nullopt);
+    auto ramp_terminate = std::exchange(terminate_pad_, std::nullopt);
+    auto ramp_handler_terminate = std::exchange(handler_init_terminate_pad_, std::nullopt);
     push_scope();
     scopes_.back() = std::move(frame);
     coroutine_->frame_depth = scopes_.size() - 1;
     coroutine_->final_block = new_block();
-    coroutine_->deallocation = part(ast::CoroutinePart::deallocation);
+    std::optional<ir::BlockId> dispatch;
+    if (eh) {
+      const ir::Ty caught[] = {ir::Ty::state(), ir::Ty::exn()};
+      dispatch = b_.add_block(caught);
+      tries_.push_back({*dispatch, scopes_.size(), temps_.size()});
+    }
     full_expression([&] { discard(part(ast::CoroutinePart::initial)); return 0; });
     stmt(part(ast::CoroutinePart::body));
     if (live_) {
@@ -769,13 +856,23 @@ class Gen {
         live_ = false;
       }
     }
+    if (eh) {
+      tries_.pop_back();
+      replacement_handler(*dispatch, part(ast::CoroutinePart::unhandled));
+    }
     enter(coroutine_->final_block);
     full_expression([&] { discard(part(ast::CoroutinePart::final_)); return 0; });
     coroutine_end();
     drop_scope();
+    pads_ = std::move(ramp_pads);
+    resume_pad_ = ramp_resume;
+    terminate_pad_ = ramp_terminate;
+    handler_init_terminate_pad_ = ramp_handler_terminate;
 
     // The ramp's result, after the body first suspends or ends.
-    enter(ramp);
+    enter(ramp_block);
+    push_scope();
+    scopes_.back() = std::move(ramp);
     const At conversion = part(ast::CoroutinePart::conversion);
     if (conversion.id != NodeId::none) {
       if (result_) full_expression([&] { initialize(*result_, conversion, false); return 0; });
@@ -783,6 +880,107 @@ class Gen {
     }
     pop_scope();
     ret_(cls(rt) == TypeClass::void_ || result_ ? std::nullopt : result);
+  }
+
+  // Whether the coroutine gets the replacement body's handler: its unit has the handler runtime
+  // and its pads (`FunctionInput::catches`; Linux, #1930).
+  bool coroutine_eh() const { return catching_; }
+
+  // A ramp pad's last step: the deallocation function frees the frame, and the exception goes on.
+  ir::BlockId frame_freed() {
+    const ir::Ty params[] = {ir::Ty::state(), ir::Ty::exn()};
+    const ir::BlockId pad = b_.add_block(params);
+    const auto saved_block = block_;
+    const auto saved_state = state_;
+    const bool saved_live = live_;
+    enter(pad);
+    full_expression([&] { discard(coroutine_->deallocation); return 0; });
+    const ValueId operands[] = {state_, b_.param(pad, 1)};
+    emit(ir::Op::resume, {}, operands);
+    block_ = saved_block;
+    state_ = saved_state;
+    live_ = saved_live;
+    return pad;
+  }
+
+  // After the ramp's own objects: the frame's, when the handler rethrew the exception with the
+  // frame alive and not suspended (`owned`, the ramp's flag).
+  ir::BlockId guarded_frame(const Place& owned, ir::BlockId frame_objects) {
+    const ir::Ty params[] = {ir::Ty::state(), ir::Ty::exn()};
+    const ir::BlockId pad = b_.add_block(params);
+    const auto saved_block = block_;
+    const auto saved_state = state_;
+    const bool saved_live = live_;
+    enter(pad);
+    const ValueId exception = b_.param(pad, 1);
+    cond_br(load(owned), edge(frame_objects, {exception}), edge(resume_pad(), {exception}));
+    block_ = saved_block;
+    state_ = saved_state;
+    live_ = saved_live;
+    return pad;
+  }
+
+  // The replacement body's handler (/5):
+  //   catch (...) { if (!initial-await-resume-called) throw; promise.unhandled_exception(); }
+  // then on to the final suspend point. The rethrow leaves the frame's objects to the ramp; an
+  // exception from unhandled_exception() leaves them alive at a final suspend point of its own,
+  // whose destroy successor ends them (/14). Either way the catch ends on the way out.
+  void replacement_handler(ir::BlockId dispatch, At unhandled) {
+    enter(dispatch);
+    const ValueId exception = b_.param(dispatch, 1);
+    const ValueId operands[] = {exception};
+    const auto void_type = ast::builtin(facts_.interners(), ast::Builtin::void_);
+    const ir::Ty matched[] = {vty(facts_.bool_type())};
+    const std::uint64_t type[] = {word(void_type)};
+    stateful(ir::Op::eh__match, matched, operands, type, ir::bit(ir::Flag::catch_all));
+    push_scope();
+    Ending active{};
+    active.place.ptr = exception;
+    active.end_catch = true;
+    scopes_.back().push_back(active);
+    const ir::Ty object[] = {vty(facts_.pointer_to(void_type))};
+    stateful(ir::Op::catch__begin, object, operands);
+    const ir::BlockId rethrow = new_block(), handle = new_block();
+    cond_br(load(*coroutine_->resumed_flag), edge(handle), edge(rethrow));
+    const std::size_t handler_level = scopes_.size() - 1;
+    // `throw;`: through the catch's end, out of the body.
+    enter(rethrow);
+    // The coroutine has not suspended: the ramp runs it for the first time, below on this
+    // stack, and is told that the frame is still its own.
+    if (coroutine_->ramp_owner)
+      store(Place{load(*coroutine_->ramp_owner), facts_.bool_type()}, int_constant(facts_.bool_type(), 1));
+    tries_.push_back({resume_pad(), handler_level, temps_.size()});
+    {
+      ValueId ops[] = {state_};
+      const ir::SuccRef successors[] = {{*unwind_destination(true), {}}};
+      emit(ir::Op::rethrow, {}, ops, {}, 0, successors);
+      live_ = false;
+    }
+    tries_.pop_back();
+    // promise.unhandled_exception(), whose exception suspends the coroutine (/14).
+    enter(handle);
+    const ir::Ty caught[] = {ir::Ty::state(), ir::Ty::exn()};
+    const ir::BlockId suspended = b_.add_block(caught);
+    tries_.push_back({suspended, handler_level, temps_.size()});
+    full_expression([&] { discard(unhandled); return 0; });
+    tries_.pop_back();
+    pop_scope();
+    if (live_) br(coroutine_->final_block);
+    // The final suspend point an exception from unhandled_exception() leaves the coroutine at.
+    // Resuming it is undefined ([coroutine.handle.resumption]); destroying it ends the frame's
+    // objects and frees it.
+    enter(suspended);
+    const std::uint32_t index = coroutine_->next_index++;
+    const std::uint64_t save[] = {index, 1};
+    stateful(ir::Op::coro__save, {}, {}, save);
+    const ir::BlockId destroyed = new_block();
+    const ValueId unwind[] = {state_, b_.param(suspended, 1)};
+    const std::uint64_t imms[] = {index};
+    const ir::SuccRef succs[] = {{destroyed, {}}};
+    emit(ir::Op::coro__suspend_unwind, {}, unwind, imms, 0, succs);
+    live_ = false;
+    enter(destroyed);
+    coroutine_end();
   }
 
   // The end of a coroutine: the frame's objects are destroyed, the frame is freed, and control
@@ -843,16 +1041,25 @@ class Gen {
       emit(ir::Op::unreachable, {}, {});
       live_ = false;
     }
-    // Destroying the coroutine here ends every object alive at this point, innermost first.
+    // Destroying the coroutine here ends every object alive at this point, innermost first. It
+    // transfers control out of the function ([dcl.fct.def.coroutine]/11), so no handler of the
+    // body takes an exception from it.
     enter(destroyed);
-    for (auto level = temps_.rbegin(); level != temps_.rend(); ++level)
-      for (auto t = level->rbegin(); t != level->rend(); ++t) {
-        if (t->obligation) continue;
-        if (t->conditional) if_nonnull(t->place.ptr, [&] { end_lifetime(*t); });
-        else end_lifetime(*t);
-      }
-    coroutine_end();
+    {
+      std::vector<Try> outside = std::exchange(tries_, {});
+      for (auto level = temps_.rbegin(); level != temps_.rend(); ++level)
+        for (auto t = level->rbegin(); t != level->rend(); ++t) {
+          if (t->obligation) continue;
+          if (t->conditional) if_nonnull(t->place.ptr, [&] { end_lifetime(*t); });
+          else end_lifetime(*t);
+        }
+      coroutine_end();
+      tries_ = std::move(outside);
+    }
     enter(resumed);
+    // initial-await-resume-called becomes true just before the initial await's await_resume (/5).
+    if (ca.kind == ast::AwaitKind::initial && coroutine_->resumed_flag)
+      store(*coroutine_->resumed_flag, int_constant(facts_.bool_type(), 1));
     return resume(parts.at(std::to_underlying(ast::AwaitPart::resume)));
   }
 
@@ -4214,13 +4421,16 @@ class Gen {
   // among them. Each object is recorded once its initialization has completed ([except.ctor]/2,
   // [class.temporary]).
   // From a try block's: the levels opened inside it (`Try`).
+  // Whether a pad has work for `e`.
+  static bool cleans(const Ending& e) {
+    return e.destructor != ast::EntityId::none || e.release != ast::EntityId::none || e.free_exception || e.end_catch;
+  }
   std::vector<Ending> pending_cleanups(std::size_t scopes = 0, std::size_t temps = 0) const {
     std::vector<Ending> out;
     auto add = [&](const std::vector<std::vector<Ending>>& stack, std::size_t from) {
       for (std::size_t i = from; i < stack.size(); ++i)
         for (const Ending& e : stack[i])
-          if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none || e.free_exception || e.end_catch)
-            out.push_back(e);
+          if (cleans(e)) out.push_back(e);
     };
     add(scopes_, scopes);
     add(temps_, temps);
@@ -4339,8 +4549,8 @@ class Gen {
     if (unwinding_) return false;  // landing pads destroy them, or the function is generated again
 
     const auto checks = fn_.unwind_cleanup_checks;
-    // An exception terminates in a noexcept function ([except.spec]), and for now in a coroutine
-    // (#318); its locals need no cleanup.
+    // An exception terminates in a noexcept function ([except.spec]), and in a coroutine without
+    // pads; its locals need no cleanup.
     if (noexcept_function() || coroutine_function_) return false;
     const bool check_unwind = checks == UnwindCleanupChecks::all_calls ||
                               (checks == UnwindCleanupChecks::aggregate_defaults && in_aggregate_default_);
@@ -4967,14 +5177,16 @@ class Gen {
   std::optional<Place> result_;              // the object a class result initializes
   uint32_t byval_params_ = 0, result_param_ = 0;  // as ir::Function's
   // The coroutine being emitted (`coroutine_body`): the scope of the frame's objects, the block
-  // that evaluates the final await, the next suspend point's index, and the parameters'
-  // objects, which `CoroParam` names.
+  // that evaluates the final await, the next suspend point's index, the parameters' objects,
+  // which `CoroParam` names, and the frame's flag.
   struct Coroutine {
     std::size_t frame_depth = 0;
     ir::BlockId final_block{};
     std::uint32_t next_index = 1;
     At deallocation{};
     std::vector<std::optional<Place>> originals;
+    std::optional<Place> resumed_flag;  // initial-await-resume-called, with `coroutine_eh`
+    std::optional<Place> ramp_owner;    // the frame's pointer to the ramp's flag, with pads
   };
   std::optional<Coroutine> coroutine_;
   std::vector<std::vector<Ending>> temps_;   // the open full-expressions' temporaries

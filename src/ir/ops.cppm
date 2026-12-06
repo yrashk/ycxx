@@ -342,13 +342,18 @@ export enum class Op : std::uint16_t {
   resume [[=control({S, X}, {}, 0, true)]],               // keep unwinding
   // Coroutine control. Each successor receives a fresh !state, ahead of its edge's arguments.
   // `coro.start` runs the body, the first successor, until it first suspends or ends, then
-  // continues in the ramp at the second. `coro.suspend` returns to the caller or resumer;
+  // continues in the ramp at the second; an optional third is its unwind edge, (!state, !exn),
+  // for an exception the body lets out. `coro.suspend` returns to the caller or resumer;
   // `coro.transfer` resumes the coroutine whose frame is the operand instead, as a tail call
   // ([expr.await]/5). The suspend point is their immediate, its successors where resuming and
-  // destroying the coroutine continue. `coro.end` returns after the frame is freed.
-  coro__start [[=control({S}, {}, 2)]],
+  // destroying the coroutine continue. `coro.suspend_unwind` is the final suspend point an
+  // exception from `unhandled_exception()` leaves the coroutine at ([dcl.fct.def.coroutine]/14):
+  // the exception goes on to the resumer, and its one successor is where destroying the
+  // coroutine continues. `coro.end` returns after the frame is freed.
+  coro__start [[=control({S}, {}, 2, true)]],
   coro__suspend [[=control({S}, {}, 2).imms({u32})]],
   coro__transfer [[=control({S, V}, {}, 2).imms({u32})]],
+  coro__suspend_unwind [[=control({S, X}, {}, 1).imms({u32})]],
   coro__end [[=control({S}, {}, 0)]],
 
   // Variadic cursor operations ([cstdarg.syn]). The va_arg result carries the requested type.

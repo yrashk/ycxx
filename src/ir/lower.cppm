@@ -336,6 +336,9 @@ struct CoroutinePlan {
   std::vector<std::uint8_t> store_at_definition;   // per L1 value: a body value with a slot
   std::vector<ValueId> at_start;                   // ramp values stored before `coro.start`
   std::vector<std::vector<ValueId>> reload;        // per L1 block: values reloaded at its start
+  // Per L1 block: the first block of its run. An invoke's normal block, entered from the invoke
+  // alone, continues the invoke's run and uses its values directly, as one block would.
+  std::vector<std::uint32_t> run_head;
   std::vector<Target> resume_targets, destroy_targets;  // by index
   std::uint64_t index_offset = 0, size = 0;
 };
@@ -349,6 +352,7 @@ class Lowering {
   void set_piece(Piece piece, const CoroutinePlan& plan) {
     piece_ = piece;
     plan_ = &plan;
+    run_values_.assign(plan.run_head.size(), {});
   }
 
   std::expected<l2::Function, LowerError> run() {
@@ -420,7 +424,8 @@ class Lowering {
     BlockId block;   // L2
     BlockId target;  // the L1 unwind destination
     NodeId invoke;
-    BlockId normal;  // the L1 normal destination; none for a throw
+    BlockId normal;  // the L1 normal destination; none for a throw or `coro.start`
+    bool thrown = false;  // a throw's, whose normal path is the next L2 block, unreachable
   };
   std::vector<Landing> landings_;
   // The handler chains and type table of the function's unwinding calls (`l2::Function`), and
@@ -444,6 +449,9 @@ class Lowering {
   // a frame slot's store follows.
   Piece piece_ = Piece::ramp;
   const CoroutinePlan* plan_ = nullptr;
+  // Per L1 run head: the L2 values of the run's blocks lowered so far, which a later block of the
+  // run takes back, since the blocks lowered in between (pads) may map the same L1 values anew.
+  std::vector<std::vector<std::pair<ValueId, ValueId>>> run_values_;
   ValueId frame_ = ValueId(none);
   ValueId state_ = ValueId(none);
 
@@ -472,8 +480,8 @@ class Lowering {
       NodeId t = f_.terminator(BlockId(b));
       auto succs = f_.succs_of(t);
       const Op op = f_.node(t).op;
-      // A suspend point returns or tail-calls; `coro.start` calls the body.
-      if (plan_ && (op == Op::coro__suspend || op == Op::coro__transfer)) continue;
+      // A suspend point returns, tail-calls or unwinds; `coro.start` calls the body.
+      if (plan_ && (op == Op::coro__suspend || op == Op::coro__transfer || op == Op::coro__suspend_unwind)) continue;
       for (std::uint32_t i = 0; i < succs.size(); ++i) {
         if (op == Op::consteval_br && i == 0) continue;
         if (op == Op::coro__start && i == 0) continue;
@@ -809,6 +817,17 @@ class Lowering {
       state_ = ValueId(none);
       for (ValueId p : f_.params_of(b))
         if (f_.value(p).type.kind == TyKind::state) state_ = p;
+      if (unwinding_normal != landings_.end()) state_ = l1_result(unwinding_normal->invoke, 0);
+      const std::uint32_t run = plan_->run_head[raw(b)];
+      if (run != raw(b))
+        for (auto [v, l2] : run_values_[run]) map_[raw(v)] = l2;
+      // An invoke's results reach their slots here, its `unwind_br` having ended its block.
+      if (unwinding_normal != landings_.end())
+        for (ValueId r : f_.results_of(unwinding_normal->invoke)) {
+          if (!plan_->store_at_definition[raw(r)]) continue;
+          if (run == raw(b)) return fail("an invoke's result is stored in a frame slot outside its run");
+          if (auto e = spill(r); !e) return e;
+        }
       if (auto e = reload(b); !e) return e;
       for (ValueId p : f_.params_of(b))
         if (auto e = spill(p); !e) return e;
@@ -819,8 +838,24 @@ class Lowering {
       if (!piece) continue;
       for (ValueId r : f_.results_of(n))
         if (f_.value(r).type.kind == TyKind::state) state_ = r;
+      if (const Op op = f_.node(n).op; op == Op::invoke || op == Op::invoke_ind) continue;  // its normal block stores them
       for (ValueId r : f_.results_of(n))
         if (auto e = spill(r); !e) return e;
+    }
+    if (piece) {
+      // The values a later block of this run uses as its own.
+      const NodeId t = f_.terminator(b);
+      const Op op = f_.node(t).op;
+      if ((op == Op::invoke || op == Op::invoke_ind) &&
+          plan_->run_head[raw(f_.succs_of(t)[0].target)] == plan_->run_head[raw(b)]) {
+        auto& saved = run_values_[plan_->run_head[raw(b)]];
+        auto keep = [&](ValueId v) {
+          if (f_.value(v).type.kind != TyKind::state && map_[raw(v)] != ValueId(none)) saved.push_back({v, map_[raw(v)]});
+        };
+        for (ValueId p : f_.params_of(b)) keep(p);
+        for (NodeId n : f_.nodes_of(b))
+          for (ValueId r : f_.results_of(n)) keep(r);
+      }
     }
     return {};
   }
@@ -901,6 +936,8 @@ class Lowering {
     const BlockId entry = b_.begin_block(params);
     frame_ = b_.param(entry, 1);
     const ValueId state = b_.param(entry, 0);
+    // The selector slot a class handler of the body reads, in this function's entry.
+    if (selector_slot_) selector_slot_ = emit1(Op2::alloca, T::ptr, {}, {4, 4, 0x80000000u + frame_objects_++});
     const ValueId index = load_at(state, frame_, plan_->index_offset, T::i32);
     using Target = CoroutinePlan::Target;
     // Every block takes the state first, as the back ends require.
@@ -992,15 +1029,39 @@ class Lowering {
         const ValueId args[] = {s, *base};
         const std::uint64_t target[] = {raw(plan_->pieces[0]), 0, 0, 0};
         s = b_.peek().result(b_.emit(Op2::call, result, args, target, 0, {}, origin()));
-        const auto edge = f_.succs_of(n)[1];
-        const l2::Builder::SuccArgs to[] = {{BlockId(block_map_[raw(edge.target)]), {s}}};
-        b_.emit(Op2::br, {}, {}, {}, 0, to, origin());
+        const auto edges = f_.succs_of(n);
+        const l2::Builder::SuccArgs to[] = {{BlockId(block_map_[raw(edges[1].target)]), {s}}};
+        if (edges.size() < 3) {
+          b_.emit(Op2::br, {}, {}, {}, 0, to, origin());
+          return done;
+        }
+        // The exception the body lets out lands at the third, as an invoke's does.
+        if (!config_.unwind_cleanups) return fail("`coro.start` unwinds in a function without landing pads");
+        const auto action = handler_chain(edges[2].target);
+        if (!action) return std::unexpected(action.error());
+        const BlockId landing{landing_base_ + landing_blocks_++};
+        landings_.push_back({landing, edges[2].target, n, BlockId(none)});
+        const l2::Builder::SuccArgs paths[] = {to[0], {landing, {}}};
+        const std::uint64_t imm[] = {*action};
+        b_.emit(Op2::unwind_br, {}, {}, imm, 0, paths, origin());
         return done;
       }
       case Op::coro__suspend:
       case Op::coro__end:
         if (piece_ == Piece::ramp) return fail(std::format("`{}` in the ramp", info(nd.op).name));
         return piece_return(in(n, 0));
+      case Op::coro__suspend_unwind: {
+        if (piece_ == Piece::ramp) return fail("`coro.suspend_unwind` in the ramp");
+        // `coro.save` suspended the coroutine; the exception goes on to the resumer, as `resume`.
+        if (!config_.unwind_cleanups || config_.cleanup_resume == EntityId::none)
+          return fail("`coro.suspend_unwind` in a function without landing pads");
+        const ValueId args[] = {in(n, 0), in(n, 1)};
+        const std::uint64_t target[] = {raw(config_.cleanup_resume), 0, 0, 0};
+        const T result[] = {T::state};
+        b_.emit(Op2::call, result, args, target, 0, {}, origin());
+        emit_unreachable();
+        return done;
+      }
       case Op::coro__transfer: {
         if (piece_ == Piece::ramp) return fail("`coro.transfer` in the ramp");
         // Resume the other coroutine in this one's place: its resume function, tail-called.
@@ -1306,7 +1367,7 @@ class Lowering {
     if (!action) return std::unexpected(action.error());
     const BlockId landing{landing_base_ + landing_blocks_};
     landing_blocks_ += 2;
-    landings_.push_back({landing, f_.succs_of(n)[0].target, n, BlockId(none)});
+    landings_.push_back({landing, f_.succs_of(n)[0].target, n, BlockId(none), true});
     const l2::Builder::SuccArgs paths[] = {{BlockId(raw(landing) + 1), {state}}, {landing, {}}};
     const std::uint64_t imms[] = {*action};
     b_.emit(Op2::unwind_br, {}, {}, imms, 0, paths, origin());
@@ -1314,7 +1375,7 @@ class Lowering {
   }
 
   void emit_landing_pads() {
-    for (const auto& [landing, target, invoke, normal] : landings_) {
+    for (const auto& [landing, target, invoke, normal, thrown] : landings_) {
       at_ = invoke;
       const T params[] = {T::state, T::ptr, T::i64};
       const auto block = b_.begin_block(params);
@@ -1325,7 +1386,7 @@ class Lowering {
         state = emit1(Op2::store, T::state, {state, *selector_slot_, emit1(Op2::trunc, T::i32, {b_.param(block, 2)})}, {0});
       const l2::Builder::SuccArgs to[] = {{BlockId(block_map_[raw(target)]), {state, b_.param(block, 1)}}};
       b_.emit(Op2::br, {}, {}, {}, 0, to, origin());
-      if (normal == BlockId(none)) {
+      if (thrown) {
         const T state[] = {T::state};
         const auto thrown = b_.begin_block(state);
         contract_assert(raw(thrown) == raw(landing) + 1);
@@ -2370,13 +2431,19 @@ std::expected<CoroutinePlan, LowerError> Lowering<L>::plan(std::array<EntityId, 
     const Node& nd = f_.nodes[i];
     at_ = NodeId(i);
     if (nd.op == Op::coro__save) saved.push_back(std::uint32_t(f_.imms_of(at_)[0]));
-    if (nd.op != Op::coro__suspend && nd.op != Op::coro__transfer) continue;
+    if (nd.op != Op::coro__suspend && nd.op != Op::coro__transfer && nd.op != Op::coro__suspend_unwind) continue;
     if (!p.body[nd.block]) return fail("a suspend point outside the body");
     const std::uint32_t index = std::uint32_t(f_.imms_of(at_)[0]);
     if (index == 0 || std::ranges::contains(p.destroy_targets, index, &CoroutinePlan::Target::index))
       return fail("each suspend point has its own index, from 1");
     for (const Succ& s : f_.succs_of(at_))
       if (s.nargs) return fail("a suspend point's successors take no arguments");
+    // Resuming at `coro.suspend_unwind`'s final suspend point is undefined: it has no resume
+    // target ([coroutine.handle.resumption]).
+    if (nd.op == Op::coro__suspend_unwind) {
+      p.destroy_targets.push_back({index, f_.succs_of(at_)[0].target});
+      continue;
+    }
     p.resume_targets.push_back({index, f_.succs_of(at_)[0].target});
     p.destroy_targets.push_back({index, f_.succs_of(at_)[1].target});
   }
@@ -2386,12 +2453,33 @@ std::expected<CoroutinePlan, LowerError> Lowering<L>::plan(std::array<EntityId, 
   std::ranges::sort(p.resume_targets, {}, &CoroutinePlan::Target::index);
   std::ranges::sort(p.destroy_targets, {}, &CoroutinePlan::Target::index);
 
-  // Uses by block, and the save windows: from `coro.save` to the end of its block.
+  // Runs of blocks: an invoke's normal block, entered from it alone, continues the invoke's
+  // block, so values flow between them directly, as in one block. `head` is a run's first block;
+  // a block's only predecessor comes before it in the canonical order.
+  std::vector<std::uint32_t> head(nblocks), preds(nblocks);
+  std::vector<std::uint32_t> continues(nblocks, none);  // the block a run's later block follows
+  for (const Succ& e : f_.succs) ++preds[raw(e.target)];
+  for (std::uint32_t b = 0; b < nblocks; ++b) head[b] = b;
+  for (std::uint32_t b = 0; b < nblocks; ++b) {
+    const NodeId t = f_.terminator(BlockId(b));
+    if (f_.node(t).op != Op::invoke && f_.node(t).op != Op::invoke_ind) continue;
+    const std::uint32_t normal = raw(f_.succs_of(t)[0].target);
+    if (preds[normal] != 1 || normal <= b) continue;
+    head[normal] = head[b];
+    continues[normal] = b;
+  }
+
+  // Uses by block, and the save windows: from `coro.save` to the end of its run.
   std::vector<std::vector<ValueId>> uses(nblocks);
   std::vector<std::uint8_t> used_in_body(nvalues), in_window(nnodes), after_call(nnodes);
+  std::vector<std::uint8_t> window_at_end(nblocks), called_at_end(nblocks);
   for (std::uint32_t b = 0; b < nblocks; ++b) {
     if (!p.ramp[b] && !p.body[b]) continue;
     bool window = false, called = false;
+    if (continues[b] != none) {
+      window = window_at_end[continues[b]];
+      called = called_at_end[continues[b]];
+    }
     auto use = [&](ValueId v) {
       if (!std::ranges::contains(uses[b], v)) uses[b].push_back(v);
       if (p.body[b]) used_in_body[raw(v)] = 1;
@@ -2403,11 +2491,13 @@ std::expected<CoroutinePlan, LowerError> Lowering<L>::plan(std::array<EntityId, 
       }
       const Op op = f_.node(n).op;
       if (op == Op::coro__save) window = true;
-      if (window && (op == Op::call || op == Op::call_ind)) called = true;
+      if (window && (op == Op::call || op == Op::call_ind || op == Op::invoke || op == Op::invoke_ind)) called = true;
       for (ValueId v : f_.operands_of(n)) use(v);
       for (const Succ& s : f_.succs_of(n))
         for (ValueId v : f_.args_of(s)) use(v);
     }
+    window_at_end[b] = window;
+    called_at_end[b] = called;
   }
 
   // Frame objects: the promise, the ramp's the body uses, and the body's outside a window.
@@ -2496,7 +2586,7 @@ std::expected<CoroutinePlan, LowerError> Lowering<L>::plan(std::array<EntityId, 
     if (reads && after_call[i]) return fail("the frame is read after the `await_suspend` call, when the coroutine may be gone");
     for (ValueId r : f_.results_of(at_))
       for (std::uint32_t b = 0; b < nblocks; ++b)
-        if (b != f_.nodes[i].block && std::ranges::contains(uses[b], r))
+        if (head[b] != head[f_.nodes[i].block] && std::ranges::contains(uses[b], r))
           return fail("a value defined after `coro.save` is used after the suspend point");
   }
   // After `coro.start` the ramp does not touch the frame, which may be gone.
@@ -2519,12 +2609,15 @@ std::expected<CoroutinePlan, LowerError> Lowering<L>::plan(std::array<EntityId, 
   p.slot_type.assign(nvalues, T::i64);
   p.store_at_definition.assign(nvalues, 0);
   p.reload.assign(nblocks, {});
+  p.run_head = head;
   std::vector<std::uint8_t> needs(nvalues);
   for (std::uint32_t b = 0; b < nblocks; ++b) {
     if (!p.body[b]) continue;
     for (ValueId v : uses[b]) {
-      if (block_of(v) == b) continue;
-      if (f_.value(v).type.kind != TyKind::cxx) return fail(std::format("block {} uses another block's state", b));
+      if (head[block_of(v)] == head[b]) continue;
+      // A handler's exception (`!exn`) is a pointer, which a frame slot holds like any value.
+      const TyKind kind = f_.value(v).type.kind;
+      if (kind != TyKind::cxx && kind != TyKind::exn) return fail(std::format("block {} uses another block's state", b));
       p.reload[b].push_back(v);
       if (!frame_object(v)) needs[raw(v)] = 1;
     }
@@ -2533,7 +2626,7 @@ std::expected<CoroutinePlan, LowerError> Lowering<L>::plan(std::array<EntityId, 
     if (!needs[v]) continue;
     const std::uint32_t b = block_of(ValueId(v));
     if (!p.ramp[b] && !p.body[b]) return fail(std::format("%{} is defined in no block of the coroutine", v));
-    auto t = type_of(cxx(ValueId(v)));
+    auto t = f_.value(ValueId(v)).type.kind == TyKind::exn ? std::expected<T, std::string>(T::ptr) : type_of(cxx(ValueId(v)));
     if (!t) return fail(t.error());
     p.slot_type[v] = *t;
     const std::uint64_t size = l2::bytes(memory_type(*t));
