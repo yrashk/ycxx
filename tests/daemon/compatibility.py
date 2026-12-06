@@ -2224,6 +2224,52 @@ int main() {
             assert ran.returncode == (7 if mode == 'spec' else 3), (mode, env is world.daemon, ran.returncode)
 
 
+def coroutine_lambda_promise_arguments(world, gxx):
+    """[dcl.fct.def.coroutine]/4 passes a lambda's closure, its object parameter, to the promise's
+    constructor; Clang 23 passes only the declared parameters, and -fcompat=clang follows it
+    (coroutine-lambda-promise-arguments, #318). Per mode, cold and resident, the program's exit
+    status names the constructor that ran: 1 for the closure's, 2 for the int-only one."""
+    scope = world.scope
+    (scope / 'lambda-promise-run.cpp').write_text('''\
+#include <coroutine>
+struct T {
+  struct promise_type {
+    int from = 0;
+    template <class Closure> promise_type(const Closure&, int) : from(1) {}
+    promise_type(int) : from(2) {}
+    T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+int main() {
+  auto l = [](int) -> T { co_return; };
+  T t = l(5);
+  int from = t.h.promise().from;
+  t.h.destroy();
+  return from;
+}
+''')
+    # <coroutine> refers to libycxx's linkage marker, which GCC builds from its source.
+    libycxx = Path(__file__).resolve().parents[2] / 'deps' / 'libycxx'
+    marker = libycxx / 'src' / 'runtime' / 'linkage' / 'static.cpp'
+    subprocess.run([gxx, '-std=c++26', '-isystem', str(libycxx / 'include'), '-c', str(marker),
+                    '-o', 'lambda-promise-runtime.o'], cwd=scope, check=True, capture_output=True, timeout=40)
+    for mode in MODES:
+        command = ['-fcompat=' + mode, '-c', 'lambda-promise-run.cpp', '-o', 'lambda-promise-run.o']
+        for env in (world.cold, world.daemon):
+            result = world.cxx(command, scope, env, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            linked = subprocess.run([gxx, 'lambda-promise-run.o', 'lambda-promise-runtime.o',
+                                     '-o', 'lambda-promise-run'], cwd=scope, capture_output=True, timeout=40)
+            assert linked.returncode == 0, (mode, linked.stderr)
+            ran = subprocess.run([scope / 'lambda-promise-run'], cwd=scope, capture_output=True, timeout=20)
+            assert ran.returncode == (2 if mode == 'clang' else 1), (mode, env is world.daemon, ran.returncode)
+
+
 def mixed_constraints(world, gxx):
     scope = world.scope
     definitions = '\n'.join(fn + ' { return 1; }' for fn in CONSTRAINED_FUNCTIONS)
@@ -5581,6 +5627,36 @@ struct S { union { struct N { int z; } n; int q; }; };
                 assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
 
 
+def anonymous_union_namespace_modes(world):
+    # [class.union.anon]/2 requires static in namespaces with external linkage.
+    scope = world.scope / 'anonymous-union-unnamed-namespace'
+    scope.mkdir(exist_ok=True)
+    source = 'namespace { %s union { int x; }; } int main() { x = 3; return x - 3; }\n'
+    (scope / 'plain.cpp').write_text(source % '')
+    (scope / 'static.cpp').write_text(source % 'static')
+    conflict = 'namespace A { int x; } namespace B { using A::x; static union { int y; int x; }; }\n'
+    (scope / 'conflict.cpp').write_text(conflict)
+    (scope / 'ambiguous.cpp').write_text(conflict + 'int main() { return B::x; }\n')
+    # [class.union.anon]/1 requires a member-declaration to define a named data member here.
+    # GCC and Clang accept a standalone unnamed bit-field as an extension ([class.bit]/2).
+    padding = 'namespace N { static union { unsigned : 3; int x; }; }\n'
+    (scope / 'padding.cpp').write_text(padding)
+    for target in (LINUX, DARWIN):
+        for mode in MODES:
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            cases = (('plain.cpp', mode == 'gcc'), ('static.cpp', False),
+                     ('conflict.cpp', mode != 'clang'), ('ambiguous.cpp', True),
+                     ('padding.cpp', mode == 'spec'))
+            for unit, reject in cases:
+                cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == int(reject), (target, mode, unit, cold, warm)
+                if unit == 'plain.cpp' and reject:
+                    assert b"anonymous union requires 'static'" in warm[2], warm
+                if unit == 'ambiguous.cpp' and mode == 'clang':
+                    assert b'ambiguous' in warm[2], warm
+
+
 def parenthesized_scalar_multi_clause_pack(world):
     # [dcl.init.general]/16, [temp.variadic]/4: spec and Clang defer multi-clause scalar
     # parenthesized pack arity checks to instantiation; GCC rejects them in template definitions (#1596).
@@ -5781,6 +5857,7 @@ def general_syntax_tests(world, gxx):
     indirect_delegating_constructor_cycles(world)
     subscript_expression_lists(world)
     anonymous_union_nested_types(world)
+    anonymous_union_namespace_modes(world)
     parenthesized_scalar_multi_clause_pack(world)
     reference_member_temporaries(world)
     qualified_friend_template_adl(world)
@@ -5988,6 +6065,7 @@ def abi_layout_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     mixed_class_alignment(world, gxx)
     coroutine_aggregate_promise(world, gxx)
+    coroutine_lambda_promise_arguments(world, gxx)
     mixed_tail_padding(world, gxx)
     # PARITY: by design: it compares x86-64 Linux ELF objects with the oracles' and runs them.
     if NATIVE_LINUX:
@@ -6015,6 +6093,7 @@ def abi_mode_tests(world, gxx):
     mixed_template_moves(world, gxx)
     mixed_class_alignment(world, gxx)
     coroutine_aggregate_promise(world, gxx)
+    coroutine_lambda_promise_arguments(world, gxx)
     mixed_tail_padding(world, gxx)
     # PARITY: by design: it compares x86-64 Linux ELF objects with the oracles' and runs them.
     if NATIVE_LINUX:

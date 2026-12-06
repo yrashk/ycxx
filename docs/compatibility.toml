@@ -2803,6 +2803,48 @@ int main() { S s; s.a = 1; return s.a - 1; }
 evidence = ["tests/daemon/compatibility.py", "tests/own/unions/anonymous-nested-type.reject.cpp"]
 
 [[divergence]]
+id = "anonymous-union-unnamed-namespace-static"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.union.anon]/2, #1755"
+prior = "Reject namespace-scope anonymous unions."
+spec = "Require written static in namespaces with external linkage."
+gcc = "Require written static for anonymous unions in every namespace."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 rejects a plain anonymous union in an unnamed namespace and accepts it with static."
+clang_observed = "Clang 23.1.6 accepts either form in an unnamed namespace."
+probe = 'namespace { union { int x; }; } int main() { x = 3; return x - 3; }'
+evidence = ["tests/own/unions/anonymous-unnamed-namespace.run.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "anonymous-union-using-conflict"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[namespace.udecl]/10 and [class.union.anon]/1, #1755"
+prior = "Reject namespace-scope anonymous unions."
+spec = "Diagnose the conflict between a using-declaration and an anonymous union's introduced name at the union declaration."
+gcc = "Same as spec."
+clang = "Accept the declarations and diagnose an ambiguous use of the name."
+gcc_observed = "GCC 16.2.0 rejects the variant that conflicts with the using-declaration."
+clang_observed = "Clang 23.1.6 accepts the variant declaration until the conflicting name is used."
+probe = 'namespace A { int x; } namespace B { using A::x; static union { int y; int x; }; }'
+evidence = ["tests/own/unions/anonymous-namespace-using-conflict.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "anonymous-union-standalone-unnamed-bit-field"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.union.anon]/1 and [class.bit]/2, #1755"
+prior = "Reject namespace-scope anonymous unions."
+spec = "A bit-field with no name can accompany a named variant in the same declaration. Reject a declaration consisting only of unnamed bit-fields."
+gcc = "Accept a separate declaration of unnamed bit-fields without introducing a variant name."
+clang = "Same as GCC."
+gcc_observed = "GCC 16.2.0 accepts a standalone unnamed bit-field followed by a separate named variant declaration."
+clang_observed = "Clang 23.1.6 accepts the same declaration."
+probe = 'namespace N { static union { unsigned : 3; int x; }; }'
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "dependent-operator-decltype-symbol"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -3276,6 +3318,24 @@ clang_observed = "Clang 23.1.6 rejects all five."
 evidence = ["tests/own/coroutines/final-awaiter.reject.cpp", "tests/own/coroutines/final-suspend-call.reject.cpp"]
 
 [[divergence]]
+id = "coroutine-lambda-promise-arguments"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.fct.def.coroutine]/3-5 and /9, [expr.prim.lambda.closure], #318"
+prior = "Lambdas could not be coroutines."
+spec = "A non-static lambda's function call operator is an implicit object member function, so the closure is its object parameter: the lvalue closure comes first among coroutine_traits' arguments, the promise constructor's arguments and the allocation function's placement arguments. A static lambda has no object parameter."
+gcc = "Same as spec."
+clang = "The closure stays in coroutine_traits' arguments but is left out of the promise constructor's arguments and the allocation function's placement arguments, which take only the declared parameters."
+gcc_observed = "GCC 16.2 passes the closure to a promise constructor `promise_type(const Closure&, int)` for a lambda called with 5."
+clang_observed = "Clang 23.1.6 calls `promise_type(int)` for the same lambda; coroutine_traits sees the closure in both oracles."
+example = '''
+struct P { struct promise_type { template <class C> promise_type(const C&, int); promise_type(int); /* ... */ }; };
+auto l = [](int) -> P { co_return; };
+P p = l(5);  // spec, gcc: promise_type(closure, 5); clang: promise_type(5)
+'''
+evidence = ["tests/own/coroutines/lambda-promise.run.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "coroutine-symmetric-transfer-tail-call"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -3474,3 +3534,56 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp and libomp stores zero on a request of zero at active levels one and two."
 limits = "OpenMP is independent of the C++ compatibility mode."
 evidence = ["tests/own/openmp/team-controls.run.cpp"]
+
+[[divergence]]
+id = "openmp-static-chunk-argument"
+status = "shared"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "OpenMP 6.1 §19.6.3, https://www.openmp.org/spec-html/6.1/openmpsu126.html, #2746"
+spec = "The experimental combined loop accepts one positive decimal int literal after static in the schedule clause."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts a nonliteral chunk expression and warns for a literal zero."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp accepts a nonliteral chunk expression and diagnoses a literal zero."
+limits = "General chunk expressions are tracked by #2723."
+evidence = ["tests/own/openmp/static-chunks.run.cpp", "tests/own/openmp/static-chunk-arguments.reject.cpp"]
+
+[[divergence]]
+id = "openmp-barrier-worksharing-nesting"
+status = "shared"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "OpenMP 6.1 §23.3.1 and Appendix C, https://www.openmp.org/spec-html/6.1/openmpsu141.html, #2748"
+spec = "Diagnose an explicit barrier closely nested in a supported worksharing loop."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts the test under -fsyntax-only and rejects it under -c."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp diagnoses the barrier under -fsyntax-only."
+limits = "All ycxx compatibility modes diagnose the invalid nesting during semantic checking."
+evidence = ["tests/own/openmp/barrier.reject.cpp"]
+
+[[divergence]]
+id = "openmp-repeated-data-sharing-attribute"
+status = "shared"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "OpenMP 6.1 §7.3, https://www.openmp.org/spec-html/6.1/openmpse36.html, #2753"
+spec = "Resolve automatic variables in standalone parallel data clauses. A repeated name with an identical attribute denotes one object. Diagnose conflicting attributes."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp rejects repeated variables in a shared or private list or in identical clauses, and rejects conflicting attributes."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp accepts repeated variables with an identical attribute and rejects conflicting attributes."
+limits = "The experimental subset applies in all compatibility modes."
+evidence = ["tests/own/openmp/data-clauses.run.cpp", "tests/own/openmp/data-clauses.reject.cpp"]
+
+[[divergence]]
+id = "openmp-atomic-acq-rel-read-write"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §23.8.5, https://www.openmp.org/spec-html/6.1/openmpsu148.html, #2761"
+prior = "OpenMP atomic read and write were unsupported."
+spec = "Accept acq_rel on atomic read and write. Read with acquire semantics and write with release semantics."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts both acq_rel forms."
+clang = "Diagnose acq_rel on atomic read and write."
+clang_observed = "Clang 23.1 with -fopenmp -fopenmp-version=61 diagnoses both acq_rel forms."
+limits = "The experimental host atomic read and write subset covers supported integral scalar widths."
+evidence = ["tests/own/openmp/atomic-acq-rel.run.cpp", "tests/own/openmp/atomic-acq-rel-clang.reject.cpp"]

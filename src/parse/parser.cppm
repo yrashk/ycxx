@@ -68,6 +68,7 @@ struct DeclSpec {
   NameId class_name{};
   u32 class_at = 0;
   bool defined_local_type = false;  // a local class or enumeration specifier
+  bool anonymous_union_variable = false;
   bool ok = true;
 };
 
@@ -789,7 +790,9 @@ public:
     // while the surrounding grammar is deciding how to use it.
     bool constraint_failed = false;
     const bool replay_partial_alias = namespace_alias_type || replayed_member_alias_type || s_->replaying_alias_type_arguments;
-    auto type = s_->class_template_id(tmpl, args, at, /*directly_named=*/true,
+    // A split >> still points at the shared token. Omit it from the excerpt's range so the
+    // enclosing template's closing character is left outside the highlight.
+    auto type = s_->class_template_id(tmpl, args, at, pos(), /*directly_named=*/true,
                                       alias_constraints_enabled_ ? &constraint_failed : nullptr, replay_partial_alias,
                                       /*record_spelling=*/!in_template_id_lookahead_);
     if (type && defer_alias && !in_template_id_lookahead_)
@@ -807,6 +810,7 @@ public:
   struct LocalType {
     std::optional<QualType> type;
     u32 end = 0;
+    bool anonymous_union_variable = false;
   };
   std::function<std::optional<LocalType>(u32)> define_class, define_enum;
   bool in_typedef_linkage_class = false;
@@ -1118,6 +1122,7 @@ public:
             }
             cls = *local->type;
             d.defined_local_type = true;
+            d.anonymous_union_variable = local->anonymous_union_variable;
             continue;
           }
         }
@@ -2025,6 +2030,9 @@ public:
       bump();
     } else if (is(Tk::kw_new) || is(Tk::kw_delete)) {
       spelled = allocation_operator_name();
+    } else if (is(Tk::kw_co_await)) {  // [over.oper.general], as the splitter spells it
+      spelled += " co_await";
+      bump();
     } else if (lex::is_punctuator(kind()) && overloadable(kind())) {
       spelled += lex::spelling(kind());
       bump();
@@ -5696,13 +5704,12 @@ public:
       if (spans) spans->decomposable = false;
       return throw_expression();
     }
-    if (is(Tk::kw_co_yield)) {  // [expr.yield]: #318's later slice (docs/design/coroutines.md)
+    if (is(Tk::kw_co_yield)) {  // [expr.yield]: co_yield assignment-expression or braced-init-list
+      if (spans) spans->decomposable = false;
       const u32 begin = pos();
-      unsupported(begin);
       bump();
-      if (is(Tk::l_brace)) braced_init_list();
-      else assignment_expression();
-      return {NodeId::none, begin, pos()};
+      Ex operand = is(Tk::l_brace) ? s_->braced_argument(braced_init_list()) : assignment_expression();
+      return s_->co_yield_expr(operand, begin, pos());
     }
     Ex l = binary_expression(1, spans);
     if (is(Tk::question)) {
@@ -6126,6 +6133,11 @@ public:
     u32 begin = pos();
     std::optional<ast::UnaryOp> op;
     switch (kind()) {
+    case Tk::kw___extension__: {
+      bump();
+      const Ex operand = cast_expression();
+      return s_->paren(operand, begin, operand.end);
+    }
     case Tk::plusplus: op = ast::UnaryOp::pre_inc; break;
     case Tk::minusminus: op = ast::UnaryOp::pre_dec; break;
     case Tk::star: op = ast::UnaryOp::deref; break;
@@ -8881,15 +8893,25 @@ public:
   void diagnose_openmp_attributes(u32 begin, u32 end);
   struct OpenMpLoopLocals {
     u32 induction;
-    u32 reduction;
+    std::optional<u32> reduction;
     std::optional<u32> bound;
   };
   std::optional<u32> openmp_local_ref(NodeId id);
-  ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, u32 first_local,
-                                std::optional<OpenMpLoopLocals> loop = std::nullopt);
+  ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, std::optional<u32> first_local,
+                                std::optional<OpenMpLoopLocals> loop = std::nullopt,
+                                std::span<const u32> private_locals = {});
   EntityId openmp_worker_entity();
+  EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
+  struct OpenMpParallelClauses {
+    u32 threads = 0;
+    std::vector<u32> private_locals;
+    std::vector<u32> shared_locals;
+  };
+  std::optional<OpenMpParallelClauses> openmp_parallel_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
+  Ex openmp_barrier_statement(u32 begin, bool has_operands);
+  Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.
   Ex for_statement() {
@@ -9220,7 +9242,7 @@ public:
     if (!spec.is_static) return s_->node(ast::LocalVar{local, sema::Sema::at(init, dbegin), dtor}, dbegin, pos());
     // [expr.await]/2: not in the initializer of a static or thread-local block variable.
     if (s_->last_await_at != ~0u && s_->last_await_at >= dbegin && s_->last_await_at < pos()) {
-      s_->diag(s_->last_await_at, Diag::coroutine_static_init);
+      s_->diag(s_->last_await_at, Diag::coroutine_static_init, s_->last_await_keyword);
       return {NodeId::none, dbegin, pos()};
     }
     if (s_->types().is_reference(s_->local(local).type)) {
@@ -9461,6 +9483,39 @@ public:
     return scope && scope->ns && *scope->ns == entity.scope && last + 1 == spelling.size();
   }
 
+  Ex anonymous_union_statement(const DeclSpec& spec, u32 begin) {
+    const Ex fail{NodeId::none, begin, pos()};
+    if (spec.is_typedef) {
+      s_->diag(begin, Diag::expected_unqualified_id);
+      return fail;
+    }
+    if (spec.is_constexpr || spec.is_constinit || sema::Types::cv(spec.type) != sema::Cv::none) {
+      s_->diag(begin, Diag::not_supported, Tk::kw_union);
+      return fail;
+    }
+    const auto* rec = s_->anonymous_union_record(spec.type, begin);
+    if (!rec || !s_->require_valid_object_layout(spec.type, begin)) return fail;
+    if (s_->default_deleted(spec.type)) {
+      s_->diag(begin, Diag::deleted_constructor, spec.type);
+      return fail;
+    }
+    if (!s_->check_destructor_access(spec.type, begin)) return fail;
+    if (rec->fields.empty()) {
+      if (!rec->unnamed_bit_fields.empty()) return s_->node(ast::ExprStmt{}, begin, pos());
+      s_->diag(begin, Diag::anonymous_union_empty);
+      return fail;
+    }
+    const u32 object = s_->declare_anonymous_union(spec.type, rec->fields, spec.is_static, begin);
+    const sema::Sema::DefaultMemberScope defaults(*s_, s_->can_replay_default_members(spec.type));
+    const Ex init = s_->has_member_inits(spec.type) ? s_->default_init(spec.type, begin, pos()) : Ex{};
+    const EntityId destructor = s_->destructor_of(spec.type);
+    const Ex variable = variable_node(spec, object, init, destructor, begin);
+    if (!variable.ok()) return variable;
+    s_->set_local_decl(object, variable.id);
+    if (!spec.is_static && (init.ok() || destructor != EntityId::none)) s_->jump_barrier();
+    return s_->node(ast::DeclStmt{s_->builder().list({sema::Sema::at(variable, begin)})}, begin, pos());
+  }
+
   // A block-scope simple-declaration ([stmt.dcl], [dcl.pre]): each declarator is a local
   // variable, in scope from the end of its declarator ([basic.scope.pdecl]).
   Ex declaration_statement(bool no_prefix_attributes, bool maybe_unused) {
@@ -9509,6 +9564,7 @@ public:
       }
       bump();
       if (!spec.ok) return {NodeId::none, begin, pos()};
+      if (spec.anonymous_union_variable) return anonymous_union_statement(spec, begin);
       return s_->node(ast::ExprStmt{}, begin, pos());
     }
     if (spec.is_typedef) {

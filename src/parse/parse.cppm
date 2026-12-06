@@ -4819,7 +4819,7 @@ private:
     }
     std::size_t count = written;
     bool ok = op == "->"                                  ? count == 0
-              : op == "~" || op == "!"                    ? count == 0
+              : op == "~" || op == "!" || op == " co_await" ? count == 0
               : op == "+" || op == "-" || op == "*" || op == "&" || op == "++" || op == "--" ? count <= 1
                                                                                              : count == 1;
     if (!ok) s_.diag(d.name_at, Diag::operator_arity, d.name);
@@ -4871,7 +4871,7 @@ private:
       return false;
     }
     std::size_t count = d.params.size();
-    bool unary_only = op == "~" || op == "!", binary_only = !(unary_only || op == "+" || op == "-" || op == "*" || op == "&" ||
+    bool unary_only = op == "~" || op == "!" || op == " co_await", binary_only = !(unary_only || op == "+" || op == "-" || op == "*" || op == "&" ||
                                                               op == "++" || op == "--");
     if (count == 0 || count > 2 || (unary_only && count != 1) || (binary_only && count != 2) || types.rec(d.type).variadic) {
       s_.diag(d.name_at, Diag::operator_arity, d.name);
@@ -4981,6 +4981,7 @@ private:
   // declaration here can redeclare or clash with.
   bool same_scope(const ast::DeclSema& d) {
     const sema::Entities& entities = s_.world().entities;
+    if (d.anonymous_union_object != EntityId::none) return entities.rec(d.anonymous_union_object).scope == ns_entity();
     EntityId scope = entities.rec(d.entity).scope;
     // The entity lives in the enumeration, but an unscoped enumerator also binds its name in
     // the enumeration's enclosing scope ([dcl.enum]/12).
@@ -5069,7 +5070,7 @@ private:
     }
     auto args = ps_.template_argument_list();
     if (!args) return std::nullopt;
-    auto t = s_.class_template_id(*tmpl, *args, name_at);
+    auto t = s_.class_template_id(*tmpl, *args, name_at, ps_.pos());
     if (!t) return std::nullopt;
     p_->specialization_named_at(s_.types().class_of(*t), name_at);
     return s_.types().class_of(*t);
@@ -5369,6 +5370,7 @@ private:
   void unnamed_nested_class_member();
   // The unnamed data member an anonymous union `head` declares in class `owner` ([class.union.anon]).
   void anonymous_union_member(const ast::DeclSema& head, EntityId owner);
+  void namespace_anonymous_union();
 
   // A base-clause ([class.derived.general]): `: [virtual] [access] class-name, …`. Each base is a
   // complete class other than this one, named once ([class.mi]/3); its access defaults to
@@ -6120,7 +6122,7 @@ std::optional<Parser::LocalType> Program::define_local_class(u32 owner, u32 inde
   for (u32 m : items_->items[owner].members)
     if (items_->items[m].local_owner == owner && items_->items[m].begin == index) c = m;
   if (c == items::none) return std::nullopt;
-  Parser::LocalType out{std::nullopt, items_->items[c].end};
+  Parser::LocalType out{std::nullopt, items_->items[c].end, items_->items[c].anonymous_union_variable};
   auto block = std::make_shared<sema::OuterBlock>(s.outer_block_here());
   const EntityId scope = block->function;
   if (scope == EntityId::none) {
@@ -12198,6 +12200,10 @@ sema::GenericResult Program::generic_instance(EntityId spec, const sema::Generic
       x.consts = w_->ins.seqs.elements(c.consts);
       x.captures = w_->ins.seqs.elements(c.captures);
       x.pack_extents = w_->ins.seqs.elements(c.pack_extents);
+      const std::vector<u32> const_fields = w_->ins.seqs.elements(c.const_fields);
+      const std::vector<ConstId> const_field_values = w_->ins.seqs.elements(c.const_field_values);
+      for (std::size_t i = 0; i < const_fields.size() && i < const_field_values.size(); ++i)
+        x.const_fields.push_back({const_fields[i], const_field_values[i]});
       for (const ast::ExpansionRec& e : w_->ins.seqs.elements(body->expansions)) {
         if (e.begin < c.body_begin || e.begin >= c.end) continue;
         sema::Expansion xe{e.begin, e.end, {}};

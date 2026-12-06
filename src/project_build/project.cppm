@@ -40,10 +40,11 @@ struct ProjectReport {
   std::size_t actions_executed = 0;
   std::optional<Fp128> watch_stamp = std::nullopt;
   std::optional<pipeline::Message> planning_diagnostic = std::nullopt;
-  std::optional<pipeline::Message> action_diagnostic = std::nullopt;
+  std::optional<pipeline::Message> execution_diagnostic = std::nullopt;
   bool queries_executed = false;
   bool outputs_published = false;
   std::string preview = {};
+  std::vector<std::size_t> tool_stderr_entries = {};
 };
 
 std::expected<PlanInspection, std::string> inspect_built_project(
@@ -2330,7 +2331,10 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     if (result.exit_status != 0)
       return std::unexpected(std::format("{} '{}': {}", kind, label,
           result.err.empty() ? std::format("exit status {}", result.exit_status) : result.err));
-    if (!result.err.empty()) report.diagnostics.push_back(std::move(result.err));
+    if (!result.err.empty()) {
+      report.tool_stderr_entries.push_back(report.diagnostics.size());
+      report.diagnostics.push_back(std::move(result.err));
+    }
     apply([&](engine::Db& db) { db.set<ActionReceipt>(id, result.outputs); });
     return std::move(result.outputs);
   };
@@ -2803,11 +2807,14 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
           }
           if (result.exit_status != 0) {
             report.status = result.exit_status;
-            report.action_diagnostic = action_failure(cwd, target, "ExternalAction", generator.name, generator.action,
+            report.execution_diagnostic = action_failure(cwd, target, "ExternalAction", generator.name, generator.action,
                                                       result, planned.manifest);
             return report;
           }
-          if (!result.err.empty()) report.diagnostics.push_back(std::move(result.err));
+          if (!result.err.empty()) {
+            report.tool_stderr_entries.push_back(report.diagnostics.size());
+            report.diagnostics.push_back(std::move(result.err));
+          }
           apply([&](engine::Db& db) { db.set<ActionReceipt>(id, std::move(result.outputs)); });
         }
         break;  // Reobserve disk inputs before admitting a native build.
@@ -2845,7 +2852,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       }
       phase(BuildPhase::publishing);
       const auto started = std::chrono::steady_clock::now();
-      std::expected<bool, std::string> publication = false;
+      std::expected<bool, PublicationError> publication = false;
       bool executable_published = false;
       if (!publish(before, [&] {
             std::vector<RuntimeAssetOutput> assets;
@@ -2861,19 +2868,31 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
               publication = std::unexpected(std::move(staged.error()));
             }
           })) break;
+      if (!publication) {
+        auto& failure = publication.error();
+        pipeline::Message message{
+            .offset = std::nullopt,
+            .text = std::format("cannot publish target '{}': {}", diagnostics::display_diagnostic_text(target),
+                                diagnostics::display_diagnostic_text(failure.cause)),
+            .where = "ycxx build", .code = "build.publication", .help = std::move(failure.help)};
+        for (const auto& note : failure.notes)
+          message.notes.push_back({diagnostics::display_diagnostic_text(note)});
+        report.execution_diagnostic = std::move(message);
+        report.status = 1;
+      }
       if (tracer && (!publication || *publication)) {
         engine::TraceEvent event;
         event.id = session_.db().reserve_trace_id();
         event.kind = "ProjectPublication";
-        event.key = target;
+        event.key = diagnostics::display_diagnostic_text(target);
         event.start = started;
         event.end = std::chrono::steady_clock::now();
         event.outcome = publication ? engine::Outcome::executed : engine::Outcome::failed;
-        if (!publication) event.errors = publication.error();
+        if (report.execution_diagnostic) report.execution_diagnostic->append_trace_error(event.errors, tracer);
         else if (tracer->values()) event.value = std::format("published {} runtime assets", plan.runtime_assets.size());
         tracer->event(std::move(event));
       }
-      if (!publication) return fail(std::move(publication.error()));
+      if (!publication) return report;
       report.outputs_published = executable_published || *publication;
       report.output = native(output);
       return report;

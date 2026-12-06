@@ -18,7 +18,8 @@ reasoning; do not leave decisions only in issue threads.
    - **OpenMP for C++.** OpenMP 6.1 is an opt-in specification for CPU parallelism. CPU support
      comes first, followed by `target` offload under #2720. The
      [CPU design](docs/design/openmp-cpu.md) pins the first slice and the conditions for
-     advertising the language version. OpenMP is independent of `-fcompat`.
+     advertising the language version. The OpenMP flag enables the language in every
+     `-fcompat` mode. Implemented compatibility cases can select behavior within OpenMP.
 3. **Targets, in order:** AArch64 Mach-O (macOS), x86-64 ELF (Linux), AArch64 ELF (Linux). Each
    target has to be fully supported, including its object format, linker, unwind tables and DWARF,
    before the next one starts.

@@ -340,9 +340,9 @@ int finish_json(const compile::Done& d) {
   return d.exit_status;
 }
 
-std::string project_action_text(const daemon::ProjectBuildDone& d, bool colors) {
+std::string project_execution_text(const daemon::ProjectBuildDone& d, bool colors) {
   std::string text;
-  if (d.action_diagnostic) pipeline::render_diagnostic(text, *d.action_diagnostic, "ycxx", true, false, colors);
+  if (d.execution_diagnostic) pipeline::render_diagnostic(text, *d.execution_diagnostic, "ycxx", true, false, colors);
   return text;
 }
 
@@ -424,7 +424,7 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::strin
   if (d.planning_diagnostic)
     pipeline::render_diagnostic(planning, *d.planning_diagnostic, "ycxx", true, false,
                                 mode != TraceMode::json && compile::diagnostic_terminal());
-  const auto action = project_action_text(d, mode != TraceMode::json && compile::diagnostic_terminal());
+  const auto execution = project_execution_text(d, mode != TraceMode::json && compile::diagnostic_terminal());
   if (mode == TraceMode::json) {
     std::string diagnostics;
     for (const std::string& message : d.diagnostics) {
@@ -435,9 +435,9 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::strin
       if (!diagnostics.empty()) diagnostics += ',';
       diagnostics += trace::json_string(planning);
     }
-    if (!action.empty()) {
+    if (!execution.empty()) {
       if (!diagnostics.empty()) diagnostics += ',';
-      diagnostics += trace::json_string(action);
+      diagnostics += trace::json_string(execution);
     }
     std::println(std::cerr, R"({{"status":{},"output":{},"actions_executed":{},"diagnostics":[{}]}})",
                  d.status, trace::json_string(d.output), d.actions_executed, diagnostics);
@@ -445,7 +445,7 @@ int finish_project(const daemon::ProjectBuildDone& d, TraceMode mode, std::strin
     for (const std::string& diagnostic : d.diagnostics)
       std::print(std::cerr, "{}{}", diagnostic, diagnostic.ends_with('\n') ? "" : "\n");
     if (!planning.empty()) std::cerr << planning;
-    if (!action.empty()) std::cerr << action;
+    if (!execution.empty()) std::cerr << execution;
     if (dry_run) std::print("{}", d.preview);
     else if (mode == TraceMode::off)
       std::println(std::cerr, "{}", project_summary(d, target, elapsed, compile::diagnostic_terminal(), previous));
@@ -495,6 +495,7 @@ struct WatchAnswer {
   std::optional<daemon::WatchedProject> project;
   std::string text;  // diagnostics and output for the browser's detail pane
   std::optional<compile::PublicationFailure> publication = std::nullopt;
+  std::string project_diagnostics = {};
 };
 using WatchBuild = std::function<std::expected<WatchAnswer, std::string>(const WatchRun&)>;
 
@@ -573,6 +574,7 @@ int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& buil
     daemon::TraceBatch batch;
     std::string label;
     std::string text;  // with `done`: the build's diagnostics and outputs' errors
+    std::string project_diagnostics = {};
     std::chrono::steady_clock::time_point received = std::chrono::steady_clock::now();
   };
   struct Shared {
@@ -630,7 +632,8 @@ int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& buil
         post({Item::trace, n, run, offset, std::move(*end), label, {}});
       }
       post({Item::done, n, run, offset, {}, label,
-            d ? std::move(d->text) : "the daemon could not build it: " + d.error()});
+            d ? std::move(d->text) : "the daemon could not build it: " + d.error(),
+            d ? std::move(d->project_diagnostics) : std::string{}});
       changed = await_change(root, d ? d->started_at : 0, instance, cut, false, [&](std::vector<std::string> paths) {
         std::string text = std::format("\n\nwatching {} file{}:\n", paths.size(), paths.size() == 1 ? "" : "s");
         for (const std::string& p : paths) text += "  " + p + "\n";
@@ -666,6 +669,8 @@ int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& buil
                        if (i.what == Item::done) {
                          open(i, i.offset_ns);  // a build that sent no trace still shows its diagnostics
                          tree.annotate(id, std::move(i.text));
+                         if (!i.project_diagnostics.empty())
+                           tree.annotate_diagnostics(id, std::move(i.project_diagnostics));
                          continue;
                        }
                        if (i.what == Item::files) {
@@ -1160,13 +1165,15 @@ int build(std::span<const std::string_view> args) {
       }
       WatchAnswer answer{d->started_at, std::move(d->watched_project), {}};
       if (run.browsing) {
-        for (const std::string& diagnostic : d->diagnostics) {
-          answer.text += diagnostic;
-          if (!diagnostic.ends_with('\n')) answer.text += '\n';
+        for (std::size_t i = 0; i < d->diagnostics.size(); ++i) {
+          const auto& entry = d->diagnostics[i];
+          auto& destination = std::ranges::binary_search(d->tool_stderr_entries, i) ? answer.text : answer.project_diagnostics;
+          destination += entry;
+          if (!entry.ends_with('\n')) destination += '\n';
         }
         if (d->planning_diagnostic)
-          pipeline::render_diagnostic(answer.text, *d->planning_diagnostic, "ycxx", true, false, false);
-        answer.text += project_action_text(*d, false);
+          pipeline::render_diagnostic(answer.project_diagnostics, *d->planning_diagnostic, "ycxx", true, false, false);
+        answer.project_diagnostics += project_execution_text(*d, false);
         answer.text += project_summary(*d, request.target, elapsed, false, previous) + "\n";
         if (!d->output.empty()) answer.text += d->output;
       } else {

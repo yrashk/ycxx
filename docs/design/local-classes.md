@@ -26,8 +26,9 @@ DECISIONS §6.5); the session checked them against Clang 23 and GCC 16 and wrote
    own, named by its id, so no lookup from outside its block finds its names.
 4. **The splitter's test.** In a function body, a consteval block, or a declaration's tokens, a
    class-key (not after `enum`, `->` or `new`) followed by attributes, an unqualified name or
-   none, `final`, then `{` or a base-clause and `{`. An anonymous union or struct (`union { … };`)
-   is not a local class ([class.union.anon]).
+   none, `final`, then `{` or a base-clause and `{`. A block-scope anonymous union
+   (`union { … };`) gets an item for its unnamed type. The block parser binds its variants to
+   the same unnamed storage object ([class.union.anon]).
 5. **The block defines the class when its analysis reaches it.** The body `Parser` calls the
    `define_class` hook at the class-key; `Program::define_local_class` makes the entity, records
    the block, declares the name in the block, analyses the item and completes the class, and the

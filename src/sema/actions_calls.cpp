@@ -94,6 +94,11 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
       f.this_field = i;
       f.star_this = !types().is_pointer(f.fields[i].type);
     }
+  // A captured constant read as a value is still its value, as in the definition (`add_capture`;
+  // [basic.def.odr]/5, [expr.prim.lambda.capture]/11). Only the captures the definition recorded:
+  // an init-capture of the same name is its own variable.
+  for (const auto& [field, value] : g.const_fields)
+    if (field < f.fields.size()) f.const_fields[field] = value;
   f.outer_locals = std::exchange(locals_, {});
   f.outer_values = std::exchange(local_values_, {});
   f.outer_referents = std::exchange(local_referents_, {});
@@ -102,8 +107,11 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
   f.return_deduced = return_deduced_;
   f.return_seen = return_seen_;
   f.coroutine = std::exchange(coroutine_, std::nullopt);
+  f.coroutine_function = std::exchange(coroutine_function, std::nullopt);
   f.first_return = std::exchange(first_return_, std::nullopt);
   f.handler_depth = std::exchange(handler_depth, 0);
+  f.last_await_at = std::exchange(last_await_at, ~0u);
+  f.last_await_keyword = last_await_keyword;
   f.no_return_deduction = std::exchange(no_return_deduction, 0);
   f.loop_depth = std::exchange(loop_depth, 0);
   set_return_type(types().rec(spec_type).inner);
@@ -117,15 +125,19 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
   TypeRec r = types().rec(spec_type);
   TypeRec pat = types().rec(g.call_type);
   std::size_t elems = r.params.size() + 1 >= pat.params.size() ? r.params.size() + 1 - pat.params.size() : 0;
+  std::vector<u32> param_locals;
+  bool packs = false;
   for (std::size_t i = 0, k = 0; i < pat.params.size(); ++i) {
     NameId n = i < g.params.size() ? g.params[i] : no_name();
     if (types().kind(pat.params[i]) == TypeKind::pack_expansion) {
       declare_param_pack(n);
       for (std::size_t e = 0; e < elems && k < r.params.size(); ++e) declare_pack_element(n, r.params[k++]);
+      packs = true;
       continue;
     }
-    if (k < r.params.size()) declare_local(n, r.params[k++], local_flag::parameter, 0, false);
+    if (k < r.params.size()) param_locals.push_back(declare_local(n, r.params[k++], local_flag::parameter, 0, false));
   }
+  coroutine_function = lambda_coroutine_function(std::move(param_locals), r.params, r.variadic, packs);
   const LambdaFrame& fr = lambdas_.back();
   for (u32 i = 0; i < fr.fields.size(); ++i)
     if (fr.fields[i].name != no_name() && (!fr.this_field || *fr.this_field != i)) scopes_.back().push_back({fr.fields[i].name, capture_bit | i});
@@ -2784,6 +2796,54 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
                              returns_new, b_->list(children)}, begin, end, info);
 }
 
+auto Sema::openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin) -> Ex {
+  using ir::MemOrder;
+  if (order == MemOrder::acq_rel && compatibility() != ast::Compatibility::clang)
+    order = read ? MemOrder::acquire : MemOrder::release;
+  if (read ? !ir::atomic_load_order(order) : !ir::atomic_store_order(order)) {
+    diag(begin, Diag::openmp_atomic_order);
+    return body;
+  }
+
+  const auto bad_assignment = [&] {
+    diag(begin, Diag::openmp_atomic_assignment);
+    return body;
+  };
+  const auto unparenthesized = [&](Ex expression) {
+    while (const auto paren = as<ast::Paren>(expression)) expression = conversion_operand(expression, paren->operand);
+    return expression;
+  };
+  const auto expression = as<ast::ExprStmt>(body);
+  if (!expression || expression->expr.id == NodeId::none) return bad_assignment();
+  const auto assignment_expr = unparenthesized(conversion_operand(body, expression->expr));
+  const auto assignment = as<ast::Assign>(assignment_expr);
+  if (!assignment || assignment->op != ast::AssignOp::assign) return bad_assignment();
+
+  const auto destination = conversion_operand(assignment_expr, assignment->lhs);
+  const auto value = conversion_operand(assignment_expr, assignment->rhs);
+  auto object = destination;
+  if (read) {
+    object = value;
+    while (const auto conversion = as<ast::ImplicitConversion>(object))
+      object = conversion_operand(object, conversion->operand);
+    object = unparenthesized(object);
+  }
+  if (!object.glvalue() || !types().is_integral(types().canonical(object.type()))) return bad_assignment();
+  const auto address = builtin_address_of(object, object.begin, object.end, object.begin);
+  const auto integer = builtin(Builtin::int_);
+  const auto call_begin = read ? value.begin : begin;
+  const auto call_end = read ? value.end : body.end;
+  const auto ordering = literal(integer, w_->values.integer(integer, std::to_underlying(order)),
+                                ValueCategory::prvalue, call_begin, call_begin);
+  std::vector<Ex> args{address};
+  if (!read) args.push_back(value);
+  args.push_back(ordering);
+  auto result = builtin_atomic_call(read ? lex::AtomicBuiltin::load : lex::AtomicBuiltin::store,
+                                   args, call_begin, call_end);
+  if (read && result.ok()) result = assign(AsgOp::assign, destination, result, assignment_expr.begin);
+  return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
+}
+
 auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args, u32 begin, u32 end, u32 paren_at) -> Ex {
   using enum lex::BuiltinFunction;
   if (b.function == atomic) return builtin_atomic_call(b.atomic_op, args, begin, end);
@@ -3220,6 +3280,12 @@ auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u
     return {NodeId::none, begin, end};
   }
   if (d.kind == ast::DeclKind::enumerator) return enumerator(d.entity, d.type, begin, end);
+  if (d.anonymous_union_object != EntityId::none) {
+    const QualType type = w_->entities.rec(d.anonymous_union_object).type;
+    const ExprInfo info{type, ValueCategory::lvalue, 0};
+    const Ex object = node(ast::DeclRef{info, d.anonymous_union_object}, begin, end, info);
+    return member(object, false, name, end, begin, begin);
+  }
   if (d.kind == ast::DeclKind::function && ins().names.spelling(name) == "main" &&
       w_->entities.rec(d.entity).scope == EntityId::none) {
     diag(begin, Diag::main_named);  // [basic.start.main]/3: main shall not be used

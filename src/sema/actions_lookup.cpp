@@ -743,7 +743,9 @@ auto Sema::canonical_clang_class_argument(TemplateArg arg) -> TemplateArg {
   return arg;
 }
 
-auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at, bool directly_named, bool* alias_constraint_failed, bool replay_partial_alias, bool record_spelling) -> std::optional<QualType> {
+auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at,
+                             std::optional<u32> written_end, bool directly_named, bool* alias_constraint_failed,
+                             bool replay_partial_alias, bool record_spelling) -> std::optional<QualType> {
   // `cpv<Vs...>` for `template <class F, class... Vs>`: a pack expansion for a parameter that is
   // not a pack. The specialization keeps the arguments as written until substitution matches
   // them to the parameters ([temp.arg.general]/4, [temp.variadic]/5, #2577).
@@ -796,8 +798,34 @@ auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const Template
         return (arg.kind == ast::TemplateArgKind::type || arg.kind == ast::TemplateArgKind::value) && !dependent(arg);
       })) {
     const auto before = diag_count();
-    if (!constraints_satisfied(tmpl, *full)) {
-      if (!has_error_since(before)) diag(at, Diag::constraints_not_satisfied, w_->entities.rec(tmpl.entity).name);
+    ConstId checked = ConstId::none;
+    if (!constraints_satisfied(tmpl, *full, &checked)) {
+      if (!has_error_since(before)) {
+        const auto location = diagnostic_location(at);
+        engine::Diagnostic diagnostic{location, diag_id(Diag::constraints_not_satisfied),
+                                      {arg(w_->entities.rec(tmpl.entity).name)}};
+        if (written_end && *written_end > at)
+          diagnostic.range = engine::DiagnosticRange{location, *written_end - at};
+        if (checked != ConstId::none) {
+          const auto evidence = q_->constraint_failure(checked);
+          diagnostic.notes.append_range(evidence);
+          if (!evidence.empty()) {
+            const auto binding_site = diagnostic.range.value_or(engine::DiagnosticRange{location, 1});
+            const auto parameters = ins().seqs.elements(tmpl.template_params);
+            unsigned bindings_left = 3;
+            for (const auto& [parameter, argument] : std::views::zip(parameters, *full)) {
+              if (parameter.name == no_name() || argument.kind != ast::TemplateArgKind::value ||
+                  !ins().values.is<ast::VInt>(argument.value) ||
+                  !types().builtin_of(ins().values.get<ast::VInt>(argument.value).type))
+                continue;
+              diagnostic.notes.push_back({binding_site, diag_id(Diag::constraint_integer_binding),
+                                          {arg(parameter.name), arg(argument.value)}});
+              if (--bindings_left == 0) break;
+            }
+          }
+        }
+        emit_diagnostic(std::move(diagnostic));
+      }
       return std::nullopt;
     }
   }
@@ -3502,7 +3530,7 @@ auto Sema::template_param_id(const ast::TemplateParamSema& p, std::span<const Te
     if (a->templ != EntityId::none) {
       auto d = q_->template_decl(a->templ);
       if (!d) return std::nullopt;
-      return class_template_id(*d, t.flatten(*full), at, /*directly_named=*/false);
+      return class_template_id(*d, t.flatten(*full), at, std::nullopt, /*directly_named=*/false);
     }
     TypeRec r = types().rec(a->type);
     // Bound to `Q::template M` with Q dependent: `typename Q::template M<args>`.
@@ -4070,6 +4098,9 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
     ExprInfo info{types().referee(local->type), ValueCategory::lvalue, 0};
     return node(ast::DeclRef{info, local->entity}, begin, end, info);
   }
+  if (local && local->anonymous_union != ~0u &&
+      lambdas_[ctx].outer_locals[local->anonymous_union].entity != EntityId::none)
+    return source_expr(ctx, key, begin, end);
   // In an unevaluated operand naming it is no odr-use: no capture ([expr.prim.lambda.capture]/8),
   // only its type, and for `decltype` its declared type.
   if (unevaluated > 0) {
@@ -4078,6 +4109,10 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
     Ex e = node(ast::Dependent{info, b_->list(std::vector<Child>{})}, begin, end, info);
     declared_types_[std::to_underlying(e.id)] = declared;
     return e;
+  }
+  if (local && local->anonymous_union != ~0u) {
+    diag(begin, Diag::cannot_capture, name);
+    return {NodeId::none, begin, end};
   }
   // When the usual capture path is unavailable, keep the enclosing name's lvalue type
   // until a selected conversion or reference binding determines whether it odr-uses it.
@@ -4117,9 +4152,14 @@ auto Sema::add_capture(LambdaFrame& f, u32 ctx, u32 key, NameId name, bool by_re
   u32 field = u32(f.fields.size());
   EntityId e = w_->entities.entity({EntityKind::data_member, name, t, LangLinkage::cxx, ast::Linkage::none, {}, f.closure});
   f.fields.push_back({name, t, e, ConstId::none, false});
+  if (src.ok() && (src.info.flags & expr_flag::dependent)) f.dependent_fields.insert(field);
   if (!(key & capture_bit)) {
     const std::vector<std::optional<ConstId>>& values = ctx == lambdas_.size() ? local_values_ : lambdas_[ctx].outer_values;
     if (key < values.size() && values[key] && types().is_scalar(ent)) f.const_fields[field] = *values[key];
+  } else if (ctx > 0) {
+    // A capture of an enclosing lambda's capture of a constant: the constant's value too.
+    const auto& outer = lambdas_[ctx - 1].const_fields;
+    if (auto c = outer.find(key & ~capture_bit); c != outer.end() && types().is_scalar(ent)) f.const_fields[field] = c->second;
   }
   // An array is copied element by element ([expr.prim.lambda.capture]/15): its member from the
   // array's value, as a class object is copied.
@@ -4285,12 +4325,14 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
     case K::copy:
     case K::ref:
       if (!c.init.ok()) return false;
-      // A variable with static storage duration is not captured ([expr.prim.lambda.capture]/5).
-      if (!(c.source->second & capture_bit) &&
-          (c.source->first == lambdas_.size() ? locals_[c.source->second] : lambdas_[c.source->first].outer_locals[c.source->second])
-                  .entity != EntityId::none) {
-        diag(c.at, Diag::cannot_capture, c.name);
-        return false;
+      // Static variables and anonymous union members are not capturable local entities.
+      if (!(c.source->second & capture_bit)) {
+        const auto& storage = c.source->first == lambdas_.size() ? locals_ : lambdas_[c.source->first].outer_locals;
+        const auto& local = storage[c.source->second];
+        if (local.entity != EntityId::none || local.anonymous_union != ~0u) {
+          diag(c.at, Diag::cannot_capture, c.name);
+          return false;
+        }
       }
       if (!add_capture(f, c.source->first, c.source->second, c.name, c.kind == K::ref, c.init)) return false;
       break;
@@ -4336,8 +4378,11 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
   f.return_deduced = return_deduced_;
   f.return_seen = return_seen_;
   f.coroutine = std::exchange(coroutine_, std::nullopt);
+  f.coroutine_function = std::exchange(coroutine_function, std::nullopt);
   f.first_return = std::exchange(first_return_, std::nullopt);
   f.handler_depth = std::exchange(handler_depth, 0);
+  f.last_await_at = std::exchange(last_await_at, ~0u);
+  f.last_await_keyword = last_await_keyword;
   f.no_return_deduction = std::exchange(no_return_deduction, 0);
   f.loop_depth = std::exchange(loop_depth, 0);
   set_return_type(declared);
@@ -4346,7 +4391,13 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
   lambdas_.push_back(std::move(f));
   push_scope();
   guard_scope();
-  for (const LambdaParam& p : spec.params) declare_local(p.name, p.type, local_flag::parameter, p.at, false);
+  std::vector<u32> param_locals;
+  bool packs = false;
+  for (const LambdaParam& p : spec.params) {
+    param_locals.push_back(declare_local(p.name, p.type, local_flag::parameter, p.at, false));
+    packs |= types().kind(p.type) == TypeKind::pack_expansion;
+  }
+  coroutine_function = lambda_coroutine_function(std::move(param_locals), ps, spec.variadic, packs);
   for (const auto& [n, field] : lambdas_.back().init_captures) scopes_.back().push_back({n, capture_bit | field});
   for (const auto& [name, keys] : lambdas_.back().init_capture_packs) declare_init_capture_pack(name, keys);
   for (const CaptureSpec& c : spec.captures)
@@ -4355,6 +4406,7 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
 }
 
 auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
+  body = finish_coroutine(body, end);
   LambdaFrame& f = lambdas_.back();
   // No return statement deduces `void` ([dcl.type.auto.deduct]/2), unless a template's
   // definition left the type to its instantiations.
@@ -4385,8 +4437,11 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   return_deduced_ = fr.return_deduced;
   return_seen_ = fr.return_seen;
   coroutine_ = std::move(fr.coroutine);
+  coroutine_function = std::move(fr.coroutine_function);
   first_return_ = fr.first_return;
   handler_depth = fr.handler_depth;
+  last_await_at = fr.last_await_at;
+  last_await_keyword = fr.last_await_keyword;
   no_return_deduction = fr.no_return_deduction;
   loop_depth = fr.loop_depth;
   completed_closures_.push_back({fr.scope, fr.sig});
@@ -4453,8 +4508,12 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
         if (p->second & capture_bit) {
           const u32 field = p->second & ~capture_bit;
           if (ctx > 0 && field < lambdas_[ctx - 1].fields.size()) {
-            consts.push_back({p->first, lambdas_[ctx - 1].fields[field].type, EntityId::none, NodeId::none, 0});
-            values.push_back(ConstId::none);
+            // An enclosing lambda's copy of a constant stands for the constant's value.
+            const LambdaFrame& owner = lambdas_[ctx - 1];
+            const QualType type = owner.fields[field].type;
+            const auto value = owner.const_fields.find(field);
+            consts.push_back({p->first, type, EntityId::none, NodeId::none, 0});
+            values.push_back(value == owner.const_fields.end() || types().is_reference(type) ? ConstId::none : value->second);
             const_depths.push_back(d);
           }
           continue;
@@ -4525,19 +4584,28 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
                                                        using_enums, diag_count() > fr.diags_at};
     generic_closures_[std::to_underlying(fr.call)].init_capture_packs = std::move(fr.init_capture_packs);
     generic_closures_[std::to_underlying(fr.call)].pack_extents = pack_extents;
+    generic_closures_[std::to_underlying(fr.call)].const_fields.assign(fr.const_fields.begin(), fr.const_fields.end());
     if (declaration_part)
       generic_closures_[std::to_underlying(fr.call)].part = GenericClosure::Part{item_, loc_base_, current_class};
     q_->generic_defined(generic_closures_[std::to_underlying(fr.call)]);
   }
   std::vector<NameId> capture_names;
   for (const FieldRec& fd : fr.fields) capture_names.push_back(fd.name);
+  std::vector<u32> const_fields;
+  std::vector<ConstId> const_field_values;
+  if (generic)
+    for (const auto& [field, value] : fr.const_fields) {
+      const_fields.push_back(field);
+      const_field_values.push_back(value);
+    }
   closure_locals.push_back(locals);
   closures.push_back({fr.closure, fr.call, call_type, body.id, b_->seq(std::span<const ast::LocalRec>(locals)), invoker,
                       EntityId::none, invoker_body, NodeId::none, fr.begin, body_begin, end, flags,
                       b_->seq(std::span<const ast::TemplateParamSema>(fr.head)), b_->seq(std::span<const ast::LocalRec>(consts)),
                       b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names)),
                       b_->seq(std::span<const ast::UsingEnumRec>(using_enums)),
-                      b_->seq(std::span<const ast::PackExtentRec>(pack_extents))});
+                      b_->seq(std::span<const ast::PackExtentRec>(pack_extents)),
+                      b_->seq(std::span<const u32>(const_fields)), b_->seq(std::span<const ConstId>(const_field_values))});
   std::vector<Child> inits;
   for (std::size_t i = 0; i < fr.inits.size(); ++i) {
     const Ex& x = fr.inits[i];

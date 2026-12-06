@@ -50,6 +50,9 @@ enum class Diag : std::uint32_t {
   union_reference [[=message{Severity::error, "a union cannot have a reference member '{0:n}'"}]],
   anonymous_union_access [[=message{Severity::error, "member '{0:n}' of an anonymous union is not public"}]],
   anonymous_union_type [[=message{Severity::error, "a type cannot be declared in an anonymous union"}]],
+  anonymous_union_declaration [[=message{Severity::error, "an anonymous union can declare only non-static data members"}]],
+  anonymous_union_namespace_static [[=message{Severity::error, "a namespace-scope anonymous union requires 'static'"}]],
+  anonymous_union_empty [[=message{Severity::error, "an anonymous union must declare a data member"}]],
   union_constructor_unwind [[=message{Severity::error, "potentially throwing union construction with a nontrivial member requires unsupported exception cleanup"}]],
   function_definition_in_block [[=message{Severity::error, "a function cannot be defined in a block (is a '}' missing?)"}]],
   extraneous_brace [[=message{Severity::error, "a '}' that closes nothing"}]],
@@ -90,13 +93,25 @@ enum class Diag : std::uint32_t {
   not_supported [[=message{Severity::error, "'{0:k}' is not supported yet"}]],
   not_supported_name [[=message{Severity::error, "'{0:n}' is not supported yet"}]],
   openmp_directive [[=message{Severity::error, "this OpenMP directive is not supported yet"}]],
-  openmp_clause [[=message{Severity::error, "the experimental OpenMP loop requires schedule(static) and one integer reduction(+:variable)"}]],
-  openmp_loop [[=message{Severity::error, "expected a canonical OpenMP loop of the form 'for (int i = 0; i < bound; ++i)'"}]],
+  openmp_clause [[=message{Severity::error, "expected OpenMP static scheduling, shared data, num_threads, or integer reduction(+:variable)"}]],
+  openmp_loop [[=message{Severity::error, "expected a canonical OpenMP int loop with a zero initializer, '<' or '!=' bound, and unit increment"}]],
+  openmp_reduction_num_threads [[=message{Severity::error, "num_threads is not supported yet with an OpenMP reduction"}]],
+  openmp_shared_reduction [[=message{Severity::error, "an OpenMP variable cannot be both shared and reduced on the same combined loop"}]],
+  openmp_atomic_clause [[=message{Severity::error, "expected OpenMP atomic read or write and at most one memory-order clause"}]],
+  openmp_atomic_assignment [[=message{Severity::error, "expected a scalar assignment for OpenMP atomic read or write"}]],
+  openmp_atomic_order [[=message{Severity::error, "the memory-order clause is invalid for this OpenMP atomic operation"}]],
   openmp_reduction [[=message{Severity::error, "the OpenMP reduction variable must be a mutable automatic 'int'"}]],
   openmp_context [[=message{Severity::error, "experimental OpenMP regions require an ordinary non-constexpr free function"}]],
   openmp_region [[=message{Severity::error, "this statement or expression is not supported inside an OpenMP structured block"}]],
-  openmp_parallel_body [[=message{Severity::error, "expected a compound statement after the OpenMP parallel directive"}]],
-  openmp_parallel_clause [[=message{Severity::error, "the experimental OpenMP parallel directive accepts only num_threads with one positive decimal int literal"}]],
+  openmp_parallel_body [[=message{Severity::error, "expected a structured statement after the OpenMP parallel directive"}]],
+  openmp_parallel_clause [[=message{Severity::error, "expected an OpenMP parallel clause num_threads(positive int literal), shared(list), private(list), or default(shared)"}]],
+  openmp_data_item [[=message{Severity::error, "the experimental OpenMP data clause requires a named automatic variable"}]],
+  openmp_data_conflict [[=message{Severity::error, "an OpenMP variable cannot be both shared and private in the same region"}]],
+  openmp_private_type [[=message{Severity::error, "the experimental OpenMP private clause requires a variable of type int"}]],
+  openmp_barrier_operands [[=message{Severity::error, "the OpenMP barrier directive takes no operands"}]],
+  openmp_barrier_nesting [[=message{Severity::error, "an OpenMP barrier cannot be closely nested in a worksharing loop"}]],
+  openmp_workshare_clause [[=message{Severity::error, "the experimental OpenMP worksharing directive accepts a static schedule"}]],
+  openmp_workshare_nesting [[=message{Severity::error, "an OpenMP worksharing loop cannot be closely nested in another worksharing loop"}]],
   extended_float_not_supported [[=message{Severity::error, "extended floating-point types are not supported yet"}]],
   float_literal_out_of_range [[=message{Severity::warning, "floating-point literal overflows '{0:t}' and becomes infinity"}]],
   float_literal_underflow_gcc [[=message{Severity::warning, "floating-point literal is too small for '{0:t}' and rounds to zero", lex::Warning::overflow}]],
@@ -504,7 +519,7 @@ enum class Diag : std::uint32_t {
   coroutine_in_handler [[=message{Severity::error, "'{0:k}' cannot appear in an exception handler"}]],
   coroutine_unevaluated [[=message{Severity::error, "'{0:k}' cannot appear in an unevaluated operand"}]],
   coroutine_outside_function [[=message{Severity::error, "'{0:k}' can appear only in a function body"}]],
-  coroutine_static_init [[=message{Severity::error, "'co_await' cannot appear in the initializer of a static or thread-local variable"}]],
+  coroutine_static_init [[=message{Severity::error, "'{0:k}' cannot appear in the initializer of a static or thread-local variable"}]],
   coroutine_variadic [[=message{Severity::error, "a coroutine cannot have a parameter list that ends in an ellipsis"}]],
   coroutine_constexpr [[=message{Severity::error, "a '{0:k}' function cannot be a coroutine"}]],
   coroutine_special [[=message{Severity::error, "a constructor or destructor cannot be a coroutine"}]],
@@ -622,6 +637,7 @@ enum class Diag : std::uint32_t {
   instantiated_here [[=message{Severity::error, "instantiation of '{0:n}' required here"}]],
   instantiation_sites_omitted [[=message{Severity::error, "{0} intermediate instantiation sites omitted"}]],
   constant_failure_location [[=message{Severity::error, "constant evaluation failed here"}]],
+  constraint_integer_binding [[=message{Severity::error, "this specialization supplies {0:n} = {1:i}"}]],
 
   // [dcl.attr.unused]
   unused_label [[=message{Severity::warning, "unused label '{0:n}'", lex::Warning::unused_label}]],
@@ -640,6 +656,7 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
+    case Diag::constraints_not_satisfied: return {"constraint.unsatisfied", "temp.constr"};
     case Diag::float_literal_out_of_range: return {"literal.float_overflow", "lex.fcon"};
     case Diag::float_literal_underflow_gcc:
     case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};

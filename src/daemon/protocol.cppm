@@ -114,10 +114,12 @@ struct ProjectBuildDone {
   std::uint64_t started_at = 0;
   std::optional<WatchedProject> watched_project = std::nullopt;
   std::optional<pipeline::Message> planning_diagnostic = std::nullopt;
-  std::optional<pipeline::Message> action_diagnostic = std::nullopt;
+  std::optional<pipeline::Message> execution_diagnostic = std::nullopt;
   bool queries_executed = false;
   bool outputs_published = false;
   std::string preview = {};
+  // Indices of successful tool stderr in the legacy diagnostics array.
+  std::vector<std::size_t> tool_stderr_entries = {};
 };
 struct StatusRequest {};
 struct ShutdownRequest {};

@@ -370,7 +370,12 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
   bool linkage_conflict = false;
   for (DeclId p : p_->declared_in(p_->world().ins.names.spelling(d.name), ns, k_, false)) {
     auto ds = p_->decl_sema(p);
-    if (!ds || ds->entity == EntityId::none || (ds->kind == ast::DeclKind::function) != fn) continue;
+    if (!ds || ds->entity == EntityId::none) continue;
+    if (ds->anonymous_union_object != EntityId::none) {
+      s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+      return false;
+    }
+    if ((ds->kind == ast::DeclKind::function) != fn) continue;
     const QualType prior_type = s_.types().canonical(ds->type);
     std::optional<std::string> target;
     if (fn && ((ds->flags | sem.flags) & sema::decl_flag::lang_c)) {
@@ -2260,7 +2265,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     s_.diag(d.name_at, Diag::void_variable, d.name);
     return false;
   }
-  if (!fn && p_->world().ins.names.spelling(d.name) == "main") {
+  if (!fn && !spec.anonymous_union_variable && p_->world().ins.names.spelling(d.name) == "main") {
     s_.diag(d.name_at, Diag::main_not_function);  // [basic.start.main]/3
     return false;
   }
@@ -2333,7 +2338,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       }
       for (const auto& o : s_.own)
         if (o.name == d.name && o.sema.kind != ast::DeclKind::class_) prior.push_back(o.sema);
-      if (clashes_with_using(d.name, d.name_at, fn ? ast::DeclKind::function : ast::DeclKind::variable)) return false;
+      if (!spec.anonymous_union_variable &&
+          clashes_with_using(d.name, d.name_at, fn ? ast::DeclKind::function : ast::DeclKind::variable)) return false;
     }
     if (fn && !d.qualified && !operator_function_ok(d)) return false;
     if (fn) {
@@ -2554,7 +2560,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       s_.settle_type_access(sem.entity);
     } else if (!prior.empty()) {
       const ast::DeclSema& p = prior.back();
-      if ((p.kind == ast::DeclKind::function) != fn || p.kind == ast::DeclKind::type_alias || p.kind == ast::DeclKind::enumerator) {
+      if ((p.kind == ast::DeclKind::function) != fn || p.kind == ast::DeclKind::type_alias || p.kind == ast::DeclKind::enumerator ||
+          p.anonymous_union_object != EntityId::none) {
         s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
         return false;
       }
@@ -3389,6 +3396,9 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
                                              s_.ins().names.spelling(p_->world().entities.rec(scope).name).empty())) &&
                 s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "main",
         .variadic = signature.variadic,
+        .packs = std::ranges::any_of(p_->world().ins.seqs.elements(f->params), [](const ast::ParamSema& prm) {
+          return (prm.flags & sema::param_flag::pack_element) != 0;
+        }),
         .params = param_locals,
         .param_types = {signature.params.begin(), signature.params.end()}};
     const bool ctor = f->flags & sema::decl_flag::constructor;
@@ -3592,7 +3602,11 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
   s_.check_labels();
   for (std::size_t i = 0; i < depths.size(); ++i) s_.pop_scope();
   Ex root;
-  if (r && body.ok()) root = s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(body, 0)})}, 0, body.end);
+  // A coroutine's root is its CoroutineBody, as for any function (docs/design/coroutines.md).
+  if (r && body.ok())
+    root = s_.as<ast::CoroutineBody>(body)
+               ? body
+               : s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(body, 0)})}, 0, body.end);
   std::vector<ast::LocalRec> locals = r ? r->locals : std::vector<ast::LocalRec>{};
   std::vector<sema::Expansion> none;
   out_.value = b_.commit(ast::BodySema{root.id, b_.seq(std::span<const ast::LocalRec>(locals)), expansion_list(b_, none),
