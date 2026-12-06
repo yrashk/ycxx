@@ -182,10 +182,12 @@ public:
   virtual std::vector<DeclId> visible_decls(NameId name, std::span<const EntityId> directives = {},
                                             bool immediate_call = false) = 0;
   virtual std::vector<ast::DeclSema> qualifier_decls(NameId, std::optional<EntityId>,
-                                                     std::span<const EntityId>) { return {}; }
+                                                     std::span<const EntityId>, bool = false) { return {}; }
   virtual ast::DeclSema decl_sema(DeclId d) = 0;
   // The written in-class declaration of a member from this unit's class record.
   virtual std::optional<ast::DeclSema> written_member(EntityId) { return std::nullopt; }
+  // An out-of-class definition visible at the expression's source point.
+  virtual std::optional<ast::DeclSema> visible_member_definition(EntityId) { return std::nullopt; }
   // The declaration a class template specialization made of a friend function it defines (#259).
   virtual std::optional<ast::DeclSema> class_friend(EntityId) { return std::nullopt; }
   virtual bool peer_pure_dispatch(EntityId) { return false; }
@@ -767,9 +769,11 @@ public:
   // the name is not declared, or a variable or function hides it ([basic.scope.hiding]). With
   // `elaborated`, non-type declarations are ignored ([basic.lookup.elab]).
   // A typedef-name too, unless `aliases` is false (after a class-key, [dcl.type.elab]/2).
+  // [basic.lookup.qual]: a destructor name uses checked, type-only lookups and can name a type parameter.
   std::optional<QualType> class_name(NameId name, bool elaborated = false, bool aliases = true,
                                     std::optional<u32> type_at = std::nullopt, bool search_locals = true,
-                                    std::optional<EntityId>* qualifier_namespace = nullptr);
+                                    std::optional<EntityId>* qualifier_namespace = nullptr,
+                                    bool destructor_name = false);
   // Operand lookup for an unqualified `using enum E;` ([enum.udecl]/1, CWG 2877): type-only in
   // spec/clang modes, and ordinary lookup (non-types hide types) in gcc mode.
   std::optional<QualType> using_enum_type(NameId name);
@@ -2802,8 +2806,16 @@ public:
     });
   }
 
-  // [class.dtor]: use the class selected by the receiver and its destructor name.
-  Ex explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at);
+  struct DestructorQualifier {
+    NameId name;
+    u32 at;
+  };
+  std::optional<QualType> qualified_destructor_type(QualType object, bool global,
+                                                    std::span<const DestructorQualifier> qualifiers,
+                                                    NameId name, u32 name_at);
+  // [class.dtor]: select the class destructor or the scalar pseudo-destructor.
+  Ex explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at,
+                      bool global, std::span<const DestructorQualifier> qualifiers);
 
   // [over.ref]: the operand of the built-in `->` that `object->` goes through, after calling
   // `operator->` for as long as the object has class type. `object` unchanged otherwise.
@@ -5298,8 +5310,10 @@ public:
     c = f->owner;
     const EntityId accessed = !f->field ? f->member->entity
                               : f->anonymous.empty() ? f->field->entity : f->anonymous.front().field->entity;
+    const bool unevaluated_field_address = f->field && address_at && unevaluated != 0;
     if (!(f->member && f->member->is_function) &&
-        !check_access(f->via != EntityId::none ? f->via : c, accessed, name, name_at, naming, check_all_bases))
+        !check_access(f->via != EntityId::none ? f->via : c, accessed, name, name_at, naming,
+                      check_all_bases || unevaluated_field_address))
       return fail;
     if (f->field) {
       const FieldRec& field = *f->field;
@@ -5316,11 +5330,15 @@ public:
           diag(name_at, Diag::member_pointer_type, field.type);
           return fail;
         }
-        if (naming != c) {
+        const auto access = class_rec(c)->access_of(field.entity);
+        // An unevaluated address of a public inherited field uses the class that declares it
+        // ([expr.unary.op]). Evaluated inherited member pointers and protected qualification
+        // still need separate handling.
+        if (naming != c && (!unevaluated_field_address || access != ast::Access::public_)) {
           diag(name_at, Diag::member_pointer_values);
           return fail;
         }
-        if (class_rec(c)->access_of(field.entity) == ast::Access::protected_ && !accessible(c, ast::Access::private_)) {
+        if (access == ast::Access::protected_ && !accessible(c, ast::Access::private_)) {
           diag(name_at, Diag::member_pointer_protected, name);
           return fail;
         }
@@ -5560,9 +5578,11 @@ public:
     return candidate;
   }
 
+  std::vector<NodeId> member_call_defaults(const MemberDeclRec& member, std::size_t supplied);
+
   // Those of a function named by `callee` (a DeclRef, perhaps parenthesized): as its lookup found
-  // them, or, for a member, as its class records them.
-  std::vector<NodeId> defaults_of(Ex callee, EntityId f) {
+  // them at this call's source point.
+  std::vector<NodeId> defaults_of(Ex callee, EntityId f, std::size_t supplied) {
     NodeId n = callee.id;
     while (n != NodeId::none && ast::kind_of(n) == ast::Nodes::index_of<ast::Paren>()) n = b_->get<ast::Paren>(n).operand.id;
     if (auto it = defaults_.find(std::to_underlying(n)); it != defaults_.end()) return it->second;
@@ -5570,7 +5590,7 @@ public:
     if (scope != EntityId::none && w_->entities.rec(scope).kind != EntityKind::namespace_)
       if (const ClassRec* cr = class_rec(scope))
         for (const MemberDeclRec& m : cr->members)
-          if (m.entity == f) return m.defaults;
+          if (m.entity == f) return member_call_defaults(m, supplied);
     return {};
   }
 
@@ -8351,7 +8371,7 @@ public:
       // other candidate. Keep the lookup's defaults when rewriting the reference.
       auto dt = deduced_function(d->entity, callee.type(), callee.begin);
       if (!dt) return {NodeId::none, begin, end};
-      defaults = defaults_of(callee, d->entity);
+      defaults = defaults_of(callee, d->entity, args.size());
       ExprInfo ci{*dt, ValueCategory::lvalue, 0};
       callee = node(ast::DeclRef{ci, d->entity}, callee.begin, callee.end, ci);
     }
@@ -8393,7 +8413,7 @@ public:
     const auto declaration = types().is_function(ft) ? as<ast::DeclRef>(named) : std::nullopt;
     const EntityId default_source = declaration ? declaration->entity : EntityId::none;
     if (declaration && defaults.empty()) {
-      defaults = defaults_of(named, default_source);
+      defaults = defaults_of(named, default_source, args.size());
       default_origin = DefaultArgumentOrigin::interned;
     }
     if (declaration && (named.id == callee.id || is_consteval(default_source) ||

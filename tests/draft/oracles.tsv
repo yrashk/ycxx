@@ -187,8 +187,6 @@ class.derived.general-1	c58f38a02ac288f0	clang	0
 class.derived.general-1	c58f38a02ac288f0	gcc	0	
 class.dtor-1	f66d065114d0962f	clang	0	
 class.dtor-1	f66d065114d0962f	gcc	0	
-class.dtor-2	b4910b5dd37957f1	clang	1	3: 'operator new' is missing exception specification 'noexcept'
-class.dtor-2	b4910b5dd37957f1	gcc	1	3: redefinition of 'void* operator new(std::size_t, void*)'
 class.eq-1	0590fac37bc5aa14	clang	0	
 class.eq-1	0590fac37bc5aa14	gcc	0	
 class.expl.init-1	62c4d406f5a95cc1	clang	0	
@@ -547,8 +545,6 @@ dcl.meaning.general-3	6135a7918eaef10b	clang	1	3: use of undeclared identifier '
 dcl.meaning.general-3	6135a7918eaef10b	gcc	1	3: 'q' was not declared in this scope ;; 9: 'q' was not declared in this scope ;; 16: 'void X::r()' has not been declared within 'X'
 dcl.meaning.general-4	ccf67c0e22e8cc3a	clang	0	
 dcl.meaning.general-4	ccf67c0e22e8cc3a	gcc	0	
-dcl.mptr-1	dfc0614e8ce67417	clang	1	14: unknown type name 'obj' ;; 14: expected unqualified-id ;; 15: expected ')' ;; 15: a type specifier is required for all declarations
-dcl.mptr-1	dfc0614e8ce67417	gcc	1	14: 'obj' does not name a type ;; 15: expected ')' before '.*' token
 dcl.pre-1	3a3f5ab120084bb4	clang	0	
 dcl.pre-1	3a3f5ab120084bb4	gcc	0	
 dcl.pre-2	5edc37dca07f8a7a	clang	1	1: declaration does not declare anything [-Werror,-Wmissing-declarations] ;; 2: typedef requires a name [-Werror,-Wmissing-declarations]
@@ -699,8 +695,6 @@ expr.eq-1	7af7d1a4568d6442	clang	0
 expr.eq-1	7af7d1a4568d6442	gcc	0	
 expr.eq-2	b6a84abc640741d8	clang	0	
 expr.eq-2	b6a84abc640741d8	gcc	0	
-expr.mptr.oper-1	127ae63a3b21ae93	clang	1	1: expected ')' ;; 1: a type specifier is required for all declarations
-expr.mptr.oper-1	127ae63a3b21ae93	gcc	1	1: expected ')' before '->*' token
 expr.new-10	d8fcaa6cf9725e5e	clang	0	
 expr.new-10	d8fcaa6cf9725e5e	gcc	0	
 expr.new-2	de8ff8935a7b96c7	clang	1	1: expected unqualified-id
@@ -1189,8 +1183,6 @@ temp.inst-7	4ee877bf383f3c38	clang	0
 temp.inst-7	4ee877bf383f3c38	gcc	1	2: 'error' is not a member of 'int'
 temp.inst-8	7640ea96c29b0a85	clang	0	
 temp.inst-8	7640ea96c29b0a85	gcc	0	
-temp.inst-9	9f1213b19f38acfb	clang	1	1: use of undeclared identifier 'ydef'
-temp.inst-9	9f1213b19f38acfb	gcc	1	1: 'ydef' was not declared in this scope; did you mean 'zdef'?
 temp.local-1	43be31a384912d34	clang	0	
 temp.local-1	43be31a384912d34	gcc	0	
 temp.local-2	f83927026639fd51	clang	1	9: default template argument for a template template parameter must be a class template ;; 10: too few template arguments for class template 'Third'

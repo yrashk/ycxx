@@ -3303,6 +3303,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Check qualified friend ADL separately because the reference compilers differ on that lookup.
   - Learned on #1765.
 
+- **Resolve added member defaults at the caller’s source point.** The class record serves every
+  call, including calls before an out-of-class definition. Read the definition’s merged
+  parameter list only where it is visible. Change and remove a default in a header to
+  check that resident callers match cold compilation. Learned on #354.
+
 - **A compatibility warning can keep its oracle policy with a better source range.** The
   over-width bit-field warnings pointed to the member name, or to the colon for an unnamed field.
   - Do: use the parsed width expression and the evaluated width and capacity. Verify that the
@@ -3333,8 +3338,22 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
   - Learned on #2587.
 
+- **Qualified destruction combines type lookup and direct dispatch.** In [basic.lookup.qual],
+  the type in `C::I::~I()` is looked up in `C`, and the terminal name in `I1::~I2()` takes
+  type-only unqualified lookup.
+  - Do: use a base subobject with a distinct address to observe the receiver adjustment, and
+    compare its qualified destructor call with ordinary virtual destruction.
+  - Learned on #2121.
+
 - **A portable guard's compile-time assertion needs its own explanation.** A variant's
   `noexcept(T(...))` checks both constructing the temporary and destroying it.
   - Do: name the selected alternative and both obligations. Test throwing construction,
     throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
   - Learned on #2546.
+
+- **The trace detail pane wraps a report independently of the full terminal width.** A budget
+  headline crossed rows even in a 240-column terminal because the tree occupies most of the width.
+  - Do: match wrapped detail text across rows and check the colors on the rows that carry the
+    severity, underline, note, and help. When two reports have equally long spans, check the
+    source lines as well as the underlines.
+  - Learned on #2586.

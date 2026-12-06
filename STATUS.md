@@ -7296,9 +7296,15 @@ and runtime integration with ycxx's own linker remain under [#89]. See the
   meanwhile takes its implicit destructor's specification once the deferred one is known, and
   a nested default member initializer used before the enclosing class is complete is rejected
   (CWG1397).
+- An out-of-class definition of an ordinary member function adds defaults to those declared in
+  the class at the point of the definition. The pinned [dcl.fct.default] case checks duplicate
+  rejection and the runtime fixture checks the combined defaults (#354).
+- The pinned [temp.inst] rejection checks the diagnostic at the default argument used by the
+  final call (#2235).
 - Not yet: lambdas in deferred member defaults (#338); a class template's destructor
-  specification naming a later member (#1268); defaults added by an out-of-class
-  or qualified definition (#354); defaults added after a using-declaration (#362, the oracles disagree).
+  specification naming a later member (#1268); defaults added by qualified namespace definitions
+  or out-of-class constructor definitions (#354); defaults added after a using-declaration
+  (#362, the oracles disagree).
 - Tests: `tests/own/default-args/` (spec-only, with XFAILs for #354, #357 and #102), including
   `class-template-*` and `function-template-*` for #356.
 

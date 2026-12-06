@@ -2834,15 +2834,16 @@ public:
     });
   }
   std::vector<ast::DeclSema> qualifier_decls(ast::NameId name, std::optional<EntityId> ns,
-                                            std::span<const EntityId> directives) override {
+                                            std::span<const EntityId> directives, bool type_only) override {
     const auto spelling = p_->world().ins.names.spelling(name);
     const auto item = namespace_lookup_item();
     const auto self = namespace_lookup_includes_item();
     std::vector<std::string> paths;
     for (EntityId directive : directives) paths.push_back(p_->namespace_path(directive));
     const auto& scope = initializer_source ? p_->ns_of(initializer_source->item) : from;
-    const auto ids = ns ? p_->qualified_decls(spelling, p_->namespace_path(*ns), item, self, Program::LookupNames::qualifiers)
-                        : p_->visible_decls(spelling, item, self, scope, paths, Program::LookupNames::qualifiers);
+    const auto names = type_only ? Program::LookupNames::types : Program::LookupNames::qualifiers;
+    const auto ids = ns ? p_->qualified_decls(spelling, p_->namespace_path(*ns), item, self, names)
+                        : p_->visible_decls(spelling, item, self, scope, paths, names);
     std::vector<ast::DeclSema> declarations;
     for (DeclId id : ids)
       if (auto d = p_->decl_sema(id)) declarations.push_back(*d);
@@ -2900,6 +2901,7 @@ public:
       return p_->decl_sema(found->second.decl);
     return std::nullopt;
   }
+  std::optional<ast::DeclSema> visible_member_definition(EntityId f) override;
   std::optional<ast::DeclSema> class_friend(EntityId f) override { return p_->class_friend(f); }
   void use_allocation_function(EntityId f, bool aligned) override {
     auto& functions = p_->implicit_allocation_functions_;
@@ -4313,8 +4315,8 @@ public:
     return at_.visible_decls(name, directives, immediate_call);
   }
   std::vector<ast::DeclSema> qualifier_decls(ast::NameId name, std::optional<EntityId> ns,
-                                            std::span<const EntityId> directives) override {
-    return at_.qualifier_decls(name, ns, directives);
+                                            std::span<const EntityId> directives, bool type_only) override {
+    return at_.qualifier_decls(name, ns, directives, type_only);
   }
   std::optional<EntityId> namespace_named(ast::NameId name, std::span<const EntityId> directives = {}) override {
     return at_.namespace_named(name, directives);
@@ -4341,6 +4343,7 @@ public:
     return at_.friend_decl(caller, f, at_instantiation);
   }
   std::optional<ast::DeclSema> written_member(EntityId f) override { return at_.written_member(f); }
+  std::optional<ast::DeclSema> visible_member_definition(EntityId f) override { return at_.visible_member_definition(f); }
   std::optional<ast::DeclSema> class_friend(EntityId f) override { return at_.class_friend(f); }
   void use_allocation_function(EntityId f, bool aligned) override { at_.use_allocation_function(f, aligned); }
   void use_library_function(EntityId f) override { at_.use_library_function(f); }
