@@ -7832,18 +7832,21 @@ for calls and for selection against a static function-pointer target.
   before the global ones ([expr.new]/12, [expr.delete]/9):
   - `new` passes the size and then the new-placement's arguments;
   - a throwing initializer releases the storage through the class's matching deallocation
-    function ([expr.new]/28);
+    function ([expr.new]/28–31). A placement allocation whose match is a usual deallocator is
+    ill-formed. For a deleted usual cleanup function, `gcc` mode permits the new-expression
+    and omits the cleanup call. `spec` and `clang` diagnose the deleted selection (#2719).
   - `delete` selects the class's usual deallocation function, the one without a `size_t`
-    when there are both ([expr.delete]/10).
+    when there are both ([expr.delete]/10). Selecting a deleted deallocator is ill-formed.
   - an unqualified `operator new(n)` or `operator delete(p)` in a member function finds the
     class's own by unqualified lookup ([basic.lookup.unqual]);
+  - `Base::operator new(n)` and `Base::operator delete(p)` use qualified lookup, including the
+    explicit `new[]` and `delete[]` names (#2719).
   - a virtual destructor's deleting entry calls the usual deallocation function its class's
     scope declares ([class.dtor]/16), which sema records on the destructor's body
     (`ast::Destructor::deallocation`).
   The symbols match Itanium's (`_ZN1SnwEm`). A destroying `operator delete` and the
-  `std::align_val_t` forms are diagnosed as not supported yet (#293, #303). A qualified
-  `S::operator new(n)` call, a deleted usual `operator delete` and a placement form matching a
-  usual one are mishandled (#2719). Tests: `tests/own/class-allocation/member-*.cpp`,
+  `std::align_val_t` forms are diagnosed as not supported yet (#293, #303).
+  Tests cover `tests/own/class-allocation/member-*.cpp`, `qualified-calls.run.cpp`,
   `deleting-destructor.run.cpp` (a Clang peer deletes through the virtual destructor),
   `unqualified-call.run.cpp`.
   `tests/own/class-allocation/` runs on Darwin, and `unit.linux_class_new` runs the same
