@@ -3785,6 +3785,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the first reservation was released and that the groups have independent budgets.
   - Learned on #2747.
 
+- **An ignored once directive can be written as a pragma or a pragma operator.** Both spellings
+  need the same advice during preprocessing and compilation. A `.cpp` can be compiled directly
+  and included in a unity build, which still uses the directive to suppress repeated inclusion.
+  - Learned on #2850.
+
 - **A linker input can fail before a Link event exists.** A directory named like an object file
   once reached the ELF parser and produced a truncated-header error. A missing object failed the
   command while the compilation events all appeared successful.
