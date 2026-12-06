@@ -856,6 +856,17 @@ assertions = [
 ]
 surfaces = ["terminal"]
 
+[[route.verification]]
+commit = "1edda511158484147df272af2f8e6c9fb094d25b"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''check_target_trace('appp', reported)''',
+    '''' '.join(diagnostic.split()) in plain''',
+    '''any('\x1b[1;31m' in row and 'unknown target' in row for row in pane)''',
+    '''any('\x1b[1;32m' in row and 'help' in row for row in pane)''',
+]
+surfaces = ["interactive"]
+
 [[route]]
 name = "project.target.authored_dependency_typo"
 anchors = ["src/project_build/plan.cppm:957:39 build-manifest"]
@@ -899,6 +910,27 @@ assertions = [
     '''assert 'note:' not in reported and 'did you mean' not in reported, reported''',
 ]
 surfaces = ["json"]
+
+[[route.verification]]
+commit = "1edda511158484147df272af2f8e6c9fb094d25b"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''check_target_terminal('app', reported, related=False)''',
+    '''assert b'\x1b[1;36mnote' not in styled, styled''',
+    '''assert diagnostic.rstrip() in plain, plain''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "1edda511158484147df272af2f8e6c9fb094d25b"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''check_target_trace('app', reported, '^~~~~', related=False)''',
+    '''' '.join(diagnostic.split()) in plain''',
+    '''any('\x1b[1;31m' in row and underline in row for row in pane)''',
+    '''for row in pane) == related)''',
+]
+surfaces = ["interactive"]
 
 [[route]]
 name = "policy.link.missing_coverage"
