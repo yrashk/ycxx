@@ -356,6 +356,8 @@ auto Sema::outer_block_here() -> OuterBlock {
       }
       n.local = ctx == lambdas_.size() ? locals_[p->second] : lambdas_[ctx].outer_locals[p->second];
       n.local.decl = NodeId::none;
+      if (auto tracked = unused_locals_.find({ctx, p->second}); tracked != unused_locals_.end())
+        n.unused_local = diagnostic_location(tracked->second);
       const auto& values = ctx == lambdas_.size() ? local_values_ : lambdas_[ctx].outer_values;
       if (p->second < values.size()) n.value = values[p->second];
       const auto& referents = ctx == lambdas_.size() ? local_referents_ : lambdas_[ctx].outer_referents;
@@ -447,6 +449,7 @@ auto Sema::outer_block_expr(const OuterBlock& b, NameId name, u32 begin, u32 end
       continue;
     case OuterBlock::Name::Kind::local: break;
     }
+    if (n.unused_local) q_->use_outer_local(*n.unused_local);
     const ast::LocalRec& l = n.local;
     if (l.flags & local_flag::ambiguous_binding) {
       diag(begin, Diag::ambiguous_name, name);
@@ -1092,6 +1095,9 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
       v.base_depth = d;
       return v;
     }
+    // [over.ics.ref]/1, [over.best.ics]/2: through a conversion function [over.match.ref] selects.
+    if (constructor_conversion && types().is_class(a.type()) && !reference_related(t, a.type()))
+      if (auto through = reference_conversion_ics(a, p)) return *through;
     bool const_ref = object_cv(t) == Cv::const_;
     if (!r.rvalue_ref && !const_ref) return {};
     // [dcl.init.ref]/5.4.4: an rvalue reference binds to no lvalue of a reference-related type.
@@ -2067,6 +2073,8 @@ auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend) -> Ex {
       return b.ok() && extend ? extended(b) : b;
     }
   }
+  if (types().is_class(e.type()) && !reference_related(t, e.type()))
+    if (auto bound = bind_through_conversion(e, r, at_, extend)) return *bound;
   bool const_ref = object_cv(t) == Cv::const_;
   if (!rr.rvalue_ref && !const_ref) {
     if (e.cat() == ValueCategory::lvalue && same_unqualified(e.type(), t)) diag(at_, Diag::bind_drops_qualifiers, e.type(), r);
@@ -2096,6 +2104,37 @@ auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend) -> Ex {
   Ex v = convert(e, Types::unqualified(t), at_);
   if (!v.ok() || v.glvalue()) return v;
   return materialize(v, t, extend);
+}
+
+auto Sema::bind_through_conversion(Ex e, QualType r, u32 at_, bool extend) -> std::optional<Ex> {
+  const TypeRec rr = types().rec(r);
+  const bool function = types().is_function(rr.inner);
+  // An lvalue reference (or an rvalue reference to function) binds to an lvalue result first
+  // (/5.1.2); an rvalue reference or a const lvalue reference to an rvalue one (/5.3.2), which
+  // is materialized when it is a prvalue.
+  std::optional<ConversionChoice> choice;
+  if (!rr.rvalue_ref || function) choice = select_conversion(e, r, at_, false, Yield::lvalue);
+  if (!choice && !function && (rr.rvalue_ref || object_cv(rr.inner) == Cv::const_))
+    choice = select_conversion(e, r, at_, false, Yield::rvalue);
+  if (!choice) return std::nullopt;
+  Ex bound = call_conversion(e, *choice, r, at_);
+  return bound.ok() && extend ? extended(bound) : bound;
+}
+
+auto Sema::reference_conversion_ics(const Ex& e, QualType r) -> std::optional<Ics> {
+  const TypeRec rr = types().rec(r);
+  const bool function = types().is_function(rr.inner);
+  // The second standard conversion is the binding to the result ([over.ics.rank]/3.2.3, /3.2.6).
+  const auto bound = [&](const ConversionChoice& c, bool to_rvalue) {
+    int cv = cv_bits(object_cv(rr.inner));
+    if (c.member && !c.member->is_template) cv -= cv_bits(object_cv(types().referee(types().rec(c.member->type).inner)));
+    return binding({true, Ics::user_defined, 0}, rr.rvalue_ref, to_rvalue, cv);
+  };
+  if (!rr.rvalue_ref || function)
+    if (auto c = select_conversion(e, r, e.begin, false, Yield::lvalue)) return bound(*c, false);
+  if (!function && (rr.rvalue_ref || object_cv(rr.inner) == Cv::const_))
+    if (auto c = select_conversion(e, r, e.begin, false, Yield::rvalue)) return bound(*c, true);
+  return std::nullopt;
 }
 
 auto Sema::extended(Ex e) -> Ex {
@@ -3732,8 +3771,9 @@ auto Sema::conversion_sets(EntityId cls) -> std::vector<ConversionSet> {
   return own;
 }
 
-auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct) -> std::optional<ConversionChoice> {
-  if (!e.ok() || dependent(e) || types().is_dependent(target) || types().is_reference(target)) return std::nullopt;
+auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct, Yield yield)
+    -> std::optional<ConversionChoice> {
+  if (!e.ok() || dependent(e) || types().is_dependent(target)) return std::nullopt;
   const QualType source = e.type();
   if (!types().is_class(source) || types().is_dependent(source) || !is_complete(source)) return std::nullopt;
   const EntityId cls = types().class_of(source);
@@ -3748,7 +3788,9 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
   for (const ConversionSet& set : conversion_sets(cls))
     for (const MemberDeclRec* m : set.members) members.push_back({m, set.owner, set.ambiguous});
   if (members.empty()) return std::nullopt;
-  const bool class_target = types().is_class(target);
+  const bool reference = types().is_reference(target);
+  const QualType referee = reference ? types().rec(target).inner : target;
+  const bool class_target = !reference && types().is_class(target);
   const Cv cv = object_cv(source);
   const bool rvalue = e.cat() != ValueCategory::lvalue;
   struct Viable {
@@ -3794,7 +3836,15 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct)
     if (!object.viable) continue;
     const ExprInfo result = result_info(fn.inner);
     Ics second;
-    if (class_target) {
+    if (reference) {
+      // [over.match.ref]/1.1: cv1 T is reference-compatible with the result's cv2 T2
+      // ([dcl.init.ref]/4); the binding of the result ranks the candidates ([over.match.best]/2.2).
+      if ((result.category == ValueCategory::lvalue) != (yield == Yield::lvalue)) continue;
+      const bool compatible = (same_unqualified(result.type, referee) || base_depth(result.type, referee) ||
+                               types().function_pointer_conversion(result.type, referee)) &&
+                              cv_within(object_cv(result.type), object_cv(referee));
+      if (compatible) second = ics({e.id, e.begin, e.end, result}, target);
+    } else if (class_target) {
       if (same_unqualified(result.type, target)) {
         second = {true, 0, 0};
       } else if (int d = base_depth(result.type, target)) {
