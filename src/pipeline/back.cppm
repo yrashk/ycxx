@@ -1136,26 +1136,29 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
     l.calls_abi_uncertain = it->calls_abi_uncertain;
     l.layout_uncertain = it->layout_uncertain;
     l.contains_explicit_alignment = it->explicit_alignment != 0 || !it->field_alignments.empty();
-    if (target.triple == ast::x86_64_linux.triple) {
-      // A class whose bases and members, through arrays, are all such classes holds no data: it
-      // is NO_CLASS and takes no register or stack slot. Two subobjects of one empty base make it
-      // two bytes; an empty member makes it no empty class ([class.prop]). GCC 16 and Clang 23
-      // agree up to two eightbytes (#641). Past them, the psABI's post-merger rule (§3.2.3) makes
-      // an aggregate whose first eightbyte is not SSE MEMORY, as Clang does; GCC keeps it
-      // NO_CLASS at any size, and -fcompat=gcc follows it (empty-class-argument-transport).
-      // A nonzero unnamed bit-field is data to GCC (unnamed-bit-field-sysv-class).
+    if (target.triple == ast::x86_64_linux.triple || target.triple == ast::aarch64_linux.triple) {
+      // A call-trivial class whose bases and members, through arrays, are all such classes holds
+      // no data. Two subobjects of one empty base make it two bytes; an empty member makes it no
+      // empty class ([class.prop]). A nonzero unnamed bit-field is data to GCC
+      // (unnamed-bit-field-sysv-class).
       const auto holds_no_data = [&](QualType t) {
         while (in.types.is<ast::TArray>(in.types.canon(t))) t = in.types.get<ast::TArray>(in.types.canon(t)).elem;
-        return in.types.is<ast::TClass>(in.types.canon(t)) && type(t).sysv_empty_record;
+        return in.types.is<ast::TClass>(in.types.canon(t)) && type(t).no_data_record;
       };
-      l.sysv_empty_record = l.align == 1 && (l.size <= 16 || compatibility_ == ast::Compatibility::gcc) &&
-                            l.trivial_calls && !l.copy_abi_unknown && !l.calls_abi_uncertain &&
-                            !l.layout_uncertain && !l.contains_explicit_alignment && r->virtual_bases.empty() &&
-                            std::ranges::all_of(it->unnamed_bit_fields, [](const sema::UnnamedBitFieldRec& u) {
-                              return u.bit_width == 0 && u.wide_bit_width == 0;
-                            }) &&
-                            std::ranges::all_of(r->bases, [&](const ir::SubObject& b) { return holds_no_data(b.type); }) &&
-                            std::ranges::all_of(r->fields, [&](const ir::SubObject& f) { return holds_no_data(f.type); });
+      l.no_data_record = l.align == 1 && l.trivial_calls && !l.copy_abi_unknown && !l.calls_abi_uncertain &&
+                         !l.layout_uncertain && !l.contains_explicit_alignment && r->virtual_bases.empty() &&
+                         std::ranges::all_of(it->unnamed_bit_fields, [](const sema::UnnamedBitFieldRec& u) {
+                           return u.bit_width == 0 && u.wide_bit_width == 0;
+                         }) &&
+                         std::ranges::all_of(r->bases, [&](const ir::SubObject& b) { return holds_no_data(b.type); }) &&
+                         std::ranges::all_of(r->fields, [&](const ir::SubObject& f) { return holds_no_data(f.type); });
+    }
+    if (target.triple == ast::x86_64_linux.triple) {
+      // A class that holds no data is NO_CLASS and takes no register or stack slot. GCC 16 and
+      // Clang 23 agree up to two eightbytes (#641). Past them, the psABI's post-merger rule
+      // (§3.2.3) makes an aggregate whose first eightbyte is not SSE MEMORY, as Clang does; GCC
+      // keeps it NO_CLASS at any size, and -fcompat=gcc follows it (empty-class-argument-transport).
+      l.sysv_empty_record = l.no_data_record && (l.size <= 16 || compatibility_ == ast::Compatibility::gcc);
       l.sysv_stack_record = it->gcc_stack_calls && !l.layout_uncertain && !l.empty && l.align <= 16 &&
                             !l.sysv_empty_record;
     }

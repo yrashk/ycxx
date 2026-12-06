@@ -4,6 +4,7 @@ struct E {};
 struct A : E {};
 struct B : E {};
 struct D3 : A, B {};
+struct W : E { E e; };
 
 constexpr long first = 0x5eed5eed5eedL, second = 0x0dd5eed0dd5L;
 
@@ -52,7 +53,9 @@ long peer_calls_main() {
   if (main_fixed(1, E{}, 2, D3{}, 3L) != 123 || fixed(4, E{}, 5, D3{}, 6L) != 456) return 2;
   if (main_stack(0, 0, 0, 0, 0, 1, E{}, 2, D3{}, 3L) != 24) return 3;
   const long own = peer_scan_own();
-  if (main_scan(0, E{}, first, second) != own || main_scan(0, D3{}, first, second) != own) return 4;
+  if (main_scan(0, E{}, first, second) != own || main_scan(0, D3{}, first, second) != own ||
+      main_scan(0, W{}, first, second) != own)
+    return 4;
   E (*volatile make)(long, ...) = main_make;
   if (plain(1, main_make(1, E{}, 2L), 2, D3{}, 3) != 123 || main_plain(4, make(1, D3{}), 5, D3{}, 6) != 456)
     return 5;

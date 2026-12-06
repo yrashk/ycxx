@@ -7,6 +7,7 @@
 // objects of this compiler and Clang: each scan of an ellipsis reports the slots it skipped,
 // which must be the same for either caller.
 // XFAIL: gcc@darwin-arm64 GCC on Darwin passes empty classes, which Clang ignores; on x86-64 Linux they agree
+// XFAIL: ycxx@darwin-arm64 a class argument through an ellipsis on Apple arm64 (#196)
 // PEER: empty-variadic-peer.cpp
 // EXIT: 0
 typedef __builtin_va_list va_list;
@@ -14,6 +15,7 @@ struct E {};
 struct A : E {};
 struct B : E {};
 struct D3 : A, B {};  // two E subobjects, two bytes
+struct W : E { E e; };  // an empty member: no empty class, and no data
 
 constexpr long first = 0x5eed5eed5eedL, second = 0x0dd5eed0dd5L;
 
@@ -71,7 +73,7 @@ static int exercise(Coverage& checks) {
   checks.fail_if("peer-variadic-stack", peer_stack(0, 0, 0, 0, 0, 1, E{}, 2, D3{}, 3L) != 24);
   const long own = peer_scan_own();
   bool ellipsis = own >= 1 && own % 10 == 1 && peer_scan(0, E{}, first, second) == own &&
-                  peer_scan(0, D3{}, first, second) == own;
+                  peer_scan(0, D3{}, first, second) == own && peer_scan(0, W{}, first, second) == own;
 #if defined(__x86_64__)
   ellipsis = ellipsis && own == 1;  // NO_CLASS takes no slot (AMD64 psABI §3.2.3)
 #endif

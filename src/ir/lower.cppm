@@ -61,6 +61,8 @@ export struct TypeLayout {
   bool sysv_stack_record = false;  // by-value MEMORY argument and hidden-pointer result
   bool sysv_x87_record = false;    // X87 then X87UP: by-value MEMORY argument and a result in ST0
   bool sysv_empty_record = false;  // a call-trivial empty record classified as NO_CLASS
+  // Linux: a call-trivial record whose bases and members, through arrays, are all such records
+  bool no_data_record = false;
   bool copy_abi_unknown = false;  // records whose defaulted copy has unresolved triviality
   bool calls_abi_uncertain = false;  // records whose non-triviality for calls is not established
   bool layout_uncertain = false;     // records whose source layout directives are not applied
@@ -1103,7 +1105,7 @@ class Lowering {
         // data in general registers, as Clang does (#641). Other classes and Apple's stack
         // slots remain (#196); System V AMD64's are checked before lowering.
         if (class_arg && i >= named && !config_.sysv_amd64 &&
-            !(config_.passes_empty_records && object.sysv_empty_record && object.size <= 16))
+            !(config_.passes_empty_records && object.no_data_record && object.size <= 16))
           return fail("a class argument through an ellipsis is not supported yet");
         // L1 already has an object for the argument or result. Omit only its transport.
         if (omits_class_transport(object, class_result, variadic)) {
