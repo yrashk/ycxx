@@ -384,6 +384,10 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
         if (data.reduction != ast::OpenMpLoop::no_reduction) capture(data.reduction);
       }
     }
+    if (node.is<ast::OpenMpFuseLoop>()) {
+      const auto fused = node.get<ast::OpenMpFuseLoop>();
+      if (fused.predeclared) capture(s_->ins().ast.get<ast::OpenMpLoop>(fused.control.id).induction);
+    }
     if (node.is<ast::OpenMpWorkshare>()) {
       const auto workshare = node.get<ast::OpenMpWorkshare>();
       const auto& tree = s_->ins().ast;
@@ -2173,11 +2177,16 @@ Ex Parser::openmp_flatten_statement(u32 begin, std::span<const pp::OpenMpToken> 
 }
 
 Ex Parser::openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
-  if (s_->compatibility() == ast::Compatibility::gcc) return substatement();
+  const auto mode = s_->compatibility();
+  if (mode == ast::Compatibility::gcc) return substatement();
   std::optional<u32> first, count;
-  bool depth = false;
+  bool depth = false, apply = false;
   const auto valid = [&] {
     while (!clauses.empty()) {
+      if (mode == ast::Compatibility::clang && clauses[0].spelling == "apply") {
+        s_->diag(begin, Diag::openmp_fuse_apply_ignored);
+        break;
+      }
       if (!first && clauses.size() >= 6 && clauses[0].spelling == "looprange" &&
           clauses[1].kind == Tk::l_paren && clauses[3].kind == Tk::comma && clauses[5].kind == Tk::r_paren) {
         first = positive_decimal(clauses[2].spelling);
@@ -2188,6 +2197,11 @@ Ex Parser::openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> cla
                  clauses[1].kind == Tk::l_paren && clauses[2].spelling == "1" && clauses[3].kind == Tk::r_paren) {
         depth = true;
         clauses = clauses.subspan(4);
+      } else if (!apply && clauses.size() >= 6 && clauses[0].spelling == "apply" &&
+                 clauses[1].kind == Tk::l_paren && clauses[2].spelling == "fused" && clauses[3].kind == Tk::colon &&
+                 clauses[4].spelling == "unroll" && clauses[5].kind == Tk::r_paren) {
+        apply = true;
+        clauses = clauses.subspan(6);
       } else return false;
       if (!clauses.empty() && clauses[0].kind == Tk::comma) {
         clauses = clauses.subspan(1);
@@ -2227,21 +2241,31 @@ Ex Parser::openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> cla
   };
   for (const auto loop : loops.first(offset)) before.push_back(preserve(loop));
   for (const auto loop : loops.subspan(offset + length)) after.push_back(preserve(loop));
+  std::set<u32> indices;
+  std::vector<u32> inputs;
   for (const auto loop : loops.subspan(offset, length)) {
     const auto loop_begin = statement.begin + loop.at;
     const auto loop_end = loop_begin + tree.width(loop.id);
     const auto original = tree.get<ast::For>(loop.id);
     const auto control = openmp_canonical_control(loop.id, loop_begin, loop_end, OpenMpCanonicalForm::strided);
-    if (!control || !tree.is<ast::DeclStmt>(original.init.id)) {
+    if (!control) {
       s_->diag(loop_begin, Diag::openmp_fuse_loops);
       return statement;
     }
+    indices.insert(control->induction);
+    inputs.insert(inputs.end(), control->inputs.begin(), control->inputs.end());
     openmp_captures(original.body.id, loop_begin + control->body.at, std::nullopt,
                     OpenMpLoopLocals{control->induction, std::nullopt, control->inputs}, {}, OpenMpRegion::unroll);
-    const auto fused_loop = s_->node(ast::OpenMpFuseLoop{control->loop, control->body}, loop_begin, loop_end);
+    const bool predeclared = tree.is<ast::ExprStmt>(original.init.id);
+    const auto fused_loop = s_->node(ast::OpenMpFuseLoop{control->loop, control->body, predeclared}, loop_begin, loop_end);
     fused.push_back(sema::Sema::at(fused_loop, begin));
   }
-  return s_->node(ast::OpenMpFuse{builder.list(before), builder.list(fused), builder.list(after)}, begin, pos());
+  if (std::ranges::any_of(inputs, [&](u32 local) { return indices.contains(local); })) {
+    s_->diag(begin, Diag::openmp_fuse_variant_bound);
+    return statement;
+  }
+  return s_->node(ast::OpenMpFuse{builder.list(before), builder.list(fused), builder.list(after),
+                                   mode == ast::Compatibility::clang}, begin, pos());
 }
 
 Ex Parser::openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,

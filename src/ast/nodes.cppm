@@ -623,12 +623,14 @@ struct OpenMpFlatten {
 struct OpenMpFuseLoop {
   Child control;
   Child body;
+  bool predeclared;
 };
 
 struct OpenMpFuse {
   ChildList before;
   ChildList loops;
   ChildList after;
+  bool update_external_index;
 };
 
 struct OpenMpSimd {

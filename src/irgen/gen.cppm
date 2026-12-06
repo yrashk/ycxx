@@ -3476,8 +3476,17 @@ class Gen {
       const auto control = child(loop, entry.control);
       const auto range = openmp_range(control);
       const auto local = get<ast::OpenMpLoop>(control).induction;
-      const auto original = slots_[local];
-      loops.push_back({child(loop, entry.body), range, local, original, openmp_scalar_slot(local, integer)});
+      const auto original = entry.predeclared ? slots_[local] : std::nullopt;
+      if (entry.predeclared && !original) unsupported(a, "an OpenMP fused index without original storage");
+      Place index;
+      if (fuse.update_external_index && original) {
+        index = *original;
+        store(index, pure(ir::Op::iconv, integer, {range.first}));
+      } else {
+        index = begin_object(integer, ir::Init::indeterminate);
+        start_lifetime(index);
+      }
+      loops.push_back({child(loop, entry.body), range, local, original, index});
       count = pure(ir::Op::select, wide, {openmp_less(count, range.count), range.count, count});
     }
     const auto head = new_block({wide}), body = new_block(), exit = new_block();
@@ -3490,12 +3499,17 @@ class Gen {
       const auto visit = new_block(), next = new_block();
       cond_br(openmp_less(index, loop.range.count), edge(visit), edge(next));
       enter(visit);
+      const auto enclosing = slots_[loop.local];
+      slots_[loop.local] = loop.index;
       openmp_iteration(loop.body, loop.index, index, loop.range.first, next, exit, loop.range.step);
+      slots_[loop.local] = enclosing;
       enter(next);
     }
     br(head, {arith(ast::BinaryOp::add, wide, index, int_constant(wide, 1))});
     enter(exit);
-    for (const auto& loop : loops) slots_[loop.local] = loop.original;
+    if (!fuse.update_external_index)
+      for (const auto& loop : loops)
+        if (loop.original) openmp_store_final_index(*loop.original, loop.range);
     for (const auto loop : ast_.children(fuse.after)) stmt(child(a, loop));
     pop_scope();
   }
