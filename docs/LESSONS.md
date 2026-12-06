@@ -2072,6 +2072,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the function's parameters and obeys its separate return and rethrow rules.
   - Learned on #2651.
 
+- **A directive may change a function with every C++ token preserved.** In the OpenMP design,
+  `-E` retained pragmas separately while item identity hashed C++ body tokens. An edit to a
+  reduction clause could therefore leave a cached body eligible for reuse. Hash the expanded
+  directive and its placement in the body, and test a macro edit whose only use is in the
+  directive. Keep its source range on the diagnostic and debug paths. Learned on #2721.
+
 ## Evidence and tests
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
@@ -3053,6 +3059,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **A rule package has its own authored manifest (#2700).** Render parser spans against the
   package's workspace-relative filename and mention the rule that required the package. Check
   both an imported rule and a package used as a compiler probe when testing watch recovery.
+
+- **Rule expansion failures need both sides of the invocation (#2617).** Point to the rule call
+  in the workspace and label the offending output using the exact generated text. Reuse the failed
+  plan report when replaying a saved expansion and test that watch preserves the earlier executable.
 
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
