@@ -3473,6 +3473,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
 
+- **A direct class template use can reuse constraint evidence from satisfaction.** A zero
+  runtime budget identified the class but omitted the positive-limit check.
+  - Do: carry the decided constraint and its range into the diagnostic, show concrete bindings
+    at the written specialization, and exercise both a rejected use and a valid requires probe.
+  - Learned on #2574.
+
 - **A demand without a written call can still have a written ancestor.** A failed member
   specialization omitted both its member-call site and the outer call that required it.
   Taking the address of a specialization could also hide the outer call from the report.
@@ -3651,6 +3657,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: format the point using the same note placement helper for registry conflicts and
     ownership or effect checks. Exercise this fallback with a lowered ownership conflict.
   - Learned on #2705.
+
+- **A project build can fail after the compiler produces an executable.** The publisher stages
+  the output and its runtime assets, then installs them or restores the previous executable.
+  - Do: keep the failing publication step and path in the shared report. Carry restoration
+    results as notes so they remain visible in the CLI, watch, and the failed trace event.
+  - Learned on #2588.
+
+- **The Link trace callback renders native errors and checked-policy messages.** Both arrive
+  through the same event but use separate code paths.
+  - Do: pin a native duplicate definition and a checked effect-bound mismatch separately.
+    Verify the owning Link event and the report shown to the caller for each path.
+  - Learned on #2774.
 
 - **Macro recovery follows the rejected token through argument substitution.** Distinct tokens
   in one expansion can share an outer source location. Matching that location can miss the

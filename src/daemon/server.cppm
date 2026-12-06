@@ -688,7 +688,7 @@ class Server {
     if (!cancelled()) send(fd, Kind::project_build_done, ProjectBuildDone{
         report.status, std::move(report.output), std::move(report.diagnostics), report.actions_executed,
         started_at.value_or(0), std::move(watched), std::move(report.planning_diagnostic),
-        std::move(report.action_diagnostic), report.queries_executed, report.outputs_published,
+        std::move(report.execution_diagnostic), report.queries_executed, report.outputs_published,
         std::move(report.preview)});
   }
 
