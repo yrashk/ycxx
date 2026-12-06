@@ -418,6 +418,19 @@ int main() {
 }
 '''
 
+DATA_CLAUSE_SOURCE = '''\
+#include "attribute-config.h"
+
+int unchanged_data_neighbor() noexcept { return 11; }
+
+int main() {
+    int subject = 5;
+#pragma omp parallel num_threads(1) ATTRIBUTE(subject)
+    { subject = 9; }
+    return subject + unchanged_data_neighbor();
+}
+'''
+
 
 def build(world, env, *args):
     result = world.cxx([*HOSTED, *args], world.scope, env, timeout=60)
@@ -632,6 +645,29 @@ def check_barrier_edit(world):
     assert output.read_bytes() == edited, 'adding a barrier produced different warm and cold executables'
 
 
+def check_data_clause_edit(world):
+    source = world.scope / 'data-clause.cpp'
+    source.write_text(DATA_CLAUSE_SOURCE)
+    header = world.scope / 'attribute-config.h'
+    output = world.scope / 'data-clause-program'
+
+    def compile_data(env, *flags):
+        output.unlink(missing_ok=True)
+        return build(world, env, OPENMP, *flags, source.name, '-o', output.name)
+
+    header.write_text('#define ATTRIBUTE shared\n')
+    compile_data(world.daemon)
+    run_program(world, output.name, 1, 20)
+    header.write_text('#define ATTRIBUTE private\n')
+    trace = compile_data(world.daemon, '--trace-engine=json')
+    neighbor = codegen_outcomes(trace, 'unchanged_data_neighbor')
+    assert neighbor and neighbor <= {'reused', 'verified', 'durable'}, neighbor
+    run_program(world, output.name, 1, 16)
+    private = output.read_bytes()
+    compile_data(world.cold)
+    assert output.read_bytes() == private, 'the private data clause produced different warm and cold executables'
+
+
 def main(ycxx, host):
     # PARITY: #2723. The first OpenMP CPU slice runs on hosted x86-64 Linux.
     if not NATIVE_LINUX:
@@ -647,6 +683,7 @@ def main(ycxx, host):
         check_chunk_macro_edit(world)
         check_contention_groups(world)
         check_barrier_edit(world)
+        check_data_clause_edit(world)
         check_diagnostic_range(world)
         world.same_daemon('OpenMP macro edit and diagnostics', pid)
     finally:
