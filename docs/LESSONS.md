@@ -3432,3 +3432,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: verify authored and cached generated failures at the preview entry point. Check that
     previewing a cold rule leaves the workspace build state empty.
   - Learned on #2706.
+
+- **A missing command argument and a missing manifest reference have different locations.**
+  The target lookup once attached both reports to the manifest's first line or a single point.
+  - Do: report an unknown command target with invocation context and instructions to list targets.
+    Underline a written dependency name where its spelling survives rule lowering.
+  - Learned on #2730.
