@@ -406,7 +406,7 @@ def check_publication_escaped_path(ycxx):
     with tempfile.TemporaryDirectory(prefix='ycxx-publication-') as workspace, \
          tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
         root = Path(workspace).resolve()
-        # Linux allows arbitrary non-NUL bytes in a path. All supported systems allow controls.
+        # PARITY: by design: check raw non-UTF-8 bytes on Linux and ASCII controls on both hosts.
         trailing_byte = b'\xff' if sys.platform == 'linux' else b''
         scope = root / os.fsdecode(b'line\n-escape\x1b' + trailing_byte)
         target = 'app\nnext'
