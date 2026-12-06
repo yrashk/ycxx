@@ -549,6 +549,7 @@ struct OpenMpLoopBounds {
   Child initial;
   Child bound;
   u32 step = 1;
+  Child stride{};
 };
 
 struct OpenMpCollapsedLoop {

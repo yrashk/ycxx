@@ -3122,8 +3122,22 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   if ((!inclusive && condition.op != ast::BinaryOp::lt && condition.op != ast::BinaryOp::ne) ||
       openmp_local_ref(condition.lhs.id) != induction ||
       s_->types().canonical(bound.type) != int_type ||
-      !openmp_control_inputs(initializer, control_inputs) || !openmp_control_inputs(condition.rhs.id, control_inputs) ||
-      std::ranges::contains(control_inputs, *induction) ||
+      !openmp_control_inputs(initializer, control_inputs) || !openmp_control_inputs(condition.rhs.id, control_inputs))
+    return canonical_error();
+  const auto step = openmp_positive_step(f.increment.id, *induction);
+  ast::Child runtime_step{};
+  if (!step) {
+    const auto increment = openmp_value_child(f.increment);
+    if (!combined || simd || has_unroll || condition.op == ast::BinaryOp::ne || !tree.is<ast::Assign>(increment.id))
+      return canonical_error();
+    const auto assignment = tree.get<ast::Assign>(increment.id);
+    const auto stride = openmp_local_ref(assignment.rhs.id);
+    if (assignment.op != ast::AssignOp::add || openmp_local_ref(assignment.lhs.id) != induction || !stride ||
+        s_->types().canonical(s_->expression_info(assignment.rhs.id).type) != int_type) return canonical_error();
+    control_inputs.push_back(*stride);
+    runtime_step = {assignment.rhs.id, increment.at + assignment.rhs.at};
+  } else if (*step != 1 && (has_unroll || condition.op == ast::BinaryOp::ne)) return canonical_error();
+  if (std::ranges::contains(control_inputs, *induction) ||
       (reduction && std::ranges::contains(control_inputs, *reduction))) return canonical_error();
   if (std::ranges::any_of(control_inputs, [&](u32 local) {
         return std::ranges::binary_search(data->private_locals, local);
@@ -3131,9 +3145,6 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     s_->diag(loop.begin, Diag::openmp_private_bound);
     return loop;
   }
-  const auto step = openmp_positive_step(f.increment.id, *induction);
-  if (!step || (*step != 1 && (has_unroll || condition.op == ast::BinaryOp::ne))) return canonical_error();
-
   std::erase(data->private_locals, *induction);
   const auto region = concurrent ? OpenMpRegion::concurrent_loop : serial_unroll ? OpenMpRegion::unroll
       : combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary;
@@ -3170,8 +3181,14 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     if (copies > 1 && !openmp_unroll_budget(ast::Red(tree, f.body.id, loop.begin + f.body.at), copies))
       return loop;
   }
-  const Ex bounds = s_->node(ast::OpenMpLoopBounds{{initial_expr, 0}, {bound_expr, bound_at - initial_at}, *step},
-                             initial_at, bound_end);
+  auto controls_end = bound_end;
+  if (runtime_step.id != NodeId::none) {
+    const auto stride_at = loop.begin + runtime_step.at;
+    controls_end = std::max(controls_end, stride_at + tree.width(runtime_step.id));
+    runtime_step = {builder.adopt(runtime_step.id), stride_at - initial_at};
+  }
+  const Ex bounds = s_->node(ast::OpenMpLoopBounds{{initial_expr, 0}, {bound_expr, bound_at - initial_at},
+                                                  step.value_or(1), runtime_step}, initial_at, controls_end);
   auto logical_reduction = ast::OpenMpLogicalReduction::none;
   if (reduction_operator && reduction_operator->logical)
     logical_reduction = s_->compatibility() == ast::Compatibility::clang ? ast::OpenMpLogicalReduction::preserve_empty
@@ -3182,7 +3199,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
                                                  inclusive, lastprivate_index, logical_reduction,
                                                  static_cast<std::uint16_t>(unroll.factor),
                                                  loop_schedule.dynamic},
-                                   initial_at, bound_end);
+                                   initial_at, controls_end);
   const auto control = sema::Sema::at(loop_control, begin);
   const ast::Child body{builder.adopt(f.body.id), loop.begin + f.body.at - begin};
   if (serial_unroll) return s_->node(ast::OpenMpUnroll{control, body, full, full_count}, begin, pos());

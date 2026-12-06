@@ -852,3 +852,13 @@ to the loop's logical iteration count. The loop uses the existing integer
 induction and reduction lowering. Each invocation owns its cursor, so concurrent
 or repeated invocations have independent scheduling state.
 [OpenMP 6.1 §19.6.3](https://www.openmp.org/spec-html/6.1/openmpsu126.html)
+
+## Runtime strides on combined host loops
+
+An increasing combined host loop may use an invariant local signed `int` as
+its increment. The encountering task evaluates the stride along with the initial
+value and bound, then passes those values to the workers. The logical trip count
+and index reconstruction use widened arithmetic for both static and dynamic
+chunks. Direct writes to the stride are diagnosed alongside writes to the other
+loop controls.
+[OpenMP 6.1 §6.4.1](https://www.openmp.org/spec-html/6.1/openmpsu48.html)
