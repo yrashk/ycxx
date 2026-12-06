@@ -614,12 +614,17 @@ def policy_runtime_budget_constraint(env):
                                 and message['params'].get('version') == 1, 'the runtime budget requirement')
         [diagnostic] = published['params']['diagnostics']
         assert diagnostic['code'] == 'constraint.unsatisfied', diagnostic
+        specialization = 'budget<Send, 0>'
+        use_column = source.splitlines()[2].index(specialization)
+        use_range = {'start': {'line': 2, 'character': use_column},
+                     'end': {'line': 2, 'character': use_column + len(specialization)}}
+        assert diagnostic['range'] == use_range, diagnostic
         related, value = diagnostic['relatedInformation']
         assert related['location'] == {'uri': header.as_uri(), 'range': {
             'start': {'line': line, 'character': column},
             'end': {'line': line, 'character': column + len(constraint)},
         }}, related
-        assert value == {'location': {'uri': unit.as_uri(), 'range': diagnostic['range']}, 'message': binding}, value
+        assert value == {'location': {'uri': unit.as_uri(), 'range': use_range}, 'message': binding}, value
         editor.change(unit, source.replace('budget<Send, 0>', 'budget<Send, 1>'), 2)
         assert editor.diagnostics(unit, 2, 'a positive runtime budget') == []
     finally:
