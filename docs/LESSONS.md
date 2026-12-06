@@ -3761,6 +3761,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     invocation. Put the same report in a failed trace event once the source files have compiled.
   - Learned on #2832.
 
+- **Explicit shared inputs go through format-specific readers.** Linux shared objects and Darwin
+  dylibs take different driver paths before a link starts.
+  - Do: choose the target explicitly, verify the failed input's report, then build the library
+    and link again with the same arguments.
+  - Learned on #2847.
+
 - **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
   paths can carry those bytes even if an invalid source span is omitted.
   - Do: test the whole JSON Lines stream with a strict UTF-8 decoder. Preserve valid text and
