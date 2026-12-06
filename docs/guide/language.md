@@ -108,6 +108,13 @@ to, also when the argument is an lvalue. With both overloads, `T&&` wins, so
 constructors of class template specializations, and constructor templates, take part in
 overload resolution. [#2129](https://github.com/yrashk/ycxx/issues/2129)
 
+- A conversion function returning `int&` leaves an `int&&` parameter overload nonviable.
+  The same rule applies when the conversion returns a related class lvalue.
+  [#2841](https://github.com/yrashk/ycxx/issues/2841)
+- A reference can bind directly to a same-bound array through pointer qualification. An
+  `int*[3]` array can bind to a reference to `const int* const[3]`, and a temporary array
+  can have its lifetime extended. [#2935](https://github.com/yrashk/ycxx/issues/2935)
+
 ### Subscript and call operators
 
 A class's `operator[]` takes a C++23 subscript list (`m[i, j]`, `m[]`, `m[args...]`). Static

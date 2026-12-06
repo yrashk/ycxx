@@ -1107,6 +1107,12 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
       v.function_ref = types().is_function(t);
       return v;
     }
+    if ((direct_cat || (!a.glvalue() && (r.rvalue_ref || object_cv(t) == Cv::const_))) &&
+        array_reference_compatible(a.type(), t)) {
+      const int added_cv = cv_bits(object_cv(t)) - cv_bits(object_cv(a.type()));
+      return binding({true, 0, same_unqualified(a.type(), t) ? 0 : 1}, r.rvalue_ref,
+                     a.cat() != ValueCategory::lvalue, added_cv);
+    }
     // [over.ics.ref]/1: binding to a base class subobject is a derived-to-base Conversion.
     if (int d = base_depth(a.type(), t); d && (direct_cat || class_prvalue)) {
       if (!cv_within(object_cv(a.type()), object_cv(t))) return {};
@@ -1124,6 +1130,12 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
     if (r.rvalue_ref && a.cat() == ValueCategory::lvalue && reference_related(t, a.type())) return {};
     Ics v = ics(a, Types::unqualified(t), constructor_conversion);  // to a temporary
     if (!v.viable) return v;
+    // [dcl.init.ref]/5.4.1 direct-initializes the reference from the selected conversion
+    // function's result. The same related-lvalue restriction still applies to that result.
+    if (r.rvalue_ref && v.conversion_function != EntityId::none) {
+      const ExprInfo result = result_info(v.conversion_result);
+      if (result.category == ValueCategory::lvalue && reference_related(t, result.type)) return {};
+    }
     return binding(v, r.rvalue_ref, true, cv_bits(Types::cv(t)));
   }
   QualType to = Types::unqualified(p);
@@ -2236,6 +2248,20 @@ auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend, ReferenceInit 
     }
     diag(at_, Diag::bind_drops_qualifiers, e.type(), r);
     return fail;
+  }
+  // [dcl.init.ref]/5.1, 5.3: qualification changes the type of the glvalue used to bind
+  // the reference. An array prvalue still materializes its original array with the added top-level cv.
+  if (!same_unqualified(e.type(), t) &&
+      (direct_cat || (!e.glvalue() && (rr.rvalue_ref || object_cv(t) == Cv::const_))) &&
+      array_reference_compatible(e.type(), t)) {
+    if (!e.glvalue()) {
+      e = materialize(e, types().add_cv(e.type(), object_cv(t)), extend);
+      if (!e.ok()) return e;
+    } else {
+      if (!check_enclosing_locals(e)) return fail;
+      if (extend) e = extended(e);
+    }
+    return convert_node(e, ast::ConversionKind::qualification, t, e.cat());
   }
   // [dcl.init.ref]/5.1, 5.3: to the base class subobject of a derived class's object, a prvalue
   // materialized first (and its lifetime extended with the reference's, [class.temporary]/6).
@@ -4155,9 +4181,10 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct,
       // [over.match.ref]/1.1: cv1 T is reference-compatible with the result's cv2 T2
       // ([dcl.init.ref]/4); the binding of the result ranks the candidates ([over.match.best]/2.2).
       if ((result.category == ValueCategory::lvalue) != (yield == Yield::lvalue)) continue;
-      const bool compatible = (same_unqualified(result.type, referee) || base_depth(result.type, referee) ||
-                               types().function_pointer_conversion(result.type, referee)) &&
-                              cv_within(object_cv(result.type), object_cv(referee));
+      const bool compatible = array_reference_compatible(result.type, referee) ||
+                              ((same_unqualified(result.type, referee) || base_depth(result.type, referee) ||
+                                types().function_pointer_conversion(result.type, referee)) &&
+                               cv_within(object_cv(result.type), object_cv(referee)));
       if (compatible) second = ics({e.id, e.begin, e.end, result}, target);
     } else if (class_target) {
       if (same_unqualified(result.type, target)) {
@@ -4211,7 +4238,8 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct,
   if (!best) return ConversionChoice{.member = nullptr, .args = {}, .ambiguous = true};
   Viable& chosen = viable[*best];
   return ConversionChoice{.member = chosen.member, .args = std::move(chosen.args), .ambiguous = false,
-                          .owner = chosen.owner, .ambiguous_lookup = chosen.ambiguous_lookup, .second = chosen.second};
+                          .owner = chosen.owner, .ambiguous_lookup = chosen.ambiguous_lookup, .second = chosen.second,
+                          .result = types().rec(chosen.type).inner};
 }
 
 auto Sema::conversion_function_ics(const ConversionChoice& choice) -> Ics {
@@ -4221,6 +4249,7 @@ auto Sema::conversion_function_ics(const ConversionChoice& choice) -> Ics {
   ics.result_rank = u8(ics.rank);
   ics.rank = Ics::user_defined;
   ics.conversion_function = choice.member->entity;
+  ics.conversion_result = choice.result;
   if (choice.member->is_template) ics.conversion_arguments = ins().intern_seq(std::span<const TemplateArg>(choice.args));
   return ics;
 }
