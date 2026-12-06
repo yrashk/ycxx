@@ -80,7 +80,10 @@ class Server {
         table_([this](const std::string& dir) {
           if (watcher_) watcher_->add(dir);
         }),
-        admission_(o.quantum_floor) {}
+        admission_(o.quantum_floor) {
+    if (auto warnings = compile::render_worker_warnings(threads_); !warnings.empty())
+      std::cerr << warnings << std::flush;
+  }
 
   int run() {
     ignore_sigpipe();
