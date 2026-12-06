@@ -8967,6 +8967,13 @@ public:
     std::vector<u32> shared_locals;
     std::vector<u32> firstprivate_locals;
   };
+  enum class OpenMpUnrollMode { bare, full, partial };
+  struct OpenMpUnrollClauses {
+    OpenMpUnrollMode mode;
+    u32 factor;
+    bool fully_unroll = true;
+  };
+  std::optional<OpenMpUnrollClauses> openmp_unroll_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses);
   std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                                      OpenMpDataConstruct construct);
   bool openmp_task_shared(u32 local) const;

@@ -549,6 +549,7 @@ struct OpenMpLoop {
   u32 initial;
   bool inclusive;
   OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
+  u32 unroll_factor = 1;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
@@ -568,6 +569,13 @@ struct OpenMpWorkshare {
   EntityId rank;
   EntityId threads;
   EntityId completion = EntityId::none;
+};
+
+struct OpenMpUnroll {
+  Child loop;
+  Child body;
+  bool full;
+  u32 full_count;
 };
 
 struct OpenMpSingle {
@@ -919,7 +927,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
                           OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait,
-                          OpenMpWorkshare, OpenMpSingle,
+                          OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
                           OpenMpCritical, OpenMpMasked>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;

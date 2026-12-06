@@ -10,6 +10,8 @@ import ycxx.sema;
 namespace ycxx::parse {
 namespace {
 
+constexpr u32 max_openmp_unroll_copies = 1024;
+
 std::optional<u32> positive_decimal(std::string_view text) {
   if (text.empty() || text.front() < '1' || text.front() > '9') return std::nullopt;
   int value;
@@ -183,7 +185,7 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
       const ast::Red* parent = node.parent();
       while (parent) {
         if (!case_label && (parent->is<ast::While>() || parent->is<ast::Do>() || parent->is<ast::For>())) break;
-        if (cont && parent->is<ast::OpenMpWorkshare>()) break;
+        if (cont && (parent->is<ast::OpenMpWorkshare>() || parent->is<ast::OpenMpUnroll>())) break;
         if (!cont && parent->is<ast::Switch>()) break;
         parent = parent->parent();
       }
@@ -315,7 +317,7 @@ bool Parser::openmp_has_structured_body(NodeId root) {
   return tree.is<ast::Compound>(root) || tree.is<ast::ExprStmt>(root) || tree.is<ast::If>(root) ||
          tree.is<ast::IfConsteval>(root) || tree.is<ast::Switch>(root) || tree.is<ast::For>(root) ||
          tree.is<ast::While>(root) || tree.is<ast::Do>(root) || tree.is<ast::OpenMpCritical>(root) ||
-         tree.is<ast::OpenMpTask>(root);
+         tree.is<ast::OpenMpTask>(root) || tree.is<ast::OpenMpUnroll>(root);
 }
 
 bool Parser::openmp_task_shared(u32 local) const {
@@ -742,6 +744,34 @@ Ex Parser::openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken>
                                        id, enter, leave}, begin, pos());
 }
 
+std::optional<Parser::OpenMpUnrollClauses> Parser::openmp_unroll_clauses(
+    u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  if (clauses.empty()) return OpenMpUnrollClauses{OpenMpUnrollMode::bare, 1};
+  if (clauses.front().spelling == ",") clauses = clauses.subspan(1);
+  if (!clauses.empty() && clauses.front().spelling == "full") {
+    if (clauses.size() == 1) return OpenMpUnrollClauses{OpenMpUnrollMode::full, 1};
+    const auto mode = s_->compatibility();
+    if (mode != ast::Compatibility::gcc && clauses.size() == 4 &&
+        clauses[1].spelling == "(" && clauses[3].spelling == ")" &&
+        (clauses[2].spelling == "true" || clauses[2].spelling == "false")) {
+      return OpenMpUnrollClauses{OpenMpUnrollMode::full, 1,
+                                 mode == ast::Compatibility::clang || clauses[2].spelling == "true"};
+    }
+  }
+  if (!clauses.empty() && clauses.front().spelling == "partial") {
+    if (clauses.size() == 1) return OpenMpUnrollClauses{OpenMpUnrollMode::partial, 4};
+    if (clauses.size() == 4 && clauses[1].spelling == "(" && clauses[3].spelling == ")") {
+      if (const auto factor = positive_decimal(clauses[2].spelling)) {
+        if (*factor <= max_openmp_unroll_copies) return OpenMpUnrollClauses{OpenMpUnrollMode::partial, *factor};
+        s_->diag(begin, Diag::openmp_unroll_expansion);
+        return std::nullopt;
+      }
+    }
+  }
+  s_->diag(begin, Diag::openmp_unroll_clause);
+  return std::nullopt;
+}
+
 Ex Parser::openmp_statement() {
   const u32 begin = pos();
   const auto& directive = r_->openmp_directives[tok().payload];
@@ -762,7 +792,8 @@ Ex Parser::openmp_statement() {
   if (word("critical")) return openmp_critical_statement(begin, std::span(directive).subspan(next));
   const bool combined = word("parallel");
   if (combined && !word("for")) return openmp_parallel_statement(begin, std::span(directive).subspan(next));
-  if (!combined && !word("for")) {
+  const bool serial_unroll = !combined && word("unroll");
+  if (!combined && !serial_unroll && !word("for")) {
     s_->diag(begin, Diag::openmp_directive);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
@@ -773,6 +804,12 @@ Ex Parser::openmp_statement() {
   bool schedule = false;
   bool nowait = false;
   bool clauses_ok = true;
+  std::optional<OpenMpUnrollClauses> unroll;
+  if (serial_unroll) {
+    unroll = openmp_unroll_clauses(begin, std::span(directive).subspan(next));
+    if (!unroll) return is(Tk::kw_for) ? for_statement() : s_->node(ast::ExprStmt{}, begin, pos());
+    next = directive.size();
+  }
   while (next < directive.size() && clauses_ok) {
     word(",");
     if (!schedule && word("schedule")) {
@@ -821,8 +858,20 @@ Ex Parser::openmp_statement() {
       }
     } else clauses_ok = false;
   }
+  if (!serial_unroll && is(Tk::omp_directive)) {
+    const auto& associated = r_->openmp_directives[tok().payload];
+    if (!associated.empty() && associated.front().spelling == "unroll") {
+      const auto transform = pos();
+      bump();
+      unroll = openmp_unroll_clauses(transform, std::span(associated).subspan(1));
+      if (!unroll || unroll->mode != OpenMpUnrollMode::partial || lastprivate_name) {
+        if (unroll) s_->diag(transform, lastprivate_name ? Diag::openmp_unroll_lastprivate : Diag::openmp_unroll_association);
+        return is(Tk::kw_for) ? for_statement() : s_->node(ast::ExprStmt{}, begin, pos());
+      }
+    }
+  }
   if (!is(Tk::kw_for)) {
-    s_->diag(begin, Diag::openmp_loop);
+    s_->diag(serial_unroll || unroll ? pos() : begin, Diag::openmp_loop);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   if (!clauses_ok) {
@@ -978,12 +1027,36 @@ Ex Parser::openmp_statement() {
                                         OpenMpLoopLocals{*induction, reduction, bound_inputs}, data->private_locals,
                                         combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary);
   const u32 bound_at = loop.begin + f.condition.at + condition.rhs.at;
-  const Ex loop_control = s_->node(ast::OpenMpLoop{{builder.adopt(condition.rhs.id), 0}, *induction,
+  if (serial_unroll && unroll->mode == OpenMpUnrollMode::bare) return loop;
+  if (serial_unroll && !tree.is<ast::DeclStmt>(f.init.id)) return canonical_error();
+  const auto bound_end = bound_at + tree.width(condition.rhs.id);
+  const auto bound_expr = builder.adopt(condition.rhs.id);
+  u32 full_count = 0;
+  const bool full = unroll && unroll->mode == OpenMpUnrollMode::full;
+  if (full) {
+    const auto constant = s_->constant_probe_value({bound_expr, bound_at, bound_end, bound});
+    if (!constant || !s_->ins().values.is<ast::VInt>(*constant)) {
+      s_->diag(begin, Diag::openmp_unroll_full_bound);
+      return loop;
+    }
+    if (!unroll->fully_unroll) return loop;
+    const auto limit = static_cast<std::int32_t>(ast::int_bits(s_->ins(), *constant).lo);
+    const auto count = std::max<std::int64_t>(0, static_cast<std::int64_t>(limit) -
+                                                 static_cast<std::int64_t>(start.lo) + inclusive);
+    if (count > max_openmp_unroll_copies) {
+      s_->diag(begin, Diag::openmp_unroll_expansion);
+      return loop;
+    }
+    full_count = static_cast<u32>(count);
+  }
+  const Ex loop_control = s_->node(ast::OpenMpLoop{{bound_expr, 0}, *induction,
                                                  reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,
-                                                 static_cast<u32>(start.lo), inclusive, lastprivate_index},
-                                   bound_at, bound_at + tree.width(condition.rhs.id));
+                                                 static_cast<u32>(start.lo), inclusive, lastprivate_index,
+                                                 unroll ? unroll->factor : 1},
+                                   bound_at, bound_end);
   const auto control = sema::Sema::at(loop_control, begin);
   const ast::Child body{builder.adopt(f.body.id), loop.begin + f.body.at - begin};
+  if (serial_unroll) return s_->node(ast::OpenMpUnroll{control, body, full, full_count}, begin, pos());
   const auto private_locals = builder.seq(std::span<const u32>(data->private_locals));
   if (combined) {
     const auto shared = builder.seq(std::span<const u32>(captures));
