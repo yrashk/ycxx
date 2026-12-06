@@ -989,7 +989,6 @@ class DiagnosticInventory(unittest.TestCase):
             ('src/link/link.cppm', 2, 8),
         ])
 
-
     def test_tracks_worker_startup_in_scoped_sources(self):
         scan = runpy.run_path(str(REPO / 'tools/diagnostics/inventory'))
         sources = dict.fromkeys(scan['CATALOGS'], '')
