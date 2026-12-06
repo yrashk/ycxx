@@ -1,3 +1,5 @@
+// CHECKS: p-value q-value c-value
+#include "../coverage-checks.h"
 // A lambda in `decltype` in a member alias of a class template (#1549): an unevaluated operand
 // ([expr.prim.lambda.general]/3), whose closure type each specialization has its own of
 // ([expr.prim.lambda.closure]/1, [temp.inst]/3).
@@ -38,9 +40,21 @@ static_assert(same<traits<HasPointer>::pointer, long*>::value);
 static_assert(same<traits<NoPointer>::pointer, void*>::value);
 static_assert(same<traits<NoPointer>::size, decltype(sizeof(0))>::value);
 static_assert(same<Plain::value, char>::value);
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   T<int>::pointer p = nullptr;
   traits<HasPointer>::pointer q = nullptr;
   Plain::value c = 'x';
-  return p || q || c != 'x' ? 1 : 0;
+  checks.fail_if("p-value", bool(p));
+  checks.fail_if("q-value", bool(q));
+  checks.fail_if("c-value", bool(c != 'x'));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

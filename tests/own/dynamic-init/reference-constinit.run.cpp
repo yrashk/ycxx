@@ -1,10 +1,23 @@
+// CHECKS: bound target
+#include "../coverage-checks.h"
 // #367, spec-only ([dcl.init.ref], [expr.const.init], [basic.start]).
 // EXIT: 0
 static int target = 37;
 static constinit int& bound = target;
 
-int main() {
-    if (&bound != &target || bound != 37) return 1;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+    checks.fail_if("bound", (&bound != &target || bound != 37) ? true : false);
     bound = 43;
-    return target == 43 ? 0 : 2;
+    const int final_status = target == 43 ? 0 : 2;
+    checks.check("target", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

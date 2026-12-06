@@ -1,3 +1,5 @@
+// CHECKS: add1 twice call zero
+#include "../coverage-checks.h"
 // A lambda in a variable template's initializer (#338): each specialization has its own closure
 // type, and a fold in the body expands the template's pack ([temp.inst]/7).
 template <int... V>
@@ -37,7 +39,20 @@ static_assert(one<int> == 1 && one<int*> == 4 && one<long> == 9 && byte<char> ==
 static_assert(count<int, char, long> == 3);
 static_assert(!same<decltype(add1<int>), decltype(add1<long>)>);
 static_assert(same<decltype(add1<int>), decltype(add1<int>)>);
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   int z = 1;
-  return add1<int>(z) == 2 && twice<long>(z, 3) == 5 && call(add1<short>) == 5 && zero<1> == 0 ? 0 : 1;
+  checks.check("add1", bool(add1<int>(z) == 2));
+  checks.check("twice", bool(twice<long>(z, 3) == 5));
+  checks.check("call", bool(call(add1<short>) == 5));
+  checks.check("zero", bool(zero<1> == 0));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

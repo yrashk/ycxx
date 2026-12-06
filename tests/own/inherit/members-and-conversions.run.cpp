@@ -2,7 +2,17 @@
 // derived-to-base conversions of pointers ([conv.ptr]/3; a null pointer stays null), references
 // ([dcl.init.ref]) and objects (a copy of the base class subobject), with overload resolution
 // preferring the nearest base ([over.ics.rank]/4.4).
-// STDOUT: 27 2 2 -1 1 20 7 2 1
+// STDOUT-CHECKS: inherited-members converted-pointer argument-conversion null-base-pointer base-copy qualified-base-member
+// STDOUT-CHECKS: reference-adjustment derived-overload base-overload
+// STDOUT: 27
+// STDOUT: 2
+// STDOUT: 2
+// STDOUT: -1
+// STDOUT: 1
+// STDOUT: 20
+// STDOUT: 7
+// STDOUT: 2
+// STDOUT: 1
 extern "C" int printf(const char*, ...);
 struct A { int a; int geta() const { return a; } };
 struct B { int b; int getb() const { return b * 10; } };
@@ -23,6 +33,6 @@ int main() {
   E e;
   e.a = 7;
   A& ra = e;
-  printf("%d %d %d %d %d %d %d %d %d\n", d.all(), pb->b, byptr(&d), byptr(pn), copy.a, d.getb(), ra.a, pick(e), pick(copy));
+  printf("%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n", d.all(), pb->b, byptr(&d), byptr(pn), copy.a, d.getb(), ra.a, pick(e), pick(copy));
   return 0;
 }

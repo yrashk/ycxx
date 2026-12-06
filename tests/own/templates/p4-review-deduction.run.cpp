@@ -1,3 +1,5 @@
+// CHECKS: main1 fl g-result shadow
+#include "../coverage-checks.h"
 // ζ p4 (#88), from the step's review: an explicitly specified pack prefix is extended by
 // deduction from a class's arguments and in an explicit specialization ([temp.arg.explicit]/9);
 // a pack inside an inner expansion is not the outer one's ([temp.variadic]/5); a block local
@@ -26,10 +28,21 @@ template<class... Ts> int shadow(Ts... xs) {
 template<class T = int> struct D {};
 template<class T> struct W {};
 W<D<>> w;
-int main() {
-  if (main1() != 0) return 1;
-  List2<int, char> l; if (fl<int>(l) != 2) return 2;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("main1", (main1() != 0) ? true : false);
+  List2<int, char> l; checks.fail_if("fl", (fl<int>(l) != 2) ? true : false);
   L2<long, short, int> b; Pair<int, L2<long, short, int>> p1; Pair<char, L2<long, short, int>> p2;
-  if (g(b, p1, p2) != 23) return 3;
-  return shadow(1, 2) == 7 ? 0 : 4;
+  checks.fail_if("g-result", (g(b, p1, p2) != 23) ? true : false);
+  const int final_status = shadow(1, 2) == 7 ? 0 : 4;
+  checks.check("shadow", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

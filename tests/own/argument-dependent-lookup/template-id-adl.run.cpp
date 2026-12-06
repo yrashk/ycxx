@@ -1,3 +1,5 @@
+// CHECKS: h-result get take has g-result dependent first-gettable v-result
+#include "../coverage-checks.h"
 // An unqualified name that ordinary lookup finds nothing or only functions for is a template-name
 // before `<`, so argument-dependent lookup finds the function template of `h<int>(n::S{})`
 // ([temp.names]/3, P0846R0, [basic.lookup.argdep]/1) (#1766).
@@ -30,15 +32,24 @@ template <class T> int dependent(T t) { return h<int>(t) + get<2>(t); }
 template <class T>
 concept first_gettable = requires(T t) { get<0>(t); };
 
-int main() {
-  if (h<int>(n::S{}) != 1) return 1;
-  if (get<4>(n::S{}) != 4) return 2;
-  if (take<int>(n::box<int>{}) != 3) return 3;
-  if (has<char>(n::Locale{}) != 5) return 4;
-  if (g<long>(n::S{}) != 7) return 5;
-  if (dependent(n::S{}) != 3) return 6;
-  if (!first_gettable<n::S> || first_gettable<int>) return 7;
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("h-result", (h<int>(n::S{}) != 1) ? true : false);
+  checks.fail_if("get", (get<4>(n::S{}) != 4) ? true : false);
+  checks.fail_if("take", (take<int>(n::box<int>{}) != 3) ? true : false);
+  checks.fail_if("has", (has<char>(n::Locale{}) != 5) ? true : false);
+  checks.fail_if("g-result", (g<long>(n::S{}) != 7) ? true : false);
+  checks.fail_if("dependent", (dependent(n::S{}) != 3) ? true : false);
+  checks.fail_if("first-gettable", (!first_gettable<n::S> || first_gettable<int>) ? true : false);
   int w = 2;
-  if (!(v < 2) || !(v < w)) return 8;
+  checks.fail_if("v-result", (!(v < 2) || !(v < w)) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: b-n-0-v d-n-v g-text-299 h-text-299 ends k-p-v
+#include "../../coverage-checks.h"
 // #157 [class.copy.ctor]/14, [class.copy.assign]/12, [class.mem.general]: the operation overload
 // resolution selects for each array element, classes nested after the defaulted member, and unused
 // definitions that would be ill-formed.
@@ -71,31 +73,42 @@ struct Local {
 };
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   Mutable a;
   Mutable b(a);
-  if (b.n[0].v != 51 || b.n[1].v != 51) return 1;
+  checks.fail_if("b-n-0-v", (b.n[0].v != 51 || b.n[1].v != 51) ? true : false);
 
   Later c(3), d(4);
   Later e(c);
   d = e;
-  if (d.n.v != 3) return 2;
+  checks.fail_if("d-n-v", (d.n.v != 3) ? true : false);
 
   Arrays f{}, g{};
   f.text[299] = 'x';
   f.grid[2][3] = 9;
   f.parts[1].v = 5;
   g = f;
-  if (g.text[299] != 'x' || g.grid[2][3] != 9 || g.parts[1].v != 6) return 3;
+  checks.fail_if("g-text-299", (g.text[299] != 'x' || g.grid[2][3] != 9 || g.parts[1].v != 6) ? true : false);
   Arrays h{};
   h = static_cast<Arrays&&>(g);
-  if (h.text[299] != 'x' || h.grid[2][3] != 9 || h.parts[1].v != 7) return 4;
+  checks.fail_if("h-text-299", (h.text[299] != 'x' || h.grid[2][3] != 9 || h.parts[1].v != 7) ? true : false);
 
   destroy_locals();
   delete new Holder;
-  if (ends != 5) return 5;
+  checks.fail_if("ends", (ends != 5) ? true : false);
 
   Local k{{1}}, l{{2}};
   k = l;
-  return k.p.v == 3 ? 0 : 7;
+  const int final_status = k.p.v == 3 ? 0 : 7;
+  checks.check("k-p-v", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: j-f j-g
+#include "../../coverage-checks.h"
 // #306 [basic.scope.hiding]/2: in a nested class, an enclosing class's static data member hides
 // a member class of the same name; `struct I` still names the class.
 struct O {
@@ -9,7 +11,18 @@ struct O {
   };
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   O::J j;
-  return (j.f() == sizeof(int) && j.g() == 8) ? 0 : 1;
+  checks.check("j-f", bool(j.f() == sizeof(int)));
+  checks.check("j-g", bool(j.g() == 8));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

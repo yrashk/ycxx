@@ -1,3 +1,5 @@
+// CHECKS: deduced explicit-only
+#include "../coverage-checks.h"
 // #2518: an alias template whose pack takes a function template's pack, as in
 // `std::format_string<Args...>`, expands its pattern over that pack's elements
 // ([temp.alias]/2, [temp.variadic]/5): the class gets one argument for each, none for an empty
@@ -30,4 +32,15 @@ static_assert(mixed("", 1, 2) == 4);
 static_assert(same_type<int, char>());
 static_assert(same_type<>());
 
-int main() { return deduced("", 1, 2) == 2 && explicit_only<>("") == 0 ? 0 : 1; }
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) { checks.check("deduced", bool(deduced("", 1, 2) == 2));
+  checks.check("explicit-only", bool(explicit_only<>("") == 0));
+  return 0; }
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
+}

@@ -1,3 +1,5 @@
+// CHECKS: d-use p-use holder-4 holder-0
+#include "../coverage-checks.h"
 // #1417 [dcl.decl.general], [basic.scope.param], [expr.prim.req], [over.match.viable]: a
 // trailing requires-clause of a member function is in the scope of the function's parameters
 // and may name them in unevaluated operands (`sizeof`, a requires-expression).
@@ -13,12 +15,21 @@ struct Holder {
   static int width(T p) requires (sizeof(p) != 4) { return 0; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   Holder<Doubler> d;
   Holder<Plain> p;
-  if (d.use(Doubler{}) != 20) return 1;
-  if (p.use(Plain{}) != 1) return 2;
-  if (Holder<int>::width(3) != 4) return 3;
-  if (Holder<char>::width('c') != 0) return 4;
+  checks.fail_if("d-use", (d.use(Doubler{}) != 20) ? true : false);
+  checks.fail_if("p-use", (p.use(Plain{}) != 1) ? true : false);
+  checks.fail_if("holder-4", (Holder<int>::width(3) != 4) ? true : false);
+  checks.fail_if("holder-0", (Holder<char>::width('c') != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

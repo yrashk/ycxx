@@ -1,3 +1,5 @@
+// CHECKS: s-result sink-result p-value arr-1-hits
+#include "../coverage-checks.h"
 // #1178, [over.inc], [over.match.oper]: prefix ++ and -- as hidden friends of a class and of a
 // class with an unscoped member enumeration, with reference, value and void results.
 // EXIT: 0
@@ -42,18 +44,29 @@ constexpr int check() {
     static_assert(__is_same(decltype(++d), Day::Name&) && __is_same(decltype(--d), Day::Name));
     return 0;
 }
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
     if (int r = check()) return r;
     Sink s;
     static_assert(__is_same(decltype(++s), void));
     ++s;
     ++s;
-    if (--s != 4) return 9;
-    if (--static_cast<const Sink&>(s) != 4) return 10;
+    checks.fail_if("s-result", (--s != 4) ? true : false);
+    checks.fail_if("sink-result", (--static_cast<const Sink&>(s) != 4) ? true : false);
     Sink arr[2];
     Sink* p = arr;
     ++p;  // built-in: the operand is a pointer
-    if (p != arr + 1) return 11;
+    checks.fail_if("p-value", (p != arr + 1) ? true : false);
     ++*p;
-    return arr[1].hits == 2 ? 0 : 12;
+    const int final_status = arr[1].hits == 2 ? 0 : 12;
+    checks.check("arr-1-hits", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

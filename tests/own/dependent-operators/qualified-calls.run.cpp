@@ -1,3 +1,5 @@
+// CHECKS: f-result peer-check
+#include "../coverage-checks.h"
 // #1855: a call through a dependent nested-name-specifier (`G::min()`) as a value-dependent
 // template argument, alone or as an operator's operand ([temp.dep.constexpr], [temp.names]/3).
 // libycxx's uniform_random_bit_generator (`ycxx/core/urbg.hpp`) requires
@@ -39,9 +41,20 @@ template <class G> int g(ic<G::sq(3)>*) { return 2; }
 template <class G> int h(ic<G::sq(3)>*) { return 3; }
 template <class G> int h(...) { return 4; }
 int peer_check();
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   bc<true>* p = nullptr;
   ic<9>* q = nullptr;
-  if (f<R>(p) + g<R>(q) + h<R>(q) + h<N>(q) != 10) return 1;
-  return peer_check();
+  checks.fail_if("f-result", (f<R>(p) + g<R>(q) + h<R>(q) + h<N>(q) != 10) ? true : false);
+  const int final_status = peer_check();
+  checks.check("peer-check", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

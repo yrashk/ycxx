@@ -1,3 +1,5 @@
+// CHECKS: later-add-value later-subtract-value first-add-value
+#include "../coverage-checks.h"
 // #813 [dcl.ambig.res], [stmt.ambig].
 // EXIT: 0
 struct Tag {
@@ -15,10 +17,22 @@ Holder adjusted_factory(Tag(), Tag());
 static_assert(__is_same(decltype(named_parameters), Holder(Tag, Tag)));
 static_assert(__is_same(decltype(adjusted_factory), Holder(Tag(*)(), Tag(*)())));
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   int n = 6;
   Holder later_add(Tag(n), Tag(n + 1));
   Holder later_subtract(Tag(n), Tag((n) - 1));
   Holder first_add(Tag(n + 1), Tag(n));
-  return later_add.value != 67 || later_subtract.value != 65 || first_add.value != 76;
+  checks.fail_if("later-add-value", bool(later_add.value != 67));
+  checks.fail_if("later-subtract-value", bool(later_subtract.value != 65));
+  checks.fail_if("first-add-value", bool(first_add.value != 76));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

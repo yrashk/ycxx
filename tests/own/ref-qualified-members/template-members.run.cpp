@@ -1,3 +1,9 @@
+// CHECKS: inherited-lvalue inherited-rvalue lvalue const-lvalue rvalue const-rvalue
+// CHECKS: out-of-line-lvalue out-of-line-rvalue member-template-lvalue member-template-rvalue
+// CHECKS: moved-this explicit-this-path nested-lvalue nested-rvalue rvalue-forwarding
+// CHECKS: non-int-specialization out-of-line-member-template primary-class-template
+// CHECKS: partial-specialization explicit-specialization dependent-forwarding
+#include "../coverage-checks.h"
 // [dcl.fct], [over.match.funcs], [temp.inst], [temp.mem.func]
 // EXIT: 0
 namespace fixture {
@@ -71,35 +77,44 @@ template <class T>
 int take_rvalue(T object) { return static_cast<T&&>(object).select(); }
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<21>;
+
+int exercise(Coverage& checks) {
   using fixture::Wrap;
   Wrap<int> plain{5};
   const Wrap<int> constant{6};
-  if (plain.base() != 5) return 1;
-  if (Wrap<int>{7}.base() != 107) return 2;
-  if (plain.select() != 1) return 3;
-  if (constant.select() != 2) return 4;
-  if (Wrap<int>{}.select() != 3) return 5;
-  if (static_cast<const Wrap<int>&&>(constant).select() != 4) return 6;
-  if (plain.outside() != 25) return 7;
-  if (Wrap<int>{1}.outside() != 31) return 8;
-  if (plain.convert<long>() != 5) return 9;
-  if (Wrap<int>{2}.convert<long>() != 12) return 10;
-  if (plain.forward_self() != 3) return 11;
-  if (Wrap<int>{}.this_self() != 1) return 12;
+  checks.check("inherited-lvalue", !(plain.base() != 5));
+  checks.check("inherited-rvalue", !(Wrap<int>{7}.base() != 107));
+  checks.check("lvalue", !(plain.select() != 1));
+  checks.check("const-lvalue", !(constant.select() != 2));
+  checks.check("rvalue", !(Wrap<int>{}.select() != 3));
+  checks.check("const-rvalue", !(static_cast<const Wrap<int>&&>(constant).select() != 4));
+  checks.check("out-of-line-lvalue", !(plain.outside() != 25));
+  checks.check("out-of-line-rvalue", !(Wrap<int>{1}.outside() != 31));
+  checks.check("member-template-lvalue", !(plain.convert<long>() != 5));
+  checks.check("member-template-rvalue", !(Wrap<int>{2}.convert<long>() != 12));
+  checks.check("moved-this", !(plain.forward_self() != 3));
+  checks.check("explicit-this-path", !(Wrap<int>{}.this_self() != 1));
   Wrap<int>::Inner inner{8};
-  if (inner.get() != 8) return 13;
-  if (Wrap<int>::Inner{9}.get() != 10) return 14;
-  if (fixture::take_rvalue(plain) != 3) return 15;
+  checks.check("nested-lvalue", !(inner.get() != 8));
+  checks.check("nested-rvalue", !(Wrap<int>::Inner{9}.get() != 10));
+  checks.check("rvalue-forwarding", !(fixture::take_rvalue(plain) != 3));
   Wrap<long> wide{3};
-  if (wide.base() != 3 || Wrap<long>{3}.base() != 103) return 16;
-  if (plain.widen<long>() != 45 || Wrap<int>{1}.widen<long>() != 51) return 17;
+  checks.check("non-int-specialization", !(wide.base() != 3 || Wrap<long>{3}.base() != 103));
+  checks.check("out-of-line-member-template", !(plain.widen<long>() != 45 || Wrap<int>{1}.widen<long>() != 51));
   fixture::Spec<int> primary;
   fixture::Spec<int*> partial;
   fixture::Spec<char> explicit_;
-  if (primary.f() != 1 || fixture::Spec<int>{}.f() != 2) return 18;
-  if (partial.f() != 3 || fixture::Spec<int*>{}.f() != 4) return 19;
-  if (explicit_.f() != 5 || fixture::Spec<char>{}.f() != 6) return 20;
-  if (fixture::forward_call(primary) != 1 || fixture::forward_call(fixture::Spec<int>{}) != 2) return 21;
+  checks.check("primary-class-template", !(primary.f() != 1 || fixture::Spec<int>{}.f() != 2));
+  checks.check("partial-specialization", !(partial.f() != 3 || fixture::Spec<int*>{}.f() != 4));
+  checks.check("explicit-specialization", !(explicit_.f() != 5 || fixture::Spec<char>{}.f() != 6));
+  checks.check("dependent-forwarding", !(fixture::forward_call(primary) != 1 || fixture::forward_call(fixture::Spec<int>{}) != 2));
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

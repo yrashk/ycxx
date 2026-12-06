@@ -1,3 +1,5 @@
+// CHECKS: word-atomics compare-exchange enum-atomics
+#include "../coverage-checks.h"
 // GNU __atomic builtins on naturally aligned 4-byte integers and enumerations, with each memory
 // order ([atomics.order]; docs/EXTENSIONS.md). Single-threaded: the old and new values, the
 // expected-value update of a failed compare-exchange, and modular arithmetic.
@@ -62,8 +64,18 @@ int enum_status() {
   return 0;
 }
 
+using Coverage = ycxx_test::Checks<3>;
+
+int exercise(Coverage& checks) {
+  if (int code = word_status(); !checks.check("word-atomics", code == 0)) return code;
+  if (int code = compare_exchange_status(); !checks.check("compare-exchange", code == 0)) return code;
+  if (int code = enum_status(); !checks.check("enum-atomics", code == 0)) return code;
+  return 0;
+}
+
 int main() {
-  if (int r = word_status()) return r;
-  if (int r = compare_exchange_status()) return r;
-  return enum_status();
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

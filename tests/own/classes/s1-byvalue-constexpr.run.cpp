@@ -1,3 +1,5 @@
+// CHECKS: length sum-lengths
+#include "../coverage-checks.h"
 // δ s1 stretch (#86): aggregates in constant expressions, a struct parameter by value: a constexpr struct, member access and
 // aggregate initialization in static_assert and in a constexpr function
 // ([expr.const], [dcl.constexpr], [dcl.init.aggr]).
@@ -18,10 +20,19 @@ constexpr int sum_lengths() {
 }
 static_assert(sum_lengths() == 6);
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   constexpr Span half{whole.lo, whole.hi / 2};
   static_assert(half.hi == 5);
-  if (length(half) != 5) return 1;
-  if (sum_lengths() != 6) return 2;
+  checks.fail_if("length", (length(half) != 5) ? true : false);
+  checks.fail_if("sum-lengths", (sum_lengths() != 6) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

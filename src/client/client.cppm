@@ -42,14 +42,20 @@ enum class Use { off, on, require };
 // A value that means "no": unset, empty, `0`, `off`, `no`, `false`.
 bool falsy(std::string_view v) { return v.empty() || v == "0" || v == "off" || v == "no" || v == "false"; }
 
-Use use_from_environment() {
+pipeline::Message launcher_problem(std::string text, std::string code, std::string help, bool error = true) {
+  return {.offset = std::nullopt, .error = error, .text = std::move(text), .where = "ycxx",
+          .code = std::move(code), .help = std::move(help)};
+}
+
+Use use_from_environment(std::optional<pipeline::Message>& warning) {
   if (const char* e = std::getenv("YCXX_NO_DAEMON"); e && !falsy(e)) return Use::off;
   const char* e = std::getenv("YCXX_DAEMON");
   std::string_view v = e ? e : "";
   if (v == "require") return Use::require;
   if (e && *e && falsy(v)) return Use::off;
   if (!v.empty() && v != "1" && v != "on" && v != "yes" && v != "true")
-    std::println(std::cerr, "ycxx: warning: YCXX_DAEMON='{}' is not one of 0, off, 1, on, require: using the daemon", v);
+    warning = launcher_problem(std::format("ignoring YCXX_DAEMON={:?}: expected a daemon setting", v),
+                               "driver.daemon_environment", "set YCXX_DAEMON to on, off, or require", false);
   return Use::on;
 }
 
@@ -102,17 +108,40 @@ std::optional<TraceMode> trace_mode_named(std::string_view a) {
   return std::nullopt;
 }
 
+pipeline::Message unknown_trace_mode(std::string_view flag) {
+  return launcher_problem(std::format("unknown trace mode in {:?}", flag), "driver.trace_mode",
+                          "use '--trace-engine=stream', '--trace-engine=interactive', or '--trace-engine=json'");
+}
+
 // `YCXX_TRACE_ENGINE=stream|interactive` (or `1`): the flag for builds whose command lines a
 // build system writes. The flag wins.
-TraceMode trace_mode_from_environment() {
+TraceMode trace_mode_from_environment(std::optional<pipeline::Message>& warning) {
   const char* e = std::getenv("YCXX_TRACE_ENGINE");
   const std::string_view v = e ? e : "";
   if (falsy(v)) return TraceMode::off;
   if (v == "interactive") return TraceMode::interactive;
   if (v == "json") return TraceMode::json;
-  if (v != "stream" && v != "1" && v != "on")
-    std::println(std::cerr, "ycxx: warning: YCXX_TRACE_ENGINE='{}' is not one of stream, interactive, json, 0: streaming", v);
+  if (v != "stream" && v != "1" && v != "on") {
+    warning = launcher_problem(std::format("ignoring YCXX_TRACE_ENGINE={:?}: expected a trace mode", v),
+                               "driver.trace_environment",
+                               "set YCXX_TRACE_ENGINE to stream, interactive, or json, or unset it to turn tracing off", false);
+    warning->notes.push_back({"using stream mode"});
+  }
   return TraceMode::stream;
+}
+
+void report_launcher(const pipeline::Message& diagnostic, TraceMode mode, compile::DiagnosticStyle style) {
+  std::string text;
+  pipeline::render_diagnostic(text, diagnostic, "ycxx", diagnostic.error, style.plain,
+                              mode != TraceMode::json && !style.plain && style.colors);
+  if (mode == TraceMode::json)
+    std::println(std::cerr, R"({{"{}":{}}})", diagnostic.error ? "error" : "warning", trace::json_string(text));
+  else std::cerr << text;
+}
+
+void report_verbose(std::string_view text, TraceMode mode) {
+  if (mode == TraceMode::json) std::println(std::cerr, R"({{"note":{}}})", trace::json_string(text));
+  else std::println(std::cerr, "{}", text);
 }
 
 // A client publication follows all received engine events, including events from a daemon.
@@ -197,6 +226,39 @@ class TraceOut {
   std::optional<trace::BuildMemory> memory_;
 };
 
+pipeline::Message compiler_worker_failure(unsigned count, std::error_code cause) {
+  pipeline::Message message{
+      .offset = std::nullopt,
+      .text = std::format("cannot start the compiler pool with {} worker thread{}: {}", count,
+                          count == 1 ? "" : "s", cause.message()),
+      .where = "ycxx cxx", .code = "driver.worker_startup"};
+  if (cause == std::errc::resource_unavailable_try_again || cause == std::errc::not_enough_memory)
+    message.help = count > 1 ? "retry with YCXX_THREADS=1, or free host resources before retrying"
+                             : "free host resources before retrying";
+  return message;
+}
+
+std::expected<std::unique_ptr<engine::Pool>, pipeline::Message> compiler_workers() {
+  const compile::Threads config = compile::threads();
+  try {
+    return std::make_unique<engine::Pool>(config.count, config.chaos_seed);
+  } catch (const std::system_error& error) {
+    return std::unexpected(compiler_worker_failure(config.count, error.code()));
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(compiler_worker_failure(config.count, std::make_error_code(std::errc::not_enough_memory)));
+  }
+}
+
+trace::Event worker_failure_event(const pipeline::Message& message) {
+  // The engine never started. Give the driver failure its own trace entry, without a source span.
+  trace::Event event;
+  event.id = 1;
+  event.kind = "CompilerWorkers";
+  event.outcome = engine::Outcome::failed;
+  message.append_trace_error(event.errors, nullptr);
+  return event;
+}
+
 // The request through the daemon; why not, if it could not be answered there. A daemon that
 // closed the connection without an answer is started again and asked once more (§7.2).
 // A connection another thread may cut (`ycxx cxx --watch`'s browser quitting): its descriptor is
@@ -255,7 +317,8 @@ std::expected<Done, std::string> request_daemon(const std::string& root, Request
   return std::unexpected(why);
 }
 
-std::expected<compile::Done, std::string> through_daemon(const compile::Request& r, bool verbose, const OnTrace& on_trace = {},
+std::expected<compile::Done, std::string> through_daemon(const compile::Request& r, bool verbose, TraceMode mode,
+                                                         const OnTrace& on_trace = {},
                                                          const std::function<void()>& on_retry = {}, std::uint64_t* instance = nullptr,
                                                          Interrupt* cut = nullptr, std::vector<std::string>* said = nullptr) {
   const std::string root = daemon::root_for(compile::first_input(r.argv), r.cwd);
@@ -266,7 +329,7 @@ std::expected<compile::Done, std::string> through_daemon(const compile::Request&
         std::string line = std::format("ycxx: answered by daemon {} for {} at revision {} ({} restarts, {} pp regions reused)",
                                        c.welcome.daemon_pid, c.welcome.root, d.report.revision, d.report.restarts, d.report.regions_reused);
         if (said) said->push_back(std::move(line));
-        else std::println(std::cerr, "{}", line);
+        else report_verbose(line, mode);
       }, on_retry, instance, cut);
 }
 
@@ -682,10 +745,9 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
     shared.notes.push_back(std::format("ycxx: {}: traced again", why));
   };
   // The stack the daemon gives a request's thread: the compile's own recursion runs on it (#178).
-  exec::worker_thread builder;
-  exec::start_worker(builder, std::size_t{256} << 20, [&] {
+  const auto build = [&] {
     if (use != Use::off) {
-      auto d = through_daemon(r, verbose, [&](daemon::TraceBatch&& b) {
+      auto d = through_daemon(r, verbose, TraceMode::interactive, [&](daemon::TraceBatch&& b) {
         std::lock_guard g(shared.m);
         if (b.end) {
           shared.memory = b.memory;
@@ -713,10 +775,16 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       if (verbose) restart(std::format("running in-process: {}", d.error()));
       else restart("running in-process");
     }
+    auto workers = compiler_workers();
+    if (!workers) {
+      std::lock_guard g(shared.m);
+      shared.events.push_back(worker_failure_event(workers.error()));
+      shared.done = compile::startup_failure(r, workers.error());
+      shared.ended = true;
+      return;
+    }
     pp::DiskHost disk;
-    const compile::Threads t = compile::threads();
-    engine::Pool pool(t.count, t.chaos_seed);
-    pipeline::Session session(pool);
+    pipeline::Session session(**workers);
     bool stopped = false;
     const memory::Window window;  // the process's peak while it builds (#274)
     trace::Live live(true);
@@ -737,7 +805,22 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
     shared.publication = std::move(publication);
     shared.engine_end_ns = engine_end_ns;
     shared.ended = true;
-  });
+  };
+  exec::worker_thread builder;
+  const auto cannot_start_browser = [&](std::error_code cause) {
+    auto failed = compile::startup_failure(r, {.offset = std::nullopt,
+        .text = std::format("cannot start the interactive compiler thread: {}", cause.message()),
+        .where = "ycxx cxx", .code = "driver.interactive_worker_startup",
+        .help = "retry with --trace-engine=stream to collect the trace without the interactive browser"});
+    return compile::finish(failed);
+  };
+  try {
+    exec::start_worker(builder, std::size_t{256} << 20, build);
+  } catch (const std::system_error& error) {
+    return cannot_start_browser(error.code());
+  } catch (const std::bad_alloc&) {
+    return cannot_start_browser(std::make_error_code(std::errc::not_enough_memory));
+  }
 
   trace::Tree tree;
   TraceTail tail;
@@ -826,30 +909,55 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
 // daemon, so a second run shows what its warm engine reused. `--watch` builds again whenever a
 // file the build read changes.
 int cxx(std::span<const std::string_view> args) {
-  Use use = use_from_environment();
+  std::optional<pipeline::Message> daemon_warning;
+  Use use = use_from_environment(daemon_warning);
   const char* no = std::getenv("YCXX_NO_DAEMON");
-  bool forced_off = no && !falsy(no);
+  const bool no_daemon_env = no && !falsy(no);
+  bool no_daemon_option = false;
   bool verbose = false;
-  TraceMode trace_mode = trace_mode_from_environment();
+  std::optional<TraceMode> requested_trace;
+  std::optional<pipeline::Message> trace_error;
   bool watch = false;
   std::vector<std::string> argv;
+  const auto append = [&](std::string_view word) {
+    // After a fatal option error, only collect the remaining argv. A response file may block.
+    if (trace_error) argv.emplace_back(word);
+    else expand(word, argv, 0);
+  };
   for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string_view a = args[i];
     if (a == "-MF" || a == "-MT") {
       argv.emplace_back(a);
-      if (i + 1 < args.size()) expand(args[++i], argv, 0);
-    } else if (auto m = trace_mode_named(a)) trace_mode = *m;
+      if (i + 1 < args.size()) append(args[++i]);
+    } else if (auto m = trace_mode_named(a)) requested_trace = *m;
     else if (a.starts_with("--trace-engine=")) {
-      std::println(std::cerr, "ycxx: error: unknown trace mode in '{}' (stream, interactive or json)", a);
-      return 1;
+      if (!trace_error) trace_error = unknown_trace_mode(a);
     } else if (a == "--watch") watch = true;
-    else if (a == "--no-daemon") forced_off = true;
+    else if (a == "--no-daemon") no_daemon_option = true;
     else if (a == "--daemon") use = use == Use::require ? use : Use::on;
     else if (a == "--daemon=require") use = Use::require;
     else if (a == "-v") verbose = true;
-    else expand(a, argv, 0);
+    else append(a);
   }
-  if (forced_off) use = Use::off;
+  if (no_daemon_option || no_daemon_env) use = Use::off;
+  std::optional<pipeline::Message> trace_warning;
+  const TraceMode trace_mode = requested_trace ? *requested_trace : trace_mode_from_environment(trace_warning);
+  std::optional<compile::DiagnosticStyle> style;
+  const auto report = [&](const pipeline::Message& diagnostic) {
+    if (!style) style = compile::diagnostic_style(argv);
+    report_launcher(diagnostic, trace_mode, *style);
+  };
+  if (daemon_warning) {
+    if (use == Use::off) daemon_warning->notes.push_back({"this invocation runs without the daemon"});
+    else if (use == Use::require) daemon_warning->notes.push_back({"this invocation requires the daemon"});
+    else daemon_warning->notes.push_back({"using the daemon when available"});
+    report(*daemon_warning);
+  }
+  if (trace_warning) report(*trace_warning);
+  if (trace_error) {
+    report(*trace_error);
+    return 1;
+  }
   // Counting memory serves a trace (#274): without one nothing reads the counts, and every
   // allocation from here on pays only a load and a branch.
   if (trace_mode == TraceMode::off) memory::disable();
@@ -858,13 +966,23 @@ int cxx(std::span<const std::string_view> args) {
   if (auto query = compile::driver_query(argv, diagnostic_terminal))
     return query->exit_status != 0 && trace_mode == TraceMode::json ? finish_json(*query) : compile::finish(*query);
 
+  if (watch && use == Use::off) {
+    std::string help;
+    if (no_daemon_option) help = "remove '--no-daemon'";
+    if (no_daemon_env) help += help.empty() ? "unset YCXX_NO_DAEMON" : " and unset YCXX_NO_DAEMON";
+    help += help.empty() ? "pass '--daemon' or set YCXX_DAEMON to on" : ", then pass '--daemon'";
+    auto problem = launcher_problem("'--watch' needs the daemon to watch for file changes", "driver.watch_daemon",
+                                    std::move(help));
+    if (no_daemon_option) problem.notes.push_back({"'--no-daemon' disables the daemon"});
+    if (no_daemon_env) problem.notes.push_back({"YCXX_NO_DAEMON disables the daemon"});
+    if (!no_daemon_option && !no_daemon_env) problem.notes.push_back({"YCXX_DAEMON disables the daemon"});
+    report(problem);
+    return 2;
+  }
+
   compile::Request r{std::move(argv), cwd_now(), compile::environment_now(), now_seconds()};
   r.color_diagnostics = diagnostic_terminal;
   if (watch) {
-    if (use == Use::off) {
-      std::println(std::cerr, "ycxx: error: --watch needs the daemon, which watches the files (YCXX_NO_DAEMON or --no-daemon is set)");
-      return 2;
-    }
     if (trace_mode != TraceMode::off)
       r.trace = trace_mode == TraceMode::stream ? compile::Trace::events : compile::Trace::values;
     // The browser shows each build while it runs (#939).
@@ -872,7 +990,7 @@ int cxx(std::span<const std::string_view> args) {
     return watch_builds(daemon::root_for(compile::first_input(r.argv), r.cwd), trace_mode,
         [&](const WatchRun& run) -> std::expected<WatchAnswer, std::string> {
           r.build_time = now_seconds();
-          auto d = through_daemon(r, verbose, run.trace, run.retry, &run.instance, &run.cut);
+          auto d = through_daemon(r, verbose, trace_mode, run.trace, run.retry, &run.instance, &run.cut);
           if (!d) return std::unexpected(std::move(d.error()));
           WatchAnswer answer{d->report.started_at, std::nullopt, {}};
           auto publication = compile::write_outputs(*d, r);
@@ -906,7 +1024,7 @@ int cxx(std::span<const std::string_view> args) {
     return status;
   };
   if (use != Use::off) {
-    auto d = through_daemon(r, verbose, [&](daemon::TraceBatch&& b) {
+    auto d = through_daemon(r, verbose, trace_mode, [&](daemon::TraceBatch&& b) {
       if (traced) traced->batch(std::move(b));
     }, [&] {
       if (traced) traced->restart("the daemon was lost; asking a new one");
@@ -918,13 +1036,20 @@ int cxx(std::span<const std::string_view> args) {
       else std::println(std::cerr, "ycxx: error: {}", why);
       return 2;
     }
-    if (verbose) std::println(std::cerr, "ycxx: running in-process: {}", d.error());
+    if (verbose) report_verbose(std::format("ycxx: running in-process: {}", d.error()), trace_mode);
     if (traced) traced->restart("running in-process");
   }
+  auto workers = compiler_workers();
+  if (!workers) {
+    if (traced) {
+      const auto event = worker_failure_event(workers.error());
+      traced->events(std::span(&event, 1));
+    }
+    auto failed = compile::startup_failure(r, workers.error(), trace_mode == TraceMode::json);
+    return finish(failed);
+  }
   pp::DiskHost disk;
-  const compile::Threads t = compile::threads();
-  engine::Pool pool(t.count, t.chaos_seed);
-  pipeline::Session session(pool);
+  pipeline::Session session(**workers);
   bool stopped = false;
   std::optional<trace::Collector> collector;
   std::optional<memory::Window> window;  // the process's peak while it builds (#274)
@@ -947,7 +1072,7 @@ int build(std::span<const std::string_view> args) {
                                      "       ycxx build <target> [--target TRIPLE] --dry-run";
   std::string target;
   std::optional<TraceMode> requested_trace;
-  std::string invalid;
+  std::optional<pipeline::Message> invalid;
   const ast::Target* native_target = nullptr;
   bool watch = false;
   bool probe_toolchain = false;
@@ -959,25 +1084,39 @@ int build(std::span<const std::string_view> args) {
       return 0;
     }
     if (auto mode = trace_mode_named(arg)) requested_trace = *mode;
+    else if (arg.starts_with("--trace-engine=")) {
+      if (!invalid) invalid = unknown_trace_mode(arg);
+    }
     else if (arg == "--watch") watch = true;
     else if (arg == "--probe-toolchain") probe_toolchain = true;
     else if (arg == "--dry-run") dry_run = true;
     else if (project_target_option(arg)) {
       const auto resolved = project_target(args, i);
       if (resolved) native_target = *resolved;
-      else if (invalid.empty()) invalid = resolved.error();
+      else if (!invalid) invalid = launcher_problem(resolved.error(), "build.invalid_target", "see 'ycxx build --help'");
     } else if (!arg.empty() && !arg.starts_with('-') && target.empty()) target = arg;
-    else if (invalid.empty()) invalid = std::format("unexpected argument '{}'\n{}", arg, usage);
+    else if (!invalid)
+      invalid = launcher_problem(std::format("unexpected argument '{}'", arg), "build.invocation", "see 'ycxx build --help'");
   }
+  std::optional<pipeline::Message> trace_warning;
   const TraceMode mode = dry_run ? TraceMode::off
-                          : requested_trace ? *requested_trace : trace_mode_from_environment();
+                          : requested_trace ? *requested_trace : trace_mode_from_environment(trace_warning);
+  const auto report = [mode](const pipeline::Message& diagnostic) {
+    report_launcher(diagnostic, mode, {.plain = false, .colors = compile::diagnostic_terminal()});
+  };
+  if (trace_warning) report(*trace_warning);
   const auto fail = [mode](std::string_view message, int status) {
     if (mode == TraceMode::json) std::println(std::cerr, R"({{"error":{}}})", trace::json_string(message));
     else std::println(std::cerr, "ycxx: error: {}", message);
     return status;
   };
-  if (!invalid.empty()) return fail(invalid, 2);
-  if (target.empty()) return fail(std::format("a build target is required. List targets with 'ycxx show --targets'.\n{}", usage), 2);
+  if (!invalid && target.empty())
+    invalid = launcher_problem("a build target is required", "build.invocation",
+                               "list targets with 'ycxx show --targets', or see 'ycxx build --help'");
+  if (invalid) {
+    report(*invalid);
+    return 2;
+  }
   if (dry_run && (watch || probe_toolchain || requested_trace))
     return fail("--dry-run cannot be combined with --watch, --probe-toolchain or --trace-engine", 2);
 

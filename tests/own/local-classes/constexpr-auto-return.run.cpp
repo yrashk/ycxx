@@ -1,3 +1,5 @@
+// CHECKS: q-sum r-first t-x
+#include "../coverage-checks.h"
 // Local classes (#117), spec-only: a constexpr function with a deduced return type returns an object
 // of its local class; callers name the type through auto and decltype and use it in constant
 // expressions ([dcl.spec.auto], [dcl.constexpr], [class.local]).
@@ -22,13 +24,22 @@ static_assert(p.sum() == 7);
 static_assert(make_triple().z == 3);
 static_assert(sizeof(PairT) == 2 * sizeof(int));
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   PairT q{10, 20};
-  if (q.sum() != 30) return 1;
+  checks.fail_if("q-sum", (q.sum() != 30) ? true : false);
   auto r = make_pair(1, 1);
   r = q;
-  if (r.first != 10) return 2;
+  checks.fail_if("r-first", (r.first != 10) ? true : false);
   constexpr auto t = make_triple();
-  if (t.x + t.y + t.z != 6) return 3;
+  checks.fail_if("t-x", (t.x + t.y + t.z != 6) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

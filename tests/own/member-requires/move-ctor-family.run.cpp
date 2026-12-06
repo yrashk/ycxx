@@ -1,3 +1,5 @@
+// CHECKS: moves-0 moves-1 moves-1-2
+#include "../coverage-checks.h"
 // #1417 [class.copy.ctor], [special], [over.match.viable], [class.prop]: a move constructor
 // family: a constrained `= default` one and a constrained user-provided one. When neither is
 // satisfied there is still no implicit move constructor (both are user-declared), so an
@@ -20,17 +22,26 @@ struct M {
 template<class T> T&& move(T& t) { return static_cast<T&&>(t); }
 
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   M<char> a('x');
   M<char> b(move(a));
-  if (moves != 0 || copies != 0 || b.value != 'x') return 1;
+  checks.fail_if("moves-0", (moves != 0 || copies != 0 || b.value != 'x') ? true : false);
 
   M<int> c(4);
   M<int> d(move(c));
-  if (moves != 1 || copies != 0 || d.value != 4) return 2;
+  checks.fail_if("moves-1", (moves != 1 || copies != 0 || d.value != 4) ? true : false);
 
   M<long long> e(8);
   M<long long> f(move(e));   // both move constructors unsatisfied: the copy constructor binds
-  if (moves != 1 || copies != 1 || f.value != 8) return 3;
+  checks.fail_if("moves-1-2", (moves != 1 || copies != 1 || f.value != 8) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

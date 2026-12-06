@@ -1,3 +1,6 @@
+// CHECKS: s-total-2 s-total-3 s-total-23 s-total-26 s-total-negative-1 s-result i-value-5
+// CHECKS: i-value-16 l-value d b-value p-value c-v
+#include "../coverage-checks.h"
 // #1178, [over.match.oper], [basic.lookup.argdep]: compound assignments whose operands have
 // different types. The friend is found through either operand, also for an arithmetic left one.
 // EXIT: 0
@@ -31,38 +34,49 @@ struct Conv {
 };
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<13>;
+
+static int exercise(Coverage& checks) {
     lib::Sum s;
     s += 2;
-    if (s.total != 2) return 1;
+    checks.fail_if("s-total-2", (s.total != 2) ? true : false);
     s += 1.0;
-    if (s.total != 3.5) return 2;
+    checks.fail_if("s-total-3", (s.total != 3.5) ? true : false);
     s += lib::Meters{2};
-    if (s.total != 23.5) return 3;
+    checks.fail_if("s-total-23", (s.total != 23.5) ? true : false);
     s += lib::Feet{1};
-    if (s.total != 26.5) return 4;
+    checks.fail_if("s-total-26", (s.total != 26.5) ? true : false);
     s -= 'x';
-    if (s.total != -1) return 5;
-    if ((s <<= "ok")[1] != 'k') return 6;
+    checks.fail_if("s-total-negative-1", (s.total != -1) ? true : false);
+    checks.fail_if("s-result", ((s <<= "ok")[1] != 'k') ? true : false);
     static_assert(__is_same(decltype(s -= 'x'), void));
 
     int i = 1;
-    if (&(i += lib::Delta{4}) != &i || i != 5) return 7;
+    checks.fail_if("i-value-5", (&(i += lib::Delta{4}) != &i || i != 5) ? true : false);
     (i += lib::Delta{1}) += 10;
-    if (i != 16) return 8;
+    checks.fail_if("i-value-16", (i != 16) ? true : false);
     long l = 10;
-    if ((l -= lib::Delta{3}) != 7 || l != 7) return 9;
+    checks.fail_if("l-value", ((l -= lib::Delta{3}) != 7 || l != 7) ? true : false);
     double d = 1.5;
-    if ((d *= lib::Delta{2}) != 3.0) return 10;
+    checks.fail_if("d", ((d *= lib::Delta{2}) != 3.0) ? true : false);
     bool b = true;
-    if ((b &= lib::Delta{0}) || b) return 11;
+    checks.fail_if("b-value", ((b &= lib::Delta{0}) || b) ? true : false);
     int arr[3] = {1, 2, 3};
     int* p = arr;
     p >>= lib::Delta{2};
-    if (*p != 3) return 12;
+    checks.fail_if("p-value", (*p != 3) ? true : false);
 
     lib::Conv c;
     c |= 5;
     c |= lib::From(8);
-    return c.v == 13 ? 0 : 13;
+    const int final_status = c.v == 13 ? 0 : 13;
+    checks.check("c-v", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

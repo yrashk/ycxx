@@ -1,3 +1,5 @@
+// CHECKS: a-result w-result
+#include "../coverage-checks.h"
 // [over.match.oper]/3.4, /8: `x < y`, `x <= y`, `x > y` and `x >= y` use `operator<=>` when no
 // operator of their own is viable, as `(x <=> y) @ 0`, or with the operands reversed, as
 // `0 @ (y <=> x)`.
@@ -31,10 +33,19 @@ template<class A> constexpr bool same<A, A> = true;
 static_assert(same<decltype(V{1} < V{2}), bool>);
 static_assert(same<decltype(2 < W{1}), bool>);
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
     V a{1}, b{2};
     W w{5};
-    if (!(a < b) || b < a || !(a <= a) || a > b || !(b >= a)) return 1;
-    if (!(w < 6) || !(4 < w) || w > 5 || 5 > w) return 2;
+    checks.fail_if("a-result", (!(a < b) || b < a || !(a <= a) || a > b || !(b >= a)) ? true : false);
+    checks.fail_if("w-result", (!(w < 6) || !(4 < w) || w > 5 || 5 > w) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

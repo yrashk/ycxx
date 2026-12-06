@@ -1,3 +1,5 @@
+// CHECKS: written-value inherited-value
+#include "../coverage-checks.h"
 // [namespace.udecl] A derived constructor hides the corresponding inherited constructor.
 struct Base {
     int value;
@@ -10,8 +12,19 @@ struct Derived : Base {
     explicit Derived(int n) : Base(n + 9) {}
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
     Derived written(1);
     Derived inherited(2.5);
-    return written.value == 10 && inherited.value == 30 ? 0 : 1;
+    checks.check("written-value", bool(written.value == 10));
+    checks.check("inherited-value", bool(inherited.value == 30));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

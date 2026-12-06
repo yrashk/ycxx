@@ -1,3 +1,5 @@
+// CHECKS: i-value-7 i-value-c i-value-r i-value-5 e p-value f-value
+#include "../coverage-checks.h"
 // #1178, [over.match.oper]/3, [over.built]: which built-in or friend operator an unscoped member
 // enumeration's operand selects.
 // EXIT: 0
@@ -21,7 +23,9 @@ struct C {
     friend constexpr char operator*(E, E) { return 'b'; }
 };
 
-constexpr int check() {
+using Coverage = ycxx_test::Checks<7>;
+
+constexpr int check(Coverage* checks = nullptr) {
     static_assert(__is_same(decltype(~C::a), char) && ~C::a == 'e');
     static_assert(!__is_same(decltype(~C::x), char) && ~C::x != 'c');
     static_assert(~C(C::a) == 'c');
@@ -29,18 +33,25 @@ constexpr int check() {
     static_assert(!__is_same(decltype(+C::x), char) && +C::y == 2);
     static_assert(__is_same(decltype(!C::x), bool) && __is_same(decltype(!C::a), bool));
     int i = 5;
-    if ((i += C::y) != 7 || i != 7) return 1;   // built-in
-    if ((i += C(C::y)) != 'c' || i != 7) return 2;
-    if ((i -= C::b) != 'r' || i != 7) return 3;
-    if ((i -= C::y) != 5) return 4;             // built-in
+    if (Coverage::fail_if(checks, "i-value-7", bool((i += C::y) != 7 || i != 7)) && !checks) return 1;   // built-in
+    if (Coverage::fail_if(checks, "i-value-c", bool((i += C(C::y)) != 'c' || i != 7)) && !checks) return 2;
+    if (Coverage::fail_if(checks, "i-value-r", bool((i -= C::b) != 'r' || i != 7)) && !checks) return 3;
+    if (Coverage::fail_if(checks, "i-value-5", bool((i -= C::y) != 5)) && !checks) return 4;             // built-in
     C::E e = C::a;
-    if ((e |= 4u) != 'u' || (e |= C::b) != 'u') return 5;
+    if (Coverage::fail_if(checks, "e", bool((e |= 4u) != 'u' || (e |= C::b) != 'u')) && !checks) return 5;
     // Binary friends do not affect the unary operators.
     C::E* p = &e;
-    if (*p != C::a) return 6;
+    if (Coverage::fail_if(checks, "p-value", bool(*p != C::a)) && !checks) return 6;
     C::F f = C::x;
-    return *&f == C::x ? 0 : 7;
+    const int final_status = *&f == C::x ? 0 : 7;
+    Coverage::fail_if(checks, "f-value", final_status != 0);
+    return final_status;
 }
 static_assert(check() == 0);
 
-int main() { return check(); }
+int main() {
+  Coverage checks;
+  const int status = check(&checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
+}

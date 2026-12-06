@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: noop-initial-state noop-resume-and-destroy erased-handle-identity noop-promise-address null-and-address-conversion
 // std::noop_coroutine() and the null and erased handles of libycxx's <coroutine>, compiled by the
 // compiler under test: resuming or destroying the no-op coroutine calls its frame's functions,
 // which do nothing, and it is never done ([coroutine.noop], [coroutine.handle], #318).

@@ -12,7 +12,7 @@ filed against the subclause (`cwg-issues.tsv`): an open one is often the cause, 
 can mean the example or the compiler predates the resolution. Triage notes go in the issue
 that fixes the test or the compiler, not here.
 
-166 tests; both oracles disagree on 73.
+164 tests; both oracles disagree on 71.
 
 | test | draft | Clang 23 | GCC 16 | CWG issues on the subclause |
 |---|---|---|---|---|
@@ -55,7 +55,6 @@ that fixes the test or the compiler, not here.
 | [expr.reflect-1](expr/expr.reflect-1.reject.cpp) | reject | no error at line 7, 8, 10, 11; error at unannotated line 1 — 1: 'meta' file not found | error at unannotated line 13 — 7: expected ';' before 'true'; 8: expected ';' before 'true' | 3 resolved |
 | [expr.reflect-2](expr/expr.reflect-2.reject.cpp) | reject | no error at line 4; error at unannotated line 1 — 1: 'meta' file not found | agrees | 3 resolved |
 | [expr.reflect-4](expr/expr.reflect-4.reject.cpp) | reject | no error at line 8; error at unannotated line 1 — 1: 'meta' file not found | agrees | 3 resolved |
-| [expr.mptr.oper-1](expr/expr.mptr.oper-1.accept.cpp) | accept | rejects: error at unannotated line 1 — 1: expected ')'; 1: a type specifier is required for all declarations | rejects: error at unannotated line 1 — 1: expected ')' before '-&gt;*' token | open: [1124](https://wg21.link/cwg1124), [2593](https://wg21.link/cwg2593); 3 resolved |
 | [expr.const.core-2](expr/expr.const.core-2.reject.cpp) | reject | accepts | agrees | open: [3195](https://wg21.link/cwg3195), [3215](https://wg21.link/cwg3215) |
 | [expr.const.core-4](expr/expr.const.core-4.reject.cpp) | reject | no error at line 16 — 4: constexpr variable 'b1' must be initialized by a constant expression; 5: constexpr variable 'b2' must be initialized by a constant expression | no error at line 4, 5, 16 — 8: '(((const char*)(&amp;*(const char (*)[5])("xfoo"[1]))) == ((const char*)"foo\000y"))' is not a constant expression | open: [3195](https://wg21.link/cwg3195), [3215](https://wg21.link/cwg3215) |
 | [expr.const.core-5](expr/expr.const.core-5.reject.cpp) | reject | agrees | no error at line 8, 25; error at unannotated line 3, 22 — 3: the value of 'x' is not usable in a constant expression; 11: 'k' is not a constant expression | open: [3195](https://wg21.link/cwg3195), [3215](https://wg21.link/cwg3215) |
@@ -111,7 +110,6 @@ that fixes the test or the compiler, not here.
 | [module.private.frag-1](module/module.private.frag-1.reject.cpp) | reject | agrees | no error at line 2, 4; error at unannotated line 1, 12 — 1: 'module' does not name a type; 12: 'module' does not name a type |  |
 | [module.reach-1](module/module.reach-1.reject.cpp) | reject | no error at line 10; error at unannotated line 1 — 1: 'meta' file not found | agrees |  |
 | [class.pre-1](class/class.pre-1.accept.cpp) | accept | agrees | rejects: error at unannotated line 9 — 9: explicit specialization of 'template&lt;class&gt; struct N::A' outside its namespace must use a nested-name-specifier [-fpermissive] | 1 resolved |
-| [class.dtor-2](class/class.dtor-2.accept.cpp) | accept | rejects: error at unannotated line 3 — 3: 'operator new' is missing exception specification 'noexcept' | rejects: error at unannotated line 3 — 3: redefinition of 'void* operator new(std::size_t, void*)' | open: [1977](https://wg21.link/cwg1977), [2158](https://wg21.link/cwg2158), [2839](https://wg21.link/cwg2839), [3022](https://wg21.link/cwg3022), [3041](https://wg21.link/cwg3041), [3189](https://wg21.link/cwg3189) (+2); 21 resolved |
 | [class.union.anon-3](class/class.union.anon-3.reject.cpp) | reject | agrees | no error at line 8; error at unannotated line 1 — 1: multiple fields in union 'U' initialized | open: [2767](https://wg21.link/cwg2767), [2773](https://wg21.link/cwg2773); 2 resolved |
 | [class.virtual-5](class/class.virtual-5.reject.cpp) | reject | agrees | accepts | open: [2119](https://wg21.link/cwg2119), [2554](https://wg21.link/cwg2554); 7 resolved |
 | [class.virtual-9](class/class.virtual-9.accept.cpp) | accept | rejects: error at unannotated line 1, 4, 9 — 1: expected class name; 4: expected class name | rejects: error at unannotated line 1, 4, 9 — 1: expected class-name before '{' token; 4: expected class-name before '{' token | open: [2119](https://wg21.link/cwg2119), [2554](https://wg21.link/cwg2554); 7 resolved |

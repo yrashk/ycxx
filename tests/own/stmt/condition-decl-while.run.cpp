@@ -1,3 +1,6 @@
+// CHECKS: sum iterations live-1 constructed-destroyed seen constructed-4 destroyed-4 max-live
+// CHECKS: visited constructed-4-2 destroyed-4-2 live-0
+#include "../coverage-checks.h"
 // #337 (ι): a declaration in a while condition is initialized on every iteration and destroyed
 // at the end of each iteration, before the next test ([stmt.while]/2, [stmt.pre]/5); break and
 // continue destroy it too.
@@ -27,27 +30,29 @@ struct Token {
 int source = 3;
 int take() { return source--; }
 
-int main() {
+using Coverage = ycxx_test::Checks<12>;
+
+static int exercise(Coverage& checks) {
   int sum = 0;
   int iterations = 0;
   while (int n = next()) {
     sum += n;
     ++iterations;
   }
-  if (sum != 15) return 1;
-  if (iterations != 5) return 2;
+  checks.fail_if("sum", (sum != 15) ? true : false);
+  checks.fail_if("iterations", (iterations != 5) ? true : false);
 
   int seen = 0;
   while (Token t = Token(take())) {
-    if (live != 1) return 3;
-    if (constructed != destroyed + 1) return 4;
+    checks.fail_if("live-1", (live != 1) ? true : false);
+    checks.fail_if("constructed-destroyed", (constructed != destroyed + 1) ? true : false);
     seen += t.v;
   }
   // Three true tokens and the final false one were created; each was destroyed.
-  if (seen != 6) return 5;
-  if (constructed != 4) return 6;
-  if (destroyed != 4) return 7;
-  if (max_live != 1) return 8;
+  checks.fail_if("seen", (seen != 6) ? true : false);
+  checks.fail_if("constructed-4", (constructed != 4) ? true : false);
+  checks.fail_if("destroyed-4", (destroyed != 4) ? true : false);
+  checks.fail_if("max-live", (max_live != 1) ? true : false);
 
   source = 5;
   constructed = destroyed = 0;
@@ -57,9 +62,16 @@ int main() {
     if (t.v == 2) break;
     ++visited;
   }
-  if (visited != 2) return 9;
-  if (constructed != 4) return 10;
-  if (destroyed != 4) return 11;
-  if (live != 0) return 12;
+  checks.fail_if("visited", (visited != 2) ? true : false);
+  checks.fail_if("constructed-4-2", (constructed != 4) ? true : false);
+  checks.fail_if("destroyed-4-2", (destroyed != 4) ? true : false);
+  checks.fail_if("live-0", (live != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

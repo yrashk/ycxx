@@ -117,10 +117,37 @@ void describe_lexical_diagnostic(Message& m, lex::LexDiag kind) {
     m.code = "lex.multichar";
     m.clause = "lex.ccon";
     m.help = "use a string literal for text, or spell out the integer value if that is what you intend";
+  } else if (kind == lex::LexDiag::float_out_of_range) {
+    m.code = "literal.float_overflow";
+    m.clause = "lex.fcon";
+    m.help = "use a smaller magnitude or choose a literal type with a wider range on this target";
+  } else if (kind == lex::LexDiag::cond_float_out_of_range) {
+    m.code = "pp.float_operand_overflow";
+    m.help = "use an integer expression in this directive";
   } else if (kind == lex::LexDiag::too_few_arguments || kind == lex::LexDiag::too_many_arguments) {
     m.code = "pp.macro_arity";
     m.clause = "cpp.replace.general";
   }
+}
+
+std::string display_diagnostic_text(std::string_view text) {
+  std::string result;
+  while (!text.empty()) {
+    const auto character = lex::unicode::decode_utf8(text);
+    if (!character) {
+      std::format_to(std::back_inserter(result), "\\x{:02x}", static_cast<unsigned char>(text.front()));
+      text.remove_prefix(1);
+      continue;
+    }
+    const auto c = character->c;
+    if (c < 32 || (c >= 127 && c < 160) || c == 0x061c || (c >= 0x200e && c <= 0x200f) ||
+        (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
+      std::format_to(std::back_inserter(result), "\\u{{{:x}}}", static_cast<std::uint32_t>(c));
+    else
+      result += text.substr(0, character->length);
+    text.remove_prefix(character->length);
+  }
+  return result;
 }
 
 void render_diagnostic(std::string& out, const Message& m, std::string_view fallback,
@@ -138,7 +165,8 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
     const auto& note = m.notes[i];
     if (note.source) {
       const auto& src = *note.source;
-      std::format_to(std::back_inserter(out), "{}:{}:{}: ", src.file, src.first.line, src.first.column);
+      std::format_to(std::back_inserter(out), "{}:{}:{}: ", display_diagnostic_text(src.file), src.first.line,
+                     src.first.column);
     }
     std::format_to(std::back_inserter(out), "{}note{}: {}\n", related, reset(), note.text);
     if (!note.source) continue;
@@ -155,7 +183,7 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
   if (m.insertion) {
     const auto& edit = *m.insertion;
     std::format_to(std::back_inserter(out), "{}help{}: insert '{}' at {}:{}:{}\n",
-                   help, reset(), edit.text, edit.file, edit.at.line, edit.at.column);
+                   help, reset(), edit.text, display_diagnostic_text(edit.file), edit.at.line, edit.at.column);
   }
   if (!m.clause.empty())
     std::format_to(std::back_inserter(out), "see: C++ working draft [{}] (https://eel.is/c++draft/{})\n", m.clause, m.clause);

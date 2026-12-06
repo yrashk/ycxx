@@ -1,3 +1,5 @@
+// CHECKS: live-2 live-2-2 live-0 live-2-3 live-0-2 live
+#include "../coverage-checks.h"
 // #2146: a variant member can have a nontrivial copy constructor and assignment
 // ([class.union.general]). The union's own copy operations are then deleted
 // ([class.copy.ctor]/10, [class.copy.assign]/7), so its owner copies the active member itself.
@@ -45,26 +47,37 @@ union Named {
   ~Named() {}
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   int live = 0;
   {
     Node a;
     new (&a.value) Text(&live);
     a.engaged = true;
     Node b(a);
-    if (live != 2 || b.value.count != &live) return 1;
+    checks.fail_if("live-2", (live != 2 || b.value.count != &live) ? true : false);
     Node empty;
     Node copy(empty);
-    if (live != 2 || copy.engaged) return 2;
+    checks.fail_if("live-2-2", (live != 2 || copy.engaged) ? true : false);
   }
-  if (live != 0) return 3;
+  checks.fail_if("live-0", (live != 0) ? true : false);
   {
     Box<Text> a(&live);
     Box<Text> b(a);
-    if (live != 2) return 4;
+    checks.fail_if("live-2-3", (live != 2) ? true : false);
   }
-  if (live != 0) return 5;
+  checks.fail_if("live-0-2", (live != 0) ? true : false);
   Named n(&live);
   n.value.~Text();
-  return live;
+  const int final_status = live;
+  checks.check("live", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

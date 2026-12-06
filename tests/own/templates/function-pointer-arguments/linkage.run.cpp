@@ -1,3 +1,5 @@
+// CHECKS: arithmetic-dispatch arithmetic-dispatch-nonnull dispatch-c
+#include "../../coverage-checks.h"
 namespace arithmetic {
 int twice(int value) {
     return value * 2;
@@ -22,12 +24,18 @@ int dispatch_c(int value) {
     return Implementation(value);
 }
 
-int main() {
-    if (arithmetic::dispatch<arithmetic::twice>(3) != 6)
-        return 1;
-    if (arithmetic::dispatch<nullptr>(3) != -1)
-        return 2;
-    if (dispatch_c<&target>(3) != 8)
-        return 3;
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+    checks.fail_if("arithmetic-dispatch", (arithmetic::dispatch<arithmetic::twice>(3) != 6) ? true : false);
+    checks.fail_if("arithmetic-dispatch-nonnull", (arithmetic::dispatch<nullptr>(3) != -1) ? true : false);
+    checks.fail_if("dispatch-c", (dispatch_c<&target>(3) != 8) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: initial-peer-state repeated-peer-resumption*3 peer-completion peer-destruction promise-recovery erased-handle-destruction
 // libycxx's std::coroutine_handle, compiled by the compiler under test, drives coroutine frames
 // that the oracle Clang laid out (handle-peer-frames.cpp): done(), resume(), destroy(),
 // promise() and from_promise() read the frame header both compilers share

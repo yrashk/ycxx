@@ -1,3 +1,5 @@
+// CHECKS: a-sum get b g-peek a-t
+#include "../coverage-checks.h"
 // #119: where private members may be named ([class.access]/1–2, [class.friend]): in member
 // functions, inline or defined outside the class, static member functions, default member
 // initializers and static data members' initializers, a friend function declared before its
@@ -29,13 +31,22 @@ public:
   int g(A& a) { return a.x + A::k; }
 };
 int G::peek(A& a) { return a.y; }
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   A a = A::make(5);
-  if (a.sum() != 14) return 1;
-  if (get(a) != 5) return 2;
-  if (B().g(a) != 8) return 3;
+  checks.fail_if("a-sum", (a.sum() != 14) ? true : false);
+  checks.fail_if("get", (get(a) != 5) ? true : false);
+  checks.fail_if("b", (B().g(a) != 8) ? true : false);
   G g;
-  if (g.peek(a) != 4) return 4;
-  if (A::t != 5) return 5;
+  checks.fail_if("g-peek", (g.peek(a) != 4) ? true : false);
+  checks.fail_if("a-t", (A::t != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,7 @@
+// CHECKS: static-cast-d-static-cast static-cast-d-static-cast-2 static-cast-m from-pointer
+// CHECKS: from-pointer-null r-value outer-last static-cast-b category static-cast-static-cast
+// CHECKS: private-derived-check
+#include "../coverage-checks.h"
 // [expr.static.cast], [conv.ptr], [class.access.base] (#199).
 struct Prefix { int tag; };
 struct Base { int value; };
@@ -25,25 +29,34 @@ public:
   }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<11>;
+
+static int exercise(Coverage& checks) {
   Outer outer{};
   Derived* d = &outer;
   Middle* m = d;
   Base* b = m;
-  if (static_cast<void*>(d) == static_cast<void*>(&outer)) return 1;
-  if (static_cast<void*>(d) == static_cast<void*>(m)) return 2;
-  if (static_cast<void*>(m) == static_cast<void*>(b)) return 3;
-  if (from_pointer(b) != d || calls != 1) return 4;
-  if (from_pointer(nullptr) != nullptr || calls != 2) return 5;
+  checks.fail_if("static-cast-d-static-cast", (static_cast<void*>(d) == static_cast<void*>(&outer)) ? true : false);
+  checks.fail_if("static-cast-d-static-cast-2", (static_cast<void*>(d) == static_cast<void*>(m)) ? true : false);
+  checks.fail_if("static-cast-m", (static_cast<void*>(m) == static_cast<void*>(b)) ? true : false);
+  checks.fail_if("from-pointer", (from_pointer(b) != d || calls != 1) ? true : false);
+  checks.fail_if("from-pointer-null", (from_pointer(nullptr) != nullptr || calls != 2) ? true : false);
   Derived& r = from_reference(*b);
-  if (&r != d || calls != 3) return 6;
+  checks.fail_if("r-value", (&r != d || calls != 3) ? true : false);
   r.last = 23;
   r.value = 19;
-  if (outer.last != 23 || b->value != 19) return 7;
-  if (static_cast<const volatile Derived*>(b) != d) return 8;
-  if (category(static_cast<Derived&>(*b)) != 1 || category(static_cast<const volatile Derived&>(*b)) != 3) return 9;
-  if (static_cast<Derived*>(static_cast<Middle*>(b)) != d) return 10;
+  checks.fail_if("outer-last", (outer.last != 23 || b->value != 19) ? true : false);
+  checks.fail_if("static-cast-b", (static_cast<const volatile Derived*>(b) != d) ? true : false);
+  checks.fail_if("category", (category(static_cast<Derived&>(*b)) != 1 || category(static_cast<const volatile Derived&>(*b)) != 3) ? true : false);
+  checks.fail_if("static-cast-static-cast", (static_cast<Derived*>(static_cast<Middle*>(b)) != d) ? true : false);
   PrivateDerived private_derived{};
-  if (!PrivateDerived::check(private_derived)) return 11;
+  checks.fail_if("private-derived-check", (!PrivateDerived::check(private_derived)) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

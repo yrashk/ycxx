@@ -140,6 +140,21 @@ def check_watch(scope, watch):
     assert action_keys(events, 'RuleWorker') == ['core'], events
     check_program(executable, 23)
 
+    fixed = (scope / 'build.ycxx').read_text(encoding='utf-8')
+    previous = executable.read_bytes()
+    replace_source(scope, 'build.ycxx', fixed.replace('    deps = ["core"]',
+                                                     '    deps = ["core"]\n    deps = []'))
+    summary, events, _ = watch.build('duplicate field in edited build definition', succeeds=False)
+    [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+    [diagnostic] = summary['diagnostics']
+    assert event['errors'] == diagnostic and event['outcome'] == 'failed', event
+    assert ("error: duplicate field 'deps'" in diagnostic and 'note: first assignment' in diagnostic
+            and 'deps = []' in diagnostic and 'deps = ["core"]' in diagnostic), diagnostic
+    assert executable.read_bytes() == previous, 'malformed manifest replaced the previous executable'
+    replace_source(scope, 'build.ycxx', fixed)
+    watch.build('recover after repairing the build definition')
+    check_program(executable, 23)
+
     replace_source(scope, 'modules/extra.cc', 'int extra() { return 42; }\n')
     summary, events, _ = watch.build('new match in an initially empty glob')
     assert summary['actions_executed'] == 0, summary

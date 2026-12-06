@@ -1,3 +1,5 @@
+// CHECKS: address-from-declaration bound target
+#include "../coverage-checks.h"
 // #367, spec-only ([dcl.init.ref], [expr.const.init], [basic.start]).
 // EXIT: 0
 namespace {
@@ -11,8 +13,19 @@ int target = 47;
 int& bound = target;
 }
 
-int main() {
-    if (address_from_declaration() != &target || bound != 47) return 1;
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+    checks.fail_if("address-from-declaration", bool(address_from_declaration() != &target || bound != 47));
     *address_from_declaration() = 49;
-    return bound == 49 && target == 49 ? 0 : 2;
+    checks.check("bound", bool(bound == 49));
+    checks.check("target", bool(target == 49));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
