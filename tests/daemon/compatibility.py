@@ -2180,6 +2180,50 @@ int main() {
             subprocess.run([scope / 'alignment-calls'], cwd=scope, check=True, timeout=20)
 
 
+def coroutine_aggregate_promise(world, gxx):
+    """[dcl.fct.def.coroutine]/5 default-initializes an aggregate promise, so its member keeps its
+    default member initializer; GCC 16 and Clang 23 initialize it from the coroutine's arguments,
+    and -fcompat=gcc|clang follow them (coroutine-aggregate-promise, #318). Per mode, cold and
+    resident, the program's exit status is the member's value."""
+    scope = world.scope
+    (scope / 'aggregate-promise-run.cpp').write_text('''\
+#include <coroutine>
+struct T {
+  struct promise_type {
+    int value = 7;
+    T get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+T counter(int n) { co_return; }
+int main() {
+  T t = counter(3);
+  int value = t.h.promise().value;
+  t.h.destroy();
+  return value;
+}
+''')
+    # <coroutine> refers to libycxx's linkage marker, which GCC builds from its source.
+    libycxx = Path(__file__).resolve().parents[2] / 'deps' / 'libycxx'
+    marker = libycxx / 'src' / 'runtime' / 'linkage' / 'static.cpp'
+    subprocess.run([gxx, '-std=c++26', '-isystem', str(libycxx / 'include'), '-c', str(marker),
+                    '-o', 'aggregate-promise-runtime.o'], cwd=scope, check=True, capture_output=True, timeout=40)
+    for mode in MODES:
+        command = ['-fcompat=' + mode, '-c', 'aggregate-promise-run.cpp', '-o', 'aggregate-promise-run.o']
+        for env in (world.cold, world.daemon):
+            result = world.cxx(command, scope, env, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            linked = subprocess.run([gxx, 'aggregate-promise-run.o', 'aggregate-promise-runtime.o',
+                                     '-o', 'aggregate-promise-run'], cwd=scope, capture_output=True, timeout=40)
+            assert linked.returncode == 0, (mode, linked.stderr)
+            ran = subprocess.run([scope / 'aggregate-promise-run'], cwd=scope, capture_output=True, timeout=20)
+            assert ran.returncode == (7 if mode == 'spec' else 3), (mode, env is world.daemon, ran.returncode)
+
+
 def mixed_constraints(world, gxx):
     scope = world.scope
     definitions = '\n'.join(fn + ' { return 1; }' for fn in CONSTRAINED_FUNCTIONS)
@@ -2363,9 +2407,18 @@ def empty_union(world, gxx):
     fixtures = Path(__file__).with_name('empty_union')
     for case in nested_cases:
         shutil.copyfile(fixtures / case, scope / case)
+    named_default = 'named-trivial-default.run.cpp'
+    union_tests = Path(__file__).resolve().parents[1] / 'own' / 'unions'
+    shutil.copyfile(union_tests / named_default, scope / named_default)
     for mode in MODES:
         flags = ['-fcompat=' + mode] + (['-DGCC_MODE'] if mode == 'gcc' else [])
         for target in (LINUX, DARWIN):
+            command = [target, *flags, '-fsyntax-only', named_default]
+            cold = world.cxx(command, scope, world.cold, timeout=30)
+            warm = world.cxx(command, scope, world.daemon, timeout=30)
+            assert cold == warm and warm[0] == (mode != 'spec'), (mode, target, cold, warm)
+            if mode != 'spec':
+                assert warm[2].count(b'calls a deleted constructor') == 2, (mode, target, warm)
             compile_args = [target, *flags, '-c', 'empty-union.cpp', '-o', 'empty-union.o']
             reject_args = [target, *flags, '-DEXPLICIT', '-fsyntax-only', 'empty-union.cpp']
             for env in (world.cold, world.daemon):
@@ -5815,6 +5868,7 @@ def array_and_record_size_limits(world):
 def abi_layout_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     mixed_class_alignment(world, gxx)
+    coroutine_aggregate_promise(world, gxx)
     mixed_tail_padding(world, gxx)
     # PARITY: by design: it compares x86-64 Linux ELF objects with the oracles' and runs them.
     if NATIVE_LINUX:
@@ -5841,6 +5895,7 @@ def abi_mode_tests(world, gxx):
     mixed_darwin_class_calls(world, gxx)
     mixed_template_moves(world, gxx)
     mixed_class_alignment(world, gxx)
+    coroutine_aggregate_promise(world, gxx)
     mixed_tail_padding(world, gxx)
     # PARITY: by design: it compares x86-64 Linux ELF objects with the oracles' and runs them.
     if NATIVE_LINUX:

@@ -97,6 +97,9 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
   f.declared_return = declared_return_;
   f.return_deduced = return_deduced_;
   f.return_seen = return_seen_;
+  f.coroutine = std::exchange(coroutine_, std::nullopt);
+  f.first_return = std::exchange(first_return_, std::nullopt);
+  f.handler_depth = std::exchange(handler_depth, 0);
   f.no_return_deduction = std::exchange(no_return_deduction, 0);
   f.loop_depth = std::exchange(loop_depth, 0);
   set_return_type(types().rec(spec_type).inner);
@@ -311,6 +314,27 @@ auto Sema::dependent_member_set(const Ex& callee) -> bool {
   return std::ranges::any_of(bound.cands, [&](const MemberDeclRec* c) { return types().is_dependent(c->type); });
 }
 
+auto Sema::current_instantiation_static_callee(const Ex& callee) -> std::optional<QualType> {
+  if (!in_pattern() || !callee.ok()) return std::nullopt;
+  EntityId owner = EntityId::none;
+  if (is_bound_member(callee)) {
+    const auto bound = bound_.find(std::to_underlying(callee.id));
+    if (bound == bound_.end() || bound->second.cands.empty() ||
+        !std::ranges::all_of(bound->second.cands, &MemberDeclRec::is_static))
+      return std::nullopt;
+    owner = bound->second.cls;
+  } else if (const auto ref = as<ast::DeclRef>(callee);
+             ref && w_->entities.rec(ref->entity).kind == EntityKind::function) {
+    owner = w_->entities.rec(ref->entity).scope;
+  }
+  if (owner == EntityId::none) return std::nullopt;
+  const EntityKind kind = w_->entities.rec(owner).kind;
+  if (kind != EntityKind::class_ && kind != EntityKind::class_template) return std::nullopt;
+  const QualType cls = types().class_type(owner);
+  if (!types().is_dependent(cls)) return std::nullopt;
+  return types().canonical(cls);
+}
+
 auto Sema::outer_block_here() -> OuterBlock {
   OuterBlock b;
   b.function = local_scope();
@@ -416,7 +440,8 @@ auto Sema::outer_block_expr(const OuterBlock& b, NameId name, u32 begin, u32 end
       diag(begin, Diag::expected_expression);
       return Ex{NodeId::none, begin, end};
     case OuterBlock::Name::Kind::using_:
-      return decls_expr(std::vector<ast::DeclSema>(n.decls), true, name, begin, end, callee, true);
+      return decls_expr(std::vector<ast::DeclSema>(n.decls), true, name, begin, end, callee,
+                        ExprLookup::unqualified_namespace);
     case OuterBlock::Name::Kind::enumerator:
       if (auto r = find_enumerator(n.ns, name, begin, end)) return *r;
       continue;
@@ -738,7 +763,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       td.kind = ast::DeclKind::function;
       td.constraints = w_->entities.rec(c->entity).lambda_constraints;
       td.template_params = ins().intern_seq(std::span<const ast::TemplateParamSema>(c->head));
-      Templates t = templates();
+      Templates t = templates_for_use(callee.begin);
       auto targs = t.deduce_call(td, shapes, explicit_args);
       if (!targs) {
         rejected(&evidence, c->entity, Diag::candidate_deduction, ConstId::none, c->name);
@@ -2149,7 +2174,8 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
     std::vector<ast::DeclSema> used;
     for (const BlockUsing& u : block_usings_)
       if (u.depth == d && u.name == name) used.insert(used.end(), u.decls.begin(), u.decls.end());
-    if (!used.empty()) return decls_expr(std::move(used), true, name, begin, end, callee, true);
+    if (!used.empty()) return decls_expr(std::move(used), true, name, begin, end, callee,
+                                         ExprLookup::unqualified_namespace);
     // Enumerators a `using enum` brought into this block scope ([enum.udecl]) coexist with tags.
     for (auto u = using_enums_.rbegin(); u != using_enums_.rend(); ++u)
       if (u->first == d)
@@ -2245,9 +2271,14 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
     if (immediate_default_call && ambiguous_namespace_call(found, name, begin))
       return {NodeId::none, begin, end};
   }
-  return decls_expr(std::move(found), any, name, begin, end, callee, true);
+  return decls_expr(std::move(found), any, name, begin, end, callee, ExprLookup::unqualified_namespace);
 }
 
+// GNU `__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`: the
+// operands are of any integral type or unscoped enumeration, the result a pointer to a writable
+// integer other than `bool`. The exact result is computed in a 128-bit type, unsigned when both
+// operands are, which holds the exact sum, difference or product of two operands up to 64 bits;
+// the call stores it converted and returns whether that changed its value.
 auto Sema::builtin_overflow_call(ast::BuiltinOp op, std::span<const Ex> args, u32 begin, u32 end) -> Ex {
   const Ex invalid{NodeId::none, begin, end};
   if (!builtin_arity(3, args.size(), begin) ||
@@ -2256,37 +2287,44 @@ auto Sema::builtin_overflow_call(ast::BuiltinOp op, std::span<const Ex> args, u3
   const QualType result = builtin(Builtin::bool_);
   if (any_dependent(args)) return dependent_node(args, begin, end, result);
 
-  const auto standard_unsigned = [&](QualType type) {
+  // The integral type an operand or result object is represented as, when it is up to 64 bits.
+  const auto integral = [&](QualType type, bool enumeration) -> std::optional<Builtin> {
+    type = types().canonical(Types::unqualified(type));
+    if (enumeration && types().is_enum(type)) {
+      const EntityId e = types().enum_of(type);
+      const EnumRec* record = classes().find_enum(e);
+      const auto underlying = enum_underlying(e);
+      if (!record || record->scoped || !underlying) return std::nullopt;
+      type = *underlying;
+    }
     const auto kind = types().builtin_of(type);
-    return kind && ast::is_standard_unsigned(*kind) && ast::width_of(w_->target, *kind) <= 64;
+    if (!kind || !ast::is_integral(*kind) || ast::width_of(w_->target, *kind) > 64) return std::nullopt;
+    return kind;
   };
-  const QualType integer = builtin(w_->target.intmax_type);
-  std::array params{integer, integer, types().pointer(integer)};
-  const bool unsigned_call = standard_unsigned(args[0].type());
-  if (unsigned_call) {
-    if (!standard_unsigned(args[1].type())) {
-      diag(args[1].begin, Diag::builtin_overflow_unsigned_operand, args[1].type());
+  bool both_unsigned = true;
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto kind = integral(args[i].type(), true);
+    if (!kind) {
+      diag(args[i].begin, Diag::builtin_overflow_operand, args[i].type());
       return invalid;
     }
-    const QualType output = types().canonical(args[2].type());
-    params[2] = types().is_array(output) ? types().pointer(types().rec(output).inner) : Types::unqualified(output);
-    const auto object = types().is_pointer(params[2])
-                            ? std::optional(types().canonical(types().pointee(params[2]))) : std::nullopt;
-    if (!object || Types::is_const(*object) || !standard_unsigned(*object)) {
-      diag(args[2].begin, Diag::builtin_overflow_unsigned_result, args[2].type());
-      return invalid;
-    }
-    // Both the exact sum and the exact product of two unsigned operands up to 64 bits fit here.
-    params[0] = params[1] = builtin(Builtin::unsigned_int128);
+    both_unsigned = both_unsigned && !ast::is_signed(w_->target, *kind);
   }
+  const QualType output = types().canonical(args[2].type());
+  const QualType destination =
+      types().is_array(output) ? types().pointer(types().rec(output).inner) : Types::unqualified(output);
+  const auto object = types().is_pointer(destination)
+                          ? std::optional(types().canonical(types().pointee(destination))) : std::nullopt;
+  const auto stored = object && !Types::is_const(*object) ? integral(*object, false) : std::nullopt;
+  if (!stored || *stored == Builtin::bool_) {
+    diag(args[2].begin, Diag::builtin_overflow_result, args[2].type());
+    return invalid;
+  }
+  const QualType exact = builtin(both_unsigned ? Builtin::unsigned_int128 : Builtin::int128);
+  const std::array params{exact, exact, destination};
   std::array<Child, 3> children;
   for (std::size_t i = 0; i < params.size(); ++i) {
-    Ex arg = args[i];
-    if (!unsigned_call && !same_unqualified(arg.type(), params[i])) {
-      diag(arg.begin, Diag::builtin_overflow_operand, params[i], arg.type());
-      return invalid;
-    }
-    arg = convert(arg, params[i], arg.begin);
+    const Ex arg = convert(args[i], params[i], args[i].begin);
     if (!arg.ok()) return invalid;
     children[i] = at(arg, begin);
   }
@@ -2447,12 +2485,20 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
   if (!any_fence) {
     const QualType pointee = types().canonical(types().pointee(args[0].type()));
     const QualType element = Types::unqualified(pointee);
-    // An integer or enumeration of a width the target accesses natively, naturally aligned.
+    // An integer, enumeration or pointer of a width the target accesses natively, naturally
+    // aligned. A pointer's address arithmetic counts bytes, as `uintptr_t` would, and its
+    // bitwise operations are refused as Clang refuses them (docs/compatibility.toml).
+    const bool pointer = types().is_pointer(element);
     const bool scalar = (types().is_integral(element) && !types().is(element, Builtin::bool_)) ||
-                        (types().is_enum(element) && !deferred_enum_layout(element));
+                        (types().is_enum(element) && !deferred_enum_layout(element)) || pointer;
     const auto size = scalar ? layout_of(element, false) : std::nullopt;
     if (!size || !w_->target.gnu_atomic_width(*size) || layout_of(element, true) != size) {
       diag(args[0].begin, Diag::builtin_atomic_pointer);
+      return invalid;
+    }
+    if (pointer && operation == ast::AtomicOp::rmw && update != Rmw::xchg && update != Rmw::add &&
+        update != Rmw::sub) {
+      diag(args[0].begin, Diag::builtin_atomic_pointer_bitwise, element);
       return invalid;
     }
     if (kind != load && Types::is_const(pointee)) {
@@ -2474,7 +2520,8 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     }
     if (kind != load) {
       Ex& value = args[cas ? 2 : 1];
-      value = convert(value, element, value.begin);
+      const bool offset = pointer && operation == ast::AtomicOp::rmw && update != Rmw::xchg;
+      value = convert(value, offset ? builtin(w_->target.ptrdiff_type) : element, value.begin);
       if (!value.ok()) return invalid;
     }
   }
@@ -2707,8 +2754,10 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     return builtin_allocation_call(b, std::move(args), begin, end, paren_at);
   if (b.function == library)
     return builtin_library_call(*library_function_named(lex::library_function_name(b)), std::move(args), begin, end);
-  if (b.function == add_overflow || b.function == mul_overflow) {
-    const auto op = b.function == add_overflow ? ast::BuiltinOp::add_overflow : ast::BuiltinOp::mul_overflow;
+  if (b.function == add_overflow || b.function == sub_overflow || b.function == mul_overflow) {
+    const auto op = b.function == add_overflow   ? ast::BuiltinOp::add_overflow
+                    : b.function == sub_overflow ? ast::BuiltinOp::sub_overflow
+                                                 : ast::BuiltinOp::mul_overflow;
     return builtin_overflow_call(op, args, begin, end);
   }
   if (b.function == nansl) {
@@ -2772,6 +2821,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case operator_delete:
     case constant_p:
     case add_overflow:
+    case sub_overflow:
     case mul_overflow:
     case clear_padding:
     case return_address:
@@ -2896,11 +2946,14 @@ auto Sema::va_call(lex::VaBuiltin builtin_op, Ex cursor, std::optional<Ex> sourc
   return node(ast::VariadicBuiltin{info, op, b_->list(children)}, begin, end, info);
 }
 
-auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u32 begin, u32 end, bool callee, bool unqualified) -> Ex {
+auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u32 begin, u32 end,
+                     bool callee, ExprLookup lookup, std::optional<u32> name_at) -> Ex {
   std::erase_if(found, [](const ast::DeclSema& d) { return d.kind == ast::DeclKind::namespace_; });
   // Class and enumeration names can be hidden by other declarations ([basic.lookup.general]/4).
-  auto tag = [](const ast::DeclSema& d) { return d.kind == ast::DeclKind::class_ || d.kind == ast::DeclKind::enum_; };
-  if (std::ranges::any_of(found, [&](const ast::DeclSema& d) { return !tag(d); })) std::erase_if(found, tag);
+  if (lookup != ExprLookup::qualified_namespace) {
+    auto tag = [](const ast::DeclSema& d) { return d.kind == ast::DeclKind::class_ || d.kind == ast::DeclKind::enum_; };
+    if (std::ranges::any_of(found, [&](const ast::DeclSema& d) { return !tag(d); })) std::erase_if(found, tag);
+  }
   if (found.empty()) {
     if (!any && callee) {
       ExprInfo info{builtin(Builtin::dependent), ValueCategory::lvalue, 0};
@@ -2915,7 +2968,7 @@ auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u
   std::vector<ast::DeclSema> set;
   for (auto o = found.rbegin(); o != found.rend(); ++o)
     if (!std::ranges::any_of(set, [&](const ast::DeclSema& x) { return x.entity == o->entity; })) set.push_back(*o);
-  bool adl = unqualified && std::ranges::all_of(set, [&](const ast::DeclSema& x) {
+  bool adl = lookup == ExprLookup::unqualified_namespace && std::ranges::all_of(set, [&](const ast::DeclSema& x) {
     if (x.kind != ast::DeclKind::function) return false;
     EntityId scope = w_->entities.rec(x.entity).scope;
     return scope == EntityId::none || w_->entities.rec(scope).kind == EntityKind::namespace_;
@@ -2923,7 +2976,7 @@ auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u
   bool templ = std::ranges::any_of(set, [](const ast::DeclSema& x) { return (x.flags & decl_flag::template_) != 0; });
   if (set.size() > 1 || templ) {
     if (!std::ranges::all_of(set, [](const ast::DeclSema& x) { return x.kind == ast::DeclKind::function; })) {
-      diag(begin, Diag::ambiguous_name, name);  // [basic.lookup.general]/1: two entities
+      diag(name_at.value_or(begin), Diag::ambiguous_name, name);  // [basic.lookup.general]/1: two entities
       return {NodeId::none, begin, end};
     }
     ExprInfo info{builtin(Builtin::overload_set), ValueCategory::lvalue, 0};

@@ -23,6 +23,12 @@ regression = "tests/daemon/trace_tui.py"
 assertion = '''error-origin navigation shows the promoted warning in color'''
 surfaces = ["interactive"]
 
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert warning['code'] == 'lex.multichar' and warning['severity'] == severity, warning'''
+surfaces = ["lsp"]
+
 [[route]]
 name = "parser.missing_class_semicolon"
 anchors = ["src/parse/parser.cppm:185:47 catalog-use"]
@@ -38,6 +44,50 @@ commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
 regression = "tests/daemon/diagnostics.py"
 assertion = '''assert edit == {'range': {'start': at, 'end': at}, 'newText': ';'}, edit'''
 surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert build['outcome'] == outcome and build['errors'] == before, build'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/trace_tui.py"
+assertion = """f'{name} shows the colored class diagnostic and any available repair: {plain_lines(t.last_frame())}'"""
+surfaces = ["interactive"]
+
+[[route]]
+name = "parser.missing_class_semicolon.macro_invocation"
+anchors = ["src/parse/parser.cppm:185:47 catalog-use"]
+
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert b'help: insert' not in macro and b'[dcl.pre]' in macro, macro'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert macro['code'] == 'syntax.missing_class_semicolon' and macro['message'] == "expected ';'", macro'''
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/diagnostics.py"
+assertion = '''assert build['outcome'] == outcome and build['errors'] == before, build'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "b6664023f1ae677a673b28ebc80e6408535dd16e"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''has_expected_help = all('help: insert' not in line for line in plain_lines(pane))'''
+surfaces = ["interactive"]
+
+[[route]]
+name = "parser.missing_class_semicolon.proposal_source"
+anchors = ["src/parse/parser.cppm:185:47 catalog-use"]
 
 [[route]]
 name = "pp.macro_arity.extra_argument"
@@ -56,10 +106,16 @@ assertion = '''assert error['range'] == {'''
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "1d890571354fad6c4bd1bb301b4e117c80611770"
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
 regression = "tests/daemon/macro_diagnostics.py"
-assertion = '''assert any(e.get('kind') == 'TuFront' and 'macro defined here' in e.get('errors', '') for e in events)'''
+assertion = '''assert any(e.get('kind') == 'TuFront' and 'macro defined here' in e.get('errors', '')'''
 surfaces = ["json"]
+
+[[route.verification]]
+commit = "b9db34bf216b41e0ba0c1d1c870867081373cb2d"
+regression = "tests/daemon/trace_tui.py"
+assertion = '''the Pp error origin shows the extra argument and definition in color'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "pp.macro_arity.empty_extra_argument"

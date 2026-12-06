@@ -315,10 +315,13 @@ class Expander {
         frame_access(in.form == Form::LDRfi, R(op(0).v), frame_address(op(1)) + std::uint64_t(op(2).v), in.access);
         return;
       case Form::RETp:
+      case Form::TAILp:
         put(Form::ADDri, true, {enc(R::sp), enc(R::fp), 0});
         put(Form::LDPpost, true, {enc(R::fp), enc(R::lr), enc(R::sp), std::int64_t(cc_.frame_record)});
         frame_row(FrameState::entry);
-        put(Form::RET, true, {});
+        // A tail call jumps to the callee in x17, which returns to this function's caller.
+        if (in.form == Form::TAILp) put(Form::BR, true, {enc(R::x17)});
+        else put(Form::RET, true, {});
         return;
       default: break;
     }
