@@ -27,21 +27,29 @@ REPLACEMENT_EXECUTABLE = '''cpp.executable "app" {
 '''
 REJECTED_EXPANSIONS = (
     ('duplicate-output', 'action.generate "wire" {\n    outputs = {}\n    outputs = {}\n}',
-     "invalid expansion for 'wire': duplicate field 'outputs'", 'first assignment of this field'),
+     "invalid expansion for 'wire': duplicate field 'outputs'", 'first assignment of this field',
+     'keep one assignment for this field and combine the values if needed'),
     ('wrong-target', 'action.generate "another" {}',
-     "rule must emit a declaration named 'wire'", 'first declaration in the generated definition'),
+     "rule must emit a declaration named 'wire'", 'first declaration in the generated definition',
+     'have the rule use the requested target name for its public declaration'),
     ('no-target', '# This definition contains no declarations.\n',
-     "rule must emit a declaration named 'wire'", None),
+     "rule must emit a declaration named 'wire'", None,
+     'have the rule use the requested target name for its public declaration'),
     ('unknown-primitive', 'wrong.primitive "wire" {}',
-     "rule emitted unsupported primitive 'wrong.primitive'", 'the unsupported generated declaration is here'),
+     "rule emitted unsupported primitive 'wrong.primitive'", 'the unsupported generated declaration is here',
+     'emit action.generate, action.observe, native.executable, native.host_executable, or native.library'),
     ('nested-import', 'use plugin("tools/extra/rules") as extra\naction.generate "wire" {}',
-     'rule expansions cannot import plugins', 'this import appears in the generated definition'),
+     'rule expansions cannot import plugins', 'this import appears in the generated definition',
+     'declare the plugin import in the workspace manifest'),
     ('private-after-native', 'native.executable "wire" {}\naction.generate "private" {}',
-     'only an action.generate expansion can have private declarations', 'the generated public declaration is here'),
+     'only an action.generate expansion can have private declarations', 'the generated public declaration is here',
+     'emit private declarations only from a public action.generate declaration'),
     ('private-invalid-name', 'action.generate "wire" {}\naction.generate "dir/private" {}',
-     'private rule declarations must be action.generate with local names', 'the invalid private declaration is here'),
+     'private rule declarations must be action.generate with local names', 'the invalid private declaration is here',
+     'emit a private action.generate declaration whose name is a single path component'),
     ('private-conflict', 'action.generate "wire" {}\naction.generate "private" {}',
-     "private action 'wire/private' conflicts with a workspace declaration", 'the conflicting generated declaration is here'),
+     "private action 'wire/private' conflicts with a workspace declaration", 'the conflicting generated declaration is here',
+     'give the emitted private action a different local name'),
 )
 
 
@@ -69,7 +77,7 @@ def plugin_source(generation):
     declarations += f'\nconstexpr char invalid_plan[] = R"plan({invalid_plan})plan";'
     rejected = '\n'.join(
         f'    if (setting == "{setting}\\n")\n        return emit(host, R"plan({definition})plan");'
-        for setting, definition, _, _ in REJECTED_EXPANSIONS
+        for setting, definition, *_ in REJECTED_EXPANSIONS
     )
     return (r'''
 #include "ycxx_rule_api.h"
@@ -453,18 +461,50 @@ def check_malformed_package(ycxx, scope, env, executable):
     check_program(executable, 41)
 
 
+def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text):
+    built = run_client(ycxx, scope, env, 'build', 'app')
+    assert built.returncode == 1 and not built.stdout and built.stderr.startswith(report + 'Build failed · app ('), built
+    shown = run_client(ycxx, scope, env, 'show', 'app')
+    assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
+    shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+    assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
+    terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 360),
+                   command=['build', 'app', '--trace-engine=interactive'])
+
+    def shows_rejection(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        visible = ''.join(' '.join(plain_lines(pane)).split())
+        return (''.join(cause.split()) in visible and ''.join(help_text.split()) in visible
+                and any('\x1b[1;31m' in row and 'error: output from rule package' in row for row in pane)
+                and any('\x1b[1;32m' in row and 'help:' in row for row in pane)
+                and (not evidence or any('\x1b[1;36m' in row and f'note: {evidence}' in plain_lines([row])[0]
+                                         for row in pane)))
+
+    try:
+        assert terminal.read_until(lambda output: b'ycxx trace' in output, timeout=15), plain_lines(terminal.last_frame())
+        terminal.send(b'x')
+        assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())
+    finally:
+        terminal.send(b'q')
+        status, cooked = terminal.wait()
+        os.close(terminal.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
 def check_rejected_expansions(ycxx, scope, env, executable):
     settings = scope / 'settings.txt'
     manifest = scope / 'build.ycxx'
     definition = manifest.read_text(encoding='utf-8')
     previous = executable.read_bytes()
     invocation = 'wire.generator "wire"'
-    for setting, _, cause, evidence in REJECTED_EXPANSIONS:
+    for setting, _, cause, evidence, help_text in REJECTED_EXPANSIONS:
         settings.write_text(setting + '\n', encoding='utf-8')
         if setting == 'private-conflict':
             manifest.write_text(definition + '\ngenerate "wire/private" {}\n', encoding='utf-8')
         try:
             summary, events = traced_build(ycxx, scope, env, setting, succeeds=False)
+            [report] = summary['diagnostics']
+            check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)
         finally:
             if setting == 'private-conflict':
                 manifest.write_text(definition, encoding='utf-8')
@@ -472,10 +512,10 @@ def check_rejected_expansions(ycxx, scope, env, executable):
         assert event['outcome'] == 'failed' and event['span'] == {
             'file': 'build.ycxx', 'line': 2, 'column': 1, 'end_line': 2, 'end_column': len(invocation) + 1,
         }, event
-        [report] = summary['diagnostics']
         assert report == event['errors'], (report, event)
         assert f"build.ycxx:2:1: error: output from rule package '{PACKAGE}/rules': {cause}" in report, report
-        assert f'2 | {invocation} {{' in report and 'help:' in report, report
+        assert f'  2 | {invocation} {{\n    | ^{"~" * (len(invocation) - 1)}\n' in report, report
+        assert report.endswith(f'help: {help_text}\n'), report
         if evidence:
             assert '<generated rule output>:' in report and f'note: {evidence}' in report, report
         else:
@@ -491,28 +531,6 @@ def check_rejected_expansions(ycxx, scope, env, executable):
     cached, events = traced_build(ycxx, scope, env, 'cached duplicate-output', succeeds=False)
     assert not event_keys(events, 'RuleWorker'), events
     assert cached['diagnostics'] == summary['diagnostics'], (cached, summary)
-    report = cached['diagnostics'][0]
-    built = run_client(ycxx, scope, env, 'build', 'app')
-    assert built.returncode == 1 and not built.stdout and built.stderr.startswith(report + 'Build failed · app ('), built
-    shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
-    assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
-    terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 200),
-                   command=['build', 'app', '--trace-engine=interactive'])
-
-    def shows_rejection(output):
-        frame = Tui.frame_of(output)
-        return (any('\x1b[1;31m' in line and "duplicate field 'outputs'" in line for line in frame)
-                and any('\x1b[1;36m' in line and 'first assignment' in line for line in frame))
-
-    try:
-        assert terminal.read_until(lambda output: b'ycxx trace' in output, timeout=15)
-        terminal.send(b'x')
-        assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())
-    finally:
-        terminal.send(b'q')
-        status, cooked = terminal.wait()
-        os.close(terminal.fd)
-    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
     settings.write_text('11\n', encoding='utf-8')
     traced_build(ycxx, scope, env, 'repair the emitted definition')
     assert executable.read_bytes() == previous, 'repairing the definition changed the equivalent output'

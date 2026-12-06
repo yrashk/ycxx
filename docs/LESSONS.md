@@ -3431,3 +3431,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: decode Itanium C++ names for display only, accounting for Mach-O's extra underscore.
     Keep the raw symbol as a quoted fallback when the name has no supported decoding.
   - Learned on #2718.
+
+- **Project trace regressions can wait for the diagnostic itself.** The compiler trace's
+  completion sentence failed to synchronize the project-build browser in the generated-rule test.
+  - Do: wait for the trace to open, navigate to the error origin and check the rule failure,
+    its source evidence and the repair in the detail pane.
+  - Learned on #2733.
