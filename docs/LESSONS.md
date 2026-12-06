@@ -3746,3 +3746,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   in an expression, a selection, and an iteration statement. Verify that associated statement
   parsing still rejects a transfer across the outlined boundary.
   - Learned on #2755.
+
+- **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
+  a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
+  Compare cold and resident artifacts to catch missing call dependencies in the outline.
+  - Learned on #2757.

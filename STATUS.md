@@ -25,6 +25,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   partitions the range into contiguous chunks. [#2752](https://github.com/yrashk/ycxx/issues/2752)
 - Standalone `parallel` also accepts expression, iteration and selection statements as its
   associated body. [#2755](https://github.com/yrashk/ycxx/issues/2755)
+- Outlined regions can call supported ordinary free functions whose declarations omit
+  `noexcept`, including functions in separately compiled objects. [#2757](https://github.com/yrashk/ycxx/issues/2757)
 - The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
   implementation choices, and the remaining OpenMP 6.1 work under #2723.
 
