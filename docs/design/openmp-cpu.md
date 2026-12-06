@@ -146,6 +146,39 @@ an active-level limit below its active depth, use its current active depth as th
 [Active-level limit](https://www.openmp.org/spec-html/6.1/openmpsu13.html) ·
 [Team routines](https://www.openmp.org/spec-html/6.1/openmpch27.html)
 
+## Cyclic static chunks
+
+[#2746](https://github.com/yrashk/ycxx/issues/2746) adds `schedule(static, chunk)` to the
+canonical integer reduction loop. Accept one positive decimal `int` literal after expansion.
+Store the optional size with the induction variable, reduction variable and invariant upper
+bound in the typed loop data. Its value reaches the function body identity and the outlined
+worker through that data.
+
+Thread `r` in a team of size `p` starts at `r * chunk`. After processing a chunk, it advances
+by `p * chunk`. Use widened integers for both calculations and cap each end at the trip count.
+Narrow the start and end only when the start is within the iteration space. Reuse the
+per-iteration body lowering so `continue` reaches the next iteration in its chunk. Accumulate
+all chunks for a worker into the same private reduction value. The unchunked schedule retains
+its contiguous partition. [Static scheduling](https://www.openmp.org/spec-html/6.1/openmpsu126.html)
+
+## Contention groups and dynamic adjustment
+
+[#2747](https://github.com/yrashk/ycxx/issues/2747) gives each host initial thread a
+contention group. Nested teams share their enclosing group's budget. The positive numeric
+`OMP_THREAD_LIMIT` sets that budget and is exposed by `omp_get_thread_limit`. The default
+and fallback are `INT_MAX`. Each team reserves its new workers together under a mutex and
+returns that capacity after joining. The encountering thread already occupies one place
+in the group. When the budget restricts a request, use the available capacity.
+
+Initialize `omp_get_dynamic` from a case-insensitive `OMP_DYNAMIC` value. The default and
+fallback are false. The task-local setter's value carries into child tasks. When dynamic
+adjustment is enabled, also cap the request at the number of online processors. An
+active-level limit can still force a team of one. Count reservations until their workers
+have joined so simultaneous nested launches respect the same budget.
+[Thread limits](https://www.openmp.org/spec-html/6.1/openmpsu12.html) ·
+[Team size algorithm](https://www.openmp.org/spec-html/6.1/openmpsu113.html) ·
+[Dynamic adjustment](https://www.openmp.org/spec-html/6.1/openmpsu10.html)
+
 ## Acceptance
 
 - Run a loop with an odd trip count and a nonzero original accumulator. Record who visits each

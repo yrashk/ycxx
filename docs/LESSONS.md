@@ -1287,6 +1287,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   inquiry after the join. Use a list of thread counts to test both inheritance and the request
   for the next nesting level. Learned on #2741.
 
+- **A cyclic OpenMP chunk starts beyond the range on some workers.** Keep the candidate start
+  and stride wider than the induction variable. Test the start against the trip count before
+  narrowing it, and clamp the chunk end before the body. A short loop with an `INT_MAX` chunk
+  and several workers exercises the bound without a long-running test. Learned on #2746.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
@@ -3669,6 +3674,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: pin a native duplicate definition and a checked effect-bound mismatch separately.
     Verify the owning Link event and the report shown to the caller for each path.
   - Learned on #2774.
+
+- **Two nested teams can make sequential tests miss contention-group overcommit.** Either team
+  can legally reserve the remaining workers first. Hold both primary threads at a rendezvous
+  and compare the unordered team sizes. A second round with two initial pthreads checks that
+  the first reservation was released and that the groups have independent budgets.
+  - Learned on #2747.
 
 - **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
   paths can carry those bytes even if an invalid source span is omitted.
