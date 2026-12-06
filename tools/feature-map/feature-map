@@ -531,7 +531,12 @@ def plan_digest(plan):
     return checksum.hexdigest()
 
 
-def read_measurements(path, feats, host):
+def collapsed_program_checks(plan, host):
+    return {case.test.id: names for case, expected in plan.values()
+            if expected == 'XFAIL' and not case.check and (names := case.test.named_checks(host))}
+
+
+def read_measurement_report(path, feats, host):
     if not path:
         return None
     report = json.loads(Path(path).read_text())
@@ -543,7 +548,20 @@ def read_measurements(path, feats, host):
     draft_results.verify_compiler_revision(path, report.get('compiler'), revision)
     if report.get('failed_programs') or report.get('cases') != {test_id: expected for test_id, (_, expected) in plan.items()}:
         raise ValueError(f'{path}: measurements are incomplete or contain unexpected results')
-    return report['cases']
+    checks = report.get('collapsed_checks', {})
+    declared = collapsed_program_checks(plan, host)
+    verdicts = {'PASS', 'FAIL', 'XFAIL', 'XPASS', 'NOTRUN'}
+    if (not isinstance(checks, dict) or checks.keys() != declared.keys()
+            or any(not isinstance(checks[test], dict) or checks[test].keys() != set(names)
+                   or any(verdict not in verdicts for verdict in checks[test].values())
+                   for test, names in declared.items())):
+        raise ValueError(f'{path}: expected failures are missing named runtime outcomes')
+    return report
+
+
+def read_measurements(path, feats, host):
+    report = read_measurement_report(path, feats, host)
+    return report['cases'] if report is not None else None
 
 
 def reported_programs(paths, host, commit, programs):
@@ -637,8 +655,10 @@ def cmd_measure(args):
           + f' ({len(programs)} driver tests)')
     if commit != git_head(REPO) or digest != plan_digest(cases):
         sys.exit('measure: the checkout or case inventory changed during the run')
+    collapsed = {test: {name: observations[test][2].get(name, 'NOTRUN') for name in names}
+                 for test, names in collapsed_program_checks(cases, args.host).items()}
     report = {'commit': commit, 'host': args.host, 'compiler': compiler, 'plan': digest,
-              'cases': outcomes, 'failed_programs': failed_programs}
+              'cases': outcomes, 'failed_programs': failed_programs, 'collapsed_checks': collapsed}
     destination = Path(args.measurements) if args.measurements else OUT / 'measurements.json'
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Readers can consume a whole run even when another invocation is refreshing the report.
@@ -818,12 +838,13 @@ def build(host=HOST, measurements=None):
     groups, feats = load_features()
     ranks, corpus = rank(feats)
     owned = owners(feats, clause_tree())
-    results = read_measurements(measurements, feats, host)
+    report = read_measurement_report(measurements, feats, host)
+    results = report['cases'] if report is not None else None
     examples = draft_examples(host, results)
     cases = coverage_tests(feats, host, results)
     lines = sum(int(r['lines']) for r in corpus)
     corpus_line = ', '.join(f'{r["project"]} `{r["commit"][:10]}`' for r in corpus)
-    return groups, feats, ranks, owned, examples, cases, lines, corpus_line, results
+    return groups, feats, ranks, owned, examples, cases, lines, corpus_line, report
 
 
 def coverage_inventory(owned, examples, cases, host, results):
@@ -858,7 +879,8 @@ def coverage_inventory(owned, examples, cases, host, results):
 
 
 def cmd_audit(args):
-    _, feats, ranks, owned, examples, cases, _, _, results = build(args.host, args.measurements)
+    _, feats, ranks, owned, examples, cases, _, _, report = build(args.host, args.measurements)
+    results = report['cases'] if report is not None else None
     inventory = coverage_inventory(owned, examples, cases, args.host, results)
     print(f'{args.host} · {inventory["commit"][:12]} · {inventory["state"]} results')
     print(f'{inventory["draft_examples"]} draft examples · {inventory["draft_tests"]} generated tests '
@@ -1265,7 +1287,8 @@ def map_picture(base, rows):
 
 
 def cmd_issue(args):
-    groups, feats, ranks, owned, examples, cases, lines, corpus_line, results = build(args.host, args.measurements)
+    groups, feats, ranks, owned, examples, cases, lines, corpus_line, report = build(args.host, args.measurements)
+    results = report['cases'] if report is not None else None
     rows = map_rows(feats, ranks, owned, examples, cases)
     inventory = coverage_inventory(owned, examples, cases, args.host, results)
     out = [*(map_picture(args.map_base.rstrip('/'), rows) if args.map_base else []), 'The path to full C++26: every language feature ycxx must support, ranked (older and more used',
@@ -1280,6 +1303,7 @@ def cmd_issue(args):
            f'Case inventory ({inventory["state"]}, {args.host}): {inventory["distinct_tests"]} distinct cases, '
            f'{inventory["draft_skipped"]} draft examples skipped during extraction. '
            f'Revision `{inventory["commit"][:12]}`.', '',
+           '[Browse all coverage cases on ycxx.org](https://ycxx.org/features/cases/).', '',
            *([f'{inventory["distinct_driver_tests"]} driver tests execute these cases. Named checks in one program '
               'share its build and execution. '
               f'{inventory["unattributed_named_checks"]} named checks have no feature attribution.', '']
@@ -1288,9 +1312,34 @@ def cmd_issue(args):
     print('\n'.join(out).rstrip())
 
 
+def case_listing(feats, host, cases, owned, draft_measurement, report):
+    """One row per counted outcome, with any observed checks behind file-level XFAILs."""
+    plan = measurement_plan(feats, host)
+    results = report['cases'] if report is not None else {}
+    collapsed = report.get('collapsed_checks', {}) if report is not None else {}
+    draft_clauses = {entry['test']: entry['clause'] for entry in draft_measurement['example_results']
+                     if entry['test']}
+    attributed = {}
+    for feature, feature_cases in cases.items():
+        for case, _ in feature_cases:
+            attributed.setdefault(case.id, set()).add(feature)
+    declared = collapsed_program_checks(plan, host)
+    rows = []
+    for key, (case, expected) in sorted(plan.items()):
+        clause = draft_clauses.get(case.test.id)
+        features = sorted(attributed.get(key, set()) | set(owned.get(clause, ())))
+        row = {'id': key, 'expected': expected, 'outcome': results.get(key), 'features': features}
+        if case.test.id in declared and not case.check:
+            observed = collapsed.get(case.test.id, {})
+            row['checks'] = {name: observed.get(name) for name in declared[case.test.id]}
+        rows.append(row)
+    return rows
+
+
 def cmd_json(args):
     """The map's data for tools that show it (ycxx.org, #1989): what render and svg compute."""
-    groups, feats, ranks, owned, examples, cases, lines, _, results = build(args.host, args.measurements)
+    groups, feats, ranks, owned, examples, cases, lines, _, report = build(args.host, args.measurements)
+    results = report['cases'] if report is not None else None
     rows = {x['id']: x for x in map_rows(feats, ranks, owned, examples, cases)}
     cov, lo, hi = weighted_coverage(list(rows.values()))
     corpus = read_tsv(CORPUS_TSV)
@@ -1309,6 +1358,7 @@ def cmd_json(args):
         'corpus': [{'project': r['project'], 'commit': r['commit'], 'lines': int(r['lines'])} for r in corpus],
         'corpus_lines': lines,
         'coverage': {'weighted': cov, 'low': lo, 'high': hi},
+        'case_results': case_listing(feats, args.host, cases, owned, draft_measurement, report),
         'groups': [{'id': k, 'name': g['name']} for k, g in groups.items()],
         'features': [],
         'clauses': [{'clause': r['clause'], 'level': int(r['level']), 'parent': r['parent'],
@@ -1316,6 +1366,8 @@ def cmd_json(args):
                      'examples': list(draft_counts.get(r['clause'], (0, 0))), 'skipped': skipped[r['clause']],
                      'features': owned.get(r['clause'], [])} for r in clauses],
     }
+    if len(out['case_results']) != inventory['distinct_tests']:
+        raise ValueError('case listing and inventory totals differ')
     for f in sorted(feats, key=lambda f: ranks[f['id']]['rank']):
         r, m = ranks[f['id']], rows[f['id']]
         out['features'].append({
