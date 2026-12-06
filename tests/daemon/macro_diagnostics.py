@@ -322,6 +322,11 @@ def preprocessor_trace(env):
             assert final['diagnostics'].encode() == reference[2], final
             assert all(o['kind'] == 'Preprocess' and o['outcome'] == 'failed' for o in owners), owners
             assert [(o['key'], o['errors']) for o in owners] == expected, owners
+            for origin in owners:
+                if origin['key'] == missing:
+                    assert 'span' not in origin, origin
+                else:
+                    assert origin['span']['file'] == origin['key'], origin
         return reference
 
     failed = check_json(failure_args, 1, failed_sources)
@@ -332,6 +337,16 @@ def preprocessor_trace(env):
     assert b'warning: configuration notice' in warning[2], warning
     promoted = warning[2].decode().replace(': warning:', ': error:')
     assert check_json([*flags, '-Werror', warnings], 1, [(warnings, promoted)])[1] == warning[1]
+    plain = check_json([*flags, '-fdiagnostics-plain-output', errors], 1, failed_sources[:1])
+    assert plain[1] == readable[1] and len(plain[2].splitlines()) == 2 and b'^' not in plain[2], plain
+
+    streamed = env.cxx(['--trace-engine=stream', *flags, errors], env.scope, env.cold)
+    lines = streamed[2].decode().splitlines()
+    [origin] = [i for i, line in enumerate(lines) if f'Preprocess({errors}) failed' in line and '← error here' in line]
+    report_lines = readable[2].decode().splitlines()
+    assert streamed[:2] == readable[:2], streamed
+    assert [line.strip() for line in lines[origin + 1:origin + 1 + len(report_lines)]] == [
+        line.strip() for line in report_lines], streamed
 
     headline = f'{errors}:2:2: error: first failure'
     trace = Tui(env.ycxx, env.scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 260),

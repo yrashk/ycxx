@@ -804,7 +804,7 @@ void fail_invocation(Done& d, const InvocationProblem& problem, bool terminal, b
 }
 
 void trace_driver_failure(pipeline::Session& session, engine::Tracer* tracer, std::string_view kind,
-                          std::string key, std::string errors) {
+                          std::string key, std::string errors, engine::SourceSpan span = {}) {
   if (!tracer || errors.empty()) return;
   engine::TraceEvent event;
   event.id = session.db().reserve_trace_id();
@@ -813,6 +813,7 @@ void trace_driver_failure(pipeline::Session& session, engine::Tracer* tracer, st
   event.start = event.end = std::chrono::steady_clock::now();
   event.outcome = engine::Outcome::failed;
   event.errors = std::move(errors);
+  event.span = std::move(span);
   tracer->event(std::move(event));
 }
 
@@ -1295,7 +1296,11 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       } else {
         failed = !preprocess_unit(d, ps, host, *opts, r.color_diagnostics, s, *text, diagnostics, errors) || failed;
       }
-      trace_driver_failure(session, tracer, "Preprocess", s, std::move(trace_errors));
+      if (!trace_errors.empty()) {
+        engine::SourceSpan span;
+        if (text) span.file = s;
+        trace_driver_failure(session, tracer, "Preprocess", s, std::move(trace_errors), std::move(span));
+      }
     }
     count_regions();
     if (failed) d.exit_status = 1;

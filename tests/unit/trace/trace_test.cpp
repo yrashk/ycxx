@@ -381,6 +381,16 @@ void tree() {
   check(g.rows().size() == 3, "its reused cells are hidden");
   g.set_hide_reused(false);
   check(g.rows().size() == 4, "and shown again");
+
+  const std::uint64_t r3 = (std::uint64_t{1} << 63) | 3;
+  g.open_group(r3, "#3 cxx -E bad.cpp", 90);
+  Event failed = ev(30, 0, "Preprocess", "bad.cpp", Outcome::failed);
+  failed.errors = "bad.cpp:2:2: error: first failure\n";
+  g.add(std::vector<Event>{failed}, r3);
+  g.close_group(r3, 130);
+  const auto& rejected = g.node(g.rows().front().node);
+  check(rejected.executions == 0 && rejected.ev.outcome == Outcome::failed && !rejected.ev.errors.empty(),
+        "a standalone driver failure with no query execution fails its request group");
 }
 
 void lines() {
