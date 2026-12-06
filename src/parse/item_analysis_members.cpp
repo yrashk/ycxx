@@ -3401,6 +3401,13 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
     ConstructorInitializers inits;
     if (ctor && ps_.is(lex::Tk::colon)) inits = mem_initializers();
     std::optional<ast::ChildList> handlers;
+    // [except.pre]: the function-try-block's handlers around its protected region.
+    const auto function_try_block = [&](Ex body) -> Ex {
+      if (!body.ok() || !handlers) return {};
+      const Ex trial = s_.node(ast::TryBlock{sema::Sema::at(body, 0), *handlers, ctor || dtor}, 0, ps_.pos());
+      const ast::Child statements[] = {sema::Sema::at(trial, 0)};
+      return s_.node(ast::Compound{b_.list(statements)}, 0, ps_.pos());
+    };
     const bool defaulted = p_->defaulted_body(k_);
     if (defaulted && p_->defaulted_comparison(f->entity) &&
         s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "operator<=>") {
@@ -3429,6 +3436,9 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       if (function_try) {
         s_.leave_try_body();
         handlers = ps_.exception_handlers(0, ctor);
+        // [dcl.fct.def.coroutine]/5: a coroutine's replacement body holds its whole function-body,
+        // handlers included. A constructor or destructor wraps its subobject work below instead.
+        if (!ctor && !dtor) root = function_try_block(root);
       }
       ps_.dependent_decay_copy_body = false;
       if (!ps_.at_end()) s_.diag(ps_.pos(), sema::Diag::unexpected_token, ps_.kind());
@@ -3453,15 +3463,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
     }
     if (root.ok() && dtor) root = destructor_body(s_, s_.current_class, root);
     // [except.pre]: the protected region includes construction or destruction of subobjects.
-    if (function_try && root.ok()) {
-      if (handlers) {
-        const Ex trial = s_.node(ast::TryBlock{sema::Sema::at(root, 0), *handlers, ctor || dtor}, 0, ps_.pos());
-        const ast::Child statements[] = {sema::Sema::at(trial, 0)};
-        root = s_.node(ast::Compound{b_.list(statements)}, 0, ps_.pos());
-      } else {
-        root = {};
-      }
-    }
+    if (function_try && (ctor || dtor)) root = function_try_block(root);
   }
   std::vector<ast::LocalRec> locals(s_.locals().begin(), s_.locals().end());
   // A template's definition demands nothing; its instantiations do. What it keeps for them is
