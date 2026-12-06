@@ -1965,7 +1965,10 @@ std::string_view linux_signature_error(const ast::Interners& in, const QueryLayo
       return linux_variadic_int128;
     if ((result && l.kind == ir::TypeKind::void_) || linux_integer_scalar(l) ||
         (allow_aggregates && (l.sysv_eightbytes || l.sysv_stack_record || l.sysv_x87_record))) return {};
-    if (fixed_direct && l.sysv_empty_record) return {};
+    // A NO_CLASS record takes no register or stack slot in any call, through a pointer or an
+    // ellipsis too. GCC and Clang agree on a variadic one only up to 16 bytes: Clang passes a
+    // larger one in memory, and GCC's callers omit it while its variadic callees skip it (#641).
+    if (l.sysv_empty_record && (!f.variadic || l.size <= 16)) return {};
     // A class not trivial for calls, empty or not, passes by address and returns through the
     // hidden result pointer; so does any result of more than two eightbytes (MEMORY) (#641).
     if (allow_aggregates && l.kind == ir::TypeKind::record && !l.layout_uncertain &&
@@ -2002,6 +2005,11 @@ std::string_view linux_ellipsis_error(const ast::Interners& in, const QueryLayou
     auto l = layout.type(type);
     if (!((byval >> i) & 1) && (linux_ellipsis_scalar(l) || builtin == ast::Builtin::double_))
       continue;
+    // A call-trivial empty class of up to 16 bytes takes no slot, as a named one (#641).
+    if (((byval >> i) & 1) && l.kind == ir::TypeKind::pointer) {
+      auto object = layout.type(ast::pointee_of(in, type));
+      if (object.sysv_empty_record && object.size <= 16) continue;
+    }
     return "only double, 32- and 64-bit integer, and pointer ellipsis arguments are supported";
   }
   return {};

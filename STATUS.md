@@ -1613,7 +1613,11 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   through arrays and unions, are all such classes, up to two eightbytes: an empty class with
   empty bases, several empty bases, or two subobjects of one empty base (NO_CLASS, as with GCC
   16 and Clang 23). Past two eightbytes it is MEMORY, as with Clang; `-fcompat=gcc` keeps it
-  NO_CLASS, as GCC does (docs/compatibility.toml, `empty-class-argument-transport`). A class
+  NO_CLASS, as GCC does (docs/compatibility.toml, `empty-class-argument-transport`). Calls
+  through pointers and variadic functions transport these classes the same way, as fixed
+  parameters, results and arguments an ellipsis matches; a variadic signature or ellipsis
+  argument takes one of at most 16 bytes only, as GCC's variadic callees disagree with its
+  callers past that. `va_arg` of a class type stays unsupported (#196). A class
   whose only content is a nonzero unnamed bit-field stays rejected. An empty base next to data
   members adds nothing to the record's eightbytes.
   An empty class not trivial for calls passes by address and returns through the hidden

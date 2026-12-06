@@ -3645,3 +3645,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: wait for the trace to open, navigate to the error origin and check the rule failure,
     its source evidence and the repair in the detail pane.
   - Learned on #2733.
+
+- **A variadic callee can disagree with its own compiler's callers.** GCC 16.2's callers omit a
+  24-byte class of empty classes through an ellipsis, but its variadic definition with such a
+  fixed parameter starts the ellipsis three words further on the stack. A probe that pairs only
+  a caller with a callee of the other compiler misses it.
+  - Do: run every caller–callee pairing of each compiler, itself included, with enough leading
+    arguments to exhaust the registers. Have the callee read the values back rather than
+    returning a pass flag, so a skipped slot shows which side moved.
+  - Learned on #641.

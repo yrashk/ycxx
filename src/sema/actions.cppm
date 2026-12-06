@@ -8812,6 +8812,14 @@ public:
   Ex variadic_argument(Ex e) {
     if (e.ok() && types().is_class(e.type()) && !require_concrete_object(e.type(), e.begin))
       return {NodeId::none, e.begin, e.end};
+    if (e.ok() && types().is_class(e.type()) && !dependent(e)) {
+      // The lvalue-to-rvalue conversion copy-initializes a class object ([conv.lval]/3.2): an
+      // argument object the caller passes as a parameter's (#641; the targets' support, #196).
+      const QualType object = Types::unqualified(types().canonical(e.type()));
+      Ex value = e.glvalue() ? convert(e, object, e.begin) : e;
+      if (!value.ok() || value.glvalue()) return value;
+      return materialize(value, object, false, true);
+    }
     e = promote(e);
     if (!e.ok()) return e;
     if (types().is(e.type(), Builtin::float_)) return convert_node(e, ast::ConversionKind::floating, builtin(Builtin::double_));
