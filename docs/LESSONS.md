@@ -2082,6 +2082,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template argument, #2616), file that gap and rewrite the test the way the library spells it.
   - Learned on #297.
 
+- **A new conversion rule must reach every implicit conversion, not only `convert`.** #2302 made
+  a lower-rank floating conversion explicit-only in `Sema::convert` and `Sema::ics`. Compound
+  assignment converts only its right operand to the computation type and never converted the
+  result back, so `F32 x; x += 1.0;` still compiled. Before #2302 every arithmetic pair converted
+  implicitly, so no one had needed that check.
+  - Do: when a conversion stops being implicit, grep for each place that computes a type
+    without calling `convert` (compound assignment, list initialization) and add a reject
+    test for each.
+  - Learned on #2329.
+
 ## Evidence and tests
 
 - **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's

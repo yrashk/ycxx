@@ -2805,6 +2805,14 @@ auto Sema::assign(AsgOp op, Ex l, Ex r, u32 op_at) -> Ex {
         Builtin right = sema::promoted(w_->target, *types().builtin_of(tr), rv.info.bit_width);
         Builtin common = common_integer(w_->target, left, right);
         computation = builtin(common);
+        // [expr.assign]: `E1 op= E2` is `E1 = E1 op E2`, so the result converts back to E1's
+        // type, and [conv.double] has no implicit conversion that lowers the rank there.
+        if (const Builtin destination = *types().builtin_of(tl);
+            ast::is_floating(common) && ast::is_floating(destination) &&
+            !ast::implicit_float_conversion(w_->target, common, destination)) {
+          diag(op_at, Diag::no_conversion, computation, lt);
+          return {NodeId::none, begin, end};
+        }
         c = convert(rv, computation, r.begin);
       }
     } else if ((op == AsgOp::add || op == AsgOp::sub) && is_object_pointer(tl) && types().is_integral(tr)) {

@@ -3156,7 +3156,7 @@ clang = "Omit both optional types and their predefined availability macros."
 gcc_observed = "GCC 16.2 supplies both optional types and uses DF32_ and DF64_ in their function symbols."
 clang_observed = "Clang 23.1.6 rejects f32 and f64 suffixes and does not define the corresponding availability macros."
 probe = "using A = decltype(1.0f32); using B = decltype(1.0f64);"
-evidence = ["tests/own/extended-floating/literal-types.accept.cpp", "tests/own/extended-floating/native-arithmetic.run.cpp", "tests/own/extended-floating/stdfloat-aliases.accept.cpp", "tests/own/extended-floating/implicit-narrowing.reject.cpp"]
+evidence = ["tests/own/extended-floating/literal-types.accept.cpp", "tests/own/extended-floating/native-arithmetic.run.cpp", "tests/own/extended-floating/stdfloat-aliases.accept.cpp", "tests/own/extended-floating/implicit-narrowing.reject.cpp", "tests/own/extended-floating/compound-narrowing.reject.cpp", "tests/own/extended-floating/keyword-declarations.accept.cpp"]
 
 [[divergence]]
 id = "unique-object-representations-members"
