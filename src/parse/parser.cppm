@@ -6040,6 +6040,7 @@ public:
       }
     }
 
+    const u32 initializer_at = pos();
     std::unique_ptr<sema::Braced> braces;
     std::optional<std::vector<Ex>> args;
     if (is(Tk::l_brace)) {
@@ -6071,7 +6072,8 @@ public:
       }
       std::vector<Ex> given = args ? *args : std::vector<Ex>{};
       const auto form = braces ? sema::Construction::direct_list : sema::Construction::direct;
-      auto t = s_->deduce_class_type(templ, std::move(given), braces.get(), form, begin);
+      const u32 initializer = braces ? braces->begin : args ? initializer_at : begin;
+      auto t = s_->deduce_class_type(templ, std::move(given), braces.get(), form, initializer, pos());
       if (!t) return {NodeId::none, begin, pos()};
       type = s_->types().add_cv(*t, sema::Types::cv(*type));
     }
@@ -7165,7 +7167,7 @@ public:
         } while (accept(Tk::comma));
       if (!expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
     }
-    auto t = s_->deduce_class_type(templ, args, list.get(), form, open);
+    auto t = s_->deduce_class_type(templ, args, list.get(), form, open, pos());
     if (!t) return {NodeId::none, begin, pos()};
     if (list) {
       Ex r = s_->list_init(*t, *list);
@@ -10243,7 +10245,7 @@ public:
     }
     DeducedInitializer in = deduced_initializer();
     if (!in.ok) return {NodeId::none, at, pos()};
-    auto t = s_->deduce_class_type(templ, in.args, in.list.get(), in.form, in.open);
+    auto t = s_->deduce_class_type(templ, in.args, in.list.get(), in.form, in.open, pos());
     if (!t) return {NodeId::none, at, pos()};
     if (replaced && !types.is_dependent(*t) && !types.is_dependent(*replaced) &&
         types.canonical(*replaced) != types.canonical(*t)) {

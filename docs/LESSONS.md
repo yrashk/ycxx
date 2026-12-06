@@ -2277,6 +2277,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Use the declaration's semantic replay to reach the later initializer. Cover a recursive
     omission and an omission that selects a different default. Learned on #2865.
 
+- **Class deduction uses candidates with no function entity.** A guide's underlying overload
+  candidate can have no entity even when a constructor or explicit deduction guide was written.
+  - Carry the source of the candidate independently of its semantic identity. Count tokens in
+    semantic ranges, and preserve the initializer and guide locations when the source moves.
+  - Report crossed conversion rankings as ambiguous deduction. Learned on #2632.
+
 ## Evidence and tests
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures

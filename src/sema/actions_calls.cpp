@@ -1454,8 +1454,15 @@ auto Sema::constructor_template_guide(const ast::DeclSema& ctor, std::span<const
   return g;
 }
 
-auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced* list, Construction form, u32 at) -> std::optional<QualType> {
+auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced* list,
+                            Construction form, u32 at, u32 end) -> std::optional<QualType> {
   const NameId name = w_->entities.rec(templ).name;
+  const auto failure = [&](Diag kind) {
+    const auto location = diagnostic_location(at);
+    engine::Diagnostic diagnostic{location, diag_id(kind), {arg(name)}};
+    if (end > at) diagnostic.range = engine::DiagnosticRange{location, end - at};
+    return diagnostic;
+  };
   if (list) {
     for (const Braced::Clause& c : list->clauses) {
       if (c.list || c.designated) {
@@ -1471,7 +1478,7 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
   const std::vector<ast::TemplateParamSema> params =
       head ? ins().seqs.elements(head->template_params) : std::vector<ast::TemplateParamSema>{};
   if (params.empty()) {
-    diag(at, Diag::class_deduction_failed, name);
+    emit_diagnostic(failure(Diag::class_deduction_failed));
     return std::nullopt;
   }
   Templates t = templates();
@@ -1483,9 +1490,12 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
     GuideKind kind;
     std::vector<NodeId> defaults;
     ConstId class_constraints = ConstId::none;
+    EntityId origin = EntityId::none;
+    std::optional<engine::DiagnosticRange> source = std::nullopt;
   };
   std::deque<Guide> guides;
-  auto implicit = [&](QualType fn, std::vector<NodeId> defaults, bool is_explicit, ConstId constraints, GuideKind kind) {
+  auto implicit = [&](QualType fn, std::vector<NodeId> defaults, bool is_explicit, ConstId constraints,
+                      GuideKind kind, EntityId origin = EntityId::none) {
     ast::DeclSema g = *head;
     g.entity = EntityId::none;
     g.kind = ast::DeclKind::function;
@@ -1495,7 +1505,7 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
     g.is_explicit = is_explicit;
     g.explicit_condition = ConstId::none;
     g.constraints = constraints;
-    guides.push_back({g, kind, std::move(defaults), head->constraints});
+    guides.push_back({g, kind, std::move(defaults), head->constraints, origin});
   };
   if (const ClassRec* cr = class_rec(types().class_of(self)); cr && cr->defined) {
     for (const MemberDeclRec& m : cr->members) {
@@ -1505,11 +1515,11 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
         auto g = td ? constructor_template_guide(*td, params, self) : std::nullopt;
         if (!g) continue;
         g->is_explicit = g->is_explicit || m.is_explicit;
-        guides.push_back({*g, GuideKind::constructor_template, m.defaults, head->constraints});
+        guides.push_back({*g, GuideKind::constructor_template, m.defaults, head->constraints, m.entity});
       } else {
         const TypeRec fr = types().rec(m.type);
         implicit(types().function(self, fr.params, fr.variadic, LangLinkage::cxx), m.defaults, m.is_explicit,
-                 m.constraints, GuideKind::constructor);
+                 m.constraints, GuideKind::constructor, m.entity);
       }
     }
     if (!cr->user_ctors) implicit(types().function(self, {}, false, LangLinkage::cxx), {}, false, ConstId::none,
@@ -1523,58 +1533,124 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
   for (const DeductionGuide& g : q_->deduction_guides(templ)) {
     std::vector<NodeId> defaults;  // only whether there is one matters here ([over.match.viable]/2.3)
     for (std::uint8_t d : g.defaulted) defaults.push_back(d ? NodeId{} : NodeId::none);
-    guides.push_back({g.decl, GuideKind::user, std::move(defaults)});
+    guides.push_back({g.decl, GuideKind::user, std::move(defaults), ConstId::none, EntityId::none, g.source});
   }
   std::vector<ArgShape> shapes;
   for (const Ex& a : args) shapes.push_back(argument_shape(a));
-  auto satisfied = [&](ConstId c, std::span<const TemplateArg> targs, u16 depth) {
-    if (c == ConstId::none) return true;
+  auto unsatisfied = [&](ConstId c, std::span<const TemplateArg> targs, u16 depth) -> std::optional<ConstId> {
+    if (c == ConstId::none) return std::nullopt;
     auto nf = t.substitute_for_satisfaction(c, Bindings::of(depth, targs));
     auto sat = nf ? q_->satisfied(*nf) : std::optional<bool>(false);
-    return !sat || *sat;
+    if (!sat || *sat) return std::nullopt;
+    return nf.value_or(ConstId::none);
   };
+  CandidateRejections evidence;
+  CandidateRejections implicit_evidence;
   std::vector<Candidate> cands;
   for (const Guide& g : guides) {
+    const auto reject = [&](Diag reason, ConstId constraint, const auto&... details) {
+      auto& report = g.origin != EntityId::none || g.source ? evidence : implicit_evidence;
+      record_rejection(report, {g.origin, reason, {arg(name), arg(details)...}, constraint, g.source});
+    };
     // Copy-initialization excludes a known explicit guide before deduction and constraints
     // ([over.match.copy]/1.1, [over.match.class.deduct]/1).
-    if (form == Construction::copy && g.decl.explicit_condition == ConstId::none && g.decl.is_explicit) continue;
+    if (form == Construction::copy && g.decl.explicit_condition == ConstId::none && g.decl.is_explicit) {
+      reject(Diag::guide_explicit_copy, ConstId::none);
+      continue;
+    }
     const std::vector<ast::TemplateParamSema> gps = ins().seqs.elements(g.decl.template_params);
     Candidate k{EntityId::none, g.decl.type, true, false, nullptr, g.defaults, g.decl.is_explicit};
     if (!gps.empty()) {
-      auto targs = t.deduce_call(g.decl, shapes, {}, g.defaults);
-      if (!targs) continue;
-      // Unsatisfied associated constraints fail deduction ([temp.deduct.general]/5).
-      if (!satisfied(g.decl.constraints, *targs, gps[0].depth) ||
-          !satisfied(g.class_constraints, std::span(*targs).first(std::min(targs->size(), params.size())), gps[0].depth))
+      CallDeductionFailure deduction;
+      auto targs = t.deduce_call(g.decl, shapes, {}, g.defaults, &deduction);
+      if (!targs) {
+        using enum CallDeductionFailure::Kind;
+        switch (deduction.kind) {
+          case too_few: reject(Diag::candidate_too_few, ConstId::none, u64(deduction.index), u64(args.size())); break;
+          case too_many: reject(Diag::candidate_too_many, ConstId::none, u64(deduction.index), u64(args.size())); break;
+          case argument:
+            reject(Diag::guide_deduction_argument, ConstId::none, u64(deduction.index + 1),
+                   shapes[deduction.index].type);
+            break;
+          case conflicting_types:
+            reject(Diag::guide_deduction_conflict, ConstId::none, u64(deduction.index + 1),
+                   deduction.conflict->current, deduction.conflict->earlier);
+            break;
+          case other: reject(Diag::candidate_deduction, ConstId::none); break;
+        }
         continue;
+      }
+      // Unsatisfied associated constraints fail deduction ([temp.deduct.general]/5).
+      auto constraint = unsatisfied(g.decl.constraints, *targs, gps[0].depth);
+      if (!constraint)
+        constraint = unsatisfied(g.class_constraints, std::span(*targs).first(std::min(targs->size(), params.size())),
+                                 gps[0].depth);
+      if (constraint) {
+        reject(Diag::candidate_constraints, *constraint);
+        continue;
+      }
       auto st = t.specialization_type(g.decl, *targs);
-      if (!st) continue;
+      if (!st) {
+        reject(Diag::candidate_substitution, ConstId::none);
+        continue;
+      }
       k.type = *st;
       k.pattern = &g.decl;
       if (g.decl.explicit_condition != ConstId::none) {
         auto is_explicit = explicit_specialization(g.decl, *targs);
-        if (!is_explicit) continue;
+        if (!is_explicit) {
+          reject(Diag::guide_explicit_substitution, ConstId::none);
+          continue;
+        }
         k.is_explicit = *is_explicit;
       }
     } else {
       TypeRec fr = types().rec(g.decl.type);
-      if (args.size() < k.required(fr.params.size()) || (args.size() > fr.params.size() && !fr.variadic)) continue;
-      if (!trailing_constraints_satisfied(g.decl.constraints)) continue;
+      const auto required = k.required(fr.params.size());
+      if (args.size() < required) {
+        reject(Diag::candidate_too_few, ConstId::none, u64(required), u64(args.size()));
+        continue;
+      }
+      if (args.size() > fr.params.size() && !fr.variadic) {
+        reject(Diag::candidate_too_many, ConstId::none, u64(fr.params.size()), u64(args.size()));
+        continue;
+      }
+      if (!trailing_constraints_satisfied(g.decl.constraints)) {
+        reject(Diag::candidate_constraints, g.decl.constraints);
+        continue;
+      }
     }
     // Copy-initialization considers only converting guides ([over.match.copy]/1.1).
-    if (form == Construction::copy && k.is_explicit) continue;
+    if (form == Construction::copy && k.is_explicit) {
+      reject(Diag::guide_explicit_copy, ConstId::none);
+      continue;
+    }
     k.guide = g.kind;
+    k.guide_entity = g.origin;
+    k.guide_source = g.source;
     cands.push_back(std::move(k));
   }
-  auto chosen = resolve(cands, args, at, name, std::nullopt, std::nullopt, {}, false, /*defer_no_viable=*/true);
+  auto chosen = resolve(cands, args, at, name, std::nullopt, std::nullopt, {}, false, /*defer_no_viable=*/true,
+                        std::nullopt, &evidence, end);
   if (!chosen) {
-    if (chosen.error() == OverloadFailure::no_viable) diag(at, Diag::class_deduction_failed, name);
+    if (chosen.error() == OverloadFailure::no_viable) {
+      auto diagnostic = failure(Diag::class_deduction_failed);
+      add_candidate_notes(diagnostic, evidence.entries.empty() ? implicit_evidence : evidence);
+      diagnostic.notes.push_back({{}, diag_id(Diag::guide_deduction_help), {}, true});
+      emit_diagnostic(std::move(diagnostic));
+    }
     return std::nullopt;
   }
   const Candidate& k = cands[*chosen];
   // [over.match.list]: copy-list-initialization that selects an explicit guide is ill-formed.
   if (form == Construction::copy_list && k.is_explicit) {
-    diag(at, Diag::class_deduction_explicit, name);
+    auto diagnostic = failure(Diag::class_deduction_explicit);
+    auto source = k.guide_source;
+    if (!source && k.guide_entity != EntityId::none)
+      if (const auto loc = q_->diagnostic_declaration(k.guide_entity)) source = engine::DiagnosticRange{*loc, 1};
+    diagnostic.notes.push_back({source, diag_id(Diag::guide_explicit_selected), {}});
+    diagnostic.notes.push_back({{}, diag_id(Diag::guide_direct_list_help), {}, true});
+    emit_diagnostic(std::move(diagnostic));
     return std::nullopt;
   }
   const QualType result = types().rec(k.type).inner;
