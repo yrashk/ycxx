@@ -10,6 +10,7 @@ import tempfile
 from project_build import check_program, env_for, run_client, traced_build, tu_outcomes
 from project_build_watch import Watch
 from runtime_dir import runtime_root
+from trace_tui import Tui, plain_lines
 
 
 PACKAGE = 'tools/wire-rules'
@@ -304,6 +305,47 @@ def check_malformed_package(ycxx, scope, env, executable):
             restored.replace(manifest)
             summary, _, _ = watch.build('watch removes stale package suggestion', succeeds=False)
             assert expected.removesuffix("help: did you mean 'outputs'?\n") in summary['diagnostics'], summary
+
+            restored.write_bytes(valid.replace(output_line, output_line + b'    outputs = {}\n'))
+            restored.replace(manifest)
+            summary, events, watched = watch.build('watch duplicate field in package source', succeeds=False)
+            duplicate = (
+                f"{PACKAGE}/build.ycxx:8:5: error: duplicate field 'outputs'\n"
+                '  8 |     outputs = {}\n'
+                '    |     ^~~~~~~\n'
+                f'{PACKAGE}/build.ycxx:7:5: note: first assignment of this field\n'
+                '  7 |     outputs = { plugin = "rules.so" }\n'
+                '    |     ^~~~~~~\n'
+                f"note: while planning rule package '{PACKAGE}/rules' required by rule 'wire'\n"
+                'help: keep one assignment for this field and combine the values if needed\n'
+            )
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert summary['diagnostics'] == [duplicate] and event['errors'] == duplicate, (summary, event)
+            assert event['outcome'] == 'failed' and event['span'] == {
+                'file': f'{PACKAGE}/build.ycxx', 'line': 8, 'column': 5, 'end_line': 8, 'end_column': 12,
+            }, event
+            assert str(manifest) in watched and executable.read_bytes() == previous, (watched, summary)
+            built = run_client(ycxx, scope, env, 'build', 'app')
+            assert built.returncode == 1 and built.stderr.startswith(duplicate + 'Build failed · app ('), built
+
+            terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 240),
+                           command=['build', 'app', '--trace-engine=interactive'])
+
+            def displays_package_error(output):
+                frame = Tui.frame_of(output)
+                return (any('\x1b[1;31m' in row and f'{PACKAGE}/build.ycxx:8:5' in row for row in frame)
+                        and any('\x1b[1;36m' in row and 'first assignment' in row for row in frame)
+                        and any('\x1b[1;32m' in row and 'keep one assignment' in row for row in frame))
+
+            try:
+                assert terminal.read_until(lambda output: b'ycxx trace' in output, timeout=15)
+                terminal.send(b'x')
+                assert terminal.read_until(displays_package_error, timeout=15), plain_lines(terminal.last_frame())
+            finally:
+                terminal.send(b'q')
+                status, cooked = terminal.wait()
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
             restored.write_bytes(valid)
             restored.replace(manifest)
             summary, events, _ = watch.build('watch repaired package field')

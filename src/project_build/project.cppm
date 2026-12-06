@@ -1157,7 +1157,7 @@ using FindActionReceipt = std::function_ref<const ActionOutputs*(Fp128)>;
 using AdmitRuleValue = std::function<void(std::string_view, std::string_view, RuleValueRecord)>;
 using UseRuleCompiler = std::function<void(const RulePackageRef&, const RulePackagePlan&, const RulePackageAction&)>;
 using ResolveRuleArguments = std::function<std::expected<ProjectedRuleArguments, std::string>(
-    const RuleDemand&, RuleSnapshot&, std::optional<UnknownManifestField>&)>;
+    const RuleDemand&, RuleSnapshot&, std::optional<UnknownManifestField>&, std::optional<ManifestParseEvidence>&)>;
 
 bool current_rules(const fs::path& cwd, const RuleToolchain& toolchain, const PreparedProject& prepared,
                    RuleCompilerFingerprints* compiler_fingerprints = nullptr);
@@ -1481,7 +1481,7 @@ std::expected<void, std::string> prepare_project(
     if (watch) prepared.attempt_watch = watch_rules(cwd, target, toolchain, prepared.rules, native_triple).stamp;
 
     auto package = plan_rule_package(cwd, demand.package, rule_sdk_header(), toolchain, nullptr, nullptr,
-                                     &planning_diagnostic);
+                                     &planning_diagnostic, &syntax, demand.target);
     if (!package) return std::unexpected(package.error());
     const auto library_key = package_key(*package);
     const auto current_package = [&](RuleCompilerFingerprints& fingerprints) {
@@ -1501,7 +1501,7 @@ std::expected<void, std::string> prepare_project(
     };
     if (std::ranges::any_of(demand.capabilities, [](const auto& binding) { return !binding.value; }) &&
         !current_rules(cwd, toolchain, prepared)) return changed_rule_inputs();
-    auto arguments = resolve_arguments(demand, prepared.rules, planning_diagnostic);
+    auto arguments = resolve_arguments(demand, prepared.rules, planning_diagnostic, syntax);
     if (!arguments) return std::unexpected(arguments.error());
     if (watch && !arguments->profiles.empty()) {
       prepared.rules.pending_projections.insert_or_assign(demand.target, arguments->profiles);
@@ -2426,7 +2426,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
 
   const auto saved = read_rule_snapshot(cwd, target, native_triple);
   const ResolveRuleArguments resolve_arguments = [&](const RuleDemand& demand, RuleSnapshot& snapshot,
-                                                     std::optional<UnknownManifestField>& planning_diagnostic)
+                                                     std::optional<UnknownManifestField>& planning_diagnostic,
+                                                     std::optional<ManifestParseEvidence>& syntax)
       -> std::expected<ProjectedRuleArguments, std::string> {
     auto& profiles = snapshot.probes;
     std::map<std::string, std::vector<std::string>, std::less<>> requests;
@@ -2481,7 +2482,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       const auto package = capability_package(spelling);
       if (!package) return std::unexpected(package.error());
       const auto plan = plan_rule_package(cwd, *package, rule_sdk_header(), toolchain, nullptr, nullptr,
-                                          &planning_diagnostic);
+                                          &planning_diagnostic, &syntax, demand.target);
       if (!plan) return std::unexpected(plan.error());
       if (std::ranges::none_of(plan->candidates, [](const auto& candidate) { return candidate.cxx; }))
         return std::unexpected(std::format("package '{}' needs an available cxx() tool for compiler probes", spelling));
@@ -2602,7 +2603,11 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     if (!prepared) {
       if (!planning_diagnostic && !syntax) return fail(prepared.error());
       auto message = [&] {
-        if (syntax) return manifest_syntax_diagnostic(syntax->error, syntax->definition);
+        if (syntax) {
+          auto syntax_message = manifest_syntax_diagnostic(syntax->error, syntax->definition, syntax->path);
+          if (!syntax->context.empty()) syntax_message.notes.push_back({std::move(syntax->context)});
+          return syntax_message;
+        }
         auto& field = *planning_diagnostic;
         pipeline::Message unknown{
             .offset = std::nullopt, .text = std::move(field.message), .where = "ycxx", .code = "build.unknown_field"};
