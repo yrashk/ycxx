@@ -30,6 +30,8 @@ What is true of the code today. Work in progress and its owners are tracked in
 - The runtime enforces `OMP_THREAD_LIMIT` across concurrently active teams in each contention
   group. `OMP_DYNAMIC` and `omp_set_dynamic` control the task-local cap based on online processors.
   [#2747](https://github.com/yrashk/ycxx/issues/2747)
+- `omp_get_wtime` and `omp_get_wtick` report elapsed seconds and resolution from the hosted
+  monotonic clock. [#2806](https://github.com/yrashk/ycxx/issues/2806)
 - `#pragma omp barrier` synchronizes the current team, including when encountered by a helper
   called from the parallel region. [#2748](https://github.com/yrashk/ycxx/issues/2748)
 - `#pragma omp masked` selects the current team's primary thread or a rank named by a signed
