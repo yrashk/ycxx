@@ -334,10 +334,10 @@ commit = "11169f12c4569ba86f6fc15f2ec5a7b417be7f96"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''assert result.returncode == 1 and not result.stdout and result.stderr.startswith(expected), result.stderr''',
-    '''check_publication_terminal(ycxx, scope, env, expected)''',
+    '''            check_publication_terminal(ycxx, scope, env, expected)''',
     '''assert b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''',
     '''assert expected in uncolored, uncolored''',
-    '''check_publication_stream(ycxx, scope, env, expected)''',
+    '''            check_publication_stream(ycxx, scope, env, expected)''',
     '''if 'ProjectPublication(app) failed' in row and row.endswith('← error here')''',
 ]
 surfaces = ["terminal"]
