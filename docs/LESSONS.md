@@ -3413,6 +3413,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Pp event that owns the report and its excerpt in the text stream and interactive trace.
   Verify related notes in the same event when the report has them.
 
+- **A worker may fail before it can produce a diagnostic (#2709).** Inventory thread and pool
+  construction even when the source contains no error result. Follow the exception through each
+  caller before recording where it becomes observable.
+
 - **The trace detail pane wraps a report independently of the full terminal width.** A budget
   headline crossed rows even in a 240-column terminal because the tree occupies most of the width.
   - Do: match wrapped detail text across rows and check the colors on the rows that carry the
