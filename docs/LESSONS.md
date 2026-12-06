@@ -2309,6 +2309,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     keep the hosted build of the same source with exceptions.
   - Learned on #1932.
 
+- **A by-value catch parameter is initialized before its handler becomes active.**
+  `__cxa_get_exception_ptr` supplies the adjusted address to copy from, and `__cxa_begin_catch`
+  activates the exception and decrements the uncaught count. A base-class handler supplies a
+  mandatory copy witness even when an exact-class handler could elide the copy.
+  - Do: check the uncaught count in the copy and in the body separately. Check the order of
+    body-local, parameter, and exception-object destruction after the handler exits. Keep the
+    scalar-handler rejection checks in sync when the diagnostic names the supported forms.
+  - Learned on #2555.
+
 - **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
   offset check. Test a request above and below the element type’s natural alignment, and
   check the buffer’s size and offset as well as the enclosing type’s alignment. Verify that
@@ -2345,8 +2354,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and the compiler's version separately. A warm build can replace the binary at the same path.
   A report from a run that builds and tests must capture the compiler version after the build.
   - Do: rebuild the compiler at the measured revision and compare its reported revision against
-    each shard's checkout revision. A clean test checkout can still use a stale or dirty binary.
-  - Learned on #2486 and #2524.
+    the checkout revision in each shard and feature measurement. Matching verdicts can also come
+    from a stale binary, including when feature measurements supply the draft coverage fallback.
+  - Learned on #2486, #2524, and #2664.
 
 - **An example can name the diagnostic line in another comment.** In [basic.scope.class]/1,
   `error at #1` appears on the line that instantiates a template, and `#1` labels the declaration
@@ -2414,6 +2424,23 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     sizes. Check an unlisted specialization's diagnostic at the private access and verify that
     adding it to the pack makes the program compile.
   - Learned on #2319.
+
+- **Return-reference lifetime checks start at the initialized result.** A static lvalue
+  can create a temporary during reference binding. A call returning a reference can also
+  contain a temporary argument while its result still refers to a retained object.
+  - Do: trace the existing lifetime-preserving expression paths after return conversion.
+    Include both a converted lvalue rejection and a call with a temporary argument that
+    returns a stable reference.
+  - Learned on #2334.
+
+- **A new check that rejects valid code may be reporting a wrong binding.** On #2352, the
+  returned-reference check rejected `S s; return s;` through `operator const int&()`, which GCC
+  and Clang accept. The check read the tree correctly: ycxx copied the conversion function's
+  result into a temporary and bound the reference to that, so `main` returned a dangling
+  reference ([dcl.init.ref]/5.1.2 binds to the function's result directly).
+  - Do: when a new diagnostic fires on code both oracles accept, compare at run time the address
+    the old build binds with the oracles' before exempting the path from the check.
+  - Learned on #2352.
 
 - **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
   alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
@@ -3024,6 +3051,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
   and convert the parser's byte position to the displayed line before drawing its caret.
 
+- **A failed manifest parse still belongs to the planning trace (#2613).** Carry its exact
+  snapshot and related ranges through build and watch as well as inspection. Compare the
+  diagnostic text inside each command's output format, and test that repair resumes the build.
+
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call
@@ -3032,6 +3063,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Report the stage that failed when replacing an archive (#2527).** Capture the filesystem
   reason before cleaning up staging files. Use the user's destination path when reporting the
   error and name the operation that failed.
+- **Resolve the output mode before reporting launcher settings (#2526).** Carry option and
+  environment diagnostics through mode selection so an invocation can report the effective setting
+  and keep every stderr record parseable in JSON mode.
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 - **An unreadable input still has an origin.** Keep the operand as written in the per-input build
@@ -3235,6 +3269,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
   - Learned on #2443.
 
+- **Place cross-unit policy notes from their own source snapshots.** A conflicting registry
+  declaration can come from an unchanged semantic result even after its source lines move.
+  - Do: keep the declaring unit and token with each note. Resolve the locations when placing
+    the diagnostic, and check that a line-only edit moves the note in resident CLI and trace output.
+  - Learned on #2495.
+
 - **A source census can miss strings that become compiler input.** The P2688R6 lowerer emits
   directives and assertions as string literals. It can also report issues directly through
   `ycxx rewrite`, and the installed support header has its own assertions.
@@ -3260,6 +3300,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: verify the source range and related locations at the earliest failing query in JSON
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
+
+- **A compiler can fail before its first query starts.** Starting the worker pool can throw
+  before there is an engine result to render.
+  - Do: report the requested worker count and host failure through the compiler diagnostic.
+    Emit a failed trace event for the startup step, and test color and JSON with a process-local limit.
+  - Learned on #2624.
 
 - **A single function lookup finds is a plain `DeclRef`, and explicit template arguments on it are
   dropped.** `explicit_template_args` records arguments only on an overload set or a `DepName`.
@@ -3308,6 +3354,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
 
+- **A qualified template friend needs an existing namespace declaration.** Match the template
+  head, type and constraints before granting access. The friend remains the namespace's entity.
+  - Do: test private access through the selected template and use overload and namespace controls.
+    Check qualified friend ADL separately because the reference compilers differ on that lookup.
+  - Learned on #1765.
+
 - **Resolve added member defaults at the caller’s source point.** The class record serves every
   call, including calls before an out-of-class definition. Read the definition’s merged
   parameter list only where it is visible. Change and remove a default in a header to
@@ -3343,6 +3395,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
   - Learned on #2587.
 
+- **A temporary path on macOS is not its resolved path.** macOS's temporary directory
+  `/var/folders/...` is a symlink to `/private/var/folders/...`. A selftest built its expected
+  message from the `tempfile` name while the driver resolves companion paths, so it passed on
+  Linux and turned `macos-arm64 (build & ctest)` red on `main` before the build even started.
+  - Do: resolve a temporary root (`Path(tmp).resolve()`) before building expected paths or URIs
+    from it. Check on Linux with `TMPDIR` set to a symlink to a real directory.
+  - Learned on #2683.
+
 - **Qualified destruction combines type lookup and direct dispatch.** In [basic.lookup.qual],
   the type in `C::I::~I()` is looked up in `C`, and the terminal name in `I1::~I2()` takes
   type-only unqualified lookup.
@@ -3362,3 +3422,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     severity, underline, note, and help. When two reports have equally long spans, check the
     source lines as well as the underlines.
   - Learned on #2586.
+
+- **An ownership checker can stop while a resource is still live.** A generic unsupported-flow
+  message hides which construct stopped verification and which ownership evidence the checker had.
+  - Do: underline the construct and name a resource only when the known incoming state supports
+    the note. Keep the diagnostic tied to verification of that construct.
+  - Learned on #2634.
