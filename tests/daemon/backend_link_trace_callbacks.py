@@ -24,16 +24,19 @@ def check_backend_callback(env):
 
 def check_link_callback(env):
     scope = env.scope.resolve()
-    (scope / 'first.cpp').write_text('int publish(int n) { return n; }\nint main() { return publish(0); }\n')
-    (scope / 'second.cpp').write_text('int publish(int) { return 1; }\n')
-    if sys.platform == 'linux' and os.uname().machine == 'x86_64':
-        target, linker_name = '--target=x86_64-linux-gnu', "'_Z7publishi'"
-    else:
-        target, linker_name = '--target=arm64-apple-darwin', '__Z7publishi'
-    flags = [target, 'first.cpp', 'second.cpp', '-o', 'app']
-    duplicate = f"duplicate symbol 'publish(int)' (linker name {linker_name}) in first.o and second.o"
+    (scope / 'first.cpp').write_text('int publish(int n) { return n; }\n')
+    second = scope / 'second.cpp'
+    second.write_text('int publish(int) { return 1; }\n')
+    # The linker must be reached even where a hosted C++ runtime was not configured.
+    flags = ['--target=arm64-apple-darwin', '-dynamiclib', '-nostdlib', '-fPIC',
+             'first.cpp', second.name, '-o', 'libduplicate.dylib']
+    duplicate = "duplicate symbol 'publish(int)' (linker name __Z7publishi) in first.o and second.o"
     report = check_failed_trace(env, flags, 'Link', (('1;31', duplicate),))
     assert duplicate in report, report
+    second.write_text('int another(int) { return 1; }\n')
+    repaired = env.cxx(flags, scope, env.daemon)
+    assert repaired == (0, b'', b''), repaired
+    assert (scope / 'libduplicate.dylib').is_file()
 
 
 if __name__ == '__main__':
