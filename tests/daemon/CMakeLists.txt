@@ -41,6 +41,8 @@ add_test(NAME daemon.undefined_symbol_diagnostics
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/undefined_symbol_diagnostics.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.trace COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/trace.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.trace_tui COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/trace_tui.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.frontend_trace_callbacks
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/frontend_trace_callbacks.py $<TARGET_FILE:ycxxc>)
 # PARITY: by design: Linux RLIMIT_AS reliably rejects worker stack reservations, rather than
 # depending on thread quotas or exhausting resources shared by the machine.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT YCXXC_SANITIZE)
