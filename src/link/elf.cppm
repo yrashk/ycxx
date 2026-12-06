@@ -195,7 +195,8 @@ std::unexpected<std::string> section_error(const obj::object& o, const obj::sect
   return object_error(o, std::format("{},{}: {}", s.segment, s.name, reason));
 }
 
-std::expected<void, std::string> register_symbols(const obj::object& o, std::size_t oi, definitions& globals) {
+std::expected<void, std::string> register_symbols(const auto& objects, std::size_t oi, definitions& globals) {
+  const auto& o = objects[oi];
   for (const obj::symbol& s : o.symbols) {
     const auto name = s.name_view();
     if (s.bind != binding::local && s.bind != binding::global && s.bind != binding::hidden) {
@@ -217,9 +218,22 @@ std::expected<void, std::string> register_symbols(const obj::object& o, std::siz
     if (s.bind == binding::local) continue;
     auto [existing, inserted] = globals.try_emplace(name, definition{oi, &s});
     if (inserted || s.weak) continue;
-    if (!existing->second.symbol->weak)
-      return object_error(o, std::format("duplicate symbol {}",
-                                         diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::elf)));
+    if (!existing->second.symbol->weak) {
+      const auto symbol = diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::elf);
+      const auto first_index = existing->second.object;
+      if (first_index == oi)
+        return object_error(o, std::format("duplicate symbol {} is defined twice in this input", symbol));
+
+      const auto& first = objects[first_index];
+      const bool same_name = first.name == o.name;
+      const auto describe_input = [same_name](const obj::object& input, std::size_t index) {
+        if (input.name.empty()) return std::format("ELF input #{}", index + 1);
+        if (same_name) return std::format("{} (input #{})", input.name, index + 1);
+        return input.name;
+      };
+      return std::unexpected(std::format("duplicate symbol {} in {} and {}", symbol,
+                                         describe_input(first, first_index), describe_input(o, oi)));
+    }
     existing->second = {oi, &s};
   }
   return {};
@@ -724,7 +738,7 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(std:
     // definitions must neither count as duplicates nor satisfy references.
     if (auto omitted = omit_duplicate_groups(object, signatures, true); !omitted) return omitted;
     const auto& o = objects.emplace_back(std::move(object));
-    if (auto registered = register_symbols(o, objects.size() - 1, globals); !registered) return registered;
+    if (auto registered = register_symbols(objects, objects.size() - 1, globals); !registered) return registered;
     for (const auto& s : o.symbols) {
       if (s.bind == binding::local) continue;
       const auto name = s.name_view();
@@ -881,7 +895,7 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       }
       sections[std::to_underlying(kind->output)].push_back({oi, si});
     }
-    if (auto registered = register_symbols(o, oi, globals); !registered)
+    if (auto registered = register_symbols(objects, oi, globals); !registered)
       return std::unexpected(registered.error());
   }
 
@@ -1270,7 +1284,7 @@ std::expected<bytes, std::string> link_shared(std::span<const obj::object> objec
       if (!index) return std::unexpected(index.error());
       inputs[*index].push_back({oi, si});
     }
-    if (auto result = register_symbols(object, oi, globals); !result) return std::unexpected(result.error());
+    if (auto result = register_symbols(objects, oi, globals); !result) return std::unexpected(result.error());
     for (const auto& symbol : object.symbols)
       if (symbol.bind == binding::hidden) hidden.insert(symbol.name_view());
   }

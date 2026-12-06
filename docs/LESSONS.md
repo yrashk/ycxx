@@ -3919,3 +3919,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   A one-line assertion reproduced the same parser failure without OpenMP. Keep assertions active
   in the resulting libc fixture.
   - Learned on #1913.
+
+- **Keep both inputs when reporting a duplicate definition.** Two selected archive members can
+  share a name. Use their input order to distinguish them and verify the name of each defining
+  object in the cold and reused linker reports.
+  - Learned on #2926.
