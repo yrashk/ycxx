@@ -2622,7 +2622,16 @@ class Gen {
       range = openmp_range(initial, bound, loop);
       const auto submit = new_block();
       done = new_block();
-      cond_br(openmp_less(int_constant(facts_.ptrdiff_type(), 0), range->count), edge(submit), edge(*done));
+      const auto nonempty = openmp_less(int_constant(facts_.ptrdiff_type(), 0), range->count);
+      if (taskloop->lastprivate_index == ast::OpenMpLastprivateIndex::including_empty) {
+        const auto copy_initial = new_block();
+        cond_br(nonempty, edge(submit), edge(copy_initial));
+        enter(copy_initial);
+        const auto original = slots_[loop.induction];
+        if (!original) unsupported(a, "an OpenMP taskloop lastprivate index without original storage");
+        store(*original, initial);
+        br(*done);
+      } else cond_br(nonempty, edge(submit), edge(*done));
       enter(submit);
     }
     const auto shared = in_.seqs.elements(task.shared);
@@ -3216,7 +3225,7 @@ class Gen {
 
   void openmp_copy_taskloop_lastprivate(Place environment, std::uint32_t offset,
                                        std::span<const std::uint32_t> locals,
-                                       ValueId end) {
+                                       std::uint32_t induction, ValueId end) {
     const auto wide = facts_.ptrdiff_type();
     const auto last_end = load(openmp_task_slot(environment, 2, wide));
     const auto is_last = pure(ir::Op::icmp, facts_.bool_type(), {end, last_end}, {std::to_underlying(ir::Pred::eq)});
@@ -3224,8 +3233,9 @@ class Gen {
     cond_br(is_last, edge(copy), edge(done));
     enter(copy);
     for (const auto local : locals) {
-      const auto value = *slots_[local];
-      store(openmp_capture(environment, offset++, value.type), load(value));
+      const auto private_value = *slots_[local];
+      const auto value = local == induction ? pure(ir::Op::iconv, private_value.type, {end}) : load(private_value);
+      store(openmp_capture(environment, offset++, private_value.type), value);
     }
     br(done);
     enter(done);
@@ -3265,7 +3275,7 @@ class Gen {
         const auto begin = load(openmp_task_slot(environment, 0, wide));
         const auto end = load(openmp_task_slot(environment, 1, wide));
         openmp_iterations(child(body, taskloop->body), induction, begin, end, int_constant(wide, 0));
-        if (!lastprivate.empty()) openmp_copy_taskloop_lastprivate(environment, index, lastprivate, end);
+        if (!lastprivate.empty()) openmp_copy_taskloop_lastprivate(environment, index, lastprivate, loop.induction, end);
         if (partial) {
           const auto accumulator = openmp_capture(environment, index + static_cast<std::uint32_t>(lastprivate.size()),
                                                   integer);

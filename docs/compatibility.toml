@@ -4304,3 +4304,17 @@ clang = "Use the same permitted allocation as spec mode."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 reuses accumulators across tasks and uses the original in the tested one-worker case."
 limits = "One signed int addition reduction on the supported hosted taskloop."
 evidence = ["tests/own/openmp/taskloop-reduction-add.run.cpp", "tests/own/openmp/taskloop-reduction-conflict.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-lastprivate-index-empty"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §7.3.4 and §20.2, https://www.openmp.org/spec-html/6.1/openmpsu61.html, #2917"
+prior = "Taskloop supported only an induction declaration in the associated for."
+spec = "Copy the value a sequential canonical loop would assign to a listed predeclared index. For an empty loop that value is its initializer."
+gcc = "Copy the post-loop index for nonempty work. Preserve the original on an empty range."
+gcc_observed = "GCC 16.2 copies back the sequential post-loop index for nonempty work and preserves the original index for zero trips, with worker limits 1, 2, and 8."
+clang = "Use the same copyout as GCC mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 produces the same results at all three tested worker limits."
+limits = "One predeclared automatic int index in the supported canonical taskloop."
+evidence = ["tests/own/openmp/taskloop-predeclared-index-spec.run.cpp", "tests/own/openmp/taskloop-predeclared-index-gcc.run.cpp", "tests/own/openmp/taskloop-predeclared-index-clang.run.cpp", "tests/own/openmp/taskloop-predeclared-index-clauses.reject.cpp"]

@@ -632,8 +632,9 @@ items in the supported subset to be shared in an enclosing lexical parallel regi
 
 ### Taskloop
 
-A host `taskloop` partitions a canonical declared `int` loop with a unit step into
-consecutive tied tasks. Literal `num_tasks` requests up to one task per iteration. The
+A host `taskloop` partitions a canonical automatic `int` loop with a unit step into
+consecutive tied tasks. It accepts an index declared in the loop or an assignment to a
+predeclared index. Literal `num_tasks` requests up to one task per iteration. The
 default requests up to the actual team size. Divide the widened iteration count among
 the selected tasks, giving one extra iteration to each of the first tasks when there is
 a remainder. A zero-trip loop submits no tasks and does not initialize firstprivate
@@ -659,6 +660,12 @@ can read the results after the implicit taskgroup. An empty iteration space leav
 the originals intact. A variable listed in both `firstprivate` and `lastprivate`
 starts with the encounterer's value in every task. Clang mode follows the observed
 preservation of the original value for this mixed form.
+
+Taskloop indices have private storage in each generated task. A nested explicit task
+captures the private index by value when its data-sharing attribute is implicit.
+When a predeclared index appears in `lastprivate`, the terminal task copies the
+sequential post-loop index. Spec mode copies the initializer on an empty range. GCC
+and Clang modes preserve the original on that path.
 
 A signed integer addition reduction gives each generated task a zero accumulator.
 The task adds its partial result into a separate group accumulator with a relaxed
