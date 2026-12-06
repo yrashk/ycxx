@@ -12,17 +12,24 @@ namespace {
 
 constexpr u32 max_openmp_unroll_copies = 1024;
 
-struct OpenMpIntReduction {
+struct OpenMpIntegralReduction {
   std::string_view spelling;
   std::string_view completion;
   std::int32_t identity;
+  sema::Builtin type = sema::Builtin::int_;
+  bool logical = false;
 };
 
-constexpr OpenMpIntReduction openmp_int_reductions[] = {
+constexpr OpenMpIntegralReduction openmp_integral_reductions[] = {
     {"+", "__ycxx_omp_for_reduce_add_int_v1", 0},
     {"*", "__ycxx_omp_for_reduce_multiply_int_v1", 1},
     {"min", "__ycxx_omp_for_reduce_minimum_int_v1", std::numeric_limits<std::int32_t>::max()},
     {"max", "__ycxx_omp_for_reduce_maximum_int_v1", std::numeric_limits<std::int32_t>::min()},
+    {"&", "__ycxx_omp_for_reduce_bit_and_uint_v1", -1, sema::Builtin::unsigned_int},
+    {"|", "__ycxx_omp_for_reduce_bit_or_uint_v1", 0, sema::Builtin::unsigned_int},
+    {"^", "__ycxx_omp_for_reduce_bit_xor_uint_v1", 0, sema::Builtin::unsigned_int},
+    {"&&", "__ycxx_omp_for_reduce_logical_and_char_v1", 1, sema::Builtin::char_, true},
+    {"||", "__ycxx_omp_for_reduce_logical_or_char_v1", 0, sema::Builtin::char_, true},
 };
 
 std::optional<u32> positive_decimal(std::string_view text) {
@@ -1132,7 +1139,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   std::optional<std::string_view> reduction_name;
-  const OpenMpIntReduction* reduction_operator = nullptr;
+  const OpenMpIntegralReduction* reduction_operator = nullptr;
   std::optional<std::string_view> lastprivate_name;
   std::vector<pp::OpenMpToken> data_clauses;
   u32 chunk = 0;
@@ -1183,9 +1190,9 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
                      word(")") && word(",");
       }
       if (clauses_ok && next < directive.size()) {
-        const auto operation = std::ranges::find(openmp_int_reductions, directive[next].spelling,
-                                                  &OpenMpIntReduction::spelling);
-        if (operation != std::end(openmp_int_reductions) && (!combined || operation->spelling == "+")) {
+        const auto operation = std::ranges::find(openmp_integral_reductions, directive[next].spelling,
+                                                  &OpenMpIntegralReduction::spelling);
+        if (operation != std::end(openmp_integral_reductions) && (!combined || operation->spelling == "+")) {
           reduction_operator = operation;
           ++next;
         }
@@ -1251,6 +1258,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     return for_statement();
   }
   const auto int_type = s_->builtin(sema::Builtin::int_);
+  const auto reduction_type = reduction_operator ? s_->builtin(reduction_operator->type) : int_type;
   std::optional<u32> lastprivate;
   if (lastprivate_name) {
     const auto name = s_->ins().names.intern(*lastprivate_name);
@@ -1274,7 +1282,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     const auto type = s_->types().canonical(original.type);
     const bool reference = !combined && s_->types().is_reference(type);
     const auto object = reference ? s_->types().canonical(s_->types().referee(type)) : type;
-    if (original.entity != ast::EntityId::none || object != int_type) {
+    if (original.entity != ast::EntityId::none || object != reduction_type) {
       s_->diag(begin, Diag::openmp_reduction);
       return for_statement();
     }
@@ -1423,10 +1431,14 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   }
   const Ex bounds = s_->node(ast::OpenMpLoopBounds{{initial_expr, 0}, {bound_expr, bound_at - initial_at}},
                              initial_at, bound_end);
+  auto logical_reduction = ast::OpenMpLogicalReduction::none;
+  if (reduction_operator && reduction_operator->logical)
+    logical_reduction = s_->compatibility() == ast::Compatibility::clang ? ast::OpenMpLogicalReduction::preserve_empty
+                                                                        : ast::OpenMpLogicalReduction::normalize_empty;
   const Ex loop_control = s_->node(ast::OpenMpLoop{{bounds.id, 0}, *induction,
                                                  reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,
                                                  reduction_operator ? reduction_operator->identity : 0,
-                                                 inclusive, lastprivate_index,
+                                                 inclusive, lastprivate_index, logical_reduction,
                                                  static_cast<std::uint16_t>(unroll.factor)},
                                    initial_at, bound_end);
   const auto control = sema::Sema::at(loop_control, begin);
@@ -1442,8 +1454,9 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   const auto threads = openmp_runtime_entity("omp_get_num_threads", sema::Builtin::int_);
   auto completion = EntityId::none;
   if (reduction) {
-    const QualType params[] = {s_->types().pointer(int_type), int_type};
-    completion = openmp_runtime_entity(reduction_operator->completion, s_->builtin(sema::Builtin::void_), params);
+    const QualType params[] = {s_->types().pointer(reduction_type), reduction_type, s_->builtin(sema::Builtin::bool_)};
+    completion = openmp_runtime_entity(reduction_operator->completion, s_->builtin(sema::Builtin::void_),
+                                       std::span(params).first(reduction_operator->logical ? 3 : 2));
   } else if (!nowait) {
     completion = openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
   }

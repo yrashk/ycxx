@@ -2701,7 +2701,7 @@ class Gen {
     push_scope();
     const auto initial = full_expression([&] { return rvalue(child(bounds, endpoints.initial)); });
     const auto previous = slots_[loop.induction];
-    const auto index = openmp_int_slot(loop.induction);
+    const auto index = openmp_scalar_slot(loop.induction, facts_.int_type());
     if (unroll.full) {
       if (unroll.full_count != 0) {
         const auto first = pure(ir::Op::iconv, wide, {initial});
@@ -2778,7 +2778,7 @@ class Gen {
     if (loop.has_reduction()) {
       original = slots_[loop.reduction];
       if (!original) unsupported(a, "an OpenMP reduction without original storage");
-      accumulator = openmp_int_slot(loop.reduction, loop.reduction_identity);
+      accumulator = openmp_scalar_slot(loop.reduction, original->type, loop.reduction_identity);
     }
     openmp_partition(child(a, directive.body), index, range, rank, threads, loop);
 
@@ -2796,8 +2796,14 @@ class Gen {
     slots_[loop.induction] = enclosing_index;
     pop_scope();
     if (partial) {
-      const ValueId args[] = {original->ptr, *partial};
-      call_fn(directive.completion, integer, args, ImplicitObject::none, true);
+      std::array<ValueId, 3> args{original->ptr, *partial};
+      const bool logical = loop.logical_reduction != ast::OpenMpLogicalReduction::none;
+      if (logical) {
+        const auto zero = int_constant(facts_.ptrdiff_type(), 0);
+        args[2] = loop.logical_reduction == ast::OpenMpLogicalReduction::preserve_empty
+            ? openmp_less(zero, range.count) : int_constant(facts_.bool_type(), 1);
+      }
+      call_fn(directive.completion, integer, std::span(args).first(logical ? 3 : 2), ImplicitObject::none, true);
     } else if (directive.completion != ast::EntityId::none) {
       call_fn(directive.completion, integer, {}, ImplicitObject::none, true);
     }
@@ -2851,10 +2857,9 @@ class Gen {
     }
   }
 
-  Place openmp_int_slot(std::uint32_t local, std::int32_t initial = 0) {
-    const auto integer = facts_.int_type();
-    const auto place = begin_object(integer, ir::Init::indeterminate);
-    store(place, int_constant(integer, initial));
+  Place openmp_scalar_slot(std::uint32_t local, ast::QualType type, std::int32_t initial = 0) {
+    const auto place = begin_object(type, ir::Init::indeterminate);
+    store(place, int_constant(type, initial));
     start_lifetime(place);
     slots_[local] = place;
     return place;
@@ -2910,8 +2915,8 @@ class Gen {
     openmp_bind_shared(environment, directive.shared, 1);
     openmp_bind_private(directive.private_locals);
     std::optional<Place> reduction;
-    if (loop.has_reduction()) reduction = openmp_int_slot(loop.reduction);
-    const auto index = openmp_int_slot(loop.induction);
+    if (loop.has_reduction()) reduction = openmp_scalar_slot(loop.reduction, integer);
+    const auto index = openmp_scalar_slot(loop.induction, integer);
     openmp_partition(child(region, directive.body), index, range, rank, threads, loop);
     ret_(reduction ? load(*reduction) : int_constant(integer, 0));
   }

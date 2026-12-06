@@ -538,6 +538,7 @@ struct For {
 };
 
 enum class OpenMpLastprivateIndex : u8 { none, nonempty, including_empty };
+enum class OpenMpLogicalReduction : u8 { none, normalize_empty, preserve_empty };
 
 struct OpenMpLoopBounds {
   Child initial;
@@ -554,6 +555,7 @@ struct OpenMpLoop {
   std::int32_t reduction_identity;
   bool inclusive;
   OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
+  OpenMpLogicalReduction logical_reduction = OpenMpLogicalReduction::none;
   u16 unroll_factor = 1;
   bool has_reduction() const { return reduction != no_reduction; }
 };

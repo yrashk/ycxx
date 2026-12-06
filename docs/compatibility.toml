@@ -4027,3 +4027,17 @@ clang = "Warn and ignore a parenthesis-led suffix following a supported memory o
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 ignores such a suffix after seq_cst, acquire, release, or acq_rel and warns."
 limits = "Hosted flush with the supported named list and standalone order spellings."
 evidence = ["tests/own/openmp/flush-list-extensions-spec.reject.cpp", "tests/own/openmp/flush-list-suffix-gcc.reject.cpp", "tests/own/openmp/flush-list-extensions-clang.accept.cpp"]
+
+[[divergence]]
+id = "openmp-logical-reduction-empty-char"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §8.3 and §8.10, https://www.openmp.org/spec-html/6.1/openmpse41.html, #2875"
+prior = "The host did not support character logical reductions."
+spec = "Apply the logical combiner to the original and the private identities even when the range is empty."
+gcc = "Normalize an original nonzero character to one in the tested empty loops."
+gcc_observed = "GCC 16.2 normalizes the original character for both logical operators in an empty standalone for or loop."
+clang = "Preserve the original character when the range is empty, with the normal worksharing completion."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 preserves the original character for both operators in the tested empty loops."
+limits = "Hosted char logical reductions on standalone for and parallel-bound loop."
+evidence = ["tests/own/openmp/empty-char-logical-spec.run.cpp", "tests/own/openmp/empty-char-logical-gcc.run.cpp", "tests/own/openmp/empty-char-logical-clang.run.cpp"]

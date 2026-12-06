@@ -106,7 +106,7 @@ struct Participant {
   Team* team;
   unsigned rank;
   int partial;
-  int* reduction_original;
+  void* reduction_original;
   Task implicit_task;
 };
 
@@ -713,9 +713,8 @@ extern "C" void __ycxx_omp_taskgroup_end_v1(void* handle) noexcept {
 
 namespace {
 
-using IntCombiner = int(int, int) noexcept;
-
-void finish_worksharing_reduction(int* original, int partial, IntCombiner* combine) noexcept {
+template <class T>
+void finish_worksharing_reduction(T* original, T partial, T (*combine)(T, T) noexcept) noexcept {
   auto* participant = current_participant;
   if (!participant) {
     *original = combine(*original, partial);
@@ -723,21 +722,22 @@ void finish_worksharing_reduction(int* original, int partial, IntCombiner* combi
   }
 
   const Team& team = *participant->team;
-  participant->partial = partial;
+  // All supported result types fit in the integer slot, including every unsigned bit pattern.
+  participant->partial = static_cast<int>(partial);
   participant->reduction_original = original;
   __ycxx_omp_barrier_v1();
   if (participant->rank == 0) {
-    int result = team.participants[0].partial;
+    T result = static_cast<T>(team.participants[0].partial);
     bool shared = true;
     for (unsigned rank = 1; rank < team.size; ++rank) {
-      result = combine(result, team.participants[rank].partial);
+      result = combine(result, static_cast<T>(team.participants[rank].partial));
       shared &= team.participants[rank].reduction_original == original;
     }
     if (shared) {
       *original = combine(*original, result);
     } else {
       for (unsigned rank = 0; rank < team.size; ++rank) {
-        int* item = team.participants[rank].reduction_original;
+        auto* item = static_cast<T*>(team.participants[rank].reduction_original);
         *item = combine(*item, result);
       }
     }
@@ -748,19 +748,50 @@ void finish_worksharing_reduction(int* original, int partial, IntCombiner* combi
 }  // namespace
 
 extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noexcept {
-  finish_worksharing_reduction(original, partial, [](int left, int right) noexcept { return left + right; });
+  finish_worksharing_reduction<int>(original, partial, [](int left, int right) noexcept { return left + right; });
 }
 
 extern "C" void __ycxx_omp_for_reduce_multiply_int_v1(int* original, int partial) noexcept {
-  finish_worksharing_reduction(original, partial, [](int left, int right) noexcept { return left * right; });
+  finish_worksharing_reduction<int>(original, partial, [](int left, int right) noexcept { return left * right; });
 }
 
 extern "C" void __ycxx_omp_for_reduce_minimum_int_v1(int* original, int partial) noexcept {
-  finish_worksharing_reduction(original, partial, [](int left, int right) noexcept { return left < right ? left : right; });
+  finish_worksharing_reduction<int>(original, partial, [](int left, int right) noexcept { return left < right ? left : right; });
 }
 
 extern "C" void __ycxx_omp_for_reduce_maximum_int_v1(int* original, int partial) noexcept {
-  finish_worksharing_reduction(original, partial, [](int left, int right) noexcept { return left > right ? left : right; });
+  finish_worksharing_reduction<int>(original, partial, [](int left, int right) noexcept { return left > right ? left : right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_bit_and_uint_v1(unsigned* original, unsigned partial) noexcept {
+  finish_worksharing_reduction<unsigned>(original, partial,
+      [](unsigned left, unsigned right) noexcept { return left & right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_bit_or_uint_v1(unsigned* original, unsigned partial) noexcept {
+  finish_worksharing_reduction<unsigned>(original, partial,
+      [](unsigned left, unsigned right) noexcept { return left | right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_bit_xor_uint_v1(unsigned* original, unsigned partial) noexcept {
+  finish_worksharing_reduction<unsigned>(original, partial,
+      [](unsigned left, unsigned right) noexcept { return left ^ right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_logical_and_char_v1(char* original, char partial, bool combine_original) noexcept {
+  if (combine_original)
+    finish_worksharing_reduction<char>(original, partial,
+        [](char left, char right) noexcept -> char { return left && right; });
+  else
+    __ycxx_omp_barrier_v1();
+}
+
+extern "C" void __ycxx_omp_for_reduce_logical_or_char_v1(char* original, char partial, bool combine_original) noexcept {
+  if (combine_original)
+    finish_worksharing_reduction<char>(original, partial,
+        [](char left, char right) noexcept -> char { return left || right; });
+  else
+    __ycxx_omp_barrier_v1();
 }
 
 extern "C" void* __ycxx_omp_critical_enter_v1(const char* name) noexcept {
