@@ -304,6 +304,23 @@ The native atomic operation has identical semantics for each accepted hint.
 [Hint clause](https://www.openmp.org/spec-html/6.1/openmpse144.html) ·
 [Synchronization hint type](https://www.openmp.org/spec-html/6.1/openmpsu186.html)
 
+## Host critical regions
+
+Each initial pthread owns one contention group through a POSIX thread-specific key.
+Nested teams borrow the group and join before the initial thread releases it. The group
+owns one unnamed mutex and a list of named mutexes. Compare names by spelling across
+translation units. Hold the group mutex for lookup and insertion, then release it before
+waiting on the selected mutex. The enter call returns the acquired mutex as an opaque
+handle for the leave call. POSIX mutex operations provide the acquire and release
+effects. The key destructor frees the group's locks when its initial thread exits.
+This uses the existing hosted runtime and retains separate linking under `-nostdlib++`.
+The parser rejects direct same-name nesting and invalid hint values. An unnamed
+critical region can carry the none hint in spec and GCC modes. Clang mode requires a
+name whenever a hint is present. Program-wide hint consistency and indirect nesting
+checks remain part of [#2723](https://github.com/yrashk/ycxx/issues/2723).
+Design reviewed for [#2784](https://github.com/yrashk/ycxx/issues/2784).
+[Critical construct](https://www.openmp.org/spec-html/6.1/openmpse145.html)
+
 ## Unbraced structured statements
 
 [#2755](https://github.com/yrashk/ycxx/issues/2755) accepts expression, iteration, and selection

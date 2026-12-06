@@ -8926,10 +8926,12 @@ public:
   std::optional<u32> openmp_local_ref(NodeId id);
   ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, std::optional<u32> first_local,
                                 std::optional<OpenMpLoopLocals> loop = std::nullopt,
-                                std::span<const u32> private_locals = {}, bool single = false);
+                                std::span<const u32> private_locals = {}, bool single = false,
+                                std::optional<NameId> critical = std::nullopt);
   bool openmp_has_structured_body(NodeId root);
   EntityId openmp_worker_entity();
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
+  EntityId openmp_runtime_entity(std::string_view name, QualType result, std::span<const QualType> params);
   struct OpenMpParallelClauses {
     u32 threads = 0;
     std::vector<u32> private_locals;
@@ -8940,8 +8942,9 @@ public:
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
-  bool openmp_atomic_hint(u32 begin, std::span<const pp::OpenMpToken> tokens);
+  std::optional<u64> openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses);
   Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.
   Ex for_statement() {

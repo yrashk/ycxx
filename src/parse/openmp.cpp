@@ -58,7 +58,7 @@ std::optional<u32> Parser::openmp_local_ref(NodeId id) {
 
 ast::SeqId<u32> Parser::openmp_shared(NodeId root, u32 offset, std::optional<u32> first_local,
                                     std::optional<OpenMpLoopLocals> loop, std::span<const u32> private_locals,
-                                    bool single) {
+                                    bool single, std::optional<NameId> critical) {
   std::set<u32> shared;
   const auto writes_loop_input = [&](NodeId operand) {
     if (!loop) return false;
@@ -66,12 +66,16 @@ ast::SeqId<u32> Parser::openmp_shared(NodeId root, u32 offset, std::optional<u32
     return index && (*index == loop->induction || index == loop->bound);
   };
   auto check = [&](this auto&& walk, const ast::Red& node) -> void {
-    if ((loop || single) && node.is<ast::OpenMpBarrier>()) {
+    if ((loop || single || critical) && node.is<ast::OpenMpBarrier>()) {
       s_->diag(node.offset(), Diag::openmp_barrier_nesting);
       return;
     }
-    if ((loop || single) && (node.is<ast::OpenMpWorkshare>() || node.is<ast::OpenMpSingle>())) {
+    if ((loop || single || critical) && (node.is<ast::OpenMpWorkshare>() || node.is<ast::OpenMpSingle>())) {
       s_->diag(node.offset(), Diag::openmp_workshare_nesting);
+      return;
+    }
+    if (critical && node.is<ast::OpenMpCritical>() && node.get<ast::OpenMpCritical>().name == *critical) {
+      s_->diag(node.offset(), Diag::openmp_critical_nesting);
       return;
     }
     bool unsupported = node.is<ast::Return>() || node.is<ast::Goto>() || node.is<ast::Label>() ||
@@ -204,7 +208,7 @@ bool Parser::openmp_has_structured_body(NodeId root) {
   const auto& tree = s_->ins().ast;
   return tree.is<ast::Compound>(root) || tree.is<ast::ExprStmt>(root) || tree.is<ast::If>(root) ||
          tree.is<ast::IfConsteval>(root) || tree.is<ast::Switch>(root) || tree.is<ast::For>(root) ||
-         tree.is<ast::While>(root) || tree.is<ast::Do>(root);
+         tree.is<ast::While>(root) || tree.is<ast::Do>(root) || tree.is<ast::OpenMpCritical>(root);
 }
 
 Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
@@ -233,8 +237,12 @@ Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken>
 }
 
 EntityId Parser::openmp_runtime_entity(std::string_view name, sema::Builtin result) {
+  return openmp_runtime_entity(name, s_->builtin(result), {});
+}
+
+EntityId Parser::openmp_runtime_entity(std::string_view name, QualType result, std::span<const QualType> params) {
   constexpr auto linkage = ast::LangLinkage::c;
-  const auto type = s_->types().function(s_->builtin(result), {}, false, linkage,
+  const auto type = s_->types().function(result, params, false, linkage,
                                          ast::Cv::none, ast::RefQual::none, true);
   return s_->world().entities.entity({sema::EntityKind::function, s_->ins().names.intern(name), type, linkage,
                                       ast::Linkage::external, {}, EntityId::none});
@@ -277,8 +285,13 @@ Ex Parser::openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> c
   return s_->node(ast::OpenMpSingle{{builder.adopt(root), body.begin - begin}, rank, barrier}, begin, pos());
 }
 
-bool Parser::openmp_atomic_hint(u32 begin, std::span<const pp::OpenMpToken> tokens) {
+std::optional<u64> Parser::openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses) {
   using sema::Sema;
+  const auto close = std::ranges::find(clauses, Tk::r_paren, &pp::OpenMpToken::kind);
+  const auto end = static_cast<std::size_t>(close - clauses.begin());
+  if (end < 2 || close == clauses.end() || clauses.front().kind != Tk::l_paren) return std::nullopt;
+  auto tokens = clauses.subspan(1, end - 1);
+  clauses = clauses.subspan(end + 1);
   const auto operand = [&]() -> Ex {
     if (tokens.empty()) return {};
     const auto& token = tokens.front();
@@ -306,14 +319,15 @@ bool Parser::openmp_atomic_hint(u32 begin, std::span<const pp::OpenMpToken> toke
     tokens = tokens.subspan(1);
     expression = s_->binary(Sema::BinOp::bit_or, expression, sum(), begin);
   }
-  if (!expression.ok() || !tokens.empty() || !s_->types().is_integral(expression.type())) return false;
+  if (!expression.ok() || !tokens.empty() || !s_->types().is_integral(expression.type())) return std::nullopt;
   const auto value = sema::Evaluator(*s_, questions()).evaluate(expression).value;
-  if (!value || !s_->ins().values.is<ast::VInt>(*value)) return false;
+  if (!value || !s_->ins().values.is<ast::VInt>(*value)) return std::nullopt;
   const auto bits = ast::int_bits(s_->ins(), *value);
-  if (bits.hi != 0) return false;
+  if (bits.hi != 0) return std::nullopt;
   // The two pairs of mutually exclusive standard hints use bits 0–1 and 2–3.
-  return s_->compatibility() != ast::Compatibility::spec ||
-         (bits.lo <= 15 && (bits.lo & 3) != 3 && (bits.lo & 12) != 12);
+  if (s_->compatibility() == ast::Compatibility::spec &&
+      (bits.lo > 15 || (bits.lo & 3) == 3 || (bits.lo & 12) == 12)) return std::nullopt;
+  return bits.lo;
 }
 
 Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
@@ -328,16 +342,12 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
     clauses = clauses.subspan(1);
     if (spelling == ",") continue;
     if (spelling == "hint") {
-      const auto close = std::ranges::find(clauses, Tk::r_paren, &pp::OpenMpToken::kind);
-      const auto end = static_cast<std::size_t>(close - clauses.begin());
       const auto before = s_->diag_count();
-      if (hint_seen || end < 2 || close == clauses.end() || clauses.front().kind != Tk::l_paren ||
-          !openmp_atomic_hint(begin, clauses.subspan(1, end - 1))) {
+      if (hint_seen || !openmp_sync_hint(begin, clauses)) {
         if (!s_->has_error_since(before)) s_->diag(begin, Diag::openmp_atomic_hint);
         return is(Tk::r_brace) || is(Tk::eof) ? s_->node(ast::ExprStmt{}, begin, pos()) : statement();
       }
       hint_seen = true;
-      clauses = clauses.subspan(end + 1);
       continue;
     }
     if (!form && spelling == "read") {
@@ -385,6 +395,69 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
   return s_->openmp_atomic(body, form == Form::read, memory_order, begin);
 }
 
+Ex Parser::openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  const auto recover = [&] {
+    return is(Tk::r_brace) || is(Tk::eof) ? s_->node(ast::ExprStmt{}, begin, pos()) : substatement();
+  };
+  std::string_view name;
+  if (!clauses.empty() && clauses.front().kind == Tk::l_paren) {
+    if (clauses.size() < 3 || clauses[1].kind != Tk::identifier || clauses[2].kind != Tk::r_paren) {
+      s_->diag(begin, Diag::openmp_critical_clause);
+      return recover();
+    }
+    name = clauses[1].spelling;
+    clauses = clauses.subspan(3);
+  }
+  if (!clauses.empty() && clauses.front().spelling == "hint") {
+    clauses = clauses.subspan(1);
+    const auto before = s_->diag_count();
+    const auto hint = openmp_sync_hint(begin, clauses);
+    if (!hint) {
+      if (!s_->has_error_since(before)) s_->diag(begin, Diag::openmp_critical_hint);
+      return recover();
+    }
+    if (name.empty() && (*hint != 0 || s_->compatibility() == ast::Compatibility::clang)) {
+      s_->diag(begin, Diag::openmp_critical_hint_name);
+      return recover();
+    }
+  }
+  if (!clauses.empty()) {
+    s_->diag(begin, Diag::openmp_critical_clause);
+    return recover();
+  }
+  if (!s_->openmp_function() || is(Tk::r_brace) || is(Tk::eof)) {
+    s_->diag(begin, !s_->openmp_function() ? Diag::openmp_context : Diag::openmp_critical_body);
+    return recover();
+  }
+  const auto body = substatement();
+  if (!body.ok()) return body;
+  auto& builder = s_->builder();
+  const auto root = builder.commit(body.id);
+  if (!openmp_has_structured_body(root)) {
+    s_->diag(begin, Diag::openmp_critical_body);
+    return body;
+  }
+  const auto id = s_->ins().names.intern(name);
+  openmp_shared(root, body.begin, std::nullopt, std::nullopt, {}, /*single=*/false, id);
+  const auto char_type = s_->types().add_cv(s_->builtin(sema::Builtin::char_), ast::Cv::const_);
+  const QualType name_params[] = {s_->types().pointer(char_type)};
+  const auto void_type = s_->builtin(sema::Builtin::void_);
+  const QualType lock_params[] = {s_->types().pointer(void_type)};
+  const auto enter = openmp_runtime_entity("__ycxx_omp_critical_enter_v1", lock_params[0], name_params);
+  const auto leave = openmp_runtime_entity("__ycxx_omp_critical_leave_v1", void_type, lock_params);
+  Ex argument;
+  if (name.empty()) {
+    argument = s_->convert(s_->nullptr_literal(begin, begin + 1), name_params[0], begin);
+  } else {
+    std::vector<u32> bytes;
+    bytes.reserve(name.size());
+    for (unsigned char byte : name) bytes.push_back(byte);
+    argument = s_->rvalue(s_->string_lvalue(sema::Builtin::char_, std::move(bytes), begin, begin + 1));
+  }
+  return s_->node(ast::OpenMpCritical{{builder.adopt(root), body.begin - begin}, sema::Sema::at(argument, begin),
+                                       id, enter, leave}, begin, pos());
+}
+
 Ex Parser::openmp_statement() {
   const u32 begin = pos();
   const auto& directive = r_->openmp_directives[tok().payload];
@@ -398,6 +471,7 @@ Ex Parser::openmp_statement() {
   if (word("barrier")) return openmp_barrier_statement(begin, next < directive.size());
   if (word("single")) return openmp_single_statement(begin, std::span(directive).subspan(next));
   if (word("atomic")) return openmp_atomic_statement(begin, std::span(directive).subspan(next));
+  if (word("critical")) return openmp_critical_statement(begin, std::span(directive).subspan(next));
   const bool combined = word("parallel");
   if (combined && !word("for")) return openmp_parallel_statement(begin, std::span(directive).subspan(next));
   if (!combined && !word("for")) {
