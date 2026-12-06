@@ -1189,8 +1189,6 @@ temp.inst-7	4ee877bf383f3c38	clang	0
 temp.inst-7	4ee877bf383f3c38	gcc	1	2: 'error' is not a member of 'int'
 temp.inst-8	7640ea96c29b0a85	clang	0	
 temp.inst-8	7640ea96c29b0a85	gcc	0	
-temp.inst-9	9f1213b19f38acfb	clang	1	1: use of undeclared identifier 'ydef'
-temp.inst-9	9f1213b19f38acfb	gcc	1	1: 'ydef' was not declared in this scope; did you mean 'zdef'?
 temp.local-1	43be31a384912d34	clang	0	
 temp.local-1	43be31a384912d34	gcc	0	
 temp.local-2	f83927026639fd51	clang	1	9: default template argument for a template template parameter must be a class template ;; 10: too few template arguments for class template 'Third'

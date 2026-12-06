@@ -3297,6 +3297,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
 
+- **Resolve added member defaults at the caller’s source point.** The class record serves every
+  call, including calls before an out-of-class definition. Read the definition’s merged
+  parameter list only where it is visible. Change and remove a default in a header to
+  check that resident callers match cold compilation. Learned on #354.
+
 - **A compatibility warning can keep its oracle policy with a better source range.** The
   over-width bit-field warnings pointed to the member name, or to the colon for an unnamed field.
   - Do: use the parsed width expression and the evaluated width and capacity. Verify that the
