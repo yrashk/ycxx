@@ -2053,7 +2053,7 @@ inapplicable = { lsp = "Project commands render the generated manifest outside t
 commit = "06bd9aef1c6aa09b4c2dc770148552ee21af68b2"
 regression = "tests/daemon/project_rule_package.py"
 assertions = [
-    '''check_rejected_expansions(ycxx, scope, env, executable)''',
+    '''    check_rejected_expansions(ycxx, scope, env, executable)''',
     '''cached, events = traced_build(ycxx, scope, env, 'cached duplicate-output', succeeds=False)''',
     '''assert not event_keys(events, 'RuleWorker'), events''',
     '''report = cached['diagnostics'][0]''',
