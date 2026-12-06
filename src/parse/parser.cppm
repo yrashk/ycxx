@@ -8874,6 +8874,16 @@ public:
   }
 
   void diagnose_openmp_attributes(u32 begin, u32 end);
+  struct OpenMpLoopLocals {
+    u32 induction;
+    u32 reduction;
+    std::optional<u32> bound;
+  };
+  std::optional<u32> openmp_local_ref(NodeId id);
+  ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, u32 first_local,
+                                std::optional<OpenMpLoopLocals> loop = std::nullopt);
+  EntityId openmp_worker_entity();
+  Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.

@@ -542,9 +542,16 @@ struct OpenMpFor {
   EntityId worker;
 };
 
+struct OpenMpParallel {
+  Child body;
+  SeqId<u32> shared;
+  EntityId worker;
+  u32 threads;  // Zero uses the runtime's default request.
+};
+
 // The outlined definition reuses the enclosing part's local indices and source offsets.
 struct OpenMpWorker {
-  Child loop;
+  Child region;
 };
 
 // [stmt.expand]: a dependent body has one pattern. A concrete body has one
@@ -835,7 +842,7 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, ExpansionStmt>;
+                          OpenMpWorker, OpenMpParallel, ExpansionStmt>;
 
 static_assert(Nodes::size < max_node_kinds);
 

@@ -49,6 +49,12 @@ found by argument-dependent lookup.
 `template for` supports enumerating lists and packs and destructuring arrays and records with
 public data members. Each element has its own scope. [#325](https://github.com/yrashk/ycxx/issues/325)
 
+On hosted x86-64 Linux, compile and link with `ycxx cxx -fopenmp=experimental` to use standalone
+`#pragma omp parallel` with an optional positive decimal `num_threads` literal. Include
+`<omp.h>` for thread rank, team size and parallel level inquiries. The same mode supports the
+initial combined `parallel for` with `schedule(static)` and an integer addition reduction.
+[Experimental host coverage](../design/openmp-host-coverage.md)
+
 ## Functions, overloading and lookup
 
 The facts in this section apply on macOS.
