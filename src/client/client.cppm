@@ -495,7 +495,7 @@ struct WatchAnswer {
   std::optional<daemon::WatchedProject> project;
   std::string text;  // diagnostics and output for the browser's detail pane
   std::optional<compile::PublicationFailure> publication = std::nullopt;
-  std::string project_diagnostics;
+  std::string project_diagnostics = {};
 };
 using WatchBuild = std::function<std::expected<WatchAnswer, std::string>(const WatchRun&)>;
 
@@ -574,7 +574,7 @@ int watch_builds(const std::string& root, TraceMode mode, const WatchBuild& buil
     daemon::TraceBatch batch;
     std::string label;
     std::string text;  // with `done`: the build's diagnostics and outputs' errors
-    std::string project_diagnostics;
+    std::string project_diagnostics = {};
     std::chrono::steady_clock::time_point received = std::chrono::steady_clock::now();
   };
   struct Shared {

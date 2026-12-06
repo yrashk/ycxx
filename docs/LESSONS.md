@@ -3710,6 +3710,6 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 - **A watch request and its child can display the same report through different paths.** The
   request pane combines build diagnostics, tool output, a status line, and watched files.
-  - Do: style diagnostics before adding them to the request pane. Keep the owning child
-    navigable and verify both presentations after a live edit.
+  - Do: keep diagnostics separate from tool output and apply their colors after wrapping.
+    Keep the owning child navigable and verify both presentations after a live edit.
   - Learned on #2805.

@@ -44,7 +44,7 @@ struct ProjectReport {
   bool queries_executed = false;
   bool outputs_published = false;
   std::string preview = {};
-  std::vector<std::size_t> tool_stderr_entries;
+  std::vector<std::size_t> tool_stderr_entries = {};
 };
 
 std::expected<PlanInspection, std::string> inspect_built_project(
