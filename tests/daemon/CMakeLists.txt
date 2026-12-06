@@ -94,6 +94,9 @@ add_test(NAME daemon.member_diagnostics
 add_test(NAME daemon.policy_link_diagnostics
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/policy_link_diagnostics.py $<TARGET_FILE:ycxxc>)
 
+add_test(NAME daemon.policy_registry_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/policy_registry_diagnostics.py $<TARGET_FILE:ycxxc>)
+
 add_test(NAME daemon.engine_snapshot
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/engine_snapshot.py
           $<TARGET_FILE:ycxxc> $<TARGET_FILE:unit_engine_snapshot>)

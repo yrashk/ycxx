@@ -209,6 +209,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   allocator differs from the omitted primary's allocator. Keep that distinction, and check that
   the explicit alias and deduced primary calls both compile. Learned on #2242.
 
+- **Resolve ordinary deductions before applying an array bound's type fallback.** Binding the
+  bound's type while matching one argument makes the result depend on argument order. Keep the
+  bound with its deduction candidate, then convert it to the selected type before comparing
+  values. Check both argument orders and an independently deduced conflict. Learned on #1407.
+
 - **Give draft examples the scope their syntax requires.** The lambda return deduction example's
   successful capture-default needs block scope. A reviewed harness can provide it, preserve the
   braced-return diagnostic, and check the two intended return types. Learned on #2239.
@@ -1290,6 +1295,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   nested serialization from an active region. Check the caller's inquiries after each join.
   Learned on #2739.
 
+- **An OpenMP worker inherits controls for its implicit task.** The thread that encounters a
+  region also executes a child task, so thread-local settings alone can leak changes back to
+  the encountering task. Test a setter on rank zero, a sibling inquiry, and the caller's
+  inquiry after the join. Use a list of thread counts to test both inheritance and the request
+  for the next nesting level. Learned on #2741.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
@@ -2120,6 +2131,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     When a reduced test fails on a second gap (here a dependent `__is_constructible` in a default
     template argument, #2616), file that gap and rewrite the test the way the library spells it.
   - Learned on #297.
+
+- **A function-try-block can protect work outside the written compound statement.** Its handlers
+  also cover a constructor's member initializers or a destructor's subobject destruction.
+  - Do: keep those operations inside the protected region, and verify that the handler sees
+    the function's parameters and obeys its separate return and rethrow rules.
+  - Learned on #2651.
 
 - **A partial feature can pick a different overload without any error.** The first version of
   inherited constructors added only the nominated base's own constructors. `struct C : B { using
@@ -3470,6 +3487,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
 
+- **A direct class template use can reuse constraint evidence from satisfaction.** A zero
+  runtime budget identified the class but omitted the positive-limit check.
+  - Do: carry the decided constraint and its range into the diagnostic, show concrete bindings
+    at the written specialization, and exercise both a rejected use and a valid requires probe.
+  - Learned on #2574.
+
 - **A demand without a written call can still have a written ancestor.** A failed member
   specialization omitted both its member-call site and the outer call that required it.
   Taking the address of a specialization could also hide the outer call from the report.
@@ -3517,6 +3540,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`--target aarch64-unknown-linux-gnu`, `arm64-apple-darwin`) before deciding it still fails,
     and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
   - Learned on #2587.
+
+- **Settle an ABI classification with a mismatched prototype, not with the oracle's code.** For
+  #641 the question was which empty classes take a register or stack slot on x86-64. Reading the
+  code GCC or Clang emit is not allowed for that, so each shape went through an `extern "C"`
+  callee that omits the empty parameter while the caller declares it: if the later arguments
+  still arrive, the class takes no slot. Six shapes in both directions, and one aarch64 run under
+  `qemu-aarch64`, settled it in minutes. The answer was wider than the old one-byte rule: any
+  class whose bases and members are all such classes is NO_CLASS up to two eightbytes. Review
+  then found that past two eightbytes the oracles split (Clang: MEMORY; GCC: still NO_CLASS),
+  and that the new rule had made `struct { E e[17]; }` match neither: no probe had a shape that
+  big, or one whose only content is an unnamed bit-field.
+  - Do: for a calling-convention question, write a caller and a callee that disagree on purpose
+    about one parameter, build them with each oracle and with ycxx, and run every pairing. Probe
+    each size class boundary (1, 2, 8, 16, 17 and 64 bytes) and every member kind that layout
+    stores apart (unnamed bit-fields, `[[no_unique_address]]`), not just the shapes the issue
+    names. Then keep the agreed shapes as a `// PEER:` run test, which checks both directions in
+    CI, and record any split in docs/compatibility.toml.
+  - Learned on #641.
 
 - **A temporary path on macOS is not its resolved path.** macOS's temporary directory
   `/var/folders/...` is a symlink to `/private/var/folders/...`. A selftest built its expected
@@ -3612,3 +3653,21 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: exercise scanner rules with self-contained input in unit tests. Use the pinned inventory
     audit in a checkout that contains the baseline to verify the source anchors.
   - Learned on #2709.
+
+- **A readable function signature can represent several linker names.** The Itanium ABI gives
+  constructor and destructor variants distinct names even when they demangle to the same signature.
+  - Do: place the readable name first in a native link error and retain the exact linker name
+    as context. Use the object format when removing its external-name prefix.
+  - Learned on #2754.
+
+- **Project trace regressions can wait for the diagnostic itself.** The compiler trace's
+  completion sentence failed to synchronize the project-build browser in the generated-rule test.
+  - Do: wait for the trace to open, navigate to the error origin and check the rule failure,
+    its source evidence and the repair in the detail pane.
+  - Learned on #2733.
+
+- **A related policy declaration can have a point without a token range.** Proposal lowering
+  can retain the original location when the diagnostic cannot show a source excerpt.
+  - Do: format the point using the same note placement helper for registry conflicts and
+    ownership or effect checks. Exercise this fallback with a lowered ownership conflict.
+  - Learned on #2705.

@@ -174,7 +174,7 @@ prior = "Unnamed bit-fields were not parsed (#307)."
 spec = "A record with an unnamed bit-field has no native System V classification, like one with a named bit-field (#1910)."
 gcc = "Same as spec. GCC 16.2 counts the unnamed bit-field's bytes as INTEGER: struct { float f; int : 32; } passes in a general register."
 clang = "Same as spec. Clang 23.1 classifies only the named members: the same record passes in an SSE register."
-limits = "Layout: see unnamed-bit-field-alignment. AAPCS64 homogeneous aggregates count only the named members, so a nonzero unnamed bit-field leaves the record non-homogeneous by its size."
+limits = "Layout: see unnamed-bit-field-alignment. AAPCS64 homogeneous aggregates count only the named members, so a nonzero unnamed bit-field leaves the record non-homogeneous by its size. A class whose only content is a nonzero unnamed bit-field is rejected too: Clang 23 makes `struct Q { int : 32; }` NO_CLASS and GCC 16.2 passes it in a register; a zero-width one leaves a class of empty classes NO_CLASS in both (#641, unit.linux_compile)."
 probe = 'struct Record { float f; int : 32; }; float first(Record r) { return r.f; }'
 evidence = ["tests/own/classes/unnamed-bit-fields/layout.run.cpp", "tests/own/classes/unnamed-bit-fields/aarch64-linux-layout.accept.cpp", "GCC 16.2 and Clang 23.1.5 x86-64 Linux assembly probes"]
 
@@ -1991,12 +1991,15 @@ id = "empty-class-argument-transport"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "Apple arm64 calling convention, AAPCS64 §6.8.2, AMD64 psABI §3.2.3, Itanium C++ ABI §3.1.2.3, #116, #641"
-prior = "Omit a trivial empty class argument on both targets, as observed with Clang. The GCC Darwin mixed-object fixture is expected to fail."
-spec = "Omit the call-trivial empty argument per the Apple arm64 convention and the AMD64 NO_CLASS classification."
-gcc = "Omit the tested one-byte empty argument on x86-64 Linux. Pass the byte on arm64 Darwin, consuming a parameter register."
+prior = "Omit only a naturally aligned one-byte empty class argument, as observed with Clang; reject other classes made of empty classes on x86-64 Linux, and omit empty classes larger than one byte on AArch64 Linux. The GCC Darwin mixed-object fixture is expected to fail."
+spec = "Omit the call-trivial empty argument per the Apple arm64 convention. On x86-64 Linux, a call-trivial class whose bases and members, through arrays and unions, are all such classes, and that has no nonzero unnamed bit-field, is NO_CLASS up to two eightbytes: no register, stack slot or result value. Past two eightbytes it is MEMORY by the psABI's post-merger rule (its first eightbyte is not SSE): a stack copy and a hidden result pointer. On AArch64 Linux, an empty class of any size passes as the composite of its bytes. An empty class not trivial for calls passes by address and returns through the hidden result pointer."
+gcc = "Pass the one-byte empty argument on arm64 Darwin, consuming a parameter register. On x86-64 Linux, keep a class of empty classes NO_CLASS at any size, as GCC 16.2 does: no stack copy and no hidden result pointer past two eightbytes. Otherwise the same as spec."
 clang = "Same as spec."
-limits = "Covers fixed direct calls using naturally aligned one-byte classes with trivial call operations, with adjacent scalar arguments. Cold and resident objects agree. Mixed-object tests verify both call directions on x86-64 Linux and arm64 Darwin."
-evidence = ["tests/own/abi/empty-classes.run.cpp", "tests/daemon/compatibility.py", "https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms", "https://github.com/yrashk/ycxx/commit/41b46a11c2aa34dc5fb6daebf1812b93a01e8955", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657"]
+gcc_observed = "GCC 16.2 on x86-64 Linux: `struct Big { E e[17]; }` takes no slot as an argument and no hidden pointer as a result; up to two eightbytes it agrees with Clang."
+clang_observed = "Clang 23 on x86-64 Linux: `struct Big { E e[17]; }` passes as a three-word stack copy and returns through the hidden pointer; on AArch64 Linux it passes a 2-byte class of empty classes in a register."
+limits = "Fixed direct calls only: indirect and variadic calls reject a class of empty classes. A class whose only content is a nonzero unnamed bit-field stays rejected (unnamed-bit-field-sysv-class). Cold and resident objects agree. Mixed-object tests verify both call directions on x86-64 Linux and arm64 Darwin, and on AArch64 Linux under qemu against Clang."
+probe = 'struct E {}; struct Big { E e[17]; }; long take(long, long, long, long, long, long, Big, long g) { return g; }'
+evidence = ["tests/own/abi/empty-classes.run.cpp", "tests/own/abi/empty-bases.run.cpp", "tests/own/abi/empty-members.run.cpp", "tests/own/abi/empty-memory.run.cpp", "tests/own/abi/empty-nontrivial.run.cpp", "tests/unit/pipeline/linux_empty_parameters", "tests/daemon/compatibility.py", "https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms", "https://github.com/yrashk/ycxx/commit/41b46a11c2aa34dc5fb6daebf1812b93a01e8955", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657", "GCC 16.2 and Clang 23 x86-64 Linux mixed-object and mismatched-prototype probes (#641)"]
 
 [[divergence]]
 id = "c-linkage-cross-namespace-duplicate-definition"
@@ -3458,3 +3461,16 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp accepts a nonliteral expression and diagnoses a literal zero. The libomp inquiry declarations lack noexcept."
 limits = "The same experimental OpenMP subset and runtime header apply in all compatibility modes."
 evidence = ["tests/own/openmp/parallel-region.run.cpp", "tests/own/openmp/parallel-region.reject.cpp"]
+
+[[divergence]]
+id = "openmp-active-limit-below-current-depth"
+status = "shared"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "OpenMP 6.1 §27.12, https://www.openmp.org/spec-html/6.1/openmpse184.html, #2741"
+spec = "When omp_set_max_active_levels requests a limit below the current active level, store the current level. The specification allows any value in the inclusive interval."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp stores zero on a request of zero at active levels one and two."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp and libomp stores zero on a request of zero at active levels one and two."
+limits = "OpenMP is independent of the C++ compatibility mode."
+evidence = ["tests/own/openmp/team-controls.run.cpp"]
