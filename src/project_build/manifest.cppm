@@ -33,6 +33,8 @@ struct ManifestError {
 struct ManifestParseEvidence {
   ManifestError error;
   std::string definition;
+  std::string path = "build.ycxx";
+  std::string context{};
 };
 
 struct Glob {
