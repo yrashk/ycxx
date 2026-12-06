@@ -1335,29 +1335,36 @@ def primary_once_warning(env):
             records = [json.loads(row) for row in stderr.splitlines()]
             [result] = [record for record in records if 'exit_status' in record]
             assert status == result['exit_status'] == 1 and b'int result;' in stdout, result
-            assert result['diagnostics'] == expected_error and not any(record.get('error_here') for record in records), records
+            [preprocess] = [record for record in records if record.get('error_here')]
+            assert preprocess['kind'] == 'Preprocess' and preprocess['key'] == name, preprocess
+            assert preprocess['errors'] == result['diagnostics'] == expected_error, (preprocess, result)
 
         # The editor reuses the last resident compile options for this file.
         assert env.cxx([target, '-fsyntax-only', name], scope, env.daemon) == (0, b'', report.encode())
 
-    for name, _, _, _, width in cases:
+    for name, directive, line, column, width in cases:
         underline = '^' + '~' * (width - 1)
+        selected_headline = f'{name}:{line}:{column + 1}: error: {headline}'
+        selected_caret = f'    | {" " * column}{underline}'
+        written = directive.splitlines()[line - 1]
 
         def promoted_once_is_visible(out):
             pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-            return ('TuFront' in [row.strip() for row in plain_lines(pane)]
-                    and any('\x1b[1;31m' in row and headline in row for row in pane)
-                    and any('\x1b[1;31m' in row and underline in row for row in pane)
-                    and any('\x1b[1;32m' in row and repair in row for row in pane))
+            visible = [row.strip() for row in plain_lines(pane)]
+            return (owner in visible and f'{line} | {written}' in visible
+                    and any(f'\x1b[1;31m{selected_headline}\x1b[0m' in row for row in pane)
+                    and any(f'\x1b[1;31m{selected_caret}\x1b[0m' in row for row in pane)
+                    and any(f'\x1b[1;32mhelp: {repair}\x1b[0m' in row for row in pane))
 
         for front in ('-E', '-fsyntax-only'):
+            owner = 'Preprocess' if front == '-E' else 'TuFront'
             for promoted in (False, True):
                 flags = ['-Werror'] if promoted else []
                 trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(42, 320),
                             command=['cxx', '--trace-engine=interactive', target, *flags, front, name])
                 try:
                     assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
-                    if promoted and front == '-fsyntax-only':
+                    if promoted:
                         trace.send(b'x')
                         assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())
                 finally:
