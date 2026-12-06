@@ -7,8 +7,9 @@ how often real code uses it, with its status on main.
     tools/feature-map/feature-map probe     compile and run each feature's probe with ycxx (and
                                             check the probe itself with GCC or Clang)
                                             -> build/feature-map/probes.tsv
-    tools/feature-map/feature-map measure   run the targeted conformance cases behind the map
-                                            and all generated draft tests -> measurements.json
+    tools/feature-map/feature-map measure   measure the draft, selected conformance cases and
+                                            grouped runtime fixtures -> measurements.json
+                                            (with --test-report, reuse suite results)
     tools/feature-map/feature-map audit     count the inventory and list the coverage gaps
     tools/feature-map/feature-map groups    survey the suite's runtime group boundaries
     tools/feature-map/feature-map render    features.toml + counts.tsv
@@ -61,8 +62,8 @@ two attributable draft examples, the map uses explicitly selected conformance ca
 those cases and checks their expectations. A partial row without two applicable cases from
 either source is hatched and counted at 1/2 in
     impact-weighted coverage = sum(usage * coverage) / sum(usage)
-with the range its unmeasured rows span (all 0 to all 1) beside it. CI's macOS job renders the
-map, a main-only job commits it to the `feature-map-assets` branch (never to main), and the
+with the range its unmeasured rows span (all 0 to all 1) beside it. CI renders from the macOS
+suite reports, a main-only job commits the graph to the `feature-map-assets` branch (never to main), and the
 tracking issue embeds it by that commit; the README embeds the branch's latest.
 """
 import argparse, concurrent.futures, hashlib, io, json, math, os, re, subprocess, sys, tarfile, tempfile
@@ -1270,7 +1271,7 @@ def cmd_issue(args):
     out = [*(map_picture(args.map_base.rstrip('/'), rows) if args.map_base else []), 'The path to full C++26: every language feature ycxx must support, ranked (older and more used',
            'first), with its status on `main` and its issue. **CI rewrites this body on every push to `main`**',
            '(`tools/feature-map/feature-map issue`, from `tools/feature-map/features.toml`); do not edit it by hand.',
-           'The full table with every clause and the method is `feature-map.md` in the macOS job\'s',
+           'The full table with every clause and the method is `feature-map.md` in the macOS coverage job\'s',
            '`feature-map` artifact, or `tools/feature-map/feature-map render` locally.', '',
            '**A PR that completes or advances a feature changes only its row in features.toml; CI\'s probe run',
            'fails when a status contradicts its probe (DECISIONS §6.9).**', '',

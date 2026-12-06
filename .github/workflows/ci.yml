@@ -259,7 +259,7 @@ jobs:
 
   macos-feature-coverage:
     name: Measure macOS feature coverage
-    needs: macos-arm64-tests
+    needs: [macos-arm64, macos-arm64-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
