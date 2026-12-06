@@ -2541,6 +2541,35 @@ class Gen {
     openmp_iterations(body, index, begin, arith(ast::BinaryOp::add, wide, begin, length), loop.initial);
   }
 
+  void openmp_publish_lastprivate_index(Place original, ValueId count, ValueId rank, ValueId threads,
+                                        const ast::OpenMpLoop& loop) {
+    const auto wide = facts_.ptrdiff_type();
+    rank = pure(ir::Op::iconv, wide, {rank});
+    threads = pure(ir::Op::iconv, wide, {threads});
+    const auto zero = int_constant(wide, 0);
+    const auto one = int_constant(wide, 1);
+    ValueId owner;
+    if (loop.chunk != 0) {
+      const auto last_iteration = arith(ast::BinaryOp::sub, wide, count, one);
+      const auto last_chunk = arith(ast::BinaryOp::div, wide, last_iteration, int_constant(wide, loop.chunk));
+      owner = arith(ast::BinaryOp::rem, wide, last_chunk, threads);
+    } else {
+      const auto participating = pure(ir::Op::select, wide, {openmp_less(count, threads), count, threads});
+      owner = arith(ast::BinaryOp::sub, wide, participating, one);
+    }
+    const auto empty_owner = loop.lastprivate_index == ast::OpenMpLastprivateIndex::including_empty
+                                 ? zero : int_constant(wide, -1);
+    owner = pure(ir::Op::select, wide, {openmp_less(zero, count), owner, empty_owner});
+    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, owner}, {std::to_underlying(ir::Pred::eq)});
+    const auto copy = new_block(), join = new_block();
+    cond_br(selected, edge(copy), edge(join));
+    enter(copy);
+    const auto final = arith(ast::BinaryOp::add, wide, count, int_constant(wide, loop.initial));
+    store(original, pure(ir::Op::iconv, facts_.int_type(), {final}));
+    br(join);
+    enter(join);
+  }
+
   void openmp_workshare(At a) {
     const auto directive = get<ast::OpenMpWorkshare>(a);
     const At control = child(a, directive.loop);
@@ -2567,6 +2596,11 @@ class Gen {
       accumulator = openmp_int_slot(loop.reduction);
     }
     openmp_partition(child(a, directive.body), index, count, rank, threads, loop);
+
+    if (loop.lastprivate_index != ast::OpenMpLastprivateIndex::none) {
+      if (!enclosing_index) unsupported(a, "an OpenMP lastprivate index without original storage");
+      openmp_publish_lastprivate_index(*enclosing_index, count, rank, threads, loop);
+    }
 
     std::optional<ValueId> partial;
     if (accumulator) {

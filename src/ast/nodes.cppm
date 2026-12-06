@@ -537,6 +537,8 @@ struct For {
   Child body;
 };
 
+enum class OpenMpLastprivateIndex : u8 { none, nonempty, including_empty };
+
 // The checked loop bounds, private local indices, and optional static chunk.
 struct OpenMpLoop {
   static constexpr u32 no_reduction = ~0u;
@@ -546,6 +548,7 @@ struct OpenMpLoop {
   u32 chunk;  // Zero selects the contiguous static partition.
   u32 initial;
   bool inclusive;
+  OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
