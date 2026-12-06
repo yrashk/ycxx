@@ -8993,6 +8993,7 @@ public:
     u32 task_count = 0;
     u32 taskloop_grainsize = 0;
     bool nowait = false;
+    bool taskloop_nogroup = false;
     std::optional<bool> task_condition;
     std::optional<Ex> taskloop_immediate;
     std::optional<Ex> task_final;

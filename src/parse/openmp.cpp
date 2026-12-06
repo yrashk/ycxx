@@ -453,9 +453,19 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
   const auto double_precision = s_->builtin(sema::Builtin::double_);
   while (!clauses.empty()) {
     take(",");
+    if (result.taskloop_nogroup && s_->compatibility() == ast::Compatibility::clang &&
+        !clauses.empty() && clauses.front().kind == Tk::l_paren) {
+      s_->diag(begin, Diag::openmp_taskloop_extra_tokens);
+      break;
+    }
     if (sections && take("nowait")) {
       if (result.nowait) return malformed();
       result.nowait = true;
+      continue;
+    }
+    if (taskloop && take("nogroup")) {
+      if (result.taskloop_nogroup) return malformed();
+      result.taskloop_nogroup = true;
       continue;
     }
     const bool grainsize = taskloop && take("grainsize");
@@ -627,6 +637,10 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
       }
     } while (take(","));
     if (!take(")")) return malformed();
+  }
+  if (result.taskloop_reduction && result.taskloop_nogroup) {
+    s_->diag(begin, Diag::openmp_taskloop_nogroup_reduction);
+    return std::nullopt;
   }
   if (result.taskloop_reduction && listed.contains(*result.taskloop_reduction)) {
     s_->diag(begin, Diag::openmp_taskloop_reduction_conflict);
@@ -1003,7 +1017,7 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
                                   builder.seq(std::span<const u32>(firstprivate)),
                                   builder.seq(std::span<const ast::OpenMpDependence>(data->dependences)), worker, submit},
                   begin, pos());
-  return taskloop ? openmp_taskgroup_body(begin, task, data->taskloop_reduction) : task;
+  return taskloop && !data->taskloop_nogroup ? openmp_taskgroup_body(begin, task, data->taskloop_reduction) : task;
 }
 
 Ex Parser::openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {

@@ -4342,3 +4342,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   aborts when the ascending loop starts above its upper bound. Verify both empty
   shapes independently of the nonempty chunk partition.
   - Learned on #2918.
+
+- **Runtime completion tests alone cannot prove that a taskloop omitted its implicit
+  taskgroup.** A runtime may execute every generated task before the encounterer
+  proceeds. Inspect the task submission and group references in emitted objects
+  and check that editing the clause invalidates resident compilation.
+  - Learned on #2919.

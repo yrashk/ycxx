@@ -4360,3 +4360,17 @@ clang = "Use the same empty-range behavior as spec mode."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 aborts in the tested reversed-bound case with and without reduction. It completes the strict-grainsize control with equal bounds."
 limits = "An ascending canonical int loop with strict grainsize and literal bounds."
 evidence = ["tests/own/openmp/taskloop-granularity.run.cpp", "tests/own/openmp/taskloop-granularity-empty-reduction.run.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-nogroup-extra-parentheses"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2 and §23.7, https://www.openmp.org/spec-html/6.1/openmpse150.html, #2919"
+prior = "The hosted taskloop did not recognize nogroup."
+spec = "Accept bare nogroup and diagnose a following argument list."
+gcc = "Require bare nogroup as in spec mode."
+gcc_observed = "GCC 16.2 rejects nogroup followed by an opening parenthesis."
+clang = "When an opening parenthesis follows nogroup, warn and ignore the rest of the directive."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns about extra tokens after nogroup. When these tokens begin with a parenthesis, it discards them and every subsequent tested clause."
+limits = "Extra parenthesized tokens after nogroup on a hosted taskloop."
+evidence = ["tests/own/openmp/taskloop-nogroup-extra-spec.reject.cpp", "tests/own/openmp/taskloop-nogroup-extra-gcc.reject.cpp", "tests/own/openmp/taskloop-nogroup-extra-clang.accept.cpp"]

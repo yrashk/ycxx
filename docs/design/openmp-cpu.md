@@ -649,7 +649,12 @@ Store two widened absolute endpoints followed by the ordinary shared and firstpr
 captures. Each invocation of the task submission ABI copies the endpoints and captures
 before publishing the task. The worker binds private storage once and executes its
 whole interval. The existing taskgroup encloses the submissions and waits for the
-generated tasks and their descendants.
+generated tasks and their descendants. With `nogroup`, the encounterer submits the
+same tasks directly. They inherit any enclosing taskgroup. The program may use
+`taskwait` for direct children or an enclosing taskgroup for descendants. Shared
+storage and lastprivate destinations must stay alive until the tasks finish.
+`nogroup` and a taskloop `reduction` are mutually exclusive.
+[Nogroup](https://www.openmp.org/spec-html/6.1/openmpse150.html)
 
 Taskloop `if` and `final` accept Boolean values, signed decimal integer literals in
 the `int` range, automatic integral variables, and built-in equality and inequality
