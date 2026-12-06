@@ -3736,3 +3736,17 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp-version=61 times out on the same independent-group probe."
 limits = "All modes bind locks to the contention group."
 evidence = ["tests/own/openmp/critical-contention-groups.run.cpp"]
+
+[[divergence]]
+id = "openmp-simple-lock-hint-runtime"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §26.9.3 and Chapter 35, https://www.openmp.org/spec-html/6.1/openmpch35.html, #2792"
+prior = "The hosted runtime did not provide simple locks."
+spec = "Use an implementation-defined opaque lock handle and accept advisory hints at initialization."
+gcc = "Same as spec."
+gcc_observed = "The installed GCC 16.2 headers accept hinted initialization. Ordinary lock routines link and run, but that libgomp build leaves omp_init_lock_with_hint undefined at link."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 links and runs the hinted lifecycle fixture."
+limits = "The tested native subset executes tied implicit tasks on host pthreads."
+evidence = ["tests/own/openmp/simple-locks.run.cpp", "synchronization/sources/init_lock_with_hint.1.cpp (OpenMP ARB Examples)"]

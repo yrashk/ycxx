@@ -338,6 +338,22 @@ checks remain part of [#2723](https://github.com/yrashk/ycxx/issues/2723).
 Design reviewed for [#2784](https://github.com/yrashk/ycxx/issues/2784).
 [Critical construct](https://www.openmp.org/spec-html/6.1/openmpse145.html)
 
+## Host simple locks
+
+[#2792](https://github.com/yrashk/ycxx/issues/2792) gives each initialized `omp_lock_t`
+an opaque handle to one allocated POSIX mutex. Blocking acquisition uses the mutex
+lock, and the test routine tries once and returns one on success or zero on contention.
+Unlocking releases the mutex. Destruction tears it down and clears the handle so
+the same storage can be initialized again. Initialization hints are advisory and
+use the same mutex implementation. The header includes the older hint type alias
+used by the pinned OpenMP 5.0 example.
+
+The hosted subset executes each implicit task on its assigned pthread. Extending
+locks to migration or explicit task scheduling can replace the private lock state
+without changing the public handle. The implementation uses libc and POSIX
+threads and links with `-nostdlib++`.
+[OpenMP lock routines](https://www.openmp.org/spec-html/6.1/openmpch35.html)
+
 ## Unbraced structured statements
 
 [#2755](https://github.com/yrashk/ycxx/issues/2755) accepts expression, iteration, and selection

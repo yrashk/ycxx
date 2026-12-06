@@ -1,6 +1,7 @@
 // The hosted CPU team and integer reduction ABI (docs/design/openmp-cpu.md).
 #include "../../resources/linux/include/omp.h"
 #include <ctype.h>
+#include <errno.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -12,6 +13,10 @@
 extern "C" {
 using Worker = int(void* environment, unsigned rank, unsigned team_size) noexcept;
 }
+
+struct __ycxx_omp_simple_lock {
+  pthread_mutex_t mutex;
+};
 
 namespace {
 
@@ -83,6 +88,10 @@ unsigned online_threads;
 
 void check(int result, const char* operation) noexcept {
   if (result != 0) fail(operation);
+}
+
+pthread_mutex_t* simple_mutex(omp_lock_t* lock) noexcept {
+  return &(*lock)->mutex;
 }
 
 void destroy_group(void* value) noexcept {
@@ -342,6 +351,38 @@ extern "C" void omp_set_dynamic(int dynamic_threads) noexcept {
 
 extern "C" int omp_get_dynamic() noexcept {
   return current_controls().dynamic;
+}
+
+extern "C" void omp_init_lock(omp_lock_t* lock) noexcept {
+  auto* handle = static_cast<omp_lock_t>(malloc(sizeof(__ycxx_omp_simple_lock)));
+  if (!handle) fail("allocating a simple lock");
+  check(pthread_mutex_init(&handle->mutex, nullptr), "initializing a simple lock");
+  *lock = handle;
+}
+
+extern "C" void omp_init_lock_with_hint(omp_lock_t* lock, omp_sync_hint_t) noexcept {
+  omp_init_lock(lock);
+}
+
+extern "C" void omp_destroy_lock(omp_lock_t* lock) noexcept {
+  check(pthread_mutex_destroy(simple_mutex(lock)), "destroying a simple lock");
+  free(*lock);
+  *lock = nullptr;
+}
+
+extern "C" void omp_set_lock(omp_lock_t* lock) noexcept {
+  check(pthread_mutex_lock(simple_mutex(lock)), "acquiring a simple lock");
+}
+
+extern "C" void omp_unset_lock(omp_lock_t* lock) noexcept {
+  check(pthread_mutex_unlock(simple_mutex(lock)), "releasing a simple lock");
+}
+
+extern "C" int omp_test_lock(omp_lock_t* lock) noexcept {
+  const int status = pthread_mutex_trylock(simple_mutex(lock));
+  if (status == EBUSY) return 0;
+  check(status, "testing a simple lock");
+  return 1;
 }
 
 extern "C" void __ycxx_omp_barrier_v1() noexcept {

@@ -3998,3 +3998,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Retry compare-and-exchange with the observed representation and keep the user
   operand and address outside the loop.
   - Learned on #2790.
+
+- **Lock syntax acceptance and runtime availability can differ.** Both reference
+  compilers accept the hinted initializer, while the installed GCC runtime lacks its
+  symbol. Check linking separately from syntax and keep a blocking-versus-testing
+  witness with another worker holding the lock.
+  - Learned on #2792.
+
+- **A conforming opaque handle can use a native pointer type.** A wrapper class can introduce
+  class-array allocation requirements even though the underlying object is allocated by the runtime.
+  Test the published array-based lock examples with the project's public header.
+  - Learned on #2792 and #2794.
