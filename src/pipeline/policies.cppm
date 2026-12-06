@@ -8,6 +8,7 @@ import ycxx.items;
 import ycxx.pp;
 import ycxx.sema;
 import :back;
+import :diagnostic;
 import :front;
 import :lines;
 import :policy_registry;
@@ -32,12 +33,16 @@ struct OwnershipBody {
 };
 
 enum class OwnershipEvent { branch, initialize, borrow, observe, consume, transfer, leave, may_unwind, variant_test, unsupported };
+enum class OwnershipControl { none, jump, label, switch_, try_, if_consteval, if_not_consteval };
 
 struct OwnershipFinding {
   ast::u32 offset;
   std::string message;
   std::optional<ast::u32> previous{};
   OwnershipEvent previous_event = OwnershipEvent::consume;
+  OwnershipControl control = OwnershipControl::none;
+  std::optional<ast::u32> owner_declaration{};
+  std::string live_owner{};
 };
 
 struct OwnershipBodyCheck {
@@ -91,6 +96,7 @@ struct OwnershipFlow {
     std::optional<Borrow> borrow{};
     std::string field{};
     std::optional<TrackedVariant> variant{};
+    std::optional<ast::u32> declaration{};
   };
 
   struct Step {
@@ -105,6 +111,7 @@ struct OwnershipFlow {
     EntityId observer = EntityId::none;
     VariantSide alternative = VariantSide::none;
     VariantSide source_alternative = VariantSide::none;
+    OwnershipControl control = OwnershipControl::none;
   };
 
   std::vector<Local> locals;
@@ -685,6 +692,10 @@ class OwnershipFlowBuilder {
     return add({.event = Event::unsupported, .offset = offset, .problem = std::move(message)});
   }
 
+  Point unsupported_control(const ast::Red& node, OwnershipControl control) {
+    return add({.event = Event::unsupported, .offset = node.offset(), .control = control});
+  }
+
   Point bind_reference(ast::u32 local, ast::u32 source, ast::u32 offset, Point next,
                        VariantSide alternative = VariantSide::none) {
     flow_.locals[local].borrow = Flow::Borrow{source, offset, alternative};
@@ -981,7 +992,7 @@ class OwnershipFlowBuilder {
 
   Point lower_local(const ast::Red& node, Point next, Context context) {
     const auto var = node.get<ast::LocalVar>();
-    const auto& local = flow_.locals[var.local];
+    auto& local = flow_.locals[var.local];
     if (local.shared_reference) {
       if (var.init.id != ast::NodeId::none) {
         const auto init = unparenthesized(at(node, var.init));
@@ -997,6 +1008,7 @@ class OwnershipFlowBuilder {
     if (const auto it = field_slots_.find(var.local); it != field_slots_.end())
       return initialize_fields(node, var.init, it->second, next, context);
     if (local.ownership != Ownership::ordinary || local.variant) {
+      local.declaration = node.offset();
       if (var.init.id != ast::NodeId::none) return initialize_owner(var.local, at(node, var.init), next, context);
       return unsupported(node.offset(), "an owner must be initialized by a registered factory or transfer from a named owner");
     }
@@ -1095,8 +1107,13 @@ class OwnershipFlowBuilder {
     if (const auto use = variant_test(node))
       return add({.event = Event::variant_test, .offset = node.offset(), .next = next, .local = use->slot});
     if (node.is<ast::Paren>()) return lower_child(node, node.get<ast::Paren>().operand, next, context);
-    if (node.is<ast::Goto>() || node.is<ast::Label>() || node.is<ast::Switch>() || node.is<ast::TryBlock>() ||
-        node.is<ast::IfConsteval>()) return unsupported(node.offset(), "this control flow is outside the ownership prototype");
+    if (node.is<ast::Goto>()) return unsupported_control(node, OwnershipControl::jump);
+    if (node.is<ast::Label>()) return unsupported_control(node, OwnershipControl::label);
+    if (node.is<ast::Switch>()) return unsupported_control(node, OwnershipControl::switch_);
+    if (node.is<ast::TryBlock>()) return unsupported_control(node, OwnershipControl::try_);
+    if (node.is<ast::IfConsteval>())
+      return unsupported_control(node, node.get<ast::IfConsteval>().negated ? OwnershipControl::if_not_consteval
+                                                                          : OwnershipControl::if_consteval);
     if (const auto offset = owner_use(node)) return unsupported(*offset, "this resource use is outside the checked protocol");
     if (has_linear_)
       if (const auto throwing = throwing_site(node)) return add({Event::may_unwind, *throwing, next});
@@ -1319,7 +1336,20 @@ class OwnershipAnalysis {
 
   std::optional<OwnershipFinding> apply(Point point, State& state) const {
     const auto& step = flow_.steps[point];
-    if (step.event == Event::unsupported) return OwnershipFinding{step.offset, step.problem};
+    if (step.event == Event::unsupported) {
+      OwnershipFinding finding{.offset = step.offset, .message = step.problem, .control = step.control};
+      if (step.control != OwnershipControl::none) {
+        for (ast::u32 i = 0; i < flow_.locals.size(); ++i) {
+          const auto& local = flow_.locals[i];
+          if (local.shared_reference || (local.ownership == Ownership::ordinary && !local.variant) ||
+              !(state[i].possible & (live | first | second))) continue;
+          finding.live_owner = description(i);
+          finding.owner_declaration = local.declaration;
+          break;
+        }
+      }
+      return finding;
+    }
     if (step.event == Event::variant_test || (step.event == Event::branch && step.alternative != VariantSide::none)) {
       if (state[step.local].possible & absent)
         return OwnershipFinding{step.offset, description(step.local) + " may be unavailable"};
@@ -1606,12 +1636,17 @@ struct EffectBudgetEvidence {
   std::optional<EffectUse> last;
 };
 
+struct EffectBudgetDetails {
+  std::string help;
+  std::optional<EffectUse> first = std::nullopt;
+  EntityId callee = EntityId::none;
+};
+
 struct EffectFinding {
   ast::u32 offset;
   std::string message;
-  std::optional<EffectBudgetEvidence> budget{};
   ast::u32 width = 1;
-  bool unbounded_budget = false;
+  std::optional<EffectBudgetDetails> budget = std::nullopt;
 };
 
 struct EffectHandlerBinding {
@@ -1759,12 +1794,21 @@ static std::optional<ast::u32> effect_handler_receiver(const ast::Red& node, ast
 }
 
 struct EffectCalls {
-  std::vector<std::pair<EntityId, ast::u32>> calls;
+  struct Call {
+    EntityId target;
+    ast::u32 offset;
+    ast::u32 width;
+  };
+  struct Jump {
+    ast::u32 offset;
+    bool is_switch;
+  };
+  std::vector<Call> calls;
   std::vector<std::pair<EntityId, ast::u32>> handler_operations;
   std::map<ast::NodeId, EntityId> handler_calls;
   std::map<ast::NodeId, ast::u64> loop_limits;
   std::optional<EffectFinding> unsupported;
-  std::optional<ast::u32> grade_jump;
+  std::optional<Jump> grade_jump;
 };
 
 struct EffectBodyCheck {
@@ -1784,8 +1828,8 @@ struct EffectCallsFor {
     Value result;
     std::set<EntityId> seen;
     std::map<ast::u32, EffectHandlerBinding> handlers;
-    const auto record_call = [&](EntityId target, ast::u32 offset) {
-      if (seen.insert(target).second) result.calls.emplace_back(target, offset);
+    const auto record_call = [&](EntityId target, const ast::Red& node) {
+      if (seen.insert(target).second) result.calls.push_back({target, node.offset(), node.width()});
     };
     auto visit = [&](auto&& self, const ast::Red& node) -> void {
       if (result.unsupported || node.is<ast::StaticAssert>()) return;
@@ -1808,7 +1852,7 @@ struct EffectCallsFor {
           const auto* method = world.entities.find(call.function);
           if (binding != handlers.end() && method && !sema::Types::is_volatile(call.info.type) &&
               world.ins.names.spelling(method->name) == "perform") {
-            record_call(binding->second.implementation, node.offset());
+            record_call(binding->second.implementation, node);
             result.handler_operations.emplace_back(call.function, node.offset());
             result.handler_calls.emplace(node.id(), binding->second.implementation);
             for (auto argument : node.ast().children(call.args)) self(self, effect_child(node, argument));
@@ -1821,7 +1865,7 @@ struct EffectCallsFor {
         return;
       }
       if (!result.grade_jump && (node.is<ast::Goto>() || node.is<ast::Switch>()))
-        result.grade_jump = node.offset();
+        result.grade_jump = EffectCalls::Jump{node.offset(), node.is<ast::Switch>()};
       if (node.is<ast::For>()) {
         if (const auto limit = effect_loop_limit(world, node)) result.loop_limits.emplace(node.id(), *limit);
       }
@@ -1834,7 +1878,7 @@ struct EffectCallsFor {
         if constexpr (std::is_same_v<T, Call>) {
           const auto target = node.get<T>().function;
           if (target == EntityId::none) return "indirect call has no verified effect bound";
-          record_call(target, node.offset());
+          record_call(target, node);
         } else if constexpr (std::is_same_v<T, LocalVar>) {
           const auto local = node.get<T>();
           const auto type = locals[local.local].type;
@@ -2034,32 +2078,47 @@ static std::optional<EffectFinding> check_usage_grades(const sema::World& world,
                                                        const EffectCalls& calls, const EffectBound& caller,
                                                        const std::map<EntityId, const EffectBound*>& bounds) {
   for (const auto& [tag, limit] : caller.grades) {
+    const auto allowed = [&] {
+      return std::format("contract allows at most {} {} of effect '{}' per call",
+                         limit, limit == 1 ? "use" : "uses", world.types.spell(tag));
+    };
     std::map<EntityId, ast::u64> costs;
-    for (const auto& [target, offset] : calls.calls) {
+    for (const auto& [target, offset, width] : calls.calls) {
       const auto& callee = *bounds.at(target);
       if (!std::ranges::binary_search(callee.tags, tag)) continue;
       const auto grade = std::ranges::lower_bound(callee.grades, tag, {}, &decltype(callee.grades)::value_type::first);
       if (grade == callee.grades.end() || grade->first != tag) {
         const auto name = world.ins.names.spelling(world.entities.rec(target).name);
-        return EffectFinding{offset, std::format("call to '{}' has no finite usage grade for effect '{}'",
-                                                 name, world.types.spell(tag))};
+        return EffectFinding{
+            .offset = offset, .message = allowed() + std::format(", but '{}' declares no limit for this effect", name),
+            .width = width, .budget = EffectBudgetDetails{
+                .help = "declare a finite limit on the called function if it can guarantee one, or call a bounded alternative",
+                .callee = target}};
       }
       costs.emplace(target, grade->second);
     }
     if (costs.empty()) continue;
-    if (calls.grade_jump)
-      return EffectFinding{*calls.grade_jump, "a finite usage grade with effectful calls requires control flow without goto or switch"};
+    if (const auto& jump = calls.grade_jump) {
+      const auto keyword = jump->is_switch ? "switch" : "goto";
+      return EffectFinding{
+          .offset = jump->offset,
+          .message = allowed() + std::format(", but the checker cannot verify that limit through '{}'", keyword),
+          .budget = EffectBudgetDetails{.help = jump->is_switch
+              ? "express the selection with if and else so the checker can count the effect uses along each branch"
+              : "use conditionals, loops, or early returns so the checker can count the effect uses along each path"}};
+    }
     const auto use = maximum(effect_usage(world, body, costs, calls));
     if (!use.unbounded && use.uses <= limit) continue;
-    const auto tag_name = world.types.spell(tag);
-    const auto allowed = std::format("contract allows at most {} {} of effect '{}' per call",
-                                     limit, limit == 1 ? "use" : "uses", tag_name);
     const auto& last = use.evidence.last;
     auto text = use.unbounded
-        ? allowed + ", but the checker cannot establish a finite usage bound"
-        : std::format("{}, but a checked path may use it up to {} times", allowed, use.uses);
-    return EffectFinding{last ? last->offset : body.offset(), std::move(text), use.evidence,
-                         last ? last->width : 1, use.unbounded};
+        ? allowed() + ", but the checker cannot establish a finite usage bound"
+        : std::format("{}, but a checked path may use it up to {} times", allowed(), use.uses);
+    return EffectFinding{
+        .offset = last ? last->offset : body.offset(), .message = std::move(text), .width = last ? last->width : 1,
+        .budget = EffectBudgetDetails{
+            .help = use.unbounded ? "bound the number of effect uses on each path, including calls in loops"
+                                  : "reduce the effect uses along the path, or raise the contract limit if callers can allow it",
+            .first = use.evidence.first}};
   }
   return std::nullopt;
 }
@@ -2174,19 +2233,19 @@ struct CheckEffectBody {
         co_return Value{EffectFinding{offset, "scoped handler wrapper must bind and forward to its function without other operations"}, {}};
     Value out;
     std::map<EntityId, const EffectBound*> bounds;
-    for (const auto& [target, offset] : calls.calls) {
-      const auto& callee = co_await cx.fetch<EffectBoundFor>({key.sources, key.tu, target});
-      const auto name = world.ins.names.spelling(world.entities.rec(target).name);
+    for (const auto& call : calls.calls) {
+      const auto& callee = co_await cx.fetch<EffectBoundFor>({key.sources, key.tu, call.target});
+      const auto name = world.ins.names.spelling(world.entities.rec(call.target).name);
       if (!callee)
-        co_return Value{EffectFinding{offset, std::format("call to '{}' has no declared effect bound", name)}, {}};
+        co_return Value{EffectFinding{call.offset, std::format("call to '{}' has no declared effect bound", name)}, {}};
       const auto missing = std::ranges::find_if(callee->tags, [&](QualType tag) {
         return !std::ranges::binary_search(caller->tags, tag);
       });
       if (missing != callee->tags.end())
-        co_return Value{EffectFinding{offset, std::format("effect bound of '{}' exceeds the caller's declared bound (effect '{}')",
-                                                         name, world.types.spell(*missing))}, {}};
-      if (!caller->grades.empty()) bounds.emplace(target, &*callee);
-      if (!policy_operation(world, target, key.tu.n).second) out.callees.push_back(target);
+        co_return Value{EffectFinding{call.offset, std::format("effect bound of '{}' exceeds the caller's declared bound (effect '{}')",
+                                                              name, world.types.spell(*missing))}, {}};
+      if (!caller->grades.empty()) bounds.emplace(call.target, &*callee);
+      if (!policy_operation(world, call.target, key.tu.n).second) out.callees.push_back(call.target);
     }
     if (!caller->grades.empty())
       out.finding = check_usage_grades(world, ast::Red(world.ins.ast, key.body.tree), calls, *caller, bounds);
@@ -2195,6 +2254,7 @@ struct CheckEffectBody {
 };
 
 enum class EffectVerification { complete_sources, deferred_objects, unavailable };
+inline constexpr std::string_view unsupported_effect_link_code = "policy.link.unsupported_effects";
 
 struct PolicyCheckUnit {
   PolicySources sources;
@@ -2222,7 +2282,8 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   const auto& registry = co_await cx.fetch<PolicyRegistryFor>(key.sources);
   if (registry.ownership.resources.empty() && registry.effects.empty() && registry.problems.empty()) co_return Value{};
   if (key.effect_verification == EffectVerification::unavailable && !registry.effects.empty() && registry.problems.empty())
-    co_return Value{{{std::nullopt, true, "checked effect bounds currently require explicit objects or sources at link", {}}}, {}};
+    co_return Value{{{.offset = std::nullopt, .text = "this link mode cannot verify checked effect bounds",
+                      .where = "ycxx", .code = std::string(unsupported_effect_link_code)}}, {}};
   if (analysis.unit.virtual_emission_blocked && !registry.ownership.resources.empty() && registry.problems.empty())
     co_return Value{{{std::nullopt, true, "ownership analysis is unavailable for this unit's virtual declarations", {}}}, {}};
   std::vector<PolicyProblem> problems;
@@ -2323,15 +2384,20 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   SourceLocations locations(cx, source, file, region, items);
   auto& in = *universe().in;
   auto& messages = result.messages;
-  const auto effect_origin = [&](std::size_t i) {
-    return registry.effect_origins.at(policy_operation(world, effect_definitions[i]->entity, tu.n));
+  const auto effect_origin = [&](EntityId function) {
+    return registry.effect_origins.at(policy_operation(world, function, tu.n));
   };
   std::set<ast::u32> related_units;
   for (const auto& problem : problems)
     if (problem.previous && problem.previous->unit != tu.n) related_units.insert(problem.previous->unit);
+  const auto include_effect_origin = [&](EntityId function) {
+    if (const auto origin = effect_origin(function); origin.unit != tu.n) related_units.insert(origin.unit);
+  };
   for (std::size_t i = 0; i < effect_findings.size(); ++i)
-    if (const auto& finding = effect_findings[i].get().finding; finding && finding->budget)
-      if (const auto origin = effect_origin(i); origin.unit != tu.n) related_units.insert(origin.unit);
+    if (const auto& finding = effect_findings[i].get().finding; finding && finding->budget) {
+      include_effect_origin(effect_definitions[i]->entity);
+      if (finding->budget->callee != EntityId::none) include_effect_origin(finding->budget->callee);
+    }
   std::map<ast::u32, SourceLocations> previous_units;
   for (const auto unit : related_units) {
     const pp::FileId other{unit};
@@ -2386,8 +2452,53 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       });
       return tokens;
     };
-    auto message = body_message(def, finding.offset, width(finding.offset), finding.message);
+    std::string_view construct, control_help;
+    ast::u32 control_width = 1;
+    switch (finding.control) {
+    case OwnershipControl::none: break;
+    case OwnershipControl::jump:
+      construct = "a 'goto' jump";
+      control_help = "use an equivalent conditional branch, loop exit, or return to express this jump";
+      break;
+    case OwnershipControl::label:
+      construct = "a statement label";
+      control_help = "remove the label if unused, or replace jumps to it with equivalent structured control flow";
+      break;
+    case OwnershipControl::switch_:
+      construct = "a 'switch' statement";
+      control_help = "use an equivalent if/else chain that preserves case selection and fallthrough";
+      break;
+    case OwnershipControl::try_:
+      construct = "a 'try' block";
+      control_help = "separate exception handling from the code that owns the resource where possible";
+      break;
+    case OwnershipControl::if_consteval:
+      construct = "an 'if consteval' statement";
+      control_help = "separate compile-time behavior from the code that owns the resource where possible";
+      control_width = 2;
+      break;
+    case OwnershipControl::if_not_consteval:
+      construct = "an 'if !consteval' statement";
+      control_help = "separate compile-time behavior from the code that owns the resource where possible";
+      control_width = 3;
+      break;
+    }
+    auto message = construct.empty()
+        ? body_message(def, finding.offset, width(finding.offset), finding.message)
+        : body_message(def, finding.offset, control_width,
+                       std::format("ownership checking cannot verify resource lifetimes across {}", construct));
     message.code = "policy.ownership";
+    if (!construct.empty()) {
+      if (!finding.live_owner.empty()) {
+        auto text = std::format("{} may still be live when verification stops", finding.live_owner);
+        if (finding.owner_declaration)
+          message.notes.push_back(related(locations, {def.item, def.body_offset + *finding.owner_declaration}, 1,
+                                          std::move(text)));
+        else
+          message.notes.push_back({std::move(text)});
+      }
+      message.help = control_help;
+    }
     if (const auto previous = finding.previous) {
       const auto note = [&] {
         if (finding.previous_event == Event::transfer) return "the resource may have been transferred here";
@@ -2408,16 +2519,19 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
     auto message = body_message(def, finding->offset, finding->width, finding->message);
     if (const auto& budget = finding->budget) {
       message.code = "policy.effect_budget";
-      const auto contract = effect_origin(i);
+      const auto contract = effect_origin(def.entity);
       message.notes.push_back(related(origin_locations(contract), contract.at, 1,
                                       "the limit comes from this effect contract"));
+      if (budget->callee != EntityId::none) {
+        const auto callee = effect_origin(budget->callee);
+        message.notes.push_back(related(origin_locations(callee), callee.at, 1,
+                                        "the called function's contract lists this effect without a per-call limit"));
+      }
       if (const auto& call = budget->first; call && call->offset != finding->offset)
         message.notes.push_back(related(locations, {def.item, def.body_offset + call->offset}, call->width,
                                         std::format("this call may use the effect up to {} {}",
                                                     call->limit, call->limit == 1 ? "time" : "times")));
-      message.help = finding->unbounded_budget
-          ? "bound the number of effect uses on each path, including calls in loops"
-          : "reduce the effect uses along the path, or raise the contract limit if callers can allow it";
+      message.help = budget->help;
     }
     messages.push_back(std::move(message));
   }

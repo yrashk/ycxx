@@ -166,6 +166,8 @@ jobs:
     name: macos-arm64 (build & ctest)
     runs-on: macos-15
     timeout-minutes: 45
+    outputs:
+      shard_compiler_ready: ${{ steps.shard_compiler.outcome == 'success' }}
     env:
       TIER: ${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
     steps:
@@ -205,6 +207,22 @@ jobs:
       - name: α slice (tools/test --cxx ycxx --no-unsupported core own/slice)
         run: tools/test --cxx ycxx --no-unsupported core own/slice -j 3
 
+      # Publish the checked compiler before feature measurement can fail independently.
+      - name: Upload built ycxx binary and runtime for test shards
+        id: shard_compiler
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ycxx-macos-arm64
+          path: |
+            build/bin/ycxx
+            build/deps/libycxx/libycxx.a
+            build/deps/libycxx/libycxx-abi.a
+            build/deps/libycxx/generated/include
+            build/src/pipeline/libemutls_w.a
+            build/src/pipeline/libgcc-int128.a
+          if-no-files-found: error
+          retention-days: 1
+
       # The feature map (DECISIONS §6.9, #366): every feature's probe built and run by ycxx, then
       # a status its probe contradicts fails the run.
       - name: Feature map probes and coverage cases
@@ -230,19 +248,6 @@ jobs:
           path: build/site-data/pipeline-darwin-arm64.json
           if-no-files-found: ignore
           retention-days: 30
-
-      - name: Upload built ycxx binary and runtime for test shards
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ycxx-macos-arm64
-          path: |
-            build/bin/ycxx
-            build/deps/libycxx/libycxx.a
-            build/deps/libycxx/libycxx-abi.a
-            build/deps/libycxx/generated/include
-            build/src/pipeline/libemutls_w.a
-            build/src/pipeline/libgcc-int128.a
-          retention-days: 1
 
       - name: Feature map files
         if: always()
@@ -289,6 +294,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: tools/ci/feature-map-publish build/feature-map/measurements.json
 
+      - name: Refresh the measured feature map on Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [ "$main_sha" = "$GITHUB_SHA" ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=feature-coverage-published
+          fi
+
   draft-results:
     name: Publish the measured draft inventory
     needs: [macos-arm64-tests]
@@ -321,6 +335,11 @@ jobs:
   macos-arm64-tests:
     name: macos-arm64 (shard ${{ matrix.shard }}/2)
     needs: [macos-arm64]
+    if: >-
+      ${{ !cancelled() &&
+          (needs.macos-arm64.result == 'success' ||
+           (github.event_name == 'push' && needs.macos-arm64.result == 'failure' &&
+            needs.macos-arm64.outputs.shard_compiler_ready == 'true')) }}
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:

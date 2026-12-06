@@ -27,6 +27,20 @@ static_assert(__is_same(decltype(&::N::Record::first), Member));
 static_assert(__is_same(decltype(&decltype(object)::first), Member));
 static_assert(__is_same(decltype(&(Record::first)), int*));
 static_assert(__is_same(decltype(&object.first), int*));
+struct Derived : Record {};
+struct Indirect : Derived {};
+struct Hides : Record { long first; };
+struct PrivatePath : private Record {
+  static void check() {
+    static_assert(__is_same(decltype(&PrivatePath::first), Member));
+  }
+};
+struct Exposes : private Record { using Record::first; };
+
+static_assert(__is_same(decltype(&Derived::first), Member));
+static_assert(__is_same(decltype(&Indirect::fixed), const int Record::*));
+static_assert(__is_same(decltype(&Hides::first), long Hides::*));
+static_assert(__is_same(decltype(&Exposes::first), Member));
 static_assert(__is_same(decltype(&Record::shared), int*));
 static_assert(__is_same(decltype(&(Record::shared)), int*));
 static_assert(__is_same(decltype(object.*first), int&));
