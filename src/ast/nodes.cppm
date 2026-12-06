@@ -726,14 +726,28 @@ struct OpenMpTask {
   EntityId submit;
 };
 
-struct OpenMpTaskReductionItem {
+struct OpenMpReductionItem {
   u32 local = OpenMpLoop::no_reduction;
   EntityId global = EntityId::none;
+  constexpr bool operator==(const OpenMpReductionItem&) const = default;
+};
+
+struct OpenMpScopeReduction {
+  OpenMpReductionItem item;
+  QualType type;
+  EntityId combine;
+  constexpr bool operator==(const OpenMpScopeReduction&) const = default;
+};
+
+struct OpenMpScope {
+  Child body;
+  SeqId<OpenMpScopeReduction> reductions;
+  EntityId completion;
 };
 
 struct OpenMpTaskReductionBody {
   Child body;
-  OpenMpTaskReductionItem item;
+  OpenMpReductionItem item;
   EntityId find;
   EntityId bind;
 };
@@ -773,7 +787,7 @@ struct OpenMpTaskgroup {
   Child body;
   EntityId enter;
   EntityId leave;
-  OpenMpTaskReductionItem reduction;
+  OpenMpReductionItem reduction;
 };
 
 // The outlined definition reuses the enclosing part's local indices and source offsets.
@@ -1083,7 +1097,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
                           OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
                           OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile, OpenMpStripe,
-                          OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten>;
+                          OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten, OpenMpScope>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

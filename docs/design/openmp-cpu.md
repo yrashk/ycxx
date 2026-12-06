@@ -808,3 +808,14 @@ The owner of the last logical iteration publishes the selected induction values 
 the worksharing barrier. When the logical iteration space is empty, spec mode uses the
 sequential post-loop values and preserves an inner index that would never be assigned.
 Compatibility modes follow the stable reference behaviors recorded in the ledger.
+
+## Host scope reductions
+
+A compound `scope` region binds to the current team, including when the directive
+appears in a function called by each participant. The host slice supports addition
+reductions on `int` and `float` list items, including local references and static
+storage. Lowering binds each item to zero-initialized private storage and restores
+the original binding after the associated block. The CPU runtime combines each
+partial into the original using a relaxed atomic update. The existing team barrier
+makes the combined result visible unless the region specifies `nowait`.
+[OpenMP 6.1 §19.2](https://www.openmp.org/spec-html/6.1/openmpse114.html)

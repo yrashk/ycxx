@@ -2481,6 +2481,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         declare_runtime(taskgroup.enter);
         declare_runtime(taskgroup.leave);
       }
+      if (node.is<ast::OpenMpScope>()) {
+        const auto scope = node.get<ast::OpenMpScope>();
+        declare_runtime(scope.completion);
+        for (const auto& reduction : ins.seqs.elements(scope.reductions)) declare_runtime(reduction.combine);
+      }
       if (node.is<ast::OpenMpWorkshare>()) {
         const auto workshare = node.get<ast::OpenMpWorkshare>();
         for (const auto entity : {workshare.rank, workshare.threads, workshare.completion}) declare_runtime(entity);

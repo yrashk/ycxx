@@ -971,6 +971,19 @@ void finish_worksharing_reduction(T* original, T partial, T (*combine)(T, T) noe
 
 }  // namespace
 
+extern "C" void __ycxx_omp_scope_add_int_v1(int* original, int partial) noexcept {
+  __atomic_fetch_add(original, partial, __ATOMIC_RELAXED);
+}
+
+extern "C" void __ycxx_omp_scope_add_float_v1(float* original, float partial) noexcept {
+  float observed;
+  __atomic_load(original, &observed, __ATOMIC_RELAXED);
+  float next;
+  do {
+    next = observed + partial;
+  } while (!__atomic_compare_exchange(original, &observed, &next, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
+
 extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noexcept {
   finish_worksharing_reduction<int>(original, partial, [](int left, int right) noexcept { return left + right; });
 }

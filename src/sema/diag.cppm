@@ -174,6 +174,8 @@ enum class Diag : std::uint32_t {
   openmp_flatten_depth [[=message{Severity::error, "expected OpenMP flatten with depth two"}]],
   openmp_flatten_loops [[=message{Severity::error, "expected two perfectly nested rectangular OpenMP flatten loops with declared int indices"}]],
   openmp_flatten_full_unroll [[=message{Severity::error, "full unroll of an OpenMP flattened loop is unsupported"}]],
+  openmp_scope_clause [[=message{Severity::error, "expected a signed-int or float OpenMP scope addition reduction, or nowait"}]],
+  openmp_scope_body [[=message{Severity::error, "expected a structured block after OpenMP scope"}]],
   openmp_fuse_clause [[=message{Severity::error, "expected literal looprange(first,count), depth(1), or apply(fused: unroll) on OpenMP fuse"}]],
   openmp_fuse_range [[=message{Severity::error, "OpenMP fuse looprange exceeds the associated loop sequence"}]],
   openmp_fuse_variant_bound [[=message{Severity::error, "the OpenMP fused loop bounds must be invariant across the selected indices"}]],

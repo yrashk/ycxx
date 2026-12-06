@@ -1600,6 +1600,9 @@ class Gen {
     } else if (is<ast::OpenMpTaskgroup>(a)) {
       if constexpr (!F::evaluating_constants) openmp_taskgroup(a);
       else unsupported(a, "an OpenMP taskgroup outside native compilation");
+    } else if (is<ast::OpenMpScope>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_scope(a);
+      else unsupported(a, "an OpenMP scope outside native compilation");
     } else if (is<ast::OpenMpWorkshare>(a)) {
       if constexpr (!F::evaluating_constants) openmp_workshare(a);
       else unsupported(a, "an OpenMP worksharing loop outside native compilation");
@@ -2695,16 +2698,21 @@ class Gen {
     return pure(ir::Op::ptr_cast, pointer, {value}, {word(ty(pointer))});
   }
 
+  std::optional<Place> openmp_global_reduction(ast::EntityId entity) const {
+    for (const auto& [variable, partial] : openmp_reduction_globals_ | std::views::reverse)
+      if (variable == entity) return partial;
+    return std::nullopt;
+  }
+
   Place global_place(ast::EntityId entity, ast::QualType type) {
-    if (openmp_reduction_global_ && openmp_reduction_global_->first == entity)
-      return openmp_reduction_global_->second;
+    if (const auto partial = openmp_global_reduction(entity)) return *partial;
     return {pure(ir::Op::global, facts_.pointer_to(type), {}, {word(entity)}), type};
   }
 
-  Place openmp_task_reduction_original(At a, ast::OpenMpTaskReductionItem item) {
-    if (item.global != ast::EntityId::none) return global_place(item.global, facts_.int_type());
+  Place openmp_reduction_original(At a, ast::OpenMpReductionItem item, ast::QualType type) {
+    if (item.global != ast::EntityId::none) return global_place(item.global, type);
     const auto original = slots_[item.local];
-    if (!original) unsupported(a, "an OpenMP task reduction without original storage");
+    if (!original) unsupported(a, "an OpenMP reduction without original storage");
     return *original;
   }
 
@@ -2954,7 +2962,7 @@ class Gen {
       }
     }
     if (reduction) {
-      const auto original = openmp_task_reduction_original(a, reduction->item);
+      const auto original = openmp_reduction_original(a, reduction->item, facts_.int_type());
       const ValueId argument[] = {original.ptr};
       const auto sum = *call_fn(reduction->find, facts_.pointer_to(facts_.int_type()), argument);
       store(openmp_task_slot(environment, i, opaque), openmp_pointer(sum, opaque_pointee));
@@ -3624,6 +3632,45 @@ class Gen {
     call_fn(directive.completion, integer, {}, ImplicitObject::none, true);
   }
 
+  void openmp_scope(At a) {
+    const auto scope = get<ast::OpenMpScope>(a);
+    const auto reductions = in_.seqs.elements(scope.reductions);
+    struct Binding {
+      Place original;
+      Place partial;
+    };
+    std::vector<Binding> bindings;
+    bindings.reserve(reductions.size());
+    const auto enclosing_globals = openmp_reduction_globals_.size();
+    push_scope();
+    for (const auto& reduction : reductions) {
+      const auto original = openmp_reduction_original(a, reduction.item, reduction.type);
+      const auto partial = begin_object(reduction.type, ir::Init::zero);
+      start_lifetime(partial);
+      bindings.push_back({original, partial});
+    }
+    for (std::size_t i = 0; i < reductions.size(); ++i) {
+      const auto item = reductions[i].item;
+      if (item.global == ast::EntityId::none) slots_[item.local] = bindings[i].partial;
+      else openmp_reduction_globals_.emplace_back(item.global, bindings[i].partial);
+    }
+
+    substmt(child(a, scope.body));
+    for (std::size_t i = 0; i < reductions.size(); ++i) {
+      const auto& reduction = reductions[i];
+      const auto& [original, partial] = bindings[i];
+      if (live_) {
+        const ValueId args[] = {original.ptr, load(partial)};
+        call_fn(reduction.combine, facts_.int_type(), args, ImplicitObject::none, true);
+      }
+      if (reduction.item.global == ast::EntityId::none) slots_[reduction.item.local] = original;
+    }
+    openmp_reduction_globals_.resize(enclosing_globals);
+    pop_scope();
+    if (live_ && scope.completion != ast::EntityId::none)
+      call_fn(scope.completion, facts_.int_type(), {}, ImplicitObject::none, true);
+  }
+
   void openmp_workshare(At a) {
     const auto directive = get<ast::OpenMpWorkshare>(a);
     const At control = child(a, directive.loop);
@@ -3770,7 +3817,7 @@ class Gen {
     const auto handle = [&] {
       if (group.reduction.local == ast::OpenMpLoop::no_reduction && group.reduction.global == ast::EntityId::none)
         return *call_fn(group.enter, opaque, {});
-      const auto original = openmp_task_reduction_original(a, group.reduction);
+      const auto original = openmp_reduction_original(a, group.reduction, facts_.int_type());
       const ValueId argument[] = {original.ptr};
       return *call_fn(group.enter, opaque, argument);
     }();
@@ -3855,7 +3902,7 @@ class Gen {
         if (reduction->item.global != ast::EntityId::none) {
           partial = begin_object(integer, ir::Init::zero);
           start_lifetime(*partial);
-          openmp_reduction_global_.emplace(reduction->item.global, *partial);
+          openmp_reduction_globals_.emplace_back(reduction->item.global, *partial);
         } else {
           partial = openmp_scalar_slot(reduction->item.local, integer);
         }
@@ -3884,7 +3931,7 @@ class Gen {
         stateful(ir::Op::atomic__rmw, result, values, update, access_flags(accumulator->type));
       }
       if (live_) ret_(int_constant(integer, 0));
-      openmp_reduction_global_.reset();
+      openmp_reduction_globals_.clear();
       return;
     }
     if (is<ast::OpenMpParallel>(region)) {
@@ -7045,6 +7092,11 @@ class Gen {
     if (is<ast::LocalRef>(a)) {
       uint32_t i = get<ast::LocalRef>(a).local;
       if (i >= slots_.size()) unsupported(a, "naming a local that is not declared yet");
+      if (!openmp_reduction_globals_.empty()) {
+        const auto entity = in_.seqs.at(fn_.body.locals, i).entity;
+        if (entity != ast::EntityId::none)
+          if (const auto partial = openmp_global_reduction(entity)) return *partial;
+      }
       if (!slots_[i]) {
         const ast::LocalRec rec = in_.seqs.at(fn_.body.locals, i);
         if (rec.entity != ast::EntityId::none && !facts_.is_reference(rec.type))
@@ -7294,7 +7346,7 @@ class Gen {
   std::map<ast::NameId, LabelInfo> labels_;
   std::vector<PendingGoto> gotos_;                 // before their labels
   std::vector<std::optional<Place>> slots_;  // by local index
-  std::optional<std::pair<ast::EntityId, Place>> openmp_reduction_global_;
+  std::vector<std::pair<ast::EntityId, Place>> openmp_reduction_globals_;
   const std::set<uint32_t>* planned_bypasses_;
   ConstantByteCapture* capture_;
   std::set<uint32_t> bypassed_locals_;       // discovered from scope transitions during first emission
