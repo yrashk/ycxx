@@ -474,8 +474,18 @@ group = 'basic'
 clauses = ['basic.extended.fp', 'lex.fcon', 'conv.rank']
 std = 'C++23'
 detect = '\b(?:std::)?b?float(?:16|32|64|128)_t\b|\b\d[\d.]*(?:f16|f32|f64|f128|bf16|F16|F32|F64|F128|BF16)\b'
-status = 'missing'
+status = 'partial'
 issues = [351]
+coverage_tests = [
+  'own/extended-floating/literal-types.accept.cpp',
+  'own/extended-floating/native-arithmetic.run.cpp',
+  'own/extended-floating/stdfloat-aliases.accept.cpp',
+  'own/extended-floating/implicit-narrowing.reject.cpp',
+  'own/extended-floating/compound-narrowing.reject.cpp',
+  'own/extended-floating/keyword-declarations.accept.cpp',
+  'own/extended-floating/binary16.accept.cpp',
+]
+note = 'Extended binary32 and binary64 have literals, arithmetic, conversions, native calls, and stdfloat aliases in spec and GCC modes. Binary16, bfloat16, and binary128 remain open.'
 probe = '''
 int main() { decltype(1.0f32) x = 1.5f32; return x > 1 ? 0 : 1; }
 '''
