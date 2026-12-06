@@ -424,6 +424,79 @@ def editor_multicharacter_literal(env):
     assert editor.finish() == 0
 
 
+def floating_literal_reports(env):
+    scope = env.scope.resolve()
+    examples = (
+        ('float', 'float high = 0x1p128f;', '0x1p128f', 'overflows', 'float_overflow'),
+        ('double', 'double high64 = 1e309;', '1e309', 'overflows', 'float_overflow'),
+        ('long double', 'long double high_ext = 1e5000L;', '1e5000L', 'overflows', 'float_overflow'),
+        ('float', 'float tiny = 0x1p-150f;', '0x1p-150f', 'is too small for', 'float_underflow'),
+    )
+    source = ''.join(line + '\n' for _, line, _, _, _ in examples)
+    unit = scope / 'floating-range.cpp'
+    unit.write_text(source, encoding='utf-8')
+    args = ['-ffreestanding', '-fsyntax-only', unit.name]
+    for mode in ('spec', 'gcc', 'clang'):
+        options = ['-fcompat=' + mode]
+        use = examples[:-1] if mode == 'spec' else examples
+        cold = env.cxx([*options, *args], scope, env.cold)
+        warm = env.cxx([*options, *args], scope, env.daemon)
+        assert warm == cold and warm[0] == 0, (mode, cold, warm)
+        report = warm[2].decode()
+        for number, (ty, line, token, cause, _) in enumerate(use, 1):
+            column = line.index(token)
+            assert f"{unit.name}:{number}:{column + 1}: warning: floating-point literal {cause} '{ty}'" in report, report
+            assert f'{number} | {line}\n    | {" " * column}^{"~" * (len(token) - 1)}' in report, report
+        assert report.count('[lex.fcon]') == len(use) and report.count('help:') == len(use), report
+        assert ('rounds to zero' in report) == (mode != 'spec'), report
+        if mode != 'spec':
+            category = 'overflow' if mode == 'gcc' else 'literal-range'
+            quiet = env.cxx([*options, '-Wno-' + category, *args], scope, env.daemon)
+            assert quiet[0] == 0 and b'rounds to zero' not in quiet[2] and quiet[2].count(b'becomes infinity') == 3, quiet
+
+    prep = env.cxx(['-E', '-fcompat=gcc', unit.name], scope, env.daemon)
+    assert prep[0] == 0 and prep[1] and prep[2] == b'', prep
+    status, styled = terminal(env, ['-fcompat=gcc', *args])
+    assert status == 0 and b'\x1b[1;33mwarning' in styled and b'\x1b[1;32mhelp' in styled, styled
+
+    for mode in ('gcc', 'clang'):
+        trace_args = ['-fcompat=' + mode, '-Werror', '--trace-engine=json', *args]
+        for execution in (env.cold, env.daemon, env.daemon):
+            status, _, trace = env.cxx(trace_args, scope, execution)
+            records = [json.loads(line) for line in trace.splitlines()]
+            [final] = [record for record in records if 'exit_status' in record]
+            [build] = [record for record in records if record.get('kind') == 'Build']
+            report = final['diagnostics']
+            assert status == 1 and build['errors'] == report and '\x1b' not in report, records
+            assert report.count(': error: floating-point literal') == 4 and report.count('[lex.fcon]') == 4, report
+
+    editor_units = [(mode, scope / f'floating-range-{mode}.cpp') for mode in ('gcc', 'clang')]
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': unit.name, 'arguments': ['c++', '-fcompat=' + mode, '-c', unit.name]}
+        for mode, unit in editor_units
+    ]))
+    editor = Editor(env, scope)
+    for mode, unit in editor_units:
+        unit.write_text(source, encoding='utf-8')
+        editor.open(unit, source)
+        published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                                and m['params']['uri'] == unit.as_uri(), f'{mode} floating-point range reports')
+        assert published is not None
+        warnings = published['params']['diagnostics']
+        assert len(warnings) == len(examples), (mode, warnings)
+        for number, (ty, line, token, cause, code) in enumerate(examples):
+            warning = warnings[number]
+            column = line.index(token)
+            assert warning['range'] == {
+                'start': {'line': number, 'character': column},
+                'end': {'line': number, 'character': column + len(token)},
+            }, warning
+            assert warning['severity'] == 2 and warning['code'] == f'literal.{code}', warning
+            assert warning['codeDescription']['href'].endswith('/lex.fcon'), warning
+            assert f"{cause} '{ty}'" in warning['message'] and 'help:' in warning['message'], warning
+    assert editor.finish() == 0
+
+
 def policy_budget(env):
     scope = env.scope.resolve()
     unit = scope / 'budget.cpp'
@@ -731,6 +804,7 @@ def main():
             policy_budget(env)
             policy_ownership_control(env)
             editor_multicharacter_literal(env)
+            floating_literal_reports(env)
             policy_budget_missing_limit(env)
     finally:
         env.close()

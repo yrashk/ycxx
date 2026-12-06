@@ -55,11 +55,18 @@ auto Sema::float_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
   const auto encoding = format == ast::FloatFormat::x87_extended ? lit.x87 : lit.binary128;
   const ast::Bits128 bits = extended ? ast::Bits128{encoding[0], encoding[1]} : ast::Bits128{lit.value, 0};
   const bool overflow = extended ? fp::classify(ast::fp_format(format), ast::fp_bits(bits)) == fp::Class::infinity : lit.overflow;
-  if (suffix == l && overflow) diag(begin, Diag::float_literal_out_of_range);
   const QualType t = builtin(k);
+  const auto report_range_warning = [&](Diag kind, Diag help) {
+    engine::Diagnostic diagnostic{diagnostic_location(begin), diag_id(kind), {arg(t)}};
+    diagnostic.notes.push_back({{}, diag_id(help), {}, true});
+    emit_diagnostic(std::move(diagnostic));
+  };
+  if (suffix == l && overflow) report_range_warning(Diag::float_literal_out_of_range, Diag::float_overflow_help);
   if (lit.nonzero_float_spelling && bits.lo == 0 && bits.hi == 0) {
-    if (compatibility() == ast::Compatibility::gcc) diag(begin, Diag::float_literal_underflow_gcc);
-    if (compatibility() == ast::Compatibility::clang) diag(begin, Diag::float_literal_underflow_clang, t);
+    if (compatibility() == ast::Compatibility::gcc)
+      report_range_warning(Diag::float_literal_underflow_gcc, Diag::float_underflow_help);
+    if (compatibility() == ast::Compatibility::clang)
+      report_range_warning(Diag::float_literal_underflow_clang, Diag::float_underflow_help);
   }
   return literal(t, ast::float_value(ins(), w_->target, t, bits), ValueCategory::prvalue, begin, end);
 }

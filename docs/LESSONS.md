@@ -3353,6 +3353,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
   - Learned on #2546.
 
+- **A floating literal's type and value come from its spelling and target (#2701).** Keep
+  lexer and target-specific sema warnings on their current paths. Name the actual literal type
+  and the resulting infinity or zero, and check each compatibility mode's warning controls.
+
 - **The trace detail pane wraps a report independently of the full terminal width.** A budget
   headline crossed rows even in a 240-column terminal because the tree occupies most of the width.
   - Do: match wrapped detail text across rows and check the colors on the rows that carry the
