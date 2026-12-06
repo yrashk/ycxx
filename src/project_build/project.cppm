@@ -2642,7 +2642,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         event.outcome = syntax ? engine::Outcome::failed : engine::Outcome::executed;
         if (const auto& source = message.source) {
           const auto& first = source->first;
-          const auto& end = syntax ? source->end : first;
+          const auto& end = source->end;
           event.span = {source->file, first.line, first.column, end.line, end.column};
         }
         message.append_trace_error(event.errors, tracer);

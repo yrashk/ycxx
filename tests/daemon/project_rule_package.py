@@ -287,7 +287,7 @@ def check_malformed_package(ycxx, scope, env, executable):
         [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
         assert event['errors'] == expected, event
         assert event['span'] == {'file': f'{PACKAGE}/build.ycxx', 'line': 7, 'column': 5,
-                                 'end_line': 7, 'end_column': 5}, event
+                                 'end_line': 7, 'end_column': 12}, event
         terminal = run_client(ycxx, scope, env, 'build', 'app')
         # The terminal ends a failed build with its summary line (#2658).
         assert terminal.returncode == 1, terminal.stderr
@@ -479,6 +479,8 @@ def check_package(ycxx, scope, env, compiler):
     assert "build.ycxx:3:1: error: unknown field 'ouptuts' for wire.generator" in event['errors'], event
     assert 'wire.generator "wire" {' in event['errors'], event
     assert 'this field was emitted by the rule invoked here' in event['errors'], event
+    assert event['span'] == {'file': 'build.ycxx', 'line': 3, 'column': 1,
+                             'end_line': 3, 'end_column': 1}, event
     assert 'did you mean' not in event['errors'], event
     assert event['errors'] in summary['diagnostics'], summary
     assert executable.read_bytes() == before_failure, 'an invalid expansion replaced the last successful output'
