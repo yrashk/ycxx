@@ -1270,6 +1270,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   A ycxx link with `-nostdlib++` exposed the dependency. Build this runtime with
   `-fno-exceptions`. Verify the archive in a native link with `-nostdlib++`. Learned on #2722.
 
+- **OpenMP parallel depth and active depth answer different questions.** A size-one region
+  increases the parallel depth. The active-level limit compares against enclosing teams with
+  more than one participant. Test both an active team entered from a size-one region and
+  nested serialization from an active region. Check the caller's inquiries after each join.
+  Learned on #2739.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and

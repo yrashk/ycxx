@@ -3,6 +3,17 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Experimental OpenMP on x86-64 Linux (#2722, #2739, 2026-12-06)
+
+- `-fopenmp=experimental` enables a combined `parallel for` with static scheduling and an
+  integer addition reduction, and standalone `parallel` with an optional positive decimal
+  `num_threads` literal. Both forms use native outlined workers and POSIX thread teams.
+- `<omp.h>` provides five inquiries for team size, thread rank, parallel level and active
+  regions. The runtime restores the caller's inquiry state after nested entry through a
+  function call and links in hosted programs compiled with `-nostdlib++`.
+- The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
+  implementation choices, and the remaining OpenMP 6.1 work under #2723.
+
 ## Coroutines compile (#318, slice 4, 2026-12-05)
 
 - irgen emits one unsplit L1 function per coroutine: `coro.size`, `coro.begin`, `coro.start`,

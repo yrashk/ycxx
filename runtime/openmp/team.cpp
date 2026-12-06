@@ -1,4 +1,5 @@
-// The initial hosted CPU team and integer reduction ABI (docs/design/openmp-cpu.md).
+// The hosted CPU team and integer reduction ABI (docs/design/openmp-cpu.md).
+#include "../../resources/linux/include/omp.h"
 #include <ctype.h>
 #include <limits.h>
 #include <pthread.h>
@@ -16,6 +17,8 @@ struct Team {
   void* environment;
   Worker* worker;
   unsigned size;
+  int level;
+  int active_level;
   pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
   pthread_cond_t formation = PTHREAD_COND_INITIALIZER;
   bool formed = false;
@@ -40,8 +43,10 @@ void check(int result, const char* operation) noexcept {
   if (result != 0) fail(operation);
 }
 
-unsigned team_size() noexcept {
-  if (current_participant) return 1;
+unsigned team_size(unsigned requested, int active_level) noexcept {
+  // The experimental runtime uses a maximum active level of one.
+  if (active_level != 0) return 1;
+  if (requested != 0) return requested;
   if (const char* setting = getenv("OMP_NUM_THREADS")) {
     char* end;
     const long count = strtol(setting, &end, 10);
@@ -75,19 +80,11 @@ static void* thread_entry(void* data) noexcept {
 }
 }
 
-}  // namespace
-
-extern "C" int omp_get_thread_num() noexcept {
-  return current_participant ? static_cast<int>(current_participant->rank) : 0;
-}
-
-extern "C" int omp_get_num_threads() noexcept {
-  return current_participant ? static_cast<int>(current_participant->team->size) : 1;
-}
-
-extern "C" void __ycxx_omp_parallel_reduce_add_int_v1(void* environment, Worker* worker,
-                                                      int* original) noexcept {
-  Team team{.environment = environment, .worker = worker, .size = team_size()};
+void run_team(void* environment, Worker* worker, unsigned requested, int* original) noexcept {
+  const int active_level = omp_get_active_level();
+  const unsigned size = team_size(requested, active_level);
+  Team team{.environment = environment, .worker = worker, .size = size,
+            .level = omp_get_level() + 1, .active_level = active_level + (size > 1)};
   auto* participants = static_cast<Participant*>(calloc(team.size, sizeof(Participant)));
   if (!participants) fail("allocating the team");
   participants[0].team = &team;
@@ -111,7 +108,7 @@ extern "C" void __ycxx_omp_parallel_reduce_add_int_v1(void* environment, Worker*
   for (unsigned rank = 1; rank < started; ++rank) {
     check(pthread_join(participants[rank].thread, nullptr), "joining a worker");
   }
-  if (complete) {
+  if (complete && original) {
     int sum = *original;
     for (unsigned rank = 0; rank < team.size; ++rank) sum += participants[rank].partial;
     *original = sum;
@@ -120,4 +117,35 @@ extern "C" void __ycxx_omp_parallel_reduce_add_int_v1(void* environment, Worker*
   check(pthread_mutex_destroy(&team.mutex), "destroying the team mutex");
   free(participants);
   if (!complete) fail("creating a worker");
+}
+
+}  // namespace
+
+extern "C" int omp_get_thread_num() noexcept {
+  return current_participant ? static_cast<int>(current_participant->rank) : 0;
+}
+
+extern "C" int omp_get_num_threads() noexcept {
+  return current_participant ? static_cast<int>(current_participant->team->size) : 1;
+}
+
+extern "C" int omp_get_level() noexcept {
+  return current_participant ? current_participant->team->level : 0;
+}
+
+extern "C" int omp_get_active_level() noexcept {
+  return current_participant ? current_participant->team->active_level : 0;
+}
+
+extern "C" int omp_in_parallel() noexcept {
+  return omp_get_active_level() != 0;
+}
+
+extern "C" void __ycxx_omp_parallel_v1(void* environment, Worker* worker, unsigned requested) noexcept {
+  run_team(environment, worker, requested, nullptr);
+}
+
+extern "C" void __ycxx_omp_parallel_reduce_add_int_v1(void* environment, Worker* worker,
+                                                      int* original) noexcept {
+  run_team(environment, worker, 0, original);
 }
