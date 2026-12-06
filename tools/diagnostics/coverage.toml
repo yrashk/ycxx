@@ -748,13 +748,16 @@ anchors = ["src/pipeline/session.cppm:88:3 trace-error-callback", "src/pipeline/
 inapplicable = { lsp = "The editor does not link a binary." }
 
 [[route.verification]]
-commit = "e07318976e8efd95e509a797b3f1a51745a728d5"
+commit = "031036ed1af344321067db0c0d46fe371cd926bd"
 regression = "tests/daemon/backend_link_trace_callbacks.py"
 assertions = [
     '''        check_link_callback(env)''',
-    '''duplicate = f"duplicate symbol 'publish(int)' (linker name {linker_name}) in first.o and second.o"''',
+    '''flags = ['--target=arm64-apple-darwin', '-dynamiclib', '-nostdlib', '-fPIC',''',
+    '''duplicate = "duplicate symbol 'publish(int)' (linker name __Z7publishi) in first.o and second.o"''',
     '''check_failed_trace(env, flags, 'Link', (('1;31', duplicate),))''',
     '''assert duplicate in report, report''',
+    '''assert repaired == (0, b'', b''), repaired''',
+    '''assert (scope / 'libduplicate.dylib').is_file()''',
 ]
 surfaces = ["terminal", "json", "interactive"]
 
