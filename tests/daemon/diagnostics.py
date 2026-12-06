@@ -1173,6 +1173,112 @@ def policy_capability_rights(env):
     assert requirement.encode() not in colored, colored
 
 
+def primary_once_warning(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    headline = "'#pragma once' is ignored in the primary source file"
+    repair = 'remove it if this file is never included. It takes effect when another file includes it'
+    cases = (('once-directive.cpp', '#pragma once', 8, 4), ('once-operator.cpp', '_Pragma("once")', 0, 7))
+    sources = {name: line + '\nint result;\n' for name, line, _, _ in cases}
+    target = '--target=x86_64-linux-gnu'
+    for name, line, column, width in cases:
+        (scope / name).write_text(sources[name])
+        report = (f'{name}:1:{column + 1}: warning: {headline}\n'
+                  f'  1 | {line}\n    | {" " * column}^{"~" * (width - 1)}\nhelp: {repair}\n')
+        for front in ('-E', '-fsyntax-only'):
+            for execution in (env.cold, env.daemon):
+                status, stdout, stderr = env.cxx([target, front, name], scope, execution)
+                assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)
+                status, _, stderr = env.cxx(['--trace-engine=json', target, front, name], scope, execution)
+                records = [json.loads(row) for row in stderr.splitlines()]
+                [result] = [record for record in records if 'exit_status' in record]
+                assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result
+        status, colored = terminal(env, [target, '-fsyntax-only', name])
+        assert status == 0 and b'\x1b[1;33mwarning' in colored and b'\x1b[1;32mhelp' in colored, colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, colored
+        assert env.cxx([target, '-w', '-fsyntax-only', name], scope, env.cold) == (0, b'', b'')
+
+        promoted = [target, '-Werror', '-fsyntax-only', name]
+        expected_error = report.replace(': warning:', ': error:', 1)
+        assert env.cxx(promoted, scope, env.daemon) == (1, b'', expected_error.encode())
+        for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+            status, stdout, stderr = env.cxx(['--trace-engine=json', *promoted], scope, execution)
+            records = [json.loads(row) for row in stderr.splitlines()]
+            [origin] = [event for event in records if event.get('error_here')]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and not stdout and origin['kind'] == owner, (origin, result)
+            assert origin['errors'] == result['diagnostics'] == expected_error, (origin, result)
+
+            status, stdout, stderr = env.cxx(['--trace-engine=json', target, '-Werror', '-E', name], scope, execution)
+            records = [json.loads(row) for row in stderr.splitlines()]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == result['exit_status'] == 1 and b'int result;' in stdout, result
+            assert result['diagnostics'] == expected_error and not any(record.get('error_here') for record in records), records
+
+        # The editor reuses the last resident compile options for this file.
+        assert env.cxx([target, '-fsyntax-only', name], scope, env.daemon) == (0, b'', report.encode())
+
+    # Successful preprocessing prints its warning on the restored terminal after the browser closes.
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(42, 240),
+                command=['cxx', '--trace-engine=interactive', target, '-E', 'once-directive.cpp'])
+    try:
+        assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
+    _, restored, warning = trace.out.rpartition(b'\x1b[?1049l')
+    assert restored and b'\x1b[1;33mwarning' in warning and b'\x1b[1;33m^~~~' in warning, warning
+    assert b'\x1b[1;32mhelp' in warning and repair.encode() in warning, warning
+
+    # The promoted _Pragma warning should point to the written operator in the trace.
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(42, 320),
+                command=['cxx', '--trace-engine=interactive', target, '-Werror', '-fsyntax-only', 'once-operator.cpp'])
+
+    def promoted_once_is_visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any('\x1b[1;31m' in row and headline in row for row in pane)
+                and any('\x1b[1;31m' in row and '^~~~~~~' in row for row in pane)
+                and any('\x1b[1;32m' in row and repair in row for row in pane))
+
+    try:
+        assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    editor = Editor(env, scope)
+    try:
+        for name, _, column, width in cases:
+            unit = scope / name
+            editor.open(unit, sources[name])
+            published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                                    and m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                                    'ignored directive in the primary source file')
+            [diagnostic] = published['params']['diagnostics']
+            assert diagnostic['code'] == 'pp.pragma_once_in_main' and diagnostic['severity'] == 2, diagnostic
+            assert diagnostic['range'] == {'start': {'line': 0, 'character': column},
+                                           'end': {'line': 0, 'character': column + width}}, diagnostic
+            assert headline in diagnostic['message'] and f'help: {repair}' in diagnostic['message'], diagnostic
+            editor.change(unit, 'int result;\n', 2)
+            assert editor.diagnostics(unit, 2, 'remove the ignored directive') == []
+    finally:
+        assert editor.finish() == 0
+
+    (scope / 'guarded.cpp').write_text('#pragma once\nstruct Guarded {};\n')
+    (scope / 'unity.cpp').write_text('#include "guarded.cpp"\n#include "guarded.cpp"\nGuarded guarded;\n')
+    status, _, report = env.cxx([target, '-fsyntax-only', 'guarded.cpp'], scope, env.daemon)
+    assert status == 0 and headline.encode() in report and repair.encode() in report, report
+    assert env.cxx([target, '-Werror', '-fsyntax-only', 'unity.cpp'], scope, env.daemon) == (0, b'', b'')
+
+
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
@@ -1196,6 +1302,7 @@ def main():
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
             policy_budget_missing_limit(env)
+            primary_once_warning(env)
             policy_capability_rights(env)
     finally:
         env.close()

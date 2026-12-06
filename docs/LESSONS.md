@@ -3734,6 +3734,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the first reservation was released and that the groups have independent budgets.
   - Learned on #2747.
 
+- **An ignored once directive can be written as a pragma or a pragma operator.** Both spellings
+  need the same advice during preprocessing and compilation. Check that inclusion from another
+  file still uses the directive to suppress a repeated header read.
+  - Learned on #2850.
+
 - **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
   paths can carry those bytes even if an invalid source span is omitted.
   - Do: test the whole JSON Lines stream with a strict UTF-8 decoder. Preserve valid text and
