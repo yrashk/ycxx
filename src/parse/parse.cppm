@@ -2832,12 +2832,15 @@ public:
     return r;
   }
   std::vector<ast::DeclSema> adl_functions(EntityId ns, ast::NameId name, bool at_instantiation) override {
-    if (at_instantiation) return p_->adl_functions(ns, name, point(), false);
+    if (at_instantiation || adl_at_point) return p_->adl_functions(ns, name, point(), false);
     if (initializer_source) return p_->adl_functions(ns, name, initializer_source->item, false);
     return p_->adl_functions(ns, name, item_, self_);
   }
   const sema::ClassRec* adl_class(EntityId c, bool at_instantiation) override {
-    bool complete = at_instantiation ? is_complete(c) :
+    const bool distinct_specialization =
+        completing_class != EntityId::none && c != completing_class && at_point &&
+        p_->world().entities.rec(c).templ != EntityId::none;
+    bool complete = (at_instantiation || adl_at_point || distinct_specialization) ? is_complete(c) :
         (completing_class != EntityId::none && completing_class == c) || is_complete_at_source(c);
     return complete ? p_->classes().find(c) : nullptr;
   }
@@ -3174,6 +3177,7 @@ public:
   bool own_class_complete = false;
   std::optional<u32> declaration_lookup_end;
   EntityId completing_class = EntityId::none;
+  bool adl_at_point = false;
   bool special_member_exception = false;
   std::optional<u32> class_default_argument_start;
   bool failed_class_completion_dependency = false;
@@ -4260,7 +4264,8 @@ public:
     return at_.namespace_members(ns, name, type_only, direct_only, immediate_call);
   }
   std::vector<ast::DeclSema> adl_functions(EntityId ns, ast::NameId name, bool at_instantiation) override {
-    return at_instantiation ? p_->adl_functions(ns, name, p_->end(), false) : at_.adl_functions(ns, name, false);
+    return (at_instantiation || adl_at_instantiation) ? p_->adl_functions(ns, name, p_->end(), false)
+                                                      : at_.adl_functions(ns, name, false);
   }
   const sema::ClassRec* adl_class(EntityId c, bool at_instantiation) override {
     // A specialization that only the instantiation's arguments name, `box<D>` for `get<0>(t)`, is
@@ -4268,7 +4273,7 @@ public:
     // the call, before its arguments may be complete.
     const bool new_specialization = p_->world().entities.rec(c).templ != EntityId::none &&
                                     !p_->classes_instantiated_.contains(std::to_underlying(c));
-    if (!at_instantiation && !new_specialization) return at_.adl_class(c, false);
+    if (!at_instantiation && !adl_at_instantiation && !new_specialization) return at_.adl_class(c, false);
     return is_complete(c) ? p_->classes().find(c) : nullptr;
   }
   ast::DeclSema decl_sema(DeclId d) override { return at_.decl_sema(d); }
@@ -4357,6 +4362,7 @@ public:
   }
 
   AtItem& pattern_context() { return at_; }
+  bool adl_at_instantiation = false;
 
 private:
   Program* p_;
@@ -10153,7 +10159,10 @@ void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec, 
     ast::Builder b(w_->ins, &arena_);
     std::vector<engine::Diagnostic> diags;
     AtItem q(*this, item, true);
-    if (point) q.at_point = *point;
+    if (point) {
+      q.at_point = *point;
+      q.adl_at_point = true;
+    }
     q.completing_class = cls;
     q.own_class_complete = true;
     sema::Sema sm(*w_, b, q, diags, id(item), 0);

@@ -3053,8 +3053,10 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
   // [dcl.init.list]: an aggregate class from one element of its own class. A same-type
   // prvalue also initializes its result object directly ([dcl.init.general]).
   if (types().is_class(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated &&
-      initializes(t, b.clauses[0].expr) && (is_aggregate(t) || !b.clauses[0].expr.glvalue()))
-    return convert(b.clauses[0].expr, t, b.clauses[0].begin);
+      initializes(t, b.clauses[0].expr) && (is_aggregate(t) || !b.clauses[0].expr.glvalue())) {
+    Ex r = convert(b.clauses[0].expr, t, b.clauses[0].begin);
+    return extend_reference && r.ok() ? extended_aggregate(r) : r;
+  }
   // [dcl.init.list]/3.6: a std::initializer_list<E> views a backing array of the elements.
   if (initializer_list_element(t))
     if (auto backed = initializer_list_argument(t, b)) return *backed;
@@ -3068,17 +3070,17 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
   }
   // A reference from one element ([dcl.init.list]/3.10).
   if (types().is_reference(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated)
-    return list_element(t, b.clauses[0].expr);
+    return list_element(t, b.clauses[0].expr, extend_reference);
   // Otherwise the reference binds a temporary of its referenced type, list-initialized from the
   // whole list, so `{}` value-initializes it ([dcl.init.list]/3.10).
   if (types().is_reference(t)) {
-    const Ex temporary = list_init(Types::unqualified(types().referee(t)), b, Construction::copy_list);
+    const Ex temporary = list_init(Types::unqualified(types().referee(t)), b, Construction::copy_list, extend_reference);
     if (!temporary.ok()) return fail;
     return bind_reference(temporary, t, b.begin, extend_reference);
   }
   if (is_aggregate(t)) {
     std::size_t next = 0;
-    Ex r = aggregate(t, b, next, b.begin, b.end);
+    Ex r = aggregate(t, b, next, b.begin, b.end, extend_reference);
     if (r.ok() && next < b.clauses.size()) {
       diag(b.clauses[next].begin, Diag::too_many_initializers, Types::unqualified(t));
       return fail;
@@ -3108,7 +3110,7 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
   return list_element(t, c.expr);
 }
 
-auto Sema::aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, u32 end) -> Ex {
+auto Sema::aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, u32 end, bool extend_reference) -> Ex {
   Ex fail{NodeId::none, begin, end};
   std::vector<Element> elems = elements(t);
   std::vector<Ex> out;
@@ -3140,8 +3142,11 @@ auto Sema::aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, 
     // first variant of an empty union list in the absence of a default member initializer.
     if (element.init == ConstId::none && element.default_member == EntityId::none &&
         (union_ || (is_union(element.type) && is_aggregate(element.type))))
-      return list_init(element.type, Braced{at, at, {}}, Construction::copy_list);
-    return element_default(element, true, replay, at, at);
+      return list_init(element.type, Braced{at, at, {}}, Construction::copy_list, extend_reference);
+    Ex r = element_default(element, true, replay, at, at);
+    return extend_reference && r.ok()
+               ? (types().is_reference(element.type) ? extended(r) : extended_aggregate(r))
+               : r;
   };
   bool elided = begin != b.begin || end != b.end;
   for (std::size_t i = 0; i < elems.size(); ++i) {
@@ -3189,7 +3194,7 @@ auto Sema::aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, 
         Braced inner{c.begin, c.expr.end, {}};
         inner.clauses.push_back({c.expr, nullptr, c.designator, true, c.begin});
         ++next;
-        out.push_back(list_init(elems[i].type, inner, Construction::copy_list));
+        out.push_back(list_init(elems[i].type, inner, Construction::copy_list, extend_reference));
         if (!out.back().ok()) return fail;
         continue;
       }
@@ -3198,7 +3203,8 @@ auto Sema::aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, 
     if (c.list) {
       ++next;
       // A designated member's brace-or-equal-initializer determines its initialization form.
-      out.push_back(list_init(et, *c.list, c.direct_list ? Construction::direct_list : Construction::copy_list));
+      out.push_back(
+          list_init(et, *c.list, c.direct_list ? Construction::direct_list : Construction::copy_list, extend_reference));
     } else if (auto str = string_element(et, c.expr)) {
       // [dcl.init.string]: a character array element from a string literal, not elided into.
       ++next;
@@ -3206,11 +3212,11 @@ auto Sema::aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, 
     } else if (is_aggregate(et) && !c.designated && !initializes(et, c.expr)) {
       // Brace elision: the clause begins the sub-aggregate's own elements.
       if (!require_complete(et, c.begin)) return fail;
-      out.push_back(aggregate(et, b, next, c.begin, c.begin));
+      out.push_back(aggregate(et, b, next, c.begin, c.begin, extend_reference));
       out.back().end = next > 0 ? b.clauses[next - 1].expr.end : c.begin;
     } else {
       ++next;
-      out.push_back(list_element(et, c.expr));
+      out.push_back(list_element(et, c.expr, extend_reference));
     }
     if (!out.back().ok()) return fail;
   }
@@ -3251,7 +3257,9 @@ auto Sema::parenthesized_aggregate(QualType t, std::span<const Ex> args, u32 beg
     if (!init.ok()) return {NodeId::none, begin, end};
     out.push_back(init);
   }
-  return list_of(t, std::move(out), begin, end);
+  Ex r = list_of(t, std::move(out), begin, end);
+  paren_aggregates_.insert(std::to_underlying(r.id));
+  return r;
 }
 
 auto Sema::narrows(const Ex& from, QualType to) -> bool {
@@ -4257,11 +4265,13 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
                       b_->seq(std::span<const ast::TemplateParamSema>(fr.head)), b_->seq(std::span<const ast::LocalRec>(consts)),
                       b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names))});
   std::vector<Child> inits;
+  std::vector<Ex> init_nodes;
   for (std::size_t i = 0; i < fr.inits.size(); ++i) {
     const Ex& x = fr.inits[i];
     if (!x.ok()) return {NodeId::none, fr.begin, end};
     Ex mi = node(ast::MemberInit{u32(i), fr.fields[i].type, at(x, x.begin)}, x.begin, x.end);
     inits.push_back(at(mi, fr.begin));
+    init_nodes.push_back(mi);
   }
   ExprInfo info{types().class_type(fr.closure), ValueCategory::prvalue, 0};
   // A template's definition leaves an operator's undeduced or dependent signature to its
@@ -4269,7 +4279,9 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   // type-dependent there, so a conversion of it waits for the instantiation (#2383).
   if (!generic && in_pattern() && types().is_dependent(call_type))
     info.flags |= expr_flag::dependent | expr_flag::type_dependent;
-  return node(ast::Lambda{info, fr.closure, b_->list(inits)}, fr.begin, end, info);
+  Ex r = node(ast::Lambda{info, fr.closure, b_->list(inits)}, fr.begin, end, info);
+  if (!init_nodes.empty()) list_elems_[std::to_underlying(r.id)] = std::move(init_nodes);
+  return r;
 }
 
 auto Sema::using_enum_type(NameId name) -> std::optional<QualType> {

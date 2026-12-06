@@ -181,6 +181,29 @@ int f(bool c) { const T& r = c ? static_cast<T&&>(T(1)) : static_cast<T&&>(T(2))
         compile(target, '-c', 'cond-ext-xval.cpp', '-o', 'cond-ext-xval.o', status=1,
                 error='requiring lifetime extension in a conditional operand')
         assert not (scope / 'cond-ext-xval.o').exists()
+        for stem, snippet in [
+            ('agg-cond-direct', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox rb{ c ? T(1).v : T(2).v }; return rb.r; }'),
+            ('agg-cond-copylist', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox rb = { c ? T(1).v : T(2).v }; return rb.r; }'),
+            ('agg-cond-desig', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox rb{ .r = c ? T(1).v : T(2).v }; return rb.r; }'),
+            ('agg-cond-sub', 'struct Arr { int a[2]; Arr(int x, int y) { a[0] = x; a[1] = y; } ~Arr() { a[0] = a[1] = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox rb{ c ? Arr(1, 2).a[0] : Arr(3, 4).a[1] }; return rb.r; }'),
+            ('agg-cond-xval', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefTBox { const T& r; }; int f(bool c) { RefTBox rb{ c ? static_cast<T&&>(T(1)) : static_cast<T&&>(T(2)) }; return rb.r.v; }'),
+            ('agg-cond-nested', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; struct Outer { RefBox b; }; int f(bool c) { Outer o{ { c ? T(1).v : T(2).v } }; return o.b.r; }'),
+            ('agg-cond-elided', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; struct Outer { RefBox b; }; int f(bool c) { Outer o{ c ? T(1).v : T(2).v }; return o.b.r; }'),
+            ('agg-cond-array', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox arr[2] = { { T(1).v }, { c ? T(2).v : T(3).v } }; return arr[0].r + arr[1].r; }'),
+            ('agg-cond-ref', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { const RefBox& rr = RefBox{ c ? T(1).v : T(2).v }; return rr.r; }'),
+        ]:
+            source(f'{stem}.cpp', snippet)
+            compile(target, '-c', f'{stem}.cpp', '-o', f'{stem}.o', status=1,
+                    error='requiring lifetime extension in a conditional operand')
+            assert not (scope / f'{stem}.o').exists()
+        for stem, snippet in [
+            ('agg-static-global', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; RefBox g{ T(42).v };'),
+            ('agg-static-local', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f() { static RefBox s{ T(42).v }; return s.r; }'),
+        ]:
+            source(f'{stem}.cpp', snippet)
+            compile(target, '-c', f'{stem}.cpp', '-o', f'{stem}.o', status=1,
+                    error='requiring lifetime extension in a static or namespace-scope initializer')
+            assert not (scope / f'{stem}.o').exists()
         source('vardecl-unchecked-copy.cpp', """struct NC { int v; NC(int x) : v(x) {} NC(const NC& o) : v(o.v + 10) {} NC(NC&& o) : v(o.v + 100) {} ~NC() {} };
 NC make_nc(int x) { return NC(x); }
 int f(bool c) { NC a(1); NC r = c ? static_cast<NC&&>(a) : make_nc(2); return r.v; }""")

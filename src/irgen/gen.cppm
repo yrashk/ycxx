@@ -1921,8 +1921,10 @@ class Gen {
                           ast::EntityId destructor = ast::EntityId::none,
                           uint32_t extended = 0, bool select_class = false) {
     Position here(*this, site.offset);
-    if (extended == 1 && (selecting_initializer_ || branches_ > 0))
-      unsupported(site, "requiring lifetime extension in a conditional operand or class initializer selection");
+    if (extended == 1 && (selecting_initializer_ || branches_ > 0 || in_static_init_))
+      unsupported(site, in_static_init_
+                            ? "requiring lifetime extension in a static or namespace-scope initializer"
+                            : "requiring lifetime extension in a conditional operand or class initializer selection");
     bool zeroed = value_initializes(value);
     Place p = begin_object(type, zeroed ? ir::Init::zero : ir::Init::indeterminate, ir::Storage::temporary);
     {
@@ -2042,6 +2044,13 @@ class Gen {
   // *(char*)&guard = 1; atexit(destructor); }`. Startup runs on one thread, so the unit needs no
   // `__cxa_guard_acquire`; a peer's acquire and release read and set the same byte (Itanium C++
   // ABI §2.8, §3.3.3).
+  struct StaticInitGuard {
+    Gen& gen;
+    bool prev;
+    explicit StaticInitGuard(Gen& g) : gen(g), prev(std::exchange(g.in_static_init_, true)) {}
+    ~StaticInitGuard() { gen.in_static_init_ = prev; }
+  };
+
   void static_init(At a) {
     auto si = get<ast::StaticInit>(a);
     Place p{pure(ir::Op::global, facts_.pointer_to(si.type), {}, {word(si.variable)}), si.type};
@@ -2060,6 +2069,7 @@ class Gen {
     if (si.init.id != NodeId::none) {
       if (facts_.is_reference(si.type) && materializes_temporary(ast_, si.init.id))
         throw Unsupported{"a materialized temporary in a namespace-scope reference initializer"};
+      StaticInitGuard static_guard(*this);
       pinned([&] {
         full_expression([&] {
           initialize(p, child(a, si.init), false);
@@ -2153,6 +2163,7 @@ class Gen {
       enter(init_b);
       const Place p = static_place(rec);
       if (s.init.id != NodeId::none && s.value == ast::ConstId::none) {
+        StaticInitGuard static_guard(*this);
         full_expression([&] {
           initialize(p, child(a, s.init), false);
           return 0;
@@ -2181,6 +2192,7 @@ class Gen {
       Obligation guarded(*this);
       guarded.release(fn_.guard_abort, guard);
       Unmodeled unguarded(*this, fn_.guard_abort == ast::EntityId::none);
+      StaticInitGuard static_guard(*this);
       full_expression([&] {
         initialize(p, child(a, s.init), false);
         return 0;
@@ -5180,6 +5192,7 @@ class Gen {
     return selecting_initializer_ && fn_.exceptions_enabled && (fn_.hosted_catch || fn_.cleanup_call != ast::NodeId::none);
   }
   bool selecting_return_ = false;           // a return selection requires checked class copies
+  bool in_static_init_ = false;              // evaluating a static or namespace-scope dynamic initializer
   bool in_aggregate_default_ = false;        // evaluating a selected default member initializer
   bool unwinding_ = false;                   // calls may unwind to landing pads (FunctionInput)
   bool catching_ = false;                    // try blocks get handlers (`FunctionInput::catches`)

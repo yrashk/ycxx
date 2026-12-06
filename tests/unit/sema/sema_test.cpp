@@ -921,6 +921,99 @@ int xval(bool c) {
   check_both_arms_extended(2, "conditional static_cast xvalue");
 }
 
+void aggregate_reference_lifetime_extension() {
+  Analysed a(R"cpp(
+struct T {
+  int v;
+  T(int x) : v(x) {}
+  ~T() { v = -1; }
+};
+struct RefBox { const int& r; };
+struct Outer { RefBox b; };
+int sink(RefBox rb);
+int direct_agg(bool c) {
+  RefBox rb{ c ? T(1).v : T(2).v };
+  return rb.r;
+}
+int copylist_agg(bool c) {
+  RefBox rb = { c ? T(1).v : T(2).v };
+  return rb.r;
+}
+int desig_agg(bool c) {
+  RefBox rb{ .r = c ? T(1).v : T(2).v };
+  return rb.r;
+}
+int nested_braced(bool c) {
+  Outer o{ { c ? T(1).v : T(2).v } };
+  return o.b.r;
+}
+int nested_elided(bool c) {
+  Outer o{ c ? T(1).v : T(2).v };
+  return o.b.r;
+}
+int ref_to_agg(bool c) {
+  const RefBox& rr = RefBox{ c ? T(1).v : T(2).v };
+  return rr.r;
+}
+int call_arg_non_extending() {
+  return sink(RefBox{ T(42).v });
+}
+)cpp");
+  check(a.pre.diags.empty() && a.diags().empty(), "aggregate reference lifetime source analyzes cleanly");
+  auto unwrap_materialize = [&](ast::NodeId id) -> std::optional<ast::Materialize> {
+    while (true) {
+      if (a.is<ast::Materialize>(id)) return a.get<ast::Materialize>(id);
+      if (a.is<ast::Member>(id)) id = a.get<ast::Member>(id).object.id;
+      else if (a.is<ast::ImplicitConversion>(id)) id = a.get<ast::ImplicitConversion>(id).operand.id;
+      else if (a.is<ast::Paren>(id)) id = a.get<ast::Paren>(id).operand.id;
+      else return std::nullopt;
+    }
+  };
+  auto unwrap_agg_field = [&](ast::NodeId id) -> ast::NodeId {
+    while (true) {
+      if (a.is<ast::Materialize>(id)) id = a.get<ast::Materialize>(id).operand.id;
+      else if (a.is<ast::InitList>(id)) id = a.children(a.get<ast::InitList>(id).elems)[0].id;
+      else return id;
+    }
+  };
+  auto check_agg_cond_extended = [&](ast::u32 top_index, std::string_view label) {
+    const auto stmts = a.children(a.get<ast::Compound>(a.body(a.its.top.at(top_index)).tree).stmts);
+    const auto decl = a.get<ast::DeclStmt>(stmts[0].id);
+    const auto init = a.get<ast::LocalVar>(a.children(decl.decls)[0].id).init.id;
+    const auto cond = a.get<ast::Conditional>(unwrap_agg_field(init));
+    const auto then_m = unwrap_materialize(cond.then_.id);
+    const auto else_m = unwrap_materialize(cond.else_.id);
+    check(then_m && then_m->extended == 1 && else_m && else_m->extended == 1,
+          std::string(label) + ": both conditional arms mark Materialize as extended");
+  };
+  check_agg_cond_extended(4, "direct aggregate ref member");
+  check_agg_cond_extended(5, "copy-list aggregate ref member");
+  check_agg_cond_extended(6, "designated aggregate ref member");
+  check_agg_cond_extended(7, "nested braced aggregate ref member");
+  check_agg_cond_extended(8, "nested brace-elided aggregate ref member");
+  check_agg_cond_extended(9, "reference to braced aggregate temporary");
+
+  // Non-extending function argument must keep Materialize::extended == 0.
+  const auto stmts = a.children(a.get<ast::Compound>(a.body(a.its.top.at(10)).tree).stmts);
+  const auto call = a.get<ast::Call>(a.get<ast::Return>(stmts[0].id).value.id);
+  const auto arg0 = a.children(call.args)[0].id;
+  const auto mat = unwrap_materialize(unwrap_agg_field(arg0));
+  check(mat && mat->extended == 0, "non-extending call argument keeps Materialize::extended == 0");
+
+  // Non-template defaulted friend comparison keeps source-order ADL visibility.
+  Analysed nt(R"cpp(
+struct Sub { int x; };
+struct NonTempl {
+  Sub s;
+  friend bool operator==(const NonTempl&, const NonTempl&) = default;
+};
+bool operator==(const Sub& a, const Sub& b) { return a.x == b.x; }
+template <class T> concept eq_c = requires(const T& a, const T& b) { a == b; };
+static_assert(!eq_c<NonTempl>);
+)cpp");
+  check(nt.pre.diags.empty() && nt.diags().empty(), "non-template defaulted friend keeps source-order ADL visibility");
+}
+
 int main() {
   constant_evaluation();
   class_trivial_copyability();
@@ -942,5 +1035,6 @@ int main() {
   group_reads_only_related_specializations();
   undefined_variable_template_constant_use();
   conditional_lifetime_extension();
+  aggregate_reference_lifetime_extension();
   return unit::result("unit.sema");
 }

@@ -2052,8 +2052,10 @@ auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend) -> Ex {
 }
 
 auto Sema::extended(Ex e) -> Ex {
-  if (auto m = as<ast::Materialize>(e))
-    return node(ast::Materialize{m->info, m->destructor, 1, m->operand}, e.begin, e.end, m->info);
+  if (auto m = as<ast::Materialize>(e)) {
+    Ex op = extended_aggregate({m->operand.id, e.begin + m->operand.at, e.end, {}});
+    return node(ast::Materialize{m->info, m->destructor, 1, at(op, e.begin)}, e.begin, e.end, m->info);
+  }
   if (auto p = as<ast::Paren>(e)) {
     Ex inner = extended({p->operand.id, e.begin + p->operand.at, e.end, {}});
     return node(ast::Paren{p->info, at(inner, e.begin)}, e.begin, e.end, p->info);
@@ -2093,6 +2095,73 @@ auto Sema::extended(Ex e) -> Ex {
                          base.end, c->info);
       return node(ast::Subscript{s->info, at(new_base, e.begin), s->index}, e.begin, e.end, s->info);
     }
+  }
+  return e;
+}
+
+auto Sema::extended_aggregate(Ex e) -> Ex {
+  if (!e.ok()) return e;
+  if (auto p = as<ast::Paren>(e)) {
+    Ex inner = extended_aggregate({p->operand.id, e.begin + p->operand.at, e.end, {}});
+    if (inner.id == p->operand.id) return e;
+    return node(ast::Paren{p->info, at(inner, e.begin)}, e.begin, e.end, p->info);
+  }
+  if (auto dmi = as<ast::DefaultMemberInit>(e)) {
+    Ex inner = extended_aggregate({dmi->init.id, e.begin + dmi->init.at, e.end, dmi->info});
+    if (inner.id == dmi->init.id) return e;
+    return node(ast::DefaultMemberInit{dmi->info, at(inner, e.begin)}, e.begin, e.end, dmi->info);
+  }
+  if (auto c = as<ast::Conditional>(e); c && c->info.category == ValueCategory::prvalue) {
+    Ex t = extended_aggregate({c->then_.id, e.begin + c->then_.at, e.end, {}});
+    Ex f = extended_aggregate({c->else_.id, e.begin + c->else_.at, e.end, {}});
+    if (t.id == c->then_.id && f.id == c->else_.id) return e;
+    return node(ast::Conditional{c->info, c->condition, at(t, e.begin), at(f, e.begin)}, e.begin, e.end, c->info);
+  }
+  if (auto m = as<ast::OrderedBinary>(e); m && m->op == ast::OrderedOp::comma &&
+      m->info.category == ValueCategory::prvalue) {
+    Ex inner = extended_aggregate({m->rhs.id, e.begin + m->rhs.at, e.end, {}});
+    if (inner.id == m->rhs.id) return e;
+    return node(ast::OrderedBinary{m->info, m->op, m->lhs, at(inner, e.begin)}, e.begin, e.end, m->info);
+  }
+  if (auto l = as<ast::InitList>(e); l && !paren_aggregates_.contains(std::to_underlying(e.id))) {
+    const std::span<const Ex> prev = list_elements(e);
+    if (prev.empty()) return e;
+    const std::vector<Element> elems = elements(l->info.type);
+    if (elems.size() != prev.size()) return e;
+    std::vector<Ex> out(prev.begin(), prev.end());
+    bool changed = false;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      Ex next = types().is_reference(elems[i].type) ? extended(out[i]) : extended_aggregate(out[i]);
+      if (next.id != out[i].id) {
+        out[i] = next;
+        changed = true;
+      }
+    }
+    if (!changed) return e;
+    return list_of(l->info.type, std::move(out), e.begin, e.end);
+  }
+  if (auto lam = as<ast::Lambda>(e)) {
+    const std::span<const Ex> prev = list_elements(e);
+    if (prev.empty()) return e;
+    std::vector<Ex> out(prev.begin(), prev.end());
+    std::vector<Child> cs;
+    cs.reserve(out.size());
+    bool changed = false;
+    for (Ex& mi_ex : out) {
+      if (auto mi = as<ast::MemberInit>(mi_ex)) {
+        Ex init{mi->init.id, mi_ex.begin + mi->init.at, mi_ex.end, {}};
+        Ex next = types().is_reference(mi->type) ? extended(init) : extended_aggregate(init);
+        if (next.id != init.id) {
+          mi_ex = node(ast::MemberInit{mi->field, mi->type, at(next, mi_ex.begin)}, mi_ex.begin, mi_ex.end);
+          changed = true;
+        }
+      }
+      cs.push_back(at(mi_ex, e.begin));
+    }
+    if (!changed) return e;
+    Ex r = node(ast::Lambda{lam->info, lam->closure, b_->list(cs)}, e.begin, e.end, lam->info);
+    list_elems_[std::to_underlying(r.id)] = std::move(out);
+    return r;
   }
   return e;
 }

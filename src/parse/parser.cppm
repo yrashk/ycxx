@@ -8639,7 +8639,8 @@ public:
         init = s_->list_init(d.type, *b, form, /*extend_reference=*/true);
     } else if (accept(Tk::equal)) {
       Ex e = assignment_expression();
-      init = s_->types().is_reference(d.type) ? s_->bind_reference(e, d.type, e.begin, true) : s_->convert(e, d.type, e.begin);
+      init = s_->types().is_reference(d.type) ? s_->bind_reference(e, d.type, e.begin, true)
+                                              : s_->extended_aggregate(s_->convert(e, d.type, e.begin));
     } else {
       expect(Tk::equal);  // [stmt.pre]: a declaration in a condition has an initializer
       skip_param();
@@ -9340,7 +9341,7 @@ public:
         init = s_->bind_reference(source, type, source.begin, /*extend=*/true);
       } else {
         // For a same-type aggregate element, [dcl.init.list] uses direct-initialization.
-        init = s_->construct(type, {source}, init_at, init_end, braced ? sema::Construction::direct : form);
+        init = s_->extended_aggregate(s_->construct(type, {source}, init_at, init_end, braced ? sema::Construction::direct : form));
       }
       if (!init.ok()) return fail();
     } else {
@@ -9591,7 +9592,7 @@ public:
           // A temporary bound to the reference lives as long as it ([class.temporary]/6).
           init = s_->bind_reference(e, d.type, e.begin, true);
         } else {
-          init = s_->convert(e, d.type, e.begin);
+          init = s_->extended_aggregate(s_->convert(e, d.type, e.begin));
           constant_local(local, d.type, spec.is_constexpr, init, replay_defaults);
         }
       } else if (is(Tk::l_paren)) {
@@ -9776,7 +9777,8 @@ public:
     }
     d.type = *t;
     s_->set_local_type(local, d.type);
-    Ex init = s_->types().is_reference(d.type) ? s_->bind_reference(e, d.type, e.begin, true) : s_->convert(e, d.type, e.begin);
+    Ex init = s_->types().is_reference(d.type) ? s_->bind_reference(e, d.type, e.begin, true)
+                                               : s_->extended_aggregate(s_->convert(e, d.type, e.begin));
     constant_local(local, d.type, spec.is_constexpr, init);
     return init;
   }
@@ -9850,7 +9852,7 @@ public:
     if (in.list) {
       init = s_->list_init(d.type, *in.list, in.form, /*extend_reference=*/true);
     } else if (in.form == sema::Construction::copy) {
-      init = s_->convert(in.args[0], d.type, in.args[0].begin);
+      init = s_->extended_aggregate(s_->convert(in.args[0], d.type, in.args[0].begin));
     } else if (types.is_dependent(d.type) || s_->any_dependent(in.args)) {
       init = s_->construct(d.type, std::move(in.args), in.open, pos());
     } else {

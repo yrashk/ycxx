@@ -3063,7 +3063,7 @@ public:
   // The elements of aggregate `t` from the clauses of `b` starting at `next`, which advances past
   // those used. Called for a braced list, and for brace elision ([dcl.init.aggr]/16), where the
   // sub-aggregate takes as many clauses as it has elements.
-  Ex aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, u32 end);
+  Ex aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, u32 end, bool extend_reference = false);
 
   // [dcl.init.general]: copy-initialize each element from the corresponding expression.
   // Omitted elements use their default member initializers or are value-initialized.
@@ -3126,15 +3126,16 @@ public:
 
   // An element copy-initialized from `e`, where a narrowing conversion is ill-formed
   // ([dcl.init.list]/7).
-  Ex list_element(QualType t, Ex e) {
+  Ex list_element(QualType t, Ex e, bool extend_reference = false) {
     if (!e.ok() || address_set(e)) return convert(e, t, e.begin);
     Ex from = rvalue(e);
-    Ex r = convert(e, t, e.begin);
+    Ex r = types().is_reference(t) ? bind_reference(e, t, e.begin, extend_reference) : convert(e, t, e.begin);
     QualType target = types().is_reference(t) ? types().referee(t) : t;
     if (r.ok() && narrows(from, target)) {
       diag(e.begin, Diag::narrowing, from.type(), Types::unqualified(target));
       return {NodeId::none, e.begin, e.end};
     }
+    if (r.ok() && extend_reference && !types().is_reference(t)) r = extended_aggregate(r);
     return r;
   }
 
@@ -5949,6 +5950,7 @@ public:
     if (!require_concrete_call_result(t, v.begin) || !require_supported_virtual_layout(t, v.begin) ||
         !check_destructor_access(t, v.begin))
       return {NodeId::none, v.begin, v.end};
+    if (extended) v = extended_aggregate(v);
     ExprInfo info{t, ValueCategory::xvalue, 0};
     return node(ast::Materialize{info, destructor_of(t), extended ? 1u : argument ? 2u : 0u, at(v, v.begin)}, v.begin, v.end, info);
   }
@@ -5963,6 +5965,10 @@ public:
   // long as the reference too ([class.temporary]/6): the `Materialize` under `.` and parentheses,
   // rebuilt extended.
   Ex extended(Ex e);
+
+  // Temporaries bound to reference members of a braced aggregate initializer live as long as the
+  // aggregate object ([class.temporary]/6.1).
+  Ex extended_aggregate(Ex e);
 
   // ------------------------------------------------------------ names ([basic.lookup.unqual])
 
@@ -8453,7 +8459,7 @@ public:
     if (call_argument && !list.clauses.empty() && !types().rec(parameter).rvalue_ref && object_cv(t) == Cv::const_) {
       if (auto init = initializer_list_argument(t, list)) return bind_reference(*init, parameter, list.begin);
     }
-    Ex temporary = list_init(Types::unqualified(t), list, Construction::copy_list);
+    Ex temporary = list_init(Types::unqualified(t), list, Construction::copy_list, extend);
     return bind_reference(temporary, parameter, list.begin, extend);
   }
 
@@ -8639,6 +8645,7 @@ private:
   std::set<u32> constant_immediate_initializers_;
   std::set<u32> consteval_;                           // consteval functions named so far
   std::map<u32, std::vector<Ex>> list_elems_;         // by draft InitList
+  std::set<u32> paren_aggregates_;                    // parenthesized aggregate InitLists ([class.temporary]/6.11)
   std::map<u32, Ex> explicit_aggregate_prvalues_;     // by the start of the written type conversion
   struct DeferredAccess {
     EntityId cls, member;

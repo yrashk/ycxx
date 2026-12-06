@@ -2699,7 +2699,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     early_form_.reset();
     {
       Ex e = early_expr ? *early_expr : ps_.assignment_expression();
-      init = s_.convert(e, d.type, e.begin);
+      init = s_.types().is_reference(d.type) ? s_.convert(e, d.type, e.begin)
+                                             : s_.extended_aggregate(s_.convert(e, d.type, e.begin));
       if (init.ok() && !pattern && ordinary_reference) {
         evaluate_reference(e.begin);
       } else if (init.ok() && !pattern) {
@@ -3326,15 +3327,17 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
     ConstructorInitializers inits;
     if (ctor && ps_.is(lex::Tk::colon)) inits = mem_initializers();
     const bool defaulted = p_->defaulted_body(k_);
-    if (defaulted && p_->defaulted_comparison(f->entity) &&
-        s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "operator<=>") {
-      root = defaulted_three_way_body(*f, param_locals);
-    } else if (defaulted && p_->defaulted_comparison(f->entity)) {
-      // [class.compare.default]: the implicit definition of a defaulted comparison that is
-      // not deleted, `return x == y;` as [class.eq] expands it.
-      if (auto result = p_->defaulted_comparison_result(s_, *f, param_locals); result && result->ok()) {
-        Ex ret = s_.node(ast::Return{sema::Sema::at(*result, 0)}, 0, 0);
-        root = s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(ret, 0)})}, 0, 0);
+    if (defaulted && p_->defaulted_comparison(f->entity)) {
+      if (inst_) static_cast<AtInstantiation&>(*q_).adl_at_instantiation = true;
+      if (s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "operator<=>") {
+        root = defaulted_three_way_body(*f, param_locals);
+      } else {
+        // [class.compare.default]: the implicit definition of a defaulted comparison that is
+        // not deleted, `return x == y;` as [class.eq] expands it.
+        if (auto result = p_->defaulted_comparison_result(s_, *f, param_locals); result && result->ok()) {
+          Ex ret = s_.node(ast::Return{sema::Sema::at(*result, 0)}, 0, 0);
+          root = s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(ret, 0)})}, 0, 0);
+        }
       }
     } else if (defaulted && (ctor || (f->flags & sema::decl_flag::destructor))) {
       root = s_.node(ast::Compound{b_.list(std::vector<ast::Child>{})}, 0, 0);
