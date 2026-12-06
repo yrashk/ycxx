@@ -3919,3 +3919,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   A one-line assertion reproduced the same parser failure without OpenMP. Keep assertions active
   in the resulting libc fixture.
   - Learned on #1913.
+
+- **Atomic updates inherit the operand sequencing of the C++ expression.** A compound
+  assignment evaluates its right operand before computing the object address. Keep that order
+  when lowering to an atomic read-modify-write and evaluate each written operand once.
+  - Learned on #2773.
+
+- **Older hint examples can use bit patterns outside the current OpenMP enumeration.** Check
+  both the advisory semantics and the allowed constant values. Keep the atomic operation
+  unchanged, diagnose invalid bit combinations in spec mode, and record the legacy cases
+  that reference compilers accept.
+  - Learned on #2773.
