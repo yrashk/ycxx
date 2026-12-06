@@ -1218,6 +1218,8 @@ def policy_capability_rights(env):
     status, _, report = env.cxx(flags, scope, env.daemon)
     assert status == 1 and cause.encode() in report and rights_note.encode() in report, report
     assert requirement.encode() in report and f'capabilities.hpp:{zero_line}:5: note:'.encode() not in report, report
+    bindings = ('this specialization supplies Granted = 1', 'this specialization supplies Required = 2')
+    assert all(report.count(binding.encode()) == 1 for binding in bindings), report
     status, colored = terminal(env, flags)
     assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
     assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
@@ -1237,6 +1239,8 @@ def policy_capability_rights(env):
         return ('TuFront' in [row.strip() for row in plain_lines(pane)]
                 and any(cause in row and '\x1b[1;31m' in row for row in pane)
                 and any(rights_note in row and '\x1b[1;36m' in row for row in pane)
+                and all(any(re.search(r'\x1b\[1;36m[^\x1b]*' + binding, row) for row in pane)
+                        for binding in bindings)
                 and any(requirement in row for row in plain_lines(pane)))
 
     try:
@@ -1261,15 +1265,25 @@ def policy_capability_rights(env):
     [note] = [note for note in diagnostic['relatedInformation'] if 'this constraint evaluated to false' in note['message']]
     assert note['location']['uri'] == header.as_uri(), note
     assert note['location']['range']['start'] == {'line': rights_line - 1, 'character': 4}, note
+    supplied = [item for item in diagnostic['relatedInformation'] if item['message'].startswith('this specialization supplies ')]
+    assert [item['message'] for item in supplied] == list(bindings), diagnostic
+    assert all(item['location'] == note['location'] for item in supplied), diagnostic
     editor.change(unit, source.replace('require<2>', 'require<1>'), 2)
     assert editor.diagnostics(unit, 2, 'the token grants the corrected requirement') == []
     assert editor.finish() == 0
+
+    unit.write_text(source.replace('require<2>', 'require<3>'))
+    status, _, partial = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and partial.count(b'this specialization supplies ') == 2, partial
+    assert b'this specialization supplies Granted = 1' in partial and b'this specialization supplies Required = 3' in partial, partial
 
     unit.write_text(source.replace('require<2>', 'require<0>'))
     status, colored = terminal(env, flags)
     assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
     assert f'capabilities.hpp:{zero_line}:5: \x1b[1;36mnote'.encode() in colored and cause.encode() in colored, colored
     assert requirement.encode() not in colored, colored
+    assert colored.count(b'this specialization supplies ') == 1, colored
+    assert b'this specialization supplies Required = 0' in colored, colored
 
 
 def main():
