@@ -471,6 +471,19 @@ def check_missing_project_targets(ycxx):
             preview = run_client(ycxx, scope, env, 'build', target, '--dry-run')
             assert preview.returncode == 1 and not preview.stdout and preview.stderr == diagnostic, preview
 
+        def check_target_terminal(target, diagnostic):
+            terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''),
+                           command=['build', target])
+            try:
+                status, cooked = terminal.wait()
+            finally:
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+            styled = terminal.out
+            assert all(code in styled for code in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), styled
+            plain = '\n'.join(plain_lines(styled.decode().splitlines()))
+            assert diagnostic.rstrip() in plain, plain
+
         try:
             missing = run_client(ycxx, scope, env, 'build', 'appp', '--trace-engine=json')
             assert missing.returncode == 1 and not missing.stdout, missing
@@ -485,6 +498,7 @@ def check_missing_project_targets(ycxx):
             built = run_client(ycxx, scope, env, 'build', 'appp')
             assert built.returncode == 1 and not built.stdout and built.stderr.startswith(reported + 'Build failed'), built
             check_inspection_and_preview('appp', reported)
+            check_target_terminal('appp', reported)
             raw = subprocess.run([os.fsencode(ycxx), b'build', b'bad-\xff', b'--trace-engine=json'],
                                  cwd=scope, env=env, capture_output=True, timeout=30)
             assert raw.returncode == 1 and not raw.stdout, raw
@@ -523,6 +537,7 @@ def check_missing_project_targets(ycxx):
             cached, events = traced_build(ycxx, scope, env, 'cached authored dependency', succeeds=False)
             assert cached['diagnostics'] == [reported] and not action_keys(events, 'RuleWorker'), (cached, events)
             check_inspection_and_preview('app', reported)
+            check_target_terminal('app', reported)
 
             terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 220),
                            command=['build', 'app', '--trace-engine=interactive'])
