@@ -476,6 +476,7 @@ inapplicable = { lsp = "The editor checks source without invoking the project's 
 commit = "7d33de9ce628fe819a3d253825242cdb9f2cedb5"
 regression = "tests/daemon/project_build.py"
 assertions = [
+    '''    check_cached_link_diagnostic(ycxx)''',
     "assert link['kind'] == 'Link' and link['outcome'] == 'executed', link",
     "assert workspace_event['kind'] == 'WorkspaceBuild' and workspace_event['outcome'] == 'reused', workspace_event",
     "assert workspace_event['errors'] == report and reused['diagnostics'] == fresh['diagnostics'], reused",
