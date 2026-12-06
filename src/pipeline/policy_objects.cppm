@@ -1,10 +1,4 @@
 // Checked policy contracts in ordinary ELF and Mach-O objects.
-module;
-#include <stddef.h>
-
-// The host's Itanium C++ ABI demangler (https://itanium-cxx-abi.github.io/cxx-abi/abi.html#demangler).
-extern "C" char* __cxa_demangle(const char*, char*, size_t*, int*);
-
 module ycxx.pipeline:policy_objects;
 
 import std;
@@ -13,6 +7,9 @@ import ycxx.obj;
 import :back;
 import :front;
 import :policies;
+
+// The host's Itanium C++ ABI demangler (https://itanium-cxx-abi.github.io/cxx-abi/abi.html#demangler).
+extern "C" char* __cxa_demangle(const char*, char*, std::size_t*, int*);
 
 namespace ycxx::pipeline {
 
