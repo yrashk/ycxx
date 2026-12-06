@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="860" viewBox="0 0 1280 860" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
 <title id="t">C++26 feature map: impact-weighted coverage 79%</title>
-<desc id="d">181 features: 70 done, 94 partial, 17 missing. Each cell is a feature, numbered as in the table below; its area is how much real code uses it and its color how complete it is, from red (missing) through gray to blue (done).</desc>
+<desc id="d">181 features: 70 done, 95 partial, 16 missing. Each cell is a feature, numbered as in the table below; its area is how much real code uses it and its color how complete it is, from red (missing) through gray to blue (done).</desc>
 <defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#e1e0d9"/><line x1="0" y1="0" x2="0" y2="6" stroke="#8c8a83" stroke-width="2"/></pattern></defs>
 <rect width="1280" height="860" rx="8" fill="#ffffff"/>
 <text x="16" y="30" font-size="20" font-weight="600" fill="#1f2328">Impact-weighted coverage: 79%</text>
-<text x="16" y="50" font-size="12" fill="#59636e">181 features: 70 done, 94 partial, 17 missing · unmeasured partial rows (hatched) count as ½: 79.0% to 79.0% if all 0 or all 1 · numbers are the table's #</text>
+<text x="16" y="50" font-size="12" fill="#59636e">181 features: 70 done, 95 partial, 16 missing · unmeasured partial rows (hatched) count as ½: 79.3% to 79.3% if all 0 or all 1 · numbers are the table's #</text>
 <rect x="830" y="20" width="4.5" height="10" fill="#c4352f"/>
 <rect x="834" y="20" width="4.5" height="10" fill="#c74138"/>
 <rect x="838" y="20" width="4.5" height="10" fill="#ca4b41"/>
@@ -388,7 +388,7 @@
 <rect x="342.6" y="781.1" width="27.5" height="35.9" rx="2" fill="#4777b6"/>
 <text x="356.4" y="803.7" font-size="13.0" font-weight="600" text-anchor="middle" fill="#ffffff">127</text>
 </g>
-<text x="376.1" y="86.0" font-size="11" font-weight="600" fill="#1f2328">Types, objects, storage and linkage<tspan dx="5" font-weight="400" fill="#59636e">76%</tspan></text>
+<text x="376.1" y="86.0" font-size="11" font-weight="600" fill="#1f2328">Types, objects, storage and linkage<tspan dx="5" font-weight="400" fill="#59636e">79%</tspan></text>
 <g><title>#1 Argument-dependent lookup: partial, coverage 33% (draft examples 1/3), core</title>
 <rect x="376.1" y="91.0" width="90.3" height="90.2" rx="2" fill="#deaba0"/>
 <text x="379.1" y="106.0" font-size="13.0" font-weight="600" fill="#0b0b0b">1</text>
@@ -506,8 +506,8 @@
 <text x="611.6" y="372.8" font-size="10" fill="#ffffff">threa…</text>
 <text x="611.6" y="383.8" font-size="10" fill="#ffffff">varia…</text>
 </g>
-<g><title>#151 Extended floating-point types (`std::float16_t`, `bfloat16_t`, `f16` suffixes): missing, coverage 0%, usage 2.17</title>
-<rect x="548.5" y="422.7" width="40.8" height="74.8" rx="2" fill="#c4352f"/>
+<g><title>#151 Extended floating-point types (`std::float16_t`, `bfloat16_t`, `f16` suffixes): partial, coverage 86% (conformance cases 6/7), usage 2.17</title>
+<rect x="548.5" y="422.7" width="40.8" height="74.8" rx="2" fill="#5783bb"/>
 <text x="551.5" y="437.7" font-size="13.0" font-weight="600" fill="#ffffff">151</text>
 <text x="551.5" y="449.7" font-size="10" fill="#ffffff">Exten…</text>
 <text x="551.5" y="460.7" font-size="10" fill="#ffffff">float…</text>
