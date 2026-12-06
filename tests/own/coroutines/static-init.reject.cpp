@@ -10,6 +10,11 @@ Task static_init() {
   static int i = co_await Ready{};  //! error
   co_return i;
 }
+// A lambda's own awaits, its initial and final ones included, are not the initializer's.
+Task after_lambda() {
+  static int i = ([]() -> Task { co_return 1; }, co_await Ready{});  //! error
+  co_return i;
+}
 Task automatic() {
   int i = co_await Ready{};
   co_return i;

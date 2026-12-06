@@ -14,6 +14,7 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime",
     "src/project_build/publication.cppm:434:42 error-result",
     "src/pipeline/executable.cppm:130:3 trace-error-callback",
+    "src/trace/model.cppm:410:1 trace-json-encoder",
 ]
 
 [[route]]
@@ -434,6 +435,21 @@ assertions = [
     '''and shows_policy_mismatch(output), timeout=15)''',
 ]
 surfaces = ["interactive"]
+
+[[route]]
+name = "trace.json.invalid_utf8"
+anchors = ["src/trace/model.cppm:410:1 trace-json-encoder"]
+inapplicable = { terminal = "The text trace has its own terminal renderer.", lsp = "The editor uses the language server protocol serializer.", interactive = "The trace browser consumes engine values before JSON serialization." }
+
+[[route.verification]]
+commit = "9cc94f6b8947c03ee0f42b1d7ca291c5bb74a22b"
+regression = "tests/daemon/trace.py"
+assertions = [
+    '''records = [json.loads(line) for line in stderr.decode('utf-8').splitlines()]''',
+    '''assert any(key.endswith(escaped) for key in files), files''',
+    '''assert escaped in summary['diagnostics'] and "undeclared" in summary['diagnostics'], summary''',
+]
+surfaces = ["json"]
 
 [[route]]
 name = "driver.request_rejection.buffer"

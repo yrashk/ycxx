@@ -407,10 +407,22 @@ Origins error_origins(std::span<const Event> events) {
   return o;
 }
 
-// A JSON string literal: quotes, backslashes and control characters escaped; UTF-8 as it is.
+// Preserve valid UTF-8 and write any other bytes as visible hex escapes in the decoded text.
 std::string json_string(std::string_view s) {
   std::string out = "\"";
-  for (const char c : s) {
+  while (!s.empty()) {
+    const char c = s.front();
+    if (static_cast<unsigned char>(c) >= 0x80) {
+      if (const auto codepoint = lex::unicode::decode_utf8(s)) {
+        out += s.substr(0, codepoint->length);
+        s.remove_prefix(codepoint->length);
+      } else {
+        std::format_to(std::back_inserter(out), "\\\\x{:02x}", static_cast<unsigned char>(c));
+        s.remove_prefix(1);
+      }
+      continue;
+    }
+    s.remove_prefix(1);
     switch (c) {
       case '"': out += "\\\""; break;
       case '\\': out += "\\\\"; break;

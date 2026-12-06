@@ -4363,8 +4363,11 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
   f.return_deduced = return_deduced_;
   f.return_seen = return_seen_;
   f.coroutine = std::exchange(coroutine_, std::nullopt);
+  f.coroutine_function = std::exchange(coroutine_function, std::nullopt);
   f.first_return = std::exchange(first_return_, std::nullopt);
   f.handler_depth = std::exchange(handler_depth, 0);
+  f.last_await_at = std::exchange(last_await_at, ~0u);
+  f.last_await_keyword = last_await_keyword;
   f.no_return_deduction = std::exchange(no_return_deduction, 0);
   f.loop_depth = std::exchange(loop_depth, 0);
   set_return_type(declared);
@@ -4373,7 +4376,13 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
   lambdas_.push_back(std::move(f));
   push_scope();
   guard_scope();
-  for (const LambdaParam& p : spec.params) declare_local(p.name, p.type, local_flag::parameter, p.at, false);
+  std::vector<u32> param_locals;
+  bool packs = false;
+  for (const LambdaParam& p : spec.params) {
+    param_locals.push_back(declare_local(p.name, p.type, local_flag::parameter, p.at, false));
+    packs |= types().kind(p.type) == TypeKind::pack_expansion;
+  }
+  coroutine_function = lambda_coroutine_function(std::move(param_locals), ps, spec.variadic, packs);
   for (const auto& [n, field] : lambdas_.back().init_captures) scopes_.back().push_back({n, capture_bit | field});
   for (const auto& [name, keys] : lambdas_.back().init_capture_packs) declare_init_capture_pack(name, keys);
   for (const CaptureSpec& c : spec.captures)
@@ -4382,6 +4391,7 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
 }
 
 auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
+  body = finish_coroutine(body, end);
   LambdaFrame& f = lambdas_.back();
   // No return statement deduces `void` ([dcl.type.auto.deduct]/2), unless a template's
   // definition left the type to its instantiations.
@@ -4412,8 +4422,11 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   return_deduced_ = fr.return_deduced;
   return_seen_ = fr.return_seen;
   coroutine_ = std::move(fr.coroutine);
+  coroutine_function = std::move(fr.coroutine_function);
   first_return_ = fr.first_return;
   handler_depth = fr.handler_depth;
+  last_await_at = fr.last_await_at;
+  last_await_keyword = fr.last_await_keyword;
   no_return_deduction = fr.no_return_deduction;
   loop_depth = fr.loop_depth;
   completed_closures_.push_back({fr.scope, fr.sig});

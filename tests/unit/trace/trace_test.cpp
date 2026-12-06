@@ -1067,6 +1067,8 @@ void spans() {
   e.span = SourceSpan{"a.cpp", 1, 2, 3, 4};
   check(trace::json_line(e).ends_with(R"(,"span":{"file":"a.cpp","line":1,"column":2,"end_line":3,"end_column":4}})"), "the JSON line's span");
   check(!trace::json_line(ev(1, 0, "Link", "0", Outcome::executed)).contains("span"), "none without one");
+  check(trace::json_string("λ:\xff\x80\n\\\"") == R"json("λ:\\xff\\x80\n\\\"")json",
+        "preserve UTF-8, show invalid bytes, and escape controls and quotes for JSON");
 }
 
 // Histograms (#637): what groups of cells cost, the browser's view of them, and the JSON's.
