@@ -3296,8 +3296,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   diagnostic text inside each command's output format, and test that repair resumes the build.
 
 - **A library cycle closes at a dependency, away from the declaration header.** Keep the
-  traversed edges in order and carry their authored tokens to the planning report. Mark generated
-  dependencies by their rule when no dependency token was written.
+  traversed edges in order and carry their authored tokens to the planning report. Identify the
+  rule output for an edge whose authored token is uncertain.
   - Learned on #2946.
 
 - **A rule package has its own authored manifest (#2700).** Render parser spans against the

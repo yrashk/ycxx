@@ -472,7 +472,7 @@ struct CxxTraversal {
 
 std::string library_dependency_text(const LibraryDependency& edge) {
   if (edge.written) return std::format("'{}' depends on '{}'", edge.from, edge.to);
-  return std::format("the rule for '{}' adds a dependency on '{}'", edge.from, edge.to);
+  return std::format("the rule output for '{}' depends on '{}'", edge.from, edge.to);
 }
 
 [[noreturn]] void reject_library_cycle(const CxxTraversal& traversal, std::size_t first) {

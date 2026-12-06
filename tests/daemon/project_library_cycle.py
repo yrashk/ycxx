@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from project_build import env_for, run_client, terminal_build, traced_build
+from project_build import action_keys, env_for, run_client, terminal_build, traced_build
 from project_build_watch import Watch, replace_source
 from project_rule_package import write_package
 from runtime_dir import runtime_root
@@ -43,7 +43,9 @@ REPORT = f'''\
 
 
 def check_report(summary, events):
-    [plan] = [event for event in events if event.get('error_here')]
+    origins = [event for event in events if event.get('error_here')]
+    assert len(origins) == 1, (summary, origins)
+    [plan] = origins
     assert (plan['kind'], plan['outcome'], plan['errors']) == ('ProjectPlan', 'failed', REPORT), plan
     assert plan['span'] == {'file': 'build.ycxx', 'line': 11, 'column': 13, 'end_line': 11, 'end_column': 19}, plan
     assert summary['diagnostics'] == [REPORT] and not any(event.get('kind') == 'Link' for event in events), summary
@@ -133,7 +135,7 @@ def check_generated_edge(ycxx, scope, env):
 extern "C" int ycxx_rule_plan_v1(const ycxx_rule_host_v1* host) {
     constexpr char definition[] = R"manifest(native.library "right" {
         sources = ["right.cc"]
-        deps = ["left"]
+        deps = ["left", "unused"]
     })manifest";
     return host->emit(host->context, definition, sizeof(definition) - 1);
 }
@@ -142,17 +144,24 @@ extern "C" int ycxx_rule_plan_v1(const ycxx_rule_host_v1* host) {
     replace_source(scope, 'build.ycxx', 'use plugin("rules/rules") as generated\n' +
                    prefix + 'generated.library "right" {}\n')
     report = (
-        "build.ycxx:10:1: error: the rule for 'right' adds a dependency on 'left', "
+        "build.ycxx:10:1: error: the rule output for 'right' depends on 'left', "
         "closing a C++ library dependency cycle\n"
         "build.ycxx:8:13: note: 'left' depends on 'right' here\n"
         '  8 |     deps = ["right"]\n'
         '    |             ^~~~~~~\n' + HELP + '\n'
     )
-    for case in ('resolve the generated dependency', 'reuse the rule result that generated the dependency'):
+    for case, executes in (('resolve the generated dependency', True),
+                           ('reuse the rule result that generated the dependency', False)):
         summary, events = traced_build(ycxx, scope, env, case, succeeds=False)
         [plan] = [event for event in events if event.get('error_here')]
         assert summary['diagnostics'] == [report] and plan['errors'] == report, (summary, plan)
         assert plan['kind'] == 'ProjectPlan' and plan['outcome'] == 'failed' and 'span' not in plan, plan
+        assert ('right' in action_keys(events, 'RuleWorker')) == executes, (case, events)
+
+    replace_source(scope, 'build.ycxx', 'use plugin("rules/rules") as generated\n' +
+                   prefix + 'generated.library "right" { deps = ["left"] }\n')
+    summary, _ = traced_build(ycxx, scope, env, 'the rule output retains an authored dependency', succeeds=False)
+    assert summary['diagnostics'] == [report], summary
 
 
 def main():
