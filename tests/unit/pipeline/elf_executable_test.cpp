@@ -95,7 +95,7 @@ void diagnostics(const obj::object& main, const obj::object& start) {
   const std::array with_strong_data{bad, main_in_data()};
   rejects(with_strong_data, "ELF entry symbol 'main' is not inside executable code");
   const std::array duplicate{main, main};
-  rejects(duplicate, "main.o: duplicate symbol 'main'");
+  rejects(duplicate, "duplicate symbol 'main' in main.o (input #1) and main.o (input #2)");
 
   bad = start;
   bad.symbols[0].offset = bad.sections[0].size();
