@@ -93,9 +93,11 @@ What is true of the code today. Work in progress and its owners are tracked in
   calls `__cxa_begin_catch` and then `std::terminate` ([except.spec]/5); calls outside try blocks
   still have no rows (compatibility.toml `noexcept-try-terminate`).
 - `pipeline::front` certifies each handler class's `type_info` (declared or defined in the unit)
-  and declares `std::terminate` for catching functions. sema accepts reference-to-class handlers
-  only; a by-value class handler is still refused.
-- Not yet: by-value class, pointer, scalar and `std::nullptr_t` handlers and function try blocks
+  and declares `std::terminate` for catching functions. A class handler by value copy-initializes
+  its parameter from the exception's adjusted object address before `__cxa_begin_catch`. The
+  parameter is destroyed after the body locals and before `__cxa_end_catch`. An exception from
+  its initialization enters a terminate landing pad ([except.handle], [except.terminate], #2555).
+- Not yet: general pointer, scalar and `std::nullptr_t` handlers and function try blocks
   (#89); Darwin (#1930). Follow-ups: a destructor or `__cxa_end_catch` that throws during
   unwinding must terminate (#2457); `type_info` names of internal-linkage classes (#2458); the
   selector slot under a future L1 inliner (#2459).
@@ -1199,8 +1201,9 @@ one import `ycxx.ast`; unit tests in `tests/unit/ast` (run by ctest, see docs/TE
 
 - **Type kinds** (`types.cppm`): `TBuiltin` (every fundamental type of [basic.fundamental] and
   [basic.extended.fp], `meta_info`, the markers), `TPointer`, `TLRef`, `TRRef`, `TArray`,
-  `TFunction` (adjusted parameters, `noexcept` as a bool constant, variadic, cv, ref-qualifier,
-  language linkage) and the sugar kind `STypedef`, whose spelled type is marked `[[=canonical]]`.
+  `TFunction` (adjusted parameters, `noexcept` as a bool constant or a dependent bool parameter,
+  variadic, cv, ref-qualifier, language linkage) and the sugar kind `STypedef`, whose spelled type
+  is marked `[[=canonical]]`.
 - **The `types` interner** (`interner.cppm`): a kind table numbered densely across kinds, and
   `canon[]` filled at interning (§5.2). `Interners::intern_type`, `qualified` (cv dropped on
   references and functions, pushed into array elements, the canonical form interned at once) and
