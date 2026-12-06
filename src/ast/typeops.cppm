@@ -242,6 +242,11 @@ std::partial_ordering float_rank_compare(const Target& t, Builtin a, Builtin b)
   return std::partial_ordering::unordered;
 }
 
+// [conv.double]: only standard floating types convert implicitly to a lower rank.
+bool implicit_float_conversion(const Target& t, Builtin from, Builtin to) {
+  return (is_standard_floating(from) && is_standard_floating(to)) || float_rank_compare(t, to, from) >= 0;
+}
+
 // Of two floating types of equal rank, the one of greater subrank: an extended type over a
 // standard one ([conv.rank]); between extended types the order is ours to define, by `Builtin`.
 Builtin greater_subrank(Builtin a, Builtin b) {

@@ -469,14 +469,26 @@ def floating_literal_reports(env):
     directive = scope / 'floating-directive.cpp'
     (scope / 'bytes.bin').write_bytes(b'y')
     directive.write_text('#if 0x1p128f\n#endif\n#if 0\n#elif 1e309\n#endif\n'
-                         '#embed "bytes.bin" limit(0x1p128f)\n')
+                         '#embed "bytes.bin" limit(0x1p128f)\n#if 0x1p128f32\n#endif\n')
     status, _, report = env.cxx(['-E', directive.name], scope, env.daemon)
-    assert status == 0 and report.count(b'use an integer expression in this directive') == 3, report
-    for line, column, ty in ((1, 5, 'float'), (4, 7, 'double'), (6, 26, 'float')):
+    assert status == 0 and report.count(b'use an integer expression in this directive') == 4, report
+    for line, column, ty in ((1, 5, 'float'), (4, 7, 'double'), (6, 26, 'float'), (7, 5, '_Float32')):
         expected = f"{directive.name}:{line}:{column}: warning: '{ty}' literal overflows"
         assert expected.encode() in report, report
     status, styled = terminal(env, ['-fcompat=gcc', *args])
     assert status == 0 and b'\x1b[1;33mwarning' in styled and b'\x1b[1;32mhelp' in styled, styled
+
+    fixed = scope / 'fixed-floating-range.cpp'
+    fixed.write_text('auto high32 = 0x1p128f32;\nauto high64 = 1e309f64;\n')
+    for mode in ('spec', 'gcc'):
+        fixed_args = ['-fcompat=' + mode, '-ffreestanding', '-fsyntax-only', fixed.name]
+        cold = env.cxx(fixed_args, scope, env.cold)
+        warm = env.cxx(fixed_args, scope, env.daemon)
+        assert warm == cold and warm[0] == 0, (mode, cold, warm)
+        for number, spelling, kind in ((1, b'0x1p128f32', b'_Float32'), (2, b'1e309f64', b'_Float64')):
+            headline = f'{fixed.name}:{number}:15: warning: floating-point literal overflows '.encode()
+            assert headline + b"'" + kind + b"' and becomes infinity" in warm[2], warm
+            assert b' ' + spelling + b';\n    | ' + b' ' * 14 + b'^' + b'~' * (len(spelling) - 1) in warm[2], warm
 
     for mode in ('gcc', 'clang'):
         trace_args = ['-fcompat=' + mode, '-Werror', '--trace-engine=json', *args]
