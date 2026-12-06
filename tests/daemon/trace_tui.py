@@ -386,7 +386,8 @@ def main(ycxx):
         def budget_is_visible(out):
             panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
             details = ' '.join(line.strip() for line in plain_lines(panes))
-            return (headline in details and all(label in details for label in evidence)
+            return ('allows at most 1 use' in details and headline in details
+                    and all(label in details for label in evidence)
                     and any('\x1b[1;31m' in line and location in line for line in panes)
                     and any('\x1b[1;31m' in line and '^~~~~~~' in line for line in panes)
                     and any('\x1b[1;36m' in line and 'limit comes from this effect contract' in line for line in panes)
