@@ -2083,6 +2083,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     removes and one it keeps. Check the other initialization forms too (copy-initialization, a
     by-value argument, a return). For a new name component, probe a signature that repeats it,
     with a namespaced and a template base, in every `-fcompat` mode.
+  - The second review found that a derived constructor template with other constraints hid the
+    base's: hiding used the helper that partial ordering uses, which ignores constraints. Do:
+    decide hiding and correspondence by the identity redeclarations use (`EntityRec::head` and
+    `constraints`), never a looser helper. Test both sides: a different type-constraint or
+    requires-clause keeps the base's template, and the same ones hide it.
   - Learned on #308.
 - **A directive may change a function with every C++ token preserved.** In the OpenMP design,
   `-E` retained pragmas separately while item identity hashed C++ body tokens. An edit to a

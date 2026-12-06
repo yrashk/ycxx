@@ -1667,11 +1667,16 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       if (fr.params.empty() && !fr.variadic && !own_class->user_ctors) return true;  // the implicit default constructor
       return std::ranges::any_of(own_class->members, [&](const MemberDeclRec& own) { return own.is_ctor && !own.is_template && same(own.type); });
     };
-    // A constructor template with an equivalent template-head and parameter-type-list hides one
-    // of the base's too (/11).
+    // A constructor template hides one of the base's when they correspond (/11,
+    // [basic.scope.scope]/4): equivalent template-heads, non-type parameters' types included, the
+    // same associated constraints (type-constraints and requires-clauses, by the identity a
+    // redeclaration is compared by), and the same parameter-type-list.
     const auto template_hidden_by = [&](const ClassRec* own_class, const ast::DeclSema& td) {
+      const EntityRec& base_rec = w_->entities.rec(td.entity);
       return std::ranges::any_of(own_class->members, [&](const MemberDeclRec& own) {
         if (!own.is_ctor || !own.is_template) return false;
+        const EntityRec& own_rec = w_->entities.rec(own.entity);
+        if (own_rec.head != base_rec.head || own_rec.constraints != base_rec.constraints) return false;
         const auto own_template = q_->template_decl(own.entity);
         return own_template && equivalent_for_constraints(*own_template, td);
       });
