@@ -80,6 +80,26 @@ def check_project_order(env):
     assert origin['kind'] == 'Link' and origin['errors'] == f'ycxx: error: {first}\nycxx: error: {second}\n', origin
 
 
+def check_explicit_dynamic(env):
+    (env.scope / 'main.cpp').write_text('int load_config(int);\nint main() { return load_config(1); }\n')
+    definition = env.scope / 'config.cpp'
+    for target, loader, prefix in (
+        ('x86_64-pc-linux-gnu', '/lib64/ld-linux-x86-64.so.2', 'x86'),
+        ('aarch64-unknown-linux-gnu', '/lib/ld-linux-aarch64.so.1', 'arm'),
+    ):
+        provider = f'lib{prefix}-config.so'
+        output = f'{prefix}-dynamic-app'
+        shared = [f'--target={target}', '-shared', '-nostdlib', '-fPIC', 'config.cpp', '-o', provider]
+        args = [f'--target={target}', '-nostdlib', f'--dynamic-linker={loader}', 'main.cpp', provider, '-o', output]
+        definition.write_text('int load_config(long mode) { return static_cast<int>(mode); }\n')
+        assert env.cxx(shared, env.scope, env.daemon) == (0, b'', b'')
+        check_failure(env, args, output, "'_Z11load_configi'")
+        definition.write_text('int load_config(int mode) { return mode; }\n')
+        assert env.cxx(shared, env.scope, env.daemon) == (0, b'', b'')
+        corrected = env.cxx(args, env.scope, env.daemon)
+        assert corrected == (0, b'', b'') and (env.scope / output).stat().st_size > 0, corrected
+
+
 def main(compiler):
     env = Env(os.path.abspath(compiler))
     try:
@@ -100,6 +120,7 @@ def main(compiler):
             definition.write_text(f'{visibility}int load_config(int mode) {{ return mode; }}\n')
             corrected = env.cxx(args, env.scope, env.daemon)
             assert corrected == (0, b'', b'') and (env.scope / output).stat().st_size > 0, corrected
+        check_explicit_dynamic(env)
         check_project_order(env)
     finally:
         env.close()
