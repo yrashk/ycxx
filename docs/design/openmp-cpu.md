@@ -66,8 +66,10 @@ tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723) and
    [Reduction](https://www.openmp.org/spec-html/6.1/openmpse48.html)
 3. Use a ycxx-owned runtime archive with a private C ABI. The first entry point takes the
    environment pointer, a callback `int(void*, unsigned rank, unsigned team_size)` and a pointer
-   to the original `int` accumulator. Build the team with POSIX threads. The archive links
-   alongside libycxx when the program uses that standard library.
+   to the original `int` accumulator. The generated callback has a C-language function type
+   matching the runtime declaration ([dcl.link]). Its symbol has internal linkage. Build the
+   team with POSIX threads. The archive links alongside libycxx when the program uses that
+   standard library.
    The encountering thread is rank zero. Publish the fixed team size before releasing any
    worker. The launch is synchronous and the runtime owns the thread records and partial
    values. Join before reading the original accumulator, folding partials into it in rank
@@ -101,3 +103,8 @@ tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723) and
   the new runtime result and compare the warm artifact to a cold build with the same input.
   Confirm that a neighboring unchanged function reuses its code. Switch the flag for the same
   resident translation unit to exercise the configuration boundary.
+
+The design witness used a hand-written callback and an independently built prototype archive.
+GCC 16.2 and Clang 23.1 both ran the logical and physical worker check. A ycxx-compiled caller
+linked the prototype through the native Linux linker and ran its two-worker reduction. This
+checks the linker and callback ABI before integrating pragma lowering.
