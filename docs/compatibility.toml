@@ -1930,6 +1930,26 @@ static_assert(__is_trivially_copyable(Assign<long long>));  // spec, gcc; false 
 evidence = ["tests/daemon/compatibility.py", "tests/own/member-requires/overloaded-kind-traits.accept.cpp"]
 
 [[divergence]]
+id = "volatile-member-call-abi"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.copy.ctor]/10, [class.copy.assign]/7, [class.prop]/1, [class.temporary]/3, Itanium C++ ABI §3.1.2.3, AMD64 psABI §3.2.3, #641, #157"
+prior = "A volatile class member left the class's copy and move facts unknown: __is_trivially_copyable was unsupported for it, and x86-64 Linux refused it by value."
+spec = "No implicit copy or move operation of a member's class takes a volatile object, so when that class writes none of its own, the enclosing class's implicit copy and move constructors and assignment operators are deleted. The class is not trivially copyable and not trivial for calls: it passes and returns by address."
+gcc = "The member's operations are selected as if it were not volatile: the class is trivially copyable and trivial for calls, so on x86-64 Linux it passes in registers, as GCC 16 does, and so does a class whose implicit copy only such a subobject deletes. A class that declares its copy constructor defaulted, which is then deleted, still passes by address. Copying it is still ill-formed."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 passes `struct Implicit { volatile Aggregate p; int k; }` in two INTEGER registers and reports it trivially copyable, although its copy constructor is deleted. It passes `struct Outer { Implicit i; int d; }`, `struct Sub : Implicit { int d; }` and a volatile class array member in registers too, and by address a class with `Derived(const Derived&) = default;` over such a base or member, which it still reports trivially copyable."
+clang_observed = "Clang 23 passes it by address and reports it not trivially copyable, as the draft says."
+limits = "When the member's class writes a copy or move operation, or a constructor or assignment template, the facts stay unknown and the class stays refused by value on x86-64 Linux."
+example = '''
+struct Aggregate { int x; char y; };
+struct Implicit { volatile Aggregate p; int k; };
+static_assert(!__is_trivially_copyable(Implicit));  // spec, clang; true under -fcompat=gcc
+int take(Implicit);                                  // by address; in registers under -fcompat=gcc
+'''
+evidence = ["tests/own/classes/defaulted-special-members/volatile-class.run.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and Clang 23 x86-64 Linux mixed-object and mismatched-prototype probes (#641)"]
+
+[[divergence]]
 id = "trivially-copyable-template-selection"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
@@ -2006,15 +2026,15 @@ id = "empty-class-argument-transport"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "Apple arm64 calling convention, AAPCS64 §6.8.2, AMD64 psABI §3.2.3, Itanium C++ ABI §3.1.2.3, #116, #641"
-prior = "Omit only a naturally aligned one-byte empty class argument, as observed with Clang; reject other classes made of empty classes on x86-64 Linux, and omit empty classes larger than one byte on AArch64 Linux. The GCC Darwin mixed-object fixture is expected to fail."
-spec = "Omit the call-trivial empty argument per the Apple arm64 convention. On x86-64 Linux, a call-trivial class whose bases and members, through arrays and unions, are all such classes, and that has no nonzero unnamed bit-field, is NO_CLASS up to two eightbytes: no register, stack slot or result value. Past two eightbytes it is MEMORY by the psABI's post-merger rule (its first eightbyte is not SSE): a stack copy and a hidden result pointer. On AArch64 Linux, an empty class of any size passes as the composite of its bytes. An empty class not trivial for calls passes by address and returns through the hidden result pointer."
-gcc = "Pass the one-byte empty argument on arm64 Darwin, consuming a parameter register. On x86-64 Linux, keep a class of empty classes NO_CLASS at any size, as GCC 16.2 does: no stack copy and no hidden result pointer past two eightbytes. Otherwise the same as spec."
+prior = "Omit only a naturally aligned one-byte empty class argument, as observed with Clang; reject other classes made of empty classes on x86-64 Linux, and omit empty classes larger than one byte on AArch64 Linux. Then (#2707) accept classes of empty classes on x86-64 Linux in fixed direct calls only. The GCC Darwin mixed-object fixture is expected to fail."
+spec = "Omit the call-trivial empty argument per the Apple arm64 convention. On x86-64 Linux, a call-trivial class whose bases and members, through arrays and unions, are all such classes, and that has no nonzero unnamed bit-field, is NO_CLASS up to two eightbytes: no register, stack slot or result value. This holds in calls through pointers and in variadic functions too: as a fixed parameter or result of one, and as an argument its ellipsis matches. Past two eightbytes it is MEMORY by the psABI's post-merger rule (its first eightbyte is not SSE): a stack copy and a hidden result pointer, which a variadic signature does not take. On AArch64 Linux, an empty class of any size passes as the composite of its bytes. An empty class not trivial for calls passes by address and returns through the hidden result pointer."
+gcc = "Pass the one-byte empty argument on arm64 Darwin, consuming a parameter register. On x86-64 Linux, keep a class of empty classes NO_CLASS at any size, as GCC 16.2 does: no stack copy and no hidden result pointer past two eightbytes, except in a variadic signature or through an ellipsis, which reject it as spec does. Otherwise the same as spec."
 clang = "Same as spec."
-gcc_observed = "GCC 16.2 on x86-64 Linux: `struct Big { E e[17]; }` takes no slot as an argument and no hidden pointer as a result; up to two eightbytes it agrees with Clang."
-clang_observed = "Clang 23 on x86-64 Linux: `struct Big { E e[17]; }` passes as a three-word stack copy and returns through the hidden pointer; on AArch64 Linux it passes a 2-byte class of empty classes in a register."
-limits = "Fixed direct calls only: indirect and variadic calls reject a class of empty classes. A class whose only content is a nonzero unnamed bit-field stays rejected (unnamed-bit-field-sysv-class). Cold and resident objects agree. Mixed-object tests verify both call directions on x86-64 Linux and arm64 Darwin, and on AArch64 Linux under qemu against Clang."
+gcc_observed = "GCC 16.2 on x86-64 Linux: `struct Big { E e[17]; }` takes no slot as an argument and no hidden pointer as a result; up to two eightbytes it agrees with Clang, through pointers and ellipses too. Its callers omit Big through an ellipsis or as a fixed parameter of a variadic function, and its `va_arg(ap, Big)` reads nothing, but its variadic definition with a fixed Big starts the ellipsis three words further on the stack, as if Big were a stack copy, so GCC objects disagree with each other there."
+clang_observed = "Clang 23 on x86-64 Linux: `struct Big { E e[17]; }` passes as a three-word stack copy and returns through the hidden pointer, through pointers and ellipses too; on AArch64 Linux it passes a 2-byte class of empty classes in a register, and an empty class in a register or stack slot of its own through pointers and ellipses as well. It rejects `va_arg` of a class that is not standard-layout, such as one with two empty bases."
+limits = "A variadic signature or ellipsis argument takes a class of empty classes of at most 16 bytes only, in every mode. `va_arg` of a class type is unsupported (#196). A class whose only content is a nonzero unnamed bit-field stays rejected (unnamed-bit-field-sysv-class). Cold and resident objects agree. Mixed-object tests verify both call directions on x86-64 Linux and arm64 Darwin, and on AArch64 Linux under qemu against Clang."
 probe = 'struct E {}; struct Big { E e[17]; }; long take(long, long, long, long, long, long, Big, long g) { return g; }'
-evidence = ["tests/own/abi/empty-classes.run.cpp", "tests/own/abi/empty-bases.run.cpp", "tests/own/abi/empty-members.run.cpp", "tests/own/abi/empty-memory.run.cpp", "tests/own/abi/empty-nontrivial.run.cpp", "tests/unit/pipeline/linux_empty_parameters", "tests/daemon/compatibility.py", "https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms", "https://github.com/yrashk/ycxx/commit/41b46a11c2aa34dc5fb6daebf1812b93a01e8955", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657", "GCC 16.2 and Clang 23 x86-64 Linux mixed-object and mismatched-prototype probes (#641)"]
+evidence = ["tests/own/abi/empty-classes.run.cpp", "tests/own/abi/empty-bases.run.cpp", "tests/own/abi/empty-members.run.cpp", "tests/own/abi/empty-memory.run.cpp", "tests/own/abi/empty-nontrivial.run.cpp", "tests/own/abi/empty-variadic.run.cpp", "tests/unit/pipeline/linux_empty_parameters", "tests/daemon/compatibility.py", "https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms", "https://github.com/yrashk/ycxx/commit/41b46a11c2aa34dc5fb6daebf1812b93a01e8955", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657", "GCC 16.2 and Clang 23 x86-64 Linux mixed-object and mismatched-prototype probes (#641)"]
 
 [[divergence]]
 id = "c-linkage-cross-namespace-duplicate-definition"

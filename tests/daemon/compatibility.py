@@ -602,6 +602,35 @@ TEMPLATE_MOVE_CALLER = ('#define PREFIX(f) ycxx_##f\n#define CALLEE(f) peer_##f\
                         'int main() { int r = main_part(), p = r ? 0 : check_peer(); return r ? r : p ? 10 + p : 0; }\n')
 TEMPLATE_MOVE_PEER = ('#define PREFIX(f) peer_##f\n#define CALLEE(f) ycxx_##f\n#define CALLER check_peer\n' +
                       TEMPLATE_MOVE_DEFINITIONS + TEMPLATE_MOVE_CALLS)
+# A volatile class member whose class writes no copy or move operation (#641): no implicit one
+# takes it, so the draft and Clang 23 delete the enclosing class's copy and move, which makes it
+# not trivially copyable and passed by address, and so is a class with such a member; GCC 16
+# ignores the volatile and passes both in registers (volatile-member-call-abi).
+VOLATILE_MEMBER_DECLARATIONS = '''\
+struct Aggregate { int x; char y; };
+struct Implicit { volatile Aggregate p; int k; };
+struct Outer { Implicit i; int d; };
+#ifdef GCC_MODE
+static_assert(__is_trivially_copyable(Implicit) && __is_trivially_copyable(Outer));
+#else
+static_assert(!__is_trivially_copyable(Implicit) && !__is_trivially_copyable(Outer));
+#endif
+int ycxx_take(Implicit, int); int peer_take(Implicit, int);
+int ycxx_outer(Outer, int); int peer_outer(Outer, int);
+Implicit ycxx_make(int); Implicit peer_make(int);
+int check_peer();
+'''
+VOLATILE_MEMBER_DEFINITIONS = '''\
+int PREFIX(take)(Implicit i, int z) { return i.k * 10 + i.p.x + z; }
+Implicit PREFIX(make)(int k) { return Implicit{{1, 2}, k}; }
+int PREFIX(outer)(Outer o, int z) { return o.i.k * 10 + o.d + z; }
+int CALLER() { return CALLEE(take)(CALLEE(make)(4), 1) != 42 || CALLEE(outer)(Outer{{{1, 2}, 4}, 1}, 1) != 42; }
+'''
+VOLATILE_MEMBER_CALLER = ('#define PREFIX(f) ycxx_##f\n#define CALLEE(f) peer_##f\n#define CALLER main_part\n' +
+                          VOLATILE_MEMBER_DEFINITIONS +
+                          'int main() { int r = main_part(), p = r ? 0 : check_peer(); return r ? r : p ? 10 + p : 0; }\n')
+VOLATILE_MEMBER_PEER = ('#define PREFIX(f) peer_##f\n#define CALLEE(f) ycxx_##f\n#define CALLER check_peer\n' +
+                        VOLATILE_MEMBER_DEFINITIONS)
 CONCEPTS = '''\
 template<class T> concept Always = true;
 template<class T> concept Never = false;
@@ -2160,6 +2189,39 @@ def mixed_template_moves(world, gxx):
                            ('template-move-caller-ycxx.o', 'template-move-peer-ycxx.o')):
                 subprocess.run([gxx, *inputs, '-o', 'template-moves'], cwd=scope, check=True, capture_output=True, timeout=40)
                 checked = subprocess.run([scope / 'template-moves'], cwd=scope, capture_output=True, timeout=20)
+                assert checked.returncode == 0, (mode, inputs, env is world.daemon, checked.returncode)
+        assert outputs[0] == outputs[1], mode
+        objects[mode] = outputs[0]
+    assert objects['spec'] == objects['clang'] != objects['gcc']
+
+
+def mixed_volatile_members(world, gxx):
+    """#641: the trait and the x86-64 Linux call ABI of a class with a volatile class member, per
+    mode, cold and resident, against that mode's oracle: GCC 16 under -fcompat=gcc, Clang 23
+    otherwise, in both directions."""
+    scope = world.scope
+    (scope / 'volatile-caller.cpp').write_text(VOLATILE_MEMBER_DECLARATIONS + VOLATILE_MEMBER_CALLER)
+    (scope / 'volatile-peer.cpp').write_text(VOLATILE_MEMBER_DECLARATIONS + VOLATILE_MEMBER_PEER)
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    objects = {}
+    for mode in MODES:
+        definitions = ['-DGCC_MODE'] if mode == 'gcc' else []
+        peer = gxx if mode == 'gcc' else clang
+        if peer:
+            subprocess.run([peer, '-std=c++26', *definitions, '-c', 'volatile-peer.cpp', '-o', 'volatile-peer.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+        outputs = []
+        for env in (world.cold, world.daemon):
+            for part in ('caller', 'peer'):
+                command = ['-fcompat=' + mode, *definitions, '-c', f'volatile-{part}.cpp', '-o', f'volatile-{part}-ycxx.o']
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, part, result)
+            outputs.append((scope / 'volatile-caller-ycxx.o').read_bytes())
+            if not peer:
+                continue
+            for inputs in (('volatile-caller-ycxx.o', 'volatile-peer.o'), ('volatile-caller-ycxx.o', 'volatile-peer-ycxx.o')):
+                subprocess.run([gxx, *inputs, '-o', 'volatile-members'], cwd=scope, check=True, capture_output=True, timeout=40)
+                checked = subprocess.run([scope / 'volatile-members'], cwd=scope, capture_output=True, timeout=20)
                 assert checked.returncode == 0, (mode, inputs, env is world.daemon, checked.returncode)
         assert outputs[0] == outputs[1], mode
         objects[mode] = outputs[0]
@@ -5931,6 +5993,9 @@ def abi_call_tests(world, gxx):
     if NATIVE_LINUX:
         mixed_class_calls(world, gxx)
         mixed_large_class_calls(world, gxx)
+        # PARITY: by design: Darwin's call rule passes a class whose copy constructor is deleted
+        # in registers in every mode; the modes differ on x86-64 Linux only.
+        mixed_volatile_members(world, gxx)
         # PARITY: by design: native array new is currently available on Linux x86-64.
         wide_array_allocations(world, gxx)
     mixed_darwin_class_calls(world, gxx)
@@ -6103,6 +6168,9 @@ def abi_mode_tests(world, gxx):
     if NATIVE_LINUX:
         mixed_class_calls(world, gxx)
         mixed_large_class_calls(world, gxx)
+        # PARITY: by design: Darwin's call rule passes a class whose copy constructor is deleted
+        # in registers in every mode; the modes differ on x86-64 Linux only.
+        mixed_volatile_members(world, gxx)
         # PARITY: by design: native array new is currently available on Linux x86-64.
         wide_array_allocations(world, gxx)
     mixed_darwin_class_calls(world, gxx)

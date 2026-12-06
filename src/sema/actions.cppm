@@ -8878,11 +8878,31 @@ public:
     return children;
   }
 
+  // Whether a class argument the ellipsis matches is copied into an argument object here: only a
+  // potentially-evaluated one of a trivially copyable class, which the targets can pass (#641).
+  // [expr.call]/12 makes passing a class with a nontrivial copy, move or destructor
+  // conditionally-supported, so its diagnostics stay with the targets (#196). An unevaluated
+  // operand, such as `sizeof(f(std::declval<T&>()))` over `char f(...)`, copies nothing: GCC and
+  // Clang accept it for a class whose copy is deleted, and trait detection relies on that.
+  bool copies_ellipsis_class(QualType t) {
+    if (unevaluated != 0) return false;
+    const ClassRec* record = classes().find(types().class_of(types().canonical(t)));
+    return record && record->trivially_copyable(compatibility()).value_or(false);
+  }
+
   // [expr.call]/12: an argument matched by the ellipsis gets the lvalue conversions, the integral
   // promotions and the floating-point promotion; std::nullptr_t becomes void*; void is no value.
   Ex variadic_argument(Ex e) {
     if (e.ok() && types().is_class(e.type()) && !require_concrete_object(e.type(), e.begin))
       return {NodeId::none, e.begin, e.end};
+    if (e.ok() && types().is_class(e.type()) && !dependent(e) && copies_ellipsis_class(e.type())) {
+      // The lvalue-to-rvalue conversion copy-initializes a class object ([conv.lval]/3.2): an
+      // argument object the caller passes as a parameter's (#641; the targets' support, #196).
+      const QualType object = Types::unqualified(types().canonical(e.type()));
+      Ex value = e.glvalue() ? convert(e, object, e.begin) : e;
+      if (!value.ok() || value.glvalue()) return value;
+      return materialize(value, object, false, true);
+    }
     e = promote(e);
     if (!e.ok()) return e;
     if (types().is(e.type(), Builtin::float_)) return convert_node(e, ast::ConversionKind::floating, builtin(Builtin::double_));

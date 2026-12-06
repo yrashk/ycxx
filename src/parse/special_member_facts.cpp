@@ -130,8 +130,8 @@ sema::TrivialCopyability Program::subobject_operations(const SubobjectContext& a
   auto& types = w_->types;
   QualType t = types.canonical(declared);
   while (types.is_array(t)) t = types.canonical(types.add_cv(types.rec(t).inner, sema::Types::cv(t)));
-  // No implicit operation takes a volatile class object.
-  if (!types.is_class(t) || types.is_dependent(t) || sema::Types::is_volatile(t)) return {};
+  if (!types.is_class(t) || types.is_dependent(t)) return {};
+  const bool volatile_object = sema::Types::is_volatile(t);
   const EntityId cls = types.class_of(t);
   const sema::ClassRec* sub = classes_.find(cls);
   if (!sub || !sub->defined || !sub->member_declarations_valid) return {};
@@ -179,6 +179,18 @@ sema::TrivialCopyability Program::subobject_operations(const SubobjectContext& a
     });
     return member_friend ? unknown : ineligible;
   };
+  if (volatile_object) {
+    // No implicit copy or move operation takes a volatile class object: each binds a reference to
+    // a cv-unqualified or const class, so the subobject has none to select. A written one could
+    // take it (#641). GCC 16 copies the subobject as if it were not volatile, so its facts do too
+    // (volatile-member-call-abi in docs/compatibility.toml).
+    if (copy_ctor || move_ctor || copy_assign || move_assign || ctor_templates || assignment_templates) return {};
+    if (!at.draft) {
+      sema::TrivialCopyability selected{ineligible, ineligible, ineligible, ineligible, unknown, std::nullopt};
+      selected.destructor = accessible(facts.destructor, sub->destructor_declaration());
+      return selected;
+    }
+  }
   // The parameter of a written copy operation binds a const source, and an rvalue.
   const auto takes_const = [&](const sema::MemberDeclRec& m, bool assignment) {
     const auto function = types.rec(m.type);
