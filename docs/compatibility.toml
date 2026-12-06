@@ -3792,3 +3792,17 @@ clang = "Same as GCC."
 clang_observed = "Clang 23.1 with -fopenmp-version=61 rejects both loop forms at syntax checking."
 limits = "The experimental host subset supports signed decimal int filters. Team-executed directives inside masked are unsupported."
 evidence = ["tests/own/openmp/masked.run.cpp", "tests/own/openmp/masked-worksharing.run.cpp"]
+
+[[divergence]]
+id = "openmp-worksharing-reduction-private-original"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §8.10, https://www.openmp.org/spec-html/6.1/openmpse48.html, #2803"
+prior = "Standalone worksharing loops had no reduction clause."
+spec = "Add the combined task contributions to a shared original once or independently to each private original."
+gcc = "Require a shared original in the enclosing context."
+gcc_observed = "GCC 16.2 accepts the shared original and rejects orphan-local, lexical-local, and explicitly private originals during object compilation."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 accepts shared and private originals and preserves each tested initial value."
+limits = "One mutable automatic int with an addition reduction and an implied barrier."
+evidence = ["tests/own/openmp/worksharing-reduction-shared.run.cpp", "tests/own/openmp/worksharing-reduction-private.run.cpp", "tests/own/openmp/worksharing-reduction-private-gcc.reject.cpp", "data_environment/sources/priv_reduction.1.c (OpenMP ARB Examples)"]

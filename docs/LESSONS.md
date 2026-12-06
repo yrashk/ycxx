@@ -4050,3 +4050,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the originals. This catches a leaked private binding without introducing a race if
   the first loop accidentally accesses its original objects.
   - Learned on #2798.
+
+- **A reduction clause alone can require an enclosing capture.** Include a case whose body
+  never names the reduction variable, and pair it with private originals initialized to
+  different values. The first test checks the clause's implicit reference. The second checks
+  that the common contribution is applied to every original once.
+  - Learned on #2803.
