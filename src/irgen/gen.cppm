@@ -1584,6 +1584,9 @@ class Gen {
     } else if (is<ast::OpenMpUnroll>(a)) {
       if constexpr (!F::evaluating_constants) openmp_unroll(a);
       else unsupported(a, "an OpenMP unroll outside native compilation");
+    } else if (is<ast::OpenMpTile>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_tile(a);
+      else unsupported(a, "an OpenMP tile outside native compilation");
     } else if (is<ast::OpenMpSimd>(a)) {
       if constexpr (!F::evaluating_constants) openmp_simd(a);
       else unsupported(a, "an OpenMP region outside native compilation");
@@ -3088,6 +3091,51 @@ class Gen {
     enter(next);
     br(head, {arith(ast::BinaryOp::add, wide, iteration, int_constant(wide, 1))});
     enter(exit);
+  }
+
+  void openmp_tile_axis(OpenMpRange axis, std::uint32_t size, std::function_ref<void(OpenMpRange)> body) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto step = int_constant(wide, size);
+    const auto head = new_block({wide}), visit = new_block(), exit = new_block();
+    br(head, {int_constant(wide, 0)});
+    enter(head);
+    const auto offset = b_.param(head, 1);
+    cond_br(openmp_less(offset, axis.count), edge(visit), edge(exit));
+    enter(visit);
+    const auto next = arith(ast::BinaryOp::add, wide, offset, step);
+    const auto end = pure(ir::Op::select, wide, {openmp_less(axis.count, next), axis.count, next});
+    const auto first = arith(ast::BinaryOp::add, wide, axis.first, offset);
+    const auto count = arith(ast::BinaryOp::sub, wide, end, offset);
+    body({first, count});
+    br(head, {end});
+    enter(exit);
+  }
+
+  void openmp_tile(At a) {
+    const auto tile = get<ast::OpenMpTile>(a);
+    const auto controls = child(a, tile.loops);
+    const auto loops = get<ast::OpenMpCollapsedLoop>(controls);
+    const auto outer = child(controls, loops.outer);
+    const auto inner = child(controls, loops.inner);
+    const auto outer_local = get<ast::OpenMpLoop>(outer).induction;
+    const auto inner_local = get<ast::OpenMpLoop>(inner).induction;
+    const auto integer = facts_.int_type();
+    push_scope();
+    const auto outer_range = openmp_range(outer);
+    const auto inner_range = openmp_range(inner);
+    const auto original_outer = slots_[outer_local], original_inner = slots_[inner_local];
+    const auto outer_index = openmp_scalar_slot(outer_local, integer);
+    const auto inner_index = openmp_scalar_slot(inner_local, integer);
+    const auto zero = int_constant(facts_.ptrdiff_type(), 0);
+    openmp_tile_axis(outer_range, tile.rows, [&](OpenMpRange rows) {
+      openmp_tile_axis(inner_range, tile.columns, [&](OpenMpRange columns) {
+        const auto count = openmp_collapsed_count(rows.count, columns.count);
+        openmp_collapsed_iterations(child(a, tile.body), {zero, count}, rows, columns, outer_index, inner_index);
+      });
+    });
+    slots_[outer_local] = original_outer;
+    slots_[inner_local] = original_inner;
+    pop_scope();
   }
 
   void openmp_collapsed_copyout(ValueId selected, std::optional<Place> outer, OpenMpRange outer_range,

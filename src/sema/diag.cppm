@@ -151,6 +151,8 @@ enum class Diag : std::uint32_t {
   openmp_distribute_loop [[=message{Severity::error, "expected an OpenMP distribute loop with an automatic int index and a canonical unit step"}]],
   openmp_loop_teams_binding [[=message{Severity::error, "this OpenMP loop bind(teams) requires an enclosing host teams region"}]],
   openmp_loop_binding_combination [[=message{Severity::error, "this OpenMP loop binding does not yet support collapse(2), reduction, or lastprivate"}]],
+  openmp_tile_sizes [[=message{Severity::error, "expected two positive literal sizes on OpenMP tile"}]],
+  openmp_tile_loops [[=message{Severity::error, "expected two perfectly nested rectangular OpenMP tile loops with declared int indices"}]],
   openmp_taskloop_nogroup_reduction [[=message{Severity::error, "OpenMP taskloop nogroup cannot be used with reduction"}]],
   openmp_taskloop_granularity_nonpositive [[=message{Severity::warning, "OpenMP taskloop granularity must be positive. Using one."}]],
   openmp_taskloop_reduction_conflict [[=message{Severity::error, "an OpenMP taskloop reduction variable cannot have another explicit data-sharing attribute"}]],

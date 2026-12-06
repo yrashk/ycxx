@@ -590,6 +590,13 @@ struct OpenMpUnroll {
   u32 full_count;
 };
 
+struct OpenMpTile {
+  Child loops;
+  Child body;
+  u32 rows;
+  u32 columns;
+};
+
 struct OpenMpSimd {
   static constexpr u32 no_induction = ~0u;
   Child loop;
@@ -1037,7 +1044,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
                           OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
-                          OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody>;
+                          OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

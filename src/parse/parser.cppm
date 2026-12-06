@@ -9062,6 +9062,8 @@ public:
                                                                      bool allow_league_query = false);
   std::optional<OpenMpCanonicalControl> openmp_canonical_control(NodeId root, u32 begin, u32 end,
                                                                   bool allow_league_query = false);
+  std::optional<ast::Child> openmp_rectangular_inner(NodeId root);
+  Ex openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
                            std::span<const std::string_view> lastprivate_names, bool concurrent);
