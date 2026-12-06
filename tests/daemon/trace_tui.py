@@ -481,7 +481,8 @@ def main(ycxx):
                 and any('3 | ycxx::effects::budget<Send, 0> quota;' == rows[i]
                         and '\x1b[1;31m' in pane[i + 1] and budget_marker == rows[i + 1]
                         for i in range(len(rows) - 1))
-                and any(note in row and '\x1b[1;36m' in row for row in pane)
+                and note in ' '.join(rows)
+                and any('runtime.hpp:8:59: note:' in row and '\x1b[1;36m' in row for row in pane)
                 and any('8 | template<class Tag, unsigned long long Maximum> requires (Maximum > 0)' == rows[i]
                         and '\x1b[1;36m' in pane[i + 1] and constraint_marker == rows[i + 1]
                         for i in range(len(rows) - 1))
