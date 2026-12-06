@@ -271,10 +271,12 @@ def main(ycxx):
 
     def abi_diagnostic_is_visible(out):
         pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-        return any('\x1b[1;31m' in row and abi_error in row for row in pane)
+        return ('Lower' in [row.strip() for row in plain_lines(pane)]
+                and any('\x1b[1;31m' in row and abi_error in row for row in pane))
 
     try:
-        check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the ABI error ends the build')
+        check(t.read_until(lambda out: b'the build has ended' in out and out.endswith(b'\x1b[?25l'), timeout=15),
+              'the ABI error ends the build and draws its final frame')
         before_navigation = len(t.out)
         t.send(b'x')
         check(t.read_until(lambda out: len(out) > before_navigation and out.endswith(b'\x1b[?25l')
