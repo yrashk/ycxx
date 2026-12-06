@@ -2,7 +2,6 @@
 #include "../coverage-checks.h"
 // [stmt.expand]/6. A heterogeneous list gives each body its own type.
 // The init-statement runs once before the bodies run in list order.
-// XFAIL: ycxx expansion statements are unsupported (#325).
 int inputs;
 int base() { return ++inputs; }
 using Coverage = ycxx_test::Checks<2>;
