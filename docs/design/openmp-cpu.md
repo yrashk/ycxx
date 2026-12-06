@@ -225,6 +225,15 @@ It returns after joining every worker. A loop with an addition reduction still c
 entry point and combines one private integer per participant.
 [Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
 
+## Predeclared combined-loop indices
+
+[#2775](https://github.com/yrashk/ycxx/issues/2775) accepts a canonical assignment to a predeclared
+automatic `int` in a combined loop. Each worker binds the induction variable to its own
+storage and the enclosing object retains its value. The spec and Clang modes reject a
+`shared` clause on the index. GCC mode accepts it and still privatizes the index. All
+modes diagnose a reduction clause on the index.
+[Data-sharing attributes](https://www.openmp.org/spec-html/6.1/openmpsu56.html)
+
 ## Standalone CPU worksharing
 
 [#2758](https://github.com/yrashk/ycxx/issues/2758) adds `omp for` to the canonical integer

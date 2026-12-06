@@ -682,6 +682,62 @@ anchors = ["src/pipeline/session.cppm:88:3 trace-error-callback", "src/pipeline/
 inapplicable = { lsp = "The editor consumes the placed diagnostic records without invoking the trace renderer." }
 
 [[route]]
+name = "trace.project.native_link_failure.cached_workspace"
+anchors = ["src/pipeline/executable.cppm:130:3 trace-error-callback", "src/pipeline/executable.cppm:775:52 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the project's native linker." }
+
+[[route.verification]]
+commit = "7d33de9ce628fe819a3d253825242cdb9f2cedb5"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_cached_link_diagnostic(ycxx)''',
+    "assert link['kind'] == 'Link' and link['outcome'] == 'executed', link",
+    "assert workspace_event['kind'] == 'WorkspaceBuild' and workspace_event['outcome'] == 'reused', workspace_event",
+    "assert workspace_event['errors'] == report and reused['diagnostics'] == fresh['diagnostics'], reused",
+    "assert [row.lstrip() for row in trace_lines[origin + 1:origin + 1 + len(lines)]] == lines, streamed",
+    "assert browser.read_until(reused_report_is_visible, timeout=15)",
+    '''f'\x1b[1;31m{line}\x1b[0m' in row''',
+    "assert (scope / output).is_file(), repaired",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.native_link_failure.final_report"
+anchors = ["src/client/client.cppm:257:5 direct-stderr", "src/client/client.cppm:260:57 direct-stderr"]
+inapplicable = { lsp = "The editor checks source without invoking the project's native linker." }
+
+[[route.verification]]
+commit = "1e0d0cedc21a98f1ce817892ee0f2b742a225357"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_cached_link_diagnostic(ycxx)''',
+    "first, second = fresh['diagnostics']",
+    "reused['diagnostics'] == fresh['diagnostics']",
+    '''f'ycxx: \x1b[1;31merror\x1b[0m: {message}'.encode()''',
+    "assert [row for row in stderr.splitlines() if row in styled] == styled, stderr",
+    "assert restored and [row for row in final_report.splitlines() if row in styled] == styled, final_report",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "trace.project.native_link_failure.watch_request"
+anchors = ["src/pipeline/executable.cppm:775:52 error-result"]
+inapplicable = { terminal = "The request detail pane is part of the interactive watch viewer.", json = "JSON emits events and final diagnostics without the request detail pane.", lsp = "The editor does not run native project links or the build watch viewer." }
+
+[[route.verification]]
+commit = "1e0d0cedc21a98f1ce817892ee0f2b742a225357"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_cached_link_diagnostic(ycxx)''',
+    "command=['build', 'app', '--watch', '--trace-engine=interactive', *args]",
+    "assert watch.read_until(request_finished, timeout=15)",
+    "watch.send(b'g')",
+    "assert watch.read_until(lambda out: reused_report_is_visible(out, 'request'), timeout=15)",
+    '''f'\x1b[1;31m{line}\x1b[0m' in row''',
+]
+surfaces = ["interactive"]
+
+[[route]]
 name = "trace.function_gen.errors"
 anchors = ["src/pipeline/back.cppm:751:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking, which stops before function IR generation." }
@@ -1254,12 +1310,173 @@ assertions = [
 surfaces = ["interactive"]
 
 [[inapplicable]]
+anchors = [
+    "src/sema/diag.cppm:650:13 catalog-use",
+]
+reason = "is_limit classifies a previously constructed diagnostic so callers can retain a compiler limitation during substitution."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/diag.cppm:655:24 catalog-use",
+    "src/sema/diag.cppm:655:79 catalog-use",
+    "src/sema/diag.cppm:656:24 catalog-use",
+    "src/sema/diag.cppm:656:76 catalog-use",
+    "src/sema/diag.cppm:657:24 catalog-use",
+    "src/sema/diag.cppm:658:24 catalog-use",
+    "src/sema/diag.cppm:658:85 catalog-use",
+    "src/sema/diag.cppm:659:24 catalog-use",
+    "src/sema/diag.cppm:659:75 catalog-use",
+    "src/sema/diag.cppm:660:24 catalog-use",
+    "src/sema/diag.cppm:660:68 catalog-use",
+    "src/sema/diag.cppm:661:24 catalog-use",
+    "src/sema/diag.cppm:661:75 catalog-use",
+    "src/sema/diag.cppm:662:24 catalog-use",
+    "src/sema/diag.cppm:662:66 catalog-use",
+    "src/sema/diag.cppm:663:24 catalog-use",
+    "src/sema/diag.cppm:663:75 catalog-use",
+    "src/sema/diag.cppm:664:24 catalog-use",
+    "src/sema/diag.cppm:664:79 catalog-use",
+    "src/sema/diag.cppm:665:24 catalog-use",
+    "src/sema/diag.cppm:665:76 catalog-use",
+    "src/sema/diag.cppm:666:24 catalog-use",
+    "src/sema/diag.cppm:667:24 catalog-use",
+    "src/sema/diag.cppm:668:24 catalog-use",
+    "src/sema/diag.cppm:669:24 catalog-use",
+    "src/sema/diag.cppm:669:74 catalog-use",
+]
+reason = "is_type_trait_failure tests the ID of a previously constructed diagnostic. The trait checks originate their own diagnostics."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/diag.cppm:676:40 catalog-use",
+    "src/sema/diag.cppm:676:84 catalog-use",
+    "src/sema/diag.cppm:677:24 catalog-use",
+    "src/sema/diag.cppm:677:62 catalog-use",
+    "src/sema/diag.cppm:678:24 catalog-use",
+    "src/sema/diag.cppm:678:68 catalog-use",
+    "src/sema/diag.cppm:679:24 catalog-use",
+    "src/sema/diag.cppm:680:24 catalog-use",
+    "src/sema/diag.cppm:680:76 catalog-use",
+    "src/sema/diag.cppm:681:24 catalog-use",
+    "src/sema/diag.cppm:681:74 catalog-use",
+    "src/sema/diag.cppm:682:24 catalog-use",
+    "src/sema/diag.cppm:683:24 catalog-use",
+    "src/sema/diag.cppm:683:75 catalog-use",
+    "src/sema/diag.cppm:684:24 catalog-use",
+    "src/sema/diag.cppm:684:75 catalog-use",
+    "src/sema/diag.cppm:685:24 catalog-use",
+    "src/sema/diag.cppm:685:89 catalog-use",
+]
+reason = "survives_substitution decides whether to retain a diagnostic already recorded for a failed substitution."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/actions.cppm:691:43 catalog-use",
+    "src/sema/actions.cppm:692:12 catalog-use",
+    "src/sema/actions.cppm:692:39 catalog-use",
+    "src/sema/actions.cppm:692:71 catalog-use",
+    "src/sema/actions.cppm:693:12 catalog-use",
+    "src/sema/actions.cppm:693:43 catalog-use",
+    "src/sema/actions.cppm:693:76 catalog-use",
+    "src/sema/actions.cppm:694:12 catalog-use",
+    "src/sema/actions.cppm:694:44 catalog-use",
+    "src/sema/actions.cppm:694:80 catalog-use",
+    "src/sema/actions.cppm:695:12 catalog-use",
+    "src/sema/actions.cppm:695:46 catalog-use",
+]
+reason = "has_syntax_error_since examines existing diagnostics when deciding whether to abandon a tentative parse."
+
+[[inapplicable]]
+anchors = [
+    "src/parse/parser.cppm:2387:44 catalog-use",
+]
+reason = "The template-id probe checks an already reported constraint diagnostic when deciding whether to keep a failed qualifier."
+
+[[inapplicable]]
+anchors = [
+    "src/pp/region.cppm:157:83 catalog-use",
+]
+reason = "hidden_in_system_header controls visibility of an existing warning. The warning directive reports at its own producer."
+
+[[inapplicable]]
+anchors = [
+    "src/lex/source.cppm:197:19 catalog-use",
+]
+reason = "Snapshot reading validates the kind of an already recorded lexical finding before accepting cached source data."
+
+[[inapplicable]]
+anchors = ["src/lex/source.cppm:111:47 catalog-use"]
+reason = "The source reader compares the previous invalid UTF-8 finding to coalesce adjacent bytes. The following push_back is the producer."
+
+[[inapplicable]]
+anchors = ["src/parse/parse.cppm:9780:36 catalog-use", "src/parse/parse.cppm:9780:96 catalog-use"]
+reason = "Copy-assignment completion tests diagnostics already collected from the synthesized body to choose an internal unsupported or deleted state."
+
+[[inapplicable]]
+anchors = ["src/parse/parse.cppm:9952:55 catalog-use"]
+reason = "The synthesized comparison discards an existing failed conversion to a scalar. This catalog use does not issue a diagnostic."
+
+[[inapplicable]]
+anchors = ["src/sema/actions_calls.cpp:1598:72 catalog-use"]
+reason = "Constructor resolution uses the previous deleted-constructor finding to decide whether to replace it. The replacement is emitted by the separate defaulted_copy_unsupported call."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/actions_expr.cpp:1668:86 catalog-use",
+    "src/sema/actions_expr.cpp:1671:34 catalog-use",
+    "src/sema/actions_expr.cpp:1671:77 catalog-use",
+    "src/sema/actions_expr.cpp:1672:34 catalog-use",
+    "src/sema/actions_expr.cpp:1672:75 catalog-use",
+]
+reason = "Member-operator resolution inspects existing diagnostics to keep a failing conversion or discard speculative overload reports. The inspected references do not publish a report."
+
+[[inapplicable]]
+anchors = ["src/pp/pp.cppm:366:23 catalog-use", "src/pp/pp.cppm:366:64 catalog-use"]
+reason = "has_directive_text classifies stored directive findings for text lookup. The directive processor and its renderer produce the report."
+
+[[inapplicable]]
 anchors = ["src/parse/parse.cppm:11882:5 diagnostic-stream", "src/parse/parse.cppm:11897:5 diagnostic-stream"]
 reason = "The parse::check_file helper has no in-tree caller and is not invoked by the installed ycxx command."
 
 [[inapplicable]]
 anchors = ["src/engine/engine.cppm:2809:7 trace-event-error", "src/trace/trace.cppm:33:3 trace-event-error"]
 reason = "These assignments forward existing error text from a query or engine event. The emitting callbacks and distinct presentation paths have separate anchors."
+
+[[inapplicable]]
+anchors = [
+    "src/parse/parse.cppm:10060:45 catalog-use",
+    "src/parse/parse.cppm:10060:69 catalog-use",
+    "src/parse/parse.cppm:10060:91 catalog-use",
+    "src/parse/parse.cppm:10061:45 catalog-use",
+    "src/parse/parse.cppm:10061:67 catalog-use",
+    "src/parse/parse.cppm:10061:91 catalog-use",
+    "src/parse/parse.cppm:10062:45 catalog-use",
+    "src/parse/parse.cppm:10062:67 catalog-use",
+]
+reason = "Defaulted comparison analysis reads existing subobject findings to determine whether it must delete the comparison."
+
+[[inapplicable]]
+anchors = [
+    "src/pp/unit.cppm:1404:32 catalog-use",
+    "src/pp/unit.cppm:1404:77 catalog-use",
+    "src/pp/unit.cppm:1411:37 catalog-use",
+]
+reason = "The comparisons identify previously collected unmatched-quote findings inside skipped source. The suppressed result and the distinct skipped warnings are handled by the surrounding code."
+
+[[inapplicable]]
+anchors = ["src/sema/actions.cppm:5557:54 catalog-use"]
+reason = "Candidate notes inspect the existing constraint result to decide whether to attach separate requirement help. The note emission and help have their own sites."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/actions_expr.cpp:1879:46 catalog-use",
+    "src/sema/actions_expr.cpp:1880:46 catalog-use",
+    "src/sema/actions_expr.cpp:1880:98 catalog-use",
+    "src/sema/actions_expr.cpp:1892:38 catalog-use",
+    "src/sema/actions_expr.cpp:1892:92 catalog-use",
+    "src/sema/actions_expr.cpp:1893:38 catalog-use",
+]
+reason = "Operator resolution reads previously produced failures when determining whether a nonmember candidate competed with a member or the built-in fallback."
 
 [[route]]
 name = "policy.effect_budget.excess"
@@ -2439,12 +2656,15 @@ assertions = [
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
+commit = "d95ceed13e4062decfae20c2833d2ffea32c0a70"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            policy_capability_rights(env)''',
     '''assert trace.read_until(shows_requirement, timeout=15), plain_lines(trace.last_frame())''',
-    '''and any(rights_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')''',
+    '''cyan_rows = [match.group(1) if (match := cyan_span.match(row)) else '\n' for row in pane]''',
+    '''and constraint_note in ''.join(cyan_rows)''',
+    '''and all(constraint_note not in row for row in cyan_rows)''',
     '''and any(requirement in row for row in plain_lines(pane))''',
 ]
 surfaces = ["interactive"]
@@ -2452,6 +2672,22 @@ surfaces = ["interactive"]
 [[route]]
 name = "policy.package.capability.require.native_empty_rights"
 anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint", "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint"]
+
+[[route.verification]]
+commit = "20b623ce58514bb673ad44f242291927e4964138"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_constraint_cases(env)''',
+    '''('empty-rights.cpp', 'require', 'reader.require<0>(1)', 'reader.require<1>(1)',''',
+    ''''Required != 0', ('Required = 0',)),''',
+    '''assert all(report.count(binding.encode()) == 1 for binding in bindings), report''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored''',
+    '''assert origin['errors'] == final['diagnostics'] == report.decode(), final''',
+    '''assert trace.read_until(selected_constraint, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert all(item['location'] == expected_location for item in evidence), evidence''',
+    '''assert editor.diagnostics(unit, 2, 'the supplied right is granted') == []''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
 
 [[route.verification]]
 commit = "ab4f1ae76ab9d2524bb7dcb3730188cdfb1620db"
@@ -2466,6 +2702,45 @@ surfaces = ["terminal"]
 [[route]]
 name = "policy.package.capability.grants.consumer_constraint"
 anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint"]
+
+[[route.verification]]
+commit = "20b623ce58514bb673ad44f242291927e4964138"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_capability_constraint_cases(env)''',
+    '''('consumer-grants.cpp', 'publish', 'publish<2>()', 'publish<1>()',''',
+    ''''detail::missing_requested_rights(Granted, Required) == 0', ('Granted = 1', 'Required = 2')),''',
+    '''assert all(report.count(binding.encode()) == 1 for binding in bindings), report''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored''',
+    '''assert origin['errors'] == final['diagnostics'] == report.decode(), final''',
+    '''assert trace.read_until(selected_constraint, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert all(item['location'] == expected_location for item in evidence), evidence''',
+    '''assert editor.diagnostics(unit, 2, 'the supplied right is granted') == []''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "policy.package.capability.grants.standalone_consumer_constraint"
+anchors = ["packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint"]
+inapplicable = { lsp = "The installed package test calls the external C++20 compiler directly.", json = "The external compiler has no YCXX engine trace.", interactive = "The external compiler has no YCXX trace browser." }
+
+[[route.verification]]
+commit = "20b623ce58514bb673ad44f242291927e4964138"
+regression = "tests/unit/pipeline/policies_package.py"
+assertion = '''        check_capability_rights([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "20b623ce58514bb673ad44f242291927e4964138"
+regression = "tests/unit/pipeline/policies_capability_rights.py"
+assertions = [
+    '''("capability-consumer-grants.cpp", CONSUMER_PROBE)''',
+    '''template<caps::rights_mask Required> requires caps::grants<1, Required>''',
+    '''assert accepted.returncode == 0, accepted''',
+    '''assert rejected.returncode == 1 and cause in rejected.stderr, rejected''',
+    '''assert f"capabilities.hpp:{line}:" in rejected.stderr, rejected''',
+]
+surfaces = ["terminal"]
 
 [[route]]
 name = "policy.package.runtime.capability_scope"
@@ -2693,6 +2968,37 @@ commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
 regression = "tests/unit/pipeline/policies_package.py"
 assertion = '''assert broken.returncode in guard_traps, broken'''
 surfaces = ["terminal"]
+
+[[route]]
+name = "sema.template.member_constraint_bindings"
+anchors = ["src/sema/actions_calls.cpp:581:39 catalog-use", "src/parse/parse.cppm:8337:41 catalog-use"]
+
+[[route.verification]]
+commit = "20b623ce58514bb673ad44f242291927e4964138"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            member_constraint_arguments(env)''',
+    '''assert tuple(notes) == wanted, report''',
+    '''assert all(value in first for value in wanted[:2]) and wanted[2] not in first, report''',
+    '''assert wanted[2] in second and all(value not in second for value in wanted[:2]), report''',
+    '''assert owner['outcome'] == outcome and owner['errors'] == report, owner''',
+    '''assert granted['location'] == required['location'] == first['location'], related''',
+    '''assert filtered['location'] == second['location'], related''',
+    '''    editor_report(2, 1)''',
+    '''assert editor.diagnostics(source, 3, 'a different overload meets the constraint') == []''',
+    '''assert status == 1 and b'note: this specialization supplies Flags = 4' in stderr, stderr''',
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "bd881041ed18cdfadf7616e648afe198147616d1"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    '''check(t.read_until(member_constraint_values_are_visible, timeout=15),''',
+    '''and any(re.search(r"\x1b\[1;31m[^\x1b]*no matching function for call to 'take'\x1b\[0m", line)''',
+    '''for binding in ('Granted = 1', 'Required = 3', 'Filter = 3')''',
+]
+surfaces = ["interactive"]
 
 [[route]]
 name = "sema.template.named_class_constraint"

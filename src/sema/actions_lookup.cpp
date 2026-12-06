@@ -808,7 +808,10 @@ auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const Template
           diagnostic.range = engine::DiagnosticRange{location, *written_end - at};
         if (checked != ConstId::none) {
           const auto evidence = q_->constraint_failure(checked);
-          diagnostic.notes.append_range(evidence);
+          // The class template-id already reports its own bindings at the written use.
+          diagnostic.notes.append_range(evidence | std::views::filter([](const auto& note) {
+            return note.id != diag_id(Diag::constraint_integer_binding);
+          }));
           if (!evidence.empty()) {
             const auto binding_site = diagnostic.range.value_or(engine::DiagnosticRange{location, 1});
             const auto parameters = ins().seqs.elements(tmpl.template_params);
@@ -2145,7 +2148,7 @@ auto Sema::trait_operation(TraitOperation kind, std::span<const QualType> operan
     switch (kind) {
       case TraitOperation::construct:
         if (ts.is_reference(target))
-          e = bind_reference(args.front(), target, at_);
+          e = bind_reference(args.front(), target, at_, false, ReferenceInit::direct);
         else if (ts.is_class(target))
           e = new_class_initializer(object, args, nullptr, at_, at_);
         else

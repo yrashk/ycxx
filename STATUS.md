@@ -1480,8 +1480,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   arm64 macOS with or without runtime guards.
   [Variant conformance](tests/unit/pipeline/policies_variants.py)
   The standalone C++20 package also provides move-only issuer-scoped capability tokens with
-  rights constraints and runtime scope checks. On Linux x86-64, a checked YCXX object and a
-  hosted GCC or Clang object exchange the token by value in either direction.
+  rights constraints and runtime scope checks. YCXX shows the supplied rights masks next to a
+  failed constraint on a token or a consuming call (#2830). On Linux x86-64, a checked YCXX
+  object and a hosted GCC or Clang object exchange the token by value in either direction.
   [ABI support #661](https://github.com/yrashk/ycxx/issues/661) · [Dependent type friends #689](https://github.com/yrashk/ycxx/issues/689)
   Finite effect bounds from `<ycxx/effects.hpp>` check every direct callee of an annotated
   function, including calls in default arguments and recursive calls. Typed declarations
@@ -2594,6 +2595,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   specialization ([over.ics.rank]/3.3, #2714). It records qualifications, the distance to a base
   subobject, and the rank of a promotion or conversion. The tests live in
   `tests/own/reference-binding/conversion-function-*`.
+  Direct-initialization and casts consider the explicit candidates allowed by [over.match.ref].
+  The fallback binding uses the chosen conversion function's result with its original type and
+  value category ([dcl.init.ref]/5.4.1, #2694). Simple class value-initialization retains
+  top-level cv-qualifiers in a functional cast (#2838).
 - **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
   `constructor_ics` ranks the converting constructors of an ordinary class without constructor
   templates. For a class template specialization, or a class with constructor templates, a
@@ -5669,6 +5674,10 @@ epochs. Each generated path is a separate input, so unchanged sibling bytes cut
 off compiler work. Ordinary include probes continue to use the daemon file table,
 including missing candidates. The existing trace carries the native query tree,
 and reports external tool execution between workspace query attempts.
+
+Native linker failures use the individual shared diagnostic reports in the project terminal and
+watch request pane. A reused failure carries those reports on its `WorkspaceBuild` event
+(#2890, #2900).
 
 `ycxx build --watch` uses the compiler watch loop and live trace browser
 (#1263). The daemon watches native compiler inputs and reobserves the project

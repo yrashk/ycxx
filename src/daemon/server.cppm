@@ -689,7 +689,7 @@ class Server {
         report.status, std::move(report.output), std::move(report.diagnostics), report.actions_executed,
         started_at.value_or(0), std::move(watched), std::move(report.planning_diagnostic),
         std::move(report.execution_diagnostic), report.queries_executed, report.outputs_published,
-        std::move(report.preview), std::move(report.tool_stderr_entries)});
+        std::move(report.preview), std::move(report.tool_stderr_entries), std::move(report.link_diagnostics)});
   }
 
   void serve_compile(int fd, const compile::Request& r) {

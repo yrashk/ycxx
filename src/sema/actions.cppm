@@ -441,6 +441,7 @@ struct Ex {
 
 enum class Construction { direct, direct_paren_aggregate, copy, direct_list, copy_list, default_init };
 enum class ConstructorDestination { object, delegation, polymorphic_base, lambda_result };
+enum class ReferenceInit { copy, direct, conversion_result };
 
 // A braced-init-list as written ([dcl.init.general]): each initializer-clause is an analysed
 // expression or a nested list, with its designator and written form if it has one ([dcl.init.aggr]).
@@ -3070,7 +3071,7 @@ public:
     }
     if (has_user_ctors(t) || has_implicit_constructor(t)) return construct(t, {}, begin, end);  // the default constructor
     if (has_member_inits(t)) return member_inits(t, true, begin, end);
-    ExprInfo info{Types::unqualified(t), ValueCategory::prvalue, 0};
+    ExprInfo info = result_info(t);
     return node(ast::ValueInit{info}, begin, end, info);
   }
   // Default-initialization ([dcl.init.general]/7): the default member initializers, and no
@@ -4367,6 +4368,9 @@ public:
   // The satisfaction of an atomic constraint is checked ([temp.constr.atomic]): its parameter
   // mapping binds the parameters it names, perhaps none.
   bool satisfying_atom = false;
+  // Set while replaying an atom that can explain a rejected function template candidate.
+  // Record the bound values its expression actually names.
+  std::vector<engine::DiagnosticNote>* constraint_binding_notes = nullptr;
   // `t` with a generic lambda's template parameters (`head`, at its depth) at depth 0, as they
   // are mangled inside its closure type's name (Itanium C++ ABI §5.1.8).
   QualType rebased(QualType t, std::span<const ast::TemplateParamSema> head) {
@@ -6263,7 +6267,8 @@ public:
     // reference included ([expr.cast]); value-initializing a reference, a function or an array is
     // ill-formed or not supported yet.
     if (args.empty() && types().is_void(t)) return void_prvalue(begin, end);
-    if (args.size() == 1 && types().is_reference(t)) return bind_reference(args[0], t, begin);
+    if (args.size() == 1 && types().is_reference(t))
+      return bind_reference(args[0], t, begin, false, ReferenceInit::direct);
     if (types().is_reference(t) || types().is_function(t) || types().is_array(t)) {
       diag(begin, types().is_reference(t) ? Diag::reference_uninitialized : Diag::not_supported, lex::Tk::l_paren);
       return {NodeId::none, begin, end};
@@ -6327,12 +6332,12 @@ public:
   // rvalue reference, an xvalue) of its type, no less qualified; a const lvalue reference or an
   // rvalue reference also to a temporary initialized from `e`, which lives as long as the
   // reference when `extend` ([class.temporary]/6).
-  Ex bind_reference(Ex e, QualType r, u32 at_, bool extend = false);
+  Ex bind_reference(Ex e, QualType r, u32 at_, bool extend = false, ReferenceInit init = ReferenceInit::copy);
   // [dcl.init.ref]/5.1.2, /5.3.2: a reference of type `r` to a type not reference-related to
   // class object `e`'s binds to the result of the conversion function [over.match.ref] selects,
   // when that is reference-compatible: no temporary for a glvalue result. None when no candidate
   // is viable, and `e` converts to a temporary instead (/5.4.1).
-  std::optional<Ex> bind_through_conversion(Ex e, QualType r, u32 at_, bool extend);
+  std::optional<Ex> bind_through_conversion(Ex e, QualType r, u32 at_, bool extend, bool direct);
   // That binding as an implicit conversion sequence: user-defined, then the binding to the
   // result. None when [over.match.ref] has no candidate.
   std::optional<Ics> reference_conversion_ics(const Ex& e, QualType r);
@@ -7244,9 +7249,10 @@ public:
            b == Builtin::unsigned_short;
   }
 
-  // An implicit conversion sequence to `to` ([over.best.ics], [dcl.init.general]): copy-
-  // initialization of an object of type `to` from `e`. Standard conversions only.
-  Ex convert(Ex e, QualType to, u32 at_);
+  // Copy-initialize an object of type `to` from `e` ([dcl.init.general]). For reference binding
+  // under [dcl.init.ref]/5.4.1, retain a selected conversion function's result before the final
+  // standard conversion.
+  Ex convert(Ex e, QualType to, u32 at_, bool preserve_conversion_result = false);
 
   // [expr.static.cast]/3: a cast to an rvalue reference can name a reference-compatible
   // lvalue as an xvalue. Return no conversion when this rule does not apply.
@@ -7318,7 +7324,7 @@ public:
   std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_, bool direct = false,
                                                     Yield yield = Yield::lvalue);
   // The call of the conversion function `choice` selects on object `e`, converted to `to`.
-  Ex call_conversion(Ex e, const ConversionChoice& choice, QualType to, u32 at_) {
+  Ex call_conversion(Ex e, const ConversionChoice& choice, QualType to, u32 at_, bool preserve_result = false) {
     if (choice.ambiguous_lookup) {
       diag(at_, Diag::ambiguous_conversion_member, to, Types::unqualified(e.type()));
       return {NodeId::none, e.begin, e.end};
@@ -7342,7 +7348,7 @@ public:
     // A template's specialization is named by the arguments deduction gave (#340).
     if (choice.member->is_template) explicit_args_[std::to_underlying(callee.id)] = choice.args;
     Ex call = member_call(callee, {}, e.end, at_);
-    if (!call.ok()) return call;
+    if (!call.ok() || preserve_result) return call;
     return convert(call, to, at_);
   }
 

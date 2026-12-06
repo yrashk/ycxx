@@ -2295,6 +2295,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     process exit. Compare surprise failures on the oracle before treating them as compiler bugs.
   - Learned on #2712.
 
+- **Reference binding needs the conversion function's result before value conversion.** The
+  fallback in [dcl.init.ref]/5.4.1 uses the non-reference copy-initialization rules to pick a
+  function. The binding then sees that function's result with its own type and value category.
+  Converting it to the destination's value type first permitted moves from related lvalues and
+  dropped qualifications from a const class prvalue.
+  - Keep the selected result intact and test both a related lvalue that must be rejected and an
+    unrelated one that can undergo a standard conversion. Before materializing a class prvalue,
+    run the normal object checks. The full fixture run caught an incomplete class result that
+    the focused reference tests did not exercise. Learned on #2694 and #2838.
+
 - **Compile shared fixtures from their original paths.** The int128 and daemon compatibility
   CTests copied fixtures to temporary directories and lost their relative includes of the
   runtime check helper.
@@ -3538,6 +3548,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     each applicable surface before counting the path as verified.
   - Learned on #2556.
 
+- **A diagnostic can guide parsing without originating a report.** Tentative parsing and
+  substitution inspect records already produced by the compiler. Classify the predicate on its
+  pinned lines and keep the producers and presentation paths available for coverage.
+  - Learned on #2863.
+
 - **A public diagnostics example should be reproducible on main.** The compiler, editor, and
   engine trace develop at different rates.
   - Do: use verified reports in the guide, explain which view shows which evidence, and link
@@ -3876,6 +3891,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     show invalid bytes with visible hex escapes at the serialization boundary.
   - Learned on #2777.
 
+- **Overload candidates can bind the same template parameter differently.** For a failed
+  member template constraint, collect scalar bindings while resolving names in the written atom.
+  An inherited member uses its declaring class's arguments. Keep each binding with the atom
+  that used it so one candidate's evidence stays with that candidate.
+  - Learned on #2830.
+
 - **A class constraint diagnostic spans the use and the declaration.** Both locations can move
   while the editor keeps its buffers open.
   - Do: observe the moved ranges at the specific editor version. Check the complete report at
@@ -3918,11 +3939,28 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   parsing still rejects a transfer across the outlined boundary.
   - Learned on #2755.
 
+- **An interactive note can wrap inside its source location.** Give the fixture a long path,
+  verify the ANSI color on the wrapped rows, and check the complete note after joining them.
+  The ordinary terminal and editor checks can still require the exact location.
+  - Learned on #2846.
+
 - **Standalone preprocessing still needs a trace origin when it fails.** The driver can return
   a complete `-E` diagnostic even while its trace viewer has no selectable event.
   - Do: capture the placed errors as the driver renders them, then attach them to an event for
     the source. Keep stdout and warning policy the same in regular, JSON, and interactive requests.
   - Learned on #2885.
+
+- **A reused project failure can hide the query that reported it.** The final build summary
+  still has the link errors even when the trace contains only the reused workspace query.
+  - Do: keep the shared linker report on the failed workspace result. Let the trace select the
+    original linker when it ran and the reused workspace when it is the only event present.
+  - Learned on #2890.
+
+- **Carry individual linker diagnostics through project results.** Flattening them into the
+  build's text entries loses the terminal's severity styling and the roles of notes and repairs.
+  - Do: pass the shared records through the daemon and render them in the client. Preserve the
+    order and boundaries of the existing JSON entries, and keep tool output in its text stream.
+  - Learned on #2900.
 
 - **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
   a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
@@ -3945,3 +3983,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   unchanged, diagnose invalid bit combinations in spec mode, and record the legacy cases
   that reference compilers accept.
   - Learned on #2773.
+
+- **Oracle syntax checks can miss invalid data-sharing attributes.** GCC accepted a reduction
+  on the predetermined private loop index in syntax-only mode and diagnosed it when compiling
+  an object. Probe the object stage and check the enclosing object's value when an oracle accepts
+  an explicit `shared` clause.
+  - Learned on #2775.

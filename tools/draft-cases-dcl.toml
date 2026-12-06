@@ -326,6 +326,17 @@ fingerprint = "03e28b73926fdf84"
 reason = "The second block illustrates an implementation and assumes a nonstandard initializer_list constructor."
 blocks = [1]
 
+["dcl.init.ref-5"]
+fingerprint = "226be1b917b0567a"
+reason = "Give the independent constant-expression and array-reference snippets their own scopes. GCC diagnoses the mutation inside the function, while Clang and ycxx diagnose the required initializer."
+replace = [
+    { from = "constexpr int f() {", to = "namespace modifying_const {\nconstexpr int f() {" },
+    { from = "// undefined behavior", to = "//! error[gcc]: modification of a const object in a constant expression" },
+    { from = "//! error: not a constant expression", to = "//! error[clang] //! error[ycxx]: not a constant expression" },
+    { from = "typedef int *AP[3];", to = "}\n\nnamespace array_reference {\ntypedef int *AP[3];" },
+]
+append = "}\n"
+
 ["dcl.enum-3"]
 fingerprint = "7e113ce01af55a41"
 reason = "Give the two conditional statements function scope and supply the omitted first body."

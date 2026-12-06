@@ -1349,6 +1349,26 @@ limits = "The two peers both accept the direct-binding controls int* to const in
 evidence = ["tests/own/builtins/pointer_reference_related_temporary.accept.cpp", "tests/own/builtins/pointer_reference_convertibility.accept.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "reference-list-explicit-conversion"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[dcl.init.list]/3, [over.match.ref]/1.1, #2694"
+spec = "Reject the list-initialization of int& from an unrelated class whose only conversion to int& is explicit. The result object is copy-list-initialized."
+gcc = "Same as spec. GCC 16.2 accepts the direct-list spelling with an explicit conversion function."
+clang = "Same as spec. Clang 23.1.6 rejects the direct-list spelling."
+evidence = ["tests/own/reference-binding/conversion-function-list-init.reject.cpp"]
+
+[[divergence]]
+id = "reference-conversion-unrelated-lvalue"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[dcl.init.ref]/5.4.1, /5.4.2, /5.4.4, #2694"
+spec = "An operator short&() result can initialize an int&& after a standard conversion to an int temporary. The source lvalue has an unrelated type."
+gcc = "Same as spec. GCC 16.2 accepts the conversion and binds a temporary."
+clang = "Same as spec. Clang 23.1.6 rejects the example."
+evidence = ["tests/own/reference-binding/conversion-function-unrelated-lvalue.run.cpp"]
+
+[[divergence]]
 id = "reference-conversion-function-ranking"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
@@ -3709,3 +3729,17 @@ clang = "Same as GCC."
 clang_observed = "Clang 23.1 with -fopenmp-version=61 accepts 0x1024, 3 and 12 as atomic hints and rejects -1 and 1.0."
 limits = "The supported expressions consist of integer literals and named integral constants joined by addition or bitwise OR."
 evidence = ["tests/own/openmp/atomic-hint.run.cpp", "tests/own/openmp/atomic-hint.reject.cpp", "tests/5.0/atomic/test_atomic_num_hint.c (OpenMP VV)"]
+
+[[divergence]]
+id = "openmp-shared-combined-loop-index"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §7.1.1, https://www.openmp.org/spec-html/6.1/openmpsu56.html, #2775"
+prior = "A combined worksharing loop required a declaration in its initializer."
+spec = "Privatize the predetermined loop index and diagnose an explicit shared or reduction clause naming it."
+gcc = "Accept an explicit shared clause naming the loop index and still privatize the index. Diagnose a reduction naming the index."
+gcc_observed = "GCC 16.2 with -fopenmp runs a loop with an explicitly shared index and preserves the original object. It diagnoses a reduction on the index at code generation."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp diagnoses both a shared clause and a reduction on the index."
+limits = "The experimental combined loop covers predeclared automatic int objects in the supported canonical form."
+evidence = ["tests/own/openmp/combined-index.run.cpp", "tests/own/openmp/combined-index.reject.cpp", "tests/own/openmp/combined-index-gcc.run.cpp"]

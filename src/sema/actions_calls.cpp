@@ -2209,7 +2209,7 @@ auto Sema::operand_throwing(Ex operand, bool result_destroyed) -> Throwing {
   return result_throws ? Throwing::yes : Throwing::no;
 }
 
-auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend) -> Ex {
+auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend, ReferenceInit init) -> Ex {
   if (!e.ok()) return e;
   if (dependent(e) || types().is_dependent(r)) {
     QualType t = types().referee(r);
@@ -2256,8 +2256,8 @@ auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend) -> Ex {
       return b.ok() && extend ? extended(b) : b;
     }
   }
-  if (types().is_class(e.type()) && !reference_related(t, e.type()))
-    if (auto bound = bind_through_conversion(e, r, at_, extend)) return *bound;
+  if (init != ReferenceInit::conversion_result && types().is_class(e.type()) && !reference_related(t, e.type()))
+    if (auto bound = bind_through_conversion(e, r, at_, extend, init == ReferenceInit::direct)) return *bound;
   bool const_ref = object_cv(t) == Cv::const_;
   if (!rr.rvalue_ref && !const_ref) {
     if (e.cat() == ValueCategory::lvalue && same_unqualified(e.type(), t)) diag(at_, Diag::bind_drops_qualifiers, e.type(), r);
@@ -2270,38 +2270,50 @@ auto Sema::bind_reference(Ex e, QualType r, u32 at_, bool extend) -> Ex {
     diag(at_, Diag::bind_to_lvalue, t);
     return fail;
   }
-  if (!e.glvalue() && types().is_class(t) && same_unqualified(e.type(), t) &&
-      !cv_within(object_cv(e.type()), object_cv(t))) {
-    diag(at_, Diag::bind_drops_qualifiers, e.type(), r);
-    return fail;
+  // [dcl.init.ref]/5.3 materializes a reference-compatible class or array prvalue.
+  if (!e.glvalue() && (types().is_class(t) || types().is_array(t)) && same_unqualified(e.type(), t)) {
+    if (!cv_within(object_cv(e.type()), object_cv(t))) {
+      diag(at_, Diag::bind_drops_qualifiers, e.type(), r);
+      return fail;
+    }
+    // The same-class conversion validates the result object and keeps the prvalue.
+    if (types().is_class(t)) e = convert(e, Types::unqualified(t), at_);
+    return materialize(e, t, extend);
   }
-  if (!e.glvalue() && types().is_array(t) && same_unqualified(e.type(), t) &&
-      cv_within(object_cv(e.type()), object_cv(t)))
-    return materialize(e, t, extend);  // [dcl.init.ref]/5.3: a reference-compatible array prvalue
   if (rr.rvalue_ref && e.cat() == ValueCategory::xvalue && compatibility() != ast::Compatibility::clang &&
       types().is_pointer(e.type()) && types().is_pointer(t) && similar_types(e.type(), t) == true &&
       !qualification_convertible(types().pointer(e.type()), types().pointer(t))) {
     diag(at_, Diag::bind_drops_qualifiers, e.type(), r);
     return fail;
   }
+  if (types().is_class(e.type()) || types().is_class(t)) {
+    // [dcl.init.ref]/5.4.1 applies the copy-initialization rules to select the conversion.
+    // Direct-initialize from its result without any further user-defined conversion.
+    if (init == ReferenceInit::conversion_result || reference_related(t, e.type())) {
+      diag(at_, Diag::no_conversion, e.type(), r);
+      return fail;
+    }
+    Ex result = convert(e, Types::unqualified(t), at_, /*preserve_conversion_result=*/true);
+    return bind_reference(result, r, at_, extend, ReferenceInit::conversion_result);
+  }
   Ex v = convert(e, Types::unqualified(t), at_);
   if (!v.ok() || v.glvalue()) return v;
   return materialize(v, t, extend);
 }
 
-auto Sema::bind_through_conversion(Ex e, QualType r, u32 at_, bool extend) -> std::optional<Ex> {
+auto Sema::bind_through_conversion(Ex e, QualType r, u32 at_, bool extend, bool direct) -> std::optional<Ex> {
   const TypeRec rr = types().rec(r);
   const bool function = types().is_function(rr.inner);
   // An lvalue reference (or an rvalue reference to function) binds to an lvalue result first
   // (/5.1.2); an rvalue reference or a const lvalue reference to an rvalue one (/5.3.2), which
   // is materialized when it is a prvalue.
   std::optional<ConversionChoice> choice;
-  if (!rr.rvalue_ref || function) choice = select_conversion(e, r, at_, false, Yield::lvalue);
+  if (!rr.rvalue_ref || function) choice = select_conversion(e, r, at_, direct, Yield::lvalue);
   if (!choice && !function && (rr.rvalue_ref || object_cv(rr.inner) == Cv::const_))
-    choice = select_conversion(e, r, at_, false, Yield::rvalue);
+    choice = select_conversion(e, r, at_, direct, Yield::rvalue);
   if (!choice) return std::nullopt;
-  Ex bound = call_conversion(e, *choice, r, at_);
-  return bound.ok() && extend ? extended(bound) : bound;
+  Ex result = call_conversion(e, *choice, r, at_, /*preserve_result=*/true);
+  return bind_reference(result, r, at_, extend, ReferenceInit::conversion_result);
 }
 
 auto Sema::reference_conversion_ics(const Ex& e, QualType r) -> std::optional<Ics> {
@@ -2436,6 +2448,16 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
       return Ex{NodeId::none, begin, end};
     }
     if (auto a = bound_arg(*p)) {
+      if (constraint_binding_notes && constraint_binding_notes->size() < 3 && !p->pack &&
+          a->kind == ast::TemplateArgKind::value && ins().values.is<ast::VInt>(a->value) &&
+          types().builtin_of(ins().values.get<ast::VInt>(a->value).type)) {
+        const auto label = arg(name);
+        const auto value = arg(a->value);
+        if (std::ranges::none_of(*constraint_binding_notes, [&](const auto& note) {
+              return note.args.front() == label && note.args.back() == value;
+            }))
+          constraint_binding_notes->push_back({{}, diag_id(Diag::constraint_integer_binding), {label, value}});
+      }
       if (!ins().values.is<ast::VAggregate>(a->value))
         return literal(Types::unqualified(a->type), a->value, ValueCategory::prvalue, begin, end);
       QualType declared = types().canonical(Types::unqualified(a->type));
@@ -3846,7 +3868,7 @@ auto Sema::decay_copy(Ex operand, u32 begin, u32 end, bool replay_body) -> Ex {
   return {NodeId::none, operand.begin, operand.end};
 }
 
-auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
+auto Sema::convert(Ex e, QualType to, u32 at_, bool preserve_conversion_result) -> Ex {
   if (!e.ok()) return e;
   if (dependent(e) || types().is_dependent(to)) {
     if (types().is_reference(to)) return bind_reference(e, to, at_);
@@ -3886,14 +3908,14 @@ auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
         const auto constructor = cr && (cr->user_ctors || !cr->inheriting_bases.empty())
                                      ? constructor_ics(std::span(&e, 1), target, Construction::copy)
                                                       : std::optional(Ics{});
-        if (constructor && !constructor->viable) return call_conversion(e, *choice, to, at_);
+        if (constructor && !constructor->viable) return call_conversion(e, *choice, to, at_, preserve_conversion_result);
         // Whether a converting constructor is viable is not known without deduction, as for a
         // class template specialization or one with constructor templates: one that initializes
         // the object without error is used, else the conversion function.
         if (!constructor) {
           if (converting_constructor_ics(e, target).viable)
             return construct(target, {e}, e.begin, e.end, Construction::copy);
-          return call_conversion(e, *choice, to, at_);
+          return call_conversion(e, *choice, to, at_, preserve_conversion_result);
         }
       }
     // A copy through a constructor that is not trivial, or one converting another type
@@ -3917,7 +3939,7 @@ auto Sema::convert(Ex e, QualType to, u32 at_) -> Ex {
   }
   // [over.match.conv]: a class object converts to a non-class type through a conversion function.
   if (types().is_class(e.type()))
-    if (auto choice = select_conversion(e, target, at_)) return call_conversion(e, *choice, to, at_);
+    if (auto choice = select_conversion(e, target, at_)) return call_conversion(e, *choice, to, at_, preserve_conversion_result);
   if (types().is_pointer(target) && is_null_pointer_constant(e))
     return convert_node(e, ast::ConversionKind::null_pointer, target);
   const bool member_target = types().is_member_pointer(target);

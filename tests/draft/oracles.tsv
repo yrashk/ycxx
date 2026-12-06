@@ -515,8 +515,6 @@ dcl.init.ref-3	abc466e549fac75e	clang	0
 dcl.init.ref-3	abc466e549fac75e	gcc	0	
 dcl.init.ref-4	236e6fe17aad1add	clang	1	1: non-const lvalue reference to type 'double' cannot bind to a temporary of type 'double' ;; 3: non-const lvalue reference to type 'double' cannot bind to a value of unrelated type 'int'
 dcl.init.ref-4	236e6fe17aad1add	gcc	1	1: cannot bind non-const lvalue reference of type 'double&' to an rvalue of type 'double' ;; 3: cannot bind non-const lvalue reference of type 'double&' to a value of type 'int'
-dcl.init.ref-5	1733a2bb79d4cce3	clang	1	15: functions that differ only in their return type cannot be overloaded ;; 20: no viable conversion from 'B' to 'const int' ;; 24: redefinition of 'r' with a different type: 'ACPC &&' (aka 'const int *const (&&)[3]') vs 'const A &'
-dcl.init.ref-5	1733a2bb79d4cce3	gcc	1	15: ambiguating new declaration of 'constexpr int f()' ;; 20: cannot convert 'B' to 'const int' in initialization ;; 24: conflicting declaration 'const int* const (&& r)[3]'
 dcl.init.ref-6	f47cd981f1054370	clang	1	6: binding reference of type 'Banana' to value of type 'ConstBanana' (aka 'const Banana') drops 'const' qualifier ;; 7: no viable conversion from 'Enigma' to 'Banana' ;; 8: no viable conversion from 'Alaska' to 'Banana' ;; 14: binding reference of type 'const int' to value of type 'const volatile int' drops 'volatile' qualifier ;; 16: no viable conversion from 'struct A' to 'const int' ;; 19: rvalue reference to type 'double' cannot bind to lvalue of type 'double' ;; 21: no viable conversion from 'X' to 'int'
 dcl.init.ref-6	f47cd981f1054370	gcc	1	6: binding reference of type 'Banana&&' to 'ConstBanana' {aka 'const Banana'} discards qualifiers ;; 7: binding reference of type 'Banana&&' to 'const Banana' discards qualifiers ;; 8: cannot bind rvalue reference of type 'Banana&&' to lvalue of type 'Banana' ;; 14: binding reference of type 'const int&' to 'const volatile int' discards qualifiers ;; 16: binding reference of type 'const int&' to 'volatile int' discards qualifiers ;; 19: cannot bind rvalue reference of type 'double&&' to lvalue of type 'double' ;; 21: cannot bind rvalue reference of type 'int&&' to lvalue of type 'int'
 dcl.init.string-1	42e896f30bd84410	clang	0	
@@ -703,8 +701,6 @@ expr.new-9	93a3413b13379009	clang	0
 expr.new-9	93a3413b13379009	gcc	0	
 expr.pre-1	1152b548e83c5e36	clang	1	2: 'stdfloat' file not found
 expr.pre-1	1152b548e83c5e36	gcc	1	12: '(3.40282347e+38f32 * 2.0e+0)' is not a constant expression ;; 14: '(+Inff32 * 0.0)' is not a constant expression ;; 15: '(3.40282347e+38f32 / 0.0)' is not a constant expression
-expr.prim.fold-1	4160cd690e266e4d	clang	1	7: redefinition of 'f' ;; 8: binary fold expression has unexpanded parameter packs in both operands
-expr.prim.fold-1	4160cd690e266e4d	gcc	1	7: redefinition of 'template<class ... Args> bool f(Args ...)'
 expr.prim.id.dtor-1	fe2267766e49e9c0	clang	1	9: invalid suffix 'T' on floating constant
 expr.prim.id.dtor-1	fe2267766e49e9c0	gcc	1	9: unable to find numeric literal operator 'operator""T'
 expr.prim.id.general-1	0e04928a85d39220	clang	1	3: expected ';' at end of declaration list

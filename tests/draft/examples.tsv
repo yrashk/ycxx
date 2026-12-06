@@ -144,7 +144,7 @@ expr.prim.lambda.capture-10	expr.prim.lambda.capture	13	source/expressions.tex:3
 expr.prim.lambda.capture-11	expr.prim.lambda.capture	14	source/expressions.tex:3125	run	Place the captures and their variables in block scope and check the draft’s output.
 expr.prim.lambda.capture-12	expr.prim.lambda.capture	16	source/expressions.tex:3167	accept	
 expr.prim.lambda.capture-13	expr.prim.lambda.capture	18	source/expressions.tex:3191	run	Define g and invoke f to observe the copy capture and the move init-capture.
-expr.prim.fold-1	expr.prim.fold	3	source/expressions.tex:3262	reject	
+expr.prim.fold-1	expr.prim.fold	3	source/expressions.tex:3262	reject	Separate the two function templates so the invalid fold is diagnosed at its expression.
 expr.prim.req.general-1	expr.prim.req.general	3	source/expressions.tex:3325	accept	
 expr.prim.req.general-2	expr.prim.req.general	4	source/expressions.tex:3360	reject	
 expr.prim.req.general-3	expr.prim.req.general	5	source/expressions.tex:3394	skip	ill-formed, no diagnostic required: no verdict to test
@@ -348,7 +348,7 @@ dcl.init.ref-1	dcl.init.ref	1	source/declarations.tex:6304	accept
 dcl.init.ref-2	dcl.init.ref	3	source/declarations.tex:6340	reject	
 dcl.init.ref-3	dcl.init.ref	5	source/declarations.tex:6402	accept	
 dcl.init.ref-4	dcl.init.ref	5	source/declarations.tex:6421	reject	
-dcl.init.ref-5	dcl.init.ref	5	source/declarations.tex:6459	reject	
+dcl.init.ref-5	dcl.init.ref	5	source/declarations.tex:6459	reject	Give the independent constant-expression and array-reference snippets their own scopes. GCC diagnoses the mutation inside the function, while Clang and ycxx diagnose the required initializer.
 dcl.init.ref-6	dcl.init.ref	5	source/declarations.tex:6512	reject	
 dcl.init.list-1	dcl.init.list	1	source/declarations.tex:6589	run	Put the expression and return fragments in functions and verify the initialized values.
 dcl.init.list-2	dcl.init.list	3	source/declarations.tex:6637	reject	

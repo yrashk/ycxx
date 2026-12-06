@@ -115,6 +115,7 @@ enum class Diag : std::uint32_t {
   openmp_loop [[=message{Severity::error, "expected an OpenMP int loop with a nonnegative literal start, '<', '<=' or '!=' bound, and unit increment"}]],
   openmp_reduction_num_threads [[=message{Severity::error, "num_threads is not supported yet with an OpenMP reduction"}]],
   openmp_shared_reduction [[=message{Severity::error, "an OpenMP variable cannot be both shared and reduced on the same combined loop"}]],
+  openmp_index_data [[=message{Severity::error, "the OpenMP loop index is private and cannot be shared or reduced"}]],
   openmp_atomic_clause [[=message{Severity::error, "expected atomic read, write, or update and at most one memory-order clause"}]],
   openmp_atomic_assignment [[=message{Severity::error, "expected a scalar assignment for OpenMP atomic read or write"}]],
   openmp_atomic_update [[=message{Severity::error, "expected a supported integral update expression for OpenMP atomic"}]],

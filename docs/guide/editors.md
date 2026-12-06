@@ -49,4 +49,8 @@ The standalone C++20 package provides these for GCC and Clang builds:
 - effect budgets
 - scoped handlers
 
+YCXX shows the values used by a failed capability constraint next to its source expression.
+`Required = 0` means the request is empty. When the report shows both `Granted` and `Required`,
+each requested bit must also appear in the granted mask.
+
 See the [YCXX Policies package](../../packages/ycxx-policies/README.md).
