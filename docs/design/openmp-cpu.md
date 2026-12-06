@@ -439,3 +439,20 @@ consistent. On x86-64, a sequentially consistent fence emits `mfence`. Acquire
 and release orders retain compiler memory ordering and use the ordering the
 CPU already provides.
 [Flush construct](https://www.openmp.org/spec-html/6.1/openmpsu149.html)
+
+## Tied tasks and taskwait
+
+[#2829](https://github.com/yrashk/ycxx/issues/2829) outlines tied `task` bodies using
+the hosted worker calling convention. It copies automatic `int`, `float`, `double`,
+and pointer values in firstprivate storage and retains the addresses of shared
+objects. The runtime owns queued capture storage and snapshots the generating task's
+control variables. An orphaned task outside a parallel team executes synchronously.
+
+At a bare `taskwait`, the team worker may execute tasks descended from its current
+task. The wait finishes when the current task's direct children complete. Team workers at
+a barrier may execute any queued tied task in the binding team. The barrier advances only
+after every worker arrives and all tasks for that team complete. The implicit barrier at
+parallel exit uses the same rule.
+[Task construct](https://www.openmp.org/spec-html/6.1/openmpse121.html) ·
+[Task scheduling](https://www.openmp.org/spec-html/6.1/openmpse133.html) ·
+[Taskwait](https://www.openmp.org/spec-html/6.1/openmpse148.html)

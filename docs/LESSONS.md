@@ -4136,3 +4136,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   acquire-side fence. Check code generation separately for the full x86-64 fence
   because native ordering can otherwise let the publication test pass.
   - Learned on #2828.
+
+- **A taskwait joins direct children and a team barrier drains every bound task.**
+  A completed task can still have descendants. Keep its ancestry available to the tied
+  scheduler until those descendants complete, and retain the parent's task controls
+  independently of the worker that executes a child.
+  - Learned on #2829.
