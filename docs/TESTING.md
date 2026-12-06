@@ -90,9 +90,10 @@ examples are visible in the report. Device execution belongs to the offload lane
 The report lists positive passes, negative rejections, unspecified or runtime-error observations,
 and `_OPENMP`-conditional passes separately. A negative rejection records that a diagnostic
 occurred. The independent named fixtures check the intended diagnostic location and runtime
-behavior. Use the TSV and JSON under `build/test-logs/openmp-arb-*` and
-`build/test-logs/openmp-vv-*` for comparisons. The command
-returns success when it produces the report, including observations of unsupported features.
+behavior. Reports are written under `build/test-logs/openmp-arb-*` and `build/test-logs/openmp-vv-*`.
+Supply `--openmp-baseline /path/to/report.json` to fail if a previously passing ycxx case
+regresses. Baselines use the same suite revision and source digests. Without a baseline the
+command reports the current coverage, including observations of unsupported features.
 
 ### Another target
 

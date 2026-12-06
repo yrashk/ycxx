@@ -195,16 +195,33 @@ def check_reference_compilers(compilers, report, timeout, required):
             compilers[name] = replace(compiler, exe=None, why_missing=reason)
 
 
-def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_oracles):
+def baseline_passes(path, suite, pin, cases):
+    if path is None:
+        return set()
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(data, dict) or data.get('suite') != suite or data.get('upstream_pin') != pin:
+        raise ValueError(f'{path} is from a different OpenMP oracle suite or revision')
+    try:
+        digests = {row['path']: row['sha256'] for row in data['examples']}
+        passed = {row['path'] for row in data['examples'] if row['compilers']['ycxx']['verdict'] == 'pass'}
+    except (KeyError, TypeError) as e:
+        raise ValueError(f'{path} is missing OpenMP example results') from e
+    if digests != {case.path.as_posix(): case.sha256 for case in cases}:
+        raise ValueError(f'{path} has different OpenMP example sources')
+    return passed
+
+
+def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_oracles, baseline):
     root = root.resolve()
     cases = vv_cases(root) if suite == 'vv' else arb_cases(root)
     pin = VV_PIN if suite == 'vv' else ARB_PIN
     flags = ('-I', root / 'ompvv') if suite == 'vv' else ()
     skip_status = VV_SKIP_STATUS if suite == 'vv' else None
+    previous_passes = baseline_passes(baseline, suite, pin, cases)
     if list_only:
         for case in cases:
             ui.line(f'{case.path}\t{case.language}\t{case.operation}\t{case.expected}\t{case.deferred}')
-        return
+        return False
     mode = 'cold' if os.environ.get('YCXX_NO_DAEMON') else 'resident'
     logs = repo / 'build' / 'test-logs'
     logs.mkdir(parents=True, exist_ok=True)
@@ -225,7 +242,9 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
                          'operation': case.operation, 'expected': case.expected, 'version': case.version,
                          'environment': case.env, 'openmp_version_guard': case.version_guard, 'compilers': results})
             ui.status(f'  {index}/{len(cases)} {case.path}')
-    data = {'suite': suite, 'upstream_pin': pin, 'ycxx_mode': mode,
+    regressed = sorted(row['path'] for row in rows
+                       if row['path'] in previous_passes and row['compilers']['ycxx']['verdict'] != 'pass')
+    data = {'suite': suite, 'upstream_pin': pin, 'ycxx_mode': mode, 'regressions': regressed,
             'compilers': {name: compiler.version for name, compiler in compilers.items()}, 'examples': rows}
     (report / 'report.json').write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
     with (report / 'report.tsv').open('w', encoding='utf-8') as table:
@@ -238,3 +257,6 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
         totals = Counter(row['compilers'][name]['verdict'] for row in rows)
         ui.info(name, ', '.join(f'{count} {outcome}' for outcome, count in sorted(totals.items())))
     ui.info('report', str(report / 'report.tsv'))
+    for path in regressed:
+        ui.fail('OpenMP regression', path)
+    return bool(regressed)

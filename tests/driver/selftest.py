@@ -28,6 +28,18 @@ class OpenMpExternalOracles(unittest.TestCase):
         self.assertEqual(openmp_oracles.verdict(-11, 'ct-error', 'compile'), 'process-error')
         self.assertEqual(openmp_oracles.verdict(None, 'success', 'run'), 'timeout')
 
+    def test_baseline_only_counts_unconditional_passes_from_the_same_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / 'baseline.json'
+            cases = [openmp_oracles.Example(Path(name), 'hash', 'C++', 'run', 'success', '6.1', (), False)
+                     for name in ('first.cpp', 'conditional.cpp')]
+            rows = [{'path': name, 'sha256': 'hash', 'compilers': {'ycxx': {'verdict': outcome}}}
+                    for name, outcome in (('first.cpp', 'pass'), ('conditional.cpp', 'conditional-pass'))]
+            baseline.write_text(json.dumps({'suite': 'arb', 'upstream_pin': 'pin', 'examples': rows}))
+            self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases), {'first.cpp'})
+            with self.assertRaisesRegex(ValueError, 'different OpenMP example sources'):
+                openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases[:1])
+
     def test_unspecified_example_preserves_source_bytes_and_records_build_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
