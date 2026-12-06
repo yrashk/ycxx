@@ -1703,6 +1703,54 @@ assertion = '''assert broken.returncode in guard_traps, broken'''
 surfaces = ["terminal"]
 
 [[route]]
+name = "sema.template.named_class_constraint"
+anchors = ["src/sema/actions_lookup.cpp:727:46 catalog-use"]
+
+[[route.verification]]
+commit = "eedfde8be6686996660921f692d4cb7e3336a024"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''assert 'this specialization supplies Limit = 0' in report and '[temp.constr]' in report, report''',
+    '''assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "a233ec68589e9f5e53e8604e3699d61c1210fc8f"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):''',
+    '''assert origin['outcome'] == outcome and origin['errors'] == final['diagnostics'] == report, (origin, final, report)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "53be666dbbb501ee0bb19041685cc19942566d5a"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''assert binding['location'] == {'uri': source.as_uri(), 'range': diagnostic['range']}, diagnostic''',
+    '''        editor_constraint(2, 1, 2)''',
+    ''''end': {'line': header_shift, 'character': column + len(constraint)},''',
+]
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "36db40f5f0aabe3b27b9f49626569010e5669e45"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    ''''TuFront' in rows''',
+    '''and any('8 | template<class Tag, unsigned long long Maximum> requires (Maximum > 0)' == rows[i]''',
+    '''and any('this specialization supplies Maximum = 0' in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and rejected_budget_visible(out), timeout=15)''',
+    '''and note in ' '.join(rows)''',
+    '''and budget_marker == rows[i + 1]''',
+    '''and constraint_marker == rows[i + 1]''',
+    """note = 'runtime.hpp:8:59: note: this constraint evaluated to false'""",
+]
+surfaces = ["interactive"]
+
+[[route]]
 name = "pp.macro_arity.nested_argument_recovery"
 anchors = ["src/pp/unit.cppm:721:31 catalog-use"]
 
