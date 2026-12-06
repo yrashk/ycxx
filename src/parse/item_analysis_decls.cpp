@@ -604,6 +604,19 @@ auto ItemAnalysis::declaration() -> void {
   }
   ps_.set_linkage(lang);
   if (it_->explicit_instantiation) return explicit_instantiation();
+  // glibc uses these fallback declarations when __GNUC__ names an older dialect.
+  // The reserved names already denote the extended types in the modes that tokenize them.
+  if (s_.world().target.operating_system == ast::OperatingSystem::linux_ && ps_.is(Tk::kw_typedef)) {
+    const Tk type = ps_.kind(1);
+    const Tk name = ps_.kind(2);
+    const bool legacy_float32 = type == Tk::kw_float && name == Tk::kw__Float32;
+    const bool legacy_float64 = type == Tk::kw_double && name == Tk::kw__Float64;
+    if ((legacy_float32 || legacy_float64) && ps_.kind(3) == Tk::semi) {
+      ps_.skip_to_semi();
+      ps_.bump();
+      return;
+    }
+  }
   // `template<>`: an explicit specialization ([temp.expl.spec]) of a template or its member.
   if (ps_.is(Tk::kw_template) && ps_.kind(1) == Tk::less && ps_.kind(2) == Tk::greater) {
     if (ps_.kind(3) == Tk::kw_template) {

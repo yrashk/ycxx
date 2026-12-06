@@ -51,6 +51,11 @@ enum class CallTriviality : u8 { itanium, apple, gcc };
 
 enum class Compatibility : u8 { spec, gcc, clang };
 
+// Clang 23 does not offer the optional binary32 and binary64 extended types.
+constexpr bool supports_extended_float(Builtin b, Compatibility mode) {
+  return mode != Compatibility::clang && (b == Builtin::float32 || b == Builtin::float64);
+}
+
 enum class Architecture : u8 { aarch64, x86_64 };
 enum class OperatingSystem : u8 { darwin, linux_ };
 enum class ObjectFormat : u8 { macho, elf };
