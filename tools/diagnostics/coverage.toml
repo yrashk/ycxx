@@ -640,22 +640,28 @@ assertion = '''assert "'publish' has type 'Payload (int)'" in signature, signatu
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "94f7b0c64a9caa1ef8d13e311a354a60b2698e76"
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertion = '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)'''
 surfaces = ["json"]
 
 [[route.verification]]
-commit = "94f7b0c64a9caa1ef8d13e311a354a60b2698e76"
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertion = '''assert case.cause in message and case.note in message and f'help: {case.repair}' in message, diagnostic'''
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "94f7b0c64a9caa1ef8d13e311a354a60b2698e76"
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertion = '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())'''
 surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = ''''policy.effect_signature', (5, 3, 1),'''
+surfaces = ["json", "lsp", "interactive"]
 
 [[route]]
 name = "policy.variant_owners.cv_qualified"
@@ -668,22 +674,28 @@ assertion = '''assert "note: alternative 'const Receipt' is cv-qualified" in qua
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "94f7b0c64a9caa1ef8d13e311a354a60b2698e76"
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertion = '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)'''
 surfaces = ["json"]
 
 [[route.verification]]
-commit = "94f7b0c64a9caa1ef8d13e311a354a60b2698e76"
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertion = '''assert case.cause in message and case.note in message and f'help: {case.repair}' in message, diagnostic'''
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "94f7b0c64a9caa1ef8d13e311a354a60b2698e76"
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertion = '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())'''
 surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = ''''policy.variant_owners', (7, 1, 5),'''
+surfaces = ["json", "lsp", "interactive"]
 
 [[route]]
 name = "policy.effect_bound_conflict.other_differences_omitted"
@@ -696,22 +708,28 @@ assertion = '''assert "allows no uses for effect 'file::Read' (2 other effect di
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "94f7b0c64a9caa1ef8d13e311a354a60b2698e76"
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertion = '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)'''
 surfaces = ["json"]
 
 [[route.verification]]
-commit = "94f7b0c64a9caa1ef8d13e311a354a60b2698e76"
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertion = '''assert case.cause in message and case.note in message and f'help: {case.repair}' in message, diagnostic'''
 surfaces = ["lsp"]
 
 [[route.verification]]
-commit = "94f7b0c64a9caa1ef8d13e311a354a60b2698e76"
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertion = '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())'''
 surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertion = ''''policy.effect_bound_conflict', (11, 3, 1),'''
+surfaces = ["json", "lsp", "interactive"]
 
 [[route]]
 name = "policy.link.missing_coverage"
