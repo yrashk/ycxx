@@ -553,10 +553,34 @@ anchors = ["src/project_build/plan.cppm:623:5 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
-commit = "6cb70420ea01e7204138e9e75744c507c64f3523"
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''"invalid expansion for 'wire': duplicate field 'outputs'", 'first assignment of this field''''
 surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)'''
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert report == event['errors'], (report, event)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "project.rule.generated.wrong_public_target"
@@ -564,10 +588,34 @@ anchors = ["src/project_build/plan.cppm:627:5 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
-commit = "6cb70420ea01e7204138e9e75744c507c64f3523"
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''"rule must emit a declaration named 'wire'", 'first declaration in the generated definition''''
 surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)'''
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert report == event['errors'], (report, event)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "project.rule.generated.absent_public_target"
@@ -575,10 +623,34 @@ anchors = ["src/project_build/plan.cppm:627:5 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
-commit = "6cb70420ea01e7204138e9e75744c507c64f3523"
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''"rule must emit a declaration named 'wire'", None'''
 surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)'''
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert report == event['errors'], (report, event)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "project.rule.generated.unsupported_primitive"
@@ -586,10 +658,34 @@ anchors = ["src/project_build/plan.cppm:637:7 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
-commit = "6cb70420ea01e7204138e9e75744c507c64f3523"
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''"rule emitted unsupported primitive 'wrong.primitive'", 'the unsupported generated declaration is here''''
 surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)'''
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert report == event['errors'], (report, event)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "project.rule.generated.nested_plugin_import"
@@ -597,10 +693,34 @@ anchors = ["src/project_build/plan.cppm:624:33 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
-commit = "6cb70420ea01e7204138e9e75744c507c64f3523"
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = ''''rule expansions cannot import plugins', 'this import appears in the generated definition''''
 surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)'''
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert report == event['errors'], (report, event)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "project.rule.generated.private_target_without_public_action"
@@ -608,10 +728,34 @@ anchors = ["src/project_build/plan.cppm:629:5 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
-commit = "6cb70420ea01e7204138e9e75744c507c64f3523"
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = ''''only an action.generate expansion can have private declarations', 'the generated public declaration is here''''
 surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)'''
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert report == event['errors'], (report, event)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "project.rule.generated.invalid_private_name"
@@ -619,10 +763,34 @@ anchors = ["src/project_build/plan.cppm:644:9 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
-commit = "6cb70420ea01e7204138e9e75744c507c64f3523"
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = ''''private rule declarations must be action.generate with local names', 'the invalid private declaration is here''''
 surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)'''
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert report == event['errors'], (report, event)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "project.rule.generated.private_name_collision"
@@ -630,10 +798,34 @@ anchors = ["src/project_build/plan.cppm:1026:9 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
-commit = "6cb70420ea01e7204138e9e75744c507c64f3523"
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''"private action 'wire/private' conflicts with a workspace declaration", 'the conflicting generated declaration is here''''
 surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)'''
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert report == event['errors'], (report, event)'''
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "project.rule.generated.cached_parse_rejection"
@@ -641,7 +833,7 @@ anchors = ["src/project_build/plan.cppm:623:5 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
-commit = "6cb70420ea01e7204138e9e75744c507c64f3523"
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''assert cached['diagnostics'] == summary['diagnostics'], (cached, summary)'''
 surfaces = ["json"]
@@ -652,16 +844,28 @@ anchors = ["src/project_build/plan.cppm:623:5 build-manifest", "src/project_buil
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol.", interactive = "The inspection command renders text or JSON directly." }
 
 [[route.verification]]
-commit = "6cb70420ea01e7204138e9e75744c507c64f3523"
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown'''
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "6cb70420ea01e7204138e9e75744c507c64f3523"
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown'''
 surfaces = ["json"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''for command in (['build', 'app'], ['show', 'app']):'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
+regression = "tests/daemon/project_rule_package.py"
+assertion = '''assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output'''
+surfaces = ["terminal"]
 
 [[route]]
 name = "project.rule.generated.watch_parse_rejection"
@@ -669,7 +873,7 @@ anchors = ["src/project_build/plan.cppm:623:5 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
-commit = "6cb70420ea01e7204138e9e75744c507c64f3523"
+commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''assert failed['diagnostics'] == cached['diagnostics'] and str(settings) in paths, (failed, paths)'''
 surfaces = ["json"]
