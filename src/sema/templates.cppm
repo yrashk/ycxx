@@ -72,7 +72,7 @@ struct TemplateArgumentFailure {
   Reason reason;
   std::size_t argument;
   std::size_t parameter;
-  QualType target{};
+  std::optional<QualType> target = std::nullopt;
 };
 
 class Templates {
@@ -2354,7 +2354,7 @@ public:
       return defer_values && a.kind == TemplateArgKind::value && a.value == ConstId::none;
     };
     auto reject = [&](Reason reason, std::size_t argument, std::size_t parameter,
-                      QualType target = {}) -> std::optional<TemplateArg> {
+                      std::optional<QualType> target = std::nullopt) -> std::optional<TemplateArg> {
       if (failure) *failure = TemplateArgumentFailure{reason, argument, parameter, target};
       return std::nullopt;
     };

@@ -952,7 +952,7 @@ void Sema::report_template_argument_failure(NameId name, EntityId entity,
     case Reason::template_head: emit(Diag::template_argument_head, name, argument); return;
     case Reason::value: emit(Diag::template_argument_value, name, argument, parameter); return;
     case Reason::conversion:
-      emit(Diag::template_argument_conversion, name, argument, args[rejected.argument].type, rejected.target);
+      emit(Diag::template_argument_conversion, name, argument, args[rejected.argument].type, *rejected.target);
       return;
   }
 }
