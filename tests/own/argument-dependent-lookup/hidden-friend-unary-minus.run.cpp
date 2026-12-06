@@ -1,3 +1,8 @@
+// CHECKS: numbers-result value-result member-result nonmember-result builtin-result
+// CHECKS: derived-value-result private-base-result derived-result related-bases-same
+// CHECKS: related-bases-related member-beats-ancestor-use rvalue-base-order-result-51
+// CHECKS: rvalue-base-order-result-53 nonviable-template-use
+#include "../coverage-checks.h"
 namespace numbers {
 struct Value {
     int value;
@@ -90,7 +95,9 @@ constexpr int use() {
 
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<14>;
+
+static int exercise(Coverage& checks) {
     numbers::Value value{42};
     member_competition::MemberWins member;
     member_competition::FriendWins nonmember;
@@ -99,10 +106,26 @@ int main() {
     related_bases::SameTarget same_target;
     related_bases::RelatedTarget related_target;
     int builtin = 7;
-    return -numbers::Value{42} == -42 && -value == 43 &&
-           -member == 11 && -nonmember == 14 && -builtin == -7 &&
-           -derived_value == 21 && -private_base == 24 && -derived::Rvalue{} == 25 &&
-           related_bases::same(same_target) == 31 && related_bases::related(related_target) == 31 &&
-           member_beats_ancestor::use() == 41 && -rvalue_base_order::Related{} == 51 &&
-           -rvalue_base_order::Unrelated{} == 53 && nonviable_template::use() == 61 ? 0 : 1;
+    checks.check("numbers-result", bool(-numbers::Value{42} == -42));
+    checks.check("value-result", bool(-value == 43));
+    checks.check("member-result", bool(-member == 11));
+    checks.check("nonmember-result", bool(-nonmember == 14));
+    checks.check("builtin-result", bool(-builtin == -7));
+    checks.check("derived-value-result", bool(-derived_value == 21));
+    checks.check("private-base-result", bool(-private_base == 24));
+    checks.check("derived-result", bool(-derived::Rvalue{} == 25));
+    checks.check("related-bases-same", bool(related_bases::same(same_target) == 31));
+    checks.check("related-bases-related", bool(related_bases::related(related_target) == 31));
+    checks.check("member-beats-ancestor-use", bool(member_beats_ancestor::use() == 41));
+    checks.check("rvalue-base-order-result-51", bool(-rvalue_base_order::Related{} == 51));
+    checks.check("rvalue-base-order-result-53", bool(-rvalue_base_order::Unrelated{} == 53));
+    checks.check("nonviable-template-use", bool(nonviable_template::use() == 61));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

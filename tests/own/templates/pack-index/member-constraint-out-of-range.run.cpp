@@ -1,3 +1,5 @@
+// CHECKS: one-k values-f
+#include "../../coverage-checks.h"
 // #2106 [temp.inst]/17, [temp.constr.atomic]/3: a class template specialization keeps its
 // members' requires-clauses unsubstituted. A pack index past the bound pack in one is a
 // substitution failure when the member's satisfaction is checked, not an error of the class, and
@@ -42,11 +44,20 @@ template <class... T> struct Tuple {
 static_assert(__is_nothrow_destructible(Tuple<int>));
 static_assert(__is_trivially_destructible(Tuple<int>));
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Types<int> one;
   Types<int, long> two;
   Values<1, 2> values;
-  if (one.k(1) != 4 || two.f(1) != 1 || two.g(1) != 2 || two.h(1) != 3 || two.m() != 5) return 1;
-  if (values.f(1) != 6) return 2;
+  checks.fail_if("one-k", (one.k(1) != 4 || two.f(1) != 1 || two.g(1) != 2 || two.h(1) != 3 || two.m() != 5) ? true : false);
+  checks.fail_if("values-f", (values.f(1) != 6) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

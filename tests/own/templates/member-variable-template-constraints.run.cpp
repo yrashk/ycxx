@@ -1,3 +1,5 @@
+// CHECKS: s-assign s-append t-assign-nonnull str
+#include "../coverage-checks.h"
 // #340: private static data member templates of a class template as libycxx's basic_string has
 // them (`__sv_like`, `__char_ptr_iter`): named in the requires-clauses of member function
 // templates, which choose overloads by them, and in `if constexpr` in their bodies. Each
@@ -26,14 +28,25 @@ public:
   }
   static constexpr bool narrow = char_ptr<char*>;
 };
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   Str<char> s;
   View<char> v{nullptr};
-  if (s.assign(v) != 1 || s.assign(3) != 2) return 1;
+  checks.fail_if("s-assign", (s.assign(v) != 1 || s.assign(3) != 2) ? true : false);
   char c[2] = {};
   int w[2] = {};
-  if (s.append(c, c + 1) != 10 || s.append(w, w + 1) != 20) return 2;
+  checks.fail_if("s-append", (s.append(c, c + 1) != 10 || s.append(w, w + 1) != 20) ? true : false);
   Str<wchar_t> t;
-  if (t.assign(View<wchar_t>{nullptr}) != 1 || t.assign(v) != 2 || t.append(c, c) != 20) return 3;
-  return Str<char>::narrow && !Str<int>::narrow ? 0 : 4;
+  checks.fail_if("t-assign-nonnull", (t.assign(View<wchar_t>{nullptr}) != 1 || t.assign(v) != 2 || t.append(c, c) != 20) ? true : false);
+  const int final_status = Str<char>::narrow && !Str<int>::narrow ? 0 : 4;
+  checks.check("str", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

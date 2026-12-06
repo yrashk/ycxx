@@ -1,3 +1,8 @@
+// CHECKS: diamond-construction diamond-subobjects diamond-base-conversions diamond-destruction
+// CHECKS: repeated-base-construction repeated-base-subobjects repeated-base-conversions
+// CHECKS: repeated-base-destruction implicit-construction implicit-copy shared-virtual-base
+// CHECKS: implicit-destruction default-virtual-base-construction default-virtual-base-destruction
+#include "../coverage-checks.h"
 // #1780 [class.base.init]/7, /13, [class.dtor]/13, [class.mi]: in a diamond and deeper
 // hierarchies, the most derived class constructs and destroys each virtual base once, with its
 // own mem-initializer; the bases between use their base-object constructors and destructors with
@@ -56,46 +61,57 @@ struct G : F, C {
 
 template <class... T> int expect(T... want) {
   const int w[] = {want...};
-  if (int(sizeof...(want)) != n) return 1;
-  for (int i = 0; i < n; ++i)
-    if (trace[i] != w[i]) return 1;
+  const int count = n;
   n = 0;
+  if (int(sizeof...(want)) != count) return 1;
+  for (int i = 0; i < count; ++i)
+    if (trace[i] != w[i]) return 1;
   return 0;
 }
 
 int through(A& a, V& v, C& c) { return a.a * 10000 + (v.v - a.a) * 100 + c.c; }
 
-int main() {
+using Coverage = ycxx_test::Checks<14>;
+
+static int exercise(Coverage& checks) {
   int r = 0;
   {
     D d;
-    if (expect(11, 30, 50, 70, 71, 90)) r |= 1;
-    if (d.a != 1 || d.v != 31 || d.b != 131 || d.c != 101 || d.d != 232 || d.x != 4) r |= 2;
-    if (through(d, d, d) != 13101) r |= 4;
+    if (checks.fail_if("diamond-construction", expect(11, 30, 50, 70, 71, 90) != 0)) r |= 1;
+    if (checks.fail_if("diamond-subobjects", d.a != 1 || d.v != 31 || d.b != 131 || d.c != 101 || d.d != 232 || d.x != 4)) r |= 2;
+    if (checks.fail_if("diamond-base-conversions", through(d, d, d) != 13101)) r |= 4;
   }
-  if (expect(95, 181, 60, 40, 21)) r |= 8;
+  if (checks.fail_if("diamond-destruction", expect(95, 181, 60, 40, 21) != 0)) r |= 8;
   {
     E e;
-    if (expect(17, 30, 70, 50, 70, 71, 90, 99)) r |= 16;
+    if (checks.fail_if("repeated-base-construction", expect(17, 30, 70, 50, 70, 71, 90, 99) != 0)) r |= 16;
     D& second = e;
-    if (second.c != 107 || second.b != 737 || e.e != 845 || e.a != 7) r |= 32;
-    if (through(e, e, second) != 73107) r |= 64;
+    if (checks.fail_if("repeated-base-subobjects", second.c != 107 || second.b != 737 || e.e != 845 || e.a != 7)) r |= 32;
+    if (checks.fail_if("repeated-base-conversions", through(e, e, second) != 73107)) r |= 64;
   }
-  if (expect(95, 187, 60, 87, 40, 27)) r |= 128;
+  if (checks.fail_if("repeated-base-destruction", expect(95, 187, 60, 87, 40, 27) != 0)) r |= 128;
   {
     G g;
-    if (expect(11, 70) || g.a != 1 || g.f != 6 || g.c != 1 || g.g != 8) r |= 256;
+    if (checks.fail_if("implicit-construction", expect(11, 70) || g.a != 1 || g.f != 6 || g.c != 1 || g.g != 8)) r |= 256;
     G h = g;
-    if (expect(9) || h.a != 2 || h.f != 6 || h.c != 1 || h.g != 8) r |= 512;
+    if (checks.fail_if("implicit-copy", expect(9) || h.a != 2 || h.f != 6 || h.c != 1 || h.g != 8)) r |= 512;
     A& a = h;
     C& c = h;
-    if (a.a != 2 || c.a != 2 || c.c != 1) r |= 1024;
+    if (checks.fail_if("shared-virtual-base", a.a != 2 || c.a != 2 || c.c != 1)) r |= 1024;
   }
-  if (expect(81, 22, 81, 21)) r |= 2048;
+  if (checks.fail_if("implicit-destruction", expect(81, 22, 81, 21) != 0)) r |= 2048;
   {
     B b;
-    if (expect(12, 30, 50) || b.b != 232 || b.v != 32) r |= 4096;
+    // As the most derived object, B default-initializes A. V's initializer for A is ignored.
+    if (checks.fail_if("default-virtual-base-construction", expect(11, 30, 50) || b.b != 131 || b.v != 31)) r |= 4096;
   }
-  if (expect(60, 40, 22)) r |= 8192;
+  if (checks.fail_if("default-virtual-base-destruction", expect(60, 40, 21) != 0)) r |= 8192;
   return r;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return (status || !checks.passed()) ? 1 : 0;
 }

@@ -1,3 +1,5 @@
+// CHECKS: id-1 id-2 id-12 id-21
+#include "../../coverage-checks.h"
 // #1153 [class.virtual]: a class template whose bases are polymorphic: an ordinary class, a
 // dependent specialization, and a template parameter. A member overrides without `virtual`.
 // EXIT: 0
@@ -31,16 +33,27 @@ template <class Base> struct Mixin : Base {
 int id(Root& r) { return r.id(); }
 int size(Root& r) { return r.size(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   h<char> x;
   f& base = x;
   (void)base;
   Sized<short> s;
-  if (id(s) != 1 || size(s) != 2 || s.value != 0) return 1;
+  checks.fail_if("id-1", (id(s) != 1 || size(s) != 2 || s.value != 0) ? true : false);
   Twice<int> t;
-  if (id(t) != 2 || size(t) != 8) return 2;
+  checks.fail_if("id-2", (id(t) != 2 || size(t) != 8) ? true : false);
   Mixin<Twice<char>> m;
-  if (id(m) != 12 || size(m) != 2 || m.extra() != 14) return 3;
+  checks.fail_if("id-12", (id(m) != 12 || size(m) != 2 || m.extra() != 14) ? true : false);
   Mixin<Mixin<Sized<int>>> mm;
-  return id(mm) == 21 && mm.extra() == 25 ? 0 : 4;
+  const int final_status = id(mm) == 21 && mm.extra() == 25 ? 0 : 4;
+  checks.check("id-21", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

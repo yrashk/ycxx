@@ -1,3 +1,5 @@
+// CHECKS: p-twice q-twice t-twice sv-twice s-size sc-empty counter l-empty
+#include "../coverage-checks.h"
 // #1280: the class-name is declared at the end of the class-head-name ([basic.scope.pdecl]/7),
 // so the base-clause names the class being defined, an incomplete class there
 // ([class.derived.general]/2). Its base is instantiated with that incomplete argument
@@ -49,25 +51,34 @@ template <class D> int Counter<D>::n = 0;
 struct A : Counter<A> {};
 struct B : Counter<B> {};
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   Plain p; n::InNamespace q; Outer::Member m; Tmpl<int> t; PublicTmpl<long> u;
-  if (p.twice() != 42 || &p.self() != &p) return 1;
-  if (q.twice() != 2 || m.twice() != 6) return 2;
-  if (t.twice() != 10 || u.twice() != 14) return 3;
+  checks.fail_if("p-twice", (p.twice() != 42 || &p.self() != &p) ? true : false);
+  checks.fail_if("q-twice", (q.twice() != 2 || m.twice() != 6) ? true : false);
+  checks.fail_if("t-twice", (t.twice() != 10 || u.twice() != 14) ? true : false);
   Several<int> sv;
-  if (sv.twice() != 8 || sv.o != 1) return 8;
+  checks.fail_if("sv-twice", (sv.twice() != 8 || sv.o != 1) ? true : false);
   int a[4] = {1, 2, 3, 4};
   Subrange<int*> s(a, a + 4);
-  if (s.size() != 4 || s.empty()) return 4;
+  checks.fail_if("s-size", (s.size() != 4 || s.empty()) ? true : false);
   Spec<char*> sc; Spec<int> si;
-  if (!sc.empty() || !si.empty()) return 5;
+  checks.fail_if("sc-empty", (!sc.empty() || !si.empty()) ? true : false);
   A a1, a2; B b1;
-  if (Counter<A>::n != 2 || Counter<B>::n != 1) return 6;
+  checks.fail_if("counter", (Counter<A>::n != 2 || Counter<B>::n != 1) ? true : false);
   struct Local : ViewInterface<Local> {
     int* begin() const { return nullptr; }
     int* end() const { return nullptr; }
   };
   Local l;
-  if (!l.empty()) return 7;
+  checks.fail_if("l-empty", (!l.empty()) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

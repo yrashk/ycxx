@@ -1,3 +1,5 @@
+// CHECKS: detail-access-3 lib-gate lib-cell lib-peer detail-tag-read detail-access-6
+#include "../coverage-checks.h"
 // [temp.friend]/1, [class.friend]/2-3, [dcl.type.elab]/4: the forms of class friends libycxx's
 // headers use. A qualified friend class template; one with a constrained head; a class template
 // befriending its own template ([temp.local]/1); and a class template's friend classes, a
@@ -75,13 +77,22 @@ struct Tag {
 };
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
     lib::Store s;
-    if (detail::Access<char>::read(s) != 3) return 1;
-    if (lib::Gate<int>::open(s) != 3) return 2;
-    if (lib::Cell<int>(0).from(lib::Cell<long>(9)) != 9) return 3;
-    if (lib::Peer<int>::get(lib::Box<int>(4)) != 4) return 4;
-    if (detail::Tag::read(lib::Box<long>(5)) != 5) return 5;
-    if (detail::Access<short>::box(lib::Box<short>(6)) != 6) return 6;
+    checks.fail_if("detail-access-3", (detail::Access<char>::read(s) != 3) ? true : false);
+    checks.fail_if("lib-gate", (lib::Gate<int>::open(s) != 3) ? true : false);
+    checks.fail_if("lib-cell", (lib::Cell<int>(0).from(lib::Cell<long>(9)) != 9) ? true : false);
+    checks.fail_if("lib-peer", (lib::Peer<int>::get(lib::Box<int>(4)) != 4) ? true : false);
+    checks.fail_if("detail-tag-read", (detail::Tag::read(lib::Box<long>(5)) != 5) ? true : false);
+    checks.fail_if("detail-access-6", (detail::Access<short>::box(lib::Box<short>(6)) != 6) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

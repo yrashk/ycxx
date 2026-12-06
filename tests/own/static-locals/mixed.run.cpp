@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: initialization-order*2 main-completion reverse-destruction-order*2
 // ι (#291): static block variables in functions of two objects, one compiled by the compiler
 // under test and one by Clang (mixed-peer.cpp), each calling the other's: every static is
 // initialized once, on first use, and keeps its state ([stmt.dcl]/3; the guard protocol of

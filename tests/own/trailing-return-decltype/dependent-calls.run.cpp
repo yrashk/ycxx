@@ -1,3 +1,5 @@
+// CHECKS: by-name adl-code-of lib-code member x-value pick
+#include "../coverage-checks.h"
 // #1884 [dcl.fct]/2, [dcl.type.decltype], [temp.deduct.general]/7, [temp.dep.candidate]
 // A function template's trailing return type names a dependent call or operator. Each
 // specialization reads it again with its arguments.
@@ -50,14 +52,23 @@ auto pick(T t) -> decltype(f(t)) { return 1; }
 template <class T>
 auto pick(T t) -> decltype(k(t)) { return 2; }
 
-int main() {
-  if (by_name("ab") != 2) return 1;
-  if (adl::code_of(lib::errc::bad).value != 7) return 2;
-  if (lib::code(lib::errc::bad, 0).value != 7) return 3;
-  if (member(S{}) != 4) return 4;
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("by-name", (by_name("ab") != 2) ? true : false);
+  checks.fail_if("adl-code-of", (adl::code_of(lib::errc::bad).value != 7) ? true : false);
+  checks.fail_if("lib-code", (lib::code(lib::errc::bad, 0).value != 7) ? true : false);
+  checks.fail_if("member", (member(S{}) != 4) ? true : false);
   int x = 5;
   deref(&x) = 6;
-  if (x != 6) return 5;
-  if (pick(A{}) != 1 || pick(B{}) != 2) return 6;
+  checks.fail_if("x-value", (x != 6) ? true : false);
+  checks.fail_if("pick", (pick(A{}) != 1 || pick(B{}) != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,6 @@
+// CHECKS: valued-slot-key summed-slot-total empty-slot-key scalar-slot made-slot-total pair-first
+// CHECKS: nested-first-key listed-slot-value
+#include "../../coverage-checks.h"
 // [temp.inst]/3, [class.mem.general]: a specialization's default member initializer of class
 // type is instantiated where an initialization uses it (#118).
 struct KV { int key; int value; };
@@ -14,22 +17,31 @@ template <class T> struct Pair {
   KV second{5, 6};
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   Valued<KV> valued;
-  if (valued.slot.key != 1 || valued.slot.value != 2) return 1;
+  checks.fail_if("valued-slot-key", (valued.slot.key != 1 || valued.slot.value != 2) ? true : false);
   Valued<Sum> summed;
-  if (summed.slot.total != 3) return 2;
+  checks.fail_if("summed-slot-total", (summed.slot.total != 3) ? true : false);
   Empty<KV> empty;
-  if (empty.slot.key != 0 || empty.slot.value != 0) return 3;
+  checks.fail_if("empty-slot-key", (empty.slot.key != 0 || empty.slot.value != 0) ? true : false);
   Empty<int> scalar;  // a scalar default keeps its constant value
-  if (scalar.slot != 0) return 4;
+  checks.fail_if("scalar-slot", (scalar.slot != 0) ? true : false);
   Made<Sum> made;
-  if (made.slot.total != 7) return 5;
+  checks.fail_if("made-slot-total", (made.slot.total != 7) ? true : false);
   Pair<int> pair{1};
-  if (pair.first != 1 || pair.second.key != 5 || pair.second.value != 6) return 6;
+  checks.fail_if("pair-first", (pair.first != 1 || pair.second.key != 5 || pair.second.value != 6) ? true : false);
   Pair<KV> nested;
-  if (nested.first.key != 0 || nested.second.value != 6) return 7;
+  checks.fail_if("nested-first-key", (nested.first.key != 0 || nested.second.value != 6) ? true : false);
   Valued<KV> listed{};
-  if (listed.slot.value != 2) return 8;
+  checks.fail_if("listed-slot-value", (listed.slot.value != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

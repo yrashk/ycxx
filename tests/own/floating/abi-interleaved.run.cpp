@@ -1,3 +1,5 @@
+// CHECKS: r-value peer-trunc p-value
+#include "../coverage-checks.h"
 // [expr.call], [dcl.fct]: integer and floating arguments interleaved, more than eight of each, so
 // each kind fills its own registers (x0-x7, v0-v7) and then the stack, across objects in both
 // directions; and a float, an int and a double result.
@@ -20,12 +22,23 @@ double main_inter(int i1, double d1, long i2, float d2, int i3, double d3, char 
 }
 int main_trunc(double d, int i, float f) { return d * i + f; }
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   // ints all 1 except i10 = 2 (65); floats all 0.5 except d10 = 1 (32.5).
   double r = peer_inter(1, 0.5, 1, 0.5f, 1, 0.5, 1, 0.5, 1, 0.5f, 1, 0.5, 1, 0.5, 1, 0.5, 1, 0.5,
                         2, 1.0f);
-  if (r != 65032.5) return 1;
-  if (peer_trunc(2.5, 3, 0.75f) != 8) return 2;
+  checks.fail_if("r-value", (r != 65032.5) ? true : false);
+  checks.fail_if("peer-trunc", (peer_trunc(2.5, 3, 0.75f) != 8) ? true : false);
   int p = peer_calls_main();
-  return p == 0 ? 0 : 10 + p;
+  const int final_status = p == 0 ? 0 : 10 + p;
+  checks.check("p-value", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

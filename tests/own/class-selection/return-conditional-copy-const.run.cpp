@@ -1,3 +1,5 @@
+// CHECKS: a-payload b-payload c-payload d-payload e-payload f-payload g-payload
+#include "../coverage-checks.h"
 // #1876 [expr.cond]/4.3.1, [stmt.return]/2, [class.copy.ctor]/1
 // A const class lvalue and a class prvalue: the lvalue is copied into a `const T` prvalue.
 template <class A, class B>
@@ -39,22 +41,31 @@ struct Args {
 
 Counted either(bool b, const Counted& c) noexcept { return b ? make_const(7) : c; }
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   Counted a = shifted<10>(kept, 0);
-  if (a.payload != 5 || copies != 1) return 1;
+  checks.fail_if("a-payload", (a.payload != 5 || copies != 1) ? true : false);
   Counted b = shifted<10>(kept, 2);
-  if (b.payload != 25 || copies != 1) return 2;
+  checks.fail_if("b-payload", (b.payload != 25 || copies != 1) ? true : false);
   const Counted arr[] = {Counted{3}, Counted{4}};
   Args args{2, arr};
   Counted c = args.get(1);
-  if (c.payload != 4 || copies != 2) return 3;
+  checks.fail_if("c-payload", (c.payload != 4 || copies != 2) ? true : false);
   Counted d = args.get(2);
-  if (d.payload != -1 || copies != 2) return 4;
+  checks.fail_if("d-payload", (d.payload != -1 || copies != 2) ? true : false);
   Counted e = either(false, plain);
-  if (e.payload != 6 || copies != 3) return 5;
+  checks.fail_if("e-payload", (e.payload != 6 || copies != 3) ? true : false);
   Counted f = either(true, plain);
-  if (f.payload != 7 || copies != 3) return 6;
+  checks.fail_if("f-payload", (f.payload != 7 || copies != 3) ? true : false);
   Counted g = flag ? kept : Counted{8};
-  if (g.payload != 8 || copies != 3) return 7;
+  checks.fail_if("g-payload", (g.payload != 8 || copies != 3) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

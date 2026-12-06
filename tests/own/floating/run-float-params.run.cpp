@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: float-parameter-rounding double-parameter-passing mixed-integer-and-float-parameters
 // [expr.call], [dcl.fct], [conv.fpprom]: with a prototype, a float argument is passed as float
 // (not promoted) and a float result returned as float; float arguments convert to double and
 // long double parameters, and an int argument to a float parameter.

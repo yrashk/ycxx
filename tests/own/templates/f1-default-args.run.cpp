@@ -1,3 +1,6 @@
+// CHECKS: which-2 which-1 which-3 make-3 make-3-2 make-7 convert-300 convert-a convert-true
+// CHECKS: widen-kind-2 widen-kind-3 widen-kind-1 deduced-wins-1 deduced-wins-2
+#include "../coverage-checks.h"
 // ζ f1 (#88): default template arguments of function templates: used when a parameter is
 // neither specified nor deduced, replaced by an explicit argument, not used when deduction
 // succeeds, naming an earlier parameter, and followed by a parameter without a default, which
@@ -29,20 +32,29 @@ int widen_kind(T a) {
 template<class T = char>
 int deduced_wins(T x) { return id(&x); }
 
-int main() {
-  if (which() != 2) return 1;
-  if (which<int>() != 1) return 2;
-  if (which<char>() != 3) return 3;
-  if (make() != 3) return 4;
-  if (make<int>() != 3) return 5;
-  if (make<int, 7>() != 7) return 6;
-  if (convert(300) != 300) return 7;
-  if (convert<int, char>(65) != 'A') return 8;
-  if (convert<int, bool>(5) != true) return 9;
-  if (widen_kind(1) != 2) return 10;
-  if (widen_kind<char>(1) != 3) return 11;
-  if (widen_kind<int>('a') != 1) return 12;
-  if (deduced_wins(1000) != 1) return 13;
-  if (deduced_wins(7L) != 2) return 14;
+using Coverage = ycxx_test::Checks<14>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("which-2", (which() != 2) ? true : false);
+  checks.fail_if("which-1", (which<int>() != 1) ? true : false);
+  checks.fail_if("which-3", (which<char>() != 3) ? true : false);
+  checks.fail_if("make-3", (make() != 3) ? true : false);
+  checks.fail_if("make-3-2", (make<int>() != 3) ? true : false);
+  checks.fail_if("make-7", (make<int, 7>() != 7) ? true : false);
+  checks.fail_if("convert-300", (convert(300) != 300) ? true : false);
+  checks.fail_if("convert-a", (convert<int, char>(65) != 'A') ? true : false);
+  checks.fail_if("convert-true", (convert<int, bool>(5) != true) ? true : false);
+  checks.fail_if("widen-kind-2", (widen_kind(1) != 2) ? true : false);
+  checks.fail_if("widen-kind-3", (widen_kind<char>(1) != 3) ? true : false);
+  checks.fail_if("widen-kind-1", (widen_kind<int>('a') != 1) ? true : false);
+  checks.fail_if("deduced-wins-1", (deduced_wins(1000) != 1) ? true : false);
+  checks.fail_if("deduced-wins-2", (deduced_wins(7L) != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

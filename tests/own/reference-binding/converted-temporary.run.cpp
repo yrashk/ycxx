@@ -1,3 +1,6 @@
+// CHECKS: from-literal picked-literal pick widen i-value d pointer from-function-n h-last
+// CHECKS: h-last-c destroyed picked-template text by-text constructed
+#include "../coverage-checks.h"
 // #2129 [dcl.init.ref]/5.4.1, /5.4.2: an rvalue reference binds to the temporary that an lvalue
 // of a type that is not reference-related converts to. [over.ics.rank]/3.2.3: that binding of an
 // rvalue reference is better than a const lvalue reference's, for a class template specialization
@@ -41,43 +44,54 @@ struct Holder {
   void push(S&& s) { last = -s.n; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<15>;
+
+static int exercise(Coverage& checks) {
   const char* p = "a";
   // Each call's temporary is created unconditionally, one full-expression each.
   const int from_literal = take("a");
   const int from_pointer = take(p);
-  if (from_literal != 'a' || from_pointer != 'a') return 1;
+  checks.fail_if("from-literal", (from_literal != 'a' || from_pointer != 'a') ? true : false);
   const int picked_literal = pick("a");
   const int picked_pointer = pick(p);
-  if (picked_literal != 2 || picked_pointer != 2) return 2;
+  checks.fail_if("picked-literal", (picked_literal != 2 || picked_pointer != 2) ? true : false);
   S s("c");
-  if (pick(s) != 1 || pick(static_cast<S&&>(s)) != 2) return 3;
+  checks.fail_if("pick", (pick(s) != 1 || pick(static_cast<S&&>(s)) != 2) ? true : false);
   int i = 41;
-  if (widen(i) != 42) return 4;
+  checks.fail_if("widen", (widen(i) != 42) ? true : false);
   long&& converted = i;
   converted = 7;
-  if (i != 41) return 5;
+  checks.fail_if("i-value", (i != 41) ? true : false);
   double&& d = i;
-  if (d != 41.0) return 6;
-  if (pointer(p) != 1) return 7;
+  checks.fail_if("d", (d != 41.0) ? true : false);
+  checks.fail_if("pointer", (pointer(p) != 1) ? true : false);
   Source source{0};
   S&& from_function = source;
-  if (from_function.n != 'b') return 8;
+  checks.fail_if("from-function-n", (from_function.n != 'b') ? true : false);
   Holder h;
   h.push("d");
-  if (h.last != -'d') return 9;
+  checks.fail_if("h-last", (h.last != -'d') ? true : false);
   h.push(s);
-  if (h.last != 'c') return 10;
+  checks.fail_if("h-last-c", (h.last != 'c') ? true : false);
   {
     const int before = destroyed;
     S&& extended = "e";
-    if (destroyed != before || extended.n != 'e') return 11;
+    checks.fail_if("destroyed", (destroyed != before || extended.n != 'e') ? true : false);
   }
   const int picked_template = pick_member(p);
-  if (picked_template != 2) return 12;
+  checks.fail_if("picked-template", (picked_template != 2) ? true : false);
   const int text = pick_text("t");
-  if (text != -'t') return 13;
+  checks.fail_if("text", (text != -'t') ? true : false);
   const int by_text = text_or_long("t");
-  if (by_text != 1 || text_or_long(5) != 2) return 14;
-  return constructed - destroyed == 2 ? 0 : 15;
+  checks.fail_if("by-text", (by_text != 1 || text_or_long(5) != 2) ? true : false);
+  const int final_status = constructed - destroyed == 2 ? 0 : 15;
+  checks.check("constructed", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

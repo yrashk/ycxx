@@ -1,3 +1,5 @@
+// CHECKS: s-value shared
+#include "../coverage-checks.h"
 // Lambdas in namespace-scope variables' initializers (#338): called at once, as an argument,
 // converted, in an array, with an init-capture, constant and dynamic initialization.
 static int s = [] { return 4; }();
@@ -23,9 +25,18 @@ int w = [x = 4] { return x; }();
 template <class F>
 int apply(F f) { return f(10); }
 int applied = apply([](int x) { return x + 1; });
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   int one = 1;
-  if (s != 4 || t != 4 || u != 9 || array[0] + array[1] != 3 || pointer(4) != 8 || called != 6) return 1;
-  if (shared(one) != 0 || captured() != 42 || constant(one) != 4 || N::w != 4 || applied != 11) return 2;
+  checks.fail_if("s-value", (s != 4 || t != 4 || u != 9 || array[0] + array[1] != 3 || pointer(4) != 8 || called != 6) ? true : false);
+  checks.fail_if("shared", (shared(one) != 0 || captured() != 42 || constant(one) != 4 || N::w != 4 || applied != 11) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,6 @@
+// CHECKS: loop-to-declaration class-object constructed case-before-declaration-10
+// CHECKS: case-before-declaration-6
+#include "../coverage-checks.h"
 // #337 (ι): since C++23 a label may precede a declaration ([stmt.label]/1, [stmt.block]/1,
 // P2324): the labelled block item is a declaration, including a case label before one.
 // EXIT: 0
@@ -38,11 +41,20 @@ int case_before_declaration(int v) {
   }
 }
 
-int main() {
-  if (loop_to_declaration() != 4) return 1;
-  if (class_object() != 3) return 2;
-  if (constructed != 4) return 3;
-  if (case_before_declaration(1) != 10) return 4;
-  if (case_before_declaration(5) != 6) return 5;
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("loop-to-declaration", (loop_to_declaration() != 4) ? true : false);
+  checks.fail_if("class-object", (class_object() != 3) ? true : false);
+  checks.fail_if("constructed", (constructed != 4) ? true : false);
+  checks.fail_if("case-before-declaration-10", (case_before_declaration(1) != 10) ? true : false);
+  checks.fail_if("case-before-declaration-6", (case_before_declaration(5) != 6) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

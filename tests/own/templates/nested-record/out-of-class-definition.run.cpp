@@ -1,3 +1,5 @@
+// CHECKS: s-written n-value in-get
+#include "../../coverage-checks.h"
 // #1187: a member class of a class template defined outside it, `template <…> class O<…>::I { … };`
 // ([temp.mem.class]). Each specialization's member class is instantiated from that definition when
 // it must be complete ([temp.inst]/3), as basic_ostream<C, T>::sentry is.
@@ -55,14 +57,23 @@ template <class T> struct Outer<T>::Inner {
   static int twice(T v) { return int(v) * 2; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   Stream<char, int> s;
   s.put('a').put(char(2));
-  if (s.written() != 99 || flushes != 2) return 1;
+  checks.fail_if("s-written", (s.written() != 99 || flushes != 2) ? true : false);
   Box<int>::Node n{3, nullptr};
   Box<int>::Iter i;
-  if (n.value + i.k - 4 + i.u != 0) return 2;
+  checks.fail_if("n-value", (n.value + i.k - 4 + i.u != 0) ? true : false);
   Outer<long>::Inner in{5};
-  if (in.get() != 18 || Outer<short>::Inner::twice(4) != 8 || in.t != 5) return 3;
+  checks.fail_if("in-get", (in.get() != 18 || Outer<short>::Inner::twice(4) != 8 || in.t != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

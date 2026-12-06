@@ -1,3 +1,5 @@
+// CHECKS: a-result w-result w-result-5
+#include "../coverage-checks.h"
 // [cmp.categories.pre]/3: a comparison category's operators may take the literal `0` as an
 // "unspecified" parameter of pointer type, as standard libraries declare them. The `0` of a
 // rewritten `(x <=> y) @ 0` or `0 @ (y <=> x)` ([over.match.oper]/8) and of a defaulted `<=>`'s
@@ -41,8 +43,20 @@ struct P {
 };
 static_assert((P{1, 2} <=> P{1, 3}) < 0 && P{2, 0} > P{1, 3});
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
     P a{1, 2}, b{1, 3};
     W w{5};
-    return a < b && 4 < w && !(w < 5) ? 0 : 1;
+    checks.check("a-result", bool(a < b));
+    checks.check("w-result", bool(4 < w));
+    checks.check("w-result-5", bool(!(w < 5)));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

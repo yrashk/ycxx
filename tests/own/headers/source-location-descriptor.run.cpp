@@ -1,3 +1,6 @@
+// CHECKS: descriptor-lines descriptor-file-names descriptor-function-names descriptor-columns
+// CHECKS: namespace-source-location
+#include "../coverage-checks.h"
 // #327 [support.srcloc]: the library's ordinary current() default captures its call site.
 // FLAGS: -isystem ../../../deps/libycxx/include ../../../deps/libycxx/src/runtime/linkage/static.cpp
 #include <source_location>
@@ -35,27 +38,38 @@ std::source_location capture_source(bool first) {
   return std::source_location::current();
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+int exercise(Coverage& checks) {
   auto first = capture_source(true);
   auto second = capture_source(false);
   // Both descriptors must remain usable after capture_source has returned twice.
-  if (first.line() != 422 || second.line() != 511)
+  if (checks.fail_if("descriptor-lines", first.line() != 422 || second.line() != 511))
     return 1;
-  if (!same_text(first.file_name(), "descriptor-first.cpp") ||
-      !same_text(second.file_name(), "descriptor-second.cpp"))
+  if (checks.fail_if("descriptor-file-names", !same_text(first.file_name(), "descriptor-first.cpp") ||
+      !same_text(second.file_name(), "descriptor-second.cpp")))
     return 2;
-  if (!has_function_name(first.function_name()) || !has_function_name(second.function_name()))
+  if (checks.fail_if("descriptor-function-names", !has_function_name(first.function_name()) || !has_function_name(second.function_name())))
     return 3;
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__ycxx__)
   // GCC reports a later token in the call.
-  if (first.column() != 48 || second.column() != 39)
+  if (checks.fail_if("descriptor-columns", first.column() != 48 || second.column() != 39))
     return 4;
 #else
   // Clang and ycxx count bytes up to the start of the qualified call.
-  if (first.column() != 19 || second.column() != 10)
+  if (checks.fail_if("descriptor-columns", first.column() != 19 || second.column() != 10))
     return 4;
 #endif
-  if (!same_text(recorded_source.file_name(), "descriptor-global.cpp") ||
-      !same_text(recorded_source.function_name(), ""))
+  if (checks.fail_if("namespace-source-location",
+                     !same_text(recorded_source.file_name(), "descriptor-global.cpp") ||
+                     !same_text(recorded_source.function_name(), "")))
     return 5;
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

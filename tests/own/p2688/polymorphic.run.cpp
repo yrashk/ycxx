@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: matching-virtual-shapes pointer-patterns exact-and-cast-patterns
 // P2688R6 §7 and the post "Pattern Matching for C++29": declaration patterns on polymorphic class
 // subjects use a dynamic_cast, and a pointer is matched through its nullable projection.
 // FLAGS: -fproposal=p2688r6

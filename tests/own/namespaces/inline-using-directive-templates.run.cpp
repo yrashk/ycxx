@@ -1,3 +1,5 @@
+// CHECKS: import-and-increment facade-direct
+#include "../coverage-checks.h"
 // [namespace.qual], [namespace.def] (#2373).
 // EXIT: 0
 namespace library {
@@ -25,6 +27,17 @@ template<class T> int import_and_increment(T value) {
   return facade::increment(boxed.value);
 }
 
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("import-and-increment", bool(import_and_increment(global.value) != 5));
+  checks.fail_if("facade-direct", bool(facade::direct(0) != 7));
+  return 0;
+}
+
 int main() {
-  return import_and_increment(global.value) != 5 || facade::direct(0) != 7;
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

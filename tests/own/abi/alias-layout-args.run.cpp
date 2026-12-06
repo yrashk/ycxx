@@ -1,3 +1,5 @@
+// CHECKS: from to aligned width peer
+#include "../coverage-checks.h"
 // #2163: function templates whose signatures name an alias template whose argument is a
 // dependent `sizeof` or `alignof`, as libycxx's `__atomic_rep<_Vp>` does. The alias is
 // transparent ([temp.alias]/2), so the signature mangles its expansion, the layout query as
@@ -21,10 +23,21 @@ template <class V> Width<V> width(V) { return {}; }
 
 int peer();
 
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("from", (from<int>(3) != 3 || from<char>(4) != 4 || from<double>(5) != 5.0) ? true : false);
+  checks.fail_if("to", (to(6) != 6 || to('\7') != 7 || to(8L) != 8) ? true : false);
+  checks.fail_if("aligned", (aligned(9) != 9 || aligned(10.0) != 10) ? true : false);
+  checks.fail_if("width", (width('a').value != 1 || width(1.0).value != 8) ? true : false);
+  const int final_status = peer();
+  checks.check("peer", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (from<int>(3) != 3 || from<char>(4) != 4 || from<double>(5) != 5.0) return 1;
-  if (to(6) != 6 || to('\7') != 7 || to(8L) != 8) return 2;
-  if (aligned(9) != 9 || aligned(10.0) != 10) return 3;
-  if (width('a').value != 1 || width(1.0).value != 8) return 4;
-  return peer();
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: y-f p-pointer n-f k-z
+#include "../../coverage-checks.h"
 // #1153 [temp.inst], [temp.expl.spec]: instantiating a dynamic specialization inside a class does
 // not look past it: specializations declared later, and naming the class, are theirs.
 // EXIT: 0
@@ -29,12 +31,25 @@ template <> struct S<E::K> {
   int z = 9;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   S<D> x;
   S<D>& y = x;
   S<D*> p;
   S<E::K> k;
   S<D**> m;
   S<D**>& n = m;
-  return y.f() == 6 && p.pointer == 7 && n.f() == 8 && k.z == 9 ? 0 : 1;
+  checks.check("y-f", bool(y.f() == 6));
+  checks.check("p-pointer", bool(p.pointer == 7));
+  checks.check("n-f", bool(n.f() == 8));
+  checks.check("k-z", bool(k.z == 9));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

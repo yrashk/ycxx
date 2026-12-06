@@ -1,3 +1,5 @@
+// CHECKS: dispatch-3 dispatch-6 dispatch-negative-10 on-enum-1 on-enum-2
+#include "../coverage-checks.h"
 // #337 (ι): a declaration as the condition of a switch ([stmt.switch]/1, /3, [stmt.pre]/4): the
 // switch is on its value, and the name is in scope throughout the switch body.
 // EXIT: 0
@@ -24,11 +26,20 @@ int on_enum(int v) {
   return 0;
 }
 
-int main() {
-  if (dispatch(1) != 3) return 1;
-  if (dispatch(2) != 6) return 2;
-  if (dispatch(5) != -10) return 3;
-  if (on_enum(3) != 1) return 4;
-  if (on_enum(30) != 2) return 5;
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("dispatch-3", (dispatch(1) != 3) ? true : false);
+  checks.fail_if("dispatch-6", (dispatch(2) != 6) ? true : false);
+  checks.fail_if("dispatch-negative-10", (dispatch(5) != -10) ? true : false);
+  checks.fail_if("on-enum-1", (on_enum(3) != 1) ? true : false);
+  checks.fail_if("on-enum-2", (on_enum(30) != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

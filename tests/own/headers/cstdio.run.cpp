@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: text-stdio formatted-stdio
 // #842: <cstdio> through libycxx's header, which references the linkage marker only libycxx's
 // static archive defines (`__ycxx_linkage_static_v1`); the driver links libycxx's runtime by
 // default, so the program links and prints.
