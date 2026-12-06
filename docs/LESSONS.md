@@ -1120,6 +1120,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when one set learns a selection, set the other from it (`move_template_nontrivial`), and
     test the call ABI with a mixed-object run and the move with a run test, not only the trait.
   - Learned on #2079.
+- **Deducing a class return type still leaves a result object to initialize.**
+  The return path selected a move for an explicit class result and a copy for the same
+  result deduced from an eligible name.
+  - Do: share class result initialization across both paths. Use a by-value parameter
+    to verify move selection and moved-from destruction, since returning a local permits
+    eliding the move.
+  - Learned on #2359.
 - **unkernel's build overrides some of its own environment knobs, and says nothing.** The
   playground image's first build with our warm set (`KW_DISTRO_DIR`) came out with Debian's apt
   warm set and no error: `guest/build.sh distro NAME` sets `KW_DISTRO_DIR` to unkernel's directory
@@ -2981,6 +2988,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   destination and system error when intermediate I/O uses a temporary path. Emit the client-side
   diagnostic before closing the trace so it remains visible in the browser.
 
+- **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
+  exit status, signal, or missing required output in the headline even when the tool prints its own
+  message. Resolve a written generator's location against the manifest that produced the action so
+  the receipt stays valid when the declaration moves.
+
 - **Keep the manifest bytes that produced an inspection error (#2496).** Use the same parser
   evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
   and convert the parser's byte position to the displayed line before drawing its caret.
@@ -3264,6 +3276,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     bodies. Give the constrained members separate definitions and verify that
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
+
+- **Backend diagnostic ranges must identify the operation that failed lowering.** A function's
+  body location points at its opening brace when the x86-64 ABI check rejects the signature.
+  Calls such as `get()(x, 7)` also share a start token, although either call could fail lowering.
+  - Do: match written items and call targets before attaching ranges, resolve them against the
+    same snapshot as preprocessing, and use the shared renderer in the object and trace paths.
+  - Learned on #2223.
 
 - **A missing library declaration can hide the behavior a draft example checks.** The chained
   string example stopped at an undeclared assertion, and a defaulted three-way comparison
