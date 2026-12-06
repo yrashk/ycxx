@@ -3697,6 +3697,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     show invalid bytes with visible hex escapes at the serialization boundary.
   - Learned on #2777.
 
+- **A class constraint diagnostic spans the use and the declaration.** Both locations can move
+  while the editor keeps its buffers open.
+  - Do: observe the moved ranges at the specific editor version. Check the complete report at
+    the owning trace event and the written specialization and requirement in a real terminal.
+  - Learned on #2781.
+
 - **An invisible manifest character needs a name and a visible landmark.** A caret at the end of
   the line can mark a line break correctly and still leave the cause unclear.
   - Do: name the offending character, point to the opening quote, and show a supported escape
