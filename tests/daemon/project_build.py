@@ -319,6 +319,42 @@ def check_nested_scope(ycxx):
                 run_client(ycxx, root, env, 'ctl', 'shutdown', '--root', str(root))
 
 
+def check_publication_stream(ycxx, scope, env, expected):
+    result = run_client(ycxx, scope, env, 'build', 'app', '--trace-engine=stream')
+    assert result.returncode == 1 and not result.stdout, result
+    rows = result.stderr.splitlines()
+    [origin] = [index for index, row in enumerate(rows)
+                if 'ProjectPublication(app) failed' in row and row.endswith('← error here')]
+    expected_lines = expected.splitlines()
+    assert [row.lstrip() for row in rows[origin + 1:origin + 1 + len(expected_lines)]] == expected_lines, result
+
+
+def check_publication_tui(ycxx, scope, env, cause, repair):
+    terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+    terminal = Tui(str(ycxx), scope, terminal_env, size=(42, 340),
+                   command=['build', 'app', '--trace-engine=interactive'])
+
+    def publication_is_visible(out):
+        pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+        rows = [line.strip() for line in plain_lines(pane)]
+        return ('ProjectPublication' in rows
+                and any('\x1b[1;31m' in line and "cannot publish target 'app'" in line for line in pane)
+                and cause in ' '.join(rows)
+                and any('\x1b[1;32m' in line and repair in line for line in pane))
+
+    try:
+        assert terminal.read_until(lambda out: b'ycxx trace' in out and out.endswith(b'\x1b[?25l'), timeout=15)
+        before = len(terminal.out)
+        terminal.send(b'x')
+        assert terminal.read_until(lambda out: len(out) > before and out.endswith(b'\x1b[?25l')
+                                   and publication_is_visible(out), timeout=15), plain_lines(terminal.last_frame())
+    finally:
+        terminal.send(b'q')
+        status, cooked = terminal.wait()
+        os.close(terminal.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
 def check_publication_diagnostic(ycxx):
     with tempfile.TemporaryDirectory(prefix='ycxx-publication-') as workspace, \
          tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
@@ -346,26 +382,9 @@ def check_publication_diagnostic(ycxx):
             status, stdout, colored = terminal_build(ycxx, scope, terminal_env)
             assert status == 1 and not stdout, (status, stdout, colored)
             assert b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored
-            terminal = Tui(str(ycxx), scope, terminal_env, size=(42, 280),
-                           command=['build', 'app', '--trace-engine=interactive'])
-
-            def publication_is_visible(out):
-                pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
-                details = ' '.join(line.strip() for line in plain_lines(pane))
-                return (any(line.strip() == 'ProjectPublication' for line in plain_lines(pane))
-                        and any('\x1b[1;31m' in line and "cannot publish target 'app'" in line for line in pane)
-                        and "is a directory" in details
-                        and any('\x1b[1;32m' in line and 'move the directory' in line for line in pane))
-
-            try:
-                assert terminal.read_until(lambda out: b'ycxx trace' in out, timeout=15), plain_lines(terminal.last_frame())
-                terminal.send(b'x')
-                assert terminal.read_until(publication_is_visible, timeout=15), plain_lines(terminal.last_frame())
-            finally:
-                terminal.send(b'q')
-                status, cooked = terminal.wait()
-                os.close(terminal.fd)
-            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+            check_publication_stream(ycxx, scope, env, expected)
+            check_publication_tui(ycxx, scope, env, f"the executable destination '{destination}' is a directory",
+                                  'move the directory')
 
             moved = destination.with_name('kept-directory')
             destination.rename(moved)
