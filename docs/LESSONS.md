@@ -3012,6 +3012,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call
   POSIX signal-set operations unqualified so Darwin's function-like macros can expand.
+
+- **Report the stage that failed when replacing an archive (#2527).** Capture the filesystem
+  reason before cleaning up staging files. Use the user's destination path when reporting the
+  error and name the operation that failed.
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 - **An unreadable input still has an origin.** Keep the operand as written in the per-input build
