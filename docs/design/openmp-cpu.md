@@ -276,6 +276,17 @@ GCC modes use the acquire half of a read and the release half of a write. Clang 
 diagnoses that spelling on both forms, matching the reference probe.
 [OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
 
+## Host atomic integer updates
+
+[#2773](https://github.com/yrashk/ycxx/issues/2773) supports implicit and explicit `atomic update`
+for increment, decrement, and compound addition, subtraction and bitwise operations on
+native integral storage. Lower each update to a single atomic read-modify-write. A compound
+assignment evaluates its right operand before the addressed object, keeping the base-language
+sequence. The default order is relaxed. Spec and GCC modes accept all five orders. Clang
+mode diagnoses acquire and acquire-release ordering on these updates.
+[Atomic structured blocks](https://www.openmp.org/spec-html/6.1/openmpsu47.html) ·
+[OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
+
 ## Unbraced structured statements
 
 [#2755](https://github.com/yrashk/ycxx/issues/2755) accepts expression, iteration, and selection
