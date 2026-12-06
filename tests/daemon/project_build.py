@@ -43,10 +43,10 @@ def run_client(ycxx, cwd, env, *args):
                           text=True, encoding='utf-8', timeout=120)
 
 
-def terminal_build(ycxx, scope, env):
+def terminal_build(ycxx, scope, env, *args):
     master, slave = pty.openpty()
     try:
-        with subprocess.Popen([ycxx, 'build', 'app'], cwd=scope, env=env, stderr=slave,
+        with subprocess.Popen([ycxx, 'build', 'app', *args], cwd=scope, env=env, stderr=slave,
                               stdout=subprocess.PIPE) as client:
             os.close(slave)
             slave = None
@@ -333,6 +333,8 @@ def check_manifest_field_diagnostic(ycxx):
                     '    |     ^~~~~~~\n'
                     "help: did you mean 'sources'?\n")
         try:
+            preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+            assert preview.returncode == 1 and not preview.stdout and preview.stderr == expected, preview
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 1 and result.stderr.startswith(expected), result.stderr
             assert result.stderr.removeprefix(expected).startswith('Build failed · app ('), result.stderr
@@ -372,6 +374,8 @@ def check_manifest_syntax_diagnostic(ycxx):
                     '    |     ^~~~~~~\n'
                     'help: keep one assignment for this field and combine the values if needed\n')
         def check_views(diagnostic):
+            preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+            assert preview.returncode == 1 and not preview.stdout and preview.stderr == diagnostic, preview
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 1 and not result.stdout, result
             assert result.stderr.startswith(diagnostic + 'Build failed · app ('), result.stderr

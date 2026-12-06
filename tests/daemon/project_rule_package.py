@@ -8,7 +8,7 @@ import shlex
 import sys
 import tempfile
 
-from project_build import check_program, env_for, run_client, traced_build, tu_outcomes
+from project_build import check_program, env_for, run_client, terminal_build, traced_build, tu_outcomes
 from project_build_watch import Watch, replace_source
 from runtime_dir import runtime_root
 from trace_tui import Tui, plain_lines
@@ -494,6 +494,21 @@ def check_rejected_expansions(ycxx, scope, env, executable):
     report = cached['diagnostics'][0]
     built = run_client(ycxx, scope, env, 'build', 'app')
     assert built.returncode == 1 and not built.stdout and built.stderr.startswith(report + 'Build failed · app ('), built
+    snapshots = {path: (path.read_bytes(), path.stat().st_mtime_ns)
+                 for path in (scope / '.ycxx' / 'rules').glob('target-*.json')}
+    assert snapshots, 'the failed build did not save the rule output'
+    preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+    assert preview.returncode == 1 and not preview.stdout and preview.stderr == report, preview
+    terminal_env = dict(env, TERM='xterm')
+    terminal_env.pop('NO_COLOR', None)
+    status, output, log = terminal_build(ycxx, scope, terminal_env, '--dry-run')
+    assert status == 1 and not output, (status, output, log)
+    assert b'\x1b[1;31merror\x1b[0m: output from rule package' in log, log
+    assert b'\x1b[1;36mnote\x1b[0m: first assignment of this field' in log, log
+    assert b'\x1b[1;32mhelp\x1b[0m:' in log, log
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in (scope / '.ycxx' / 'rules').glob('target-*.json')} == snapshots
+    assert executable.read_bytes() == previous, 'preview replaced the last executable'
     shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
     assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
     terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 200),
@@ -534,6 +549,9 @@ def check_rejected_expansions(ycxx, scope, env, executable):
 
 def check_package(ycxx, scope, env, compiler):
     manifest = prepare(scope, compiler)
+    preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+    assert preview.returncode == 0 and 'needs a current rule result' in preview.stdout, preview
+    assert not preview.stderr and not list((scope / '.ycxx').iterdir()), preview
     check_standard(ycxx, scope, env)
     (scope / 'build.ycxx').write_text(manifest, encoding='utf-8')
     executable = scope / '.ycxx' / 'out' / 'app'

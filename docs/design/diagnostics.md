@@ -66,6 +66,10 @@ query that owns the error, its parent summaries, and any direct error buffers be
 which paths share evidence. [#2568](https://github.com/yrashk/ycxx/issues/2568)
 A `ycxx build` error can point into `build.ycxx`, or name the target and action that failed.
 Review manifest parsing, planning, and diagnostics from bundled rules. [#2468](https://github.com/yrashk/ycxx/issues/2468)
+`ycxx build --dry-run` was added after the baseline. `daemon.project_build` and
+`daemon.project_rule_package` check its authored and cached generated planning reports in the CLI,
+including color on a terminal. This preview does not accept engine trace options and does not
+have an LSP surface. [#2706](https://github.com/yrashk/ycxx/issues/2706)
 A portable policy runtime guard can report at runtime without an editor or engine trace.
 
 Check any generated source an existing producer emits. The P2688R6 proposal lowerer can send
