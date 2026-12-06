@@ -3305,6 +3305,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
 
+- **A qualified template friend needs an existing namespace declaration.** Match the template
+  head, type and constraints before granting access. The friend remains the namespace's entity.
+  - Do: test private access through the selected template and use overload and namespace controls.
+    Check qualified friend ADL separately because the reference compilers differ on that lookup.
+  - Learned on #1765.
+
 - **Resolve added member defaults at the caller’s source point.** The class record serves every
   call, including calls before an out-of-class definition. Read the definition’s merged
   parameter list only where it is visible. Change and remove a default in a header to
@@ -3339,6 +3345,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`--target aarch64-unknown-linux-gnu`, `arm64-apple-darwin`) before deciding it still fails,
     and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
   - Learned on #2587.
+
+- **A temporary path on macOS is not its resolved path.** macOS's temporary directory
+  `/var/folders/...` is a symlink to `/private/var/folders/...`. A selftest built its expected
+  message from the `tempfile` name while the driver resolves companion paths, so it passed on
+  Linux and turned `macos-arm64 (build & ctest)` red on `main` before the build even started.
+  - Do: resolve a temporary root (`Path(tmp).resolve()`) before building expected paths or URIs
+    from it. Check on Linux with `TMPDIR` set to a symlink to a real directory.
+  - Learned on #2683.
 
 - **Qualified destruction combines type lookup and direct dispatch.** In [basic.lookup.qual],
   the type in `C::I::~I()` is looked up in `C`, and the terminal name in `I1::~I2()` takes
