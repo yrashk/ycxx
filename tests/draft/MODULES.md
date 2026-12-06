@@ -45,7 +45,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 
 | Paragraph | Evidence or tracking issue | Coverage to verify |
 | --- | --- | --- |
-| 1 | #2844 parser checks, native private-fragment gap | Test global scope, import ordering in both declaration sequences and attribute appertainment. |
+| 1 | #2844 parser checks, `daemon.module_private_fragment` on #2895 | The focused case checks independent public and private import sequences. Spec mode accepts a private import after a public declaration; pinned Clang rejects it. Attribute appertainment still needs targeted coverage. |
 | 2 | `basic.lookup.general-1` linked and returned the expected result in cold and resident runs on #2892 and with both pinned peers | Test further declaration kinds in #2893 and the distinction between name lookup and reachability in #2894. |
 | 3 | `module.unit-1`, `daemon.module_import_sets` on #2892, `daemon.header_unit_declarations` on #2937 | The header's ordinary named import uses the configured provider, including after replacement in a resident project. Check the source loader on main and extend these cases to persistent interfaces in #2878. |
 | 4 | `module.unit-2`, `module.import-1` | Test same-module partition resolution, declaration ordering and outside rejection. |
@@ -70,9 +70,9 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 
 | Paragraph | Evidence or tracking issue | Coverage to verify |
 | --- | --- | --- |
-| 1 | `module.private.frag-1`, #2844 compatibility catalog | Test primary interface only, no named siblings required to diagnose, and accepted single-unit private fragment. |
-| 2 | `module.private.frag-1` | Test effects before and after the interface cutoff. |
-| 3 | `module.private.frag-1` | Test inline definition availability and end of definition domain. |
+| 1 | `daemon.module_private_fragment` on #2895, `module.private.frag-1` | Focused controls check an accepted single-unit private fragment and reject a fragment in a partition, an implementation unit or a nested context. The additional-unit constraint is ill-formed with no diagnostic required. |
+| 2 | `daemon.module_private_fragment` on #2895 | The private definitions of previously exported functions and variables link, while private names and ordinary dependencies stay out of importer lookup. Cold and resident tests cover a private-body edit. Native and Clang objects interoperate in both directions on Linux x86-64. The pinned example needs class declarations in #2893 and reachability in #2894. |
+| 3 | `daemon.module_private_fragment` on #2895 | Spec rejects missing inline function and variable definitions and checks redeclarations on either side of the boundary. The compatibility catalog records GCC's unsupported fragment and Clang's omissions in the measured definition-domain cases. |
 
 ### [module.context]
 
@@ -139,7 +139,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | [basic.lookup], [temp.point], [temp.dep.candidate] | Compare ordinary lookup and ADL before and after import. Test context-sensitive instantiations, re-exports and declarations whose types are reachable while their names stay hidden. |
 | [basic.link], [basic.def.odr], [dcl.link], Itanium C++ ABI | Test entity matching and module ownership with named units, partitions, header units, textual includes and mixed objects across supported targets and modes. Preserve the no-diagnostic-required treatment of the applicable ODR examples. |
 | [basic.start.dynamic] | `daemon.module_initialization` in #2897 checks dependency order, repeated paths, equivalent cold and resident behavior after a provider edit, and separate object links. #2937 covers a named initializer reached through direct and nested header units, including the observed Clang link-order difference. Both paths have mixed-object Linux x86-64 coverage with the pinned peers. Persistent interface tests remain. Module tests for thread storage depend on #292. |
-| [std.modules]/1–3, /6 | Verify native builds of the pinned libycxx interfaces. Pinned GCC and Clang ran Linux smoke tests for `std` and `std.compat`, including the latter's global C names and the absence of macro imports. Cover allocation and deallocation, the C23 headers and exclusions in `std.compat`, and the exported declaration set. Native prerequisites are tracked in #2899. [#320](https://github.com/yrashk/ycxx/issues/320#issuecomment-7459806502) |
+| [std.modules]/1–3, /6 | Verify native builds of the pinned libycxx interfaces. Pinned GCC and Clang ran Linux smoke tests for `std` and `std.compat`, including the latter's global C names and the absence of macro imports. #2960 verified the pinned `<new>` and `std::launder` prerequisite in all three native modes, cold and resident. Cover allocation and deallocation, the C23 headers and exclusions in `std.compat`, and the exported declaration set. Native prerequisites are tracked in #2899. [#320](https://github.com/yrashk/ycxx/issues/320#issuecomment-7459806502) |
 | [std.modules]/4–5 | Check one entity across a textual include, a header unit and a library module, including both include and import orders. Both pinned peers accept the `<cstring>` and `std.compat` function identity control. The `<vector>` combination succeeds with a preceding include on pinned Clang, and the broader mixed inputs encounter peer failures documented in #2899. |
 | Native BMI production and loading | Verify cold and resident parity after provider body changes, interface changes and provider replacement. Test configured project inputs, persisted interfaces, cache invalidation and object links. |
 
