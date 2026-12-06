@@ -424,10 +424,34 @@ name = "compiler.workers.cold_pool"
 anchors = ["src/client/client.cppm:736:3 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
 inapplicable = { lsp = "This call is made by the compiler command, outside the resident editor server.", interactive = "A live trace terminal uses the separate CompilerWorkers pool inside the browser's builder." }
 
+[[route.verification]]
+commit = "0c29c2a343326c4c98438b884c5a8f0e8bb6164e"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert plain.stderr.startswith(headline) and help_text in plain.stderr, plain.stderr'''
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "0c29c2a343326c4c98438b884c5a8f0e8bb6164e"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert event['errors'] == answer['diagnostics'] == plain.stderr and answer['exit_status'] == 2, records'''
+surfaces = ["json"]
+
+
+[[route]]
+name = "compiler.workers.cold_pool.stream_trace"
+anchors = ["src/client/client.cppm:736:3 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
+inapplicable = { lsp = "The compiler's stream trace runs outside the editor server.", json = "JSON uses the separately verified trace serializer for this worker startup failure.", interactive = "The interactive trace uses a separate live pool." }
+
 [[route]]
 name = "compiler.workers.interactive_pool"
 anchors = ["src/client/client.cppm:550:5 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
 inapplicable = { lsp = "This call serves the compiler's interactive trace.", json = "The live browser creates this pool only when the trace uses an interactive terminal." }
+
+[[route.verification]]
+commit = "0c29c2a343326c4c98438b884c5a8f0e8bb6164e"
+regression = "tests/daemon/worker_startup_diagnostics.py"
+assertion = '''assert terminal.read_until(displays_failure, timeout=15), plain_lines(terminal.last_frame())'''
+surfaces = ["interactive"]
 
 [[route]]
 name = "compiler.workers.interactive_builder"
