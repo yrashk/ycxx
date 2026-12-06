@@ -4567,3 +4567,17 @@ clang = "Initialize the source indices and assign them as the fused iterations e
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 leaves the final value written by an executed logical iteration. Its warning for apply says that the remaining tokens are ignored."
 limits = "Invariant signed-int controls. The recognized apply form is apply(fused: unroll)."
 evidence = ["tests/own/openmp/fuse-index.run.cpp", "tests/own/openmp/fuse-index-gcc.run.cpp", "tests/own/openmp/fuse-index-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-parallel-prescriptiveness"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.1.2, https://www.openmp.org/spec-html/6.1/openmpsu114.html, #2972"
+prior = "Hosted num_threads accepted a positive literal without a prescriptiveness modifier."
+spec = "A strict request that cannot be met produces the default fatal error action unless the parallel condition is false. A relaxed request uses the available team size."
+gcc = "Diagnose both explicitly written prescriptiveness modifiers."
+gcc_observed = "GCC 16.2 rejects both strict and relaxed."
+clang = "Accept strict, diagnose relaxed, and form the available team for a capped or inactive request. Diagnose an explicit false parallel condition at runtime when the strict request exceeds one."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 rejects relaxed, continues with a smaller team under worker or active-level limits, and aborts the false-if probe with a strict request greater than one."
+limits = "Literal one-dimensional standalone parallel requests. Message and severity clauses are tracked separately."
+evidence = ["tests/own/openmp/parallel-strict.run.cpp", "tests/own/openmp/parallel-strict-clang.run.cpp", "tests/own/openmp/parallel-strict-gcc.reject.cpp", "tests/own/openmp/parallel-strict-relaxed-clang.reject.cpp"]

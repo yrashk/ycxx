@@ -736,6 +736,15 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
     }
     if (!workshare && !task && !simd && !teams && !result.threads && take("num_threads")) {
       if (!take("(") || clauses.empty()) return malformed();
+      if (construct == OpenMpDataConstruct::parallel && s_->compatibility() != ast::Compatibility::gcc) {
+        if (take("strict")) {
+          if (!take(":")) return malformed();
+          result.strict_threads = true;
+        } else if (s_->compatibility() == ast::Compatibility::spec && take("relaxed")) {
+          if (!take(":")) return malformed();
+        }
+      }
+      if (clauses.empty()) return malformed();
       const auto count = positive_decimal(clauses.front().spelling);
       clauses = clauses.subspan(1);
       if (!count || !take(")")) return malformed();
@@ -935,16 +944,22 @@ Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken>
   const auto firstprivate_locals = builder.seq(std::span<const u32>(copied_locals));
   const auto worker = openmp_worker_entity();
   ast::Child worker_body{builder.adopt(root), body.begin - begin};
-  if (parsed->parallel_condition) {
+  if (parsed->parallel_condition || parsed->strict_threads) {
     auto runtime = EntityId::none;
-    if (s_->compatibility() == ast::Compatibility::clang) {
+    const bool clang = s_->compatibility() == ast::Compatibility::clang;
+    if (clang || parsed->strict_threads) {
       const auto void_type = s_->builtin(sema::Builtin::void_);
       const QualType params[] = {s_->types().pointer(void_type), s_->types().pointer(s_->world().entities.rec(worker).type),
                                  s_->builtin(sema::Builtin::unsigned_int), s_->builtin(sema::Builtin::bool_)};
-      runtime = openmp_runtime_entity("__ycxx_omp_parallel_if_clang_v1", void_type, params);
+      const auto entry = parsed->strict_threads
+          ? (clang ? "__ycxx_omp_parallel_strict_clang_v1" : "__ycxx_omp_parallel_strict_v1")
+          : "__ycxx_omp_parallel_if_clang_v1";
+      runtime = openmp_runtime_entity(entry, void_type, params);
     }
+    const auto condition = parsed->parallel_condition ? *parsed->parallel_condition
+        : s_->bool_literal(true, begin, begin + 1);
     const auto configured = s_->node(ast::OpenMpParallelConditionBody{
-        worker_body, sema::Sema::at(*parsed->parallel_condition, begin), runtime}, begin, pos());
+        worker_body, sema::Sema::at(condition, begin), runtime}, begin, pos());
     worker_body = sema::Sema::at(configured, begin);
   }
   return s_->node(ast::OpenMpParallel{worker_body, shared, private_locals,

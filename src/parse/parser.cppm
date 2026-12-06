@@ -9349,6 +9349,7 @@ public:
     bool taskloop_nogroup = false;
     std::optional<bool> task_condition;
     std::optional<Ex> parallel_condition;
+    bool strict_threads = false;
     std::optional<Ex> taskloop_immediate;
     std::optional<Ex> task_final;
     std::optional<ast::OpenMpTaskReductionItem> taskloop_reduction;

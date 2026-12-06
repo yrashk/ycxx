@@ -490,8 +490,13 @@ static void* thread_entry(void* data) noexcept {
 }
 }
 
+[[noreturn]] void strict_team_error(unsigned requested, unsigned size) noexcept {
+  fprintf(stderr, "ycxx OpenMP: strict num_threads requested %u threads, but the team would have %u\n", requested, size);
+  abort();
+}
+
 void run_team(void* environment, Worker* worker, unsigned requested, int* original,
-              bool clang_compat = false) noexcept {
+              bool clang_compat = false, bool strict = false) noexcept {
   const int active_level = omp_get_active_level();
   const Controls parent = current_controls();
   unsigned size = active_level >= parent.max_active_level ? 1u : requested != 0 ? requested : parent.threads.first;
@@ -503,6 +508,7 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   auto worker_limit = parent.thread_limit;
   if (current_league && current_league->worker_limit < worker_limit) worker_limit = current_league->worker_limit;
   size = reserve_workers(group, size, worker_limit);
+  if (strict && size != requested) strict_team_error(requested, size);
   const Controls child{parent.threads.nested(), parent.max_active_level, parent.thread_limit, parent.dynamic};
   Team team{.environment = environment, .worker = worker, .size = size,
             .level = omp_get_level() + 1, .active_level = active_level + (size > 1), .group = &group,
@@ -1068,6 +1074,17 @@ extern "C" void __ycxx_omp_parallel_if_clang_v1(void* environment, Worker* worke
     return;
   }
   run_team(environment, worker, enabled ? requested : 1, nullptr, true);
+}
+
+extern "C" void __ycxx_omp_parallel_strict_v1(void* environment, Worker* worker, unsigned requested,
+                                             bool enabled) noexcept {
+  run_team(environment, worker, enabled ? requested : 1, nullptr, false, enabled);
+}
+
+extern "C" void __ycxx_omp_parallel_strict_clang_v1(void* environment, Worker* worker, unsigned requested,
+                                                   bool enabled) noexcept {
+  if (!enabled && requested != 1) strict_team_error(requested, 1);
+  __ycxx_omp_parallel_if_clang_v1(environment, worker, requested, enabled);
 }
 
 extern "C" void __ycxx_omp_parallel_reduce_add_int_v1(void* environment, Worker* worker,
