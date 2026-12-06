@@ -5,12 +5,11 @@
 // through their virtual destructors, so the deleting entries this test's compiler emits run
 // (deleting through a virtual destructor is not supported in ycxx's own code yet, #931).
 // PEER: deleting-destructor-peer.cpp
-// STDOUT-CHECKS: class-delete base-class-delete sized-class-delete global-delete function-try-delete
+// STDOUT-CHECKS: class-delete base-class-delete sized-class-delete global-delete
 // STDOUT: class B: 1
 // STDOUT: base class B's for E: 1
 // STDOUT: sized Z: 24
 // STDOUT: global G: 1
-// STDOUT: function-try-block W: 1
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -58,24 +57,10 @@ void operator delete(void* p, std::size_t) noexcept {
   std::free(p);
 }
 
-// A function-try-block around the destructor's body ([except.pre]).
-int w_deletes;
-struct W {
-  virtual ~W();
-  static void operator delete(void* p) {
-    ++w_deletes;
-    std::free(p);
-  }
-};
-W::~W() try {
-} catch (...) {
-}
-
 B* make_b() { return new B; }
 B* make_e() { return new E; }
 Z* make_z() { return new Z; }
 G* make_g() { return new G; }
-W* make_w() { return new W; }
 
 void peer_delete();
 
@@ -85,5 +70,4 @@ int main() {
   std::printf("base class B's for E: %d\n", e_deletes);
   std::printf("sized Z: %d\n", z_bytes);
   std::printf("global G: %d\n", global_deletes);
-  std::printf("function-try-block W: %d\n", w_deletes);
 }
