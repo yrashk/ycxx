@@ -462,7 +462,7 @@ class Mangler {
         else inner = p.index == 0 ? "T_" : std::format("T{}_", p.index - 1);
         candidates_.push_back(full_key(bare));
       } else if (in_.types.is<ast::TFunction>(in_.types.canon(bare))) {
-        // Function type qualifiers and the non-throwing exception specification are encoded
+        // Function type qualifiers and the exception specification are encoded
         // before F, and the ref-qualifier before E (Itanium §5.1.5.3).
         if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
         auto f = in_.types.get<ast::TFunction>(in_.types.canon(bare));
@@ -470,8 +470,14 @@ class Mangler {
         if (!sig) return sig;
         if (std::to_underlying(f.cv) & 2) inner += "V";
         if (std::to_underlying(f.cv) & 1) inner += "K";
-        if (f.noexcept_ != ast::ConstId::none && in_.values.is<ast::VInt>(f.noexcept_) &&
-            in_.values.get<ast::VInt>(f.noexcept_).bits.lo != 0) inner += "Do";
+        if (in_.values.is<ast::VDepParam>(f.noexcept_)) {
+          auto operand = expression(f.noexcept_);
+          if (!operand) return operand;
+          inner += "DO" + *operand + "E";
+        } else if (f.noexcept_ != ast::ConstId::none && in_.values.is<ast::VInt>(f.noexcept_) &&
+                   in_.values.get<ast::VInt>(f.noexcept_).bits.lo != 0) {
+          inner += "Do";
+        }
         inner += f.linkage == ast::LangLinkage::c ? "FY" : "F";
         inner += *sig;
         if (f.ref != ast::RefQual::none) inner += f.ref == ast::RefQual::lvalue ? "R" : "O";

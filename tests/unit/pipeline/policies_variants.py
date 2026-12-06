@@ -131,8 +131,13 @@ using Choice = own::variant<Receipt, Permit>;
         finally:
             subprocess.run([ycxx, "ctl", "shutdown"], cwd=root, env=env, capture_output=True, timeout=10)
     check("missing_registration", base, "outside the checked protocol")
-    check("missing_move_authorization", source.replace("own::move_transfers<Receipt>, ", ""),
-          "a tracked variant requires move-transfer contracts for both alternatives")
+    missing_move = check("missing_move_authorization", source.replace("own::move_transfers<Receipt>, ", ""),
+                         "a tracked variant requires move-transfer contracts for both alternatives")
+    assert "alternative 'Receipt' has no move-transfer contract" in missing_move, missing_move
+    assert "help: declare move transfer" in missing_move, missing_move
+    missing_owner = check("missing_owner", source.replace(" own::affine<Permit>,", ""),
+                          "a tracked variant requires two unqualified registered owners")
+    assert "alternative 'Permit' has no active ownership declaration" in missing_owner, missing_owner
     check("wrong_side", source.replace("choice.first()", "choice.second()").replace(
         "    read(view);", "    read_permit(view);"),
           "owner variant 'choice' may not hold its second alternative")
@@ -159,7 +164,7 @@ using Choice = own::variant<Receipt, Permit>;
     conflicting = check("conflict", source.replace(activation,
         "using Direct = own::use_policy<own::linear<Choice>>;\n" + activation),
         "a tracked variant cannot also have a direct ownership mode")
-    assert "previous declaration at" in conflicting, conflicting
+    assert "note: this declaration marks the whole variant as linear" in conflicting, conflicting
     check("aggregate", source.split("int handle(", 1)[0] + """\
 struct Stage { Choice choice; };
 

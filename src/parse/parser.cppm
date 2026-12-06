@@ -40,6 +40,7 @@ using ast::NodeId;
 struct DeclAttributes {
   ast::GnuVisibility visibility = ast::GnuVisibility::none;
   bool weak = false;
+  bool maybe_unused = false;
 };
 
 // [dcl.spec]: what a decl-specifier-seq says.
@@ -1682,6 +1683,10 @@ public:
     if (end - begin < 4 || token(begin + 1) != token(begin) || token(end - 2) != token(end - 1)) return;
     auto read = [&](u32 first, u32 limit) {
       if (scoped) {
+        if (limit - first == 1 && named(first, "maybe_unused", "__maybe_unused__")) {
+          attributes.maybe_unused = true;
+          return;
+        }
         if (limit - first < 2 || !named(first, "gnu", "__gnu__") || token(first + 1) != Tk::coloncolon)
           return;
         first += 2;
@@ -2803,6 +2808,7 @@ public:
         // [basic.stc.dynamic.deallocation]: a deallocation function without an explicit
         // exception specification is non-throwing.
         bool nonthrowing = sema::is_deallocation_name(name) && !s->has_noexcept;
+        sema::ConstId noexcept_parameter = sema::ConstId::none;
         const bool keep_named_exception = named_exception == NamedExceptionSpec::defaulted_assignment && name == "operator=";
         // Bare `noexcept` does not need substitution when a class template's member is used.
         const bool bare_member_exception = (named_exception == NamedExceptionSpec::class_member ||
@@ -2821,9 +2827,20 @@ public:
           bool dependent = false;
           const bool value = noexcept_value(s->noexcept_condition, d.ok, &dependent);
           if (!dependent) nonthrowing = value;
+          if (dependent && in_params_ && l.inner && s->noexcept_condition) {
+            // [temp.deduct.type]: a boolean parameter in a function pointer's exception
+            // specification can be deduced from the argument's function type.
+            Ex operand = *s->noexcept_condition;
+            while (auto paren = s_->as<ast::Paren>(operand)) operand.id = paren->operand.id;
+            if (auto literal = s_->as<ast::Literal>(operand);
+                literal && s_->types().is(literal->info.type, Builtin::bool_) &&
+                s_->ins().values.is<ast::VDepParam>(literal->value) &&
+                s_->ins().values.get<ast::VDepParam>(literal->value).depth != sema::dependent_depth)
+              noexcept_parameter = literal->value;
+          }
         }
         const auto type_linkage = sema::function_type_linkage(linkage_, s_->compatibility());
-        t = s_->types().function(t, ps, s->variadic, type_linkage, s->cv, s->ref, nonthrowing);
+        t = s_->types().function(t, ps, s->variadic, type_linkage, s->cv, s->ref, nonthrowing, noexcept_parameter);
         fn = &*s;
       } else if (!s->unknown_bound && !s->dependent_bound && s->bound == 0) {
         d.ok = false;  // the bound was diagnosed when parsed
@@ -7566,6 +7583,8 @@ public:
       QualType type = placeholder;
       auto kind = ast::HandlerKind::invalid;
       u32 local = ~0u;
+      u32 exception_object = ~0u;
+      ast::Child parameter{};
       if (accept(Tk::ellipsis)) {
         kind = ast::HandlerKind::catch_all;
         catch_all_at = at;
@@ -7588,7 +7607,26 @@ public:
           } else if (s_->check_handler_type(type, declaration_at)) {
             kind = ast::HandlerKind::typed;
           }
-          if (d.named) {
+          if (kind == ast::HandlerKind::typed && s_->types().is_class(type)) {
+            // [except.handle]: a class parameter is copy-initialized from the lvalue
+            // designating the exception or its matching base subobject, and is itself an object.
+            const auto object_type = sema::Types::unqualified(s_->types().canonical(type));
+            const auto source_type = s_->types().lvalue_ref(object_type);
+            exception_object = s_->declare_local(s_->no_name(), source_type, 0, declaration_at);
+            const Ex source = s_->local_ref(exception_object, declaration_at, declaration_at);
+            const Ex init = s_->convert(source, type, declaration_at);
+            if (init.ok() && s_->check_destructor_access(type, declaration_at)) {
+              local = s_->declare_local(d.named ? d.name : s_->no_name(), type, 0, d.name_at);
+              const Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(init, declaration_at), s_->destructor_of(type)},
+                                       declaration_at, pos());
+              s_->set_local_decl(local, var.id);
+              parameter = sema::Sema::at(var, at);
+              s_->set_initialized(local);
+            } else {
+              kind = ast::HandlerKind::invalid;
+            }
+          }
+          if (d.named && local == ~0u) {
             local = s_->declare_local(d.name, type, 0, d.name_at);
             s_->set_initialized(local);
           }
@@ -7600,7 +7638,8 @@ public:
       --s_->handler_depth;
       s_->pop_scope();
       if (kind == ast::HandlerKind::invalid) type = placeholder;
-      Ex handler = s_->node(ast::Handler{kind, type, local, sema::Sema::at(handler_body, at)}, at, pos());
+      Ex handler = s_->node(ast::Handler{kind, type, local, exception_object, parameter, sema::Sema::at(handler_body, at)},
+                            at, pos());
       handlers.push_back(sema::Sema::at(handler, begin));
     } while (accept(Tk::kw_catch));
     return s_->node(ast::TryBlock{sema::Sema::at(body, begin), s_->builder().list(handlers)}, begin, pos());
@@ -7934,7 +7973,7 @@ public:
     return s;
   }
 
-  Ex statement(bool prefix_attributes = false) {
+  Ex statement(bool prefix_attributes = false, bool maybe_unused = false) {
     deep_enough();  // blocks and the statements they hold nest through here
     u32 begin = pos();
     switch (kind()) {
@@ -8046,19 +8085,20 @@ public:
     if (past_attributes(0) != 0) {
       // An attribute-specifier-seq appertaining to the statement ([stmt.pre]/1), or GNU
       // attributes (docs/EXTENSIONS.md).
-      skip_attributes();
-      return statement(/*prefix_attributes=*/true);
+      DeclAttributes attributes;
+      skip_attributes(&attributes);
+      return statement(/*prefix_attributes=*/true, attributes.maybe_unused);
     }
     if (is(Tk::identifier) && kind(1) == Tk::colon) {
       // [stmt.label]: an identifier label.
       NameId n = name_of(tok());
       bump();
       bump();
-      s_->define_label(n, begin);
+      s_->define_label(n, begin, maybe_unused);
       Ex st = labeled_statement();
       return s_->node(ast::Label{n, sema::Sema::at(st, begin)}, begin, pos());
     }
-    if (starts_declaration(true)) return declaration_statement(!prefix_attributes);
+    if (starts_declaration(true)) return declaration_statement(!prefix_attributes, maybe_unused);
     Ex e = expression();
     if (!expect(Tk::semi)) skip_to_semi();
     e = s_->discarded(e);
@@ -8694,8 +8734,9 @@ public:
       return {NodeId::none, begin, pos()};
     }
     if (is(Tk::kw_using)) return statement();
-    const bool no_prefix_attributes = skip_attributes() == 0;  // of the simple-declaration ([dcl.pre]/5)
-    if (starts_declaration(true)) return declaration_statement(no_prefix_attributes);
+    DeclAttributes attributes;
+    const bool no_prefix_attributes = skip_attributes(&attributes) == 0;  // of the simple-declaration ([dcl.pre]/5)
+    if (starts_declaration(true)) return declaration_statement(no_prefix_attributes, attributes.maybe_unused);
     Ex e = is(Tk::semi) ? Ex{} : s_->discarded(expression());
     if (!expect(Tk::semi)) skip_to_semi();
     return s_->node(ast::ExprStmt{sema::Sema::at(e, begin)}, begin, pos());
@@ -8830,11 +8871,12 @@ public:
     s_->guard_scope();  // [basic.scope.block]/2: the for-init's names are not redeclared in the body
     if (auto r = range_for_ahead()) return range_for(begin, *r);
     Ex init;
-    const bool no_prefix_attributes = skip_attributes() == 0;  // of a simple-declaration ([dcl.pre]/5)
+    DeclAttributes attributes;
+    const bool no_prefix_attributes = skip_attributes(&attributes) == 0;  // of a simple-declaration ([dcl.pre]/5)
     if (is(Tk::kw_using)) {
       init = init_statement();  // an alias-declaration (C++23)
     } else if (starts_declaration(true)) {
-      init = declaration_statement(no_prefix_attributes);
+      init = declaration_statement(no_prefix_attributes, attributes.maybe_unused);
     } else {
       u32 b = pos();
       Ex e = is(Tk::semi) ? Ex{} : s_->discarded(expression());
@@ -9075,6 +9117,14 @@ public:
     bump();
     QualType rt = s_->return_type();
     Ex value;
+    const auto finish = [&]() -> Ex {
+      if (!expect(Tk::semi)) skip_to_semi();
+      // [stmt.return]/6: inspect the binding after conversion, including temporaries from promotions.
+      if (value.ok() && s_->types().is_reference(rt) &&
+          !s_->check_binding_lifetime(value, false, begin, Diag::return_reference_temporary))
+        return {NodeId::none, begin, pos()};
+      return s_->node(ast::Return{sema::Sema::at(value, begin)}, begin, pos());
+    };
     // A declared return type with a placeholder is deduced from each return ([dcl.spec.auto.general]/3).
     if (s_->deduces_return()) {
       if (is(Tk::l_brace)) {  // [dcl.type.auto.deduct]/2: not from a braced-init-list
@@ -9103,8 +9153,7 @@ public:
       if (e && s_->types().is_void(rt)) value = *e;
       else if (e && s_->types().is_reference(rt)) value = s_->bind_reference(*e, rt, e->begin);
       else if (e) value = s_->init_deduced_return(*e, rt);
-      if (!expect(Tk::semi)) skip_to_semi();
-      return s_->node(ast::Return{sema::Sema::at(value, begin)}, begin, pos());
+      return finish();
     }
     if (!is(Tk::semi)) {
       if (is(Tk::l_brace)) {
@@ -9113,8 +9162,7 @@ public:
         if (s_->types().is_void(rt)) s_->diag(begin, Diag::return_value_in_void);
         else if (s_->check_destructor_access(rt, begin, Diag::return_unusable_destructor))
           value = s_->list_init(rt, *b, sema::Construction::copy_list);
-        if (!expect(Tk::semi)) skip_to_semi();
-        return s_->node(ast::Return{sema::Sema::at(value, begin)}, begin, pos());
+        return finish();
       }
       Ex e = expression();
       if (s_->types().is_void(rt)) {
@@ -9126,8 +9174,7 @@ public:
     } else if (!s_->types().is_void(rt) && !s_->types().is_dependent(rt)) {
       s_->diag(begin, Diag::return_missing_value);
     }
-    if (!expect(Tk::semi)) skip_to_semi();
-    return s_->node(ast::Return{sema::Sema::at(value, begin)}, begin, pos());
+    return finish();
   }
 
   // A block-scope variable's node: a `LocalVar`, or for a static one a `StaticVar`, an entity of its
@@ -9382,7 +9429,7 @@ public:
 
   // A block-scope simple-declaration ([stmt.dcl], [dcl.pre]): each declarator is a local
   // variable, in scope from the end of its declarator ([basic.scope.pdecl]).
-  Ex declaration_statement(bool no_prefix_attributes) {
+  Ex declaration_statement(bool no_prefix_attributes, bool maybe_unused) {
     u32 begin = pos();
     // `class-key identifier ;` declares a class in the block, unless the block has declared it
     // ([dcl.type.elab]/2, [basic.scope.pdecl]/7): a local class.
@@ -9516,6 +9563,8 @@ public:
       // declared first, so that its initializer cannot use it ([dcl.spec.auto.general]/11).
       if (s_->types().has_placeholder(d.type)) {
         u32 local = s_->declare_local(d.name, d.type, local_flags, d.name_at);
+        if (!maybe_unused && !d.attributes.maybe_unused && !(local_flags & sema::local_flag::name_independent))
+          s_->track_unused_local(local, d.name_at);
         Ex init = placeholder_variable(spec, d, local, replaced);
         if (!init.ok()) {
           // Its uses say nothing more ([temp.dep.expr]: as a dependent name would).
@@ -9536,6 +9585,8 @@ public:
         continue;
       }
       u32 local = s_->declare_local(d.name, d.type, local_flags, d.name_at);
+      if (!maybe_unused && !d.attributes.maybe_unused && !(local_flags & sema::local_flag::name_independent))
+        s_->track_unused_local(local, d.name_at);
       Ex init;
       bool list = is(Tk::l_brace) || (is(Tk::equal) && kind(1) == Tk::l_brace);
       if (d.unknown_bound && !list) {

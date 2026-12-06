@@ -1,8 +1,8 @@
 # Extensions
 
-DECISIONS §1.2: ycxx accepts an extension only because a system header or libycxx needs it. Each
-one is listed here with the headers that need it and what ycxx does with it. Nothing is added for
-its own sake.
+DECISIONS §1.2 governs the compatibility extensions listed here. Each entry names the system
+or libycxx headers that need the extension and describes how ycxx handles it. The opt-in
+[OpenMP design](design/openmp-cpu.md) records the OpenMP scope and rollout.
 
 The extensions listed here are available in all three compatibility modes, including the default
 `spec` mode. System and libycxx headers rely on these extensions and their feature probes.

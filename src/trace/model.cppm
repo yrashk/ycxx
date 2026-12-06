@@ -6,6 +6,7 @@ export module ycxx.trace:model;
 
 import std;
 import ycxx.engine;
+import ycxx.lex;
 
 export namespace ycxx::trace {
 
@@ -438,7 +439,8 @@ std::string json_line(const Event& e, bool here = false, std::optional<std::uint
   if (!e.errors.empty()) out += std::format(R"(,"errors":{},"error_here":{})", json_string(e.errors), here);
   if (at) out += std::format(R"(,"error_at":{})", *at);
   if (e.repeat > 1) out += std::format(R"(,"repeat":{})", e.repeat);
-  if (!e.span.file.empty())
+  // POSIX filenames can contain bytes that JSON cannot represent as a path.
+  if (!e.span.file.empty() && lex::unicode::valid_utf8(e.span.file))
     out += std::format(R"(,"span":{{"file":{},"line":{},"column":{},"end_line":{},"end_column":{}}})", json_string(e.span.file), e.span.line,
                        e.span.column, e.span.end_line, e.span.end_column);
   return out + "}";
@@ -1325,6 +1327,10 @@ class Stream {
     const std::vector<Rollup> r = rollups(events);
     const std::vector<std::uint64_t> self = self_times(events);
     const auto parents = parents_in(events);
+    const auto group_file = [&](const Event& event) -> std::string_view {
+      if (style_.json && !lex::unicode::valid_utf8(event.span.file)) return "(no source)";
+      return file_group_name(event);
+    };
     // The outermost cell of its group on its path (no ancestor in the batch has the same name).
     // Names are compared in place; the walk stops after as many steps as there are events, so a
     // cycle of parent ids from the wire cannot hang it.
@@ -1348,7 +1354,8 @@ class Stream {
       kinds_.add(e);
       const auto kind_of = [](const Event& x) { return std::string_view(x.kind); };
       by_kind_.add(e.kind, e.kind, metrics_of(e, self[i], outermost(i, kind_of)), e.repeat);
-      by_file_.add(file_group(e), file_group(e), metrics_of(e, self[i], outermost(i, file_group_name)), e.repeat);
+      const std::string file(group_file(e));
+      by_file_.add(file, file, metrics_of(e, self[i], outermost(i, group_file)), e.repeat);
     }
     *out_ << text << std::flush;
   }

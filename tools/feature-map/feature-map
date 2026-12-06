@@ -477,9 +477,11 @@ def read_measurements(path, feats, host):
         return None
     report = json.loads(Path(path).read_text())
     plan = measurement_plan(feats, host)
-    if (not isinstance(report, dict) or report.get('host') != host or report.get('commit') != git_head(REPO)
+    revision = git_head(REPO)
+    if (not isinstance(report, dict) or report.get('host') != host or report.get('commit') != revision
             or report.get('plan') != plan_digest(plan)):
         raise ValueError(f'{path}: measurements do not match this checkout and host')
+    draft_results.verify_compiler_revision(path, report.get('compiler'), revision)
     if report.get('cases') != {test_id: expected for test_id, (_, expected) in plan.items()}:
         raise ValueError(f'{path}: measurements are incomplete or contain unexpected results')
     return report['cases']
@@ -501,6 +503,7 @@ def cmd_measure(args):
     cut = compilers['ycxx']
     if not cut.available or not os.access(cut.exe, os.X_OK):
         sys.exit(f'measure: build ycxx or supply --ycxx ({cut.why_missing or cut.exe})')
+    draft_results.verify_compiler_revision(cut.exe, cut.version, commit)
     outcomes = {}
     unexpected = 0
     with tempfile.TemporaryDirectory(prefix='ycxx-feature-map-') as tmp:

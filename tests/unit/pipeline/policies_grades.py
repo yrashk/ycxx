@@ -229,7 +229,8 @@ with tempfile.TemporaryDirectory() as directory:
     conflicting = write("conflict.cpp", annotation.read_text().replace("at_most<Send, 1>", "at_most<Send, 2>")
                         .replace("at_most<Alias, 1>", "at_most<Alias, 2>"))
     message = syntax(rules, conflicting, caller, error="conflicting effect bounds for a function")
-    assert f"{conflicting}:4:" in message and f"previous declaration at {rules}:2:" in message, message
+    assert f"{conflicting}:4:" in message and f"{rules}:2:" in message, message
+    assert "allows at most 2 uses for effect 'Send'" in message and "allows at most 1 use for effect 'Send'" in message, message
 
     daemon_env = {key: value for key, value in os.environ.items() if key not in ("YCXX_DAEMON", "YCXX_NO_DAEMON")}
     daemon_env.update(YCXX_ROOT=str(root), YCXX_THREADS="2")

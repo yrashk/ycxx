@@ -176,6 +176,15 @@ constexpr std::optional<Decoded> decode_utf8(std::string_view s) {
   return Decoded{c, static_cast<std::uint8_t>(n)};
 }
 
+constexpr bool valid_utf8(std::string_view text) {
+  while (!text.empty()) {
+    const auto decoded = decode_utf8(text);
+    if (!decoded) return false;
+    text.remove_prefix(decoded->length);
+  }
+  return true;
+}
+
 constexpr bool is_scalar_value(char32_t c) { return c <= 0x10FFFF && !(c >= 0xD800 && c <= 0xDFFF); }
 
 constexpr void append_utf8(std::string& out, char32_t c) {
