@@ -3355,3 +3355,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     severity, underline, note, and help. When two reports have equally long spans, check the
     source lines as well as the underlines.
   - Learned on #2586.
+
+- **An ownership checker can stop while a resource is still live.** A generic unsupported-flow
+  message hides which construct stopped verification and which ownership evidence the checker had.
+  - Do: underline the construct and name a resource only when the known incoming state supports
+    the note. Keep the diagnostic tied to verification of that construct.
+  - Learned on #2634.
