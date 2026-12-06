@@ -1399,13 +1399,14 @@ public:
   // ([temp.constr.atomic]/3). A member template's type-constraint is formed again in each
   // specialization of its class that is instantiated (#1653). What diagnosed something is not kept,
   // so each use says it again.
-  std::optional<ConstId> concept_constraint(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 at) {
+  std::optional<ConstId> concept_constraint(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 at,
+                                            u32 end = 0, std::span<const WrittenTemplateArgument> written = {}) {
     auto* memo = q_->concept_normal_forms();
     const auto key = memo ? std::pair(std::to_underlying(c.entity), ins().intern_seq(args).index) : std::pair(0u, 0u);
     if (memo)
       if (auto it = memo->find(key); it != memo->end()) return it->second;
     const std::size_t before = diag_count();
-    auto full = template_arguments(c, args, at);
+    auto full = template_arguments(c, args, at, end, written);
     if (!full) return std::nullopt;
     std::vector<ast::TemplateParamSema> params = ins().seqs.elements(c.template_params);
     auto normal = templates().substitute_constraint(c.constraints, Bindings::of(params.empty() ? 0 : params[0].depth, *full));
@@ -1442,17 +1443,18 @@ public:
   // `non_structural`: keep the value even when substitution cannot rebuild an argument (a
   // `decltype` type), as a variable template-id's is, for a declaration read again (#2653).
   Ex concept_id_expr(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 begin, u32 end,
-                     bool preserve_value = false, bool non_structural = false) {
+                     bool preserve_value = false, bool non_structural = false,
+                     std::span<const WrittenTemplateArgument> written = {}) {
     QualType b = builtin(Builtin::bool_);
     if (std::ranges::any_of(args, [&](const TemplateArg& a) { return dependent(a); })) {
       if (!preserve_value || (!non_structural && !std::ranges::all_of(args, [&](const TemplateArg& a) {
             return templates().structural_operand(a);
           }))) return dependent_node({}, begin, end, b);
-      if (!template_arguments(c, args, begin)) return {NodeId::none, begin, end};
+      if (!template_arguments(c, args, begin, end, written)) return {NodeId::none, begin, end};
       auto value = ins().intern_value(ast::VDepConcept{c.entity, ins().intern_seq(args)});
       return literal(b, value, ValueCategory::prvalue, begin, end);
     }
-    auto nf = concept_constraint(c, args, begin);
+    auto nf = concept_constraint(c, args, begin, end, written);
     if (!nf) return {NodeId::none, begin, end};
     auto sat = q_->satisfied(*nf);
     if (!sat) return dependent_node({}, begin, end, b);
@@ -3953,7 +3955,7 @@ public:
       unqualified_variable_template_access(*v, name, begin);
       return variable_template_id(*v, args, begin, end, written);
     }
-    if (auto c = concept_named(name)) return concept_id_expr(*c, args, begin, end);
+    if (auto c = concept_named(name)) return concept_id_expr(*c, args, begin, end, false, false, written);
     Ex r = name_expr(name, begin, end);
     if (!r.ok()) return r;
     if (!types().is(r.type(), Builtin::overload_set) && !is_bound_member(r)) {

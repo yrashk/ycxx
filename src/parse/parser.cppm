@@ -2463,9 +2463,11 @@ public:
     bool took_closer = false;
     const u32 ranks = deferred_rank_checks_;
     const u32 qualified_types = deferred_qualified_type_arguments_;
+    std::vector<sema::WrittenTemplateArgument> written;
     auto args = [&] {
       const TemplateIdLookahead lookahead{*this, !selected};
-      return template_argument_list(nullptr, &took_closer);
+      return template_argument_list(nullptr, &took_closer, /*expand_empty=*/false, nullptr,
+                                    /*retain_decltype=*/false, selected ? &written : nullptr);
     }();
     u32 after = i_ - saved;
     const bool followed_by_scope = !half_ && kind() == Tk::coloncolon;
@@ -2482,11 +2484,11 @@ public:
       if (classify_only && in && in->ns && constrained_alias && (half_ || kind() != Tk::coloncolon))
         t = s_->builtin(Builtin::dependent);
       else
-        t = tt ? s_->template_param_id(*tt, *args, 0)
+        t = tt ? s_->template_param_id(*tt, *args, name_at, pos(), written)
             : builtin ? s_->builtin_template_id(n, *args, 0)
             : dependent_member ? std::optional(s_->dependent_member_template_id(*in->type, n, *args))
                                : type_template_id(*tmpl, *args, name_at, deferred_rank_checks_ != ranks,
-                                                  deferred_qualified_type_arguments_ != qualified_types);
+                                                  deferred_qualified_type_arguments_ != qualified_types, written);
     }
     i_ = saved;
     half_ = saved_half;
@@ -7388,9 +7390,11 @@ public:
       const auto diags = s_->diag_count();
       if (auto tmpl = s_->namespace_expression_type_template(*s->ns, n, name_at)) {
         const u32 ranks = deferred_rank_checks_;
-        auto args = template_argument_list();
+        std::vector<sema::WrittenTemplateArgument> written;
+        auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, nullptr,
+                                           /*retain_decltype=*/false, &written);
         if (!args) return {NodeId::none, begin, pos()};
-        auto type = type_template_id(*tmpl, *args, name_at, deferred_rank_checks_ != ranks);
+        auto type = type_template_id(*tmpl, *args, name_at, deferred_rank_checks_ != ranks, false, written);
         if (!type) return {NodeId::none, begin, pos()};
         return type_conversion(*type, begin);
       }
@@ -7403,9 +7407,11 @@ public:
       if (auto tmpl = s_->member_template_scope(*s, n, keyword, dependent)) {
         s_->member_template_access(*s->type, tmpl->entity, n, name_at);
         const u32 ranks = deferred_rank_checks_;
-        auto args = template_argument_list();
+        std::vector<sema::WrittenTemplateArgument> written;
+        auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, nullptr,
+                                           /*retain_decltype=*/false, &written);
         if (!args) return {NodeId::none, begin, pos()};
-        auto type = type_template_id(*tmpl, *args, name_at, deferred_rank_checks_ != ranks);
+        auto type = type_template_id(*tmpl, *args, name_at, deferred_rank_checks_ != ranks, false, written);
         if (!type) return {NodeId::none, begin, pos()};
         return type_conversion(*type, begin);
       }

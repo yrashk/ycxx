@@ -922,12 +922,12 @@ void Sema::report_template_argument_failure(NameId name, EntityId entity,
   const auto emit = [&]<class... A>(Diag id, const A&... values) {
     engine::Diagnostic diagnostic{location, diag_id(id), {arg(values)...}};
     if (end > at) diagnostic.range = engine::DiagnosticRange{location, end - at};
-    const auto range = declaration(entity);
-    if (rejected.parameter < params.size() && params[rejected.parameter].name != no_name())
-      diagnostic.notes.push_back({range, diag_id(Diag::template_argument_parameter),
-                                  {arg(u64(rejected.parameter + 1)), arg(name), arg(params[rejected.parameter].name)}});
-    else if (range)
+    if (auto range = declaration(entity))
       diagnostic.notes.push_back({range, diag_id(Diag::template_argument_declared), {arg(name)}});
+    // The entity location can name an earlier declaration whose parameter names differ.
+    if (rejected.parameter < params.size() && params[rejected.parameter].name != no_name())
+      diagnostic.notes.push_back({{}, diag_id(Diag::template_argument_parameter),
+                                  {arg(u64(rejected.parameter + 1)), arg(name), arg(params[rejected.parameter].name)}});
     if (rejected.reason == Reason::template_head) {
       const auto supplied = args[rejected.argument].templ;
       if (auto supplied_range = declaration(supplied))

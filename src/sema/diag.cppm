@@ -635,9 +635,9 @@ enum class Diag : std::uint32_t {
   template_argument_needs_template [[=message{Severity::error, "argument {1} to template '{0:n}' must name a template"}]],
   template_argument_head [[=message{Severity::error, "the template supplied as argument {1} to '{0:n}' has incompatible parameters or constraints"}]],
   template_argument_value [[=message{Severity::error, "the value supplied as argument {1} to '{0:n}' cannot be bound to parameter {2}"}]],
-  template_argument_conversion [[=message{Severity::error, "argument {1} to template '{0:n}' has type '{2:t}', which cannot be used as a constant of type '{3:t}'"}]],
+  template_argument_conversion [[=message{Severity::error, "argument {1} to template '{0:n}' cannot be converted from '{2:t}' to a constant expression of type '{3:t}'"}]],
   template_argument_declared [[=message{Severity::error, "template '{0:n}' is declared here"}]],
-  template_argument_parameter [[=message{Severity::error, "parameter {0} of '{1:n}' is '{2:n}'"}]],
+  template_argument_parameter [[=message{Severity::error, "the selected declaration of '{1:n}' names parameter {0} '{2:n}'"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
