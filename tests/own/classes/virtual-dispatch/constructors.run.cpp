@@ -1,3 +1,5 @@
+// CHECKS: trace-23 read-7 trace-14 read-7-2 read-8 read-56 read-5
+#include "../../coverage-checks.h"
 // #309 [class.default.ctor], [class.base.init]: implicit default constructors with default member
 // initializers and user-provided constructors with an explicit base initializer leave a
 // polymorphic object that dispatches to its own class.
@@ -34,19 +36,28 @@ struct Q : P {
 int read(B& b) { return b.get(); }
 int read(P& p) { return p.get(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   D d;
-  if (trace != 23) return 1;
-  if (read(d) != 7 + 3 + 40) return 2;
+  checks.fail_if("trace-23", (trace != 23) ? true : false);
+  checks.fail_if("read-7", (read(d) != 7 + 3 + 40) ? true : false);
   trace = 0;
   D e(100);
-  if (trace != 14) return 3;
-  if (read(e) != 7 + 1 + 100) return 4;
+  checks.fail_if("trace-14", (trace != 14) ? true : false);
+  checks.fail_if("read-7-2", (read(e) != 7 + 1 + 100) ? true : false);
   B b;
-  if (read(b) != 8) return 5;
+  checks.fail_if("read-8", (read(b) != 8) ? true : false);
   Q q;
-  if (read(q) != 56) return 6;
+  checks.fail_if("read-56", (read(q) != 56) ? true : false);
   P p;
-  if (read(p) != 5) return 7;
+  checks.fail_if("read-5", (read(p) != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

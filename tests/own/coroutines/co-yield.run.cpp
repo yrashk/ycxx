@@ -1,3 +1,6 @@
+// CHECKS: initial-suspend initial-promise first-yield first-yield-value second-yield
+// CHECKS: second-yield-value final-suspend
+#include "../coverage-checks.h"
 #include <coroutine>
 
 struct Sequence {
@@ -25,23 +28,38 @@ Sequence values() {
     co_yield 5;
 }
 
-int main() {
-    auto handle = values().handle;
-    if (handle.done() || handle.promise().value != 0) {
-        handle.destroy();
-        return 1;
-    }
+using Coverage = ycxx_test::Checks<7>;
 
-    for (int expected = 3; expected <= 5; expected += 2) {
-        handle.resume();
-        if (handle.done() || handle.promise().value != expected) {
-            handle.destroy();
-            return 2;
-        }
+static void exercise(Coverage& checks) {
+    auto handle = values().handle;
+    if (!checks.check("initial-suspend", !handle.done())) {
+        handle.destroy();
+        return;
     }
+    checks.check("initial-promise", handle.promise().value == 0);
 
     handle.resume();
-    const bool completed = handle.done();
+    if (!checks.check("first-yield", !handle.done())) {
+        handle.destroy();
+        return;
+    }
+    checks.check("first-yield-value", handle.promise().value == 3);
+
+    handle.resume();
+    if (!checks.check("second-yield", !handle.done())) {
+        handle.destroy();
+        return;
+    }
+    checks.check("second-yield-value", handle.promise().value == 5);
+
+    handle.resume();
+    checks.check("final-suspend", handle.done());
     handle.destroy();
-    return completed ? 0 : 3;
+}
+
+int main() {
+    Coverage checks;
+    exercise(checks);
+    checks.report();
+    return checks.passed() ? 0 : 1;
 }

@@ -1,3 +1,5 @@
+// CHECKS: from-rep direct aligned through-abox compared arithmetic-argument pick-nonnull peer
+#include "../coverage-checks.h"
 // A dependent `sizeof(T)` or `alignof(T)` template argument in a function template's signature,
 // written directly or through an alias template, as libycxx's `__atomic_from_rep` has it
 // (`core/atomic_base.hpp`, #468). It stays value-dependent in the signature
@@ -76,15 +78,26 @@ template <class V>
 int pick(void*, long) { return 2; }
 
 int peer();
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   static_assert(__is_same(decltype(from_rep<int>(0u)), int));
   static_assert(__is_same(decltype(to_rep(1LL)), unsigned long long));
-  if (from_rep<int>(7u) != 7 || to_rep(9) != 9u || to_rep(10LL) != 10ull) return 1;
-  if (direct<int>(rep_impl<4>()) != 4 || direct<double>(rep_impl<8>()) != 8) return 2;
-  if (aligned<int>(rep_impl<4>()) != 5 || through_box<long long>(rep_impl<8>()) != 10) return 3;
-  if (through_abox<int>(rep_impl<4>()) != 7 || deduced(1, rep_impl<4>()) != 8) return 4;
-  if (compared<int>(rep_impl<1>()) != 7 || compared<char>(rep_impl<0>()) != 6 || alignment<double>() != 8) return 7;
-  if (arithmetic_argument<Three>(rep_impl<4>()) != 9) return 6;
-  if (pick<int>(nullptr, 0) != 1 || pick<char>(nullptr, 0) != 2) return 5;
-  return peer();
+  checks.fail_if("from-rep", (from_rep<int>(7u) != 7 || to_rep(9) != 9u || to_rep(10LL) != 10ull) ? true : false);
+  checks.fail_if("direct", (direct<int>(rep_impl<4>()) != 4 || direct<double>(rep_impl<8>()) != 8) ? true : false);
+  checks.fail_if("aligned", (aligned<int>(rep_impl<4>()) != 5 || through_box<long long>(rep_impl<8>()) != 10) ? true : false);
+  checks.fail_if("through-abox", (through_abox<int>(rep_impl<4>()) != 7 || deduced(1, rep_impl<4>()) != 8) ? true : false);
+  checks.fail_if("compared", (compared<int>(rep_impl<1>()) != 7 || compared<char>(rep_impl<0>()) != 6 || alignment<double>() != 8) ? true : false);
+  checks.fail_if("arithmetic-argument", (arithmetic_argument<Three>(rep_impl<4>()) != 9) ? true : false);
+  checks.fail_if("pick-nonnull", (pick<int>(nullptr, 0) != 1 || pick<char>(nullptr, 0) != 2) ? true : false);
+  const int final_status = peer();
+  checks.check("peer", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

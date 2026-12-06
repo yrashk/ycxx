@@ -57,7 +57,7 @@ enum class LexDiag : u32 {
   // [lex.icon], [lex.fcon], [lex.ext]
   invalid_number [[=message{Severity::error, "invalid preprocessing number: '{0:c}' cannot follow the literal"}]],
   integer_too_large [[=message{Severity::error, "integer literal is too large for any integer type"}]],
-  float_out_of_range [[=message{Severity::warning, "floating-point literal is out of the range of its type; it is infinity"}]],
+  float_out_of_range [[=message{Severity::warning, "floating-point literal overflows '{0:k}' and becomes infinity"}]],
   // [lex.ccon], [lex.string] escapes
   unknown_escape [[=message{Severity::error, "unknown escape sequence '\\{0:c}'"}]],
   empty_escape [[=message{Severity::error, "escape sequence has no digits"}]],
@@ -132,6 +132,7 @@ enum class LexDiag : u32 {
   embed_in_arguments [[=message{Severity::error, "#embed within macro arguments is not supported"}]],
   embed_not_found [[=message{Severity::error, "embed resource not found"}]],
   macro_defined_here [[=message{Severity::error, "macro defined here"}]],
+  cond_float_out_of_range [[=message{Severity::warning, "'{0:k}' literal overflows and cannot be used in an integer preprocessor expression"}]],
 };
 
 // A diagnostic as the lexer produces it, before it reaches a query's context.

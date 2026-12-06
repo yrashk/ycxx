@@ -1,3 +1,5 @@
+// CHECKS: run-101 inits-1 run-104 inits-1-2 whiles-0 whiles-12
+#include "../coverage-checks.h"
 // ι (#291): a static block variable in a loop body is initialized once, on the first
 // iteration, and keeps its value across iterations and across calls ([stmt.dcl]/3); an
 // automatic one beside it is initialized on every iteration.
@@ -33,14 +35,23 @@ int whiles() {
   return total;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   // s: 101, 102, 103; a: 1 each.
-  if (run(3) != 101 + 102 + 103 + 3) return 1;
-  if (inits != 1 + 3) return 2;
+  checks.fail_if("run-101", (run(3) != 101 + 102 + 103 + 3) ? true : false);
+  checks.fail_if("inits-1", (inits != 1 + 3) ? true : false);
   // The static carries over into the second call: 104, 105.
-  if (run(2) != 104 + 105 + 2) return 3;
-  if (inits != 1 + 3 + 2) return 4;
-  if (whiles() != 0 + 1 + 2 + 3) return 5;
-  if (whiles() != 12) return 6;
+  checks.fail_if("run-104", (run(2) != 104 + 105 + 2) ? true : false);
+  checks.fail_if("inits-1-2", (inits != 1 + 3 + 2) ? true : false);
+  checks.fail_if("whiles-0", (whiles() != 0 + 1 + 2 + 3) ? true : false);
+  checks.fail_if("whiles-12", (whiles() != 12) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

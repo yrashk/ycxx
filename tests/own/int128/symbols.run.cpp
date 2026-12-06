@@ -1,3 +1,5 @@
+// CHECKS: tag from-peer-nonnull peer
+#include "../coverage-checks.h"
 // #1172: __int128 and unsigned __int128 in symbols, `n` and `o` (Itanium C++ ABI §5.1.5.2), and
 // a template argument of type __int128 beyond 64 bits as `L n <value> E` (§5.1.5.7). The Clang
 // peer declares what this object defines and defines what it declares. No 128-bit value crosses
@@ -22,8 +24,19 @@ template <> struct P<unsigned __int128> { int v = 2; };
 int from_peer(__int128*, unsigned __int128*);
 int peer();
 
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("tag", (tag<__int128>() + tag<unsigned __int128>() != 3 || P<unsigned __int128>{}.v != 2) ? true : false);
+  checks.fail_if("from-peer-nonnull", (from_peer(nullptr, nullptr) != 9) ? true : false);
+  const int final_status = peer();
+  checks.check("peer", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (tag<__int128>() + tag<unsigned __int128>() != 3 || P<unsigned __int128>{}.v != 2) return 1;
-  if (from_peer(nullptr, nullptr) != 9) return 2;
-  return peer();
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

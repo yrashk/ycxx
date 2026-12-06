@@ -1,3 +1,5 @@
+// CHECKS: run-int v
+#include "../coverage-checks.h"
 // A call of a static member function of the current instantiation is value-dependent
 // ([temp.dep.constexpr]/2, [temp.dep.type]), even when the member's body depends on nothing: an
 // explicit specialization can define the member differently ([temp.expl.spec]; using one in a
@@ -90,8 +92,17 @@ static_assert(!V<char>().through_object());
 int run_int() { return V<int>().relocate(); }
 int run_char() { return V<char>().relocate(); }
 
-int main() {
-  if (run_int() != 1 || run_char() != 2) return 1;
-  if (V<char>().fix() != 1 || V<long>().ov() != 1) return 2;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("run-int", (run_int() != 1 || run_char() != 2) ? true : false);
+  checks.fail_if("v", (V<char>().fix() != 1 || V<long>().ov() != 1) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

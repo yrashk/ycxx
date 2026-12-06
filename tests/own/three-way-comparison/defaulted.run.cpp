@@ -1,3 +1,5 @@
+// CHECKS: a-value-b a-value-a o-q o-0
+#include "../coverage-checks.h"
 // [class.spaceship], [class.compare.default]: a defaulted three-way comparison operator compares
 // the base class subobjects, then the members, in order; with a return type of `auto` its type is
 // their common comparison category ([class.spaceship]/2). The relational operators are rewritten
@@ -54,16 +56,25 @@ struct Outer {
 };
 static_assert(same<decltype(Outer{} <=> Outer{}), std::strong_ordering>);
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
     Derived a, b;
     a.b = 1; a.d = 9;
     b.b = 2; b.d = 0;
-    if ((a <=> b) >= 0 || !(a < b)) return 1;
+    checks.fail_if("a-value-b", ((a <=> b) >= 0 || !(a < b)) ? true : false);
     b.b = 1;
-    if ((a <=> b) <= 0 || !(a > b)) return 2;
+    checks.fail_if("a-value-a", ((a <=> b) <= 0 || !(a > b)) ? true : false);
     Outer o{{1, 2}, {3, 4}}, q{{1, 2}, {3, 5}};
-    if ((o <=> q) >= 0 || !(o < q)) return 3;
+    checks.fail_if("o-q", ((o <=> q) >= 0 || !(o < q)) ? true : false);
     q.arr[1] = 4;
-    if ((o <=> q) != 0 || o < q) return 4;
+    checks.fail_if("o-0", ((o <=> q) != 0 || o < q) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

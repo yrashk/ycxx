@@ -1,3 +1,5 @@
+// CHECKS: r-next q-next alive-2 alive-negative-10
+#include "../../coverage-checks.h"
 // #1153 [temp.mem.func]: virtual members of a class template defined outside it. Such a template
 // has no key function: each specialization's table is emitted where it is used.
 // EXIT: 0
@@ -23,15 +25,26 @@ struct Doubled : Counter<long, 3> {
   int limit() const noexcept override { return 6; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   {
     Counter<int, 5> c;
     Counter<int, 5>& r = c;
-    if (r.next(2) != 15) return 1;
+    checks.fail_if("r-next", (r.next(2) != 15) ? true : false);
     Doubled d;
     Counter<long, 3>& q = d;
-    if (q.next(1) != 9) return 2;
-    if (alive != 2) return 3;
+    checks.fail_if("q-next", (q.next(1) != 9) ? true : false);
+    checks.fail_if("alive-2", (alive != 2) ? true : false);
   }
-  return alive == -10 ? 0 : 4;
+  const int final_status = alive == -10 ? 0 : 4;
+  checks.check("alive-negative-10", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

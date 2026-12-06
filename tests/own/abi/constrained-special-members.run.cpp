@@ -1,3 +1,5 @@
+// CHECKS: peer-pair made-a peer-picky peer-destroy peer-calls-back
+#include "../coverage-checks.h"
 // #2077 item 5: classes whose special members are constrained or overloaded within one kind pass by
 // value as their eligible copy constructors and destructor say (Itanium C++ ABI §3.1.2.3): in
 // registers when those are trivial (`Pair` with its user-provided assignments, `Picky<long long>`,
@@ -38,14 +40,25 @@ long peer_destroy(Destroy<int> d, Destroy<long long> e);
 int peer_calls_back();
 int main_pair(Pair<int, long> p, int k) { return p.a * 10 + int(p.b) + k; }
 long main_picky(Picky<int> p, Picky<long long> q) { return p.v * 1000 + q.v; }
-int main() {
-  if (peer_pair(Pair<int, long>(3, 4), 5) != 39) return 1;
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("peer-pair", (peer_pair(Pair<int, long>(3, 4), 5) != 39) ? true : false);
   Pair<int, long> made = peer_make_pair(6);
-  if (made.a != 6 || made.b != 7) return 2;
+  checks.fail_if("made-a", (made.a != 6 || made.b != 7) ? true : false);
   // The user-provided copy constructor of Picky<int> runs for the argument; Picky<long long>'s is trivial.
   Picky<int> p(1);
   Picky<long long> q(2);
-  if (peer_picky(p, q) != 101 * 1000 + 2) return 3;
-  if (peer_destroy(Destroy<int>(4), Destroy<long long>(5)) != 45) return 4;
-  return peer_calls_back();
+  checks.fail_if("peer-picky", (peer_picky(p, q) != 101 * 1000 + 2) ? true : false);
+  checks.fail_if("peer-destroy", (peer_destroy(Destroy<int>(4), Destroy<long long>(5)) != 45) ? true : false);
+  const int final_status = peer_calls_back();
+  checks.check("peer-calls-back", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

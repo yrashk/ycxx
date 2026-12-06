@@ -1,3 +1,5 @@
+// CHECKS: u-mark zeroed-mark
+#include "../coverage-checks.h"
 // #1417 [special], [class.prop], [temp.constr.order], [over.match.best.general]: when two
 // default constructors are both satisfied, the less constrained one is not eligible; the more
 // constrained `= default` one is selected and makes the class trivially default constructible.
@@ -15,9 +17,18 @@ struct D {
 
 D<int> zeroed;   // static storage: zero-initialized; the trivial constructor leaves mark at 0
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   D<unsigned> u;
-  if (u.mark != 1 || u.v != 0) return 1;
-  if (zeroed.mark != 0) return 2;
+  checks.fail_if("u-mark", (u.mark != 1 || u.v != 0) ? true : false);
+  checks.fail_if("zeroed-mark", (zeroed.mark != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

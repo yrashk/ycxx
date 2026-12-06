@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: static-subscript-lifetime*3 static-call-lifetime*4
 // #296: a static `operator[]` or `operator()` ([over.sub], [over.call]) still evaluates its object
 // expression ([expr.ref]/2), and a prvalue object is materialized and destroyed at the end of the
 // full-expression ([class.temporary]/4).

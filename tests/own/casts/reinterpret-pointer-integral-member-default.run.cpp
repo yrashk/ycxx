@@ -1,3 +1,5 @@
+// CHECKS: reader-read-30 reader-read-21
+#include "../coverage-checks.h"
 // #199, [expr.reinterpret.cast], [dcl.fct.default]: the comma inside the cast's
 // template arguments belongs to the first default. The second default remains usable.
 // EXIT: 0
@@ -20,10 +22,19 @@ struct Reader {
   }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Reader reader;
   Pair<int, long> other = {14, 52};
-  if (reader.read() != 30) return 1;
-  if (reader.read(&other) != 21) return 2;
+  checks.fail_if("reader-read-30", (reader.read() != 30) ? true : false);
+  checks.fail_if("reader-read-21", (reader.read(&other) != 21) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

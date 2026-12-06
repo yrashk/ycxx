@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: infinity-constants class-codes finite-and-unordered
 // [cmath.syn], [c.math]: <math.h>'s HUGE_VAL, HUGE_VALF, INFINITY and NAN: positive infinities
 // of double and float, and a quiet NaN, which compares unequal to itself.
 // PARITY: #349 x86-64 Linux compiles glibc's <math.h> since #1625, #1722 and #2117

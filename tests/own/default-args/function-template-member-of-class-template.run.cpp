@@ -1,3 +1,6 @@
+// CHECKS: b-v c-v b-outer b-inner-2 b-inner-static-cast b-both c-both box-static-cast box-5
+// CHECKS: c-later-3 c-later-4
+#include "../coverage-checks.h"
 // #356: member function templates of a class template whose default arguments depend on the
 // class template's parameter, on the member template's own parameter, or on both: a member
 // function, a constructor template, a static member function template, explicit template
@@ -18,19 +21,28 @@ struct Box {
   static constexpr int scale = 3;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<11>;
+
+static int exercise(Coverage& checks) {
   Box<char> b(0);
-  if (b.v != 10 + static_cast<int>(sizeof(int))) return 1;
+  checks.fail_if("b-v", (b.v != 10 + static_cast<int>(sizeof(int))) ? true : false);
   Box<int> c('x', 7);
-  if (c.v != 7) return 2;
-  if (b.outer<short>() != 1 + 100 * static_cast<int>(sizeof(short))) return 3;
-  if (b.inner<char>(2) != 2) return 4;
-  if (b.inner<long>() != static_cast<int>(sizeof(long))) return 5;
-  if (b.both<char>() != 11) return 6;
-  if (c.both<char>() != 10 * static_cast<int>(sizeof(int)) + 1) return 7;
-  if (Box<short>::s<char>() != static_cast<int>(sizeof(short)) + 1001) return 8;
-  if (Box<long>::s<int>(5) != 5) return 9;
-  if (c.later<short>() != 3 * static_cast<int>(sizeof(short))) return 10;
-  if (c.later<char>(4) != 4) return 11;
+  checks.fail_if("c-v", (c.v != 7) ? true : false);
+  checks.fail_if("b-outer", (b.outer<short>() != 1 + 100 * static_cast<int>(sizeof(short))) ? true : false);
+  checks.fail_if("b-inner-2", (b.inner<char>(2) != 2) ? true : false);
+  checks.fail_if("b-inner-static-cast", (b.inner<long>() != static_cast<int>(sizeof(long))) ? true : false);
+  checks.fail_if("b-both", (b.both<char>() != 11) ? true : false);
+  checks.fail_if("c-both", (c.both<char>() != 10 * static_cast<int>(sizeof(int)) + 1) ? true : false);
+  checks.fail_if("box-static-cast", (Box<short>::s<char>() != static_cast<int>(sizeof(short)) + 1001) ? true : false);
+  checks.fail_if("box-5", (Box<long>::s<int>(5) != 5) ? true : false);
+  checks.fail_if("c-later-3", (c.later<short>() != 3 * static_cast<int>(sizeof(short))) ? true : false);
+  checks.fail_if("c-later-4", (c.later<char>(4) != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: f-f f-g j-get e-own
+#include "../coverage-checks.h"
 // #2587: a using-declarator that is a pack expansion ([namespace.udecl]/1, [temp.variadic]/5)
 // declares one using-declarator for each element of the packs it names. Here the bases come from
 // two packs, as `<variant>`'s `__var_funs` names every alternative's `FUN(T_i)`
@@ -28,13 +30,22 @@ template <class... Bs> struct Empty : Bs... {
   int own() const { return 7; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   using F = funs<seq<0, 1, 2>, int, double, const char*>;
-  if (F::f(1) != 0 || F::f(1.5) != 1 || F::f("s") != 2) return 1;
-  if (F::g(1, 'c') != 10 || F::g("s", 1) != 12 || F::h(1) != 99) return 2;
+  checks.fail_if("f-f", (F::f(1) != 0 || F::f(1.5) != 1 || F::f("s") != 2) ? true : false);
+  checks.fail_if("f-g", (F::g(1, 'c') != 10 || F::g("s", 1) != 12 || F::h(1) != 99) ? true : false);
   Joined<A, B> j;
-  if (j.get() != 0 || j.get(5) != 1 || j.get("x") != 2) return 3;
+  checks.fail_if("j-get", (j.get() != 0 || j.get(5) != 1 || j.get("x") != 2) ? true : false);
   Empty<> e;
-  if (e.own() != 7) return 4;
+  checks.fail_if("e-own", (e.own() != 7) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

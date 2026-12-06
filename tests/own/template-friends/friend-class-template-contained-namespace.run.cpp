@@ -1,3 +1,5 @@
+// CHECKS: home-detail-reader home-version-reader
+#include "../coverage-checks.h"
 // [dcl.type.elab]/4 and [namespace.udir]: a directive that nominates a contained namespace
 // contributes at the same namespace level. Inline namespaces contribute there too.
 // XFAIL: gcc GCC 16 excludes contained using-directives and inline-namespace members here.
@@ -33,7 +35,17 @@ struct VersionReader {
 }
 }
 
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+    checks.check("home-detail-reader", bool(Home::Detail::Reader<int>::read(Home::Vault{}) == 37));
+    checks.check("home-version-reader", bool(Home::VersionReader<int>::read(Home::Vault{}) == 37));
+    return 0;
+}
+
 int main() {
-    return Home::Detail::Reader<int>::read(Home::Vault{}) == 37 &&
-           Home::VersionReader<int>::read(Home::Vault{}) == 37 ? 0 : 1;
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

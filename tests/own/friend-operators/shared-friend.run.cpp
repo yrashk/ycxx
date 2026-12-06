@@ -1,3 +1,5 @@
+// CHECKS: a-value-35 a-value-6 a-value-9
+#include "../coverage-checks.h"
 // #1178, [class.friend]/6, [basic.scope.namespace]: one operator that two classes befriend, declared
 // in one and defined in the other.
 // EXIT: 0
@@ -17,11 +19,20 @@ class B {
     friend int operator!(const A& a) { return a.v + 1; }
 };
 }
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
     n::A a;
     n::B b;
-    if ((a *= b) != 35) return 1;
-    if (!a != 6) return 2;
-    if ((a ^= a) != 9) return 3;
+    checks.fail_if("a-value-35", ((a *= b) != 35) ? true : false);
+    checks.fail_if("a-value-6", (!a != 6) ? true : false);
+    checks.fail_if("a-value-9", ((a ^= a) != 9) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

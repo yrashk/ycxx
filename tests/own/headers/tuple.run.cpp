@@ -1,3 +1,5 @@
+// CHECKS: int int-2 int-3 int-4
+#include "../coverage-checks.h"
 // [tuple.tuple]: tuples of zero to three elements are built, copied, assigned, compared for
 // equality and read with get<> ([tuple.cnstr], [tuple.assign], [tuple.rel], [tuple.elem]).
 // Instantiating them checks their constructors' braced-list constraint (#329), the requires-clauses
@@ -89,10 +91,35 @@ int three() {
   return 0;
 }
 
-int main() {
-  if (int r = zero()) return 10 + r;
-  if (int r = one()) return 20 + r;
-  if (int r = two()) return 30 + r;
-  if (int r = three()) return 40 + r;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  if (int r = zero()) {
+    checks.check("int", false);
+    return 10 + r;
+  }
+  checks.check("int", true);
+  if (int r = one()) {
+    checks.check("int-2", false);
+    return 20 + r;
+  }
+  checks.check("int-2", true);
+  if (int r = two()) {
+    checks.check("int-3", false);
+    return 30 + r;
+  }
+  checks.check("int-3", true);
+  if (int r = three()) {
+    checks.check("int-4", false);
+    return 40 + r;
+  }
+  checks.check("int-4", true);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

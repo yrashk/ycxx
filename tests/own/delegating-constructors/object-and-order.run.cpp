@@ -1,3 +1,5 @@
+// CHECKS: delegation-order shared-object member-initialization
+#include "../coverage-checks.h"
 int trace;
 
 int mark(int phase) {
@@ -43,12 +45,22 @@ struct C : Base {
     }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+int exercise(Coverage& checks) {
     C object;
-    if (trace != 1234567)
-        return 1;
-    if (target_this != &object || middle_this != &object || outer_this != &object)
-        return 2;
-    if (object.dmi != 4 || object.overridden != 1 || object.value != 112)
-        return 3;
+    if (checks.fail_if("delegation-order", trace != 1234567))
+      return 1;
+    if (checks.fail_if("shared-object", target_this != &object || middle_this != &object || outer_this != &object))
+      return 2;
+    if (checks.fail_if("member-initialization", object.dmi != 4 || object.overridden != 1 || object.value != 112))
+      return 3;
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

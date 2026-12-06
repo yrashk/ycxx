@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: global-initialization-order before-main global-destruction-order
 // ι (#94), spec-only: namespace-scope aggregates and arrays with non-constant initializers: the
 // initializer-clauses of a braced list are evaluated in order ([dcl.init.list]), elements and
 // members not explicitly initialized are zero ([dcl.init.aggr]); an array of class objects is

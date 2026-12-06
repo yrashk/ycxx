@@ -1,3 +1,5 @@
+// CHECKS: o-p-f c2-a-v a2-a-v call
+#include "../../coverage-checks.h"
 // #306 [class.mem.general]/8, [class.default.ctor], [class.copy.ctor], [class.copy.assign]: the
 // enclosing class's implicit special members construct, copy and assign a field whose type is a
 // nested class, which is complete there (review of #306: the field was left unconstructed).
@@ -25,7 +27,9 @@ struct D {
 
 int call(const B& b) { return b.f(); }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   O o;
   C c;
   C c2 = c;
@@ -33,5 +37,16 @@ int main() {
   a2 = a;
   D d;
   D d2 = d;
-  return (o.p.f() == 7 && c2.a.v == 2 && a2.a.v == 11 && call(d2.a) == 7) ? 0 : 1;
+  checks.check("o-p-f", bool(o.p.f() == 7));
+  checks.check("c2-a-v", bool(c2.a.v == 2));
+  checks.check("a2-a-v", bool(a2.a.v == 11));
+  checks.check("call", bool(call(d2.a) == 7));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

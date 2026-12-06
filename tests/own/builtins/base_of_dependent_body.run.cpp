@@ -1,3 +1,5 @@
+// CHECKS: related late holder lambda
+#include "../coverage-checks.h"
 // #218: `__is_base_of` with dependent operands in a function template body is evaluated when the
 // body is instantiated ([meta.rel], [temp.inst]): in an expression, an `if constexpr` condition
 // (as libycxx's `invoke.hpp` has it); with a private, an indirect and an
@@ -27,15 +29,24 @@ template<class T> int lambda() {
 
 struct Late : B {};
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   static_assert(classify<B, D>() == 1 && classify<D, B>() == 2 && classify<B, B>() == 1);
   static_assert(classify<int, int>() == 1 && classify<B, U>() == 2);
   B* b = nullptr;
   U* u = nullptr;
   D* d = nullptr;
-  if (!related(b, d) || related(b, u)) return 1;
-  if (late<Late>() != 3 || late<U>() != 4) return 2;
-  if (Holder<M>::member() != 5 || Holder<U>::member() != 6 || Holder<B>::both<M>() != 1) return 3;
-  if (lambda<B>() != 7 || lambda<U>() != 8) return 4;
+  checks.fail_if("related", (!related(b, d) || related(b, u)) ? true : false);
+  checks.fail_if("late", (late<Late>() != 3 || late<U>() != 4) ? true : false);
+  checks.fail_if("holder", (Holder<M>::member() != 5 || Holder<U>::member() != 6 || Holder<B>::both<M>() != 1) ? true : false);
+  checks.fail_if("lambda", (lambda<B>() != 7 || lambda<U>() != 8) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: a-payload user-assigns c-payload-v
+#include "../coverage-checks.h"
 // #1417 [class.copy.assign], [special], [class.prop], [over.match.viable]: copy and move
 // assignment operator families with a constrained `= default`, a constrained user-provided
 // and a constrained `= delete` member; the eligible ones are called and decide triviality.
@@ -33,15 +35,24 @@ static_assert(!__is_trivially_copyable(Opt<Heavy>));
 static_assert(Assignable<Opt<Heavy>> && !MoveAssignable<Opt<Heavy>>);
 static_assert(Assignable<Opt<int>> && MoveAssignable<Opt<int>>);
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   Opt<int> a{1}, b{2};
   a = b;
-  if (a.payload != 2 || user_assigns != 0) return 1;
+  checks.fail_if("a-payload", (a.payload != 2 || user_assigns != 0) ? true : false);
   a = static_cast<Opt<int>&&>(b);
-  if (user_assigns != 0) return 2;
+  checks.fail_if("user-assigns", (user_assigns != 0) ? true : false);
 
   Opt<Heavy> c{{3}}, d{{4}};
   c = d;
-  if (c.payload.v != 4 || user_assigns != 1) return 3;
+  checks.fail_if("c-payload-v", (c.payload.v != 4 || user_assigns != 1) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
