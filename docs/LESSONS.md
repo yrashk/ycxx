@@ -3665,6 +3665,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     full cause across those lines and check the red label on the line naming the input object.
   - Learned on #2717.
 
+- **A runtime budget's minimum is part of the type constraint.** Verify the stated maximum
+  in the compiler report for a directly named invalid budget. The generic type requirement
+  should evaluate cleanly, and an empty static effect set remains available.
+  - Learned on #2546.
+
 - **A standalone policy guard has its own reporting surface.** Run the consuming program to
   check its diagnostics. The compiler's editor or trace tests exercise a different phase.
   - Do: compare piped text to the live terminal with ANSI and verify the termination behavior

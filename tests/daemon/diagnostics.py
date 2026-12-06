@@ -575,12 +575,55 @@ def named_class_constraints(env):
                       'static_assert(Available<1>);\nstatic_assert(!Available<0>);\n')
     assert env.cxx(flags, env.scope, env.daemon) == (0, b'', b'')
 
-    policy_headers = Path(__file__).resolve().parents[2] / 'packages/ycxx-policies/include'
-    source.write_text('#include <ycxx/effects/runtime.hpp>\n'
-                      'struct Send {};\nycxx::effects::budget<Send, 0> quota;\n')
-    budget = env.cxx([*flags, '-I', str(policy_headers)], env.scope, env.cold)
-    assert budget[0] == 1 and b'budget<Send, 0>' in budget[2] and b'Maximum > 0' in budget[2], budget
-    assert b'this specialization supplies Maximum = 0' in budget[2], budget
+
+def policy_runtime_budget_constraint(env):
+    scope = env.scope.resolve()
+    unit = scope / 'runtime-budget.cpp'
+    header = (POLICIES_INCLUDE / 'ycxx' / 'effects' / 'runtime.hpp').resolve()
+    source = '#include <ycxx/effects/runtime.hpp>\nstruct Send;\nycxx::effects::budget<Send, 0> quota;\n'
+    unit.write_text(source)
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+    }]))
+    constraint = 'Maximum > 0'
+    [written] = [(line, text.index(constraint)) for line, text in enumerate(header.read_text().splitlines())
+                 if constraint in text]
+    line, column = written
+    binding = 'this specialization supplies Maximum = 0'
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and b'budget<Send, 0>' in report and constraint.encode() in report, report
+    assert binding.encode() in report, report
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
+
+    for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        records = [json.loads(text) for text in stderr.splitlines()]
+        [origin] = [event for event in records if event.get('error_here')]
+        [result] = [record for record in records if 'exit_status' in record]
+        assert status == 1 and origin['kind'] == kind and origin['outcome'] == outcome, origin
+        assert origin['errors'] == result['diagnostics'] == report.decode(), (origin, result)
+
+    editor = Editor(env, scope)
+    try:
+        editor.open(unit, source)
+        published = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics'
+                                and message['params']['uri'] == unit.as_uri()
+                                and message['params'].get('version') == 1, 'the runtime budget requirement')
+        [diagnostic] = published['params']['diagnostics']
+        assert diagnostic['code'] == 'constraint.unsatisfied', diagnostic
+        related, value = diagnostic['relatedInformation']
+        assert related['location'] == {'uri': header.as_uri(), 'range': {
+            'start': {'line': line, 'character': column},
+            'end': {'line': line, 'character': column + len(constraint)},
+        }}, related
+        assert value == {'location': {'uri': unit.as_uri(), 'range': diagnostic['range']}, 'message': binding}, value
+        editor.change(unit, source.replace('budget<Send, 0>', 'budget<Send, 1>'), 2)
+        assert editor.diagnostics(unit, 2, 'a positive runtime budget') == []
+    finally:
+        assert editor.finish() == 0
 
 
 def editor_snapshot(env):
@@ -1196,6 +1239,7 @@ def main():
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
             policy_budget_missing_limit(env)
+            policy_runtime_budget_constraint(env)
             policy_capability_rights(env)
     finally:
         env.close()
