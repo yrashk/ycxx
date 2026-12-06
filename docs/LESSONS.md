@@ -3661,6 +3661,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     returning a pass flag, so a skipped slot shows which side moved.
   - Learned on #641.
 
+- **A compatibility mode's trait and its call rule are separate facts.** Under `-fcompat=gcc`,
+  `__is_trivially_copyable` of a class with a volatile class member already matched GCC, so the
+  mode looked done. Its call rule still read the deleted copy, and x86-64 Linux refused the class
+  by value. A class holding such a class, which GCC also passes in registers, needed the rule
+  carried through its subobjects.
+  - Do: for an ABI divergence, probe the trait, the call (registers or address, by a callee
+    that reads the first argument register) and a class that contains the shape, in every mode.
+  - Learned on #641.
+
 - **A related policy declaration can have a point without a token range.** Proposal lowering
   can retain the original location when the diagnostic cannot show a source excerpt.
   - Do: format the point using the same note placement helper for registry conflicts and
