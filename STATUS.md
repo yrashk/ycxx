@@ -14,6 +14,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   size and active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and
   `OMP_MAX_ACTIVE_LEVELS`. It restores the caller's state after nested entry through a
   function call and links in hosted programs compiled with `-nostdlib++`. [#2741](https://github.com/yrashk/ycxx/issues/2741)
+- The runtime enforces `OMP_THREAD_LIMIT` across concurrently active teams in each contention
+  group. `OMP_DYNAMIC` and `omp_set_dynamic` control the task-local cap based on online processors.
+  [#2747](https://github.com/yrashk/ycxx/issues/2747)
 - The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
   implementation choices, and the remaining OpenMP 6.1 work under #2723.
 
