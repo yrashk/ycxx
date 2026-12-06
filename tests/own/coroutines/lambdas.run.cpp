@@ -3,6 +3,8 @@
 // frame. Generic lambdas are coroutines per specialization (D1.10), and a lambda in a function
 // template per instantiation. lambda-promise.run.cpp covers the closure as the promise's
 // first argument (#318).
+// STDOUT-CHECKS: captureless captures mutable static generic-int generic-double explicit-template
+// STDOUT-CHECKS: in-a-template
 // STDOUT: captureless: 1 2 3
 // STDOUT: captures: base 100, step 5: 100 105 110
 // STDOUT: mutable: 1 2 3, calls 1

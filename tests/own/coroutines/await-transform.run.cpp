@@ -2,6 +2,7 @@
 // await_transform, `co_await e` awaits `promise.await_transform(e)`, chosen by overload
 // resolution like any member call. The initial and final awaits and co_yield do not go through
 // it (#318).
+// STDOUT-CHECKS: transform-int transform-pointer yield-untransformed transformed-results
 // STDOUT: transform(int 4)
 // STDOUT: transform(const char* hi)
 // STDOUT: yield 5 is not transformed

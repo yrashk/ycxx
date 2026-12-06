@@ -2,6 +2,8 @@
 // overload resolution turns the operand into the awaiter, after await_transform. It applies to
 // every await, the initial and final ones and co_yield's included; without a viable one the
 // operand is the awaiter (#318).
+// STDOUT-CHECKS: initial-await member-operator non-member-operator yield-await transformed-operand
+// STDOUT-CHECKS: final-await awaited-values
 // STDOUT: initial through operator co_await
 // STDOUT: member co_await: 3
 // STDOUT: non-member co_await: 4

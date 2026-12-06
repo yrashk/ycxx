@@ -3,6 +3,8 @@
 // on a template parameter are analysed again at each instantiation, with the promise type
 // coroutine_traits gives for its signature. A coroutine in a template whose signature does not
 // depend on a parameter is analysed in the definition too (#318).
+// STDOUT-CHECKS: function-template-int function-template-char class-template-int
+// STDOUT-CHECKS: class-template-long member-template awaited-in-template non-dependent-in-template
 // STDOUT: repeat: 7 7 7
 // STDOUT: repeat: x x
 // STDOUT: box<int> counts 10 11 12

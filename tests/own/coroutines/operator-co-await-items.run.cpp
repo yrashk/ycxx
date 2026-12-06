@@ -1,7 +1,21 @@
 // `operator co_await` as a member and at namespace scope, declared and defined, followed by each
 // kind of item that can come next ([over.oper.general], [class.mem.general]): the item splitter
 // must end the operator's item and keep the next one whole (AGENTS.md, #318).
-// STDOUT: 1 2 3 4 5 6 7 8 9 10 11
+// STDOUT-CHECKS: member-operator data-after-operator out-of-line-operator operator-before-alias
+// STDOUT-CHECKS: operator-before-class class-after-operator const-ref-qualified
+// STDOUT-CHECKS: rvalue-ref-qualified noexcept-operator template-after-operator
+// STDOUT-CHECKS: namespace-scope-operator
+// STDOUT: member-operator 1
+// STDOUT: data-after-operator 2
+// STDOUT: out-of-line-operator 3
+// STDOUT: operator-before-alias 4
+// STDOUT: operator-before-class 5
+// STDOUT: class-after-operator 6
+// STDOUT: const-ref-qualified 7
+// STDOUT: rvalue-ref-qualified 8
+// STDOUT: noexcept-operator 9
+// STDOUT: template-after-operator 10
+// STDOUT: namespace-scope-operator 11
 #include <coroutine>
 #include <cstdio>
 
@@ -72,8 +86,14 @@ Task run() {
   const int e7 = co_await e;
   const int e8 = co_await E{};
   const int f9 = co_await f;
-  std::printf("%d %d %d %d %d %d %d %d %d %d %d\n", a1, a.data, co_await B{}, c4, d5, d.inner.v, e7, e8, f9,
-              f.get<int>(), co_await G{after_declaration});
+  const int b3 = co_await B{};
+  const int g11 = co_await G{after_declaration};
+  const char* const names[] = {"member-operator", "data-after-operator", "out-of-line-operator", "operator-before-alias",
+                               "operator-before-class", "class-after-operator", "const-ref-qualified",
+                               "rvalue-ref-qualified", "noexcept-operator", "template-after-operator",
+                               "namespace-scope-operator"};
+  const int values[] = {a1, a.data, b3, c4, d5, d.inner.v, e7, e8, f9, f.get<int>(), g11};
+  for (int i = 0; i < 11; ++i) std::printf("%s %d\n", names[i], values[i]);
 }
 
 int main() { run(); }

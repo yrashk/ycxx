@@ -3,6 +3,7 @@
 // promise can point at the yielded object while the coroutine is suspended, as std::generator
 // does. The yield's awaiter may resume at once (suspend_never) or suspend, and the result of
 // await_resume is the yield-expression's value (#318).
+// STDOUT-CHECKS: fibonacci braced-operand await-result
 // STDOUT: 1 1 2 3 5 8 13 21
 // STDOUT: pair 1,2 pair 3,4
 // STDOUT: resumed with 10, then 20, total 30

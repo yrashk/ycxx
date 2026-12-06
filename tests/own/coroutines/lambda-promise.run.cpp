@@ -4,6 +4,7 @@
 // constructor's arguments ([dcl.fct.def.coroutine]/3-5). Clang passes only the other parameters
 // to the promise's constructor (docs/compatibility.toml, coroutine-lambda-promise-arguments).
 // XFAIL: clang Clang 23 does not pass the closure to a lambda's promise constructor
+// STDOUT-CHECKS: traits-arguments promise-closure-argument
 // STDOUT: traits: lambda 2, mutable 2, static 1
 // STDOUT: promise constructed from the closure and 5: 1
 #include <coroutine>
