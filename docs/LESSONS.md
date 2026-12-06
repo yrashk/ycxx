@@ -1276,6 +1276,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   nested serialization from an active region. Check the caller's inquiries after each join.
   Learned on #2739.
 
+- **An OpenMP worker inherits controls for its implicit task.** The thread that encounters a
+  region also executes a child task, so thread-local settings alone can leak changes back to
+  the encountering task. Test a setter on rank zero, a sibling inquiry, and the caller's
+  inquiry after the join. Use a list of thread counts to test both inheritance and the request
+  for the next nesting level. Learned on #2741.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
@@ -3598,6 +3604,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: exercise scanner rules with self-contained input in unit tests. Use the pinned inventory
     audit in a checkout that contains the baseline to verify the source anchors.
   - Learned on #2709.
+
+- **A readable function signature can represent several linker names.** The Itanium ABI gives
+  constructor and destructor variants distinct names even when they demangle to the same signature.
+  - Do: place the readable name first in a native link error and retain the exact linker name
+    as context. Use the object format when removing its external-name prefix.
+  - Learned on #2754.
 
 - **Project trace regressions can wait for the diagnostic itself.** The compiler trace's
   completion sentence failed to synchronize the project-build browser in the generated-rule test.
