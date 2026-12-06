@@ -197,6 +197,39 @@ class TraceOut {
   std::optional<trace::BuildMemory> memory_;
 };
 
+pipeline::Message compiler_worker_failure(unsigned count, std::error_code cause) {
+  pipeline::Message message{
+      .offset = std::nullopt,
+      .text = std::format("cannot start the compiler pool with {} worker thread{}: {}", count,
+                          count == 1 ? "" : "s", cause.message()),
+      .where = "ycxx cxx", .code = "driver.worker_startup"};
+  if (cause == std::errc::resource_unavailable_try_again || cause == std::errc::not_enough_memory)
+    message.help = count > 1 ? "retry with YCXX_THREADS=1, or free host resources before retrying"
+                             : "free host resources before retrying";
+  return message;
+}
+
+std::expected<std::unique_ptr<engine::Pool>, pipeline::Message> compiler_workers() {
+  const compile::Threads config = compile::threads();
+  try {
+    return std::make_unique<engine::Pool>(config.count, config.chaos_seed);
+  } catch (const std::system_error& error) {
+    return std::unexpected(compiler_worker_failure(config.count, error.code()));
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(compiler_worker_failure(config.count, std::make_error_code(std::errc::not_enough_memory)));
+  }
+}
+
+trace::Event worker_failure_event(const pipeline::Message& message) {
+  // The engine never started. Give the driver failure its own trace entry, without a source span.
+  trace::Event event;
+  event.id = 1;
+  event.kind = "CompilerWorkers";
+  event.outcome = engine::Outcome::failed;
+  message.append_trace_error(event.errors, nullptr);
+  return event;
+}
+
 // The request through the daemon; why not, if it could not be answered there. A daemon that
 // closed the connection without an answer is started again and asked once more (§7.2).
 // A connection another thread may cut (`ycxx cxx --watch`'s browser quitting): its descriptor is
@@ -682,8 +715,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
     shared.notes.push_back(std::format("ycxx: {}: traced again", why));
   };
   // The stack the daemon gives a request's thread: the compile's own recursion runs on it (#178).
-  exec::worker_thread builder;
-  exec::start_worker(builder, std::size_t{256} << 20, [&] {
+  const auto build = [&] {
     if (use != Use::off) {
       auto d = through_daemon(r, verbose, [&](daemon::TraceBatch&& b) {
         std::lock_guard g(shared.m);
@@ -713,10 +745,16 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       if (verbose) restart(std::format("running in-process: {}", d.error()));
       else restart("running in-process");
     }
+    auto workers = compiler_workers();
+    if (!workers) {
+      std::lock_guard g(shared.m);
+      shared.events.push_back(worker_failure_event(workers.error()));
+      shared.done = compile::startup_failure(r, workers.error());
+      shared.ended = true;
+      return;
+    }
     pp::DiskHost disk;
-    const compile::Threads t = compile::threads();
-    engine::Pool pool(t.count, t.chaos_seed);
-    pipeline::Session session(pool);
+    pipeline::Session session(**workers);
     bool stopped = false;
     const memory::Window window;  // the process's peak while it builds (#274)
     trace::Live live(true);
@@ -737,7 +775,22 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
     shared.publication = std::move(publication);
     shared.engine_end_ns = engine_end_ns;
     shared.ended = true;
-  });
+  };
+  exec::worker_thread builder;
+  const auto cannot_start_browser = [&](std::error_code cause) {
+    auto failed = compile::startup_failure(r, {.offset = std::nullopt,
+        .text = std::format("cannot start the interactive compiler thread: {}", cause.message()),
+        .where = "ycxx cxx", .code = "driver.interactive_worker_startup",
+        .help = "retry with --trace-engine=stream to collect the trace without the interactive browser"});
+    return compile::finish(failed);
+  };
+  try {
+    exec::start_worker(builder, std::size_t{256} << 20, build);
+  } catch (const std::system_error& error) {
+    return cannot_start_browser(error.code());
+  } catch (const std::bad_alloc&) {
+    return cannot_start_browser(std::make_error_code(std::errc::not_enough_memory));
+  }
 
   trace::Tree tree;
   TraceTail tail;
@@ -921,10 +974,17 @@ int cxx(std::span<const std::string_view> args) {
     if (verbose) std::println(std::cerr, "ycxx: running in-process: {}", d.error());
     if (traced) traced->restart("running in-process");
   }
+  auto workers = compiler_workers();
+  if (!workers) {
+    if (traced) {
+      const auto event = worker_failure_event(workers.error());
+      traced->events(std::span(&event, 1));
+    }
+    auto failed = compile::startup_failure(r, workers.error(), trace_mode == TraceMode::json);
+    return finish(failed);
+  }
   pp::DiskHost disk;
-  const compile::Threads t = compile::threads();
-  engine::Pool pool(t.count, t.chaos_seed);
-  pipeline::Session session(pool);
+  pipeline::Session session(**workers);
   bool stopped = false;
   std::optional<trace::Collector> collector;
   std::optional<memory::Window> window;  // the process's peak while it builds (#274)
