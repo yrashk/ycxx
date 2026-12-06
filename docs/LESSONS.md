@@ -2264,6 +2264,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     independent use of the same name inside the same outer expansion.
   - Learned on #2232.
 
+- **Check omitted reference defaults while validating their declarations.** An aggregate can
+  omit an earlier valid reference initializer and a later recursive one. A runtime replay
+  limitation on the first can hide the required diagnostic for the second.
+  - Use the declaration's semantic replay to reach the later initializer. Cover a recursive
+    omission and an omission that selects a different default. Learned on #2865.
+
 ## Evidence and tests
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
@@ -3889,6 +3895,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   in an expression, a selection, and an iteration statement. Verify that associated statement
   parsing still rejects a transfer across the outlined boundary.
   - Learned on #2755.
+
+- **Standalone preprocessing still needs a trace origin when it fails.** The driver can return
+  a complete `-E` diagnostic even while its trace viewer has no selectable event.
+  - Do: capture the placed errors as the driver renders them, then attach them to an event for
+    the source. Keep stdout and warning policy the same in regular, JSON, and interactive requests.
+  - Learned on #2885.
 
 - **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
   a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
