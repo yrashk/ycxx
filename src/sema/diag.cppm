@@ -365,6 +365,8 @@ enum class Diag : std::uint32_t {
   ambiguous_name [[=message{Severity::error, "reference to '{0:n}' is ambiguous"}]],
   no_namespace_member [[=message{Severity::error, "no member named '{0:n}' in the namespace"}]],
   no_friend_match [[=message{Severity::error, "friend declaration of '{0:n}' matches no earlier declaration"}]],
+  friend_template_exception_specification [[=message{Severity::error, "friend declaration of '{0:n}' has a different exception specification"}]],
+  inline_friend_requires_prior [[=message{Severity::error, "an inline friend declaration of '{0:n}' requires a prior inline declaration or a definition"}]],
   not_a_namespace [[=message{Severity::error, "'{0:n}' is not a namespace or class"}]],
   static_outside_class [[=message{Severity::error, "'static' can only be specified inside the class definition"}]],
   static_constructor [[=message{Severity::error, "a constructor cannot be 'static'"}]],
