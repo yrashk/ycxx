@@ -536,7 +536,11 @@ def check_manifest_syntax_diagnostic(ycxx):
             def shows_project_plan_report(output):
                 pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
                 rows = [row.removeprefix(' ').rstrip() for row in plain_lines(pane)]
-                return ('ProjectPlan' in rows and diagnostic in '\n'.join(rows) + '\n'
+                report, help_label, help_text = diagnostic.partition('help: ')
+                _, found, tail = ('\n'.join(rows) + '\n').partition(report)
+                # The pane may wrap help on a narrow screen. Match the excerpts and underlines exactly.
+                help_matches = not help_label or ' '.join(tail.split()).startswith(help_label + help_text.rstrip())
+                return ('ProjectPlan' in rows and found and help_matches
                         and all(any(f'\x1b[1;{colors[name]}m' in row and f'{name}:' in row
                                     for row in pane) for name in labels))
 
