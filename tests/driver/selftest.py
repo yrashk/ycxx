@@ -281,6 +281,32 @@ class Fixtures(unittest.TestCase):
                     self.assertIn('unexpected error', check('FAIL'))
                     reject.rename(primary)
 
+    def test_draft_units_allow_acceptance_where_another_compiler_rejects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            (chapter / 'example.reject.cpp').write_text('// DRAFT-UNIT: unit.cpp\n')
+            unit = chapter / 'unit.cpp'
+            unit.write_text('#ifdef __clang__\nint value = missing; //! error[clang]\n#endif\n')
+            test, = discover.discover(root)
+            for name in toolchain.ORACLES:
+                compiler = self.compilers[name]
+                if not compiler.available:
+                    continue
+                with self.subTest(compiler=name):
+                    ctx = kinds.Ctx(REPO, compiler, self.compilers, 'clang', self.ctx.work, self.ctx.timeout)
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, 'PASS', output)
+            unit.write_text('int value = 42;\n')
+            for name in toolchain.ORACLES:
+                compiler = self.compilers[name]
+                if compiler.available:
+                    ctx = kinds.Ctx(REPO, compiler, self.compilers, 'clang', self.ctx.work, self.ctx.timeout)
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, 'UNRESOLVED', output)
+                    self.assertIn('error markers must agree', output)
+
     def test_draft_units_track_textual_headers_and_build_header_units(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
