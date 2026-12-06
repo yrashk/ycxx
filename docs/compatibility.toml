@@ -3445,3 +3445,16 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp accepts both direct mutations in syntax checks and object compilation."
 limits = "The diagnostic checks direct writes to the loop inputs."
 evidence = ["tests/own/openmp/loop-restrictions.reject.cpp"]
+
+[[divergence]]
+id = "openmp-cxx-parallel-thread-count"
+status = "shared"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "OpenMP 6.1 §18.1.2 and chapter 27, https://www.openmp.org/spec-html/6.1/openmpsu114.html, #2739"
+spec = "Experimental standalone parallel accepts one positive decimal int literal in num_threads. The hosted inquiry declarations are noexcept in C++."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts a nonliteral expression and warns for a literal zero. Its inquiry declarations pass the noexcept assertions."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp accepts a nonliteral expression and diagnoses a literal zero. The libomp inquiry declarations lack noexcept."
+limits = "The same experimental OpenMP subset and runtime header apply in all compatibility modes."
+evidence = ["tests/own/openmp/parallel-region.run.cpp", "tests/own/openmp/parallel-region.reject.cpp"]

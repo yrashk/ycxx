@@ -3,8 +3,8 @@
 Design issue [#2721](https://github.com/yrashk/ycxx/issues/2721). The baseline is the November
 2026 [OpenMP 6.1 specification](https://www.openmp.org/spec-html/6.1/openmp.html). The
 [first CPU implementation](https://github.com/yrashk/ycxx/issues/2722) targets hosted x86-64
-Linux and supports ordinary non-template free functions. CPU coverage and host parity are
-tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723) and
+Linux and supports ordinary non-template free functions. [CPU coverage](openmp-host-coverage.md)
+and host parity are tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723) and
 [#659](https://github.com/yrashk/ycxx/issues/659). Device compilation and mapping are the
 [offload design](https://github.com/yrashk/ycxx/issues/2724).
 
@@ -95,6 +95,31 @@ threads and also links with `-nostdlib++`.
    Diagnose unsupported native targets explicitly. The implementation uses the existing
    native Linux backend and hosted linker.
    [Hosted linking](linux-hosted-link.md)
+
+## Standalone parallel regions
+
+[#2739](https://github.com/yrashk/ycxx/issues/2739) extends the experimental mode with
+`parallel` followed by a C++ compound statement. A standalone region may request the default
+team or specify `num_threads` with one positive decimal integer literal. The expanded clause
+supplies the request and participates in the body identity. The existing structured-block checks
+also reject a `continue` aimed at an enclosing loop. Use the same outlining and shared storage
+as the combined loop, including its restrictions on calls and object lifetimes.
+[Parallel construct](https://www.openmp.org/spec-html/6.1/openmpse107.html) ·
+[Thread count clause](https://www.openmp.org/spec-html/6.1/openmpsu114.html)
+
+The standalone entry point supplies the team request in place of a reduction address. Both
+entry points form and join teams through the same runtime code. Each participant's thread-local
+state makes rank and team size visible to calls inside the region. The team records its
+parallel depth and active depth. Size-one teams increase the parallel depth only. With a
+maximum active depth of one in this slice, an active parent serializes nested entry through a
+function call. An inactive parent can start an active team. The encountering thread restores
+its enclosing state before returning from the runtime call.
+
+The compiler's hosted Linux resource directory provides `<omp.h>` with the five supported
+team queries. Its C declarations use C linkage and a non-throwing specification in C++.
+Verify the header and library from a relocated prefix as well as in the build tree. The
+experimental host coverage inventory remains under [#2723](https://github.com/yrashk/ycxx/issues/2723).
+[Parallel region support routines](https://www.openmp.org/spec-html/6.1/openmpch27.html)
 
 ## Acceptance
 
