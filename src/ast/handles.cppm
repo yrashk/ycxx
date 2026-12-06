@@ -22,6 +22,8 @@ struct closed_list {
   static constexpr u32 size = sizeof...(Ts);
   template <u32 I>
   using at = Ts...[I];
+  template <class... Us>
+  using append = closed_list<Ts..., Us...>;
   template <class T>
   static constexpr bool contains = (std::is_same_v<T, Ts> || ...);
   template <class T>
