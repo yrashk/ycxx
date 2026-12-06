@@ -981,6 +981,7 @@ Ex Parser::openmp_teams_statement(u32 begin, std::span<const pp::OpenMpToken> cl
   }
   const auto first_local = static_cast<u32>(s_->locals().size());
   openmp_teams_region_ = true;
+  if (!distribute) openmp_loop_default_binding_ = OpenMpLoopBinding::teams;
   const auto body = distribute ? openmp_distribute_loop(begin, data->distribute_chunk.value_or(0)) : substatement();
   openmp_teams_region_ = false;
   if (!body.ok()) return body;
@@ -2191,12 +2192,12 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   // An intervening OpenMP construct changes the default of a closely nested loop.
-  const bool closely_nested_in_parallel = std::exchange(openmp_loop_defaults_to_parallel_, false);
+  const auto default_binding = std::exchange(openmp_loop_default_binding_, OpenMpLoopBinding::none);
   struct RestoreLoopBinding {
-    bool& current;
-    bool previous;
+    OpenMpLoopBinding& current;
+    OpenMpLoopBinding previous;
     ~RestoreLoopBinding() { current = previous; }
-  } restore_loop_binding{openmp_loop_defaults_to_parallel_, closely_nested_in_parallel};
+  } restore_loop_binding{openmp_loop_default_binding_, default_binding};
   std::size_t next = 0;
   const auto word = [&](std::string_view value) {
     if (next == directive.size() || directive[next].spelling != value) return false;
@@ -2238,7 +2239,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     if (word("masked")) return masked(true, false);
     if (word("master")) return masked(true, true);
     const bool sections = word("sections");
-    openmp_loop_defaults_to_parallel_ = !sections;
+    if (!sections) openmp_loop_default_binding_ = OpenMpLoopBinding::parallel;
     return openmp_parallel_statement(begin, std::span(directive).subspan(next), sections, [&] {
       return sections ? openmp_sections_body(pos(), {}) : substatement();
     });
@@ -2259,7 +2260,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   u32 chunk = 0;
   bool schedule = false;
   bool nowait = false;
-  bool bind_parallel = false;
+  auto binding = OpenMpLoopBinding::none;
   bool order_concurrent = false;
   u32 collapse = 0;
   bool clauses_ok = true;
@@ -2275,8 +2276,12 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   }
   while (next < directive.size() && clauses_ok) {
     word(",");
-    if (generic && !bind_parallel && word("bind")) {
-      bind_parallel = clauses_ok = word("(") && word("parallel") && word(")");
+    if (generic && binding == OpenMpLoopBinding::none && word("bind")) {
+      clauses_ok = word("(");
+      if (clauses_ok && word("parallel")) binding = OpenMpLoopBinding::parallel;
+      else if (clauses_ok && word("teams")) binding = OpenMpLoopBinding::teams;
+      else if (clauses_ok && word("thread")) binding = OpenMpLoopBinding::thread;
+      clauses_ok = binding != OpenMpLoopBinding::none && word(")");
     } else if (!order_concurrent && word("order")) {
       clauses_ok = word("(");
       if (clauses_ok && (word("reproducible") || word("unconstrained")) && !word(":")) {
@@ -2379,8 +2384,19 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     s_->diag(begin, Diag::openmp_context);
     return for_statement();
   }
-  if (generic && !bind_parallel && !closely_nested_in_parallel) {
+  if (generic && binding == OpenMpLoopBinding::none) binding = default_binding;
+  if (generic && binding == OpenMpLoopBinding::none) {
     s_->diag(begin, Diag::openmp_generic_loop_binding);
+    return for_statement();
+  }
+  const bool team_binding = binding == OpenMpLoopBinding::teams;
+  const bool thread_binding = binding == OpenMpLoopBinding::thread;
+  if (team_binding && (!openmp_teams_region_ || openmp_parallel_context_ || openmp_task_context_)) {
+    s_->diag(begin, Diag::openmp_loop_teams_binding);
+    return for_statement();
+  }
+  if ((team_binding || thread_binding) && (collapse == 2 || reduction_name || !lastprivate_names.empty())) {
+    s_->diag(begin, Diag::openmp_loop_binding_combination);
     return for_statement();
   }
   auto data = openmp_data_clauses(begin, data_clauses, combined ? OpenMpDataConstruct::combined_loop
@@ -2603,14 +2619,16 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     return s_->node(ast::OpenMpFor{control, body, shared, private_locals, openmp_worker_entity(), data->threads},
                     begin, pos());
   }
-  const auto rank = openmp_runtime_entity("omp_get_thread_num", sema::Builtin::int_);
-  const auto threads = openmp_runtime_entity("omp_get_num_threads", sema::Builtin::int_);
+  const auto rank = thread_binding ? EntityId::none
+      : openmp_runtime_entity(team_binding ? "omp_get_team_num" : "omp_get_thread_num", sema::Builtin::int_);
+  const auto threads = thread_binding ? EntityId::none
+      : openmp_runtime_entity(team_binding ? "omp_get_num_teams" : "omp_get_num_threads", sema::Builtin::int_);
   auto completion = EntityId::none;
   if (reduction) {
     const QualType params[] = {s_->types().pointer(reduction_type), reduction_type, s_->builtin(sema::Builtin::bool_)};
     completion = openmp_runtime_entity(reduction_operator->completion, s_->builtin(sema::Builtin::void_),
                                        std::span(params).first(reduction_operator->logical ? 3 : 2));
-  } else if (!nowait) {
+  } else if (!nowait && !team_binding && !thread_binding) {
     completion = openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
   }
   return s_->node(ast::OpenMpWorkshare{control, body, private_locals, rank, threads, completion}, begin, pos());

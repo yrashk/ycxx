@@ -8958,6 +8958,7 @@ public:
   enum class OpenMpRegion {
     ordinary, single, sections, masked, task, combined_loop, concurrent_loop, unroll, simd, concurrent_simd, teams
   };
+  enum class OpenMpLoopBinding { none, parallel, teams, thread };
   NodeId openmp_value_operand(NodeId id);
   ast::Child openmp_value_child(ast::Child expression);
   std::optional<u32> openmp_local_ref(NodeId id);
@@ -10564,7 +10565,7 @@ private:
   bool openmp_simd_region_ = false;
   bool openmp_teams_region_ = false;
   const OpenMpWorkshareContext* openmp_workshare_context_ = nullptr;
-  bool openmp_loop_defaults_to_parallel_ = false;
+  OpenMpLoopBinding openmp_loop_default_binding_ = OpenMpLoopBinding::none;
   sema::Questions* q_ = nullptr;
   LangLinkage linkage_ = LangLinkage::cxx;
   int in_params_ = 0;

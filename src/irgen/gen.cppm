@@ -3160,8 +3160,10 @@ class Gen {
     const auto integer = facts_.int_type();
     push_scope();
     const auto range = openmp_range(control);
-    const auto rank = *call_fn(directive.rank, integer, {});
-    const auto threads = *call_fn(directive.threads, integer, {});
+    const auto rank = directive.rank == ast::EntityId::none ? int_constant(integer, 0)
+                                                            : *call_fn(directive.rank, integer, {});
+    const auto threads = directive.threads == ast::EntityId::none ? int_constant(integer, 1)
+                                                                  : *call_fn(directive.threads, integer, {});
     const auto index = begin_object(integer, ir::Init::indeterminate);
     start_lifetime(index);
     const auto enclosing_index = slots_[loop.induction];

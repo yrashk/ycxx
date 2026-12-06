@@ -578,8 +578,8 @@ struct OpenMpWorkshare {
   Child loop;
   Child body;
   SeqId<u32> private_locals;
-  EntityId rank;
-  EntityId threads;
+  EntityId rank;     // Absent for thread binding, which uses rank zero.
+  EntityId threads;  // Absent for thread binding, which uses one participant.
   EntityId completion = EntityId::none;
 };
 
