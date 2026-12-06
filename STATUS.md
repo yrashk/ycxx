@@ -32,8 +32,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   called from the parallel region. [#2748](https://github.com/yrashk/ycxx/issues/2748)
 - `#pragma omp masked` selects the current team's primary thread or a rank named by a signed
   decimal `filter` value, with no entry or exit barrier. [#2797](https://github.com/yrashk/ycxx/issues/2797)
-- Standalone `parallel` accepts named automatic variables in `shared` and unqualified `int`
-  variables in `private`. Each implicit task gets its own private storage. [#2753](https://github.com/yrashk/ycxx/issues/2753)
+- Standalone `parallel` accepts named automatic variables in `shared`. Standalone `parallel`
+  and `for`, and combined `parallel for`, accept unqualified automatic `int`, `float`, and
+  `double` objects in `private`. Each implicit task gets its own private storage.
+  [#2753](https://github.com/yrashk/ycxx/issues/2753) · [#2798](https://github.com/yrashk/ycxx/issues/2798)
 - The canonical combined loop can omit the reduction and schedule clauses. The default schedule
   partitions the range into contiguous chunks. [#2752](https://github.com/yrashk/ycxx/issues/2752)
 - Standalone `parallel` also accepts expression, iteration and selection statements as its
