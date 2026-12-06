@@ -2941,14 +2941,21 @@ auto Sema::va_call(lex::VaBuiltin builtin_op, Ex cursor, std::optional<Ex> sourc
     if (!types().is_dependent(result) && !types().is_pointer(result)) {
       auto b = types().builtin_of(result);
       // AAPCS64 and WebAssembly va_lists also read a binary128 long double (#1991, #2549),
-      // and WebAssembly reads 128-bit integers.
+      // and WebAssembly reads 128-bit integers, _Complex types, and trivially-copyable records.
+      const bool wasm_va = w_->target.va_list == ast::VaList::void_pointer;
       const bool quad = b == Builtin::long_double &&
-                        (w_->target.va_list == ast::VaList::aapcs64 || w_->target.va_list == ast::VaList::void_pointer);
-      const bool wasm_i128 = w_->target.va_list == ast::VaList::void_pointer &&
-                             (b == Builtin::int128 || b == Builtin::unsigned_int128);
+                        (w_->target.va_list == ast::VaList::aapcs64 || wasm_va);
+      const bool wasm_i128 = wasm_va && (b == Builtin::int128 || b == Builtin::unsigned_int128);
+      const bool wasm_complex = wasm_va && types().is_complex(result);
+      bool wasm_record = false;
+      if (wasm_va && types().is_class(result)) {
+        if (!require_complete(result, begin)) return invalid;
+        const ClassRec* record = class_rec(types().class_of(result));
+        wasm_record = record && record->trivially_copyable(compatibility()) == true;
+      }
       if (b != Builtin::int_ && b != Builtin::unsigned_int && b != Builtin::long_ &&
           b != Builtin::unsigned_long && b != Builtin::long_long && b != Builtin::unsigned_long_long &&
-          b != Builtin::double_ && !quad && !wasm_i128) {
+          b != Builtin::double_ && !quad && !wasm_i128 && !wasm_complex && !wasm_record) {
         diag(begin, Diag::va_arg_type, *fetch);
         return invalid;
       }

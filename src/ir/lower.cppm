@@ -268,6 +268,9 @@ ValueId wasm_align_ptr(l2::Builder& b, ValueId ptr, std::uint32_t align, std::ui
 std::pair<ValueId, ValueId> wasm_emit_va_arg(l2::Builder& b, ValueId state, ValueId cursor, l2::Type fetch,
                                              std::uint64_t size, std::uint32_t align, std::uint8_t ptr_bytes,
                                              std::span<const Origin> origin);
+std::pair<ValueId, ValueId> wasm_emit_va_arg_addr(l2::Builder& b, ValueId state, ValueId cursor,
+                                                  std::uint64_t size, std::uint32_t align, std::uint8_t ptr_bytes,
+                                                  std::span<const Origin> origin);
 ValueId wasm_emit_varargs_buffer(l2::Builder& b, ValueId& state, std::span<const WasmVarArg> args,
                                  std::uint8_t ptr_bytes, std::uint32_t& frame_objects,
                                  std::span<const Origin> origin);
@@ -1618,6 +1621,34 @@ class Lowering {
             const ValueId store_ops[] = {in(n, 0), in(n, 1), *wasm_va_buf_};
             const std::uint64_t alias[] = {0};
             out(n, 0, b_.peek().result(b_.emit(Op2::store, st, store_ops, alias, 0, {}, o)));
+            return {};
+          }
+          if (nd.flags & bit(Flag::in_place)) {
+            const QualType fetch_cxx = layout(cxx(f_.results_of(n)[1])).pointee;
+            const TypeLayout object = layout(fetch_cxx);
+            if (object.unusable_class_alignment) return fail(alignment_error);
+            if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
+            if (omits_class_transport(object, false, false)) {
+              out(n, 0, in(n, 0));
+              out(n, 1, frame_object(object));
+              return {};
+            }
+            if (object.kind == TypeKind::record && object.wasm_singleton != T::state) {
+              const T st = object.wasm_singleton;
+              const std::uint64_t step = abi_type(st) ? 4 : object.size;
+              const std::uint32_t align = abi_type(st) ? 4 : object.align;
+              auto [after, ptr] =
+                  detail::wasm_emit_va_arg_addr(b_, in(n, 0), in(n, 1), step, align, config_.pointer_bytes, o);
+              out(n, 0, after);
+              out(n, 1, ptr);
+              return {};
+            }
+            // Indirect aggregate or _Complex in Wasm varargs: buffer holds a pointer `P` to the caller's copy.
+            auto [after, ptr] = detail::wasm_emit_va_arg(b_, in(n, 0), in(n, 1), T::ptr,
+                                                         config_.pointer_bytes, config_.pointer_bytes,
+                                                         config_.pointer_bytes, o);
+            out(n, 0, after);
+            out(n, 1, ptr);
             return {};
           }
           const QualType fetch_cxx = cxx(f_.results_of(n)[1]);

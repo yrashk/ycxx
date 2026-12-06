@@ -1608,7 +1608,21 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     sem.entity = var_ ? var_->spec
                       : s_.world().entities.entity(
                             {sema::EntityKind::variable, d.name, d.type, LangLinkage::cxx, ast::Linkage::external, {}, c.entity});
+    DeclAttributes combined_static_attrs = spec.attributes;
+    combined_static_attrs.merge(d.attributes);
+    if (!member_template_ && !combined_static_attrs.export_name.empty()) {
+      s_.diag(d.name_at, Diag::attributes_not_allowed);
+      return false;
+    }
+    if (!member_template_ && combined_static_attrs.visibility == ast::GnuVisibility::hidden && !spec.is_inline)
+      sem.hidden_visibility = true;
     sem.flags = flags;
+    if (sem.entity != EntityId::none && !member_template_ &&
+        (combined_static_attrs.used || combined_static_attrs.alignas_bytes != 0)) {
+      auto& sa = p_->symbol_attrs_[std::to_underlying(sem.entity)];
+      sa.used |= combined_static_attrs.used;
+      if (combined_static_attrs.alignas_bytes > sa.var_align) sa.var_align = combined_static_attrs.alignas_bytes;
+    }
     // The written list forms here apply to base-free namespace-scope owners.
     const bool braced = ps_.is(Tk::l_brace) || (ps_.is(Tk::equal) && ps_.kind(1) == Tk::l_brace);
     bool list_initialization = false;
@@ -1759,13 +1773,15 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     return true;
   }
   sem.flags = flags;
-  s_.own.push_back({d.name, sem});
-  p_->declared(sem, k_);
-  declarators_.push_back(s_.node(ast::Declarator{u32(decls_.size()), sema::Sema::at(init, d.begin), value}, d.begin, ps_.pos()));
-  decls_.push_back(sem);
   if (sem.entity != EntityId::none && !member_template_) {
     DeclAttributes combined = spec.attributes;
     combined.merge(d.attributes);
+    if (sem.kind != ast::DeclKind::function && !combined.export_name.empty()) {
+      s_.diag(d.name_at, Diag::attributes_not_allowed);
+      return false;
+    }
+    if (combined.visibility == ast::GnuVisibility::hidden) sem.hidden_visibility = true;
+    else if (combined.visibility == ast::GnuVisibility::default_) sem.explicit_default_visibility = true;
     if (combined.used || combined.alignas_bytes != 0 || combined.constructor_priority || !combined.export_name.empty() ||
         !combined.import_module.empty() || !combined.import_name.empty()) {
       auto& sa = p_->symbol_attrs_[std::to_underlying(sem.entity)];
@@ -1779,6 +1795,10 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
       if (!combined.import_name.empty()) sa.import_name = combined.import_name;
     }
   }
+  s_.own.push_back({d.name, sem});
+  p_->declared(sem, k_);
+  declarators_.push_back(s_.node(ast::Declarator{u32(decls_.size()), sema::Sema::at(init, d.begin), value}, d.begin, ps_.pos()));
+  decls_.push_back(sem);
   return true;
 }
 

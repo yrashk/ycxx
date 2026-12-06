@@ -41,6 +41,21 @@ std::pair<ValueId, ValueId> wasm_emit_va_arg(l2::Builder& b, ValueId state, Valu
   return {after, val};
 }
 
+std::pair<ValueId, ValueId> wasm_emit_va_arg_addr(l2::Builder& b, ValueId state, ValueId cursor,
+                                                  std::uint64_t size, std::uint32_t align, std::uint8_t ptr_bytes,
+                                                  std::span<const Origin> origin) {
+  const T pi = l2::ptr_int(ptr_bytes);
+  const ValueId cur = b.value(Op2::load, T::ptr, {state, cursor}, {0}, 0, origin);
+  const ValueId aligned = wasm_align_ptr(b, cur, align, ptr_bytes, origin);
+  const ValueId step = b.value(Op2::const_, pi, {}, {size}, 0, origin);
+  const ValueId next = b.value(Op2::ptradd, T::ptr, {aligned, step}, {}, 0, origin);
+  const T st[] = {T::state};
+  const ValueId store_ops[] = {state, cursor, next};
+  const std::uint64_t alias[] = {0};
+  const ValueId after = b.peek().result(b.emit(Op2::store, st, store_ops, alias, 0, {}, origin));
+  return {after, aligned};
+}
+
 ValueId wasm_emit_varargs_buffer(l2::Builder& b, ValueId& state, std::span<const WasmVarArg> args,
                                  std::uint8_t ptr_bytes, std::uint32_t& frame_objects,
                                  std::span<const Origin> origin) {

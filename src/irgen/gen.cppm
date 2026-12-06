@@ -371,7 +371,7 @@ class Gen {
     ValueId ops[] = {p.ptr, v};
     if (p.bit_field) {
       std::uint64_t imms[] = {*p.bit_field};
-      stateful(ir::Op::bit_field_store, {}, ops, imms);
+      stateful(ir::Op::bit_field_store, {}, ops, imms, flags & ir::bit(ir::Flag::ordered_subobjects));
       return;
     }
     std::uint64_t imms[] = {word(ty(p.type)), 0};
@@ -380,7 +380,7 @@ class Gen {
   void store_initializer(const Place& p, ValueId value) {
     const bool ordered = p.subobject_init == SubobjectInit::scalar;
     store(p, value, ordered ? ir::bit(ir::Flag::ordered_subobjects) : 0);
-    if (ordered) begin_lifetime(p);
+    if (ordered && !p.bit_field) begin_lifetime(p);
   }
   // A nullptr_t initializer writes storage before the qualified object's lifetime begins.
   Place initializing_place(Place p) {
@@ -1496,8 +1496,12 @@ class Gen {
   // The subobject `index` of the object `p` points to: an array element or a non-static data
   // member of type `t` ([intro.object]).
   Place subobject(const Place& p, ir::Step step, uint32_t index, ast::QualType t) {
-    if (step == ir::Step::field && facts_.bit_field_width(facts_.class_entity(p.type), index) != 0)
-      return {p.ptr, t, index};
+    if (step == ir::Step::field && facts_.bit_field_width(facts_.class_entity(p.type), index) != 0) {
+      Place bf{p.ptr, t, index};
+      if (p.subobject_init == SubobjectInit::scalar_array_record || p.subobject_init == SubobjectInit::flat_record)
+        bf.subobject_init = SubobjectInit::scalar;
+      return bf;
+    }
     std::uint64_t path[] = {1, ir::encode({step, index})};
     Place result{pure(ir::Op::ptr_member, facts_.pointer_to(t), {p.ptr}, {word(ty(t)), path[0], path[1]}), t};
     if (step == ir::Step::elem) {
@@ -1747,6 +1751,11 @@ class Gen {
     if (is<ast::ThreeWay>(e)) return three_way(p, e);
     if (is<ast::BitCast>(e) && cls(p.type) == TypeClass::record) {
       bit_cast(e, p);
+      return;
+    }
+    if (is<ast::VariadicBuiltin>(e) && cls(p.type) == TypeClass::record) {
+      ValueId src = *variadic_builtin(e);
+      copy(p, {src, p.type});
       return;
     }
     if (is<ast::InitList>(e)) {
@@ -3289,6 +3298,10 @@ class Gen {
         stateful(ir::Op::va_start, {}, cursor);
         return std::nullopt;
       case ast::VaOp::arg: {
+        if (cls(builtin.info.type) == TypeClass::record || is_complex(builtin.info.type)) {
+          ir::Ty result[] = {vty(facts_.pointer_to(builtin.info.type))};
+          return b_.result(stateful(ir::Op::va_arg, result, cursor, {}, ir::bit(ir::Flag::in_place)), 1);
+        }
         ir::Ty result[] = {vty(builtin.info.type)};
         return b_.result(stateful(ir::Op::va_arg, result, cursor), 1);
       }
@@ -4457,6 +4470,10 @@ class Gen {
     }
     if (is<ast::ValueInit>(e) || is<ast::DefaultInit>(e)) return {zero(elem), zero(elem)};
     if (is_lvalue(e)) return load_complex(lvalue(e));
+    if (is<ast::VariadicBuiltin>(e)) {
+      ValueId src = *variadic_builtin(e);
+      return load_complex({src, cty});
+    }
     if (is<ast::Call>(e) || member_call_expression(e)) {
       Place tmp = materialize_value(e, e, cty);
       return load_complex(tmp);

@@ -267,12 +267,16 @@ class Mangler {
         inner = "P" + *p;
         candidates_.push_back(full_key(bare));
       } else if (in_.types.is<ast::TBitInt>(in_.types.canon(bare))) {
+        if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
         auto bi = in_.types.get<ast::TBitInt>(in_.types.canon(bare));
         inner = std::format("{}{}_", bi.is_signed ? "DB" : "DU", bi.width);
+        candidates_.push_back(full_key(bare));
       } else if (in_.types.is<ast::TComplex>(in_.types.canon(bare))) {
+        if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
         auto e = type(in_.types.get<ast::TComplex>(in_.types.canon(bare)).elem);
         if (!e) return e;
         inner = "C" + *e;
+        candidates_.push_back(full_key(bare));
       } else if (in_.types.is<ast::TMemberPtr>(in_.types.canon(bare))) {
         // <pointer-to-member-type> ::= M <class type> <member type> (Itanium §5.1.5.7, §5.1.8).
         // For a pointer-to-member-function, the member function type is never substituted from an

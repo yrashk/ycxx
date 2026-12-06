@@ -253,7 +253,7 @@ export enum class Op : std::uint16_t {
   load [[=state({S, V}, {V}).imms({type, path}).accepts({volatile_, call_body, bit_cast_padding})]],
   store [[=state({S, V, V}, {S}).imms({type, path}).accepts({volatile_, call_body, ordered_subobjects, bit_cast_padding})]],
   bit_field_load [[=state({S, V}, {V}).imms({u32})]],  // record pointer and field index
-  bit_field_store [[=state({S, V, V}, {S}).imms({u32})]],
+  bit_field_store [[=state({S, V, V}, {S}).imms({u32}).accepts({ordered_subobjects})]],
   copy [[=state({S, V, V}, {S}).imms({type})]],  // trivial copy of an object: dst, src
   atomic__load [[=state({S, V}, {S, V}).imms({type, order}).accepts({volatile_}).with({nonconstant})]],
   atomic__store [[=state({S, V, V}, {S}).imms({type, order}).accepts({volatile_}).with({nonconstant})]],
@@ -337,7 +337,7 @@ export enum class Op : std::uint16_t {
 
   // Variadic cursor operations ([cstdarg.syn]). The va_arg result carries the requested type.
   va_start [[=state({S, V}, {S}).with({nonconstant})]],
-  va_arg [[=state({S, V}, {S, V}).with({nonconstant})]],
+  va_arg [[=state({S, V}, {S, V}).accepts({in_place}).with({nonconstant})]],
   va_copy [[=state({S, V, V}, {S}).with({nonconstant})]],
   va_end [[=state({S, V}, {S}).with({nonconstant})]],
 

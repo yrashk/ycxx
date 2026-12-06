@@ -669,13 +669,16 @@ struct Ops {
     const u64 step = ir::encode({ir::Step::field, field_idx});
     M::Place pl;
     const M::Use use = has(f, n, ir::Flag::call_body) ? M::Use::callee_read : M::Use::read;
-    if (Flow fl = m.locate(m.operand(f, n, 1), std::span(&step, 1), t, use, has(f, n, ir::Flag::volatile_), pl);
+    const Value rec_ptr = m.operand(f, n, 1);
+    if (Flow fl = m.locate(rec_ptr, std::span(&step, 1), t, use, has(f, n, ir::Flag::volatile_), pl);
         fl != Flow::next)
       return fl;
     if (pl.ncells != 1) return m.unsupported(n);
     Value value;
     if (Flow fl = m.read_cell(t, pl.cell0, value); fl != Flow::next) return fl;
-    const auto* rec = m.objects_[pl.obj].record;
+    bool parent_past = false;
+    auto parent = m.resolve(rec_ptr, {}, parent_past);
+    const auto* rec = (parent && !parent_past) ? parent->record : nullptr;
     if (rec && field_idx < rec->fields.size() && rec->fields[field_idx].layout.bit_width != 0) {
       const u8 bw = rec->fields[field_idx].layout.bit_width;
       const auto& s = m.shape(t);
@@ -691,6 +694,9 @@ struct Ops {
     Value v = m.operand(f, n, 2);
     if (v.kind == VKind::none) return m.fail(Reason::ill_formed);
     const Value rec_ptr = m.operand(f, n, 1);
+    if (rec_ptr.kind == VKind::null) return m.fail(Reason::null_access);
+    if (rec_ptr.kind != VKind::object)
+      return m.fail(rec_ptr.kind == VKind::function ? Reason::access_type : Reason::ill_formed);
     const u64 step = ir::encode({ir::Step::field, field_idx});
     // Determine the field's declared type from the enclosing record layout.
     bool past = false;
@@ -704,7 +710,9 @@ struct Ops {
         fl != Flow::next)
       return fl;
     if (pl.ncells != 1) return m.unsupported(n);
-    const auto* rec = m.objects_[pl.obj].record;
+    bool parent_past = false;
+    auto parent = m.resolve(rec_ptr, {}, parent_past);
+    const auto* rec = (parent && !parent_past) ? parent->record : nullptr;
     if (rec && field_idx < rec->fields.size() && rec->fields[field_idx].layout.bit_width != 0) {
       const u8 bw = rec->fields[field_idx].layout.bit_width;
       const auto& s = m.shape(t);
@@ -716,7 +724,7 @@ struct Ops {
     M::Cell& c = m.cells_[pl.cell0];
     c.fill = M::Fill::value;
     c.v = v;
-    if (use == M::Use::write) m.begin_initialized(pl);
+    if (use == M::Use::write || use == M::Use::initialize) m.begin_initialized(pl);
     return Flow::next;
   }
   static Flow atomic__load(M& m, Frame&, N n) { return m.unsupported(n); }

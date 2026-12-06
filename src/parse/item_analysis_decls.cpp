@@ -3374,15 +3374,18 @@ auto ItemAnalysis::member_declaration() -> void {
     return special_member(c, ctor, *flags, virtual_at, explicit_spec, ctor_attrs);
   }
   std::vector<ast::AnnotationSema> annotations;
+  DeclAttributes leading_attributes;
+  const u32 attrs_at = ps_.pos();
   if (ps_.is(Tk::l_square) && ps_.kind(1) == Tk::l_square) {
-    u32 attrs_at = ps_.pos();
     if (!ps_.balanced_attributes()) return bad();  // [class.mem.general]
-    ps_.skip_attributes(nullptr, Parser::attr_std | Parser::attr_gnu, &annotations);
-    // [class.access.spec]: an access label has no attribute-specifier-seq.
-    if (ps_.is(Tk::kw_public) || ps_.is(Tk::kw_protected) || ps_.is(Tk::kw_private)) {
-      s_.diag(attrs_at, Diag::attributes_not_allowed);
-      return bad();
-    }
+  }
+  const int leading_attr_kinds =
+      ps_.skip_attributes(&leading_attributes, Parser::attr_std | Parser::attr_gnu, &annotations);
+  // [class.access.spec]: an access label has no attribute-specifier-seq.
+  if ((leading_attr_kinds & Parser::attr_std) &&
+      (ps_.is(Tk::kw_public) || ps_.is(Tk::kw_protected) || ps_.is(Tk::kw_private))) {
+    s_.diag(attrs_at, Diag::attributes_not_allowed);
+    return bad();
   }
   std::optional<Program::ClassAlignment> alignment;
   if (ps_.is(Tk::kw_alignas)) {
@@ -3441,6 +3444,8 @@ auto ItemAnalysis::member_declaration() -> void {
     const Parser::GccSignatureScope spelling{ps_, member_template_};
     return ps_.decl_specifiers(/*in_type_id=*/false, nullptr, /*allow_conversion_id=*/true, /*class_member=*/true);
   }();
+  leading_attributes.merge(spec.attributes);
+  spec.attributes = std::move(leading_attributes);
   spec.annotations = std::move(annotations);
   ps_.declare_class = std::move(declare_class);
   auto commit_introduction = [&] {

@@ -70,6 +70,7 @@ struct DeclSpec {
   bool written_type_template_id = false;
   bool is_static = false;
   bool is_extern = false;
+  bool is_thread_local = false;
   bool is_inline = false;
   bool is_constexpr = false;
   bool is_consteval = false;
@@ -910,6 +911,7 @@ public:
       case Tk::kw_inline: once(d.is_inline, k); break;
       case Tk::kw_thread_local:
         if (!s_->world().target.is_wasm()) goto done;
+        once(d.is_thread_local, k);
         break;
       case Tk::kw_alignas: {
         if (in_type_id || class_member || parameter || kind(1) != Tk::l_paren) goto done;
@@ -953,7 +955,7 @@ public:
               goto done;
             }
             const auto bits = s_->ins().values.get<ast::VInt>(*value).bits;
-            if (bits.hi != 0 || (bits.lo != 0 && !std::has_single_bit(bits.lo))) {
+            if (bits.hi != 0 || bits.lo > (u64{1} << 29) || (bits.lo != 0 && !std::has_single_bit(bits.lo))) {
               s_->diag(at, Diag::gnu_alignment_invalid);
               d.ok = false;
               goto done;
@@ -1408,8 +1410,8 @@ public:
       d.ok = false;
     }
     // [dcl.typedef]/1: `typedef` is combined only with type-specifiers.
-    if (d.is_typedef && (d.is_static || d.is_extern || d.is_inline || d.is_constexpr || d.is_consteval || d.is_constinit ||
-                         d.virtual_at || d.explicit_at)) {
+    if (d.is_typedef && (d.is_static || d.is_extern || d.is_thread_local || d.is_inline || d.is_constexpr || d.is_consteval ||
+                         d.is_constinit || d.virtual_at || d.explicit_at)) {
       s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_typedef);
       d.ok = false;
     }
@@ -9409,6 +9411,7 @@ public:
     }
     deduced_class_ok = true;
     DeclSpec spec = decl_specifiers(false, nullptr, false, false, /*allow_constrained_auto=*/true);
+    if (spec.is_thread_local && !spec.is_extern) spec.is_static = true;  // [basic.stc.thread]/1
     if (is(Tk::l_square) || ((is(Tk::amp) || is(Tk::ampamp)) && kind(1) == Tk::l_square))
       return structured_binding(spec, begin);
     if (spec.is_extern || spec.is_inline) {

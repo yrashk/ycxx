@@ -3322,12 +3322,14 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     defined.object_size = size;
     defined.weak = table.weak;
     if (!macho && table.weak) o.comdat_groups.push_back({name, {section_index}});
-    const auto base_typeinfo = named(prefix + "_ZTI" + table.construction_bases[g]);
+    std::optional<std::uint32_t> base_typeinfo;
+    if (table.emit_type_info) base_typeinfo = named(prefix + "_ZTI" + table.construction_bases[g]);
     for (const ConstructionTable& t : group.tables) {
       emit_vbase_offsets(section_index, t.vcall_offsets);
       emit_vbase_offsets(section_index, t.vbase_offsets);
       emit_rtti_word(o.sections[section_index], o.arch, std::uint64_t(t.offset_to_top));
-      emit_rtti_pointer(o, section_index, base_typeinfo);
+      if (base_typeinfo) emit_rtti_pointer(o, section_index, *base_typeinfo);
+      else emit_rtti_word(o.sections[section_index], o.arch, 0);
       for (std::uint32_t i = 0; i < t.slots; ++i) emit_rtti_pointer(o, section_index, slots[next++], 0, true);
     }
     construction_symbols.push_back(group_symbol);
@@ -4030,7 +4032,8 @@ std::expected<obj::object, aarch64::CodegenError> assemble_wasm(
       const ConstructionGroup& group = dt.construction_groups[g];
       const std::string cname = std::format("_ZTC{}{}_{}", dt.type_encoding, group.offset, dt.construction_bases[g]);
       const EntityId cent = get_or_add_rtti_entity(cname);
-      const EntityId base_ti = get_or_add_rtti_entity("_ZTI" + dt.construction_bases[g]);
+      const EntityId base_ti =
+          dt.emit_type_info ? get_or_add_rtti_entity("_ZTI" + dt.construction_bases[g]) : EntityId::none;
       std::vector<std::uint8_t> bytes;
       std::vector<wasm::DataReloc> rels;
       for (const ConstructionTable& t : group.tables) {
@@ -4039,7 +4042,8 @@ std::expected<obj::object, aarch64::CodegenError> assemble_wasm(
         for (auto it = t.vbase_offsets.rbegin(); it != t.vbase_offsets.rend(); ++it)
           emit_word(bytes, std::uint64_t(*it));
         emit_word(bytes, std::uint64_t(t.offset_to_top));
-        emit_ptr(bytes, rels, base_ti);
+        if (base_ti != EntityId::none) emit_ptr(bytes, rels, base_ti);
+        else emit_word(bytes, 0);
         for (std::uint32_t i = 0; i < t.slots; ++i) emit_ptr(bytes, rels, dt.slots[next++], 0, true);
       }
       if (defined_data_entities.insert(cent).second) {
@@ -4389,7 +4393,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   std::vector<FnKey> fns;
   for (const FunctionDef& f : tu.functions) {
     auto found = by_id.find(ir::raw(f.entity));
-    const bool pinned = found != by_id.end() && (found->second->used || !found->second->export_name.empty());
+    const bool is_init_fn = std::ranges::any_of(tu.init_functions,
+                                                [&](const InitFunction& init) { return init.function == f.entity; });
+    const bool pinned = is_init_fn ||
+                        (found != by_id.end() && (found->second->used || !found->second->export_name.empty()));
     if (!pinned &&
         (f.emit_if_referenced || (defer_closures && found != by_id.end() && private_closure_owner(found->second->scope))))
       deferred.insert(ir::raw(f.entity));

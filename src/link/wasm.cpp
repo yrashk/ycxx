@@ -3685,25 +3685,46 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     return {};
   };
 
+  auto emit_symbol_exports = [&](const input_object* def_in, const ow::symbol_info* def_sym,
+                                 std::string_view fallback_name, ow::external_kind kind,
+                                 std::uint32_t out_idx) -> std::expected<void, std::string> {
+    if (def_in && def_sym && !def_in->mod->exports.empty()) {
+      bool matched = false;
+      for (const ow::export_entry& ex : def_in->mod->exports) {
+        if (ex.kind == kind && ex.index == def_sym->index) {
+          matched = true;
+          if (auto r = add_export(ex.name, kind, out_idx); !r) return std::unexpected(std::move(r.error()));
+        }
+      }
+      if (matched) return {};
+    }
+    return add_export(fallback_name, kind, out_idx);
+  };
+
   auto export_global_sym = [&](std::uint32_t gid) -> std::expected<void, std::string> {
     global_symbol& gs = global_syms[gid];
+    const input_object* def_in =
+        (gs.state >= sym_state::defined_weak && gs.def_obj != none_idx && gs.def_sym != none_idx)
+            ? &inputs[gs.def_obj]
+            : nullptr;
+    const ow::symbol_info* def_sym = def_in ? &def_in->mod->linking->symbols[gs.def_sym] : nullptr;
     switch (gs.kind) {
       case ow::symbol_kind::function:
         if (gs.out_index == none_idx)
           return std::unexpected(std::format("cannot export unresolved function '{}'", gs.name));
-        return add_export(gs.name, ow::external_kind::func, gs.out_index);
+        return emit_symbol_exports(def_in, def_sym, gs.name, ow::external_kind::func, gs.out_index);
       case ow::symbol_kind::global:
         if (gs.out_index == none_idx)
           return std::unexpected(std::format("cannot export unresolved global '{}'", gs.name));
-        return add_export(gs.name, ow::external_kind::global, gs.out_index);
+        return emit_symbol_exports(def_in, def_sym, gs.name, ow::external_kind::global, gs.out_index);
       case ow::symbol_kind::table:
         if (gs.out_index == none_idx)
           return std::unexpected(std::format("cannot export unresolved table '{}'", gs.name));
-        return add_export(gs.name, ow::external_kind::table, gs.out_index);
+        return emit_symbol_exports(def_in, def_sym, gs.name, ow::external_kind::table, gs.out_index);
       case ow::symbol_kind::event:
         if (gs.out_index == none_idx)
           return std::unexpected(std::format("cannot export unresolved event '{}'", gs.name));
-        return add_export(gs.name, ow::external_kind::tag, gs.out_index);
+        return emit_symbol_exports(def_in, def_sym, gs.name, ow::external_kind::tag, gs.out_index);
       case ow::symbol_kind::data: {
         if (gs.exported_data_global_idx == none_idx) {
           std::uint64_t addr = 0;
@@ -3761,7 +3782,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         case ow::symbol_kind::function: {
           const std::uint32_t out_f = in.func_out_idx[sym.index - in.ic.funcs.size()];
           if (out_f != none_idx) {
-            if (auto r = add_export(ename, ow::external_kind::func, out_f); !r)
+            if (auto r = emit_symbol_exports(&in, &sym, ename, ow::external_kind::func, out_f); !r)
               return std::unexpected(std::move(r.error()));
           }
           break;
@@ -3769,7 +3790,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         case ow::symbol_kind::global: {
           const std::uint32_t out_g = in.glob_out_idx[sym.index - in.ic.globals.size()];
           if (out_g != none_idx) {
-            if (auto r = add_export(ename, ow::external_kind::global, out_g); !r)
+            if (auto r = emit_symbol_exports(&in, &sym, ename, ow::external_kind::global, out_g); !r)
               return std::unexpected(std::move(r.error()));
           }
           break;
@@ -3777,7 +3798,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         case ow::symbol_kind::table: {
           const std::uint32_t out_tb = in.tab_out_idx[sym.index - in.ic.tables.size()];
           if (out_tb != none_idx) {
-            if (auto r = add_export(ename, ow::external_kind::table, out_tb); !r)
+            if (auto r = emit_symbol_exports(&in, &sym, ename, ow::external_kind::table, out_tb); !r)
               return std::unexpected(std::move(r.error()));
           }
           break;
@@ -3785,7 +3806,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         case ow::symbol_kind::event: {
           const std::uint32_t out_t = in.tag_out_idx[sym.index - in.ic.tags.size()];
           if (out_t != none_idx) {
-            if (auto r = add_export(ename, ow::external_kind::tag, out_t); !r)
+            if (auto r = emit_symbol_exports(&in, &sym, ename, ow::external_kind::tag, out_t); !r)
               return std::unexpected(std::move(r.error()));
           }
           break;
