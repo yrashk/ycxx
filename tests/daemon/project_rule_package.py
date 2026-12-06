@@ -499,6 +499,12 @@ def check_rejected_expansions(ycxx, scope, env, executable):
     assert snapshots, 'the failed build did not save the rule output'
     preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
     assert preview.returncode == 1 and not preview.stdout and preview.stderr == report, preview
+    assert f'  2 | {invocation} {{\n    | ^{"~" * (len(invocation) - 1)}\n' in preview.stderr, preview
+    for line, note in ((3, 'the generated definition fails to parse here'),
+                       (2, 'first assignment of this field')):
+        assert (f'<generated rule output>:{line}:5: note: {note}\n'
+                f'  {line} |     outputs = {{}}\n'
+                '    |     ^~~~~~~\n') in preview.stderr, preview
     terminal_env = dict(env, TERM='xterm')
     terminal_env.pop('NO_COLOR', None)
     status, output, log = terminal_build(ycxx, scope, terminal_env, '--dry-run')
