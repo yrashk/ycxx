@@ -1133,7 +1133,7 @@ Ex Parser::openmp_statement() {
   const Ex loop_control = s_->node(ast::OpenMpLoop{{initial_expr, 0}, {bound_expr, bound_at - initial_at}, *induction,
                                                  reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,
                                                  inclusive, lastprivate_index,
-                                                 unroll ? unroll->factor : 1},
+                                                 static_cast<std::uint16_t>(unroll ? unroll->factor : 1)},
                                    initial_at, bound_end);
   const auto control = sema::Sema::at(loop_control, begin);
   const ast::Child body{builder.adopt(f.body.id), loop.begin + f.body.at - begin};

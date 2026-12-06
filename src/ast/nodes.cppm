@@ -549,7 +549,7 @@ struct OpenMpLoop {
   u32 chunk;  // Zero selects the contiguous static partition.
   bool inclusive;
   OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
-  u32 unroll_factor = 1;
+  u16 unroll_factor = 1;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
