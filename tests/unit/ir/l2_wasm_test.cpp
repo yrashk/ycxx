@@ -8,6 +8,7 @@ import ycxx.ir.l2;
 import ycxx.ir.legalize;
 import ycxx.ir.lower;
 import ycxx.obj;
+import ycxx.obj.wasm;
 import ycxx.pipeline;
 import ycxx.pp;
 import ycxx.sema;
@@ -744,14 +745,15 @@ int main(int argc, char** argv) {
 }
 
 void wasm_static_pmf_and_rtti_objects(const ast::Target& target) {
+  namespace ow = ycxx::obj::wasm;
   const std::uint8_t ps = target.pointer_size;
-  const obj::reloc_kind want_table =
-      ps == 4 ? obj::reloc_kind::wasm_table_index_i32 : obj::reloc_kind::wasm_table_index_i64;
-  const obj::reloc_kind want_mem =
-      ps == 4 ? obj::reloc_kind::wasm_memory_addr_i32 : obj::reloc_kind::wasm_memory_addr_i64;
+  const ow::reloc_type want_table =
+      ps == 4 ? ow::reloc_type::table_index_i32 : ow::reloc_type::table_index_i64;
+  const ow::reloc_type want_mem =
+      ps == 4 ? ow::reloc_type::memory_addr_i32 : ow::reloc_type::memory_addr_i64;
 
   // 1. Static PMF globals, static struct containing PMF, and static array of PMFs (no function bodies
-  //    so Tu::run exercises initial_bytes / place_value end-to-end into obj::object).
+  //    so Tu::run exercises initial_bytes / place_value end-to-end into a real Wasm relocatable .o).
   {
     const std::string src = R"(
 struct Base2 {
@@ -780,63 +782,68 @@ int* g_data_ref = &g_data_val;
     s.set_source(tu, "static_pmf.cpp", src, "static_pmf.o", {}, cfg);
     const pl::TuValue& built = s.get<pl::Tu>(pl::Tu::Key{tu});
     check(built.errors.empty(), built.errors.empty() ? "static PMF Tu ok" : built.errors.front().detail());
-    check(built.object.has_value(), std::format("{}: static PMF object built", target.triple));
-    if (built.object) {
-      const obj::object& o = *built.object;
-      auto find_sym = [&](std::string_view name) -> const obj::symbol* {
-        for (const obj::symbol& sym : o.symbols)
-          if (sym.name_view() == name) return &sym;
+    check(built.object.has_value() && built.object->wasm.has_value() && built.object->wasm->linking.has_value(),
+          std::format("{}: static PMF Wasm object built", target.triple));
+    if (built.object && built.object->wasm && built.object->wasm->linking) {
+      const ow::module& m = *built.object->wasm;
+      const auto spans = ow::compute_data_layout(m);
+      const ow::reloc_section* data_relocs = nullptr;
+      for (const auto& rs : m.relocs)
+        if (rs.name == "DATA") data_relocs = &rs;
+
+      auto find_sym = [&](std::string_view name) -> const ow::symbol_info* {
+        for (const ow::symbol_info& sym : m.linking->symbols)
+          if (ow::symbol_display_name(m, sym) == name && !sym.is_undefined() && sym.kind == ow::symbol_kind::data)
+            return &sym;
         return nullptr;
       };
-      auto read_word = [&](const obj::section& sec, std::uint64_t off) -> std::uint64_t {
+      auto read_word = [&](const ow::symbol_info& sym, std::uint64_t rel_off) -> std::uint64_t {
+        const auto& bytes = m.data[sym.segment].bytes;
+        const std::uint64_t off = sym.offset + rel_off;
         std::uint64_t v = 0;
-        for (std::uint8_t i = 0; i < ps; ++i) v |= std::uint64_t(sec.bytes[off + i]) << (8 * i);
+        for (std::uint8_t i = 0; i < ps; ++i) v |= std::uint64_t(bytes[off + i]) << (8 * i);
         return v;
       };
-      auto find_reloc = [&](const obj::section& sec, std::uint64_t off) -> const obj::reloc* {
-        for (const obj::reloc& r : sec.relocs)
-          if (r.offset == off) return &r;
+      auto find_reloc = [&](const ow::symbol_info& sym, std::uint64_t rel_off) -> const ow::relocation* {
+        if (!data_relocs) return nullptr;
+        const std::uint32_t abs_off = spans[sym.segment].bytes_offset + sym.offset + std::uint32_t(rel_off);
+        for (const ow::relocation& r : data_relocs->entries)
+          if (r.offset == abs_off) return &r;
         return nullptr;
       };
 
-      // g_pmf_nv: reloc at +0 with wasm_table_index_i32/i64 (function_target == true), adj == 0.
+      // g_pmf_nv: reloc at +0 with R_WASM_TABLE_INDEX_I32/I64, adj == 0.
       const auto* sym_nv = find_sym("g_pmf_nv");
-      check(sym_nv && sym_nv->section, "g_pmf_nv defined");
-      if (sym_nv && sym_nv->section) {
-        const obj::section& sec = o.sections[*sym_nv->section];
-        const auto* rel = find_reloc(sec, sym_nv->offset);
-        check(rel && rel->kind == want_table, std::format("{}: g_pmf_nv uses wasm_table_index", target.triple));
-        check(read_word(sec, sym_nv->offset + ps) == 0, "g_pmf_nv adj == 0");
+      check(sym_nv != nullptr, "g_pmf_nv defined");
+      if (sym_nv) {
+        const auto* rel = find_reloc(*sym_nv, 0);
+        check(rel && rel->type == want_table, std::format("{}: g_pmf_nv uses R_WASM_TABLE_INDEX", target.triple));
+        check(read_word(*sym_nv, ps) == 0, "g_pmf_nv adj == 0");
       }
-      // g_pmf_v: slot 1 -> byte offset ps, adj == 1, NO relocation (function_target == false).
+      // g_pmf_v: slot 1 -> byte offset ps, adj == 1, NO relocation.
       const auto* sym_v = find_sym("g_pmf_v");
-      check(sym_v && sym_v->section, "g_pmf_v defined");
-      if (sym_v && sym_v->section) {
-        const obj::section& sec = o.sections[*sym_v->section];
-        check(!find_reloc(sec, sym_v->offset), "g_pmf_v has no relocation");
-        check(read_word(sec, sym_v->offset) == ps, "g_pmf_v ptr == 1 * pointer_size");
-        check(read_word(sec, sym_v->offset + ps) == 1, "g_pmf_v adj == 1");
+      check(sym_v != nullptr, "g_pmf_v defined");
+      if (sym_v) {
+        check(!find_reloc(*sym_v, 0), "g_pmf_v has no relocation");
+        check(read_word(*sym_v, 0) == ps, "g_pmf_v ptr == 1 * pointer_size");
+        check(read_word(*sym_v, ps) == 1, "g_pmf_v adj == 1");
       }
       // g_pmf_null, g_holder_zero, g_tbl_zero: zero-filled (.bss) with no errors.
       const auto* sym_null = find_sym("g_pmf_null");
-      check(sym_null && sym_null->section, "g_pmf_null defined");
-      if (sym_null && sym_null->section)
-        check(sym_null->object_size == std::uint64_t(2) * ps, "g_pmf_null size == 2 * pointer_size");
+      check(sym_null != nullptr, "g_pmf_null defined");
+      if (sym_null) check(sym_null->size == std::uint64_t(2) * ps, "g_pmf_null size == 2 * pointer_size");
       const auto* sym_hz = find_sym("g_holder_zero");
-      check(sym_hz && sym_hz->section, "g_holder_zero (struct containing PMF) defined");
-      if (sym_hz && sym_hz->section)
-        check(sym_hz->object_size == std::uint64_t(2) * ps, "g_holder_zero size == 2 * pointer_size");
+      check(sym_hz != nullptr, "g_holder_zero (struct containing PMF) defined");
+      if (sym_hz) check(sym_hz->size == std::uint64_t(2) * ps, "g_holder_zero size == 2 * pointer_size");
       const auto* sym_tz = find_sym("g_tbl_zero");
-      check(sym_tz && sym_tz->section, "g_tbl_zero (array of PMFs) defined");
-      if (sym_tz && sym_tz->section)
-        check(sym_tz->object_size == std::uint64_t(4) * ps, "g_tbl_zero size == 4 * pointer_size");
-      // g_data_ref: data pointer uses wasm_memory_addr_i32/i64 (NOT wasm_table_index).
+      check(sym_tz != nullptr, "g_tbl_zero (array of PMFs) defined");
+      if (sym_tz) check(sym_tz->size == std::uint64_t(4) * ps, "g_tbl_zero size == 4 * pointer_size");
+      // g_data_ref: data pointer uses R_WASM_MEMORY_ADDR_I32/I64 (NOT table index).
       const auto* sym_dref = find_sym("g_data_ref");
-      check(sym_dref && sym_dref->section, "g_data_ref defined");
-      if (sym_dref && sym_dref->section) {
-        const obj::section& sec = o.sections[*sym_dref->section];
-        const auto* rel = find_reloc(sec, sym_dref->offset);
-        check(rel && rel->kind == want_mem, std::format("{}: g_data_ref uses wasm_memory_addr", target.triple));
+      check(sym_dref != nullptr, "g_data_ref defined");
+      if (sym_dref) {
+        const auto* rel = find_reloc(*sym_dref, 0);
+        check(rel && rel->type == want_mem, std::format("{}: g_data_ref uses R_WASM_MEMORY_ADDR", target.triple));
       }
     }
   }
@@ -904,41 +911,45 @@ int* g_data_ref = &g_data_val;
     db.set<pl::TuSourceIn>(tu, {unit.name, std::nullopt, unit});
     const pl::TuValue& rtti_val = db.get<pl::Tu>(pl::Tu::Key{tu});
     check(rtti_val.errors.empty(), rtti_val.errors.empty() ? "VMI RTTI compiled" : rtti_val.errors.front().detail());
-    if (rtti_val.object) {
-      const obj::object& o = *rtti_val.object;
+    if (rtti_val.object && rtti_val.object->wasm && rtti_val.object->wasm->linking) {
+      const ow::module& m = *rtti_val.object->wasm;
+      const auto spans = ow::compute_data_layout(m);
+      const ow::reloc_section* data_relocs = nullptr;
+      for (const auto& rs : m.relocs)
+        if (rs.name == "DATA") data_relocs = &rs;
       bool checked_vti = false, checked_vtv = false;
-      for (const obj::symbol& sym : o.symbols) {
-        if (sym.name_view() == "_ZTI7Derived") {
+      for (const ow::symbol_info& sym : m.linking->symbols) {
+        if (sym.is_undefined() || sym.kind != ow::symbol_kind::data) continue;
+        const std::string_view sname = ow::symbol_display_name(m, sym);
+        const std::uint32_t base = spans[sym.segment].bytes_offset + sym.offset;
+        if (sname == "_ZTI7Derived") {
           checked_vti = true;
           const std::uint64_t expected_size = (2 * std::uint64_t(ps) + 8) + 2 * std::uint64_t(ps) * 2;
-          check(sym.object_size == expected_size,
-                std::format("{}: _ZTI7Derived size {} == {}", target.triple, sym.object_size.value_or(0), expected_size));
-          check(sym.section.has_value(), "_ZTI7Derived has section");
-          if (sym.section) {
-            const obj::section& sec = o.sections[*sym.section];
-            int mem_relocs = 0;
-            for (const obj::reloc& r : sec.relocs) {
-              if (r.offset < sym.offset || r.offset >= sym.offset + expected_size) continue;
-              check(r.kind == want_mem, std::format("{}: _ZTI7Derived uses wasm_memory_addr", target.triple));
+          check(sym.size == expected_size,
+                std::format("{}: _ZTI7Derived size {} == {}", target.triple, sym.size, expected_size));
+          int mem_relocs = 0;
+          if (data_relocs) {
+            for (const ow::relocation& r : data_relocs->entries) {
+              if (r.offset < base || r.offset >= base + expected_size) continue;
+              check(r.type == want_mem, std::format("{}: _ZTI7Derived uses R_WASM_MEMORY_ADDR", target.triple));
               ++mem_relocs;
             }
-            check(mem_relocs == 4, std::format("{}: _ZTI7Derived has 4 RTTI relocs (vmi_vtable, name, 2 bases), got {}",
-                                               target.triple, mem_relocs));
           }
-        } else if (sym.name_view() == "_ZTV7Derived") {
+          check(mem_relocs == 4, std::format("{}: _ZTI7Derived has 4 RTTI relocs (vmi_vtable, name, 2 bases), got {}",
+                                             target.triple, mem_relocs));
+        } else if (sname == "_ZTV7Derived") {
           checked_vtv = true;
-          check(sym.object_size == 3 * std::uint64_t(ps),
+          check(sym.size == 3 * std::uint64_t(ps),
                 std::format("{}: _ZTV7Derived size == 3 * pointer_size", target.triple));
-          if (sym.section) {
-            const obj::section& sec = o.sections[*sym.section];
-            bool saw_rtti_mem = false, saw_slot_table = false;
-            for (const obj::reloc& r : sec.relocs) {
-              if (r.offset == sym.offset + ps && r.kind == want_mem) saw_rtti_mem = true;
-              if (r.offset == sym.offset + 2 * ps && r.kind == want_table) saw_slot_table = true;
+          bool saw_rtti_mem = false, saw_slot_table = false;
+          if (data_relocs) {
+            for (const ow::relocation& r : data_relocs->entries) {
+              if (r.offset == base + ps && r.type == want_mem) saw_rtti_mem = true;
+              if (r.offset == base + 2 * ps && r.type == want_table) saw_slot_table = true;
             }
-            check(saw_rtti_mem, std::format("{}: vtable RTTI slot uses wasm_memory_addr", target.triple));
-            check(saw_slot_table, std::format("{}: vtable fn slot uses wasm_table_index", target.triple));
           }
+          check(saw_rtti_mem, std::format("{}: vtable RTTI slot uses R_WASM_MEMORY_ADDR", target.triple));
+          check(saw_slot_table, std::format("{}: vtable fn slot uses R_WASM_TABLE_INDEX", target.triple));
         }
       }
       check(checked_vti, std::format("{}: _ZTI7Derived emitted", target.triple));

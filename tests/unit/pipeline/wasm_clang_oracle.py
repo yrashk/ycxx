@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""Bidirectional ycxx <-> Clang 23 mixed-object WebAssembly ABI oracle tests (wasm32 & wasm64)."""
+
+import argparse
+import pathlib
+import subprocess
+import tempfile
+
+WASM_MAGIC = b"\x00asm\x01\x00\x00\x00"
+
+
+def run(cmd, cwd=None):
+    proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if proc.returncode != 0:
+        raise AssertionError(
+            f"command failed ({proc.returncode}): {' '.join(map(str, cmd))}\n"
+            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        )
+    return proc
+
+
+def validate_wasm(tool, path, is_64):
+    cmd = [tool]
+    if is_64:
+        cmd.append("--enable-memory64")
+    cmd.append(str(path))
+    run(cmd)
+
+
+def invoke(wasmtime, wasm_path, func, args=()):
+    cmd = [wasmtime, "--invoke", func, str(wasm_path), *(str(a) for a in args)]
+    proc = run(cmd)
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
+
+
+def compile_ycxx(ycxx, triple, src, obj, extra=()):
+    run([ycxx, "cxx", "--no-daemon", f"--target={triple}", "-fno-rtti", "-fno-exceptions", *extra, "-c", str(src), "-o", str(obj)])
+
+
+def compile_clang(clangxx, triple, src, obj, extra=()):
+    run([
+        clangxx, f"--target={triple}", "-std=c++26", "-fno-rtti", "-fno-exceptions",
+        "-O0", *extra, "-c", str(src), "-o", str(obj),
+    ])
+
+
+def link_and_check(ycxx, wasm_ld, wasm_validate, wasmtime, triple, is_64, inputs, exports, tmp, label, checks):
+    # 1. Link with ycxx native static Wasm linker
+    out_ycxx = tmp / f"{label}_ycxx.wasm"
+    ycxx_cmd = [ycxx, "cxx", "--no-daemon", f"--target={triple}", "-nostdlib", "-Wl,--no-entry"]
+    for exp in exports:
+        ycxx_cmd.append(f"-Wl,--export={exp}")
+    ycxx_cmd.extend(str(p) for p in inputs)
+    ycxx_cmd.extend(["-o", str(out_ycxx)])
+    run(ycxx_cmd)
+    validate_wasm(wasm_validate, out_ycxx, is_64)
+
+    # 2. Link with wasm-ld
+    out_lld = tmp / f"{label}_lld.wasm"
+    lld_cmd = [wasm_ld, "--no-entry"]
+    if is_64:
+        lld_cmd.append("-mwasm64")
+    for exp in exports:
+        lld_cmd.append(f"--export={exp}")
+    lld_cmd.extend(str(p) for p in inputs)
+    lld_cmd.extend(["-o", str(out_lld)])
+    run(lld_cmd)
+    validate_wasm(wasm_validate, out_lld, is_64)
+
+    # 3. Execute both in wasmtime and verify identical expected outputs
+    for func, args, expected in checks:
+        got_ycxx = invoke(wasmtime, out_ycxx, func, args)
+        got_lld = invoke(wasmtime, out_lld, func, args)
+        assert got_ycxx == str(expected), f"{label} [ycxx link] {func}{args}: got {got_ycxx}, expected {expected}"
+        assert got_lld == str(expected), f"{label} [wasm-ld] {func}{args}: got {got_lld}, expected {expected}"
+
+
+SHARED_HEADER = r"""
+#pragma once
+#include <stdarg.h>
+using int8_t = __INT8_TYPE__;
+using uint8_t = __UINT8_TYPE__;
+using int16_t = __INT16_TYPE__;
+using uint16_t = __UINT16_TYPE__;
+using int32_t = __INT32_TYPE__;
+using uint32_t = __UINT32_TYPE__;
+using int64_t = __INT64_TYPE__;
+using uint64_t = __UINT64_TYPE__;
+
+// 1. Scalars & small-int extension
+extern "C" int32_t abi_scalars(bool b, int8_t s8, uint8_t u8, int16_t s16, uint16_t u16,
+                               int32_t s32, int64_t s64, float f32, double f64, int* p);
+extern "C" int8_t abi_ret_i8(int32_t x);
+extern "C" uint16_t abi_ret_u16(int32_t x);
+
+// 2. Empty & singleton trivially-copyable structs
+struct Empty {};
+struct SingleI32 { int32_t v; };
+struct SingleArr { int64_t a[1]; };
+union SingleUnion { double d; };
+struct EboSingle : Empty { int32_t v; };
+struct NuaSingle { [[no_unique_address]] Empty e; int32_t v; };
+struct SingleBitfield { int32_t bf : 17; };
+
+extern "C" SingleI32 abi_singletons(Empty e, SingleI32 s1, SingleArr s2, SingleUnion s3,
+                                    EboSingle s4, NuaSingle s5, SingleBitfield s6);
+extern "C" Empty abi_ret_empty(int32_t* out, int32_t v);
+
+// 3. Indirect structs & sret returns (over-aligned, multi-field, non-trivial, _Complex)
+struct alignas(16) OverAligned { int32_t v; };
+struct Pair { int32_t a; int64_t b; };
+struct NonTrivial {
+  int32_t v;
+  NonTrivial(int32_t x) : v(x) {}
+  NonTrivial(const NonTrivial& o) : v(o.v + 1) {}
+  ~NonTrivial() {}
+};
+struct TwoEmpty { Empty e1; Empty e2; };
+union MultiUnion { int32_t i; double d; };
+
+extern "C" Pair abi_indirect(OverAligned oa, Pair p, NonTrivial nt, TwoEmpty te, MultiUnion mu);
+extern "C" NonTrivial abi_ret_nontrivial(int32_t x);
+
+// 4. __int128 / unsigned __int128
+extern "C" __int128 abi_i128(__int128 a, unsigned __int128 b, int32_t k);
+
+// 5. long double (IEEE binary128)
+extern "C" long double abi_f128(long double a, long double b, bool pick_b);
+
+// 6. Variadic functions
+extern "C" int64_t abi_varargs(int32_t n, ...);
+
+// 7. PMF & 8. Virtual calls + MI thunks + 9. Ctor/Dtor returning this
+struct VBase1 {
+  int32_t x;
+  VBase1(int32_t v);
+  virtual ~VBase1();
+  virtual int32_t get1() const;
+  int32_t add1(int32_t d) const;
+};
+struct VBase2 {
+  int32_t y;
+  VBase2(int32_t v);
+  virtual ~VBase2();
+  virtual int32_t get2() const;
+  virtual int32_t mix(int32_t k) const;
+};
+struct VDerived : VBase1, VBase2 {
+  int32_t z;
+  VDerived(int32_t a, int32_t b, int32_t c);
+  ~VDerived() override;
+  int32_t get1() const override;
+  int32_t get2() const override;
+  int32_t mix(int32_t k) const override;
+};
+
+int32_t abi_pmf_call(const VBase1& b1, int32_t (VBase1::*pmf)(int32_t) const, int32_t d);
+int32_t abi_pmf_vcall(const VBase2& b2, int32_t (VBase2::*pmf)(int32_t) const, int32_t k);
+int32_t abi_virtual_mi(const VBase1* b1, const VBase2* b2, int32_t k);
+
+// 11. Weak / COMDAT templates & inline functions
+template <typename T>
+inline T comdat_add(T a, T b) { return a + b + 3; }
+
+extern "C" __attribute__((weak)) int32_t weak_override(int32_t x);
+"""
+
+CALLEE_CPP = r"""
+#include "abi.hpp"
+
+void operator delete(void*) noexcept {}
+void operator delete(void*, __SIZE_TYPE__) noexcept {}
+
+extern "C" int32_t abi_scalars(bool b, int8_t s8, uint8_t u8, int16_t s16, uint16_t u16,
+                               int32_t s32, int64_t s64, float f32, double f64, int* p) {
+  int32_t r = (b ? 1 : 0) + int32_t(s8) + int32_t(u8) + int32_t(s16) + int32_t(u16) +
+              s32 + int32_t(s64) + int32_t(f32) + int32_t(f64) + *p;
+  *p = r;
+  return r;
+}
+
+extern "C" int8_t abi_ret_i8(int32_t x) { return static_cast<int8_t>(x); }
+extern "C" uint16_t abi_ret_u16(int32_t x) { return static_cast<uint16_t>(x); }
+
+extern "C" SingleI32 abi_singletons(Empty, SingleI32 s1, SingleArr s2, SingleUnion s3,
+                                    EboSingle s4, NuaSingle s5, SingleBitfield s6) {
+  return SingleI32{s1.v + int32_t(s2.a[0]) + int32_t(s3.d) + s4.v + s5.v + s6.bf};
+}
+
+extern "C" Empty abi_ret_empty(int32_t* out, int32_t v) {
+  *out = v * 2;
+  return Empty{};
+}
+
+extern "C" Pair abi_indirect(OverAligned oa, Pair p, NonTrivial nt, TwoEmpty, MultiUnion mu) {
+  return Pair{oa.v + p.a + nt.v + mu.i, p.b + 9};
+}
+
+extern "C" NonTrivial abi_ret_nontrivial(int32_t x) { return NonTrivial{x + 10}; }
+
+extern "C" __int128 abi_i128(__int128 a, unsigned __int128 b, int32_t k) {
+  return a + static_cast<__int128>(b) + static_cast<__int128>(k);
+}
+
+extern "C" long double abi_f128(long double a, long double b, bool pick_b) {
+  return pick_b ? b : a;
+}
+
+extern "C" int64_t abi_varargs(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  int64_t sum = 0;
+  for (int32_t i = 0; i < n; ++i) {
+    if (i == 0) sum += va_arg(ap, int32_t);
+    else if (i == 1) sum += va_arg(ap, int64_t);
+    else if (i == 2) sum += static_cast<int64_t>(va_arg(ap, double));
+    else if (i == 3) sum += *va_arg(ap, int32_t*);
+    else sum += static_cast<int64_t>(va_arg(ap, __int128));
+  }
+  va_end(ap);
+  return sum;
+}
+
+VBase1::VBase1(int32_t v) : x(v) {}
+VBase1::~VBase1() {}
+int32_t VBase1::get1() const { return x; }
+int32_t VBase1::add1(int32_t d) const { return x + d; }
+
+VBase2::VBase2(int32_t v) : y(v) {}
+VBase2::~VBase2() {}
+int32_t VBase2::get2() const { return y; }
+int32_t VBase2::mix(int32_t k) const { return y + k; }
+
+VDerived::VDerived(int32_t a, int32_t b, int32_t c) : VBase1(a), VBase2(b), z(c) {}
+VDerived::~VDerived() {}
+int32_t VDerived::get1() const { return x + z; }
+int32_t VDerived::get2() const { return y + z * 2; }
+int32_t VDerived::mix(int32_t k) const { return x + y + z + k; }
+
+int32_t abi_pmf_call(const VBase1& b1, int32_t (VBase1::*pmf)(int32_t) const, int32_t d) {
+  return (b1.*pmf)(d);
+}
+int32_t abi_pmf_vcall(const VBase2& b2, int32_t (VBase2::*pmf)(int32_t) const, int32_t k) {
+  return (b2.*pmf)(k);
+}
+int32_t abi_virtual_mi(const VBase1* b1, const VBase2* b2, int32_t k) {
+  return b1->get1() + b2->get2() + b2->mix(k);
+}
+
+extern "C" int32_t callee_comdat(int32_t a, int32_t b) { return comdat_add(a, b); }
+extern "C" __attribute__((weak)) int32_t weak_override(int32_t x) { return x + 100; }
+"""
+
+CALLER_CPP = r"""
+#include "abi.hpp"
+
+extern "C" int32_t callee_comdat(int32_t a, int32_t b);
+
+// Strong definition overrides weak_override in callee.
+extern "C" int32_t weak_override(int32_t x) { return x + 7; }
+
+extern "C" int32_t test_scalars() {
+  int cell = 10;
+  int32_t r = abi_scalars(true, int8_t(-5), uint8_t(200), int16_t(-300), uint16_t(400),
+                          1000, int64_t(2000), 3.0f, 4.0, &cell);
+  // 1 - 5 + 200 - 300 + 400 + 1000 + 2000 + 3 + 4 + 10 = 3313
+  int32_t i8r = abi_ret_i8(-42);
+  int32_t u16r = abi_ret_u16(50000);
+  if (cell != 3313) return -1;
+  return r + i8r + u16r;  // 3313 - 42 + 50000 = 53271
+}
+
+extern "C" int32_t test_singletons() {
+  SingleI32 r = abi_singletons(Empty{}, SingleI32{10}, SingleArr{{20}}, SingleUnion{30.0},
+                               EboSingle{{}, 40}, NuaSingle{{}, 50}, SingleBitfield{-7});
+  int32_t out = 0;
+  (void)abi_ret_empty(&out, 11);
+  return r.v + out;  // (10+20+30+40+50-7) + 22 = 165
+}
+
+extern "C" int32_t test_indirect() {
+  MultiUnion mu{};
+  mu.i = 5;
+  NonTrivial local_nt(4);
+  Pair p = abi_indirect(OverAligned{3}, Pair{10, 20}, local_nt, TwoEmpty{}, mu);
+  // NonTrivial copy ctor adds +1 -> nt.v == 5; p.a = 3+10+5+5 = 23; p.b = 20+9 = 29
+  NonTrivial nt2 = abi_ret_nontrivial(7);  // 17
+  return p.a * 1000 + int32_t(p.b) * 10 + nt2.v;  // 23000 + 290 + 17 = 23307
+}
+
+extern "C" int32_t test_i128() {
+  __int128 a = (static_cast<__int128>(1) << 70) + 123;
+  unsigned __int128 b = (static_cast<unsigned __int128>(2) << 70) + 456;
+  __int128 r = abi_i128(a, b, 21);
+  int64_t hi = static_cast<int64_t>(r >> 70);
+  int64_t lo = static_cast<int64_t>(r & 0xFFFF);
+  return int32_t(hi * 1000 + lo);  // 3 * 1000 + 600 = 3600
+}
+
+extern "C" int32_t test_f128() {
+  union F128Bits { long double ld; uint64_t u[2]; };
+  F128Bits a{};
+  a.u[0] = 0x1122334455667788ULL;
+  a.u[1] = 0x3FFF000000000000ULL;
+  F128Bits b{};
+  b.u[0] = 0x99AABBCCDDEEFF00ULL;
+  b.u[1] = 0x4000000000000000ULL;
+  F128Bits r1{};
+  r1.ld = abi_f128(a.ld, b.ld, false);
+  F128Bits r2{};
+  r2.ld = abi_f128(a.ld, b.ld, true);
+  bool ok = (r1.u[0] == a.u[0] && r1.u[1] == a.u[1] && r2.u[0] == b.u[0] && r2.u[1] == b.u[1]);
+  return ok ? 128 : -1;
+}
+
+extern "C" int32_t test_varargs() {
+  int32_t cell = 40;
+  int64_t s = abi_varargs(5, int32_t(10), int64_t(200), 30.0, &cell, static_cast<__int128>(500));
+  return int32_t(s);  // 780
+}
+
+extern "C" int32_t test_oop_pmf() {
+  VDerived d(10, 20, 30);
+  int32_t m1 = abi_pmf_call(d, &VBase1::add1, 5);   // 15
+  int32_t m2 = abi_pmf_vcall(d, &VBase2::mix, 7);   // 10+20+30+7 = 67
+  int32_t m3 = abi_virtual_mi(&d, &d, 4);           // (10+30) + (20+60) + (10+20+30+4) = 40 + 80 + 64 = 184
+  return m1 + m2 + m3;  // 266
+}
+
+extern "C" int32_t test_comdat_weak() {
+  return comdat_add(10, 20) + callee_comdat(1, 2) + weak_override(5);  // 33 + 6 + 12 = 51
+}
+"""
+
+CTOR_A_CPP = r"""
+extern "C" void record_ctor(int step);
+static __attribute__((constructor(101))) void ctor_a1() { record_ctor(1); }
+static __attribute__((constructor(250))) void ctor_a2() { record_ctor(4); }
+"""
+
+CTOR_B_CPP = r"""
+extern "C" void __wasm_call_ctors();
+static int g_seq = 0;
+extern "C" void record_ctor(int step) { g_seq = g_seq * 10 + step; }
+static __attribute__((constructor(150))) void ctor_b1() { record_ctor(2); }
+static __attribute__((constructor(200))) void ctor_b2() { record_ctor(3); }
+static __attribute__((constructor)) void ctor_b3() { record_ctor(5); }
+extern "C" int test_ctors() {
+  __wasm_call_ctors();
+  return g_seq;  // 12345
+}
+"""
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("ycxx")
+    p.add_argument("clangxx")
+    p.add_argument("wasm_validate")
+    p.add_argument("wasm_ld")
+    p.add_argument("wasmtime")
+    p.add_argument("ar")
+    args = p.parse_args()
+
+    with tempfile.TemporaryDirectory(prefix="ycxx_wasm_oracle_") as td:
+        tmp = pathlib.Path(td)
+        (tmp / "abi.hpp").write_text(SHARED_HEADER)
+        callee_src = tmp / "callee.cpp"
+        caller_src = tmp / "caller.cpp"
+        ctor_a_src = tmp / "ctor_a.cpp"
+        ctor_b_src = tmp / "ctor_b.cpp"
+        callee_src.write_text(CALLEE_CPP)
+        caller_src.write_text(CALLER_CPP)
+        ctor_a_src.write_text(CTOR_A_CPP)
+        ctor_b_src.write_text(CTOR_B_CPP)
+
+        abi_exports = [
+            "test_scalars", "test_singletons", "test_indirect",
+            "test_i128", "test_f128", "test_varargs", "test_oop_pmf", "test_comdat_weak",
+        ]
+        abi_checks = [
+            ("test_scalars", (), 53271),
+            ("test_singletons", (), 165),
+            ("test_indirect", (), 23307),
+            ("test_i128", (), 3600),
+            ("test_f128", (), 128),
+            ("test_varargs", (), 780),
+            ("test_oop_pmf", (), 266),
+            ("test_comdat_weak", (), 51),
+        ]
+
+        for triple, is_64 in [("wasm32-unknown-unknown", False), ("wasm64-unknown-unknown", True)]:
+            tag = "wasm64" if is_64 else "wasm32"
+            inc = (f"-I{tmp}",)
+
+            y_callee = tmp / f"y_callee_{tag}.o"
+            y_caller = tmp / f"y_caller_{tag}.o"
+            c_callee = tmp / f"c_callee_{tag}.o"
+            c_caller = tmp / f"c_caller_{tag}.o"
+
+            compile_ycxx(args.ycxx, triple, callee_src, y_callee, inc)
+            compile_ycxx(args.ycxx, triple, caller_src, y_caller, inc)
+            compile_clang(args.clangxx, triple, callee_src, c_callee, inc)
+            compile_clang(args.clangxx, triple, caller_src, c_caller, inc)
+
+            for obj in (y_callee, y_caller, c_callee, c_caller):
+                assert obj.read_bytes().startswith(WASM_MAGIC)
+                validate_wasm(args.wasm_validate, obj, is_64)
+
+            # Direction 1: ycxx caller -> clang callee (both linkers)
+            link_and_check(
+                args.ycxx, args.wasm_ld, args.wasm_validate, args.wasmtime,
+                triple, is_64, [y_caller, c_callee], abi_exports, tmp, f"{tag}_y2c", abi_checks,
+            )
+
+            # Direction 2: clang caller -> ycxx callee (both linkers)
+            link_and_check(
+                args.ycxx, args.wasm_ld, args.wasm_validate, args.wasmtime,
+                triple, is_64, [c_caller, y_callee], abi_exports, tmp, f"{tag}_c2y", abi_checks,
+            )
+
+            # Direction 3: GNU ar archive interop (ycxx archive of ycxx .o + clang caller, and llvm-ar of clang .o + ycxx caller)
+            y_ar = tmp / f"liby_{tag}.a"
+            c_ar = tmp / f"libc_{tag}.a"
+            run([args.ycxx, "archive", "-o", str(y_ar), str(y_callee)])
+            run([args.ar, "rcs", str(c_ar), str(c_callee)])
+            link_and_check(
+                args.ycxx, args.wasm_ld, args.wasm_validate, args.wasmtime,
+                triple, is_64, [c_caller, y_ar], abi_exports, tmp, f"{tag}_c2yar", abi_checks,
+            )
+            link_and_check(
+                args.ycxx, args.wasm_ld, args.wasm_validate, args.wasmtime,
+                triple, is_64, [y_caller, c_ar], abi_exports, tmp, f"{tag}_y2car", abi_checks,
+            )
+
+            # Static constructor priority ordering across mixed ycxx + Clang TUs (both directions, both linkers)
+            y_ca = tmp / f"y_ca_{tag}.o"
+            y_cb = tmp / f"y_cb_{tag}.o"
+            c_ca = tmp / f"c_ca_{tag}.o"
+            c_cb = tmp / f"c_cb_{tag}.o"
+            compile_ycxx(args.ycxx, triple, ctor_a_src, y_ca)
+            compile_ycxx(args.ycxx, triple, ctor_b_src, y_cb)
+            compile_clang(args.clangxx, triple, ctor_a_src, c_ca)
+            compile_clang(args.clangxx, triple, ctor_b_src, c_cb)
+            for obj in (y_ca, y_cb, c_ca, c_cb):
+                validate_wasm(args.wasm_validate, obj, is_64)
+
+            link_and_check(
+                args.ycxx, args.wasm_ld, args.wasm_validate, args.wasmtime,
+                triple, is_64, [y_ca, c_cb], ["test_ctors"], tmp, f"{tag}_ctor_yc", [("test_ctors", (), 12345)],
+            )
+            link_and_check(
+                args.ycxx, args.wasm_ld, args.wasm_validate, args.wasmtime,
+                triple, is_64, [c_ca, y_cb], ["test_ctors"], tmp, f"{tag}_ctor_cy", [("test_ctors", (), 12345)],
+            )
+
+    print("unit.wasm_clang_abi_oracle: PASS")
+
+
+if __name__ == "__main__":
+    main()

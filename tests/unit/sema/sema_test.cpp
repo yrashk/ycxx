@@ -335,6 +335,8 @@ void unsupported_bit_fields() {
   check(Analysed("struct F { unsigned a : 33; };").diags().empty(), "an over-width unsigned bit-field");
   check(Analysed("struct F { long a : 1; };").diags().empty(), "a long bit-field");
   check(Analysed("struct F { unsigned : 1, : 0; char c; };").diags().empty(), "unnamed bit-fields (#307)");
+  check(Analysed("struct F { unsigned a : 3; unsigned b : 5; }; constexpr F f{3, 4}; static_assert(f.a == 3 && f.b == 4);").diags().empty(),
+        "constexpr bit-field evaluation");
   for (std::string_view source : {
            "unsigned* test(F& f) { return &(f.a); }",
            "unsigned* test(F& f) { return &(f.a = 1); }",
@@ -343,7 +345,6 @@ void unsupported_bit_fields() {
            "unsigned& test(F& f) { return f.a; }",
            "int test(F& f) { const unsigned& r = f.a; return r; }",
            "unsigned test(volatile F& f) { return f.a; }",
-           "constexpr F f{3, 4}; static_assert(f.a == 3);",
            "void test(bool b, F& f) { (b ? f.a : f.b) = 1; }"}) {
     check(!Analysed("struct F { unsigned a : 3; unsigned b : 5; }; " + std::string(source)).diags().empty(), source);
   }

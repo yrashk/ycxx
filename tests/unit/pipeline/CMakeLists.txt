@@ -436,3 +436,35 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
               ${CMAKE_CURRENT_SOURCE_DIR}/aarch64_linux_shared ${CMAKE_READELF} ${aarch64_linux_args})
   endif()
 endif()
+
+# WebAssembly freestanding execution and bidirectional Clang 23 ABI oracle tests (wasm32 & wasm64).
+find_program(YCXX_WASM_VALIDATE wasm-validate)
+find_program(YCXX_WASM_LD wasm-ld)
+find_program(YCXX_WASMTIME wasmtime)
+find_program(YCXX_WASM_CLANGXX NAMES clang++-23 clang++)
+find_program(YCXX_WASM_AR NAMES ar llvm-ar-23 llvm-ar)
+if(YCXX_WASM_VALIDATE AND YCXX_WASMTIME AND YCXX_WASM_AR)
+  add_test(NAME unit.wasm_freestanding
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/wasm_freestanding.py
+            --ycxx $<TARGET_FILE:ycxxc> --ar ${YCXX_WASM_AR}
+            --wasm-validate ${YCXX_WASM_VALIDATE} --wasmtime ${YCXX_WASMTIME})
+  set_tests_properties(unit.wasm_freestanding PROPERTIES LABELS "unit;area:pipeline")
+endif()
+set(_wasm_pipe_clang_ok FALSE)
+if(YCXX_WASM_CLANGXX)
+  execute_process(
+    COMMAND ${YCXX_WASM_CLANGXX} --target=wasm64-unknown-unknown -dM -E -x c++ /dev/null
+    RESULT_VARIABLE _wasm_pipe_clang_rc
+    OUTPUT_QUIET ERROR_QUIET)
+  if(_wasm_pipe_clang_rc EQUAL 0)
+    set(_wasm_pipe_clang_ok TRUE)
+  endif()
+endif()
+if(YCXX_WASM_VALIDATE AND YCXX_WASM_LD AND YCXX_WASMTIME AND _wasm_pipe_clang_ok AND YCXX_WASM_AR)
+  add_test(NAME unit.wasm_clang_abi_oracle
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/wasm_clang_oracle.py
+            $<TARGET_FILE:ycxxc> ${YCXX_WASM_CLANGXX}
+            ${YCXX_WASM_VALIDATE} ${YCXX_WASM_LD}
+            ${YCXX_WASMTIME} ${YCXX_WASM_AR})
+  set_tests_properties(unit.wasm_clang_abi_oracle PROPERTIES LABELS "unit;area:pipeline")
+endif()
