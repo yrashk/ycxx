@@ -1794,6 +1794,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   yet". A probe matrix with one wrapped form per case found it at once.
   - Do: when a rule holds for every use of a name ([expr.const] for unknown references), import
     the name, not the one position a fast path recognizes, and test the form inside an operator.
+  - On #2151, walk the expression to find named automatic receivers of ordinary member calls.
+    Verify calls under an operator and in an argument, including a value read that must fail.
 - **A parser mode that every template-id resets cannot describe what encloses the argument.**
   On #2133, `template_argument_list` resets `template_argument_replay_` to `none`, so a template
   argument could not tell that it sat in an initializer each specialization reads again, and a
