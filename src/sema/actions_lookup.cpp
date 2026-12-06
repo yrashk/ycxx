@@ -11,6 +11,32 @@ import ycxx.lex;
 
 namespace ycxx::sema {
 
+auto Sema::bound_pack_extent(NameId name) -> std::optional<ast::PackExtentRec> {
+  std::optional<ast::PackExtentRec> extent;
+  if (const auto pack = find_param_pack(name); pack != param_packs_.end())
+    extent = ast::PackExtentRec{name, u32(pack->locals.size()), pack->depth};
+  for (const ast::PackExtentRec& replayed : replayed_pack_extents_)
+    if (replayed.name == name && replayed.depth < scopes_.size() &&
+        (!extent || replayed.depth > extent->depth))
+      extent = replayed;
+  if (extent)
+    for (std::size_t d = scopes_.size(); d-- > extent->depth + 1;)
+      if (std::ranges::contains(scopes_[d], name, &std::pair<NameId, u32>::first))
+        return std::nullopt;
+  return extent;
+}
+
+auto Sema::visible_pack_extents() -> std::vector<ast::PackExtentRec> {
+  std::set<NameId> names;
+  for (const ParamPack& pack : param_packs_) names.insert(pack.name);
+  for (const ast::PackExtentRec& pack : replayed_pack_extents_) names.insert(pack.name);
+  names.erase(no_name());
+  std::vector<ast::PackExtentRec> extents;
+  for (NameId name : names)
+    if (auto extent = bound_pack_extent(name)) extents.push_back(*extent);
+  return extents;
+}
+
 bool Sema::is_function_pack_pattern(NameId name) {
   auto src = capture_source(name);
   if (!src) return false;
@@ -46,7 +72,8 @@ auto Sema::function_pack_template_pack(NameId name) -> std::optional<PackRef> {
   return std::nullopt;
 }
 
-auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<u32> type_at, bool search_locals, std::optional<EntityId>* qualifier_namespace) -> std::optional<QualType> {
+auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<u32> type_at, bool search_locals,
+                      std::optional<EntityId>* qualifier_namespace, bool destructor_name) -> std::optional<QualType> {
   // Innermost block first: a block-scope typedef-name, block using-declaration, or a local that hides the type.
   for (std::size_t d = search_locals ? scopes_.size() : 0; d-- > 0;) {
     if (!elaborated) {
@@ -76,7 +103,7 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
   // For a local class, its enclosing blocks are inside the template's scope and are checked first.
   if (!outer())
     if (const ast::TemplateParamSema* p = template_param(name)) {
-      if (elaborated || p->kind != ast::TemplateArgKind::type) return std::nullopt;
+      if ((elaborated && !destructor_name) || p->kind != ast::TemplateArgKind::type) return std::nullopt;
       if (auto a = bound_arg(*p)) return a->type;
       return p->type;
     }
@@ -179,7 +206,7 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
     if (auto t = outer_block_class_name(name, elaborated, aliases, type_at, hidden)) return t;
     if (hidden) return std::nullopt;
     if (const ast::TemplateParamSema* p = template_param(name)) {
-      if (elaborated || p->kind != ast::TemplateArgKind::type) return std::nullopt;
+      if ((elaborated && !destructor_name) || p->kind != ast::TemplateArgKind::type) return std::nullopt;
       if (auto a = bound_arg(*p)) return a->type;
       return p->type;
     }
@@ -192,10 +219,11 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
   const auto take = [&](const ast::DeclSema& s) { found = s, has_found = true; };
   for (auto p = own.rbegin(); p != own.rend() && !has_found; ++p)
     if (p->name == name) take(p->sema);
-  if (qualifier_namespace && type_at && !has_found) {
+  if ((qualifier_namespace || destructor_name) && type_at && !has_found) {
     const auto before = diag_count();
-    if (auto scope = qualifier_scope(name, *type_at, q_->qualifier_decls(name, std::nullopt, directives()))) {
-      *qualifier_namespace = scope->ns;
+    if (auto scope = qualifier_scope(name, *type_at,
+                                     q_->qualifier_decls(name, std::nullopt, directives(), /*type_only=*/destructor_name))) {
+      if (qualifier_namespace) *qualifier_namespace = scope->ns;
       return scope->type;
     }
     if (!has_error_since(before) && member_introduction && member_introduction->name == name)
@@ -714,7 +742,9 @@ auto Sema::canonical_clang_class_argument(TemplateArg arg) -> TemplateArg {
   return arg;
 }
 
-auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at, bool directly_named, bool* alias_constraint_failed, bool replay_partial_alias, bool record_spelling) -> std::optional<QualType> {
+auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at,
+                             std::optional<u32> written_end, bool directly_named, bool* alias_constraint_failed,
+                             bool replay_partial_alias, bool record_spelling) -> std::optional<QualType> {
   // `cpv<Vs...>` for `template <class F, class... Vs>`: a pack expansion for a parameter that is
   // not a pack. The specialization keeps the arguments as written until substitution matches
   // them to the parameters ([temp.arg.general]/4, [temp.variadic]/5, #2577).
@@ -767,8 +797,34 @@ auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const Template
         return (arg.kind == ast::TemplateArgKind::type || arg.kind == ast::TemplateArgKind::value) && !dependent(arg);
       })) {
     const auto before = diag_count();
-    if (!constraints_satisfied(tmpl, *full)) {
-      if (!has_error_since(before)) diag(at, Diag::constraints_not_satisfied, w_->entities.rec(tmpl.entity).name);
+    ConstId checked = ConstId::none;
+    if (!constraints_satisfied(tmpl, *full, &checked)) {
+      if (!has_error_since(before)) {
+        const auto location = diagnostic_location(at);
+        engine::Diagnostic diagnostic{location, diag_id(Diag::constraints_not_satisfied),
+                                      {arg(w_->entities.rec(tmpl.entity).name)}};
+        if (written_end && *written_end > at)
+          diagnostic.range = engine::DiagnosticRange{location, *written_end - at};
+        if (checked != ConstId::none) {
+          const auto evidence = q_->constraint_failure(checked);
+          diagnostic.notes.append_range(evidence);
+          if (!evidence.empty()) {
+            const auto binding_site = diagnostic.range.value_or(engine::DiagnosticRange{location, 1});
+            const auto parameters = ins().seqs.elements(tmpl.template_params);
+            unsigned bindings_left = 3;
+            for (const auto& [parameter, argument] : std::views::zip(parameters, *full)) {
+              if (parameter.name == no_name() || argument.kind != ast::TemplateArgKind::value ||
+                  !ins().values.is<ast::VInt>(argument.value) ||
+                  !types().builtin_of(ins().values.get<ast::VInt>(argument.value).type))
+                continue;
+              diagnostic.notes.push_back({binding_site, diag_id(Diag::constraint_integer_binding),
+                                          {arg(parameter.name), arg(argument.value)}});
+              if (--bindings_left == 0) break;
+            }
+          }
+        }
+        emit_diagnostic(std::move(diagnostic));
+      }
       return std::nullopt;
     }
   }
@@ -2615,7 +2671,9 @@ auto Sema::using_declaration(const Scope& s, NameId n, u32 at_) -> void {
   std::vector<ast::DeclSema> found = s.ns ? q_->namespace_members(*s.ns, n) : std::vector<ast::DeclSema>{};
   // [namespace.udecl], [basic.scope.scope]: a local value can hide a class or enumeration
   // name. Type aliases and type templates conflict with the value.
-  if (!scopes_.empty() && std::ranges::any_of(scopes_.back(), [&](const auto& p) { return p.first == n; }) &&
+  if (!scopes_.empty() &&
+      (std::ranges::any_of(scopes_.back(), [&](const auto& p) { return p.first == n; }) ||
+       block_enumerator(n, scopes_.size() - 1, /*declared_here=*/true)) &&
       (found.empty() || !std::ranges::all_of(found, is_non_template_tag))) {
     diag(at_, Diag::redeclared_local, n);
     return;
@@ -2659,7 +2717,85 @@ auto Sema::using_declaration(const Scope& s, NameId n, u32 at_) -> void {
   block_usings_.push_back({depth, n, std::move(found), type_index});
 }
 
-auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at) -> Ex {
+auto Sema::qualified_destructor_type(QualType object, bool global,
+                                     std::span<const DestructorQualifier> qualifiers,
+                                     NameId name, u32 name_at) -> std::optional<QualType> {
+  const std::optional<Scope> object_scope = types().is_class(object) ? std::optional{Scope{std::nullopt, object}}
+                                                                   : std::nullopt;
+  const auto member_scope = [&](const Scope& context, NameId member, u32 at,
+                                bool terminal = false) -> std::optional<Scope> {
+    if (context.ns) {
+      if (auto type = direct_member_introduction(*context.ns, member)) return Scope{std::nullopt, *type};
+      auto declarations = terminal ? q_->namespace_members(*context.ns, member, /*type_only=*/true)
+                                   : q_->qualifier_decls(member, context.ns, {});
+      if (declarations.empty() && *context.ns == EntityId::none)
+        if (auto type = builtin_type_name(member)) return Scope{std::nullopt, *type};
+      return qualifier_scope(member, at, declarations);
+    }
+    auto injected = qualified_injected_type(context, member, at, /*type_only=*/true);
+    if (injected.found) return injected.type ? std::optional{Scope{std::nullopt, *injected.type}} : std::nullopt;
+    auto scope = scope_member(context, member);
+    if (scope && scope->type && !type_member_access(context, member, at)) return std::nullopt;
+    return scope;
+  };
+
+  std::optional<Scope> scope = global ? std::optional{global_scope()} : std::nullopt;
+  std::optional<Scope> before_type;
+  for (const auto& qualifier : qualifiers) {
+    const auto before = diag_count();
+    before_type = scope;
+    if (scope) {
+      scope = member_scope(*scope, qualifier.name, qualifier.at);
+    } else {
+      if (object_scope) scope = member_scope(*object_scope, qualifier.name, qualifier.at);
+      if (!scope && !has_error_since(before)) {
+        bool ambiguous = false;
+        scope = scope_named(qualifier.name, qualifier.at, &ambiguous);
+        if (ambiguous) diag(qualifier.at, Diag::ambiguous_name, qualifier.name);
+        // An instantiated type parameter can nominate a scalar type here.
+        if (!scope && !has_error_since(before))
+          if (auto type = class_name(qualifier.name, /*elaborated=*/false, /*aliases=*/true, qualifier.at))
+            scope = Scope{std::nullopt, *type};
+      }
+    }
+    if (has_error_since(before)) return std::nullopt;
+    if (!scope) {
+      diag(qualifier.at, Diag::not_a_type, qualifier.name);
+      return std::nullopt;
+    }
+  }
+  if (!scope || !scope->type) {
+    diag(name_at, Diag::expected_type_specifier);
+    return std::nullopt;
+  }
+  const QualType type = *scope->type;
+  if (types().is_dependent(type)) return type;
+  // [basic.lookup.qual]: look up the name after '~' in the scope preceding
+  // the nominated type. A lone qualifier allows member and unqualified lookup.
+  const auto selected = [&](std::optional<QualType> named) -> std::optional<QualType> {
+    if (named && types().is_dependent(*named)) return named;
+    return named && same_unqualified(*named, type) ? std::optional{type} : std::nullopt;
+  };
+  const auto before = diag_count();
+  if (before_type) {
+    if (auto named = member_scope(*before_type, name, name_at, /*terminal=*/true))
+      if (auto result = selected(named->type)) return result;
+  } else {
+    if (object_scope) {
+      if (auto named = member_scope(*object_scope, name, name_at, /*terminal=*/true))
+        if (auto result = selected(named->type); result && !has_error_since(before)) return result;
+      truncate_diags(before);
+    }
+    if (auto result = selected(class_name(name, /*elaborated=*/true, /*aliases=*/true, name_at,
+                                          /*search_locals=*/true, nullptr, /*destructor_name=*/true)))
+      return result;
+  }
+  if (!has_error_since(before)) diag(name_at, Diag::destructor_type_mismatch, name, type);
+  return std::nullopt;
+}
+
+auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at,
+                            bool global, std::span<const DestructorQualifier> qualifiers) -> Ex {
   const u32 begin = object.begin;
   const Ex fail{NodeId::none, begin, end};
   if (!object.ok()) return fail;
@@ -2675,6 +2811,13 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     }
     type = types().pointee(object.type());
   }
+  const bool qualified = global || !qualifiers.empty();
+  std::optional<QualType> nominated;
+  if (qualified) {
+    nominated = qualified_destructor_type(type, global, qualifiers, name, name_at);
+    if (!nominated) return fail;
+    if (types().is_dependent(*nominated)) return dependent_node({object}, begin, end, void_type);
+  }
   if (!types().is_class(type)) {
     // [expr.prim.id.dtor]/2: a pseudo-destructor call. The type-name denotes the scalar type of
     // the object expression; the call ends the object's lifetime ([basic.life]/1) and does
@@ -2683,7 +2826,7 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
       diag(op_at, Diag::member_of_non_class, type);
       return fail;
     }
-    const auto named = class_name(name, false, true, name_at);
+    const auto named = qualified ? nominated : class_name(name, false, true, name_at);
     if (named && types().is_dependent(*named)) return dependent_node({object}, begin, end, void_type);
     if (!named || !same_unqualified(*named, type)) {
       diag(name_at, Diag::destructor_type_mismatch, name, type);
@@ -2699,8 +2842,20 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     return node(ast::ExplicitDestroy{info, EntityId::none, at(object, begin)}, begin, end, info);
   }
   if (!require_complete(type, op_at)) return fail;
-  const EntityId owner = types().class_of(type);
-  if (w_->entities.rec(owner).name != name) {
+  const EntityId receiver = types().class_of(type);
+  EntityId owner = receiver;
+  if (qualified && !same_unqualified(*nominated, type)) {
+    int paths = 0;
+    if (!types().is_class(*nominated) || !base_path(owner, types().class_of(*nominated), paths)) {
+      diag(name_at, Diag::destructor_type_mismatch, name, type);
+      return fail;
+    }
+    if (!arrow && !object.glvalue()) object = materialize(object, type, false);
+    owner = types().class_of(*nominated);
+    object = to_base(object, owner, name_at);
+    if (!object.ok()) return fail;
+    type = arrow ? types().pointee(object.type()) : object.type();
+  } else if (!qualified && w_->entities.rec(owner).name != name) {
     const auto named = class_name(name, false, true, name_at);
     if (named && types().is_dependent(*named)) return dependent_node({object}, begin, end, void_type);
     if (!named || !same_unqualified(*named, type)) {
@@ -2716,10 +2871,11 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
   // [class.dtor]/16: an unqualified call of a virtual destructor calls the final overrider of the
   // object's dynamic type, through the complete-object entry of the class's table (Itanium C++
   // ABI §2.5.2, §3.2.4).
-  const auto virtual_slot = record && record->virtual_destructor && record->dynamic && record->destructor != EntityId::none
+  const bool virtual_call = !qualified && record && record->virtual_destructor;
+  const auto virtual_slot = virtual_call && record->dynamic && record->destructor != EntityId::none
                                 ? record->dynamic->slot_of(record->destructor, VirtualSlotKind::complete_destructor)
                                 : std::nullopt;
-  if (!record || (record->virtual_destructor && !virtual_slot)) {
+  if (!record || (virtual_call && !virtual_slot)) {
     diag(name_at, Diag::not_supported, lex::Tk::tilde);
     return fail;
   }
@@ -2727,7 +2883,26 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     diag(name_at, Diag::object_unusable_destructor, type);
     return fail;
   }
-  if (!check_destructor_access(type, name_at) || !require_supported_virtual_layout(type, name_at)) return fail;
+  // [class.protected]: check the class of the receiver before base adjustment.
+  // A member or friend of a derived class can destroy its base through an
+  // object of that derived class or one of its subclasses.
+  const auto receiver_grants_access = [&](this auto&& visit, EntityId candidate) -> EntityId {
+    if (candidate == owner) return EntityId::none;
+    int paths = 0;
+    if (!base_path(candidate, owner, paths)) return EntityId::none;
+    if (accessible(candidate, ast::Access::private_)) return candidate;
+    if (const ClassRec* candidate_record = class_rec(candidate))
+      for (const BaseRec& edge : candidate_record->bases)
+        if (const EntityId granting = visit(edge.cls); granting != EntityId::none) return granting;
+    return EntityId::none;
+  };
+  const EntityId destructor = record->destructor_declaration();
+  const EntityId granting = owner != receiver && record->access_of(destructor) == ast::Access::protected_
+                                ? receiver_grants_access(receiver) : EntityId::none;
+  const bool accessible_destructor = granting == EntityId::none
+      ? check_destructor_access(type, name_at)
+      : check_access(owner, destructor, w_->entities.rec(destructor).name, name_at, granting);
+  if (!accessible_destructor || !require_supported_virtual_layout(type, name_at)) return fail;
   if (!arrow) {
     if (!object.glvalue()) object = materialize(object, type, false);
     if (!object.ok()) return fail;
@@ -3187,12 +3362,18 @@ auto Sema::aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, 
         !check_destructor_access(type, begin)) return fail;
   }
   const auto omitted = [&](const Element& element, u32 at) {
-    // [dcl.init.aggr]: copy-list-initialize an omitted union element and the
-    // first variant of an empty union list in the absence of a default member initializer.
-    if (element.init == ConstId::none && element.default_member == EntityId::none &&
-        (union_ || (is_union(element.type) && is_aggregate(element.type))))
+    if (element.init != ConstId::none || element.default_member != EntityId::none)
+      return element_default(element, true, replay, at, at);
+    // [dcl.init.aggr]: an omitted element with no default member initializer is
+    // copy-initialized from {}, except that an uninitialized reference is ill-formed.
+    if (types().is_reference(element.type)) {
+      diag(at, Diag::reference_uninitialized);
+      return Ex{NodeId::none, at, at};
+    }
+    if (union_ || types().is_class(types().innermost_array_element(element.type)))
       return list_init(element.type, Braced{at, at, {}}, Construction::copy_list);
-    return element_default(element, true, replay, at, at);
+    // An empty list value-initializes scalar elements. Keep arrays of them compact.
+    return value_init(element.type, at, at);
   };
   bool elided = begin != b.begin || end != b.end;
   for (std::size_t i = 0; i < elems.size(); ++i) {
@@ -3348,7 +3529,7 @@ auto Sema::template_param_id(const ast::TemplateParamSema& p, std::span<const Te
     if (a->templ != EntityId::none) {
       auto d = q_->template_decl(a->templ);
       if (!d) return std::nullopt;
-      return class_template_id(*d, t.flatten(*full), at, /*directly_named=*/false);
+      return class_template_id(*d, t.flatten(*full), at, std::nullopt, /*directly_named=*/false);
     }
     TypeRec r = types().rec(a->type);
     // Bound to `Q::template M` with Q dependent: `typename Q::template M<args>`.
@@ -3570,6 +3751,65 @@ auto Sema::is_template_name(NameId name) -> bool {
   for (DeclId d : q_->visible_decls(name, directives()))
     if (q_->decl_sema(d).flags & decl_flag::template_) return true;
   return false;
+}
+
+// The same walk as `is_template_name`, answering [temp.names]/3's other case. Wherever the walk
+// is unsure (a member of the class being defined, a pack), it says no, and `<` stays an operator.
+auto Sema::adl_template_name(NameId name) -> bool {
+  const auto functions = [](std::span<const ast::DeclSema> decls) {
+    return !decls.empty() &&
+           std::ranges::all_of(decls, [](const ast::DeclSema& d) { return d.kind == ast::DeclKind::function; });
+  };
+  for (std::size_t d = scopes_.size(); d-- > 0;) {
+    if (std::ranges::any_of(scopes_[d], [&](const auto& p) { return p.first == name; })) return false;
+    if (std::ranges::any_of(block_aliases_, [&](const BlockAlias& a) { return a.depth == d && a.name == name; }))
+      return false;
+    std::vector<ast::DeclSema> used;
+    for (const BlockUsing& u : block_usings_)
+      if (u.depth == d && u.name == name) used.insert(used.end(), u.decls.begin(), u.decls.end());
+    if (!used.empty()) return functions(used);
+    for (const auto& [scope, e] : using_enums_)
+      if (scope == d)
+        if (const EnumRec* record = enum_rec(e); record && std::ranges::contains(record->enumerators, name, &EnumeratorRec::name))
+          return false;
+    if (std::ranges::any_of(block_types_, [&](const BlockType& t) { return t.depth == d && t.name == name; }))
+      return false;
+  }
+  if (find_param_pack(name) != param_packs_.end() || template_param(name)) return false;
+  for (EntityId cls = current_class; cls != EntityId::none; cls = enclosing_class(cls)) {
+    if (!class_rec(cls)) continue;
+    if (auto member = find_member(cls, name, /*unqualified=*/true))
+      return !member->ambiguous && member->member && member->member->is_function;
+  }
+  if (names_member(name)) return false;
+  for (const OuterBlock* b = outer(); b; b = b->outer.get())
+    for (const OuterBlock::Name& n : b->names)
+      if (n.name == name) return n.kind == OuterBlock::Name::Kind::using_ && functions(n.decls);
+  std::vector<ast::DeclSema> found;
+  for (const OwnDecl& o : own)
+    if (o.name == name) found.push_back(o.sema);
+  for (DeclId d : q_->visible_decls(name, directives())) found.push_back(q_->decl_sema(d));
+  return found.empty() || functions(found);
+}
+
+auto Sema::adl_template_id(Ex callee, NameId name, std::vector<TemplateArg> args) -> Ex {
+  if (!callee.ok() || as<ast::DepName>(callee) || types().is(callee.type(), Builtin::overload_set)) {
+    explicit_template_args(callee, std::move(args));
+    return callee;
+  }
+  // One function: an overload set of it, if argument-dependent lookup may add to it.
+  const auto found = unqualified_.find(std::to_underlying(callee.id));
+  if (found == unqualified_.end()) {
+    diag(callee.begin, Diag::not_a_template, name);
+    return {NodeId::none, callee.begin, callee.end};
+  }
+  std::vector<ast::DeclSema> set = found->second;
+  ExprInfo info{builtin(Builtin::overload_set), ValueCategory::lvalue, 0};
+  Ex r = node(ast::DeclRef{info, set.front().entity}, callee.begin, callee.end, info);
+  unqualified_[std::to_underlying(r.id)] = set;
+  overloads_[std::to_underlying(r.id)] = std::move(set);
+  explicit_template_args(r, std::move(args));
+  return r;
 }
 
 auto Sema::dependent_immediate_template_call(Ex callee, std::span<const TemplateArg> args, u32 end, bool allow_class_result) -> std::optional<Ex> {
@@ -3831,11 +4071,16 @@ auto Sema::inaccessible_local(const ast::LocalRec& local, std::optional<ConstId>
 auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
   const ast::LocalRec* local = nullptr;
   if (!(key & capture_bit)) local = ctx == lambdas_.size() ? &locals_[key] : &lambdas_[ctx].outer_locals[key];
+  if (local && (local->flags & local_flag::ambiguous_binding)) {
+    diag(begin, Diag::ambiguous_name, name);
+    return {NodeId::none, begin, end};
+  }
   if (local && types().has_placeholder(local->type)) {
     diag(begin, Diag::auto_used_in_initializer, name);
     return {NodeId::none, begin, end};
   }
   if (ctx == lambdas_.size()) return source_expr(ctx, key, begin, end);
+  if (local) unused_locals_.erase({ctx, key});
   // A function parameter pack of a template's definition: its uses are expanded, and captured,
   // in each instantiation ([temp.variadic], [expr.prim.lambda.capture]/17).
   if (local && types().kind(local->type) == TypeKind::pack_expansion) {
@@ -3852,6 +4097,9 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
     ExprInfo info{types().referee(local->type), ValueCategory::lvalue, 0};
     return node(ast::DeclRef{info, local->entity}, begin, end, info);
   }
+  if (local && local->anonymous_union != ~0u &&
+      lambdas_[ctx].outer_locals[local->anonymous_union].entity != EntityId::none)
+    return source_expr(ctx, key, begin, end);
   // In an unevaluated operand naming it is no odr-use: no capture ([expr.prim.lambda.capture]/8),
   // only its type, and for `decltype` its declared type.
   if (unevaluated > 0) {
@@ -3860,6 +4108,10 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
     Ex e = node(ast::Dependent{info, b_->list(std::vector<Child>{})}, begin, end, info);
     declared_types_[std::to_underlying(e.id)] = declared;
     return e;
+  }
+  if (local && local->anonymous_union != ~0u) {
+    diag(begin, Diag::cannot_capture, name);
+    return {NodeId::none, begin, end};
   }
   // When the usual capture path is unavailable, keep the enclosing name's lvalue type
   // until a selected conversion or reference binding determines whether it odr-uses it.
@@ -3899,9 +4151,14 @@ auto Sema::add_capture(LambdaFrame& f, u32 ctx, u32 key, NameId name, bool by_re
   u32 field = u32(f.fields.size());
   EntityId e = w_->entities.entity({EntityKind::data_member, name, t, LangLinkage::cxx, ast::Linkage::none, {}, f.closure});
   f.fields.push_back({name, t, e, ConstId::none, false});
+  if (src.ok() && (src.info.flags & expr_flag::dependent)) f.dependent_fields.insert(field);
   if (!(key & capture_bit)) {
     const std::vector<std::optional<ConstId>>& values = ctx == lambdas_.size() ? local_values_ : lambdas_[ctx].outer_values;
     if (key < values.size() && values[key] && types().is_scalar(ent)) f.const_fields[field] = *values[key];
+  } else if (ctx > 0) {
+    // A capture of an enclosing lambda's capture of a constant: the constant's value too.
+    const auto& outer = lambdas_[ctx - 1].const_fields;
+    if (auto c = outer.find(key & ~capture_bit); c != outer.end() && types().is_scalar(ent)) f.const_fields[field] = c->second;
   }
   // An array is copied element by element ([expr.prim.lambda.capture]/15): its member from the
   // array's value, as a class object is copied.
@@ -4067,12 +4324,14 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
     case K::copy:
     case K::ref:
       if (!c.init.ok()) return false;
-      // A variable with static storage duration is not captured ([expr.prim.lambda.capture]/5).
-      if (!(c.source->second & capture_bit) &&
-          (c.source->first == lambdas_.size() ? locals_[c.source->second] : lambdas_[c.source->first].outer_locals[c.source->second])
-                  .entity != EntityId::none) {
-        diag(c.at, Diag::cannot_capture, c.name);
-        return false;
+      // Static variables and anonymous union members are not capturable local entities.
+      if (!(c.source->second & capture_bit)) {
+        const auto& storage = c.source->first == lambdas_.size() ? locals_ : lambdas_[c.source->first].outer_locals;
+        const auto& local = storage[c.source->second];
+        if (local.entity != EntityId::none || local.anonymous_union != ~0u) {
+          diag(c.at, Diag::cannot_capture, c.name);
+          return false;
+        }
       }
       if (!add_capture(f, c.source->first, c.source->second, c.name, c.kind == K::ref, c.init)) return false;
       break;
@@ -4117,6 +4376,12 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
   f.declared_return = declared_return_;
   f.return_deduced = return_deduced_;
   f.return_seen = return_seen_;
+  f.coroutine = std::exchange(coroutine_, std::nullopt);
+  f.coroutine_function = std::exchange(coroutine_function, std::nullopt);
+  f.first_return = std::exchange(first_return_, std::nullopt);
+  f.handler_depth = std::exchange(handler_depth, 0);
+  f.last_await_at = std::exchange(last_await_at, ~0u);
+  f.last_await_keyword = last_await_keyword;
   f.no_return_deduction = std::exchange(no_return_deduction, 0);
   f.loop_depth = std::exchange(loop_depth, 0);
   set_return_type(declared);
@@ -4125,7 +4390,13 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
   lambdas_.push_back(std::move(f));
   push_scope();
   guard_scope();
-  for (const LambdaParam& p : spec.params) declare_local(p.name, p.type, local_flag::parameter, p.at, false);
+  std::vector<u32> param_locals;
+  bool packs = false;
+  for (const LambdaParam& p : spec.params) {
+    param_locals.push_back(declare_local(p.name, p.type, local_flag::parameter, p.at, false));
+    packs |= types().kind(p.type) == TypeKind::pack_expansion;
+  }
+  coroutine_function = lambda_coroutine_function(std::move(param_locals), ps, spec.variadic, packs);
   for (const auto& [n, field] : lambdas_.back().init_captures) scopes_.back().push_back({n, capture_bit | field});
   for (const auto& [name, keys] : lambdas_.back().init_capture_packs) declare_init_capture_pack(name, keys);
   for (const CaptureSpec& c : spec.captures)
@@ -4134,6 +4405,7 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
 }
 
 auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
+  body = finish_coroutine(body, end);
   LambdaFrame& f = lambdas_.back();
   // No return statement deduces `void` ([dcl.type.auto.deduct]/2), unless a template's
   // definition left the type to its instantiations.
@@ -4163,6 +4435,12 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   declared_return_ = fr.declared_return;
   return_deduced_ = fr.return_deduced;
   return_seen_ = fr.return_seen;
+  coroutine_ = std::move(fr.coroutine);
+  coroutine_function = std::move(fr.coroutine_function);
+  first_return_ = fr.first_return;
+  handler_depth = fr.handler_depth;
+  last_await_at = fr.last_await_at;
+  last_await_keyword = fr.last_await_keyword;
   no_return_deduction = fr.no_return_deduction;
   loop_depth = fr.loop_depth;
   completed_closures_.push_back({fr.scope, fr.sig});
@@ -4216,7 +4494,11 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   std::vector<std::size_t> alias_depths;
   std::vector<u8> alias_is_tag;
   std::vector<GenericClosure::CapturedUsing> usings;
+  std::vector<ast::UsingEnumRec> using_enums;
+  std::vector<ast::PackExtentRec> pack_extents;
   if (generic) {
+    for (const auto& [depth, enumeration] : using_enums_) using_enums.push_back({u32(depth), enumeration});
+    pack_extents = visible_pack_extents();
     std::set<u32> seen;
     for (std::size_t d = scopes_.size(); d-- > 0;) {
       const u32 ctx = context_of(d);
@@ -4225,8 +4507,12 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
         if (p->second & capture_bit) {
           const u32 field = p->second & ~capture_bit;
           if (ctx > 0 && field < lambdas_[ctx - 1].fields.size()) {
-            consts.push_back({p->first, lambdas_[ctx - 1].fields[field].type, EntityId::none, NodeId::none, 0});
-            values.push_back(ConstId::none);
+            // An enclosing lambda's copy of a constant stands for the constant's value.
+            const LambdaFrame& owner = lambdas_[ctx - 1];
+            const QualType type = owner.fields[field].type;
+            const auto value = owner.const_fields.find(field);
+            consts.push_back({p->first, type, EntityId::none, NodeId::none, 0});
+            values.push_back(value == owner.const_fields.end() || types().is_reference(type) ? ConstId::none : value->second);
             const_depths.push_back(d);
           }
           continue;
@@ -4294,19 +4580,31 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
     std::vector<std::vector<ast::TemplateParamSema>> outer(template_scopes.begin(), template_scopes.end() - (template_scopes.empty() ? 0 : 1));
     generic_closures_[std::to_underlying(fr.call)] = {fr.closure, fr.call, call_type, fr.head, names, captures, body_begin, flags, consts,
                                                        values, const_depths, exps, outer, template_args, aliases, alias_depths, alias_is_tag, usings,
-                                                       diag_count() > fr.diags_at};
+                                                       using_enums, diag_count() > fr.diags_at};
     generic_closures_[std::to_underlying(fr.call)].init_capture_packs = std::move(fr.init_capture_packs);
+    generic_closures_[std::to_underlying(fr.call)].pack_extents = pack_extents;
+    generic_closures_[std::to_underlying(fr.call)].const_fields.assign(fr.const_fields.begin(), fr.const_fields.end());
     if (declaration_part)
       generic_closures_[std::to_underlying(fr.call)].part = GenericClosure::Part{item_, loc_base_, current_class};
     q_->generic_defined(generic_closures_[std::to_underlying(fr.call)]);
   }
   std::vector<NameId> capture_names;
   for (const FieldRec& fd : fr.fields) capture_names.push_back(fd.name);
+  std::vector<u32> const_fields;
+  std::vector<ConstId> const_field_values;
+  if (generic)
+    for (const auto& [field, value] : fr.const_fields) {
+      const_fields.push_back(field);
+      const_field_values.push_back(value);
+    }
   closure_locals.push_back(locals);
   closures.push_back({fr.closure, fr.call, call_type, body.id, b_->seq(std::span<const ast::LocalRec>(locals)), invoker,
                       EntityId::none, invoker_body, NodeId::none, fr.begin, body_begin, end, flags,
                       b_->seq(std::span<const ast::TemplateParamSema>(fr.head)), b_->seq(std::span<const ast::LocalRec>(consts)),
-                      b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names))});
+                      b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names)),
+                      b_->seq(std::span<const ast::UsingEnumRec>(using_enums)),
+                      b_->seq(std::span<const ast::PackExtentRec>(pack_extents)),
+                      b_->seq(std::span<const u32>(const_fields)), b_->seq(std::span<const ConstId>(const_field_values))});
   std::vector<Child> inits;
   for (std::size_t i = 0; i < fr.inits.size(); ++i) {
     const Ex& x = fr.inits[i];

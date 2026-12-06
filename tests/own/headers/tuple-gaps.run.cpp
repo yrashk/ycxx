@@ -1,3 +1,5 @@
+// CHECKS: a-result p-result std-get u-second
+#include "../coverage-checks.h"
 // [tuple.rel], [pairs.spec], [tuple.cnstr]: what tuple.run.cpp and pair.run.cpp leave out.
 // - Relational comparison: `<=>`'s return type is an alias of a `decltype` of a call, which a
 //   function template's signature cannot write yet (#1882).
@@ -13,15 +15,24 @@
 constexpr std::tuple<int, char> constant(4, 'x');
 static_assert(std::get<0>(constant) == 4 && std::get<1>(constant) == 'x');
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   std::tuple<int, char> a(1, 'b'), b(1, 'c');
-  if (!(a < b) || !(b > a) || a >= b || (a <=> b) >= 0) return 1;
+  checks.fail_if("a-result", (!(a < b) || !(b > a) || a >= b || (a <=> b) >= 0) ? true : false);
   std::pair<int, int> p(1, 2), q(1, 3);
-  if (!(p < q)) return 2;
+  checks.fail_if("p-result", (!(p < q)) ? true : false);
   std::tuple<int, std::string> s(1, "one");
   std::tuple<int, std::string> t = s;
-  if (std::get<std::string>(t) != "one" || s != t) return 3;
+  checks.fail_if("std-get", (std::get<std::string>(t) != "one" || s != t) ? true : false);
   std::pair<int, std::string> u(1, "one");
-  if (u.second != "one") return 4;
+  checks.fail_if("u-second", (u.second != "one") ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

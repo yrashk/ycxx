@@ -35,11 +35,25 @@ add_test(NAME daemon.pic
           "${YCXXC_LIBYCXX_SOURCE_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_LINKER}")
 add_test(NAME daemon.lsp COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/lsp.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.link_input_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.trace COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/trace.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.trace_tui COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/trace_tui.py $<TARGET_FILE:ycxxc>)
+# PARITY: by design: Linux RLIMIT_AS reliably rejects worker stack reservations, rather than
+# depending on thread quotas or exhausting resources shared by the machine.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT YCXXC_SANITIZE)
+  add_test(NAME daemon.worker_startup_diagnostics
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/worker_startup_diagnostics.py $<TARGET_FILE:ycxxc>)
+endif()
 add_test(NAME daemon.macro_diagnostics
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/macro_diagnostics.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.optimization COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/optimization.py $<TARGET_FILE:ycxxc>)
+# PARITY: #2723. The first OpenMP runtime is available on hosted x86-64 Linux.
+if(TARGET ycxx_openmp_runtime)
+  add_test(NAME daemon.openmp_cpu
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/openmp_cpu.py
+            $<TARGET_FILE:ycxxc> "${CMAKE_CXX_COMPILER}")
+endif()
 add_test(NAME daemon.system_includes
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/system_includes.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.nostdincxx
@@ -79,6 +93,11 @@ add_test(NAME daemon.warning_options
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/warning_options.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.member_diagnostics
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/member_diagnostics.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.policy_link_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/policy_link_diagnostics.py $<TARGET_FILE:ycxxc>)
+
+add_test(NAME daemon.policy_registry_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/policy_registry_diagnostics.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.engine_snapshot
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/engine_snapshot.py

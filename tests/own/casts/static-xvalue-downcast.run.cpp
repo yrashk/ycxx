@@ -1,3 +1,6 @@
+// CHECKS: nonzero-base-offset xvalue-object-identity base-mutation rvalue-overload
+// CHECKS: cv-object-identity private-base-access
+#include "../coverage-checks.h"
 // [expr.static.cast], [conv.ptr], [class.access.base] (#199).
 struct Lead {
     int tag;
@@ -30,24 +33,39 @@ public:
     }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+int exercise(Coverage& checks) {
     Derived object{};
     Base* base = &object;
-    if (static_cast<void*>(base) == static_cast<void*>(&object)) return 1;
+    if (checks.fail_if("nonzero-base-offset", static_cast<void*>(base) == static_cast<void*>(&object)))
+      return 1;
 
     Derived&& alias = static_cast<Derived&&>(get_base(*base));
-    if (&alias != &object || calls != 1) return 2;
+    if (checks.fail_if("xvalue-object-identity", &alias != &object || calls != 1))
+      return 2;
     alias.value = 17;
     alias.other = 23;
-    if (base->value != 17 || object.other != 23) return 3;
-    if (category(static_cast<Derived&&>(get_base(*base))) != 2 || calls != 2) return 4;
+    if (checks.fail_if("base-mutation", base->value != 17 || object.other != 23))
+      return 3;
+    if (checks.fail_if("rvalue-overload", category(static_cast<Derived&&>(get_base(*base))) != 2 || calls != 2))
+      return 4;
 
     const Base& const_base = *base;
     const volatile Derived&& cv_alias =
         static_cast<const volatile Derived&&>(static_cast<const Base&&>(const_base));
-    if (&cv_alias != &object) return 5;
+    if (checks.fail_if("cv-object-identity", &cv_alias != &object))
+      return 5;
 
     PrivateDerived private_object{};
-    if (!PrivateDerived::check(private_object)) return 6;
+    if (checks.fail_if("private-base-access", !PrivateDerived::check(private_object)))
+      return 6;
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

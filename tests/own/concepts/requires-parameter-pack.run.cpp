@@ -1,3 +1,5 @@
+// CHECKS: b-1 inner
+#include "../coverage-checks.h"
 // A function parameter pack in a requires-expression's parameter list ([expr.prim.req.general]/2)
 // stands for its elements in the requirements' pack expansions ([temp.variadic]/8), with none,
 // one or several of them. The shape of libycxx's `__construct_at_ok` (memory_base.hpp, #1788).
@@ -38,12 +40,21 @@ static_assert(foldable<int, long>);
 static_assert(counted<int, char>);
 static_assert(!counted<int>);
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   char b[2] = {1, 1};
   construct_at(b + 1);
   int i = 0;
   construct_at(&i, 7);
-  if (b[1] != 0 || i != 7) return 1;
-  if (!inner(1) || inner(1, 2)) return 2;
+  checks.fail_if("b-1", (b[1] != 0 || i != 7) ? true : false);
+  checks.fail_if("inner", (!inner(1) || inner(1, 2)) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

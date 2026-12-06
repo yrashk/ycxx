@@ -17,17 +17,18 @@ import ycxx.build.plan;
 import ycxx.build.project;
 import ycxx.lex;
 import ycxx.lsp;
+import ycxx.pipeline;
 
 export namespace ycxx::build {
 
-enum class InspectionFormat { text, json, source, html };
+enum class InspectionFormat { text, json, source, html, tree };
 
-std::expected<std::string, std::string> show_project(
+std::expected<std::string, pipeline::Message> show_project(
     const std::filesystem::path& cwd, std::string_view target, InspectionFormat format,
     const RuleToolchain& toolchain, const std::optional<std::filesystem::path>& against = std::nullopt,
     const ast::Target* selected_target = nullptr);
 
-std::expected<std::string, std::string> show_targets(
+std::expected<std::string, pipeline::Message> show_targets(
     const std::filesystem::path& cwd, InspectionFormat format);
 
 }  // namespace ycxx::build
@@ -123,6 +124,48 @@ std::vector<OccurrenceChange<Edge>> compare_dependency_occurrences(
   return changes;
 }
 
+std::string as_tree(const PlanInspection& inspection) {
+  struct Edge {
+    std::string_view producer;
+    std::string label;
+  };
+  std::map<std::string_view, std::vector<Edge>> dependencies;
+  const auto& graph = *inspection.dependency_graph;
+  const auto quoted = [](std::string_view text) {
+    return lsp::dump(lsp::to_json(std::string(text)));
+  };
+  for (const auto& edge : graph.edges) {
+    auto label = edge.usage;
+    if (edge.output) label += std::format(" {}", quoted(*edge.output));
+    dependencies[edge.consumer].push_back({edge.producer, std::move(label)});
+  }
+  if (graph.value_edges)
+    for (const auto& edge : *graph.value_edges)
+      dependencies[edge.consumer].push_back({edge.producer, std::format("{} {}", edge.usage, quoted(edge.export_name))});
+
+  std::string out = quoted(inspection.target) + "\n";
+  std::set<std::string_view> seen{inspection.target};
+  const auto render = [&](this const auto& visit, std::string_view name, const std::string& indent) -> void {
+    const auto children = dependencies.find(name);
+    if (children == dependencies.end()) return;
+    for (const auto& [i, edge] : std::views::enumerate(children->second)) {
+      const bool last = static_cast<std::size_t>(i + 1) == children->second.size();
+      const bool first = seen.insert(edge.producer).second;
+      std::format_to(std::back_inserter(out), "{}{}{} ({}){}\n", indent, last ? "└─ " : "├─ ",
+                     quoted(edge.producer), edge.label, first ? "" : " · shown above");
+      if (first) visit(edge.producer, indent + (last ? "   " : "│  "));
+    }
+  };
+  render(inspection.target, {});
+  if (!graph.complete) {
+    out += "Partial tree · some rules need build results.\n";
+    for (const auto& fact : inspection.facts)
+      if (fact.kind == unresolved_fact_kind)
+        std::format_to(std::back_inserter(out), "  Waiting for {} ({})\n", quoted(fact.target), quoted(fact.name));
+  }
+  return out;
+}
+
 std::expected<std::string, std::string> read_text(const std::filesystem::path& path, std::string_view kind) {
   const auto name = path.generic_string<char>();
   std::error_code error;
@@ -184,11 +227,37 @@ std::optional<SourceLocation> invalid_utf8_location(std::string_view text) {
       const auto line = static_cast<std::size_t>(std::ranges::count(prefix, '\n')) + 1;
       const auto newline = prefix.rfind('\n');
       const auto column = newline == std::string_view::npos ? prefix.size() + 1 : prefix.size() - newline;
-      return SourceLocation{line, column};
+      return SourceLocation{line, column, prefix.size()};
     }
     rest.remove_prefix(decoded->length);
   }
   return std::nullopt;
+}
+
+pipeline::Message inspection_error(std::string text, std::string code = "build.inspection") {
+  // A command-line operand or a path on POSIX can contain bytes that JSON cannot represent.
+  if (invalid_utf8_location(text)) {
+    std::string escaped;
+    std::string_view rest = text;
+    while (!rest.empty()) {
+      if (const auto decoded = lex::unicode::decode_utf8(rest)) {
+        escaped.append(rest.substr(0, decoded->length));
+        rest.remove_prefix(decoded->length);
+      } else {
+        std::format_to(std::back_inserter(escaped), "\\x{:02x}", static_cast<unsigned char>(rest.front()));
+        rest.remove_prefix(1);
+      }
+    }
+    text = std::move(escaped);
+  }
+  return {.offset = std::nullopt, .text = std::move(text), .where = "ycxx", .code = std::move(code)};
+}
+
+pipeline::Message manifest_encoding_diagnostic(std::string_view bytes, SourceLocation location) {
+  auto result = manifest_syntax_diagnostic({{location, location.offset, location.offset + 1},
+                                            "invalid UTF-8 in build definition"}, bytes);
+  result.code = "build.manifest.encoding";
+  return result;
 }
 
 std::expected<PlanInspection, std::string> read_snapshot(const std::filesystem::path& path) {
@@ -229,19 +298,15 @@ std::string diff_text(const PlanComparison& diff) {
 
 }  // namespace
 
-std::expected<std::string, std::string> show_targets(const std::filesystem::path& cwd, InspectionFormat format) {
-  if (format == InspectionFormat::source)
-    return std::unexpected("--targets requires text, JSON, or HTML output");
+std::expected<std::string, pipeline::Message> show_targets(const std::filesystem::path& cwd, InspectionFormat format) {
+  if (format == InspectionFormat::source || format == InspectionFormat::tree)
+    return std::unexpected(inspection_error("--targets requires text, JSON, or HTML output"));
   const auto text = read_catalog_manifest(cwd / "build.ycxx");
-  if (!text) return std::unexpected(text.error());
+  if (!text) return std::unexpected(inspection_error(text.error(), "build.inspection.manifest"));
   if (const auto location = invalid_utf8_location(*text))
-    return std::unexpected(std::format("build.ycxx:{}:{}: invalid UTF-8 in build definition",
-                                       location->line, location->column));
+    return std::unexpected(manifest_encoding_diagnostic(*text, *location));
   auto manifest = parse_manifest(*text);
-  if (!manifest) {
-    const auto& error = manifest.error();
-    return std::unexpected(std::format("build.ycxx:{}:{}: {}", error.location.line, error.location.column, error.message));
-  }
+  if (!manifest) return std::unexpected(manifest_syntax_diagnostic(manifest.error(), *text));
 
   TargetCatalog catalog;
   for (auto& target : manifest->targets)
@@ -261,26 +326,42 @@ std::expected<std::string, std::string> show_targets(const std::filesystem::path
   return out;
 }
 
-std::expected<std::string, std::string> show_project(
+std::expected<std::string, pipeline::Message> show_project(
     const std::filesystem::path& cwd, std::string_view target, InspectionFormat format,
     const RuleToolchain& toolchain, const std::optional<std::filesystem::path>& against,
     const ast::Target* selected_target) {
   if (format == InspectionFormat::source) {
-    if (against) return std::unexpected("--against requires text, JSON, or HTML output");
-    return read_text(cwd / "build.ycxx", "build definition");
+    if (against) return std::unexpected(inspection_error("--against requires text, JSON, or HTML output"));
+    auto text = read_text(cwd / "build.ycxx", "build definition");
+    if (!text) return std::unexpected(inspection_error(std::move(text.error()), "build.inspection.manifest"));
+    return std::move(*text);
   }
-  auto inspected = inspect_built_project(cwd, target, toolchain, selected_target);
-  if (!inspected) return std::unexpected(inspected.error());
+  if (against && format == InspectionFormat::tree)
+    return std::unexpected(inspection_error("--tree cannot be combined with --against"));
+  std::optional<ManifestParseEvidence> syntax;
+  std::optional<pipeline::Message> planning_error;
+  auto inspected = inspect_built_project(cwd, target, toolchain, syntax, planning_error, selected_target,
+                                         format == InspectionFormat::tree);
+  if (!inspected) {
+    if (syntax) {
+      if (const auto location = invalid_utf8_location(syntax->definition))
+        return std::unexpected(manifest_encoding_diagnostic(syntax->definition, *location));
+      return std::unexpected(manifest_syntax_diagnostic(syntax->error, syntax->definition));
+    }
+    if (planning_error) return std::unexpected(std::move(*planning_error));
+    return std::unexpected(inspection_error(std::move(inspected.error())));
+  }
+  if (format == InspectionFormat::tree) return as_tree(*inspected);
 
   if (against) {
     auto before = read_snapshot(cwd / *against);
-    if (!before) return std::unexpected(before.error());
+    if (!before) return std::unexpected(inspection_error(std::move(before.error()), "build.inspection.snapshot"));
     auto diff = compare(*before, *inspected);
-    if (!diff) return std::unexpected(diff.error());
+    if (!diff) return std::unexpected(inspection_error(std::move(diff.error()), "build.inspection.snapshot"));
     if (format == InspectionFormat::json || format == InspectionFormat::html) {
       if (before->module_graph && inspected->module_graph) {
         auto modules = compare_module_graph(*before->module_graph, *inspected->module_graph);
-        if (!modules) return std::unexpected(std::move(modules.error()));
+        if (!modules) return std::unexpected(inspection_error(std::move(modules.error()), "build.inspection.snapshot"));
         diff->module_changes = std::move(*modules);
       }
       const auto& old_dependencies = before->dependency_graph;

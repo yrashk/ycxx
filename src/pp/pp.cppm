@@ -39,6 +39,8 @@ namespace {
 constexpr std::uint8_t freestanding_bit = 1, no_exceptions_bit = 2, no_rtti_bit = 4, pic_bit = 0x08, small_pic_bit = 0x10;
 constexpr std::uint8_t compatibility_shift = 5, compatibility_mask = 0x60;
 constexpr std::uint8_t host_overlay_bit = 0x80;
+// The source encoding used only the low 32 bits of the second option word for proposals.
+constexpr std::uint64_t openmp_bit = std::uint64_t{1} << 32;
 }
 
 export namespace ycxx::pp {
@@ -196,7 +198,8 @@ void serialize_into(engine::Sink& out, const Source& s) {
   if (s.config.pic == 1) modes |= small_pic_bit;
   if (s.config.host_overlay) modes |= host_overlay_bit;
   engine::serialize(out, modes);
-  engine::serialize(out, static_cast<std::uint64_t>(s.config.proposals.bits));
+  const auto language_options = static_cast<std::uint64_t>(s.config.proposals.bits);
+  engine::serialize(out, language_options | (s.config.openmp ? openmp_bit : 0));
   if (s.config.host_overlay) {
     const auto& files = s.config.host_overlay->files();
     engine::serialize(out, static_cast<std::uint64_t>(files.size()));
@@ -233,7 +236,9 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
   s.config.rtti_enabled = (modes & no_rtti_bit) == 0;
   s.config.pic = (modes & pic_bit) != 0 ? 2 : (modes & small_pic_bit) != 0 ? 1 : 0;
   s.config.compatibility = static_cast<ast::Compatibility>(compatibility);
-  s.config.proposals.bits = static_cast<std::uint32_t>(engine::deserialize<std::uint64_t>(in));
+  const auto language_options = engine::deserialize<std::uint64_t>(in);
+  s.config.proposals.bits = static_cast<std::uint32_t>(language_options);
+  s.config.openmp = (language_options & openmp_bit) != 0;
   if (modes & host_overlay_bit) {
     HostOverlay::Files files;
     const auto count = in.length();
@@ -597,6 +602,12 @@ std::expected<bool, std::string> take_option(std::span<const std::string_view> a
     cfg.proposals = *set;
     return true;
   }
+  if (a == "-fopenmp=experimental" || a == "-fno-openmp") {
+    cfg.openmp = a == "-fopenmp=experimental";
+    return true;
+  }
+  if (a == "-fopenmp" || a.starts_with("-fopenmp="))
+    return std::unexpected(std::format("unsupported OpenMP option '{}'; use '-fopenmp=experimental'", a));
   if (a == "-nostdinc") {
     cfg.nostdinc = true;
     return true;
@@ -722,8 +733,6 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
     };
     for (Diag& d : result.diags) {
       const lex::message info = lex::message_of(d.kind);
-      if (d.macro_arity && d.macro_arity->written_call)
-        result.region.unexpanded_macro_calls.push_back(*d.macro_arity->written_call);
       if (has_directive_text(d.kind) || d.macro_arity) {
         std::string text = spell_diagnostic(s.spellings, d);
         const Fp128 key = fingerprint128(text);

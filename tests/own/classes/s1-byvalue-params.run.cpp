@@ -1,3 +1,5 @@
+// CHECKS: dot-23 dot-4 clobber b-a-0
+#include "../coverage-checks.h"
 // δ s1 stretch (#86): struct parameters by value are copies; changing the parameter does not
 // change the argument; a braced list as an argument ([expr.call], [dcl.init.list]).
 // EXIT: 0
@@ -12,13 +14,22 @@ int clobber(Big b) {
   return s;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   Vec u = {2, 3};
   Vec v{4, 5};
-  if (dot(u, v) != 23) return 1;
-  if (dot({1, 0}, v) != 4) return 2;
+  checks.fail_if("dot-23", (dot(u, v) != 23) ? true : false);
+  checks.fail_if("dot-4", (dot({1, 0}, v) != 4) ? true : false);
   Big b = {{1, 2, 3, 4, 5}, 5};
-  if (clobber(b) != 15) return 3;
-  if (b.a[0] != 1 || b.a[4] != 5) return 4;
+  checks.fail_if("clobber", (clobber(b) != 15) ? true : false);
+  checks.fail_if("b-a-0", (b.a[0] != 1 || b.a[4] != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

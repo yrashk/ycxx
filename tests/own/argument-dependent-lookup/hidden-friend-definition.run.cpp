@@ -1,3 +1,5 @@
+// CHECKS: through-adl telemetry-score decode
+#include "../coverage-checks.h"
 namespace telemetry {
 class Packet {
     int reading;
@@ -40,16 +42,23 @@ struct A {
 };
 }
 
-int main() {
-    if (through_adl(23) != 30) {
-        return 1;
-    }
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+    checks.fail_if("through-adl", (through_adl(23) != 30) ? true : false);
 
     telemetry::Packet packet(37);
-    if (telemetry::score(packet) != 44) {
-        return 2;
-    }
+    checks.fail_if("telemetry-score", (telemetry::score(packet) != 44) ? true : false);
 
     delegated::B value(61);
-    return decode(value) == 61 ? 0 : 3;
+    const int final_status = decode(value) == 61 ? 0 : 3;
+    checks.check("decode", final_status == 0);
+    return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

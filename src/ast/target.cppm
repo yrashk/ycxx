@@ -51,6 +51,11 @@ enum class CallTriviality : u8 { itanium, apple, gcc };
 
 enum class Compatibility : u8 { spec, gcc, clang };
 
+// Clang 23 does not offer the optional binary32 and binary64 extended types.
+constexpr bool supports_extended_float(Builtin b, Compatibility mode) {
+  return mode != Compatibility::clang && (b == Builtin::float32 || b == Builtin::float64);
+}
+
 enum class Architecture : u8 { aarch64, x86_64 };
 enum class OperatingSystem : u8 { darwin, linux_ };
 enum class ObjectFormat : u8 { macho, elf };
@@ -466,6 +471,16 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
       // its declared type. An ordinary member can start at the first whole byte after it.
       const auto field_alignment = f.wide_bit_width ? std::uint64_t(f.wide_bit_alignment) : f.align;
       const bool aligns_record = !f.unnamed_bit_field || f.unnamed_alignment || f.wide_bit_width;
+      if (union_ && f.unnamed_bit_field) {
+        // In a union each unnamed bit-field has its own extent starting at offset zero.
+        const std::uint64_t bits = f.wide_bit_width ? f.wide_bit_width : f.bit_width;
+        const std::uint64_t bytes = (bits + 7) / 8;
+        if (bytes > max_bytes) return fail();
+        dsize = std::max(dsize, bytes);
+        size = std::max(size, bytes);
+        if (aligns_record) align = std::max(align, field_alignment);
+        continue;
+      }
       if (f.bit_width == 0) {  // `T : 0` starts a new allocation unit of T ([class.bit]/2)
         if (next_rem != 0) {
           if (!checked_add_u64(next_byte, 1, next_byte)) return fail();

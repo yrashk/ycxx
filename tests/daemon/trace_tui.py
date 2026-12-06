@@ -22,7 +22,11 @@ The model behind the frames is unit-tested (`unit.trace`); this checks the termi
 import base64, fcntl, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
-from diagnostics import POLICIES_INCLUDE, POLICY_BUDGET
+from diagnostics import (MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
+                         OWNERSHIP_CONTROL_FLAGS, POLICIES_INCLUDE, POLICY_BUDGET,
+                         POLICY_BUDGET_LOOP, POLICY_BUDGET_UNCAPPED_CALL, POLICY_BUDGET_UNCAPPED_DECLARATION,
+                         budget_control_reports, ownership_control_source)
+from process import Env
 
 failures = []
 
@@ -49,7 +53,9 @@ class Tui:
     writes how it ended and the terminal's modes then (`DONE status=… icanon=… echo=…`): a slave
     read by anyone else after the leader exits is revoked on macOS."""
 
-    def __init__(self, ycxx, scope, env, source='a.cpp', size=(30, 120), options=()):
+    def __init__(self, ycxx, scope, env, source='a.cpp', size=(30, 120), options=(), command=None):
+        if command is None:
+            command = ['cxx', '--trace-engine=interactive', *COMPILE, *options, source, '-o', 'a.o']
         self.fd, slave = os.openpty()
         set_size(self.fd, *size)
         r, w = os.pipe()
@@ -64,7 +70,7 @@ class Tui:
             child = os.fork()
             if child == 0:
                 os.chdir(scope)
-                os.execve(ycxx, [ycxx, 'cxx', '--trace-engine=interactive', *COMPILE, *options, source, '-o', 'a.o'], env)
+                os.execve(ycxx, [ycxx, *command], env)
             os.write(w, str(child).encode())
             os.close(w)
             _, status = os.waitpid(child, 0)
@@ -123,11 +129,51 @@ class Tui:
         return int(m[1]), m[2] == b'1' and m[3] == b'1'
 
 
+def resident_failure_summary(ycxx):
+    world = Env(ycxx)
+    try:
+        scope = world.scope.resolve()
+        (scope / 'seed.cpp').write_text('int good() { return 0; }\n')
+        (scope / 'resident.cpp').write_text('int f() { return unknown; }\n')
+        options = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only']
+        assert world.cxx([*options, 'seed.cpp'], scope, world.daemon)[0] == 0
+        terminal = Tui(ycxx, scope, dict(world.daemon, TERM='xterm-256color', NO_COLOR=''),
+                       size=(36, 360), command=['ctl', 'trace', '--interactive'])
+        cause = "resident.cpp:1:18: error: use of undeclared identifier 'unknown'"
+
+        def request_shows_cause(out):
+            tree = [row.partition('│')[0] for row in Tui.frame_of(out)]
+            return any('request(' in plain and '(error below: ' + cause + ')' in plain and '\x1b[1;31m' in row
+                       for plain, row in zip(plain_lines(tree), tree))
+
+        def selected_source_report(out):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+            rows = [row.strip() for row in plain_lines(pane)]
+            return ('TuFront' in rows and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                    and any('1 | int f() { return unknown; }' in row for row in rows))
+
+        try:
+            assert terminal.read_until(lambda out: b'ycxx trace' in out and b'daemon of' in out, timeout=15)
+            status, _, report = world.cxx([*options, 'resident.cpp'], scope, world.daemon)
+            assert status == 1 and cause in report.decode(), report
+            assert terminal.read_until(request_shows_cause, timeout=15), plain_lines(terminal.last_frame())
+            terminal.send(b'x')
+            assert terminal.read_until(selected_source_report, timeout=15), plain_lines(terminal.last_frame())
+        finally:
+            terminal.send(b'q')
+            status, cooked = terminal.wait()
+            os.close(terminal.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
+    finally:
+        world.close()
+
+
 def plain_lines(frame):
     return [SGR.sub('', l) for l in frame]
 
 
 def main(ycxx):
+    resident_failure_summary(ycxx)
     scope = Path(tempfile.mkdtemp(prefix='ycxx-tui-'))
     (scope / 'a.cpp').write_text(SOURCE)
     env = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'YCXX_DAEMON')}
@@ -255,6 +301,44 @@ def main(ycxx):
     time.sleep(6)
     check(not marker.exists(), 'the command was killed, with what it started')
 
+    signature = '__int128 transmit(__int128 value, ...)'
+    (scope / 'lowered-abi.hpp').write_text(signature + ' {\n  return value;\n}\n')
+    (scope / 'lowered-abi.cpp').write_text('#include "lowered-abi.hpp"\n')
+    abi_command = ['cxx', '--trace-engine=interactive', '--target=x86_64-pc-linux-gnu',
+                   '-ffreestanding', '-c', 'lowered-abi.cpp']
+    t = Tui(ycxx, scope, env, size=(45, 360), command=abi_command)
+    abi_error = 'error: x86-64 System V ABI: 128-bit integers in variadic functions are unsupported'
+    abi_help = 'help: use a non-variadic signature for the 128-bit value'
+
+    def abi_diagnostic_is_visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        return ('Lower' in [row.strip() for row in plain_lines(pane)]
+                and any('\x1b[1;31m' in row and abi_error in row for row in pane))
+
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out and out.endswith(b'\x1b[?25l'), timeout=15),
+              'the ABI error ends the build and draws its final frame')
+        before_navigation = len(t.out)
+        t.send(b'x')
+        check(t.read_until(lambda out: len(out) > before_navigation and out.endswith(b'\x1b[?25l')
+                           and abi_diagnostic_is_visible(out), timeout=15),
+              'error navigation draws the complete colored ABI report')
+        pane = [row.partition('│')[2] for row in t.last_frame()]
+        lines = [row.strip() for row in plain_lines(pane)]
+        check('Lower' in lines and sum(abi_error in row for row in lines) == 1 and 'value' not in lines,
+              f'the selected Lower event presents one diagnostic: {lines}')
+        check(any('lowered-abi.hpp:1:1' in row and abi_error in row for row in lines)
+              and any(signature in row for row in lines)
+              and any('\x1b[1;31m' in row and '^~~~~~~~~~~~' in row for row in pane)
+              and any('\x1b[1;32m' in row and abi_help in row for row in pane),
+              f'the ABI trace shows the header excerpt, colored underline, and repair: {lines}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the ABI failure returns the compile error and restores the terminal')
+
     (scope / 'bad.cpp').write_text(
         'template<class T> concept Addable = requires(T a) { a + a; };\n'
         'auto twice(Addable auto x) { return x + x; }\n'
@@ -279,6 +363,87 @@ def main(ycxx):
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'leaving a failed trace gives back the terminal and the compile error')
 
+    source_line = MISSING_CLASS_SEMICOLON.rstrip('\n')
+    brace = len(source_line)
+    examples = (
+        ('missing-semicolon.cpp', MISSING_CLASS_SEMICOLON, f'1:{brace}', source_line, ' ' * (brace - 1) + '^',
+         f"help: insert ';' at missing-semicolon.cpp:1:{brace + 1}"),
+        ('generated-semicolon.cpp', MISSING_MACRO_SEMICOLON, '2:1', '2 | RECORD', '^~~~~~', None),
+    )
+    for name, text, location, excerpt, caret, repair in examples:
+        (scope / name).write_text(text)
+        t = Tui(ycxx, scope, env, name, size=(40, 180))
+        check(t.read_until(lambda out: b'the build has ended' in out), 'the class error ends the build')
+        t.send(b'x')
+
+        headline = f"\x1b[1;31m{name}:{location}: error: expected ';'\x1b[0m"
+
+        def semicolon_diagnostic_is_visible(out):
+            pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            if repair is None:
+                has_expected_help = all('help: insert' not in line for line in plain_lines(pane))
+            else:
+                has_expected_help = any(f'\x1b[1;32m{repair}\x1b[0m' in line for line in pane)
+            return (any(headline in line for line in pane)
+                    and any(excerpt in line for line in pane)
+                    and any(f'\x1b[1;31m    | {caret}\x1b[0m' in line for line in pane)
+                    and any('[dcl.pre]' in line for line in pane)
+                    and has_expected_help)
+
+        check(t.read_until(semicolon_diagnostic_is_visible, timeout=15),
+              f'{name} shows the colored class diagnostic and any available repair: {plain_lines(t.last_frame())}')
+        t.send(b'q')
+        status, cooked = t.wait()
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              'the semicolon error returns the compile error and restores the terminal')
+
+    t = Tui(ycxx, scope, env, size=(40, 180), options=('-fcheck-policy',))
+    check(t.read_until(lambda o: b'the build has ended' in o), 'the invocation rejection ends the trace')
+    t.send(b'x')
+
+    def invocation_is_visible(out):
+        frame = Tui.frame_of(out)
+        return (any('\x1b[1;31m' in row and "unsupported option '-fcheck-policy'" in row for row in frame)
+                and any('\x1b[1;32m' in row and "use '-fcheck-policies'" in row for row in frame))
+
+    check(t.read_until(invocation_is_visible, timeout=15),
+          f'error navigation shows the invocation error and help in color: {plain_lines(t.last_frame())}')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the rejected invocation returns the error and restores the terminal')
+
+    link_target = '--target=x86_64-pc-linux-gnu'
+    subprocess.run([ycxx, 'cxx', link_target, '-c', 'a.cpp', '-o', 'link-entry.o'], cwd=scope, env=env,
+                   check=True, timeout=30)
+    for operands, headline in (
+        (('unreadable.o',), "cannot read object file 'unreadable.o'"),
+        (('link-entry.o', 'unreadable.a'), "cannot read archive 'unreadable.a'"),
+    ):
+        t = Tui(ycxx, scope, dict(env, LC_ALL='C'), size=(40, 180),
+                command=['cxx', '--trace-engine=interactive', link_target, '-nostdlib', *operands, '-o', 'link-app'])
+
+        def unreadable_link_input_is_visible(out):
+            pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            fragments = (('31', headline),
+                         ('36', "this invocation links to 'link-app'"),
+                         ('32', 'build the file before linking'))
+            return (any(line.strip() == 'LinkInputs' for line in plain_lines(pane))
+                    and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(fragment), line) for line in pane)
+                            for color, fragment in fragments))
+
+        try:
+            check(t.read_until(lambda o: b'the build has ended' in o), 'link input validation ends the trace')
+            t.send(b'x')
+            check(t.read_until(unreadable_link_input_is_visible, timeout=15),
+                  f'error navigation shows the link input, invocation and repair in color: {plain_lines(t.last_frame())}')
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              'the rejected link input returns the error and restores the terminal')
+
     (scope / 'promoted.cpp').write_text("int value = 'az';\n")
     t = Tui(ycxx, scope, env, 'promoted.cpp', size=(40, 150), options=('-Werror',))
     check(t.read_until(lambda o: b'the build has ended' in o), 'the promoted warning ends the build')
@@ -296,6 +461,36 @@ def main(ycxx):
     status, cooked = t.wait()
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the promoted warning returns the compile error and restores the terminal')
+
+    floating_ranges = (
+        ('float-overflow.cpp', 'float high = 0x1p128f;', "overflows 'float'", '-fcompat=spec'),
+        ('extended-overflow.cpp', 'long double high = 1e5000L;', "overflows 'long double'", '-fcompat=spec'),
+        ('gcc-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=gcc'),
+        ('clang-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=clang'),
+    )
+    for filename, source, cause, mode in floating_ranges:
+        (scope / filename).write_text(source + '\n')
+        t = Tui(ycxx, scope, env, filename, size=(42, 234), options=(mode, '-Werror'))
+        try:
+            check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), filename)
+            t.send(b'x')
+
+            def floating_error_visible(out):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+                details = ' '.join(row.strip() for row in plain_lines(pane))
+                return (cause in details
+                        and any('\x1b[1;31m' in row and f'{filename}:1:' in row and 'error:' in row for row in pane)
+                        and any(source in row for row in pane)
+                        and any('\x1b[1;31m' in row and '^~~~~' in row for row in pane)
+                        and any('\x1b[1;32m' in row and 'help:' in row for row in pane))
+
+            check(t.read_until(floating_error_visible, timeout=15),
+                  f'{filename} shows the promoted floating-point warning: {plain_lines(t.last_frame())}')
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, filename)
 
     (scope / 'arity.hpp').write_text('#define ONE(x) x\n')
     (scope / 'arity.cpp').write_text('#include "arity.hpp"\nint value = ONE(1, 345);\n')
@@ -318,24 +513,215 @@ def main(ycxx):
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the preprocessing error returns its status and restores the terminal')
 
-    (scope / 'budget.cpp').write_text(POLICY_BUDGET)
-    t = Tui(ycxx, scope, env, 'budget.cpp', size=(45, 205),
+    (scope / 'literal.cpp').write_text('#if 0\n"skipped\n#endif\nint value;\n')
+    t = Tui(ycxx, scope, env, 'literal.cpp', size=(42, 225))
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the lexical failure ends the build')
+        t.send(b'x')
+
+        def lexical_error_is_visible(out):
+            pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            return (any(line.strip() == 'Pp' for line in plain_lines(pane))
+                    and any('\x1b[1;31m' in line and 'literal.cpp:2:1: error: missing terminating' in line for line in pane)
+                    and any('2 | "skipped' in line for line in pane)
+                    and any('\x1b[1;31m' in line and '^~~~~~~~' in line for line in pane))
+
+        check(t.read_until(lexical_error_is_visible, timeout=15),
+              f'the Pp error origin shows the unterminated string in color: {plain_lines(t.last_frame())}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the lexical error returns its status and restores the terminal')
+
+    (scope / 'budget-zero.cpp').write_text('#include <ycxx/effects/runtime.hpp>\n'
+                                           'struct Send {};\nycxx::effects::budget<Send, 0> quota;\n')
+    t = Tui(ycxx, scope, env, 'budget-zero.cpp', size=(46, 340),
+            options=('-I', str(POLICIES_INCLUDE)))
+
+    def rejected_budget_visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        rows = [row.strip() for row in plain_lines(pane)]
+        headline = "budget-zero.cpp:3:16: error: the constraints of 'budget' are not satisfied"
+        note = 'runtime.hpp:8:59: note: this constraint evaluated to false'
+        budget_marker = '| ' + ' ' * 15 + '^~~~~~~~~~~~~~~'
+        constraint_marker = '| ' + ' ' * 58 + '^~~~~~~~~~~'
+        return ('TuFront' in rows
+                and any(headline in row and '\x1b[1;31m' in row for row in pane)
+                and any('3 | ycxx::effects::budget<Send, 0> quota;' == rows[i]
+                        and '\x1b[1;31m' in pane[i + 1] and budget_marker == rows[i + 1]
+                        for i in range(len(rows) - 1))
+                and note in ' '.join(rows)
+                and any('runtime.hpp:8:59: note:' in row and '\x1b[1;36m' in row for row in pane)
+                and any('8 | template<class Tag, unsigned long long Maximum> requires (Maximum > 0)' == rows[i]
+                        and '\x1b[1;36m' in pane[i + 1] and constraint_marker == rows[i + 1]
+                        for i in range(len(rows) - 1))
+                and any('this specialization supplies Maximum = 0' in row and '\x1b[1;36m' in row for row in pane))
+
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out and out.endswith(b'\x1b[?25l'), timeout=15),
+              'the rejected budget ends the build')
+        before_navigation = len(t.out)
+        t.send(b'x')
+        check(t.read_until(lambda out: len(out) > before_navigation and out.endswith(b'\x1b[?25l')
+                           and rejected_budget_visible(out), timeout=15),
+              f'the rejected budget shows its specialization, constraint, and binding in color: {plain_lines(t.last_frame())}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the rejected budget returns the compile error and restores the terminal')
+
+    arithmetic_cases = (
+        (POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10',
+         ('8 |   return send(n);', 'budget.cpp:7:3: note: this call may use the effect up to 1 time'),
+         'reduce the effect uses', '^~~~~~~'),
+        (POLICY_BUDGET_LOOP, 'cannot establish a finite usage bound', 'budget.cpp:7:19',
+         ('7 |   while (n-- > 0) send(n);',), 'including calls in loops', '^~~~~~~'),
+    )
+    for source, headline, location, evidence, help_text, underline in (*arithmetic_cases, *budget_control_reports()):
+        (scope / 'budget.cpp').write_text(source)
+        t = Tui(ycxx, scope, env, 'budget.cpp', size=(45, 240),
+                options=('-fcheck-policies', '-I', str(POLICIES_INCLUDE)))
+        check(t.read_until(lambda o: b'the build has ended' in o), 'the policy failure ends the build')
+        t.send(b'x')
+
+        def budget_is_visible(out):
+            panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            details = ' '.join(line.strip() for line in plain_lines(panes))
+            column = int(location.rsplit(':', 1)[1])
+            marker = f'| {" " * (column - 1)}{underline}'
+            return ('allows at most 1 use' in details and headline in details
+                    and all(label in details for label in evidence)
+                    and any('\x1b[1;31m' in line and location in line for line in panes)
+                    and any('\x1b[1;31m' in line and SGR.sub('', line).strip() == marker for line in panes)
+                    and any('\x1b[1;36m' in line and 'limit comes from this effect contract' in line for line in panes)
+                    and any('\x1b[1;32m' in line and help_text in line for line in panes))
+
+        check(t.read_until(budget_is_visible, timeout=15),
+              f'policy budget shows the error, contract and help in color: {plain_lines(t.last_frame())}')
+        t.send(b'q')
+        status, cooked = t.wait()
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              'the policy failure returns the compile error and restores the terminal')
+
+    (scope / 'uncapped.hpp').write_text(POLICY_BUDGET_UNCAPPED_DECLARATION)
+    (scope / 'missing-limit.cpp').write_text(POLICY_BUDGET_UNCAPPED_CALL)
+    t = Tui(ycxx, scope, env, 'missing-limit.cpp', size=(46, 260),
             options=('-fcheck-policies', '-I', str(POLICIES_INCLUDE)))
-    check(t.read_until(lambda o: b'the build has ended' in o), 'the policy failure ends the build')
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the missing callee limit ends the build')
+        t.send(b'x')
+
+        def missing_limit_is_visible(out):
+            panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            lines = [line.strip() for line in plain_lines(panes)]
+            details = ' '.join(lines)
+            def annotated_excerpt(excerpt, marker, color, note=None):
+                return any(lines[i] == excerpt and lines[i + 1] == marker and color in panes[i + 1]
+                           and (note is None or (lines[i - 1] == note and color in panes[i - 1]))
+                           for i in range(1, len(lines) - 1))
+
+            return ("'send' declares no limit" in details
+                    and any('\x1b[1;31m' in line and 'missing-limit.cpp:3:10' in line for line in panes)
+                    and annotated_excerpt('3 |   return send(n);', '|          ^~~~~~~', '\x1b[1;31m')
+                    and annotated_excerpt('2 | [[=fx::contract<One>{}]] int run(int n) noexcept {', '|   ^', '\x1b[1;36m',
+                                          'missing-limit.cpp:2:3: note: the limit comes from this effect contract')
+                    and annotated_excerpt('6 | [[=fx::trusted_contract<Unbounded>{}]] int send(int) noexcept;',
+                                          '|   ^', '\x1b[1;36m',
+                                          "uncapped.hpp:6:3: note: the called function's contract lists this effect without a per-call limit")
+                    and any('\x1b[1;32m' in line and 'help: declare a finite limit on the called function' in line
+                            for line in panes))
+
+        check(t.read_until(missing_limit_is_visible, timeout=15),
+              f'caller and callee contracts are shown in the budget trace: {plain_lines(t.last_frame())}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the missing limit returns the policy error and restores the terminal')
+
+    for text, construct, statement in OWNERSHIP_CONTROL_CASES:
+        (scope / 'ownership-control.cpp').write_text(ownership_control_source(statement))
+        t = Tui(ycxx, scope, env, 'ownership-control.cpp', size=(44, 240), options=OWNERSHIP_CONTROL_FLAGS)
+        check(t.read_until(lambda o: b'the build has ended' in o), f'ownership verification stops at {construct}')
+        t.send(b'x')
+
+        def control_error_is_visible(out):
+            panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+            details = ' '.join(line.strip() for line in plain_lines(panes))
+            marker = '^' + '~' * (len(text) - 1)
+            return (f'ownership checking cannot verify resource lifetimes across {construct}' in details
+                    and any('\x1b[1;31m' in line and marker in line for line in panes)
+                    and any('\x1b[1;36m' in line and "affine resource 'p'" in line for line in panes)
+                    and any('\x1b[1;32m' in line and 'help' in line for line in panes))
+
+        check(t.read_until(control_error_is_visible, timeout=15),
+              f'ownership trace shows the control flow and live owner in color: {plain_lines(t.last_frame())}')
+        t.send(b'q')
+        status, cooked = t.wait()
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              'the ownership failure returns the compile error and restores the terminal')
+
+    t = Tui(ycxx, scope, dict(env, YCXX_THREADS='many'), options=('-Werror',))
+    check(t.read_until(lambda o: b'the build has ended' in o), 'the build ends with a worker setting warning')
+    check(b'ignoring YCXX_THREADS' not in t.out, 'the worker warning stays out of the live browser display')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked,
+          'a worker warning preserves success with -Werror and restores the terminal')
+    check(b'\x1b[1;33mwarning\x1b[0m: ignoring YCXX_THREADS="many"' in t.out
+          and b'\x1b[1;32mhelp\x1b[0m: set YCXX_THREADS' in t.out,
+          'the worker warning and help use the shared ANSI diagnostic after the browser closes')
+
+    (scope / 'blocked.d').mkdir()
+    prior_object = (scope / 'a.o').read_bytes()
+    t = Tui(ycxx, scope, env, size=(42, 220), options=('-MD', '-MF', 'blocked.d'))
+    check(t.read_until(lambda o: b'the build has ended' in o), 'the output failure ends the build')
     t.send(b'x')
 
-    def budget_is_visible(out):
+    def publication_is_visible(out):
         frame = Tui.frame_of(out)
-        return (any('\x1b[1;31m' in line and 'allows at most 1 use' in line for line in frame)
-                and any('\x1b[1;36m' in line and 'limit comes from this effect contract' in line for line in frame)
-                and any('\x1b[1;32m' in line and 'reduce the effect uses' in line for line in frame))
+        return (any('\x1b[1;31m' in line and "cannot write dependency file 'blocked.d': it is a directory" in line
+                    for line in frame)
+                and any('\x1b[1;32m' in line and "pass a file path to '-MF'" in line for line in frame))
 
-    check(t.read_until(budget_is_visible, timeout=15),
-          f'policy budget shows the error, contract and help in color: {plain_lines(t.last_frame())}')
+    check(t.read_until(publication_is_visible, timeout=15),
+          f'error-origin navigation shows the publication failure in color: {plain_lines(t.last_frame())}')
     t.send(b'q')
     status, cooked = t.wait()
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
-          'the policy failure returns the compile error and restores the terminal')
+          'the publication failure returns a nonzero status and restores the terminal')
+    check((scope / 'a.o').read_bytes() == prior_object, 'the blocked dependency file preserves the previous object')
+
+    world = Env(ycxx)
+    try:
+        (world.scope / 'a.cpp').write_text(SOURCE)
+        (world.scope / 'blocked.d').mkdir()
+        watch_env = dict(world.daemon, TERM='xterm-256color', NO_COLOR='', YCXX_THREADS='2')
+        t = Tui(ycxx, world.scope, watch_env, size=(42, 360), options=('--watch', '-MD', '-MF', 'blocked.d'))
+        check(t.read_until(lambda o: b'OutputPublication' in o), 'the watch trace shows a failed output node')
+
+        def compiler_watch_shows_summary(out):
+            tree = [row.partition('│')[0] for row in Tui.frame_of(out)]
+            return any('request(build 1)' in plain and "cannot write dependency file 'blocked.d': it is a directory" in plain
+                       and '(error below: ' in plain and '\x1b[1;31m' in row
+                       for plain, row in zip(plain_lines(tree), tree))
+
+        check(t.read_until(compiler_watch_shows_summary, timeout=15),
+              f'the compiler watch request names the output failure: {plain_lines(t.last_frame())}')
+        t.send(b'x')
+        check(t.read_until(publication_is_visible, timeout=15),
+              f'watch error-origin navigation shows the publication failure in color: {plain_lines(t.last_frame())}')
+        t.send(b'q')
+        _, cooked = t.wait()
+        check(cooked, 'closing watch restores the terminal')
+        world.pid()
+    finally:
+        world.close()
 
     for sig in (signal.SIGTERM, signal.SIGABRT):
         t = Tui(ycxx, scope, env)

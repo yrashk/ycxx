@@ -189,6 +189,8 @@ struct Config {
   // `-fproposal=<list>`: proposals implemented ahead of adoption, lowered from each file's text
   // before preprocessing (docs/design/p2688-match.md).
   proposals::Set proposals;
+  // `-fopenmp=experimental`: recognize the supported OpenMP directives.
+  bool openmp = false;
   // The PIC level `-fpic` (1) and `-fPIC` (2) ask for, which `__PIC__` and `__pic__` name; `-fno-pic`
   // is 0. A target that is always PIC ignores it (`Target::always_pic`).
   u8 pic = 0;
@@ -234,6 +236,7 @@ struct Config {
     h.uint(u8(8)).uint(std::to_underlying(compatibility));
     if (host_overlay) h.uint(u8(9)).fp(host_overlay->fingerprint());
     if (!proposals.empty()) h.uint(u8(10)).uint(proposals.bits);
+    if (openmp) h.uint(u8(11));
     return h.finish();
   }
 };

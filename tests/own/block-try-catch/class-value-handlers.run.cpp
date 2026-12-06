@@ -1,3 +1,5 @@
+// CHECKS: int int-2 qualified-alias-copy
+#include "../coverage-checks.h"
 // A value handler copies the exception object or its matching base subobject ([except.handle]).
 // REQUIRES: linux
 // PARITY: #1930
@@ -67,8 +69,27 @@ int qualified_alias_copy() {
   return 7;
 }
 
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  if (int result = exact_copy()) {
+    checks.check("int", false);
+    return result;
+  }
+  checks.check("int", true);
+  if (int result = base_copy()) {
+    checks.check("int-2", false);
+    return result;
+  }
+  checks.check("int-2", true);
+  const int final_status = qualified_alias_copy();
+  checks.check("qualified-alias-copy", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (int result = exact_copy()) return result;
-  if (int result = base_copy()) return result;
-  return qualified_alias_copy();
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

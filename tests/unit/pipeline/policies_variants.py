@@ -9,6 +9,10 @@ import subprocess
 import sys
 import tempfile
 
+from policies_capability_rights import check_capability_rights
+from policies_runtime_budget import check_runtime_budget_constraint
+from policies_variant_transfer import check_variant_transfer
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "daemon"))
 from runtime_dir import runtime_root
 
@@ -61,6 +65,12 @@ with tempfile.TemporaryDirectory(prefix="ycxx-variant-flow-") as tmp:
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     choices = ((), ("affine",))
     trap_signals = (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP)
+    for runtime_checks in (0, 1):
+        check_variant_transfer([ycxx, "cxx", "--no-daemon", f"-DYCXX_POLICIES_RUNTIME_CHECKS={runtime_checks}"], include, root)
+        freestanding = [ycxx, "cxx", "--no-daemon", "--target=x86_64-linux-gnu", "-ffreestanding",
+                        f"-DYCXX_POLICIES_RUNTIME_CHECKS={runtime_checks}"]
+        check_capability_rights(freestanding, include, root)
+        check_runtime_budget_constraint(freestanding, include, root)
     check("chosen", source)
     capability = pathlib.Path(__file__).with_name("policies_variant_capability.cpp").read_text()
     check("capability", capability)
@@ -127,8 +137,19 @@ using Choice = own::variant<Receipt, Permit>;
         finally:
             subprocess.run([ycxx, "ctl", "shutdown"], cwd=root, env=env, capture_output=True, timeout=10)
     check("missing_registration", base, "outside the checked protocol")
-    check("missing_move_authorization", source.replace("own::move_transfers<Receipt>, ", ""),
-          "a tracked variant requires move-transfer contracts for both alternatives")
+    missing_move = check("missing_move_authorization", source.replace("own::move_transfers<Receipt>, ", ""),
+                         "a tracked variant requires move-transfer contracts for both alternatives")
+    assert "alternative 'Receipt' has no move-transfer contract" in missing_move, missing_move
+    assert "help: declare move transfer" in missing_move, missing_move
+    missing_owner = check("missing_owner", source.replace(" own::affine<Permit>,", ""),
+                          "a tracked variant requires two unqualified registered owners")
+    assert "alternative 'Permit' has no active ownership declaration" in missing_owner, missing_owner
+    qualified_owner = check("qualified_owner", declarations.replace(selection,
+        "using Choice = own::variant<const Receipt, Permit>;") + """
+        using Owners = own::use_policy<own::linear<Receipt>, own::affine<Permit>>;
+        """ + activation, "a tracked variant requires two unqualified registered owners")
+    assert "note: alternative 'const Receipt' is cv-qualified" in qualified_owner, qualified_owner
+    assert "help: use unqualified alternatives with active affine or linear declarations" in qualified_owner, qualified_owner
     check("wrong_side", source.replace("choice.first()", "choice.second()").replace(
         "    read(view);", "    read_permit(view);"),
           "owner variant 'choice' may not hold its second alternative")
@@ -155,7 +176,7 @@ using Choice = own::variant<Receipt, Permit>;
     conflicting = check("conflict", source.replace(activation,
         "using Direct = own::use_policy<own::linear<Choice>>;\n" + activation),
         "a tracked variant cannot also have a direct ownership mode")
-    assert "previous declaration at" in conflicting, conflicting
+    assert "note: this declaration marks the whole variant as linear" in conflicting, conflicting
     check("aggregate", source.split("int handle(", 1)[0] + """\
 struct Stage { Choice choice; };
 

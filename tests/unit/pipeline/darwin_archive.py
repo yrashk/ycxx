@@ -205,7 +205,7 @@ def main():
 
         reject('chain.a', error='an archive link requires at least one source or ordinary object')
         reject('-c', 'main.cpp', 'chain.a', error='archive inputs require an executable link')
-        reject('main.cpp', 'absent.a', error="cannot read 'absent.a'")
+        reject('main.cpp', 'absent.a', error="cannot read archive 'absent.a'")
 
         chain = (scope / 'chain.a').read_bytes()
         good = bsd_archive([('tail.o', tail_bytes)], [('_tail', 0)])

@@ -1,3 +1,5 @@
+// CHECKS: early later
+#include "../coverage-checks.h"
 // [basic.lookup.argdep] (#165)
 // EXIT: 0
 namespace keys {
@@ -22,8 +24,17 @@ namespace keys {
 int inspect(Key, int first, int second) { return 10 * first + second; }
 }
 
-int main() {
-    if (early(keys::Key{}) != 28) return 1;
-    if (later(keys::Key{}) != 78) return 2;
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
+    checks.fail_if("early", (early(keys::Key{}) != 28) ? true : false);
+    checks.fail_if("later", (later(keys::Key{}) != 78) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

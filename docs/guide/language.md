@@ -27,6 +27,12 @@ On macOS, comparisons and conditional expressions involving object pointers and 
 combine the pointee qualifiers. One with an unscoped enumeration and an integer promotes the
 enumeration. [#1833](https://github.com/yrashk/ycxx/issues/1833)
 
+The C++23 optional `std::float32_t` and `std::float64_t` types are available in spec and GCC
+compatibility modes. Include `<stdfloat>` for the aliases, or use `f32` and `f64` literals. These
+types work in constant expressions, arithmetic, explicit conversions and ordinary function calls.
+Their formats are binary32 and binary64. Each has its own type identity for overload resolution.
+[#351](https://github.com/yrashk/ycxx/issues/351)
+
 ## Statements
 
 On macOS, statements include:
@@ -40,6 +46,16 @@ On macOS, statements include:
 On macOS, ranges can be arrays or classes with member `begin` and `end` or free `begin` and `end`
 found by argument-dependent lookup.
 
+On hosted x86-64 Linux, compile and link with `ycxx cxx -fopenmp=experimental` to use standalone
+`#pragma omp parallel` with an optional positive decimal `num_threads` literal. Its body can be
+a block, an expression statement, or a selection or iteration statement. A parallel region can
+call ordinary free functions, including definitions in separately compiled objects. Include
+`<omp.h>` for team and parallel level inquiries and to adjust the current task's thread request
+or active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and `OMP_MAX_ACTIVE_LEVELS`.
+The same mode supports combined `parallel for` with static scheduling and an optional integer
+addition reduction. A positive decimal chunk size selects cyclic distribution of chunks.
+[Experimental host coverage](../design/openmp-host-coverage.md)
+
 ## Functions, overloading and lookup
 
 The facts in this section apply on macOS.
@@ -47,6 +63,9 @@ The facts in this section apply on macOS.
 ### Functions and default arguments
 
 Functions support default arguments, recursion, operator overloading and calls through pointers.
+
+An out-of-class definition of an ordinary member function can add defaults. Calls after
+that definition see the added defaults together with the ones declared in the class.
 
 Default arguments that depend on template parameters are instantiated only when a call uses
 them. This holds for function templates, member function templates, and members and
@@ -60,6 +79,9 @@ members declared later in the class.
 
 - Unqualified calls can find and rank functions in associated namespaces, including those of
   class template type arguments in ordinary calls.
+- A call with explicit template arguments, such as `get<0>(t)` or `use_facet<F>(loc)`, finds the
+  function template by argument-dependent lookup even when no template of that name is visible
+  ([#1766](https://github.com/yrashk/ycxx/issues/1766)).
 - Ordinary free binary operators use argument-dependent lookup, including associated base
   namespaces.
 - Dependent binary operators on classes, class template specializations included, also find
@@ -299,8 +321,11 @@ The facts in this section apply on macOS unless they name another platform.
 ### GNU markers and keyword spellings
 
 Programs can use the leading GNU `__extension__` marker on declarations and class members, as
-glibc writes it on `typedef struct`, `extern` functions, members and C-linkage blocks. They can
-also use the GNU alternate keyword spellings `__inline`, `__inline__`, `__const`,
+glibc writes it on `typedef struct`, `extern` functions, members and C-linkage blocks. The marker
+also accepts a cast-expression operand, as in glibc's `<assert.h>`.
+[#1913](https://github.com/yrashk/ycxx/issues/1913)
+
+Programs can also use the GNU alternate keyword spellings `__inline`, `__inline__`, `__const`,
 `__volatile__`, `__signed__`, `__asm__` and their siblings.
 [#791](https://github.com/yrashk/ycxx/issues/791) · [#1904](https://github.com/yrashk/ycxx/issues/1904)
 
@@ -318,8 +343,7 @@ Programs can use:
 - the type-trait built-ins libycxx's headers use (`__is_same`, `__remove_cv`, …);
 - the `__builtin_coro_*` built-ins of `<coroutine>`: a `std::coroutine_handle` resumes, destroys
   and reads the promise of a coroutine that GCC or Clang compiled, and `std::noop_coroutine()`
-  works. ycxx does not compile coroutines themselves yet
-  ([#318](https://github.com/yrashk/ycxx/issues/318)).
+  works.
 
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
 for references, scalars, enumerations, and bounded arrays of destructible types. They give false
@@ -437,11 +461,14 @@ Lambdas in function bodies support:
 - conversion to a pointer to function;
 - generic lambdas (`auto` parameters);
 - template lambdas (`[]<class T>`, `[]<class... U>(U... xs)`);
+- front-attribute syntax before the parameter list, including after a template-head requires-clause;
 - closures passed to and called from function templates.
 
 Closure types get Clang's names ([#1856](https://github.com/yrashk/ycxx/issues/1856)). An
 enclosing constant named for its value needs no capture, also when its initializer depends on a
-template parameter ([#1826](https://github.com/yrashk/ycxx/issues/1826)).
+template parameter ([#1826](https://github.com/yrashk/ycxx/issues/1826)). Under a capture-default
+it is still a constant, in generic lambdas and in templates
+([#2783](https://github.com/yrashk/ycxx/issues/2783)).
 
 ### Lambdas outside function bodies
 
@@ -463,6 +490,26 @@ Programs can use:
 - lambdas in `decltype` and other unevaluated operands of alias-declarations, alias templates,
   member aliases of class templates and function declarators, except a function template's
   ([#1269](https://github.com/yrashk/ycxx/issues/1269)).
+
+## Coroutines
+
+Programs can write coroutines ([#318](https://github.com/yrashk/ycxx/issues/318)) as functions,
+member functions, function templates, lambdas and generic lambdas, with:
+
+- `co_await`, `co_yield` and `co_return`;
+- the promise's `await_transform`, and member or non-member `operator co_await`;
+- `await_suspend` returning `void`, `bool` or a `coroutine_handle`, the last a guaranteed tail
+  call, so symmetric transfer runs in constant stack;
+- the global `operator new` and `operator delete` for the frame;
+- frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
+
+A lambda's closure is passed to its promise's constructor, as the draft says and GCC does;
+`-fcompat=clang` leaves it out, as Clang does.
+
+Not yet: a function parameter pack among a coroutine's parameters
+([#2685](https://github.com/yrashk/ycxx/issues/2685)); a promise's own `operator new`
+([#293](https://github.com/yrashk/ycxx/issues/293)), which `std::generator` needs; exceptions
+inside a coroutine, which terminate for now.
 
 ## Casts and conversions
 
@@ -616,6 +663,13 @@ A `constexpr` variable without an initializer is accepted when its class type is
 const-default-constructible, and its value is usable in constant expressions.
 [#1825](https://github.com/yrashk/ycxx/issues/1825)
 
+### Name-independent variables
+
+Automatic variables named `_` can be declared more than once in the same block. Each
+declaration runs its own initializer. After a second declaration, a reference or simple
+capture of `_` in that scope is ambiguous. An inner block can introduce its own binding.
+[#2290](https://github.com/yrashk/ycxx/issues/2290)
+
 ## Built-in functions
 
 The facts in this section apply on macOS unless they name another platform.
@@ -642,10 +696,12 @@ x86-64 and arm64 Linux. The level is a constant from 0 to 65535; GCC accepts a l
 
 ### Checked arithmetic
 
-The checked add and multiply builtins report overflow and store the converted signed `intmax_t`
-result during constant evaluation. In constant expressions and native code they also accept
-standard unsigned operands and a writable unsigned destination with widths up to 64 bits.
-[#1077](https://github.com/yrashk/ycxx/issues/1077) [#1636](https://github.com/yrashk/ycxx/issues/1636)
+The checked add, subtract and multiply builtins (`__builtin_add_overflow` and its siblings)
+take operands of any integer, character, `bool` or unscoped enumeration type and a writable
+integer destination other than `bool`, each up to 64 bits. They store the exact result
+converted to the destination's type and report whether that changed it, in constant
+expressions and native code.
+[#1077](https://github.com/yrashk/ycxx/issues/1077) [#1636](https://github.com/yrashk/ycxx/issues/1636) [#2597](https://github.com/yrashk/ycxx/issues/2597)
 
 ### Bit counting
 
@@ -690,6 +746,11 @@ them, such as `<charconv>`'s byte view of a floating value, and from a `bool` or
 `__builtin_bit_cast` preserves the representation of `int` and `unsigned int` scalars, including
 through libycxx's `std::bit_cast`. [#1531](https://github.com/yrashk/ycxx/issues/1531)
 
+`__builtin_convertvector(e, T)` parses in templates, such as `<simd>`'s discarded vector
+branches, but ycxx has no GNU vector types to convert yet, so a use with known types is an error.
+[#2785](https://github.com/yrashk/ycxx/issues/2785)
+[#2800](https://github.com/yrashk/ycxx/issues/2800)
+
 ### String and memory functions
 
 `__builtin_strlen`, used by libycxx's exception headers, scans character storage in constant
@@ -729,7 +790,9 @@ including one the program replaces, at run time.
 ### Atomics
 
 The GNU `__atomic_*` built-ins libycxx's streams and locales use work on naturally aligned 1-,
-2-, 4- and 8-byte integers and enumerations. They cover:
+2-, 4- and 8-byte integers and enumerations, and on pointers. A pointer's add and subtract forms
+count bytes, as in GCC and Clang, and its AND, OR and XOR forms are refused, as in Clang
+([#2630](https://github.com/yrashk/ycxx/issues/2630)). They cover:
 
 - loads, stores and exchange;
 - compare-exchange;

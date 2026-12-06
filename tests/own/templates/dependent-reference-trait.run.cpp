@@ -1,3 +1,5 @@
+// CHECKS: derived-argc derived-argc-2 default-choice choice-argc choice-argc-2
+#include "../coverage-checks.h"
 // A dependent reference trait selects the literal bool specialization ([temp.alias], [temp.type], #209).
 // EXIT: 0
 template<bool> struct Truth;
@@ -79,16 +81,25 @@ template<class T> struct Derived : Truth<__is_reference(T)> {};
 static_assert(Derived<int&&>::value == 29);
 static_assert(Derived<Array>::value == 17);
 
-int main(int argc, char**) {
-  if (Derived<int&>::adjust(argc) != argc - 29)
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks, int argc, char**) {
+  if (checks.fail_if("derived-argc", (Derived<int&>::adjust(argc) != argc - 29) ? true : false))
     return 1;
-  if (Derived<Function>::adjust(argc) != argc + 17)
+  if (checks.fail_if("derived-argc-2", (Derived<Function>::adjust(argc) != argc + 17) ? true : false))
     return 2;
-  if (DefaultChoice<Array>::adjust(argc) != argc + 17)
+  if (checks.fail_if("default-choice", (DefaultChoice<Array>::adjust(argc) != argc + 17) ? true : false))
     return 3;
-  if (Choice<int&, false>::adjust(argc) != argc + 17)
+  if (checks.fail_if("choice-argc", (Choice<int&, false>::adjust(argc) != argc + 17) ? true : false))
     return 4;
-  if (Choice<int, true>::adjust(argc) != argc - 29)
+  if (checks.fail_if("choice-argc-2", (Choice<int, true>::adjust(argc) != argc - 29) ? true : false))
     return 5;
   return 0;
+}
+
+int main(int argc, char** argument_values) {
+  Coverage checks;
+  const int status = exercise(checks, argc, argument_values);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

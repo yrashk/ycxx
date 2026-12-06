@@ -22,6 +22,7 @@
 import json, os, subprocess, sys, tempfile, threading, time, shutil
 from pathlib import Path
 
+from process import Env
 from runtime_dir import runtime_root
 
 failures = []
@@ -41,7 +42,70 @@ SOURCE = 'int square(int x) { return x * x; }\nint main() { return square(3) - 9
 EDITED = 'int square(int x) {\n  return x  *  x;\n}\nint main() { return square(3) - 9; }\n'
 
 
+def worker_settings(ycxx):
+    world = Env(ycxx)
+    try:
+        (world.scope / 'a.cpp').write_text(SOURCE)
+        args = ['--trace-engine=json', '-ffreestanding', '-fsyntax-only', '-Werror', 'a.cpp']
+        invalid = {'YCXX_THREADS': 'many\nworkers', 'YCXX_CHAOS_SEED': '18446744073709551616'}
+        count = r'ycxx: warning: ignoring YCXX_THREADS="many\nworkers": expected an unsigned decimal integer'
+        seed = ('ycxx: warning: ignoring YCXX_CHAOS_SEED="18446744073709551616": '
+                'the value does not fit in an unsigned 64-bit integer')
+
+        def result(command, env):
+            status, stdout, stderr = world.cxx(command, world.scope, dict(env, **invalid))
+            records = [json.loads(line) for line in stderr.splitlines()]
+            assert status == 0 and not stdout, (status, stdout, stderr)
+            assert all('errors' not in event for event in records), records
+            end, = [record for record in records if 'exit_status' in record]
+            assert end['exit_status'] == 0, end
+            return end['diagnostics'].splitlines()
+
+        full = result(args, world.cold)
+        assert full[::3] == [count, seed], full
+        assert 'available CPUs' in full[1] and 'from 1 to 256' in full[2], full
+        assert 'usual worker scheduling' in full[4] and 'decimal seed' in full[5], full
+        assert result([*args, '-fdiagnostics-plain-output'], world.cold) == [count, seed]
+        status, stdout, stderr = world.cxx(['-fdiagnostics-plain-output', '--unknown-worker-test', 'a.cpp'],
+                                          world.scope, dict(world.cold, **invalid))
+        assert status == 1 and not stdout and stderr.decode().splitlines()[:2] == [count, seed], stderr
+        assert b'help:' not in stderr and b'\x1b' not in stderr, stderr
+
+        assert result(args, world.daemon) == []
+        assert result(args, world.daemon) == []
+        log, = Path(world.runtime).glob('*.log')
+        log_lines = log.read_text().splitlines()
+        assert log_lines.count(count) == 1 and log_lines.count(seed) == 1, log_lines
+        assert any(line.startswith('help: set YCXX_THREADS') for line in log_lines), log_lines
+    finally:
+        world.close()
+
+
+def json_trace_with_non_utf8_path(ycxx):
+    # PARITY: by design: Linux filesystems can preserve raw non-UTF-8 filename bytes.
+    if sys.platform != 'linux':
+        return
+    world = Env(ycxx)
+    try:
+        filename = os.fsdecode(b'source-\xff.cpp')
+        escaped = r'source-\xff.cpp'
+        (world.scope / filename).write_text('int read() { return missing; }\n')
+        flags = ['--trace-engine=json', '--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', filename]
+        for execution in (world.cold, world.daemon):
+            status, stdout, stderr = world.cxx(flags, world.scope, execution)
+            assert status == 1 and not stdout, (status, stdout, stderr)
+            records = [json.loads(line) for line in stderr.decode('utf-8').splitlines()]
+            files = [record['key'] for record in records if record.get('kind') == 'FileContent']
+            assert any(key.endswith(escaped) for key in files), files
+            [summary] = [record for record in records if 'exit_status' in record]
+            assert escaped in summary['diagnostics'] and "undeclared" in summary['diagnostics'], summary
+    finally:
+        world.close()
+
+
 def main(ycxx):
+    worker_settings(ycxx)
+    json_trace_with_non_utf8_path(ycxx)
     runtime = tempfile.mkdtemp(prefix='yt', dir=runtime_root('yt'))
     os.chmod(runtime, 0o700)
     scope = Path(tempfile.mkdtemp(prefix='ycxx-trace-'))
@@ -59,6 +123,38 @@ def main(ycxx):
             return subprocess.run([ycxx, 'cxx', target, *args], cwd=scope, env=env,
                                   capture_output=True, text=True, timeout=300)
 
+        invalid = dict(base, YCXX_DAEMON='maybe', YCXX_TRACE_ENGINE='pretty')
+        settings = cxx('--no-daemon', '--trace-engine=json', '-fsyntax-only', 'a.cpp', env=invalid)
+        records = [json.loads(line) for line in settings.stderr.splitlines()]
+        warnings = [record['warning'] for record in records if 'warning' in record]
+        assert settings.returncode == 0 and len(warnings) == 1, settings
+        assert 'ignoring YCXX_DAEMON="maybe"' in warnings[0] and 'runs without the daemon' in warnings[0], warnings
+        assert 'YCXX_TRACE_ENGINE' not in settings.stderr, settings
+        fallback = cxx('--no-daemon', '-fsyntax-only', 'a.cpp', env=dict(base, YCXX_TRACE_ENGINE='pretty'))
+        assert fallback.returncode == 0 and 'ignoring YCXX_TRACE_ENGINE="pretty"' in fallback.stderr, fallback
+        assert 'note: using stream mode' in fallback.stderr and 'trace: ' in fallback.stderr, fallback
+
+        blocked = cxx('--watch', '--no-daemon', '--trace-engine=json', '-fsyntax-only', 'a.cpp',
+                      env=dict(base, YCXX_NO_DAEMON='1', YCXX_TRACE_ENGINE='0'))
+        [failure] = [json.loads(line) for line in blocked.stderr.splitlines()]
+        assert blocked.returncode == 2 and "'--watch' needs the daemon" in failure['error'], blocked
+        assert "remove '--no-daemon' and unset YCXX_NO_DAEMON, then pass '--daemon'" in failure['error'], blocked
+        configured_off = cxx('--watch', '--trace-engine=json', env=dict(base, YCXX_DAEMON='off'))
+        assert configured_off.returncode == 2, configured_off
+        error = json.loads(configured_off.stderr)['error']
+        assert 'YCXX_DAEMON disables the daemon' in error and "help: pass '--daemon'" in error, error
+
+        for front, status in (('cxx', 1), ('build', 2)):
+            option = subprocess.run([ycxx, front, '--trace-engine=pretty', '--trace-engine=json'], cwd=scope,
+                                    env=base, capture_output=True, text=True, timeout=30)
+            assert option.returncode == status and not option.stdout, option
+            error = json.loads(option.stderr)['error']
+            assert 'unknown trace mode in "--trace-engine=pretty"' in error and "'--trace-engine=json'" in error, error
+        os.mkfifo(scope / 'unread.rsp')
+        unread = subprocess.run([ycxx, 'cxx', '--trace-engine=pretty', '@unread.rsp', '--trace-engine=json'],
+                                cwd=scope, env=base, capture_output=True, text=True, timeout=10)
+        assert unread.returncode == 1 and 'unknown trace mode' in json.loads(unread.stderr)['error'], unread
+
         def ctl(*args):
             return subprocess.run([ycxx, 'ctl', *args], cwd=scope, env=base, capture_output=True, text=True, timeout=60)
 
@@ -73,6 +169,9 @@ def main(ycxx):
         # `ctl trace` never starts a daemon: one is started by a build of something else first.
         (scope / 'other.cpp').write_text('int main() { return 0; }\n')
         check(cxx('other.cpp', '-o', 'other').returncode == 0, 'a build starts the daemon')
+        verbose = cxx('-v', '--trace-engine=json', '-fsyntax-only', 'other.cpp')
+        records = [json.loads(line) for line in verbose.stderr.splitlines()]
+        assert verbose.returncode == 0 and any('answered by daemon' in record.get('note', '') for record in records), verbose
         w = subprocess.Popen([ycxx, 'ctl', 'trace'], cwd=scope, env=base, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True)
         watchers.append(w)
@@ -177,6 +276,29 @@ def main(ycxx):
         check(events.get('Build', {}).get('outcome') == 'reused' and 'errors' not in events.get('Build', {}),
               'a cached warning is no longer an error origin when suppressed')
 
+        (scope / 'width.cpp').write_text('#define WIDTH 8\nstruct Register {\n  unsigned char channel : (6 + 6);\n'
+                                         '  unsigned char : (7 + 5);\n  unsigned char macro_last : 1 + WIDTH;\n'
+                                         '  unsigned char macro_first : WIDTH + 1;\n'
+                                         '#define CALL_WIDTH(n) WIDTH\n  unsigned char call : 1 + CALL_WIDTH(8);\n};\n')
+        width_flags = ('--trace-engine=json', '-ffreestanding', '-fcompat=gcc', '-Werror', '-fsyntax-only', 'width.cpp')
+        for kinds in (('Build', 'TuFront'), ('Build',)):
+            width_report = cxx(*width_flags)
+            records = [json.loads(line) for line in width_report.stderr.splitlines() if line.strip()]
+            final = next(o['diagnostics'] for o in records if 'exit_status' in o)
+            check(width_report.returncode == 1 and 'width.cpp:3:27: error:' in final and 'width.cpp:4:19: error:' in final
+                  and final.count('12 bits requested, the type has 8 bits') == 2
+                  and final.count('^~~~~~~\n') == 2 and 'help: use a width of 8 bits or less' in final and '[class.bit]' in final,
+                  f'the warning reports both excessive width expressions: {final!r}')
+            check('width.cpp:5:30: error:' in final and 'width.cpp:6:31: error:' in final
+                  and final.count('9 bits requested, the type has 8 bits') == 3 and final.count('^~~~~~~~~\n') == 2,
+                  f'the warning shows both authored ranges with macro endpoints: {final!r}')
+            check('width.cpp:8:24: error:' in final and '1 + CALL_WIDTH(8)' in final
+                  and '^' + '~' * (len('1 + CALL_WIDTH(8)') - 1) + '\n' in final,
+                  f'the warning includes the closing parenthesis of the function-like macro: {final!r}')
+            for kind in kinds:
+                check(any(o.get('kind') == kind and o.get('errors') == final for o in records),
+                      f'{kind} shows the same width diagnostic on the trace')
+
         header = scope / 'diagnostic.h'
         diagnostic.write_text('#include "diagnostic.h"\n')
         header.write_text('\ninline int f() {\n  return missing;\n}\n')
@@ -190,14 +312,67 @@ def main(ycxx):
         traced_error('diagnostic.cpp', './diagnostic.h:1:12', 'invalid preprocessing number',
                      ('Build', 'TuFront', 'Pp'), '-fsyntax-only')
         diagnostic.write_text('#include "diagnostic.h"\n')
-        definition = '__int128 f(__int128 x, ...) {\n  return x;\n}\n'
+        signature = '__int128 f(__int128 x, ...)'
+        definition = signature + ' {\n  return x;\n}\n'
         abi_error = 'x86-64 System V ABI: 128-bit integers in variadic functions are unsupported'
-        header.write_text('/*   */\n' + definition)
-        traced_error('diagnostic.cpp', './diagnostic.h:2:29', abi_error,
-                     ('Build', 'Tu', 'Lower'), '--target=x86_64-pc-linux-gnu', '-c')
-        header.write_text('/*\n\n */\n' + definition)
-        traced_error('diagnostic.cpp', './diagnostic.h:4:29', abi_error,
-                     ('Build', 'Tu', 'Lower'), '--target=x86_64-pc-linux-gnu', '-c')
+        abi_help = 'help: use a non-variadic signature for the 128-bit value'
+        abi_flags = ('--target=x86_64-pc-linux-gnu', '-ffreestanding', '-c', 'diagnostic.cpp')
+
+        def abi_report(headline, excerpt, underline, kinds, env=daemon):
+            result = cxx('--trace-engine=json', *abi_flags, env=env)
+            records = [json.loads(line) for line in result.stderr.splitlines() if line.strip()]
+            final = next(o['diagnostics'] for o in records if 'exit_status' in o)
+            check(result.returncode == 1 and all(part in final for part in (headline, excerpt, underline, abi_help)),
+                  f'the final ABI diagnostic explains the written source: {final!r}')
+            for kind in kinds:
+                events = [o for o in records if o.get('kind') == kind and 'errors' in o]
+                check(bool(events) and all(o['errors'] == final for o in events),
+                      f'{kind} uses the same ABI diagnostic: {[o["errors"] for o in events]!r}')
+                if kind == 'Lower':
+                    check(any(o.get('value') == final for o in events) and
+                          all('value' not in o or o['value'] == final for o in events),
+                          f'Lower displays the ABI diagnostic without a second error prefix: {events!r}')
+            return final
+
+        for comment, line in (('/*   */\n', 2), ('/*\n\n */\n', 4)):
+            header.write_text(comment + definition)
+            headline = f'./diagnostic.h:{line}:1: error: {abi_error}'
+            underline = '    | ^' + '~' * (len(signature) - 1) + '\n'
+            kinds = ('Build', 'Tu', 'Lower')
+            cold = abi_report(headline, signature, underline, kinds, env=dict(base, YCXX_NO_DAEMON='1'))
+            resident = abi_report(headline, signature, underline, kinds)
+            reused = abi_report(headline, signature, underline, ('Build',))
+            check(cold == resident == reused, 'cold, resident and reused ABI reports agree after the header edit')
+
+        plain_abi = cxx(*abi_flags, env=dict(base, YCXX_NO_DAEMON='1'))
+        check(plain_abi.returncode == 1 and plain_abi.stderr == cold, 'the ABI trace matches plain stderr')
+        streamed_abi = cxx('--trace-engine=stream', *abi_flags, env=dict(base, YCXX_NO_DAEMON='1'))
+        stream_lines = streamed_abi.stderr.splitlines()
+        origins = [i for i, line in enumerate(stream_lines)
+                   if 'Lower(f) executed' in line and line.endswith('← error here')]
+        check(streamed_abi.returncode == 1 and len(origins) == 1,
+              f'the ABI stream identifies one Lower error origin: {streamed_abi.stderr}')
+        if len(origins) == 1:
+            expected = plain_abi.stderr.splitlines()
+            first = origins[0] + 1
+            report = stream_lines[first:first + len(expected)]
+            margin = ' ' * (len(report[0]) - len(report[0].lstrip(' '))) if report else ''
+            check([line.removeprefix(margin) for line in report] == expected,
+                  'the Lower stream error origin includes the complete ABI diagnostic')
+
+        call = 'receive(x, 7)'
+        header.write_text('__int128 receive(__int128, ...);\n__int128 caller(__int128 x) {\n  return ' + call + ';\n}\n')
+        abi_report('./diagnostic.h:3:10: error: x86-64 System V ABI: call: 128-bit integers', call,
+                   '    |          ^' + '~' * (len(call) - 1) + '\n', ('Build', 'Tu', 'Lower'))
+        header.write_text('__int128 receive(__int128, int);\n__int128 caller(__int128 x) {\n  return ' + call + ';\n}\n')
+        supported = cxx(*abi_flags)
+        check(supported.returncode == 0 and not supported.stderr, f'the fixed signature compiles: {supported.stderr}')
+
+        indirect = 'get()(x, 7)'
+        header.write_text('using Callback = __int128 (*)(__int128, ...);\nCallback get();\n'
+                          '__int128 caller(__int128 x) {\n  return ' + indirect + ';\n}\n')
+        abi_report('./diagnostic.h:4:10: error: x86-64 System V ABI: call: 128-bit integers', indirect,
+                   '    |          ^' + '~' * (len(indirect) - 1) + '\n', ('Build', 'Tu', 'Lower'))
         missing_inputs = ('absent.cpp', './also-absent.cpp')
         (scope / 'readable.cpp').write_text('int value = undeclared;\n')
         args = ('-ffreestanding', '-fsyntax-only', missing_inputs[0], 'readable.cpp', missing_inputs[1])

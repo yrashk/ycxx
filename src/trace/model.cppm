@@ -6,6 +6,7 @@ export module ycxx.trace:model;
 
 import std;
 import ycxx.engine;
+import ycxx.lex;
 
 export namespace ycxx::trace {
 
@@ -330,6 +331,7 @@ std::string_view diagnostic_line_sgr(std::string_view line, std::string_view& em
   if (line.starts_with("help: ")) return "1;32";
   if (line.starts_with("see: ")) return "2";
   if (line.starts_with("note: ") || line.contains(": note: ")) return emphasis = "1;36";
+  if (line.starts_with("warning: ") || line.contains(": warning: ")) return emphasis = "1;33";
   return emphasis = error_sgr;
 }
 
@@ -406,10 +408,22 @@ Origins error_origins(std::span<const Event> events) {
   return o;
 }
 
-// A JSON string literal: quotes, backslashes and control characters escaped; UTF-8 as it is.
+// Preserve valid UTF-8 and write any other bytes as visible hex escapes in the decoded text.
 std::string json_string(std::string_view s) {
   std::string out = "\"";
-  for (const char c : s) {
+  while (!s.empty()) {
+    const char c = s.front();
+    if (static_cast<unsigned char>(c) >= 0x80) {
+      if (const auto codepoint = lex::unicode::decode_utf8(s)) {
+        out += s.substr(0, codepoint->length);
+        s.remove_prefix(codepoint->length);
+      } else {
+        std::format_to(std::back_inserter(out), "\\\\x{:02x}", static_cast<unsigned char>(c));
+        s.remove_prefix(1);
+      }
+      continue;
+    }
+    s.remove_prefix(1);
     switch (c) {
       case '"': out += "\\\""; break;
       case '\\': out += "\\\\"; break;
@@ -438,7 +452,8 @@ std::string json_line(const Event& e, bool here = false, std::optional<std::uint
   if (!e.errors.empty()) out += std::format(R"(,"errors":{},"error_here":{})", json_string(e.errors), here);
   if (at) out += std::format(R"(,"error_at":{})", *at);
   if (e.repeat > 1) out += std::format(R"(,"repeat":{})", e.repeat);
-  if (!e.span.file.empty())
+  // POSIX filenames can contain bytes that JSON cannot represent as a path.
+  if (!e.span.file.empty() && lex::unicode::valid_utf8(e.span.file))
     out += std::format(R"(,"span":{{"file":{},"line":{},"column":{},"end_line":{},"end_column":{}}})", json_string(e.span.file), e.span.line,
                        e.span.column, e.span.end_line, e.span.end_column);
   return out + "}";
@@ -714,8 +729,24 @@ class Tree {
   void annotate(std::uint64_t id, std::string text, bool append = false) {
     if (const auto it = by_id_.find(id); it != by_id_.end()) {
       std::string& v = nodes_[it->second].ev.value;
-      v = append ? v + text : std::move(text);
+      auto next = append ? v + text : std::move(text);
+      if (v != next) {
+        v = std::move(next);
+        changed();
+      }
     }
+  }
+  // Request diagnostics wrap and receive color in the detail pane, just like a child report.
+  void annotate_diagnostics(std::uint64_t id, std::string text) {
+    auto& current = request_diagnostics_[id];
+    if (current != text) {
+      current = std::move(text);
+      changed();
+    }
+  }
+  std::string_view request_diagnostics(std::uint64_t id) const {
+    const auto entry = request_diagnostics_.find(id);
+    return entry == request_diagnostics_.end() ? std::string_view{} : std::string_view(entry->second);
   }
   // A request's end: its span, and its outcome: executed if anything under it ran. Live, the
   // events whose parent never came go under it (`settle`).
@@ -1284,6 +1315,7 @@ class Tree {
   std::optional<BuildMemory> memory_;
   std::set<std::uint64_t> computed_with_errors_;  // cells some node computed with errors
   std::unordered_map<std::uint64_t, std::int32_t> by_id_;
+  std::unordered_map<std::uint64_t, std::string> request_diagnostics_;
   std::unordered_map<std::uint64_t, std::vector<Waiting>> waiting_;  // by the parent's id they wait for
   std::vector<std::int32_t> running_;                               // nodes that may still run
   std::int32_t last_ = -1;                                          // the node that came last
@@ -1325,6 +1357,10 @@ class Stream {
     const std::vector<Rollup> r = rollups(events);
     const std::vector<std::uint64_t> self = self_times(events);
     const auto parents = parents_in(events);
+    const auto group_file = [&](const Event& event) -> std::string_view {
+      if (style_.json && !lex::unicode::valid_utf8(event.span.file)) return "(no source)";
+      return file_group_name(event);
+    };
     // The outermost cell of its group on its path (no ancestor in the batch has the same name).
     // Names are compared in place; the walk stops after as many steps as there are events, so a
     // cycle of parent ids from the wire cannot hang it.
@@ -1348,7 +1384,8 @@ class Stream {
       kinds_.add(e);
       const auto kind_of = [](const Event& x) { return std::string_view(x.kind); };
       by_kind_.add(e.kind, e.kind, metrics_of(e, self[i], outermost(i, kind_of)), e.repeat);
-      by_file_.add(file_group(e), file_group(e), metrics_of(e, self[i], outermost(i, file_group_name)), e.repeat);
+      const std::string file(group_file(e));
+      by_file_.add(file, file, metrics_of(e, self[i], outermost(i, group_file)), e.repeat);
     }
     *out_ << text << std::flush;
   }

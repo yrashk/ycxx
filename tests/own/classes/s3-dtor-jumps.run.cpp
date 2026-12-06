@@ -1,3 +1,5 @@
+// CHECKS: early-7 expect-want1 early-8 expect-want2 expect-want3 expect-want4
+#include "../coverage-checks.h"
 // δ s3 (#86): leaving nested scopes by `return`, `break` and `continue` destroys every automatic
 // object constructed in the scopes left, in reverse order, and none other
 // ([stmt.jump.general], [stmt.return], [stmt.break], [stmt.cont], [class.dtor]).
@@ -31,15 +33,17 @@ int early(bool leave) {
   return 8;
 }
 
-int main() {
-  if (early(true) != 7) return 1;
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("early-7", (early(true) != 7) ? true : false);
   int want1[] = {1, 2, 3, -3, -2, -1};
-  if (!expect(want1, 6)) return 2;
+  checks.fail_if("expect-want1", (!expect(want1, 6)) ? true : false);
 
   n = 0;
-  if (early(false) != 8) return 3;
+  checks.fail_if("early-8", (early(false) != 8) ? true : false);
   int want2[] = {1, 2, 4, -4, -2, -1};
-  if (!expect(want2, 6)) return 4;
+  checks.fail_if("expect-want2", (!expect(want2, 6)) ? true : false);
 
   n = 0;
   {
@@ -59,7 +63,7 @@ int main() {
     }
   }
   int want3[] = {100, 10, 11, -11, -10, 20, 22, 23, -23, -22, -20, -100};
-  if (!expect(want3, 12)) return 5;
+  checks.fail_if("expect-want3", (!expect(want3, 12)) ? true : false);
 
   n = 0;
   int k = 0;
@@ -72,6 +76,13 @@ int main() {
     if (k == 2) break;
   }
   int want4[] = {50, 60, -60, -50, 51, 61, -61, -51};
-  if (!expect(want4, 8)) return 6;
+  checks.fail_if("expect-want4", (!expect(want4, 8)) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

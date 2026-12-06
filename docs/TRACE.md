@@ -4,6 +4,10 @@
 stdout (#245). Every line is one JSON object. Its keys say what it is. Fields may be added; tools
 should ignore keys they do not know.
 
+Strings preserve valid UTF-8. Bytes outside UTF-8 appear as visible hex escapes such as
+`\xff` in the decoded string, so a filename or tool message cannot break the JSON Lines stream.
+Source spans with non-UTF-8 paths are omitted. [RFC 8259 §8.1](https://www.rfc-editor.org/rfc/rfc8259#section-8.1)
+
 Times, workers and memory are measurements of one run on one host. They differ between runs and
 never enter a value, a fingerprint or a comparison of builds (#274).
 
@@ -105,12 +109,13 @@ as it was read.
 
 - `{"exit_status":…,"diagnostics":…}`: the compile's exit status and its diagnostics.
 - `{"error":…}`: the compile did not happen.
+- `{"warning":…}` carries a launcher warning such as an invalid environment setting.
 - `{"restart":…}`: the build is traced again from the start (a lost daemon, the in-process
   fallback); what came before belongs to the abandoned run.
 - `{"build":n,"label":…}`, `{"watching":[…]}`: with `--watch`, a build starts; the files it waits on.
 - `{"watching":…,"pid":…}`, `{"request":n,"label":…}`, `{"ended":…}`: with `ctl trace`, the
   attached daemon, each request's start, and the end of the watch.
-- `{"note":…}`: a line of text.
+- `{"note":…}` carries an informational line such as a verbose daemon reply.
 
 The JSON is written as subtrees complete, as ever: a live trace (#939) is the browser's only.
 
@@ -152,11 +157,12 @@ terminal (`src/trace/browse.cppm`, whose model is `src/trace/view.cppm`). `?` li
     stays at the end. Any move, scroll or selection of yours stops it (a filter, a worker or a
     fold does not), and `f` turns it back on; the title bar says which. When the build ends,
     a view still following goes back to the top.
-  - When the build ends the title bar says so, and the tree is the one a browser opened after
-    the build would show. Closing the browser earlier waits for the build; either way the outputs
-    are written and the diagnostics printed after the browser closes. One difference: a failed
-    frame's child that ends after it (it was still running) is placed among its siblings by its
-    start, and may fold with them, where after the build it comes last.
+  - The client writes the outputs as soon as compilation finishes. A write failure appears as
+    `OutputPublication` in the tree, with the output path and any available help. The title bar
+    signals when the build has ended. Closing the browser earlier waits for the build. Diagnostics
+    print to stderr after the browser closes. A failed frame's child that was still running is
+    placed among its siblings by its start in the live tree, and may fold with them. In a tree
+    opened after the build, that child comes last.
   - A run of the request that is abandoned (a lost daemon, the in-process fallback) starts the
     tree afresh; with `--watch`, its cells still running when the build ends are shown `failed`,
     and so are those running when `ctl trace`'s daemon goes away.

@@ -1,3 +1,5 @@
+// CHECKS: l g n-m
+#include "../coverage-checks.h"
 // The closure type of a lambda in an alias template's specialization (#1549, [temp.alias]/5): its
 // members are called at run time and in constant expressions, a generic lambda's operator is
 // instantiated, a captureless closure converts to a pointer to function, and an alias template
@@ -29,9 +31,20 @@ static_assert(same<R<long>, long>::value && same<R<char>, char>::value);
 // Clang gives each use of a specialization its own closure type, so `same<B<int>, L<int>>` is
 // false there (docs/compatibility.toml, alias-template-closure-identity).
 static_assert(!same<B<int>, B<char>>::value && !same<P<int>, L<int>>::value);
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   int (*f)() = L<short>{};
-  if (L<char>{}() != 1 || f() != 2 || B<int>{}() != 4 || P<char>{}() != int(sizeof(char*))) return 1;
-  if (G<int>{}(2) != 3 || G<long>{}(2.5) != 3.5) return 2;
-  return n::M<int>{}(21) == 42 ? 0 : 3;
+  checks.fail_if("l", (L<char>{}() != 1 || f() != 2 || B<int>{}() != 4 || P<char>{}() != int(sizeof(char*))) ? true : false);
+  checks.fail_if("g", (G<int>{}(2) != 3 || G<long>{}(2.5) != 3.5) ? true : false);
+  const int final_status = n::M<int>{}(21) == 42 ? 0 : 3;
+  checks.check("n-m", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

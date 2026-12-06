@@ -160,6 +160,7 @@ struct DeclSema {
   WrittenConstraint head_constraint{};
   WrittenConstraint trailing_constraint{};
   u8 wide_bit_width = 0;  // written width if greater than the declared type's size in bits
+  EntityId anonymous_union_object = EntityId::none;  // backing object of a namespace-scope variant binding
   constexpr bool operator==(const DeclSema&) const = default;
 };
 
@@ -221,7 +222,23 @@ struct LocalRec {
   EntityId entity;
   NodeId decl;  // the LocalVar or other declaring node
   u16 flags;
+  u32 anonymous_union = ~0u;  // for a variant, the local that holds the anonymous union object
   constexpr bool operator==(const LocalRec&) const = default;
+};
+
+// A block-scope using-enum visible at the definition of a generic lambda.
+struct UsingEnumRec {
+  u32 depth;
+  EntityId enumeration;
+  constexpr bool operator==(const UsingEnumRec&) const = default;
+};
+
+// A bound enclosing function parameter pack named by a generic lambda's replay.
+struct PackExtentRec {
+  NameId name;
+  u32 count;
+  u32 depth;
+  constexpr bool operator==(const PackExtentRec&) const = default;
 };
 
 // A lambda-expression's closure type and its members' definitions, made by the analysis of the
@@ -251,6 +268,12 @@ struct ClosureDef {
   SeqId<LocalRec> consts;
   SeqId<ConstId> const_values;  // object values or VEntity referents for constexpr references
   SeqId<NameId> captures;  // the names its body knows its closure's fields by
+  SeqId<UsingEnumRec> using_enums{};
+  SeqId<PackExtentRec> pack_extents{};
+  // A generic lambda's fields that capture constants, and the constants' values, position by
+  // position: its specializations read those fields as the values.
+  SeqId<u32> const_fields{};
+  SeqId<ConstId> const_field_values{};
   constexpr bool operator==(const ClosureDef&) const = default;
 };
 
@@ -306,7 +329,8 @@ struct WrittenRequirement {
 using SeqElements = closed_list<NodeId, EntityId, QualType, NameId, ParamSema, DeclSema, BaseSpec,
                                 MemberRec, LocalRec, u8, u32, ConstId, TemplateArg, TemplateParamSema, PackRefRec,
                                 ExpansionRec, ClosureDef, AnnotationSema, VirtualMemberSelection, WrittenRequirement,
-                                TemplateTypeSpelling, FoldPackBinding, AtomLambdaScope>;
+                                TemplateTypeSpelling, FoldPackBinding, AtomLambdaScope, UsingEnumRec,
+                                PackExtentRec>;
 
 static_assert(std::ranges::all_of(SeqElements::infos, [](std::meta::info t) {
   if (std::meta::is_class_type(t)) return check_record(t);

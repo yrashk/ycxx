@@ -1,3 +1,5 @@
+// CHECKS: expect-130 peer-write os-put expect-51 expect-206 expect-51-2
+#include "../coverage-checks.h"
 // #1780 Itanium C++ ABI §2.5.3, §2.6, §5.1.4.2: a user class derives from one side of a Clang
 // diamond whose virtual base is polymorphic, as `struct Count : std::ostream` does. Its table
 // group, VTT and construction table let Clang's base constructor call its own `put` while it runs,
@@ -23,21 +25,30 @@ template <class... T> int expect(T... want) {
   return 0;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   int r = 0;
   {
     // Os's constructor calls Os::put, not Count::put ([class.cdtor]/4).
     Count c;
-    if (expect(130, 50)) r |= 1;
-    if (peer_write(c, 1) != 204 || peer_sync(c) != 13) r |= 2;
+    if (checks.fail_if("expect-130", bool(expect(130, 50)))) r |= 1;
+    if (checks.fail_if("peer-write", bool(peer_write(c, 1) != 204 || peer_sync(c) != 13))) r |= 2;
     Os& os = c;
     Base& base = c;
-    if (os.put(2) != 205 || base.sync() != 13) r |= 4;
+    if (checks.fail_if("os-put", bool(os.put(2) != 205 || base.sync() != 13))) r |= 4;
   }
-  if (expect(51, 31, 10)) r |= 8;
+  if (checks.fail_if("expect-51", bool(expect(51, 31, 10)))) r |= 8;
   Count* made = peer_make_count();
-  if (expect(130, 50) || made->put(3) != 206) r |= 16;
+  if (checks.fail_if("expect-206", bool(expect(130, 50) || made->put(3) != 206))) r |= 16;
   peer_destroy(made);
-  if (expect(51, 31, 10)) r |= 32;
+  if (checks.fail_if("expect-51-2", bool(expect(51, 31, 10)))) r |= 32;
   return r;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

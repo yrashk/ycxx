@@ -1,3 +1,5 @@
+// CHECKS: a-v-i v-c-value constructions
+#include "../coverage-checks.h"
 // #1756: a named union nested in a class template, or in a class, has variant members of class
 // type with user-declared constructors ([class.union.general]); each union constructor selects
 // one of them (format_base.hpp's basic_format_arg<Context>::value).
@@ -48,18 +50,29 @@ template <class T> struct Box {
   U u;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   int x = 0;
   Arg<Resource> a;
   Arg<Resource> b(&x);
-  if (a.v_.i != 0 || b.v_.h.p != &x) return 1;
+  checks.fail_if("a-v-i", (a.v_.i != 0 || b.v_.h.p != &x) ? true : false);
   {
     Arg<Resource>::value v(7, 0);
-    if (v.c.value != 7) return 2;
+    checks.fail_if("v-c-value", (v.c.value != 7) ? true : false);
     v.c.~Resource();
   }
   { Outer::U u(5); }
   Box<Resource> box;
   (void)box;
-  return constructions == 2 && destructions == 12 ? 0 : 3;
+  const int final_status = constructions == 2 && destructions == 12 ? 0 : 3;
+  checks.check("constructions", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

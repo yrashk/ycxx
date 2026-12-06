@@ -84,38 +84,39 @@ def main():
             check_authored_frames(*read_unwind(output))
             run_hosted(output)
 
-        # Outside the hosted handler's shape, Linux lowers catch (...) and supported typed handlers
-        # through landing pads. arm64 Darwin retains them all (PARITY: #1930).
+        # Outside the hosted handler's shape, Linux and arm64 Darwin lower catch (...)
+        # and supported typed handlers through landing pads (#1930, #2665).
         scope = sorted((fixtures / 'scope').glob('*.cpp'))
-        linux_scope = {
+        reasons = {
             'call-in-handler': None,
             'multiple-handlers': None,
             'short-handler': 'of a type without native handler support',
             'static-inline-callee': None,
         }
-        assert {source.stem for source in scope} == linux_scope.keys(), scope
-        for source in scope:
-            flags = (ycxx, 'cxx', linux, '-std=c++26')
-            run(*flags, '-fsyntax-only', source)
-            reason = linux_scope[source.stem]
-            if reason is None:
-                run(*flags, '-c', source, '-o', 'lowered.o')
-                metadata = run(readelf, '--wide', '--section-headers', '--relocs', 'lowered.o').stdout
-                for expected in ('.gcc_except_table', '__cxa_begin_catch', '__cxa_end_catch'):
-                    assert expected in metadata, (source, expected, metadata)
-                if source.stem == 'multiple-handlers':
-                    assert '_ZTIi' in metadata, metadata
-                continue
-            blocked = run(*flags, '-c', source, '-o', 'retained.o', status=1)
-            assert reason in blocked.stderr, (source, blocked.stderr)
-            assert not (work / 'retained.o').exists()
-        for source in scope + [source for _, source in authored]:
-            flags = (ycxx, 'cxx', darwin, '-std=c++26')
-            run(*flags, '-fsyntax-only', source)
-            blocked = run(*flags, '-c', source, '-o', 'retained.o', status=1)
-            assert 'with a retained try block' in blocked.stderr, (source, blocked.stderr)
-            assert not (work / 'retained.o').exists()
-
+        assert {source.stem for source in scope} == reasons.keys(), scope
+        for target in (linux, darwin):
+            # Mach-O names carry a leading underscore, and its section names are shorter.
+            names = (('.gcc_except_table', '__cxa_begin_catch', '__cxa_end_catch') if target == linux
+                     else ('__gcc_except_tab', '___cxa_begin_catch', '___cxa_end_catch'))
+            for source in scope + ([source for _, source in authored] if target == darwin else []):
+                flags = (ycxx, 'cxx', target, '-std=c++26')
+                run(*flags, '-fsyntax-only', source)
+                reason = reasons.get(source.stem)
+                if reason is None:
+                    run(*flags, '-c', source, '-o', 'lowered.o')
+                    if target == linux:
+                        metadata = run(readelf, '--wide', '--section-headers', '--relocs', 'lowered.o').stdout
+                    else:
+                        metadata = (work / 'lowered.o').read_bytes().decode('latin-1')
+                    for expected in names:
+                        assert expected in metadata, (target, source, expected)
+                    if source.stem == 'multiple-handlers':
+                        type_info = '_ZTIi' if target == linux else '__ZTIi'
+                        assert type_info in metadata, (target, source, type_info)
+                    continue
+                blocked = run(*flags, '-c', source, '-o', 'retained.o', status=1)
+                assert reason in blocked.stderr, (target, source, blocked.stderr)
+                assert not (work / 'retained.o').exists()
 
 if __name__ == '__main__':
     main()

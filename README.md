@@ -8,6 +8,8 @@ run once per translation unit and exit, but to stay resident, hold the whole pro
 in memory, and, when a file changes (reported by a file-system watcher, an editor or a build
 tool), recompute only what that change can affect.
 
+See the reporting style, examples, and contributor expectations in the [diagnostics guide](docs/guide/diagnostics.md).
+
 ## Watch mode demo
 
 Vim edits trigger live rebuilds in ycxx's interactive trace. The demo follows a function through
@@ -21,9 +23,9 @@ executable passes its self-check.
 
 ## Status
 
-**Pre-0.1.** What works today: [STATUS.md](STATUS.md). The
-[C++26 feature map](https://github.com/yrashk/ycxx/issues/282), regenerated on every push; the
-[interactive map](https://ycxx.org/features/) shows the cases behind each score:
+**Pre-0.1.** See [STATUS.md](STATUS.md) for what works today. CI publishes the
+[C++26 feature map](https://github.com/yrashk/ycxx/issues/282) with measured case totals.
+The [interactive map](https://ycxx.org/features/) shows the named results behind each feature.
 
 <p align="center">
 <a href="https://github.com/yrashk/ycxx/issues/282">

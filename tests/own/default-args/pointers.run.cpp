@@ -1,3 +1,5 @@
+// CHECKS: deref-negative-1 deref-3 length-5 length-2 first target-7 target-8 target-3
+#include "../coverage-checks.h"
 // ι (#300): pointer parameters defaulted to nullptr, to a string literal, and to the address of
 // a global ([dcl.fct.default]/1, [conv.ptr], [lex.string]).
 // EXIT: 0
@@ -12,16 +14,25 @@ int length(const char* s = "hello") {
 char first(const char* s = "xyz") { return s[0]; }
 int target(int* p = &value) { return *p; }
 
-int main() {
-  if (deref() != -1) return 1;
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("deref-negative-1", (deref() != -1) ? true : false);
   int k = 3;
-  if (deref(&k) != 3) return 2;
-  if (length() != 5) return 3;
-  if (length("ab") != 2) return 4;
-  if (first() != 'x' || first("q") != 'q') return 5;
-  if (target() != 7) return 6;
+  checks.fail_if("deref-3", (deref(&k) != 3) ? true : false);
+  checks.fail_if("length-5", (length() != 5) ? true : false);
+  checks.fail_if("length-2", (length("ab") != 2) ? true : false);
+  checks.fail_if("first", (first() != 'x' || first("q") != 'q') ? true : false);
+  checks.fail_if("target-7", (target() != 7) ? true : false);
   value = 8;
-  if (target() != 8) return 7;
-  if (target(&k) != 3) return 8;
+  checks.fail_if("target-8", (target() != 8) ? true : false);
+  checks.fail_if("target-3", (target(&k) != 3) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

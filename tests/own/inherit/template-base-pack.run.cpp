@@ -1,3 +1,5 @@
+// CHECKS: object-a m-a static-cast-ts tt-w1 in-a static-cast-s1 static-cast-s2 fn-local-erase
+#include "../coverage-checks.h"
 // #1645: [class.derived.general], [temp.variadic]:
 // Pack expansion in class template base-specifier lists, including empty packs,
 // declared-order layout, conversions, mixed fixed+pack bases, partial specializations
@@ -126,40 +128,49 @@ int fn_local_erase() {
   return sizeof(Local);
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   // Exact issue #1645 reproducer.
   Derived<A, B> object{};
   static_cast<A&>(object).a = 19;
   static_cast<B&>(object).b = 23;
-  if (object.a + object.b != 42) return 1;
+  checks.fail_if("object-a", (object.a + object.b != 42) ? true : false);
 
   Mixed<B> m{};
   static_cast<A&>(m).a = 1;
   static_cast<B&>(m).b = 2;
   static_cast<C&>(m).c = 3;
-  if (m.a + m.b + m.c != 6 || m.tail != 99) return 2;
+  checks.fail_if("m-a", (m.a + m.b + m.c != 6 || m.tail != 99) ? true : false);
 
   TupleStorage<IndexSeq<0, 1>, int, long> ts{};
   static_cast<TupleLeaf<0, int>&>(ts).value = 10;
   static_cast<TupleLeaf<1, long>&>(ts).value = 32;
-  if (static_cast<TupleLeaf<0, int>&>(ts).value + static_cast<TupleLeaf<1, long>&>(ts).value != 42) return 3;
+  checks.fail_if("static-cast-ts", (static_cast<TupleLeaf<0, int>&>(ts).value + static_cast<TupleLeaf<1, long>&>(ts).value != 42) ? true : false);
 
   FromTTs<Wrap1, Wrap2> tt{};
   tt.w1 = 7;
   tt.w2 = 8;
-  if (tt.w1 + tt.w2 != 15) return 4;
+  checks.fail_if("tt-w1", (tt.w1 + tt.w2 != 15) ? true : false);
 
   Outer<A, B>::Inner in{};
   in.a = 4;
   in.b = 5;
-  if (in.a + in.b != 9) return 5;
+  checks.fail_if("in-a", (in.a + in.b != 9) ? true : false);
 
   S_sizeof<A, B> s1{};
   S_nested<A, B> s2{};
   S_index<A, B> s3{};
-  if (static_cast<TagSz<A, 2>&>(s1).n != 2 || static_cast<TagSz<B, 2>&>(s1).n != 2) return 6;
-  if (static_cast<Pair<A, Pack<A, B>>&>(s2).x != 1 || static_cast<Pair<A, B>&>(s3).x != 1) return 7;
-  if (fn_local_erase<>() != sizeof(int) || fn_local_erase<int>() != 2 * sizeof(int)) return 8;
+  checks.fail_if("static-cast-s1", (static_cast<TagSz<A, 2>&>(s1).n != 2 || static_cast<TagSz<B, 2>&>(s1).n != 2) ? true : false);
+  checks.fail_if("static-cast-s2", (static_cast<Pair<A, Pack<A, B>>&>(s2).x != 1 || static_cast<Pair<A, B>&>(s3).x != 1) ? true : false);
+  checks.fail_if("fn-local-erase", (fn_local_erase<>() != sizeof(int) || fn_local_erase<int>() != 2 * sizeof(int)) ? true : false);
 
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

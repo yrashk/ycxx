@@ -3,6 +3,7 @@
 // so `ycxx cxx` behaves the same with or without a daemon. Files are read through a `pp::Host`
 // (the daemon's file table, or the disk); the client writes the outputs (`write_outputs`).
 module;
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -13,6 +14,7 @@ import std;
 import ycxx.obj.macho;
 import ycxx.obj.elf;
 import ycxx.pipeline;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.pp;
 import ycxx.ast.target;
@@ -41,6 +43,7 @@ struct Request {
   std::int64_t build_time = 0;                           // the client's clock, seconds since the epoch
   Trace trace = Trace::off;
   bool color_diagnostics = false;  // the invoking client's stderr
+  bool json_diagnostics = false;   // never style diagnostics inside JSON
 };
 
 struct DependencyFile {
@@ -77,7 +80,10 @@ struct Done {
 };
 
 // Answers a driver query without a project or a build session, if argv asks for one.
-std::optional<Done> driver_query(std::span<const std::string> argv);
+std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal, bool json);
+
+// Render a command diagnostic when a compiler session could not start.
+Done startup_failure(const Request& request, const pipeline::Message& message);
 
 // Polled while the request runs (every 50 ms or so, on the calling thread); true cancels it, and
 // its answer is then meaningless. The daemon also applies batches from it, which restart the
@@ -88,6 +94,13 @@ using Stop = std::function<bool()>;
 std::vector<std::pair<std::string, std::string>> environment_now();
 bool diagnostic_terminal();
 
+struct DiagnosticStyle {
+  bool plain;
+  bool colors;
+};
+// The compiler's display options, including their command-line operand rules.
+DiagnosticStyle diagnostic_style(std::span<const std::string> argv);
+
 // The worker pool a session runs on (daemon design §8.2), the same in-process and in the daemon:
 // `YCXX_THREADS` workers (default: the hardware's concurrency) and the chaos seed
 // `YCXX_CHAOS_SEED`, which perturbs the schedule for tests. Outputs do not depend on either
@@ -95,8 +108,11 @@ bool diagnostic_terminal();
 struct Threads {
   unsigned count = 1;
   std::optional<std::uint64_t> chaos_seed;
+  std::vector<pipeline::Message> warnings;
 };
 Threads threads();
+// With a request, honor its diagnostic options. Daemon startup logs use plain terminal text.
+std::string render_worker_warnings(const Threads& t, const Request* request = nullptr);
 
 // Where a request's units are (daemon design §6.1): the view their files are read through. A unit
 // is named by what it is (`pipeline::Session::unit`), view included, so the editor view's units
@@ -133,12 +149,16 @@ Request check_command(std::span<const std::string> args, std::string cwd, std::s
 // backslashes escape as in a shell's words.
 std::vector<std::string> split_words(std::string_view text);
 
-// Writes the requested files, adding any write errors to the reply.
-void write_outputs(Done& d);
+struct PublicationFailure {
+  std::string errors;
+  std::uint64_t duration_ns;
+};
 
-// Writes the outputs and prints stdout and stderr; the exit status. A failed write is reported on
-// stderr after the request's own diagnostics, with status 1.
-int finish(Done& d);
+// Writes the requested files, adding failures to the reply and returning their trace details.
+std::optional<PublicationFailure> write_outputs(Done& d, const Request& r);
+
+// Prints the finished reply's stdout and stderr and returns its exit status.
+int finish(const Done& d);
 
 // Go-to-definition (#170): in the unit of `r`'s first source, the place where the entity named at
 // byte `offset` of `file` (absolute: the source or a header it includes) is first declared.
@@ -154,7 +174,7 @@ namespace {
 // silently. Tests pass `-Wno-pedantic` so that the oracles accept them under `-pedantic-errors`.
 enum class WarningFlag : std::uint8_t {
   all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large,
-  bit_field_width, overflow, literal_range, pedantic, count
+  bit_field_width, overflow, literal_range, unused_variable, unused_label, pedantic, count
 };
 
 struct WarningSelection {
@@ -178,10 +198,12 @@ std::optional<WarningSelection> warning_option(std::string_view arg) {
       {"bitfield-width", WarningFlag::bit_field_width},
       {"overflow", WarningFlag::overflow},
       {"literal-range", WarningFlag::literal_range},
+      {"unused-variable", WarningFlag::unused_variable}, {"unused-label", WarningFlag::unused_label},
       {"pedantic", WarningFlag::pedantic}};
   for (const auto& [name, flag] : names)
     if (arg == name && (!as_error || flag == WarningFlag::enum_too_large || flag == WarningFlag::overflow ||
-                        flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width))
+                        flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width ||
+                        flag == WarningFlag::unused_variable || flag == WarningFlag::unused_label))
       return WarningSelection{flag, enabled, as_error};
   return std::nullopt;
 }
@@ -210,6 +232,8 @@ class WarningOptions {
       case lex::Warning::bit_field_width: return promoted(WarningFlag::bit_field_width);
       case lex::Warning::overflow: return promoted(WarningFlag::overflow);
       case lex::Warning::literal_range: return promoted(WarningFlag::literal_range);
+      case lex::Warning::unused_variable: return promoted(WarningFlag::unused_variable);
+      case lex::Warning::unused_label: return promoted(WarningFlag::unused_label);
       default: return warnings_as_errors_;
     }
   }
@@ -231,6 +255,10 @@ class WarningOptions {
       case lex::Warning::bit_field_width: return selected(WarningFlag::bit_field_width).value_or(true);
       case lex::Warning::overflow: return selected(WarningFlag::overflow).value_or(true);
       case lex::Warning::literal_range: return selected(WarningFlag::literal_range).value_or(true);
+      case lex::Warning::unused_variable:
+        return selected(WarningFlag::unused_variable).value_or(selected(WarningFlag::all).value_or(false));
+      case lex::Warning::unused_label:
+        return selected(WarningFlag::unused_label).value_or(selected(WarningFlag::all).value_or(false));
     }
     std::unreachable();
   }
@@ -309,24 +337,36 @@ bool is_shared_object(std::string_view f) {
   return f.ends_with(".so") || f.contains(".so.");
 }
 
+struct InvocationProblem {
+  pipeline::Message message;
+  Options::Query query;
+  bool plain;
+  std::optional<bool> colors;
+};
+
 // Parses the arguments, or says why it cannot.
-std::expected<Options, std::string> parse_options(std::span<const std::string_view> args) {
+std::expected<Options, InvocationProblem> parse_options(std::span<const std::string_view> args, bool validate_invocation = true) {
   Options o;
   o.pp.target = pp::native_target;
   std::vector<std::string_view> other_inputs;
   std::string_view clang_bit_field_warning;
+  const auto bad = [&](std::string text, std::string help = {}, std::string_view code = "driver.invalid_invocation") {
+    return std::unexpected(InvocationProblem{
+        {.offset = std::nullopt, .text = std::move(text), .where = "ycxx", .code = std::string(code), .help = std::move(help)},
+        o.query, o.plain_diagnostics, o.color_diagnostics});
+  };
   using Kind = pipeline::LinkOperand::Kind;
   const auto add_operand = [&](Kind kind, std::vector<std::string>& paths, std::string_view path) {
     o.operands.push_back({kind, paths.size()});
     paths.emplace_back(path);
   };
-  for (std::size_t i = 0; i < args.size(); ++i) {
+  const auto parse_argument = [&](std::size_t& i) -> std::expected<void, InvocationProblem> {
     std::string_view a = args[i];
     auto pp_option = pp::take_option(args, i, o.pp);
-    if (!pp_option) return std::unexpected(pp_option.error());
-    if (*pp_option) continue;
+    if (!pp_option) return bad(std::move(pp_option.error()), {}, "driver.preprocessor_option");
+    if (*pp_option) return {};
     // This spelling explicitly selects the existing automatic-variable initialization behavior.
-    if (a == "-ftrivial-auto-var-init=uninitialized") continue;
+    if (a == "-ftrivial-auto-var-init=uninitialized") return {};
     if (auto query = query_option(a); query != Options::Query::none) {
       if (o.query != Options::Query::machine) o.query = query;
     } else if (a == "-c") o.stop = Options::Stop::object;
@@ -339,9 +379,11 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     else if (a == "-MD") o.dependencies = true;
     else if (a.starts_with("-MF") || a.starts_with("-MT")) {
       const auto option = a.substr(0, 3);
-      if (a == option && i + 1 == args.size()) return std::unexpected(std::format("argument to '{}' is missing", option));
+      const auto operand = option == "-MF" ? "supply a dependency file path after '-MF'" : "supply a make target after '-MT'";
+      if (a == option && i + 1 == args.size())
+        return bad(std::format("argument to '{}' is missing", option), operand, "driver.missing_argument");
       const auto value = a == option ? args[++i] : a.substr(option.size());
-      if (value.empty()) return std::unexpected(std::format("argument to '{}' is empty", option));
+      if (value.empty()) return bad(std::format("argument to '{}' is empty", option), operand, "driver.invalid_argument");
       if (option == "-MF") o.dependency_path = value;
       else o.dependency_targets.emplace_back(value);
     } else if (a == "-nostdlib") o.nostdlib = true;
@@ -349,35 +391,40 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     else if (a == "-shared") o.shared = true;
     else if (a == "-dynamiclib") o.dynamiclib = true;
     else if (a == "-Wl,-soname" || a == "-Wl,--soname")
-      return std::unexpected("a SONAME is required after '-Wl,-soname,'");
+      return bad("a SONAME is required after '-Wl,-soname,'");
     else if (a.starts_with("-Wl,-soname,") || a.starts_with("-Wl,--soname,")) {
-      if (o.soname) return std::unexpected("duplicate SONAME option");
+      if (o.soname) return bad("duplicate SONAME option");
       const std::string_view prefix = a.starts_with("-Wl,-soname,") ? "-Wl,-soname," : "-Wl,--soname,";
       const auto name = a.substr(prefix.size());
-      if (name.contains(',')) return std::unexpected("the SONAME option takes one name");
+      if (name.contains(',')) return bad("the SONAME option takes one name");
       o.soname = name;
     } else if (a == "-Wl,-install_name") {
-      return std::unexpected("an install name is required after '-Wl,-install_name,'");
+      return bad("an install name is required after '-Wl,-install_name,'");
     } else if (a.starts_with("-Wl,-install_name,")) {
-      if (o.install_name) return std::unexpected("duplicate install-name option");
+      if (o.install_name) return bad("duplicate install-name option");
       constexpr std::string_view prefix = "-Wl,-install_name,";
       const auto name = a.substr(prefix.size());
-      if (name.contains(',')) return std::unexpected("the install-name option takes one name");
+      if (name.contains(',')) return bad("the install-name option takes one name");
       o.install_name = name;
     } else if (a == "--dynamic-linker" || a.starts_with("--dynamic-linker=")) {
       if (a == "--dynamic-linker" && (i + 1 == args.size() || args[i + 1].starts_with('-')))
-        return std::unexpected("argument to '--dynamic-linker' is missing");
-      if (o.interpreter) return std::unexpected("duplicate '--dynamic-linker' option");
+        return bad("argument to '--dynamic-linker' is missing", "supply the absolute path to the target's dynamic loader",
+                   "driver.missing_argument");
+      if (o.interpreter) return bad("duplicate '--dynamic-linker' option");
       constexpr std::string_view prefix = "--dynamic-linker=";
       o.interpreter = a == "--dynamic-linker" ? args[++i] : a.substr(prefix.size());
     } else if (a == "--target" || a.starts_with("--target=")) {
-      if (a == "--target" && i + 1 == args.size()) return std::unexpected("argument to '--target' is missing");
+      if (a == "--target" && i + 1 == args.size())
+        return bad("argument to '--target' is missing", "supply a target triple after '--target'", "driver.missing_argument");
       auto triple = a == "--target" ? args[++i] : a.substr(9);
       const ast::Target* target = ast::target_for_triple(triple);
-      if (!target) return std::unexpected(std::format("unsupported target '{}'", triple));
+      if (!target)
+        return bad(std::format("unsupported target '{}'", triple), std::format("use '{}', '{}' or '{}'",
+                   ast::x86_64_linux.triple, ast::aarch64_linux.triple, ast::aarch64_darwin.triple), "driver.unsupported_target");
       o.pp.target = target;
     } else if (a == "-o") {
-      if (i + 1 == args.size()) return std::unexpected("argument to '-o' is missing");
+      if (i + 1 == args.size()) return bad("argument to '-o' is missing", "supply the output file path after '-o'",
+                                            "driver.missing_argument");
       o.output = std::string(args[++i]);
     } else if (a.starts_with("-o")) o.output = std::string(a.substr(2));
     else if (a.starts_with("-ftemplate-depth=")) {
@@ -385,7 +432,9 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
       std::uint32_t n = 0;
       auto v = a.substr(17);
       auto [p, ec] = std::from_chars(v.data(), v.data() + v.size(), n);
-      if (ec != std::errc{} || p != v.data() + v.size() || n == 0) return std::unexpected(std::format("invalid value in '{}'", a));
+      if (ec != std::errc{} || p != v.data() + v.size() || n == 0)
+        return bad(std::format("invalid value in '{}'", a), "give a positive integer, for example '-ftemplate-depth=1024'",
+                   "driver.invalid_argument");
       o.pp.template_depth = n;
     } else if (a.starts_with("-fclass-call-abi=")) {
       // Which classes pass in registers (DECISIONS §1.6): `itanium`, as upstream Clang and GCC,
@@ -393,16 +442,17 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
       auto v = a.substr(17);
       if (v == "itanium") o.pp.call_triviality = ast::CallTriviality::itanium;
       else if (v == "apple") o.pp.call_triviality = ast::CallTriviality::apple;
-      else return std::unexpected(std::format("invalid value in '{}'", a));
+      else return bad(std::format("invalid value in '{}'", a), "use '-fclass-call-abi=itanium' or '-fclass-call-abi=apple'",
+                      "driver.invalid_argument");
     } else if (a.starts_with("-std=")) {
       // The language is the C++26 working draft (DECISIONS §1.1).
-      if (a != "-std=c++26" && a != "-std=c++2c") return std::unexpected(std::format("unsupported language standard '{}'; ycxx compiles C++26", a.substr(5)));
+      if (a != "-std=c++26" && a != "-std=c++2c") return bad(std::format("unsupported language standard '{}'; ycxx compiles C++26", a.substr(5)));
     }
     // Reflection and contracts are part of C++26.
     else if (a == "-pedantic-errors") o.warnings.pedantic_errors();
     else if (a == "-w") o.warnings.suppress_warnings();
     else if (a == "-Werror" || a == "-Wno-error") o.warnings.warnings_as_errors(a == "-Werror");
-    else if (a == "-freflection" || a == "-fcontracts") continue;
+    else if (a == "-freflection" || a == "-fcontracts") return {};
     else if (a == "-fdiagnostics-plain-output") o.plain_diagnostics = true;
     else if (a == "-fcolor-diagnostics" || a == "-fdiagnostics-color=always") o.color_diagnostics = true;
     else if (a == "-fno-color-diagnostics" || a == "-fdiagnostics-color=never") o.color_diagnostics = false;
@@ -411,86 +461,123 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
       if (warning->flag == WarningFlag::bit_field_width && (warning->as_error || warning->enabled)) clang_bit_field_warning = a;
       o.warnings.select(*warning);
     }
-    else if (a.starts_with("-") && a != "-") return std::unexpected(std::format("unsupported option '{}'", a));
+    else if (a.starts_with("-") && a != "-")
+      return bad(std::format("unsupported option '{}'", a),
+                 a == "-fcheck-policy" ? "use '-fcheck-policies' to enable YCXX policy checks" : "",
+                 "driver.unsupported_option");
     else if (a.ends_with(".o")) add_operand(Kind::object, o.objects, a);
     else if (a.ends_with(".a")) add_operand(Kind::archive, o.archives, a);
     else if (is_source(a)) add_operand(Kind::source, o.sources, a);
     else other_inputs.push_back(a);
+    return {};
+  };
+  // Preserve the first failure, while honoring presentation flags anywhere in the invocation.
+  // Parse their operands through the same path so a file name cannot act as a color switch.
+  std::optional<InvocationProblem> problem;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    if (auto parsed = parse_argument(i); !parsed && !problem) problem = std::move(parsed.error());
   }
+  if (problem) {
+    problem->query = o.query;
+    problem->plain = o.plain_diagnostics;
+    problem->colors = o.color_diagnostics;
+    return std::unexpected(std::move(*problem));
+  }
+  if (!validate_invocation) return o;
   if (o.pp.compatibility == ast::Compatibility::gcc && !clang_bit_field_warning.empty())
-    return std::unexpected(std::format("unsupported option '{}'", clang_bit_field_warning));
+    return bad(std::format("unsupported option '{}'", clang_bit_field_warning));
   o.warnings.compatibility(o.pp.compatibility);
   if (!o.pp.target)
-    return std::unexpected("no default target for this build. Use '--target=x86_64-pc-linux-gnu' or '--target=arm64-apple-darwin'");
+    return bad("no default target for this build. Use '--target=x86_64-pc-linux-gnu' or '--target=arm64-apple-darwin'");
   if (o.query != Options::Query::none) return o;
   if (!o.pp.target->code_generation && (o.stop == Options::Stop::link || o.stop == Options::Stop::object))
-    return std::unexpected(std::format("code generation for '{}' is not implemented yet (#1991); use '-fsyntax-only' or '-E', "
+    return bad(std::format("code generation for '{}' is not implemented yet (#1991); use '-fsyntax-only' or '-E', "
                                        "or '--target=x86_64-pc-linux-gnu'", o.pp.target->triple));
   const bool linux_link = o.pp.target == &ast::x86_64_linux && o.stop == Options::Stop::link;
   const bool darwin_link = o.pp.target == &ast::aarch64_darwin && o.stop == Options::Stop::link;
   const bool aarch64_linux_link = o.pp.target == &ast::aarch64_linux && o.stop == Options::Stop::link;
   o.sysroot = o.pp.sysroot;
-  if (o.dynamiclib && !darwin_link) return std::unexpected("'-dynamiclib' requires an arm64 Darwin link");
+  const auto bad_target_mode = [&](std::string text, std::string help) {
+    auto error = bad(std::move(text), std::move(help), "driver.unsupported_target_mode");
+    error.error().message.notes.push_back({std::format("this invocation targets '{}'", o.pp.target->triple)});
+    return error;
+  };
+  if (o.dynamiclib && !darwin_link)
+    return bad_target_mode("'-dynamiclib' requires an arm64 Darwin link",
+                           "use an arm64 Darwin link or remove '-dynamiclib' for this invocation");
   o.shared = o.shared || o.dynamiclib;
   if (o.shared && !linux_link && !aarch64_linux_link && !darwin_link)
-    return std::unexpected("'-shared' requires a Linux or arm64 Darwin link");
-  if (o.soname && !o.shared) return std::unexpected("the SONAME option requires '-shared'");
-  if (o.soname && !linux_link && !aarch64_linux_link) return std::unexpected("the SONAME option requires Linux shared output");
+    return bad_target_mode("'-shared' requires a Linux or arm64 Darwin link",
+                           "select a supported link target and compile without '-c', '-fsyntax-only' or '-E'");
+  if (o.soname && !o.shared) return bad("the SONAME option requires '-shared'");
+  if (o.soname && !linux_link && !aarch64_linux_link) return bad("the SONAME option requires Linux shared output");
   const bool darwin_shared = darwin_link && o.shared;
   if (o.install_name && !darwin_shared)
-    return std::unexpected("the install-name option requires arm64 Darwin shared output");
+    return bad("the install-name option requires arm64 Darwin shared output");
   if (o.interpreter && ((!linux_link && !aarch64_linux_link) || o.shared))
-    return std::unexpected("'--dynamic-linker' requires a Linux executable link");
+    return bad_target_mode("'--dynamic-linker' requires a Linux executable link",
+                           "use '--dynamic-linker' when linking a Linux executable or omit it for this invocation");
   for (std::string_view path : other_inputs) {
     if (darwin_link && !o.shared && path.ends_with(".dylib")) o.dylibs.emplace_back(path);
     else if (is_shared_object(path) || o.interpreter || (o.shared && path.ends_with(".dylib")))
       o.libraries.emplace_back(path);
     else if (path.ends_with(".dylib"))
-      return std::unexpected("Mach-O dylib inputs require an arm64 Darwin executable link");
-    else return std::unexpected(std::format("'{}': unknown kind of input file", path));
+      return bad("Mach-O dylib inputs require an arm64 Darwin executable link");
+    else return bad(std::format("'{}': unknown kind of input file", path));
   }
   if (o.shared) {
+    const auto library_option = o.dynamiclib ? "-dynamiclib" : "-shared";
     if (!o.archives.empty() || !o.libraries.empty())
-      return std::unexpected("'-shared' does not support archive or shared object inputs");
-    if (!o.nostdlib) return std::unexpected("'-shared' requires '-nostdlib'");
+      return bad(std::format("'{}' does not support archive or shared object inputs", library_option));
+    if (!o.nostdlib)
+      return bad(std::format("'{}' requires '-nostdlib'", library_option), "add '-nostdlib' when linking a shared library with ycxx",
+                 "driver.invalid_link_options");
     if (!o.sources.empty() && o.pp.pic == 0)
-      return std::unexpected("'-shared' source compilation requires '-fPIC' or '-fpic'");
-    if (o.check_policies) return std::unexpected("'-shared' does not support '-fcheck-policies'");
+      return bad(std::format("'{}' source compilation requires '-fPIC' or '-fpic'", library_option),
+                 "compile the sources as position-independent code by adding '-fPIC'", "driver.invalid_link_options");
+    if (o.check_policies) return bad(std::format("'{}' does not support '-fcheck-policies'", library_option));
     auto& name = darwin_shared ? o.install_name : o.soname;
     if (!name) name = std::filesystem::path(o.output.value_or("a.out")).filename().native();
     if (name->empty() || name->contains('\0') || (!darwin_shared && name->contains('/')))
-      return std::unexpected(darwin_shared ? "invalid Mach-O dylib install name" : "invalid ELF shared object SONAME");
+      return bad(darwin_shared ? "invalid Mach-O dylib install name" : "invalid ELF shared object SONAME");
   }
   // Without '-nostdlib', a Linux executable links the target C runtime (#390, #1991).
   o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared;
+  if (o.pp.openmp && (o.stop == Options::Stop::object || o.stop == Options::Stop::link) &&
+      o.pp.target != &ast::x86_64_linux)
+    return bad_target_mode("native experimental OpenMP requires x86-64 Linux",
+                           "select '--target=x86_64-pc-linux-gnu' or use '-fsyntax-only'");
+  if (o.pp.openmp && o.stop == Options::Stop::link && !o.hosted_linux)
+    return bad("experimental OpenMP requires a hosted executable link");
   if (o.hosted_linux && linux_link && !o.sysroot.empty())
-    return std::unexpected("'--sysroot' is not supported for hosted x86-64 Linux links yet; their C runtime is the one "
+    return bad("'--sysroot' is not supported for hosted x86-64 Linux links yet; their C runtime is the one "
                            "ycxx was built with");
   if (o.hosted_linux && linux_link && pipeline::linux_runtime().interpreter.empty())
-    return std::unexpected("hosted Linux linking needs a ycxx built on x86-64 Linux. Use '-nostdlib' for a freestanding executable");
+    return bad("hosted Linux linking needs a ycxx built on x86-64 Linux. Use '-nostdlib' for a freestanding executable");
   if (o.hosted_linux && o.interpreter)
-    return std::unexpected("'--dynamic-linker' requires '-nostdlib'; a hosted Linux link uses the target loader");
+    return bad("'--dynamic-linker' requires '-nostdlib'; a hosted Linux link uses the target loader");
   if (!o.archives.empty()) {
     if (!linux_link && !darwin_link && !aarch64_linux_link)
-      return std::unexpected("archive inputs require an executable link");
+      return bad("archive inputs require an executable link");
     if (!o.hosted_linux && (o.interpreter || !o.libraries.empty()))
-      return std::unexpected("archive inputs cannot be combined with explicit Linux dynamic linking");
+      return bad("archive inputs cannot be combined with explicit Linux dynamic linking");
     if (o.sources.empty() && o.objects.empty())
-      return std::unexpected("an archive link requires at least one source or ordinary object");
+      return bad("an archive link requires at least one source or ordinary object");
   }
   if (!o.libraries.empty() && !linux_link && !aarch64_linux_link)
-    return std::unexpected("shared object inputs require a Linux executable link");
+    return bad("shared object inputs require a Linux executable link");
   if (!o.hosted_linux && (o.interpreter || !o.libraries.empty())) {
-    if (!o.nostdlib) return std::unexpected("explicit Linux dynamic linking requires '-nostdlib'");
+    if (!o.nostdlib) return bad("explicit Linux dynamic linking requires '-nostdlib'");
     if (!o.interpreter || !o.interpreter->starts_with('/') || o.interpreter->contains('\0'))
-      return std::unexpected("Linux dynamic linking requires an absolute '--dynamic-linker' path");
-    if (o.libraries.empty()) return std::unexpected("Linux dynamic linking requires an explicit shared object");
+      return bad("Linux dynamic linking requires an absolute '--dynamic-linker' path");
+    if (o.libraries.empty()) return bad("Linux dynamic linking requires an explicit shared object");
   }
   if (o.pp.target != &ast::x86_64_linux && o.pp.target != &ast::aarch64_linux && !darwin_shared && o.nostdlib)
-    return std::unexpected("unsupported option '-nostdlib'");
+    return bad("unsupported option '-nostdlib'");
   if (o.pp.call_triviality == ast::CallTriviality::apple && !o.pp.target->apple_calls)
-    return std::unexpected("invalid value in '-fclass-call-abi=apple'");
-  if (o.sources.empty() && o.objects.empty()) return std::unexpected("no input files");
+    return bad_target_mode("invalid value in '-fclass-call-abi=apple'",
+                           "use '-fclass-call-abi=itanium' for this target or select arm64 Darwin");
+  if (o.sources.empty() && o.objects.empty()) return bad("no input files");
   // An executable for arm64 macOS links libycxx's runtime after the operands (#842).
   if (darwin_link && !darwin_shared && !o.nostdlibxx) {
     for (const auto& archive : pipeline::darwin_runtime().archives)
@@ -498,13 +585,19 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
     o.undefined = pipeline::darwin_runtime().undefined;
   }
   if (o.output && o.stop == Options::Stop::object && o.sources.size() > 1)
-    return std::unexpected("cannot specify '-o' with '-c' and several input files");
-  if (!o.dependencies && (o.dependency_path || !o.dependency_targets.empty()))
-    return std::unexpected("'-MF' and '-MT' require '-MD'");
+    return bad("cannot specify '-o' with '-c' and several input files");
+  if (!o.dependencies && (o.dependency_path || !o.dependency_targets.empty())) {
+    const auto text = o.dependency_path && !o.dependency_targets.empty() ? "'-MF' and '-MT' require '-MD'"
+        : o.dependency_path ? "'-MF' requires '-MD'" : "'-MT' requires '-MD'";
+    return bad(text, "generate dependencies by compiling one source with '-c -MD', or remove the dependency-file options",
+               "driver.dependency_options");
+  }
   if (o.dependencies && (o.stop != Options::Stop::object || o.sources.empty()))
-    return std::unexpected("'-MD' requires an object-producing '-c' invocation");
+    return bad("'-MD' requires an object-producing '-c' invocation",
+               "compile a source with '-c' to generate dependencies, or remove the dependency-file options",
+               "driver.dependency_options");
   if (o.dependency_path && o.sources.size() > 1)
-    return std::unexpected("cannot specify '-MF' with several input files");
+    return bad("cannot specify '-MF' with several input files");
   return o;
 }
 
@@ -525,16 +618,34 @@ pp::Config preprocessing_config(pp::Config config, const Request& r) {
   return pp::with_system_dirs(std::move(config), r.cwd, sdkroot);
 }
 
-std::optional<std::string> read_disk(const std::string& path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return std::nullopt;
-  return std::string{std::istreambuf_iterator<char>(in), {}};
+std::expected<std::string, std::error_code> read_disk(const std::string& path) {
+  const auto io_error = [] {
+    return std::unexpected(std::error_code(errno ? errno : EIO, std::generic_category()));
+  };
+  const auto close = [](std::FILE* file) { std::fclose(file); };
+  errno = 0;
+  const std::unique_ptr<std::FILE, decltype(close)> file(std::fopen(path.c_str(), "rb"), close);
+  if (!file) return io_error();
+
+  struct stat info{};
+  if (::fstat(::fileno(file.get()), &info) != 0) return io_error();
+  if (S_ISDIR(info.st_mode)) return std::unexpected(std::make_error_code(std::errc::is_a_directory));
+
+  std::array<char, 64 * 1024> buffer;
+  std::string bytes;
+  for (;;) {
+    errno = 0;
+    const auto count = std::fread(buffer.data(), 1, buffer.size(), file.get());
+    if (std::ferror(file.get())) return io_error();
+    if (count == 0) return bytes;
+    bytes.append(buffer.data(), count);
+  }
 }
 
 // Configured Darwin runtime inputs share snapshots while their size and mtime match.
 // Explicit archive operands take a fresh snapshot per request (#951).
-std::optional<obj::archive::input> read_archive(const std::string& name, const std::string& path,
-                                               bool configured_runtime) {
+std::expected<obj::archive::input, std::error_code> read_archive(const std::string& name, const std::string& path,
+                                                                bool configured_runtime) {
   struct entry {
     std::uintmax_t size;
     std::filesystem::file_time_type modified;
@@ -544,22 +655,45 @@ std::optional<obj::archive::input> read_archive(const std::string& name, const s
   static std::map<std::string, entry, std::less<>> cache;
   std::error_code ec;
   const auto size = std::filesystem::file_size(path, ec);
-  if (ec) return std::nullopt;
+  if (ec) return std::unexpected(ec);
   std::filesystem::file_time_type modified{};
   if (configured_runtime) {
     modified = std::filesystem::last_write_time(path, ec);
-    if (ec) return std::nullopt;
+    if (ec) return std::unexpected(ec);
     std::lock_guard lock(mutex);
     if (const auto it = cache.find(path); it != cache.end() && it->second.size == size && it->second.modified == modified)
       return obj::archive::input(name, it->second.bytes);
   }
   auto text = read_disk(path);
-  if (!text) return std::nullopt;
+  if (!text) return std::unexpected(text.error());
   if (!configured_runtime) return obj::archive::input(name, std::move(*text));
   auto bytes = std::make_shared<const std::string>(std::move(*text));
   std::lock_guard lock(mutex);
   cache.insert_or_assign(path, entry{size, modified, bytes});
   return obj::archive::input(name, std::move(bytes));
+}
+
+pipeline::Message link_input_problem(std::string text) {
+  return {.offset = std::nullopt, .text = diagnostics::display_diagnostic_text(text), .where = "ycxx",
+          .code = "driver.link_input"};
+}
+
+pipeline::Message unreadable_link_input(std::string_view kind, std::string_view path,
+                                        std::error_code error, std::string help = {}) {
+  const bool directory = error == std::errc::is_a_directory;
+  auto problem = link_input_problem(std::format("cannot read {} '{}': {}", kind, path,
+      directory ? "the path is a directory" : error.message()));
+  if (help.empty()) {
+    if (directory) help = "replace the directory with the path to the file you want to link";
+    else if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory)
+      help = "check the input path, or build the file before linking";
+    else if (error == std::errc::permission_denied)
+      help = "check that the input file and its parent directories are accessible";
+    else help = "check that the input is a readable file";
+  }
+  problem.code = "driver.unreadable_link_input";
+  problem.help = std::move(help);
+  return problem;
 }
 
 // Warning policy applies once to the whole diagnostic. Editor clients receive that same
@@ -660,6 +794,25 @@ std::int32_t fail(Done& d, std::string_view message) {
   return d.exit_status = 1;
 }
 
+void fail_invocation(Done& d, const InvocationProblem& problem, bool terminal, bool json) {
+  pipeline::render_diagnostic(d.err, problem.message, "ycxx", true, problem.plain,
+                              !json && !problem.plain && problem.colors.value_or(terminal));
+  d.exit_status = 1;
+}
+
+void trace_driver_failure(pipeline::Session& session, engine::Tracer* tracer, std::string_view kind,
+                          std::string key, const pipeline::Message& message) {
+  if (!tracer) return;
+  engine::TraceEvent event;
+  event.id = session.db().reserve_trace_id();
+  event.kind = kind;
+  event.key = std::move(key);
+  event.start = event.end = std::chrono::steady_clock::now();
+  event.outcome = engine::Outcome::failed;
+  message.append_trace_error(event.errors, tracer);
+  tracer->event(std::move(event));
+}
+
 Done answer_query(const Options& options) {
   Done d;
   std::string_view answer = options.pp.target->triple;
@@ -677,17 +830,35 @@ Done answer_query(const Options& options) {
 
 }  // namespace
 
-std::optional<Done> driver_query(std::span<const std::string> argv) {
+std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal, bool json) {
   if (!std::ranges::any_of(argv, [](std::string_view arg) { return query_option(arg) != Options::Query::none; }))
     return std::nullopt;
   auto opts = parse_options(views(argv));
   if (!opts) {
+    // The token scan above is only a shortcut. A query spelling can be another option's operand.
+    if (opts.error().query == Options::Query::none) return std::nullopt;
     Done d;
-    fail(d, opts.error());
+    fail_invocation(d, opts.error(), terminal, json);
     return d;
   }
   if (opts->query == Options::Query::none) return std::nullopt;
   return answer_query(*opts);
+}
+
+Done startup_failure(const Request& request, const pipeline::Message& message) {
+  auto parsed = parse_options(views(request.argv));
+  Options options;
+  if (parsed) {
+    options = std::move(*parsed);
+  } else {
+    options.plain_diagnostics = parsed.error().plain;
+    options.color_diagnostics = parsed.error().colors;
+  }
+  if (request.json_diagnostics) options.color_diagnostics = false;
+  Done failure;
+  failure.exit_status = 2;
+  Renderer(failure.err, "ycxx", options, request.color_diagnostics).diagnostic(message);
+  return failure;
 }
 
 std::vector<std::pair<std::string, std::string>> environment_now() {
@@ -703,25 +874,56 @@ bool diagnostic_terminal() {
   return ::isatty(STDERR_FILENO) && (!term || std::string_view(term) != "dumb") && (!no_color || !*no_color);
 }
 
+DiagnosticStyle diagnostic_style(std::span<const std::string> argv) {
+  // Launcher checks can fail before the invocation would need any compiler input.
+  if (auto options = parse_options(views(argv), /*validate_invocation=*/false))
+    return {options->plain_diagnostics, options->color_diagnostics.value_or(diagnostic_terminal())};
+  return {.plain = true, .colors = false};
+}
+
 Threads threads() {
-  // A value that is not a decimal number is ignored, with a warning: a test that asks for chaos
-  // must not silently run without it.
-  auto number = [](const char* name) -> std::optional<std::uint64_t> {
+  Threads t;
+  t.count = std::max(1u, std::thread::hardware_concurrency());
+  // Tests that request a perturbed schedule must see when their setting was rejected.
+  const auto number = [&](const char* name, const char* code, const char* fallback,
+                          const char* help) -> std::optional<std::uint64_t> {
     const char* v = std::getenv(name);
     if (!v || !*v) return std::nullopt;
     std::uint64_t n = 0;
     auto [p, ec] = std::from_chars(v, v + std::strlen(v), n);
-    if (ec != std::errc{} || *p != '\0') {
-      std::println(std::cerr, "ycxx: warning: ignoring {}='{}': not a decimal number", name, v);
-      return std::nullopt;
-    }
-    return n;
+    if (ec == std::errc{} && *p == '\0') return n;
+    const auto why = ec == std::errc::result_out_of_range ? "the value does not fit in an unsigned 64-bit integer"
+                                                         : "expected an unsigned decimal integer";
+    t.warnings.push_back({.offset = std::nullopt, .error = false,
+                          .text = std::format("ignoring {}={:?}: {}", name, std::string_view(v), why),
+                          .where = "ycxx", .notes = {{fallback}}, .code = code, .help = help});
+    return std::nullopt;
   };
-  Threads t;
-  t.count = std::max(1u, std::thread::hardware_concurrency());
-  if (auto n = number("YCXX_THREADS"); n && *n > 0) t.count = static_cast<unsigned>(std::min<std::uint64_t>(*n, 256));
-  t.chaos_seed = number("YCXX_CHAOS_SEED");
+  if (auto n = number("YCXX_THREADS", "driver.worker_count",
+                      "choosing the worker count from the available CPUs",
+                      "set YCXX_THREADS to a number from 1 to 256, or unset it to use the default"); n && *n > 0)
+    t.count = static_cast<unsigned>(std::min<std::uint64_t>(*n, 256));
+  t.chaos_seed = number("YCXX_CHAOS_SEED", "driver.chaos_seed", "using the usual worker scheduling",
+                        "set YCXX_CHAOS_SEED to an unsigned decimal seed, or unset it to use the default scheduling");
   return t;
+}
+
+std::string render_worker_warnings(const Threads& t, const Request* request) {
+  std::string out;
+  if (t.warnings.empty()) return out;
+  bool plain = false;
+  bool colors = false;
+  if (request) {
+    if (auto options = parse_options(views(request->argv))) {
+      plain = options->plain_diagnostics;
+      colors = !request->json_diagnostics && options->color_diagnostics.value_or(request->color_diagnostics);
+    } else {
+      // An invalid invocation may have requested plain output before its options were rejected.
+      plain = true;
+    }
+  }
+  for (const auto& warning : t.warnings) pipeline::render_diagnostic(out, warning, "ycxx", false, plain, !plain && colors);
+  return out;
 }
 
 std::optional<std::string> first_input(std::span<const std::string> argv) {
@@ -795,11 +997,11 @@ std::expected<DependencyFile, std::string> make_dependencies(
 
 // The writers replace the leaf, including a symlink there. Resolve the parent as the
 // filesystem does so paths through directory aliases name the same destination.
-std::optional<std::filesystem::path> output_destination(const std::filesystem::path& path) {
+std::expected<std::filesystem::path, std::error_code> output_destination(const std::filesystem::path& path) {
   std::error_code ec;
   const auto parent = path.parent_path();
   auto directory = std::filesystem::canonical(parent.empty() ? std::filesystem::path(".") : parent, ec);
-  if (ec) return std::nullopt;
+  if (ec) return std::unexpected(ec);
   return directory / path.filename();
 }
 
@@ -813,62 +1015,106 @@ bool same_inode(const struct stat& a, const struct stat& b) {
   return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
+pipeline::Message publication_error(std::string text, std::string help = {}) {
+  return {.offset = std::nullopt, .text = std::move(text), .where = "ycxx",
+          .code = "driver.output_publication", .help = std::move(help)};
+}
+
+std::string with_io_reason(std::string text, int reason) {
+  if (reason != 0) text += ": " + std::generic_category().message(reason);
+  return text;
+}
+
 // Stage a complete rule beside its destination, using a unique temporary file for each writer.
-std::expected<std::filesystem::path, std::string> stage_dependencies(
+std::expected<std::filesystem::path, pipeline::Message> stage_dependencies(
     const DependencyFile& dep, const std::filesystem::path& path) {
   std::error_code ec;
   using std::filesystem::file_type;
   const auto type = std::filesystem::symlink_status(path, ec).type();
+  if (type == file_type::directory)
+    return std::unexpected(publication_error(std::format("cannot write dependency file '{}': it is a directory", dep.path),
+                                            "pass a file path to '-MF' to name the dependency file"));
   if (type != file_type::regular && type != file_type::symlink && type != file_type::not_found)
-    return std::unexpected(std::format("cannot write dependency file '{}'", dep.path));
+    return std::unexpected(publication_error(std::format("cannot write dependency file '{}': {}", dep.path,
+        ec ? ec.message() : "the destination must be a regular file or symbolic link")));
   auto staging = (path.parent_path() / ".ycxx-dep-XXXXXX").native();
   const int fd = ::mkstemp(staging.data());
-  if (fd < 0) return std::unexpected(std::format("cannot open dependency file '{}' for writing", dep.path));
+  if (fd < 0) {
+    const int reason = errno;
+    return std::unexpected(publication_error(with_io_reason(
+        std::format("cannot stage dependency file '{}'", dep.path), reason)));
+  }
+  int reason = 0;
   if (std::FILE* stream = ::fdopen(fd, "wb")) {
+    errno = 0;
     const auto written = std::fwrite(dep.rule.data(), 1, dep.rule.size(), stream);
-    if (std::fclose(stream) == 0 && written == dep.rule.size()) return std::filesystem::path(staging);
-  } else ::close(fd);
+    if (written != dep.rule.size()) reason = errno;
+    errno = 0;
+    const int closed = std::fclose(stream);
+    if (closed == 0 && written == dep.rule.size()) return std::filesystem::path(staging);
+    if (closed != 0 && reason == 0) reason = errno;
+  } else {
+    reason = errno;
+    ::close(fd);
+  }
   std::filesystem::remove(staging, ec);
-  return std::unexpected(std::format("cannot write dependency file '{}'", dep.path));
+  return std::unexpected(publication_error(with_io_reason(
+      std::format("cannot write the staged dependency file for '{}'", dep.path), reason)));
 }
 
 // Publish a complete regular object with the usual creation permissions. Devices and pipes
 // still use the ordinary writer and have no newly installed file to retire.
-std::expected<std::optional<struct stat>, std::string> write_paired_object(
+std::expected<std::optional<struct stat>, pipeline::Message> write_paired_object(
     const Output& output, const std::filesystem::path& path) {
   std::error_code ec;
   using std::filesystem::file_type;
   const auto type = std::filesystem::symlink_status(path, ec).type();
   if (type != file_type::regular && type != file_type::symlink && type != file_type::not_found) {
-    if (auto error = pipeline::write_file(path, output.bytes, output.executable)) return std::unexpected(*error);
+    if (auto error = pipeline::write_file(path, output.bytes, output.executable, output.path))
+      return std::unexpected(publication_error(std::move(*error)));
     return std::nullopt;
   }
 
   auto name = (path.parent_path() / ".ycxx-obj-XXXXXX").native();
-  if (!::mkdtemp(name.data())) return std::unexpected(std::format("cannot stage object file '{}'", output.path));
+  if (!::mkdtemp(name.data())) {
+    const int reason = errno;
+    return std::unexpected(publication_error(with_io_reason(
+        std::format("cannot stage object file '{}'", output.path), reason)));
+  }
   const std::filesystem::path directory(name);
   const auto staged = directory / "object";
-  const auto entry = pipeline::write_file(staged, output.bytes, output.executable) ? std::nullopt : output_entry(staged);
+  auto write_error = pipeline::write_file(staged, output.bytes, output.executable, output.path);
+  const auto entry = write_error ? std::nullopt : output_entry(staged);
   const bool ready = entry && S_ISREG(entry->st_mode);
   std::error_code install;
   if (ready) std::filesystem::rename(staged, path, install);
   if (!ready || install) std::filesystem::remove(staged, ec);
   std::filesystem::remove(directory, ec);
-  if (!ready) return std::unexpected(std::format("cannot stage object file '{}'", output.path));
-  if (install) return std::unexpected(std::format("cannot write '{}': {}", output.path, install.message()));
+  if (!ready) {
+    auto message = publication_error(std::format("cannot stage object file '{}'", output.path));
+    if (write_error) message.notes.push_back({std::move(*write_error)});
+    return std::unexpected(std::move(message));
+  }
+  if (install)
+    return std::unexpected(publication_error(std::format("cannot replace object file '{}': {}", output.path, install.message())));
   return entry;
 }
 
-std::optional<std::string> write_object_and_dependencies(const Output& output, const DependencyFile& dep) {
+std::optional<pipeline::Message> write_object_and_dependencies(const Output& output, const DependencyFile& dep) {
   const auto object_path = output_destination(output.path);
-  if (!object_path) return std::format("cannot open '{}' for writing", output.path);
+  if (!object_path) return publication_error(std::format("cannot open '{}' for writing: {}", output.path, object_path.error().message()));
   const auto dep_path = output_destination(dep.path);
-  if (!dep_path) return std::format("cannot open dependency file '{}' for writing", dep.path);
-  constexpr auto collision = "the dependency file and object output must be different paths";
-  if (*object_path == *dep_path) return collision;
+  if (!dep_path) return publication_error(std::format("cannot open dependency file '{}' for writing: {}", dep.path, dep_path.error().message()));
+  const auto collision = [&] {
+    auto message = publication_error("the dependency file and object output must be different paths",
+                                     "use '-MF' to name a dependency file separate from the object output");
+    message.notes.push_back({std::format("dependency file '{}' and object output '{}' name the same entry", dep.path, output.path)});
+    return message;
+  };
+  if (*object_path == *dep_path) return collision();
   // A single link proves two spellings name one existing entry. Distinct links can share an inode.
   if (const auto before = output_entry(*object_path); before && before->st_nlink == 1) {
-    if (const auto existing = output_entry(*dep_path); existing && same_inode(*before, *existing)) return collision;
+    if (const auto existing = output_entry(*dep_path); existing && same_inode(*before, *existing)) return collision();
   }
   auto staged = stage_dependencies(dep, *dep_path);
   if (!staged) return staged.error();
@@ -879,21 +1125,21 @@ std::optional<std::string> write_object_and_dependencies(const Output& output, c
     std::filesystem::remove(*staged, ec);
     return published.error();
   }
-  std::string error;
+  pipeline::Message error;
   const auto existing = output_entry(*dep_path);
   if (*published && existing && same_inode(**published, *existing)) {
     // The second spelling can resolve to the fresh object on a case-insensitive filesystem.
-    error = collision;
+    error = collision();
   } else {
     std::filesystem::rename(*staged, *dep_path, ec);
     if (!ec) return std::nullopt;
-    error = std::format("cannot write dependency file '{}': {}", dep.path, ec.message());
+    error = publication_error(std::format("cannot replace dependency file '{}': {}", dep.path, ec.message()));
   }
   // A fresh object with an old depfile could make the next build miss required work.
   const auto current = output_entry(*object_path);
   if (*published && current && same_inode(**published, *current)) {
     std::filesystem::remove(*object_path, ec);
-    if (ec) error += std::format(" (cannot remove newly written object '{}': {})", output.path, ec.message());
+    if (ec) error.notes.push_back({std::format("cannot remove newly written object '{}': {}", output.path, ec.message())});
   }
   std::filesystem::remove(*staged, ec);
   return error;
@@ -1005,10 +1251,13 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   stopped = false;
   auto opts = parse_options(views(r.argv));
   if (!opts) {
-    fail(d, opts.error());
+    const auto& problem = opts.error();
+    fail_invocation(d, problem, r.color_diagnostics, r.json_diagnostics);
+    trace_driver_failure(session, tracer, "Invocation", "ycxx cxx options", problem.message);
     return d;
   }
   if (opts->query != Options::Query::none) return answer_query(*opts);
+  if (r.json_diagnostics) opts->color_diagnostics = false;
   pp::Config config = preprocessing_config(std::move(opts->pp), r);
   config.view = units.view;
   pp::Session& ps = pp::configure(config, host);
@@ -1051,7 +1300,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     key.units.push_back(session.unit({s, r.cwd, config, object_name(s).native()}));
   std::filesystem::path out = opts->output.value_or("a.out");
   // An unusable link input is reported after the units' diagnostics, and only when they compiled.
-  std::optional<std::string> bad_input;
+  std::optional<pipeline::Message> bad_input;
   if (key.until == pipeline::Until::link) {
     std::vector<obj::object> objects;
     std::vector<obj::archive::input> archives;
@@ -1071,11 +1320,11 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         const auto& path = opts->objects[index];
         auto file = read_archive(path, in_cwd(r, path), false);
         if (!file) {
-          bad_input = std::format("cannot read '{}'", path);
+          bad_input = unreadable_link_input("object file", path, file.error());
           break;
         }
         if (link::elf::hosted::classify(file->bytes()) != link::elf::hosted::input_kind::object) {
-          bad_input = std::format("'{}': expected an ELF relocatable object", path);
+          bad_input = link_input_problem(std::format("'{}': expected an ELF relocatable object", path));
           break;
         }
         hosted->operands.push_back({false, hosted->files.size()});
@@ -1089,7 +1338,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
           config.target == &ast::aarch64_linux
               ? pipeline::aarch64_linux_runtime(pp::detail::executable_path().value_or(""), sysroot)
               : std::expected<pipeline::LinuxRuntime, std::string>(pipeline::linux_runtime());
-      if (!found) bad_input = found.error();
+      if (!found) bad_input = link_input_problem(std::move(found.error()));
       const pipeline::LinuxRuntime runtime = found.value_or(pipeline::LinuxRuntime{});
       hosted->options.interpreter = runtime.interpreter;
       if (!opts->nostdlibxx) {
@@ -1098,21 +1347,23 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       }
       namespace hl = link::elf::hosted;
       // A linker script (glibc's libc.so and libm.so) stands for the inputs it lists.
-      const auto add = [&](this const auto& self, const std::string& path, bool configured, bool as_needed,
-                           int depth) -> bool {
+      const auto add = [&](this const auto& self, const std::string& path, std::string_view kind,
+                           bool configured, bool as_needed, int depth) -> bool {
         auto file = read_archive(path, in_cwd(r, path), configured);
         if (!file) {
-          bad_input = std::format("cannot read '{}'", path);
+          bad_input = unreadable_link_input(kind, path, file.error(),
+              configured ? "check the toolchain installation and the selected sysroot" : "");
           return false;
         }
-        if (const auto kind = hl::classify(file->bytes())) {
+        if (const auto input_kind = hl::classify(file->bytes())) {
           hosted->operands.push_back({false, hosted->files.size()});
-          hosted->files.push_back({*kind, std::move(*file), as_needed});
+          hosted->files.push_back({*input_kind, std::move(*file), as_needed});
           return true;
         }
         auto listed = hl::read_script(file->bytes());
         if (!listed || depth > 4) {
-          bad_input = std::format("{}: {}", path, listed ? "linker scripts nest too deeply" : listed.error());
+          bad_input = link_input_problem(
+              std::format("{}: {}", path, listed ? "linker scripts nest too deeply" : listed.error()));
           return false;
         }
         // A script under the sysroot names the sysroot's files by their paths on the target.
@@ -1120,22 +1371,33 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
           std::string listed_path = item.path;
           if (!sysroot.empty() && path.starts_with(sysroot) && !listed_path.starts_with(sysroot))
             listed_path = (std::filesystem::path(sysroot) / std::filesystem::path(listed_path).relative_path()).native();
-          if (!self(listed_path, configured, as_needed || item.as_needed, depth + 1)) return false;
+          if (!self(listed_path, "linker script input", configured, as_needed || item.as_needed, depth + 1))
+            return false;
         }
         return true;
       };
       bool ok = !bad_input;
-      for (const auto& path : runtime.startup) ok = ok && add(path, true, false, 0);
+      for (const auto& path : runtime.startup) ok = ok && add(path, "runtime input", true, false, 0);
       for (const auto [kind, index] : opts->operands) {
         if (!ok) break;
         if (kind == Kind::source) hosted->operands.push_back({true, index});
-        else ok = add(kind == Kind::object ? opts->objects[index] : opts->archives[index], false, false, 0);
+        else if (kind == Kind::object) ok = add(opts->objects[index], "object file", false, false, 0);
+        else ok = add(opts->archives[index], "archive", false, false, 0);
       }
-      for (const auto& path : opts->libraries) ok = ok && add(path, false, false, 0);
+      for (const auto& path : opts->libraries) ok = ok && add(path, "linker input", false, false, 0);
+      if (ok && config.openmp) {
+        auto path = pipeline::openmp_runtime_archive(pp::detail::executable_path().value_or(""));
+        if (path.empty()) {
+          bad_input = link_input_problem("this build of ycxx has no OpenMP runtime archive");
+          ok = false;
+        } else {
+          ok = add(path, "OpenMP runtime archive", true, false, 0);
+        }
+      }
       if (!opts->nostdlibxx)
-        for (const auto& path : runtime.cxx) ok = ok && add(path, true, false, 0);
-      for (const auto& path : runtime.system) ok = ok && add(path, true, false, 0);
-      for (const auto& path : runtime.finish) ok = ok && add(path, true, false, 0);
+        for (const auto& path : runtime.cxx) ok = ok && add(path, "C++ runtime input", true, false, 0);
+      for (const auto& path : runtime.system) ok = ok && add(path, "system runtime input", true, false, 0);
+      for (const auto& path : runtime.finish) ok = ok && add(path, "runtime input", true, false, 0);
     }
     for (const auto [kind, index] : opts->operands) {
       if (hosted) break;
@@ -1147,9 +1409,9 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         auto archive = read_archive(path, in_cwd(r, path), configured_runtime);
         if (!archive) {
           bad_input = configured_runtime
-                          ? std::format("cannot read libycxx's runtime '{}': rebuild ycxx, or link without it "
-                                        "using '-nostdlib++'", path)
-                          : std::format("cannot read '{}'", path);
+                          ? unreadable_link_input("libycxx's runtime archive", path, archive.error(),
+                              "rebuild ycxx, or link without libycxx using '-nostdlib++'")
+                          : unreadable_link_input("archive", path, archive.error());
           break;
         }
         archives.push_back(std::move(*archive));
@@ -1157,13 +1419,13 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       }
       auto text = read_disk(in_cwd(r, path));
       if (!text) {
-        bad_input = std::format("cannot read '{}'", path);
+        bad_input = unreadable_link_input("object file", path, text.error());
         break;
       }
       const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(text->data()), text->size());
       auto o = linux_target ? obj::elf::read_object(bytes, path) : obj::macho::read_object(bytes, path);
       if (!o) {
-        bad_input = o.error();
+        bad_input = link_input_problem(std::move(o.error()));
         break;
       }
       objects.push_back(std::move(*o));
@@ -1174,13 +1436,13 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       for (const std::string& path : opts->libraries) {
         auto text = read_disk(in_cwd(r, path));
         if (!text) {
-          bad_input = std::format("cannot read '{}'", path);
+          bad_input = unreadable_link_input("shared object", path, text.error());
           break;
         }
         const std::span bytes(reinterpret_cast<const std::uint8_t*>(text->data()), text->size());
         auto library = link::elf::read_shared_object(bytes, path);
         if (!library) {
-          bad_input = library.error();
+          bad_input = link_input_problem(std::move(library.error()));
           break;
         }
         dynamic->libraries.push_back(std::move(*library));
@@ -1191,13 +1453,13 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       for (const std::string& path : opts->dylibs) {
         auto text = read_disk(in_cwd(r, path));
         if (!text) {
-          bad_input = std::format("cannot read '{}'", path);
+          bad_input = unreadable_link_input("dynamic library", path, text.error());
           break;
         }
         const std::span bytes(reinterpret_cast<const std::uint8_t*>(text->data()), text->size());
         auto library = link::read_dylib(bytes, path);
         if (!library) {
-          bad_input = std::move(library.error());
+          bad_input = link_input_problem(std::move(library.error()));
           break;
         }
         darwin_dylibs.push_back({path, std::move(*library), fingerprint128(bytes)});
@@ -1274,12 +1536,18 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     return d;
   }
   if (bad_input) {
-    fail(d, *bad_input);
+    auto output = ycxx::diagnostics::display_diagnostic_text(out.native());
+    bad_input->notes.push_back({std::format("this invocation links to '{}'", output)});
+    Renderer(d.err, "ycxx", *opts, r.color_diagnostics, diagnostics).diagnostic(*bad_input);
+    trace_driver_failure(session, tracer, "LinkInputs", std::move(output), *bad_input);
+    d.exit_status = 1;
     return d;
   }
   const pipeline::Linked& image = *built->linked;
-  if (!image.errors.empty()) {
-    for (const std::string& e : image.errors) std::format_to(std::back_inserter(d.err), "ycxx: error: {}\n", e);
+  if (!image.errors.empty() || !image.diagnostics.empty()) {
+    Renderer render(d.err, "ycxx", *opts, r.color_diagnostics, diagnostics);
+    for (const std::string& e : image.errors) render.file_level(e);
+    for (const pipeline::Message& m : image.diagnostics) render.diagnostic(m);
     d.exit_status = 1;
     return d;
   }
@@ -1300,16 +1568,36 @@ std::optional<pipeline::FileOffset> definition(const Request& r, pp::Host& host,
   return found ? *found : std::nullopt;
 }
 
-void write_outputs(Done& d) {
+std::optional<PublicationFailure> write_outputs(Done& d, const Request& r) {
+  if (d.outputs.empty()) return std::nullopt;
+  const bool traced = r.trace != Trace::off;
+  const auto started = traced ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  std::vector<pipeline::Message> failures;
   for (const Output& o : d.outputs) {
-    auto err = o.dependency_file ? write_object_and_dependencies(o, *o.dependency_file)
-                                 : pipeline::write_file(o.path, o.bytes, o.executable);
-    if (err) fail(d, *err);
+    if (o.dependency_file) {
+      if (auto error = write_object_and_dependencies(o, *o.dependency_file)) failures.push_back(std::move(*error));
+    } else if (auto error = pipeline::write_file(o.path, o.bytes, o.executable)) {
+      failures.push_back(publication_error(std::move(*error)));
+    }
   }
+  if (failures.empty()) return std::nullopt;
+  const auto duration = traced ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now() - started).count()) : 0;
+
+  d.exit_status = 1;
+  const auto options = parse_options(views(r.argv));
+  const bool plain = options && options->plain_diagnostics;
+  const bool colors = !r.json_diagnostics && !plain &&
+      (options ? options->color_diagnostics.value_or(r.color_diagnostics) : r.color_diagnostics);
+  PublicationFailure publication{{}, duration};
+  for (const auto& failure : failures) {
+    pipeline::render_diagnostic(d.err, failure, "ycxx", true, plain, colors);
+    if (traced) failure.append_trace_error(publication.errors, nullptr);
+  }
+  return traced ? std::optional(std::move(publication)) : std::nullopt;
 }
 
-int finish(Done& d) {
-  write_outputs(d);
+int finish(const Done& d) {
   std::cout << d.out << std::flush;
   std::cerr << d.err << std::flush;
   return d.exit_status;

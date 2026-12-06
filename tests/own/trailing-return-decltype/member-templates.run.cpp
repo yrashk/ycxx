@@ -1,3 +1,5 @@
+// CHECKS: w-g l-result p b-sum b-f
+#include "../coverage-checks.h"
 // #1893 [dcl.type.decltype], [temp.deduct.general]/7, [temp.mem]
 // A member function template's trailing return type names a dependent call or operator. Each
 // specialization reads it again in its class, with the class's template arguments when the class
@@ -54,15 +56,24 @@ template <class K> template <class A> auto Box<K>::later(A a) -> decltype(h(a) +
 static_assert(same<decltype(Box<double>{}.sum(1)), double>);
 static_assert(same<decltype(Box<char>{}.sum("a")), long>);
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   W w;
-  if (w.g("ab") != 2 || w.g(1) != 2 || W::s("x") != 3 || w.later(4) != 5) return 1;
+  checks.fail_if("w-g", (w.g("ab") != 2 || w.g(1) != 2 || W::s("x") != 3 || w.later(4) != 5) ? true : false);
   Less l;
   Ref<Less> r{l};
-  if (!l(1, 2) || l(2.5, 1) || !r(1, 2) || r(3, 2)) return 2;
-  if (P{}.f(X{4}) != 1 || P{}.f(3) != 2) return 3;
+  checks.fail_if("l-result", (!l(1, 2) || l(2.5, 1) || !r(1, 2) || r(3, 2)) ? true : false);
+  checks.fail_if("p", (P{}.f(X{4}) != 1 || P{}.f(3) != 2) ? true : false);
   Box<int> b{5};
-  if (b.sum(1) != 7 || b.braced(2) != 8 || b.converted(3) != 9 || b.later(6) != 2) return 4;
-  if (b.f(X{1}) != 1 || b.f(3) != 2 || b.plain(3) != 4) return 5;
+  checks.fail_if("b-sum", (b.sum(1) != 7 || b.braced(2) != 8 || b.converted(3) != 9 || b.later(6) != 2) ? true : false);
+  checks.fail_if("b-f", (b.f(X{1}) != 1 || b.f(3) != 2 || b.plain(3) != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

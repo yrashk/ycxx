@@ -1,3 +1,5 @@
+// CHECKS: decltype-f decltype-k pick-nonnull peer-check
+#include "../coverage-checks.h"
 // #2392: an explicit type conversion `T(args…)` or `T{args…}` ([expr.type.conv]) as an operand
 // or `static_cast<T>(e)` ([expr.static.cast]) as an operand of a value-dependent template
 // argument. `<span>` requires `bool_constant<_Tp() == _Tp::value>` and
@@ -42,18 +44,28 @@ template <class T> int pick(ic<T(7)>*, int) { return 1; }
 template <class T> int pick(void*, long) { return 2; }
 
 int peer_check();
-int main() {
-  if (decltype(f(W{}))::value != 1 || decltype(g(1))::value != 5 || decltype(h(1))::value != 2) return 1;
-  if (decltype(k(A{}))::value != 3 || decltype(m(A{}))::value != 3 ||
-      decltype(n(A{}))::value != 6)
-    return 2;
-  if (pick<int>(nullptr, 0) != 1 || pick<N>(nullptr, 0) != 2) return 3;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("decltype-f", (decltype(f(W{}))::value != 1 || decltype(g(1))::value != 5 || decltype(h(1))::value != 2) ? true : false);
+  checks.fail_if("decltype-k", (decltype(k(A{}))::value != 3 || decltype(m(A{}))::value != 3 ||
+      decltype(n(A{}))::value != 6) ? true : false);
+  checks.fail_if("pick-nonnull", (pick<int>(nullptr, 0) != 1 || pick<N>(nullptr, 0) != 2) ? true : false);
   f(W{});
   g(1);
   h(1);
   k(A{});
   m(A{});
   n(A{});
-  return peer_check();
+  const int final_status = peer_check();
+  checks.check("peer-check", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
 // EXIT: 0

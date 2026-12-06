@@ -1,3 +1,8 @@
+// CHECKS: unnamed-member-declarators nested-unnamed-struct nested-unnamed-union
+// CHECKS: encapsulated-member unnamed-derived-member nested-base-members bit-fields
+// CHECKS: const-qualifier-placement mutable-member aligned-member constexpr-method
+// CHECKS: member-template static-lambda-factory consteval-method
+#include "../../coverage-checks.h"
 // Named data members with unnamed nested struct/class/union types: multi-declarators,
 // deeper nesting, member functions, access control, inheritance, bit-fields, qualifiers, and alignment.
 
@@ -123,11 +128,21 @@ int main() {
   const Complex& cr = c;
   cr.mut.n = 8;
 
-  int total = c.ptr->a + c.second.a + c.arr[0].a + c.arr[1].a + c.deep.inner.z + c.deep.overlay.as_short +
-              c.encap.get() + decltype(c.encap)::tag() + c.derived.base_val + c.derived.extra +
-              c.nested_derived.inner_base + c.nested_derived.sub + int(c.bits.lo) + int(c.bits.hi) +
-              cr.ro_before.k + cr.ro_after.k + cr.mut.n + c.aligned.v + c.methods.get() +
-              c.methods.id(4) + decltype(c.methods)::make_id()(5) + decltype(c.methods)::seven();
-  // 148 + 1 + 2 + 6 + 4 + 5 + 7 = 173
-  return total == 173 ? 0 : 1;
+  ycxx_test::Checks<14> checks;
+  checks.check("unnamed-member-declarators", c.ptr->a == 10 && c.second.a == 20 && c.arr[0].a == 3 && c.arr[1].a == 4);
+  checks.check("nested-unnamed-struct", c.deep.inner.z == 5);
+  checks.check("nested-unnamed-union", c.deep.overlay.as_short == 6);
+  checks.check("encapsulated-member", c.encap.get() == 19 && decltype(c.encap)::tag() == 8);
+  checks.check("unnamed-derived-member", c.derived.base_val == 2 && c.derived.extra == 9);
+  checks.check("nested-base-members", c.nested_derived.inner_base == 1 && c.nested_derived.sub == 2);
+  checks.check("bit-fields", int(c.bits.lo) == 3 && int(c.bits.hi) == 10);
+  checks.check("const-qualifier-placement", cr.ro_before.k == 11 && cr.ro_after.k == 13);
+  checks.check("mutable-member", cr.mut.n == 8);
+  checks.check("aligned-member", c.aligned.v == 17);
+  checks.check("constexpr-method", c.methods.get() == 6);
+  checks.check("member-template", c.methods.id(4) == 4);
+  checks.check("static-lambda-factory", decltype(c.methods)::make_id()(5) == 5);
+  checks.check("consteval-method", decltype(c.methods)::seven() == 7);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }

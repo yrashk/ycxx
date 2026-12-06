@@ -179,11 +179,15 @@ enum class Tk : u8 {
   kw___restrict__,
   // The GNU 128-bit integer type specifier (docs/EXTENSIONS.md, #1172).
   kw___int128,
+  // The GNU spellings of the extended binary32 and binary64 types (docs/EXTENSIONS.md).
+  kw__Float32,
+  kw__Float64,
   // GNU `__typeof(e)` and `__typeof(type-id)`, also spelled `__typeof__` (docs/EXTENSIONS.md, #2117).
   kw___typeof,
   // GNU declaration marker (docs/EXTENSIONS.md, #791). Keep it the last keyword.
   kw___extension__,
   embed,  // a phase-4 resource, unpacked when materializing parser tokens
+  omp_directive,  // a phase-6 marker carrying one expanded OpenMP directive
 };
 
 // Token flags. `line_start` and `space_before` describe whitespace and are not part of an item's
@@ -203,6 +207,7 @@ inline constexpr u8 whitespace = line_start | space_before;
 // - for `identifier` (and pp-only `header_name`), the index of its spelling in the region's names;
 // - for literals and `pp_number`, the index of its entry in the region's literals;
 // - for phase-4-only `embed`, the session's interned resource bytes;
+// - for `omp_directive`, the index in the parser region's OpenMP directive table;
 // - 0 otherwise.
 struct Tok {
   Tk kind = Tk::eof;

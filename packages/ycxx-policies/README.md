@@ -26,6 +26,24 @@ To vendor the source, copy this directory into your project and use
 `add_subdirectory(vendor/ycxx-policies)`. Link the same interface target. A non-CMake build can
 add this directory's `include` path to the compiler's include search path.
 
+## Explain runtime guard failures
+
+Hosted applications can link `YCXXPolicies::hosted_diagnostics` in place of
+`YCXXPolicies::policies`. The hosted target reports the reason for a guard violation to stderr
+before the guard terminates the program. With direct compiler invocation, add
+`-DYCXX_POLICIES_HOSTED_DIAGNOSTICS=1` and link the C runtime. On POSIX toolchains that need
+separate thread flags, also add `-pthread`. Use the same setting across all translation units and
+dependencies in an executable that include these headers. The default
+`YCXXPolicies::policies` target keeps the trap-only path usable in bare executables.
+
+For example, calling `spend()` twice on a `budget<Send, 1>` reports the limit and what to change.
+
+```text
+ycxx policies: error: effect budget exhausted before the next use
+note: this budget allows at most 1 use
+help: reduce the number of calls that spend this budget, or raise the limit if the contract permits it
+```
+
 ## Compile out runtime guards
 
 Runtime guards are enabled by default. Configure an installed or vendored CMake
@@ -210,8 +228,9 @@ can select the owner for a field or an array element in a checked native build.
 
 Include `<ycxx/ownership/variant.hpp>` for a local choice between two owner types.
 Construct `ownership::variant<Receipt, Permit>` with `ownership::first_t{}` and a receipt
-or with `ownership::second_t{}` and a permit. Each alternative needs a nonthrowing
-move and destruction when it is selected.
+or with `ownership::second_t{}` and a permit. The selected alternative must be constructible
+from the supplied rvalue and destructible without throwing. The constructor's assertion names
+the alternative when this obligation fails.
 
 Use `holds_first()` or `holds_second()` to identify the active alternative. The
 corresponding accessor borrows it by const reference. End the borrow before taking
@@ -259,6 +278,9 @@ resource is live. Instances of the same issuer type share the scope identifier s
 Use `grants<Granted, Required>` to constrain an adapter's interface. Call
 `authority.template require<Required>(scope)` before accessing the resource. That operation
 requires the rights at compile time and checks the scope and the token's live state at runtime.
+Request at least one right. When the compiler marks the `missing_requested_rights` comparison
+as false, `Required & ~Granted` identifies the requested bits the token does not grant. Use a
+token with all the required rights, or request fewer rights if the operation permits it.
 
 ```cpp
 #include <ycxx/capabilities.hpp>
@@ -370,6 +392,8 @@ Pass the same budget by reference to every mediated adapter that should share it
 The adapter calls `spend()` for each use. Exhausting the budget traps on the next attempted
 spend. Declare the limit in the budget's type, for example
 `ycxx::effects::budget<ReadSettings, 3>`. The counter cannot be copied or moved.
+The runtime maximum must be greater than zero. Omit an effect from the static contract
+to say that the function may never use it.
 The adapter still needs a capability for the resource it accesses.
 
 ## Static usage grades

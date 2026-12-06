@@ -1,3 +1,5 @@
+// CHECKS: r-in p-value
+#include "../coverage-checks.h"
 // #340 item 3: the conversion function templates of libycxx's ranges result types
 // ([algorithms.results]) and of `basic_const_iterator` ([const.iterators.iterator]): constrained
 // by concepts, ref-qualified, and used in a return statement and in copy-initialization.
@@ -19,7 +21,9 @@ template <class It> struct CI {
   template <class C> requires ptr<C> && requires(It i) { C(i); } constexpr operator C() && { return static_cast<It&&>(cur); }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   auto r = f();
   in_fun_result<int, int> x{3, 4};
   in_fun_result<long, int> y = x;
@@ -27,5 +31,14 @@ int main() {
   CI<int*> c{&v};
   const int* p = c;
   const int* q = CI<int*>{&v};
-  return r.in + r.fun + y.in + y.fun == 10 && *p + *q == 8 ? 0 : 1;
+  checks.check("r-in", bool(r.in + r.fun + y.in + y.fun == 10));
+  checks.check("p-value", bool(*p + *q == 8));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

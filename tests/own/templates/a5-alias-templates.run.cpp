@@ -1,3 +1,5 @@
+// CHECKS: deref a-value
+#include "../coverage-checks.h"
 // ζ a5 (#88): alias templates at namespace scope and in a namespace: their uses are the types
 // they stand for with the arguments substituted, as variables' and parameters' types; a pack
 // argument; deduction through an alias of a deducible type and none through `typename X<T>::type`
@@ -12,12 +14,23 @@ template<class... Ts> using L = List<Ts..., char>;
 template<class T> T get(Rm_t<T> x) { return x; }
 template<class T> int deref(Ptr<T> p) { return *p; }
 namespace n { template<class T> using Id = T; }
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Rm_t<int&> a = 1;
   Ptr<int> p = &a;
   L<int, long> l;
   L<> l0;
   n::Id<int> b = 2;
-  if (deref(p) != 1 || l.size() != 3 || l0.size() != 1 || get<int>(5) != 5) return 1;
-  return a + b == 3 ? 0 : 2;
+  checks.fail_if("deref", (deref(p) != 1 || l.size() != 3 || l0.size() != 1 || get<int>(5) != 5) ? true : false);
+  const int final_status = a + b == 3 ? 0 : 2;
+  checks.check("a-value", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

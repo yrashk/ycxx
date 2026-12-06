@@ -80,6 +80,11 @@ are not done yet.
 
 ## Unions
 
+In spec mode, default initialization of a named union with no variant default member
+initializer does not call a variant constructor. A variant with an unusable constructor
+can be left inactive. This also works when the named union is a class member.
+[#2285](https://github.com/yrashk/ycxx/issues/2285)
+
 On macOS, ordinary named unions with a written destructor can hold nontrivially destructible
 members. A member with a nontrivial copy constructor or assignment deletes the union's own copy
 operations, as in GCC and Clang. An explicit union constructor
@@ -104,6 +109,11 @@ default constructor or destructor of the union and of a class that does not writ
 variant with a nontrivial copy constructor or assignment deletes those of the union and of such
 a class in the same way, so a class that needs copies writes them and copies the active member.
 [#2135](https://github.com/yrashk/ycxx/issues/2135) · [#2146](https://github.com/yrashk/ycxx/issues/2146)
+
+An anonymous union in a block introduces its member names in that block. A namespace-scope
+anonymous union likewise introduces its names in the namespace, where qualified lookup can find
+them. The names share the same storage. Write `static union` in namespaces with external linkage.
+GCC mode also requires `static` in unnamed namespaces. [#1755](https://github.com/yrashk/ycxx/issues/1755)
 
 ## Bit-fields and alignment
 
@@ -379,6 +389,9 @@ fixed underlying types and definitions inside `extern "C"` blocks.
   qualifier. [#731](https://github.com/yrashk/ycxx/issues/731)
 - Qualified elaborated specifiers such as `enum Box::State` find the enum despite a same-name
   enumerator. [#761](https://github.com/yrashk/ycxx/issues/761)
+- In an ordinary function body, an unnamed enum can read enclosing constants and earlier
+  enumerators. The completed enumerators are visible through the end of the declaring block.
+  [#1442](https://github.com/yrashk/ycxx/issues/1442)
 
 Initializers in a nested enumeration can use preceding enclosing class members by unqualified
 name. Earlier enumerators take precedence over enclosing class names within their enumeration.
@@ -445,6 +458,15 @@ On macOS, a class, class template or partial specialization can bring a base's m
 into its own overload set with a using-declaration, including from a dependent base
 (`template<class Fn> struct D : Fn { using Fn::operator(); };`). Its own functions with the same
 parameters hide the base's. [#1150](https://github.com/yrashk/ycxx/issues/1150)
+A using-declarator can be a pack expansion, naming the member of every base in a pack
+(`template<class... Fs> struct O : Fs... { using Fs::operator()...; };`).
+[#2587](https://github.com/yrashk/ycxx/issues/2587)
+A using-declaration can inherit a non-virtual direct base's constructors (`using B::B;`), also
+through a member alias (`using base = B<T>; using base::base;`), and constructor templates are
+inherited too. A derived constructor with the same parameters hides an inherited one.
+Constructors of virtual bases and C-variadic constructors can't be inherited yet, and a by-value
+class argument is moved once more than it should be.
+[#308](https://github.com/yrashk/ycxx/issues/308) · [#2690](https://github.com/yrashk/ycxx/issues/2690)
 A using-declaration also names a base's member types (`using typename base::size_type;`), data
 members, static data members and enumerators, with the using-declaration's access.
 [#1425](https://github.com/yrashk/ycxx/issues/1425)
@@ -488,6 +510,13 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
   ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
 
 [#310](https://github.com/yrashk/ycxx/issues/310) · [#1780](https://github.com/yrashk/ycxx/issues/1780)
+
+## Dynamic casts to base classes
+
+`dynamic_cast` to an accessible, unambiguous nonvirtual base adjusts a pointer or
+reference to that subobject. A null pointer stays null. Reference casts preserve the
+requested qualifiers and lvalue or xvalue category.
+[#2296](https://github.com/yrashk/ycxx/issues/2296)
 
 ## Virtual functions
 
@@ -589,8 +618,8 @@ It can be:
 
 Its members use the block's types and constants, and the function's access. They can read
 enclosing scalar constants and scalar members of supported record constants in non-odr-uses.
-Each specialization of a templated function has its own local class. Block-scope enumerations and
-local classes with virtual functions are not supported yet.
+Each specialization of a templated function has its own local class. Named and scoped local enums,
+local enums in templated function bodies, and local classes with virtual functions remain open.
 [#117](https://github.com/yrashk/ycxx/issues/117) · [#1447](https://github.com/yrashk/ycxx/issues/1447) ·
 [#1442](https://github.com/yrashk/ycxx/issues/1442) ·
 [#1155](https://github.com/yrashk/ycxx/issues/1155)

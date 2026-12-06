@@ -1,3 +1,5 @@
+// CHECKS: r-size r-contains r-overlaps m-size m-hi total cp-size
+#include "../coverage-checks.h"
 // δ s2 (#86): const member functions called on const and non-const objects and through
 // pointers to const; a non-const member function that calls a const one
 // ([class.mfct.non.static], [class.this], [dcl.type.cv]).
@@ -20,19 +22,28 @@ int total(const Range* rs, int n) {
   return t;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<7>;
+
+static int exercise(Coverage& checks) {
   const Range r = {2, 7};
-  if (r.size() != 5) return 1;
-  if (!r.contains(6) || r.contains(7)) return 2;
+  checks.fail_if("r-size", (r.size() != 5) ? true : false);
+  checks.fail_if("r-contains", (!r.contains(6) || r.contains(7)) ? true : false);
   Range m = {6, 9};
-  if (!r.overlaps(&m) || !m.overlaps(&r)) return 3;
+  checks.fail_if("r-overlaps", (!r.overlaps(&m) || !m.overlaps(&r)) ? true : false);
   m.grow(-4);
-  if (m.size() != 3) return 4;
+  checks.fail_if("m-size", (m.size() != 3) ? true : false);
   m.grow(2);
-  if (m.hi != 11) return 5;
+  checks.fail_if("m-hi", (m.hi != 11) ? true : false);
   Range rs[3] = {{0, 1}, {0, 2}, {5, 10}};
-  if (total(rs, 3) != 8) return 6;
+  checks.fail_if("total", (total(rs, 3) != 8) ? true : false);
   const Range* cp = &m;
-  if (cp->size() != 5) return 7;
+  checks.fail_if("cp-size", (cp->size() != 5) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -27,6 +27,11 @@ outermost call visible. [#2197](https://github.com/yrashk/ycxx/issues/2197)
 
 ### Lookup, `if constexpr` and native calls
 
+A call can deduce a boolean template parameter from an ordinary function pointer's
+`noexcept(B)` specification. A throwing pointer supplies `false` and a non-throwing
+pointer supplies `true`. Deductions from the exception specification and the other
+parts of the argument type must agree. [#2348](https://github.com/yrashk/ycxx/issues/2348)
+
 On macOS, templates support `if constexpr`, deferred template static assertion failures, and
 two-phase lookup, with Itanium names identical to Clang's. Also on macOS:
 
@@ -103,7 +108,19 @@ empty one, so `std::println("text")` works.
 [#2509](https://github.com/yrashk/ycxx/issues/2509) [#2513](https://github.com/yrashk/ycxx/issues/2513)
 [#2518](https://github.com/yrashk/ycxx/issues/2518)
 
+For a parameter declared as `template<class T, T N>`, a typed constant argument can deduce both
+`T` and `N`. An array bound supplies `std::size_t` for `T` when deduction from the other
+arguments leaves it unspecified. [#1407](https://github.com/yrashk/ycxx/issues/1407)
+
 ## Template arguments
+
+Call a generic lambda with explicit template arguments using `f.operator()<3>()` or
+`f.template operator()<3>()`. An explicit empty `<>` excludes non-template overloads.
+[#347](https://github.com/yrashk/ycxx/issues/347)
+
+For `auto f = []<class T, int N = sizeof(T)> { return N; };`, `f.operator()<char>()` uses
+`sizeof(char)` as the default for `N`. Defaults can also refer to a constant member of `T`.
+[#2438](https://github.com/yrashk/ycxx/issues/2438)
 
 ### `auto` non-type parameters
 
@@ -190,9 +207,16 @@ On macOS, programs can use these dependent forms in template arguments:
 - A pack index that depends on another template parameter in a member alias of a class template
   or of a partial specialization, as in `U...[pos_v<T> - 1]`.
   [#2100](https://github.com/yrashk/ycxx/issues/2100)
+- A pack index that is another value-dependent expression in a function template's signature, as
+  in a return type `pair<Ts...[J::value], J>`, a default template argument
+  `enable_if_t<is_constructible_v<Ts...[J::value], U>>` or `noexcept(...)` over it.
+  [#297](https://github.com/yrashk/ycxx/issues/297)
 - Unqualified static members of the current instantiation, as in
   `constant_wrapper<(value = R::value)>` and a data member of type
   `__subrange_size<size_type, _StoreSize>`. [#1775](https://github.com/yrashk/ycxx/issues/1775)
+- Calls of static member functions of the current instantiation in a member's declaration, as
+  `<mdspan>` writes `span<_OtherIndexType, rank()>`; each specialization's member has the
+  call's value. [#2647](https://github.com/yrashk/ycxx/issues/2647)
 - Dependent non-type template arguments from parameterless namespace `consteval` function
   templates with explicit type arguments, including fixed namespace-qualified calls. An
   unqualified call to a single ordinary external `consteval` function can also use direct
@@ -201,7 +225,9 @@ On macOS, programs can use these dependent forms in template arguments:
   negation of a qualified dependent `bool` variable template-id in a `bool` template argument or
   default. [#209](https://github.com/yrashk/ycxx/issues/209)
 - A class template's members can negate a variable template-id over a `decltype` type, as in
-  `cache<!is_ref_v<decltype(*declval<V&>())>, T>`. [#2646](https://github.com/yrashk/ycxx/issues/2646)
+  `cache<!is_ref_v<decltype(*declval<V&>())>, T>`, or use a concept-id over one, as in
+  `cache<reference<Inner>, T>`. [#2646](https://github.com/yrashk/ycxx/issues/2646)
+  [#2653](https://github.com/yrashk/ycxx/issues/2653)
 - A non-type parameter whose type depends on earlier parameters takes a default that does not:
   `T N = 0`, `enable_if_t<C<T>, int> = 0` and `enable_if_t<C<T>, int>* = nullptr`. The default is
   converted to the substituted type, and a type that cannot be formed removes the candidate.
@@ -271,7 +297,10 @@ template, hidden friends and friend function templates included. Its specializat
 mangled as GCC and Clang do (`N1O1MIiEE`, `N1OIiE1MIcEE`). A class that is not a template can
 also declare one and define it outside, in a namespace that encloses the class
 (`struct L { template<class E> class mapping; }; template<class E> class L::mapping { … };`).
-Not yet: one of a class template defined outside it, and partial and explicit specializations.
+A class template can too, after both heads (`template<int P> template<class E> class
+L<P>::mapping { … };`), and the member template's members can be defined outside both classes
+after both heads (`template<int P> template<class E> int L<P>::mapping<E>::get() const`), or after
+three for a member template. Not yet: partial and explicit specializations.
 [#340](https://github.com/yrashk/ycxx/issues/340)
 
 ### Static data members defined outside the class

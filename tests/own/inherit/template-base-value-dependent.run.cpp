@@ -1,3 +1,5 @@
+// CHECKS: same not twice through-base b-value conj-yes conj-yes-2 disj
+#include "../coverage-checks.h"
 // A class template's base can be a template-id whose argument is a value-dependent expression
 // ([temp.dep.constexpr]); the base is substituted when a specialization is instantiated
 // ([temp.inst]), and qualified lookup finds the inherited member ([class.member.lookup]) (#308).
@@ -40,11 +42,25 @@ static_assert(__is_base_of(No, conj<Yes, No>) && __is_base_of(Yes, disj<No, Yes,
 
 bool through_base(const BC<false>& b) { return b.value; }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   Not<Yes> n;
   const BC<false>& b = n;  // derived-to-base conversion
-  return Same<Yes>::value && !Not<Yes>::value && Twice<No>::value == 13 && !through_base(n) && !b.value &&
-                 conj<Yes, Yes>::value && !conj<Yes, No>::value && disj<No, Yes>::value
-             ? 0
-             : 1;
+  checks.check("same", bool(Same<Yes>::value));
+  checks.check("not", bool(!Not<Yes>::value));
+  checks.check("twice", bool(Twice<No>::value == 13));
+  checks.check("through-base", bool(!through_base(n)));
+  checks.check("b-value", bool(!b.value));
+  checks.check("conj-yes", bool(conj<Yes, Yes>::value));
+  checks.check("conj-yes-2", bool(!conj<Yes, No>::value));
+  checks.check("disj", bool(disj<No, Yes>::value));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

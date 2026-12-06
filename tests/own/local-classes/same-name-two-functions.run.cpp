@@ -1,3 +1,5 @@
+// CHECKS: one-11 two one-1016
+#include "../coverage-checks.h"
 // Local classes (#117), spec-only: two functions each define a local class named Item; each name is
 // scoped to its own block, so the two are distinct classes with different members
 // ([class.local], [basic.scope.block]).
@@ -20,9 +22,18 @@ int two() {
   return i.get();
 }
 
-int main() {
-  if (one() != 11) return 1;
-  if (two() != 1005) return 2;
-  if (one() + two() != 1016) return 3;
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("one-11", (one() != 11) ? true : false);
+  checks.fail_if("two", (two() != 1005) ? true : false);
+  checks.fail_if("one-1016", (one() + two() != 1016) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

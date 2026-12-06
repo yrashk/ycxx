@@ -1,3 +1,5 @@
+// CHECKS: base-u b-u sizeof-p p l-u static-cast-l
+#include "../coverage-checks.h"
 // An explicit specialization of a class template has a base-clause like any class
 // ([temp.expl.spec], [class.derived.general]) (#1134).
 // EXIT: 0
@@ -27,10 +29,24 @@ static_assert(tuple_size<pair<int, int>>::value == 2);
 
 int base_u(const B& b) { return b.u; }
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   P<int> p;
   B& b = p;                                  // derived-to-base conversion
   P<long> l;
-  return base_u(p) == 1 && b.u == 1 && sizeof(P<int>::u) == sizeof(int) && P<int>{}.u == 1 && l.u + l.own == 4 &&
-                 static_cast<const C&>(l).w == 5 ? 0 : 1;
+  checks.check("base-u", bool(base_u(p) == 1));
+  checks.check("b-u", bool(b.u == 1));
+  checks.check("sizeof-p", bool(sizeof(P<int>::u) == sizeof(int)));
+  checks.check("p", bool(P<int>{}.u == 1));
+  checks.check("l-u", bool(l.u + l.own == 4));
+  checks.check("static-cast-l", bool(static_cast<const C&>(l).w == 5));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -1,3 +1,5 @@
+// CHECKS: measured-nonnull-sizeof measured-nonnull-0 bytes
+#include "../coverage-checks.h"
 // [temp.dep.constexpr]/3, [expr.alignof], [expr.sizeof], [temp.arg.nontype], #2156: `alignof(T)`
 // and `sizeof(T)` as template arguments in declarations: a concept-id in a concept's definition
 // (libycxx's core/ptrtag.hpp), a default template argument, an alias and a function signature.
@@ -31,8 +33,19 @@ struct Wide {
 };
 static_assert(Pointee<Wide> && Alignment<Wide>::value == 16);
 
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("measured-nonnull-sizeof", (measured(static_cast<Bytes<short>*>(nullptr)) != sizeof(short)) ? true : false);
+  checks.fail_if("measured-nonnull-0", (measured<char>(static_cast<Bytes<char, 2>*>(nullptr)) != 0) ? true : false);
+  const int final_status = Bytes<char[3]>::value == 3 ? 0 : 3;
+  checks.check("bytes", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (measured(static_cast<Bytes<short>*>(nullptr)) != sizeof(short)) return 1;
-  if (measured<char>(static_cast<Bytes<char, 2>*>(nullptr)) != 0) return 2;
-  return Bytes<char[3]>::value == 3 ? 0 : 3;
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

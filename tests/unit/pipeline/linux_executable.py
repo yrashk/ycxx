@@ -105,7 +105,7 @@ int main(int argc, char* argv[]) {
         compile(target, '-nostdlib', 'start.cpp', 'bad_alias.cpp', '-o', 'explicit-with-main')
 
         reject('bias.cpp', error="ELF entry symbol 'main' is undefined")
-        reject('main.cpp', error="undefined symbol '_Z8add_biasi'")
+        reject('main.cpp', error="undefined symbol 'add_bias(int)' (linker name '_Z8add_biasi')")
         reject('trivial.cpp', 'main.cpp', 'bias.cpp', error="duplicate symbol 'main'")
         source('init-first.cpp', """extern "C" int __cxa_atexit(void (*)(void*), void*, void*);
 extern "C" char __dso_handle;
@@ -237,7 +237,7 @@ int main() { static int base = 20; return base + outer::tick() + outer::tick(); 
         compile(darwin, 'trivial.cpp', 'main.o', status=1, error='main.o: not a 64-bit Mach-O file')
         (scope / 'malformed.o').write_bytes(b'\x7fELF')
         reject('malformed.o', error='malformed.o: truncated ELF header')
-        reject('missing.o', error="cannot read 'missing.o'")
+        reject('missing.o', error="cannot read object file 'missing.o'")
         reject('bad_main.cpp', 'malformed.o', error="'main' must return 'int'")
         compile(darwin, '-nostdlib', 'trivial.cpp', status=1, error="unsupported option '-nostdlib'")
 

@@ -1,3 +1,5 @@
+// CHECKS: static-and-automatic-literals lambda-initializers template-specialization
+#include "../../coverage-checks.h"
 // [expr.const], [dcl.constexpr], [dcl.init.string]: a block-scope static constexpr array is usable
 // in constant expressions: read directly, from a lambda in a later initializer, and passed by
 // pointer, whether it is initialized by a braced list or a string literal (#1901).
@@ -49,9 +51,18 @@ template <class C> struct Get {
   }
 };
 
-int main() {
-  if (literal() != 0x32 || automatic_literal() != 0x30) return 1;
-  if (braced_from_lambda() != 2 || literal_from_lambda() != 4 + 0x33) return 2;
-  if (Get<char>::accumulate('7') != '7' + 1 || Get<char>::accumulate('z') != 1) return 3;
+using Coverage = ycxx_test::Checks<3>;
+
+int exercise(Coverage& checks) {
+  checks.check("static-and-automatic-literals", !(literal() != 0x32 || automatic_literal() != 0x30));
+  checks.check("lambda-initializers", !(braced_from_lambda() != 2 || literal_from_lambda() != 4 + 0x33));
+  checks.check("template-specialization", !(Get<char>::accumulate('7') != '7' + 1 || Get<char>::accumulate('z') != 1));
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }
