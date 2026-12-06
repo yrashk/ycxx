@@ -1317,14 +1317,19 @@ private:
           spelled.clear();
           has_type = true;
         }
-        if (cand != none && n == cand_end && (!ptr || typed_name)) {
+        const u32 close = match(n);
+        const bool grouped_after_type =
+            cand != none && n == cand_end && !typed_name && !ptr &&
+            (f.type || kind(close) == Tk::l_paren || kind(close) == Tk::l_square);
+        if (cand != none && n == cand_end && (!ptr || typed_name) && !grouped_after_type) {
           function = true;
           break;
         }
-        // A grouping parenthesis: `(*fp)(int)`.
-        u32 close = match(n);
+        // A grouping parenthesis: `(*fp)(int)`, `T (fn)(int)`, `T (arr)[N]`, or `typedef T (fn)(int)`.
+        Flags inner_f = f;
+        if (!ptr && kind(close) == Tk::l_paren) inner_f.definition = out_.items[k].has_body();
         u32 before = static_cast<u32>(out_.items[k].names.size());
-        declarator(k, n + 1, close - 1, f, first);
+        declarator(k, n + 1, close - 1, inner_f, first);
         if (out_.items[k].names.size() > before) return;
         n = close;
       } else if (t == Tk::l_square || t == Tk::equal || t == Tk::l_brace || t == Tk::colon || t == Tk::semi) {

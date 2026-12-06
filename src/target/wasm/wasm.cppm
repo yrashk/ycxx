@@ -105,6 +105,7 @@ struct CompiledFunction {
   bool weak = false;
   std::string comdat_group{};           // optional explicit COMDAT group (defaults to symbol name when weak)
   std::vector<std::string> aliases{};   // e.g. C2/D2 base-object aliases or __main_void
+  bool main_argc_argv_wrapper = false;  // emit 2-arg `main(i32, P) -> i32` forwarding thunk to 0-arg `__original_main`
 };
 
 struct FunctionDef {
@@ -113,6 +114,7 @@ struct FunctionDef {
   bool weak = false;
   std::string comdat_group{};
   std::vector<std::string> aliases{};
+  bool main_argc_argv_wrapper = false;
 };
 
 struct Unit {

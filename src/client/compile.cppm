@@ -272,9 +272,12 @@ struct Options {
   bool plain_diagnostics = false;
   std::optional<bool> color_diagnostics;
   bool nostdlib = false;
-  bool nostdlibxx = false;  // `-nostdlib++`: no libycxx runtime in a Darwin or hosted Linux link
-  bool hosted_linux = false;  // a Linux executable with the target C runtime (#390, #1991)
-  std::string sysroot;        // `--sysroot`, as written: the target's libraries too
+  bool nostdlibxx = false;     // `-nostdlib++`: no libycxx runtime in a Darwin, hosted Linux, or hosted WASI link
+  bool nostartfiles = false;   // `-nostartfiles`: omit CRT startup objects in a hosted WASI link
+  bool nodefaultlibs = false;  // `-nodefaultlibs`: omit default runtime/system libraries in a hosted WASI link
+  bool hosted_linux = false;   // a Linux executable with the target C runtime (#390, #1991)
+  bool hosted_wasi = false;    // a WASI executable or reactor with the target WASI runtime (#2548)
+  std::string sysroot;         // `--sysroot`, as written: the target's libraries too
   bool check_policies = false;
   pipeline::OptimizationMode optimization = pipeline::OptimizationMode::none;
   bool shared = false;
@@ -546,6 +549,8 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
       else o.dependency_targets.emplace_back(value);
     } else if (a == "-nostdlib") o.nostdlib = true;
     else if (a == "-nostdlib++") o.nostdlibxx = true;
+    else if (a == "-nostartfiles") o.nostartfiles = true;
+    else if (a == "-nodefaultlibs") o.nodefaultlibs = true;
     else if (a == "-shared") o.shared = true;
     else if (a == "-dynamiclib") o.dynamiclib = true;
     else if (a == "-Wl,-soname" || a == "-Wl,--soname")
@@ -680,10 +685,7 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   const bool darwin_link = o.pp.target == &ast::aarch64_darwin && o.stop == Options::Stop::link;
   const bool aarch64_linux_link = o.pp.target == &ast::aarch64_linux && o.stop == Options::Stop::link;
   const bool wasm_link = o.pp.target->is_wasm() && o.stop == Options::Stop::link;
-  if (wasm_link && o.pp.target->operating_system == ast::OperatingSystem::wasi && !o.nostdlib)
-    return std::unexpected(std::format(
-        "hosted WASI linking for '{}' is not implemented yet; pass '-nostdlib' for freestanding linking "
-        "or '-c' to compile an object file", o.pp.target->triple));
+  o.hosted_wasi = wasm_link && o.pp.target->operating_system == ast::OperatingSystem::wasi && !o.nostdlib;
   o.sysroot = o.pp.sysroot;
   if (o.dynamiclib && !darwin_link) return std::unexpected("'-dynamiclib' requires an arm64 Darwin link");
   o.shared = o.shared || o.dynamiclib;
@@ -749,6 +751,8 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
   if (o.pp.target->object_format != ast::ObjectFormat::elf &&
       o.pp.target->object_format != ast::ObjectFormat::wasm && !darwin_shared && o.nostdlib)
     return std::unexpected("unsupported option '-nostdlib'");
+  if (!o.pp.target->is_wasm() && o.nostartfiles) return std::unexpected("unsupported option '-nostartfiles'");
+  if (!o.pp.target->is_wasm() && o.nodefaultlibs) return std::unexpected("unsupported option '-nodefaultlibs'");
   if (o.pp.call_triviality == ast::CallTriviality::apple && !o.pp.target->apple_calls)
     return std::unexpected("invalid value in '-fclass-call-abi=apple'");
   if (o.sources.empty() && o.objects.empty() && !(wasm_link && !o.archives.empty()))
@@ -1235,6 +1239,21 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     return d;
   }
   if (opts->query != Options::Query::none) return answer_query(*opts);
+  if (opts->pp.target->is_wasm() && !opts->pp.nostdinc && !opts->pp.nostdincxx) {
+    // When explicit `<dir>/libycxx.a` is passed on the CLI (as in external harnesses),
+    // also add `<dir>/generated/include` as a system include directory if present.
+    std::error_code ec;
+    for (const auto& entry : opts->archives) {
+      if (entry.from_l_flag) continue;
+      const std::filesystem::path ap(in_cwd(r, entry.spec));
+      if (ap.filename() != "libycxx.a") continue;
+      const std::filesystem::path gen = ap.parent_path() / "generated/include";
+      if (std::filesystem::is_directory(gen, ec)) {
+        const std::string gen_str = gen.lexically_normal().generic_string<char>();
+        if (!std::ranges::contains(opts->pp.angle_dirs, gen_str)) opts->pp.angle_dirs.push_back(gen_str);
+      }
+    }
+  }
   pp::Config config = preprocessing_config(std::move(opts->pp), r);
   config.view = units.view;
   pp::Session& ps = pp::configure(config, host);
@@ -1362,8 +1381,168 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       for (const auto& path : runtime.system) ok = ok && add(path, true, false, 0);
       for (const auto& path : runtime.finish) ok = ok && add(path, true, false, 0);
     }
+    std::vector<pipeline::LinkOperand> final_operands;
+    std::vector<std::string> wasi_runtime_undefined;
+    if (opts->hosted_wasi) {
+      const std::string sysroot = opts->sysroot.empty() ? std::string() : in_cwd(r, opts->sysroot);
+      std::vector<std::string> resolved_lib_dirs;
+      resolved_lib_dirs.reserve(opts->library_dirs.size());
+      for (const std::string& dir : opts->library_dirs) resolved_lib_dirs.push_back(in_cwd(r, dir));
+      bool has_explicit_libycxx = false;
+      bool has_explicit_libycxx_abi = false;
+      bool has_explicit_wasi_crt = false;
+      std::vector<std::string> explicit_cxx_dirs;
+      for (const auto& entry : opts->archives) {
+        if (entry.from_l_flag) continue;
+        const std::filesystem::path ap(in_cwd(r, entry.spec));
+        const std::string fname = ap.filename().generic_string<char>();
+        if (fname == "libycxx.a") {
+          has_explicit_libycxx = true;
+          const std::string dir = ap.parent_path().native();
+          if (!dir.empty() && !std::ranges::contains(explicit_cxx_dirs, dir)) explicit_cxx_dirs.push_back(dir);
+        } else if (fname == "libycxx-abi.a") {
+          has_explicit_libycxx_abi = true;
+          const std::string dir = ap.parent_path().native();
+          if (!dir.empty() && !std::ranges::contains(explicit_cxx_dirs, dir)) explicit_cxx_dirs.push_back(dir);
+        } else if (fname == "libycxx-wasi-crt.a") {
+          has_explicit_wasi_crt = true;
+        }
+      }
+      auto found = pipeline::wasi_runtime({
+          .is_wasm64 = config.target->architecture == ast::Architecture::wasm64,
+          .triple = config.target->triple,
+          .multiarch = config.target->multiarch,
+          .executable = pp::detail::executable_path().value_or(""),
+          .sysroot = sysroot,
+          .exec_model = opts->exec_model,
+          .nostdlibxx = opts->nostdlibxx,
+          .nostartfiles = opts->nostartfiles,
+          .nodefaultlibs = opts->nodefaultlibs,
+          .has_explicit_libycxx = has_explicit_libycxx,
+          .has_explicit_libycxx_abi = has_explicit_libycxx_abi,
+          .has_explicit_wasi_crt = has_explicit_wasi_crt,
+          .library_dirs = resolved_lib_dirs,
+          .explicit_cxx_dirs = explicit_cxx_dirs,
+      });
+      if (!found) {
+        bad_input = found.error();
+      } else {
+        const auto expected_arch = pipeline::object_target(*config.target);
+        for (const std::string& crt_path : found->startup) {
+          auto text = read_disk(crt_path);
+          if (!text) {
+            bad_input = std::format("cannot read '{}'", crt_path);
+            break;
+          }
+          const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(text->data()), text->size());
+          auto o = obj::wasm::read_object(bytes, crt_path);
+          if (!o) {
+            bad_input = o.error();
+            break;
+          }
+          if (o->arch != expected_arch) {
+            bad_input = std::format("{}: object target '{}' does not match '--target={}'", crt_path,
+                                    o->arch == obj::target::wasm64 ? "wasm64" : "wasm32", config.target->triple);
+            break;
+          }
+          final_operands.push_back({Kind::object, objects.size()});
+          objects.push_back(std::move(*o));
+        }
+        if (!bad_input && found->synthesize_reactor_init) {
+          final_operands.push_back({Kind::object, objects.size()});
+          objects.push_back(pipeline::wasm64_reactor_startup());
+        }
+        // User operands in CLI order.
+        const std::filesystem::path own_wasi = [&] {
+          const auto exe = pp::detail::executable_path().value_or("");
+          return exe.empty() ? std::filesystem::path{}
+                             : (std::filesystem::path(exe).parent_path().parent_path() / "lib/ycxx" /
+                                config.target->triple);
+        }();
+        for (const auto [kind, index] : opts->operands) {
+          if (bad_input) break;
+          if (kind == Kind::source) {
+            final_operands.push_back({Kind::source, index});
+            continue;
+          }
+          if (kind == Kind::archive) {
+            const auto& entry = opts->archives[index];
+            std::string display_path = entry.spec;
+            std::string open_path;
+            if (entry.from_l_flag) {
+              const std::string fname = entry.spec.starts_with(':') ? entry.spec.substr(1) : "lib" + entry.spec + ".a";
+              std::error_code ec;
+              std::vector<std::filesystem::path> search;
+              for (const std::string& dir : resolved_lib_dirs) search.emplace_back(dir);
+              if (!sysroot.empty()) {
+                if (!config.target->multiarch.empty())
+                  search.push_back(std::filesystem::path(sysroot) / "lib" / config.target->multiarch);
+                search.push_back(std::filesystem::path(sysroot) / "lib");
+              }
+              if (!own_wasi.empty() && std::filesystem::is_directory(own_wasi, ec)) search.push_back(own_wasi);
+              for (const auto& dir : search) {
+                const auto cand = dir / fname;
+                if (std::filesystem::is_regular_file(cand, ec)) {
+                  display_path = cand.native();
+                  open_path = cand.native();
+                  break;
+                }
+              }
+              if (open_path.empty()) {
+                bad_input = std::format("cannot find '-l{}'", entry.spec);
+                break;
+              }
+            } else {
+              open_path = in_cwd(r, entry.spec);
+            }
+            auto archive = read_archive(display_path, open_path, false);
+            if (!archive) {
+              bad_input = std::format("cannot read '{}'", display_path);
+              break;
+            }
+            final_operands.push_back({Kind::archive, archives.size()});
+            archives.push_back(std::move(*archive));
+            continue;
+          }
+          const auto& path = opts->objects[index];
+          auto text = read_disk(in_cwd(r, path));
+          if (!text) {
+            bad_input = std::format("cannot read '{}'", path);
+            break;
+          }
+          const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(text->data()), text->size());
+          auto o = obj::wasm::read_object(bytes, path);
+          if (!o) {
+            bad_input = o.error();
+            break;
+          }
+          if (o->arch != expected_arch) {
+            bad_input = std::format("{}: object target '{}' does not match '--target={}'", path,
+                                    o->arch == obj::target::wasm64 ? "wasm64" : "wasm32", config.target->triple);
+            break;
+          }
+          final_operands.push_back({Kind::object, objects.size()});
+          objects.push_back(std::move(*o));
+        }
+        auto append_runtime_archives = [&](const std::vector<std::string>& paths) {
+          for (const std::string& ar_path : paths) {
+            if (bad_input) break;
+            auto archive = read_archive(ar_path, ar_path, true);
+            if (!archive) {
+              bad_input = std::format("cannot read '{}'", ar_path);
+              break;
+            }
+            final_operands.push_back({Kind::wasm_runtime_archive, archives.size()});
+            archives.push_back(std::move(*archive));
+          }
+        };
+        if (!bad_input) append_runtime_archives(found->cxx);
+        if (!bad_input) append_runtime_archives(found->system);
+        wasi_runtime_undefined = std::move(found->undefined);
+      }
+    }
     for (const auto [kind, index] : opts->operands) {
-      if (hosted) break;
+      if (hosted || opts->hosted_wasi) break;
       if (kind == Kind::source) continue;
       const bool configured_runtime = kind == Kind::darwin_runtime_archive;
       const bool archive_input = kind == Kind::archive || configured_runtime;
@@ -1374,8 +1553,15 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         if (entry.from_l_flag) {
           const std::string fname = entry.spec.starts_with(':') ? entry.spec.substr(1) : "lib" + entry.spec + ".a";
           std::error_code ec;
-          for (const std::string& dir : opts->library_dirs) {
-            const auto cand = std::filesystem::path(in_cwd(r, dir)) / fname;
+          std::vector<std::filesystem::path> search;
+          for (const std::string& dir : opts->library_dirs) search.emplace_back(in_cwd(r, dir));
+          if (config.target->operating_system == ast::OperatingSystem::wasi && !opts->sysroot.empty()) {
+            const std::filesystem::path sr(in_cwd(r, opts->sysroot));
+            if (!config.target->multiarch.empty()) search.push_back(sr / "lib" / config.target->multiarch);
+            search.push_back(sr / "lib");
+          }
+          for (const auto& dir : search) {
+            const auto cand = dir / fname;
             if (std::filesystem::is_regular_file(cand, ec)) {
               display_path = cand.native();
               open_path = cand.native();
@@ -1480,19 +1666,24 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         darwin_dylibs.push_back({path, std::move(*library), fingerprint128(bytes)});
       }
     }
-    std::vector<std::string> archive_undef = opts->undefined;
+    std::vector<std::string> archive_undef = std::move(wasi_runtime_undefined);
+    for (const std::string& u : opts->undefined) {
+      if (!std::ranges::contains(archive_undef, u)) archive_undef.push_back(u);
+    }
     if (config.target->is_wasm()) {
-      opts->wasm_link.undefined = opts->undefined;
+      opts->wasm_link.undefined = archive_undef;
       if (!opts->wasm_link.no_entry && !opts->wasm_link.entry.empty())
         archive_undef.push_back(opts->wasm_link.entry);
       archive_undef.append_range(opts->wasm_link.exports);
       archive_undef.append_range(opts->wasm_link.export_if_defined);
     }
     std::optional<pipeline::ArchiveLinkInputs> archive_link;
-    if (!archives.empty() && !hosted)
+    if ((!archives.empty() || opts->hosted_wasi) && !hosted) {
       archive_link.emplace(pipeline::ArchiveLinkInputs{
-          pipeline::object_target(*config.target), std::move(opts->operands),
+          pipeline::object_target(*config.target),
+          opts->hosted_wasi ? std::move(final_operands) : std::move(opts->operands),
           std::move(archives), std::move(archive_undef)});
+    }
     std::optional<link::wasm::options> wasm_options;
     if (config.target->is_wasm()) wasm_options = std::move(opts->wasm_link);
     if (bad_input) key.until = pipeline::Until::object;

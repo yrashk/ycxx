@@ -659,15 +659,27 @@ Config with_system_dirs(Config cfg, std::string_view cwd, std::string_view sdkro
     return s;
   };
   std::vector<std::string> dirs;
-  const bool include_libycxx = !std::exchange(cfg.nostdincxx, false);
+  const bool want_libycxx = !std::exchange(cfg.nostdincxx, false);
+  bool include_libycxx = want_libycxx;
+  bool include_wasm_generated = want_libycxx;
   std::string resource_dir = std::exchange(cfg.resource_dir, {});
   std::string target_include_dir = std::exchange(cfg.target_include_dir, {});
   std::string sysroot = std::exchange(cfg.sysroot, {});
   if (!sysroot.empty()) sysroot = normal(sysroot);
   if (!resource_dir.empty()) resource_dir = normal(resource_dir);
   if (!target_include_dir.empty()) target_include_dir = normal(target_include_dir);
+  if (cfg.target->is_wasm() && want_libycxx && target_include_dir.empty()) {
+    std::error_code ec;
+    for (u32 i = cfg.system_from; i < cfg.angle_dirs.size(); ++i) {
+      const std::filesystem::path dir(normal(cfg.angle_dirs[i]));
+      if (std::filesystem::is_regular_file(dir / "ycxx/config.hpp", ec)) include_libycxx = false;
+      if (std::filesystem::is_regular_file(dir / "ycxx/generated/hosted_layers.hpp", ec))
+        include_wasm_generated = false;
+    }
+  }
   if (!std::exchange(cfg.nostdinc, false))
-    dirs = system_dirs(*cfg.target, sdkroot, include_libycxx, resource_dir, target_include_dir, sysroot);
+    dirs = system_dirs(*cfg.target, sdkroot, include_libycxx, resource_dir, target_include_dir, sysroot,
+                       include_wasm_generated);
   auto system = dirs | std::views::transform(normal) | std::ranges::to<std::vector>();
   // A `-I` or `-isystem` directory that is a system directory is searched at the system
   // directory's place only. -isystem directories are system directories too: a `-I` directory

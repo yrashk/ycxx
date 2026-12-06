@@ -19,6 +19,7 @@ import ycxx.ast;
 import ycxx.engine;
 import ycxx.hash;
 import ycxx.obj.elf;
+import ycxx.obj.wasm;
 export import ycxx.link;
 export import ycxx.link.elf;
 export import ycxx.link.elf.hosted;
@@ -60,8 +61,12 @@ struct ProgramId {
 };
 // A program in engine traces (#245): its output's name, once a session has named it.
 void trace_describe(std::string& out, ProgramId p);
+// Synthesizes a minimal WebAssembly 64-bit reactor startup object exporting `_initialize`,
+// calling `__wasm_call_ctors` once with a double-initialization trap guard.
+obj::object wasm64_reactor_startup();
+
 struct LinkOperand {
-  enum class Kind : std::uint8_t { source, object, archive, darwin_runtime_archive };
+  enum class Kind : std::uint8_t { source, object, archive, darwin_runtime_archive, wasm_runtime_archive };
   Kind kind;
   std::size_t index;  // into the corresponding input vector
 };
@@ -747,6 +752,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
         case LinkOperand::Kind::object: operands.emplace_back(std::cref(in.objects[index])); break;
         case LinkOperand::Kind::archive:
         case LinkOperand::Kind::darwin_runtime_archive:
+        case LinkOperand::Kind::wasm_runtime_archive:
           operands.emplace_back(std::cref(archive_link->archives[index]));
           break;
       }
@@ -815,6 +821,96 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   }
   out.image = std::move(*image);
   co_return out;
+}
+
+obj::object wasm64_reactor_startup() {
+  namespace ow = obj::wasm;
+  ow::module m;
+  m.types.push_back(ow::func_type{{}, {}});
+
+  ow::import_entry mem_imp;
+  mem_imp.module_name = "env";
+  mem_imp.field_name = "__linear_memory";
+  mem_imp.kind = ow::external_kind::memory;
+  mem_imp.memory = ow::limits::make_64(0);
+  m.imports.push_back(std::move(mem_imp));
+
+  ow::import_entry ctors_imp;
+  ctors_imp.module_name = "env";
+  ctors_imp.field_name = "__wasm_call_ctors";
+  ctors_imp.kind = ow::external_kind::func;
+  ctors_imp.type_index = 0;
+  m.imports.push_back(std::move(ctors_imp));
+
+  m.functions.push_back(0);  // func index 1 = _initialize
+  m.globals.push_back(ow::global_entry{{ow::val_type::i32(), true}, {0x41, 0x00, 0x0B}});
+  m.exports.push_back({"_initialize", ow::external_kind::func, 1});
+
+  ow::code_body body;
+  body.expr.push_back(0x23);  // global.get _initialize.initialized
+  const std::uint32_t g1_off = static_cast<std::uint32_t>(body.expr.size());
+  ow::append_uleb32_padded5(body.expr, 0);
+  body.expr.push_back(0x04);  // if (void)
+  body.expr.push_back(0x40);
+  body.expr.push_back(0x00);  //   unreachable (trap on double _initialize)
+  body.expr.push_back(0x0B);  // end
+  body.expr.push_back(0x41);  // i32.const 1
+  body.expr.push_back(0x01);
+  body.expr.push_back(0x24);  // global.set _initialize.initialized
+  const std::uint32_t g2_off = static_cast<std::uint32_t>(body.expr.size());
+  ow::append_uleb32_padded5(body.expr, 0);
+  body.expr.push_back(0x10);  // call __wasm_call_ctors
+  const std::uint32_t call_off = static_cast<std::uint32_t>(body.expr.size());
+  ow::append_uleb32_padded5(body.expr, 0);
+  body.expr.push_back(0x0B);  // end
+  m.code.push_back(std::move(body));
+
+  ow::linking_info linking;
+  linking.version = ow::linking_version;
+  linking.target_arch = "wasm64";
+  linking.symbols.push_back(ow::symbol_info{
+      .kind = ow::symbol_kind::function,
+      .flags = ow::symbol_flags::binding_global | ow::symbol_flags::exported | ow::symbol_flags::no_strip,
+      .name = "_initialize",
+      .index = 1,
+  });
+  linking.symbols.push_back(ow::symbol_info{
+      .kind = ow::symbol_kind::function,
+      .flags = ow::symbol_flags::binding_global | ow::symbol_flags::undefined,
+      .name = "__wasm_call_ctors",
+      .index = 0,
+  });
+  linking.symbols.push_back(ow::symbol_info{
+      .kind = ow::symbol_kind::global,
+      .flags = ow::symbol_flags::binding_local,
+      .name = "_initialize.initialized",
+      .index = 0,
+  });
+  m.linking = std::move(linking);
+
+  m.target_features = std::vector<ow::target_feature>{
+      {ow::feature_prefix::used, "memory64"},
+      {ow::feature_prefix::used, "mutable-globals"},
+  };
+
+  const ow::section_layout sl = ow::compute_section_layout(m);
+  const auto cl = ow::compute_code_layout(m);
+  const std::uint32_t expr_base = cl[0].expr_offset;
+  ow::reloc_section rc;
+  rc.name = "CODE";
+  rc.target_section_index = *sl.code;
+  rc.entries = {
+      {ow::reloc_type::global_index_leb, expr_base + g1_off, 2, 0},
+      {ow::reloc_type::global_index_leb, expr_base + g2_off, 2, 0},
+      {ow::reloc_type::function_index_leb, expr_base + call_off, 1, 0},
+  };
+  m.relocs.push_back(std::move(rc));
+
+  obj::object o;
+  o.name = "<ycxx WASI reactor startup>";
+  o.arch = obj::target::wasm64;
+  o.wasm = std::move(m);
+  return o;
 }
 
 }  // namespace ycxx::pipeline

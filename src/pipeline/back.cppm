@@ -4860,6 +4860,13 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         cf.weak = weak_definition(def);
         if (const auto base_name = base_object_names.find(def.entity); base_name != base_object_names.end())
           cf.aliases.push_back(base_name->second);
+        if (def.entity == tu.main && cf.code.signature.params.empty()) {
+          const auto fe = by_id.find(ir::raw(def.entity));
+          if (fe == by_id.end() || fe->second->asm_label.empty()) {
+            cf.aliases.push_back("__main_void");
+            cf.main_argc_argv_wrapper = true;
+          }
+        }
         code.push_back(std::move(cf));
       }
       return assemble_wasm(tu.name, arch, target, in, layout, shapes, shape_index, tu, by_id, code, data,
