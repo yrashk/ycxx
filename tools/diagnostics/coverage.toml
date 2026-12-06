@@ -1,5 +1,7 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
+    "src/lex/diag.cppm:79:3 LexDiag-error",
+    "src/pp/unit.cppm:2131:25 catalog-use",
     "src/lex/diag.cppm:124:3 LexDiag-warning",
     "src/pp/unit.cppm:2084:33 catalog-use",
     "src/pp/unit.cppm:1244:51 catalog-use",
@@ -111,6 +113,97 @@ surfaces = ["interactive"]
 [[route]]
 name = "parser.missing_class_semicolon.proposal_source"
 anchors = ["src/parse/parser.cppm:185:47 catalog-use"]
+
+[[route]]
+name = "pp.include.unavailable.direct"
+anchors = ["src/lex/diag.cppm:79:3 LexDiag-error", "src/pp/unit.cppm:2131:25 catalog-use"]
+
+[[route.verification]]
+commit = "9e6745129e3eec61867e5da838a0622e764e942e"
+regression = "tests/daemon/macro_diagnostics.py"
+assertions = [
+    "('angle.cpp',",
+    "#include <vendor.hpp>",
+    "('quoted.cpp',",
+    "assert report.startswith(headline",
+    "assert error['range'] ==",
+    "origin['errors'] == result['diagnostics'] == report",
+    "assert trace.read_until(shows_header",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "pp.include.unavailable.macro_operand"
+anchors = ["src/pp/unit.cppm:2131:25 catalog-use"]
+
+[[route.verification]]
+commit = "9e6745129e3eec61867e5da838a0622e764e942e"
+regression = "tests/daemon/macro_diagnostics.py"
+assertions = [
+    "('expanded.cpp',",
+    "('argument.cpp',",
+    "('quoted-argument.cpp',",
+    "('invocation.cpp',",
+    "('reordered.cpp',",
+    "assert report.startswith(headline",
+    "assert error['range'] ==",
+    "origin['errors'] == result['diagnostics'] == report",
+    "assert trace.read_until(shows_header",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "pp.include.unavailable.absolute_path"
+anchors = ["src/pp/unit.cppm:2131:25 catalog-use"]
+
+[[route.verification]]
+commit = "9e6745129e3eec61867e5da838a0622e764e942e"
+regression = "tests/daemon/macro_diagnostics.py"
+assertions = [
+    "'cannot open the header at the absolute path', 'pp.include_absolute_not_readable'",
+    "assert report.startswith(headline",
+    "assert error['range'] ==",
+    "origin['errors'] == result['diagnostics'] == report",
+    "assert trace.read_until(shows_header",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "pp.include.unavailable.include_next"
+anchors = ["src/pp/unit.cppm:2131:25 catalog-use"]
+
+[[route.verification]]
+commit = "9e6745129e3eec61867e5da838a0622e764e942e"
+regression = "tests/daemon/macro_diagnostics.py"
+assertions = [
+    "'#include_next found no readable header later in the include search', 'pp.include_next_not_found'",
+    "'the next copy clears the wrapper error'",
+    "assert report.startswith(headline",
+    "assert error['range'] ==",
+    "origin['errors'] == result['diagnostics'] == report",
+    "assert trace.read_until(shows_header",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "pp.include.unavailable.preprocess_only"
+anchors = ["src/pp/unit.cppm:2131:25 catalog-use"]
+inapplicable = { lsp = "The editor requests syntax diagnostics, without writing preprocessed output." }
+# The final JSON report is verified. Selecting a report in the standalone interactive viewer is #2885.
+
+[[route.verification]]
+commit = "9e6745129e3eec61867e5da838a0622e764e942e"
+regression = "tests/daemon/macro_diagnostics.py"
+assertions = [
+    "assert status == 1 and stderr == cold[2], stderr",
+    "for front in (flags, preprocess_flags):",
+    "assert final['diagnostics'].encode() == stderr, final",
+]
+surfaces = ["terminal", "json"]
+
+[[inapplicable]]
+anchors = ["src/pp/unit.cppm:2146:25 catalog-use"]
+reason = "Every successful resolve checks Files::exists, which calls and caches the same Files::content lookup. The synchronous include operation cannot invalidate that generation between resolution and reading the same file ID."
 
 [[route]]
 name = "pp.pragma_once_in_main.directive.preprocess"
