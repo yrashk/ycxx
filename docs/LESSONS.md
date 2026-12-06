@@ -4182,3 +4182,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   submission and preserve the group until all those tasks finish. In the test, read
   group effects immediately after group exit and unrelated task effects after the team join.
   - Learned on #2840.
+
+- **Dependence locators identify storage.** Check a scalar and a C++ reference to it
+  in both lookup directions. Include a one-worker taskgroup whose member waits for an
+  earlier sibling generated before the group.
+  - Learned on #2842.
