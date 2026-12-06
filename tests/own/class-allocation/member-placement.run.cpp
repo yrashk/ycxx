@@ -5,6 +5,7 @@
 // them, take the size and then the new-placement's arguments. When the initialization throws,
 // the class's matching deallocation function releases the storage: the placement one with the
 // same parameters after the first, or, without a new-placement, its usual one.
+// XFAIL: ycxx@darwin-arm64 Class exception handlers require Mach-O handler LSDA linking (#72)
 #include <cstddef>
 #include <cstdlib>
 
