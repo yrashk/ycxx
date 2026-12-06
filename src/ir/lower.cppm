@@ -99,12 +99,10 @@ concept layout_source = requires(const L& l, QualType t, PathStep s, ConstId c) 
 // The Itanium runtime for certified Linux throws, keyed by normalized exception object type.
 // A record payload is represented by the address of its staged object in L1.
 export struct ThrowRuntime {
-  QualType int_type;
   EntityId allocate;
   EntityId throw_;
-  EntityId int_type_info;
   EntityId free = EntityId::none;  // `__cxa_free_exception`
-  std::map<QualType, EntityId> class_type_info{};
+  std::map<QualType, EntityId> type_info{};
   // The complete-object destructor of each class built in place that has a nontrivial one.
   std::map<QualType, EntityId> class_destructor{};
 };
@@ -116,9 +114,8 @@ export struct CatchAllRuntime {
   // `void __cxa_rethrow()` (Itanium C++ ABI §2.5.4), for `throw;` in a function with landing
   // pads (`LowerConfig::unwind_cleanups`); none for a hosted handler.
   EntityId rethrow = EntityId::none;
-  // The `type_info` of each class a handler names, keyed by the unqualified class type
-  // (Itanium C++ ABI §2.9.5); a class missing here cannot be caught yet.
-  std::map<QualType, EntityId> class_type_info{};
+  // The `type_info` of each supported handler type, keyed by the unqualified object type.
+  std::map<QualType, EntityId> type_info{};
   // `void std::terminate() noexcept` for the frame's terminate pads ([except.terminate]).
   EntityId terminate = EntityId::none;
   EntityId object = EntityId::none;  // `__cxa_get_exception_ptr`, for copy-initialized class parameters
@@ -1284,15 +1281,15 @@ class Lowering {
     chain_of_.emplace(raw(target), action);
     return action;
   }
-  // The type filter of an `eh.match`: its class's `type_info`, or catch (...)'s null entry, as the
+  // The type filter of an `eh.match`: its `type_info`, or catch (...)'s null entry, as the
   // 1-based index of its entry in the function's type table (Itanium C++ ABI §2.5.3).
   std::expected<std::int32_t, LowerError> handler_filter(NodeId n) {
     EntityId type_info = EntityId::none;
     if (!(f_.node(n).flags & bit(Flag::catch_all))) {
       if (!config_.catch_all) return fail("a handler without the handler runtime");
-      const auto& known = config_.catch_all->class_type_info;
+      const auto& known = config_.catch_all->type_info;
       const auto found = known.find(QualType(std::uint32_t(f_.imms_of(n)[0])));
-      if (found == known.end()) return fail("a handler of a class whose type information the unit cannot name");
+      if (found == known.end()) return fail("a handler whose type information the unit cannot name");
       type_info = found->second;
     }
     auto entry = std::ranges::find(type_table_, type_info);
@@ -1985,22 +1982,22 @@ class Lowering {
         const auto& abi = *config_.throw_runtime;
         const auto type = QualType(std::uint32_t(imms[0]));
         const bool in_place = nd.flags & bit(Flag::in_place);
-        const bool scalar = !in_place && type == abi.int_type;
+        const TypeLayout object = layout(type);
+        const bool scalar = object.kind == TypeKind::integer || object.kind == TypeKind::pointer;
+        const auto info = abi.type_info.find(type);
+        if (info == abi.type_info.end())
+          return fail(object.kind == TypeKind::record ? "`throw` of this class exception object is not supported yet"
+                                                      : "`throw` is not in the α subset");
         const ValueId operand = in(n, 1);
-        if (b_.peek().type(operand) != (scalar ? T::i32 : T::ptr))
+        const T operand_type = object.kind == TypeKind::integer ? T::i32 : T::ptr;
+        if (b_.peek().type(operand) != operand_type || (scalar && in_place))
           return fail("`throw` is not in the α subset");
 
-        EntityId rtti = abi.int_type_info;
         TypeLayout record;
         if (!scalar) {
-          // Other scalars, pointers included, have no type information here yet.
-          if (layout(type).kind != TypeKind::record) return fail("`throw` is not in the α subset");
-          const auto found = abi.class_type_info.find(type);
           const auto layout_of = exception_layout(type);
-          if (found == abi.class_type_info.end() || !layout_of)
-            return fail("`throw` of this class exception object is not supported yet");
+          if (!layout_of) return fail("`throw` of this class exception object is not supported yet");
           record = *layout_of;
-          rtti = found->second;
         }
         const auto o = origin();
         const T state_result[] = {T::state};
@@ -2017,7 +2014,7 @@ class Lowering {
           // The L1 operand has already been evaluated. Its call, if any, can unwind without
           // leaving an allocated exception object behind (Itanium EH ABI §2.4).
           const T allocation_results[] = {T::state, T::ptr};
-          const auto size = scalar ? l2::bytes(T::i32) : record.size;
+          const auto size = scalar ? object.size : record.size;
           const ValueId allocation_args[] = {state, constant(T::i64, size)};
           const std::uint64_t allocation_call[] = {raw(abi.allocate), 0, 0, 0};
           const NodeId allocation = b_.emit(Op2::call, allocation_results, allocation_args, allocation_call, 0, {}, o);
@@ -2031,7 +2028,7 @@ class Lowering {
             state = copy_bytes(state, payload, operand, record, imms[0]);
           }
         }
-        const ValueId type_info = emit1(Op2::symbol, T::ptr, {}, {raw(rtti)});
+        const ValueId type_info = emit1(Op2::symbol, T::ptr, {}, {raw(info->second)});
         const ValueId throw_args[] = {state, payload, type_info, destroy};
         const std::uint64_t throw_call[] = {raw(abi.throw_), 0, 0, 0};
         const NodeId thrown = b_.emit(Op2::call, state_result, throw_args, throw_call, 0, {}, o);

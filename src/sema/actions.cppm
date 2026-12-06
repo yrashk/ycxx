@@ -2487,7 +2487,7 @@ public:
         if (member->flags & decl_flag::template_) return std::nullopt;
         return member->type;
       }
-      if (entity.name == name) return types().class_type(naming);
+      if (entity.has_class_tag(name)) return types().class_type(naming);
       const ClassRec incomplete;
       return class_body_type(naming, incomplete, name, at, ClassBodyLookup::qualified_class, /*type_only=*/true).type;
     }
@@ -5098,7 +5098,7 @@ public:
     return nullptr;
   }
   bool static_initializer_has_own_name(NameId name) {
-    return w_->entities.rec(current_class).name == name || name == static_initializer_name_ || own_initializer_static(name);
+    return w_->entities.rec(current_class).has_class_tag(name) || name == static_initializer_name_ || own_initializer_static(name);
   }
   struct NamespaceLambda {
     EntityId scope;
@@ -6637,8 +6637,10 @@ public:
     return false;
   }
 
-  Ex builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u32 begin, u32 end);
+  Ex builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u32 begin, u32 end,
+                         bool rhs_before_address = false);
   Ex openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin);
+  Ex openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin);
 
   // Builtins with ordinary expression arguments (docs/EXTENSIONS.md).
   Ex builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args, u32 begin, u32 end, u32 paren_at);

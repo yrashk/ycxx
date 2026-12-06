@@ -2194,6 +2194,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template argument, #2616), file that gap and rewrite the test the way the library spells it.
   - Learned on #297.
 
+- **A class item's order can differ from its declarators' order.** In a typedef with a class
+  definition, the item precedes its members, but the typedef names are declared after the body.
+  - Do: check lookup from a nested class member against an outer declaration of the same name,
+    and check that each typedef name becomes visible after its declarator. Replace tests that
+    expected this spelling to be unsupported with a matching cold and incremental accept case.
+  - Learned on #180.
+
 - **A function-try-block can protect work outside the written compound statement.** Its handlers
   also cover a constructor's member initializers or a destructor's subobject destruction.
   - Do: keep those operations inside the protected region, and verify that the handler sees
@@ -2438,6 +2445,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     generation is fine and the problem is in ycxx's link or its runtime. Also reduce the test to
     the same shape without the new feature.
   - Learned on #2184.
+
+- **A by-value exception handler needs its own object.** An integer catch receives the address
+  of the exception object from the runtime, while an ordinary pointer catch receives the
+  adjusted pointer value. Copy the integer or the pointer into separate local storage.
+  Reassign the parameter and rethrow in the regression so the outer handler must see the
+  original exception. Use each handler's type descriptor even in a unit that only catches.
+  - Learned on #2665.
 
 - **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
   whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed
@@ -3279,6 +3293,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   in the workspace and label the offending output using the exact generated text. Reuse the failed
   plan report when replaying a saved expansion and test that watch preserves the earlier executable.
 
+- **Wait for the watched file before making a watch test's first edit.** The trace window can
+  show its watch title before the first request has installed its file list. Wait for the
+  successful request to list the relevant path, then edit it to test the next request.
+  - Learned on #2914.
+
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call
@@ -3902,6 +3921,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the source. Keep stdout and warning policy the same in regular, JSON, and interactive requests.
   - Learned on #2885.
 
+- **A reused project failure can hide the query that reported it.** The final build summary
+  still has the link errors even when the trace contains only the reused workspace query.
+  - Do: keep the shared linker report on the failed workspace result. Let the trace select the
+    original linker when it ran and the reused workspace when it is the only event present.
+  - Learned on #2890.
+
+- **Carry individual linker diagnostics through project results.** Flattening them into the
+  build's text entries loses the terminal's severity styling and the roles of notes and repairs.
+  - Do: pass the shared records through the daemon and render them in the client. Preserve the
+    order and boundaries of the existing JSON entries, and keep tool output in its text stream.
+  - Learned on #2900.
+
 - **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
   a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
   Compare cold and resident artifacts to catch missing call dependencies in the outline.
@@ -3913,7 +3944,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   in the resulting libc fixture.
   - Learned on #1913.
 
-- **Wait for the watched file before making a watch test's first edit.** The trace window can
-  show its watch title before the first request has installed its file list. Wait for the
-  successful request to list the relevant path, then edit it to test the next request.
-  - Learned on #2914.
+- **Atomic updates inherit the operand sequencing of the C++ expression.** A compound
+  assignment evaluates its right operand before computing the object address. Keep that order
+  when lowering to an atomic read-modify-write and evaluate each written operand once.
+  - Learned on #2773.
+
+- **Older hint examples can use bit patterns outside the current OpenMP enumeration.** Check
+  both the advisory semantics and the allowed constant values. Keep the atomic operation
+  unchanged, diagnose invalid bit combinations in spec mode, and record the legacy cases
+  that reference compilers accept.
+  - Learned on #2773.
+
+- **Oracle syntax checks can miss invalid data-sharing attributes.** GCC accepted a reduction
+  on the predetermined private loop index in syntax-only mode and diagnosed it when compiling
+  an object. Probe the object stage and check the enclosing object's value when an oracle accepts
+  an explicit `shared` clause.
+  - Learned on #2775.

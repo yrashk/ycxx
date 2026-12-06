@@ -682,6 +682,62 @@ anchors = ["src/pipeline/session.cppm:88:3 trace-error-callback", "src/pipeline/
 inapplicable = { lsp = "The editor consumes the placed diagnostic records without invoking the trace renderer." }
 
 [[route]]
+name = "trace.project.native_link_failure.cached_workspace"
+anchors = ["src/pipeline/executable.cppm:130:3 trace-error-callback", "src/pipeline/executable.cppm:775:52 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the project's native linker." }
+
+[[route.verification]]
+commit = "7d33de9ce628fe819a3d253825242cdb9f2cedb5"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_cached_link_diagnostic(ycxx)''',
+    "assert link['kind'] == 'Link' and link['outcome'] == 'executed', link",
+    "assert workspace_event['kind'] == 'WorkspaceBuild' and workspace_event['outcome'] == 'reused', workspace_event",
+    "assert workspace_event['errors'] == report and reused['diagnostics'] == fresh['diagnostics'], reused",
+    "assert [row.lstrip() for row in trace_lines[origin + 1:origin + 1 + len(lines)]] == lines, streamed",
+    "assert browser.read_until(reused_report_is_visible, timeout=15)",
+    '''f'\x1b[1;31m{line}\x1b[0m' in row''',
+    "assert (scope / output).is_file(), repaired",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.native_link_failure.final_report"
+anchors = ["src/client/client.cppm:257:5 direct-stderr", "src/client/client.cppm:260:57 direct-stderr"]
+inapplicable = { lsp = "The editor checks source without invoking the project's native linker." }
+
+[[route.verification]]
+commit = "1e0d0cedc21a98f1ce817892ee0f2b742a225357"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_cached_link_diagnostic(ycxx)''',
+    "first, second = fresh['diagnostics']",
+    "reused['diagnostics'] == fresh['diagnostics']",
+    '''f'ycxx: \x1b[1;31merror\x1b[0m: {message}'.encode()''',
+    "assert [row for row in stderr.splitlines() if row in styled] == styled, stderr",
+    "assert restored and [row for row in final_report.splitlines() if row in styled] == styled, final_report",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "trace.project.native_link_failure.watch_request"
+anchors = ["src/pipeline/executable.cppm:775:52 error-result"]
+inapplicable = { terminal = "The request detail pane is part of the interactive watch viewer.", json = "JSON emits events and final diagnostics without the request detail pane.", lsp = "The editor does not run native project links or the build watch viewer." }
+
+[[route.verification]]
+commit = "1e0d0cedc21a98f1ce817892ee0f2b742a225357"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_cached_link_diagnostic(ycxx)''',
+    "command=['build', 'app', '--watch', '--trace-engine=interactive', *args]",
+    "assert watch.read_until(request_finished, timeout=15)",
+    "watch.send(b'g')",
+    "assert watch.read_until(lambda out: reused_report_is_visible(out, 'request'), timeout=15)",
+    '''f'\x1b[1;31m{line}\x1b[0m' in row''',
+]
+surfaces = ["interactive"]
+
+[[route]]
 name = "trace.function_gen.errors"
 anchors = ["src/pipeline/back.cppm:751:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking, which stops before function IR generation." }

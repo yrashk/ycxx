@@ -3633,3 +3633,58 @@ clang = "Diagnose acq_rel on atomic read and write."
 clang_observed = "Clang 23.1 with -fopenmp -fopenmp-version=61 diagnoses both acq_rel forms."
 limits = "The experimental host atomic read and write subset covers supported integral scalar widths."
 evidence = ["tests/own/openmp/atomic-acq-rel.run.cpp", "tests/own/openmp/atomic-acq-rel-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-atomic-acquire-update"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §23.8.5, https://www.openmp.org/spec-html/6.1/openmpsu148.html, #2773"
+prior = "OpenMP atomic update was unsupported."
+spec = "Accept acquire and acq_rel on explicit and implicit atomic update."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts acquire and acq_rel on implicit and explicit update."
+clang = "Diagnose acquire and acq_rel on implicit and explicit atomic update."
+clang_observed = "Clang 23.1 with -fopenmp -fopenmp-version=61 diagnoses both memory orders on implicit and explicit update."
+limits = "The experimental host update subset covers increment, decrement, addition, subtraction, and bitwise compound assignments on supported integral storage."
+evidence = ["tests/own/openmp/atomic-update.run.cpp", "tests/own/openmp/atomic-update-order-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-atomic-remainder-update"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "partial" }
+reference = "OpenMP 6.1 §6.3.3, https://www.openmp.org/spec-html/6.1/openmpsu47.html, #2773"
+spec = "Diagnose remainder assignment in an atomic update."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp diagnoses the remainder assignment."
+clang = "Accept remainder assignment in an atomic update."
+clang_observed = "Clang 23.1 with -fopenmp -fopenmp-version=61 accepts the remainder assignment."
+limits = "Clang-mode support for this extension requires a compare-and-exchange loop for a remainder update."
+evidence = ["tests/own/openmp/atomic-update.reject.cpp"]
+
+[[divergence]]
+id = "openmp-atomic-hint-bits"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§23.1 and 26.9.5, https://www.openmp.org/spec-html/6.1/openmpsu186.html, #2773"
+prior = "Atomic hints were unsupported."
+spec = "Accept standard synchronization hints and diagnose conflicting standard pairs or undefined bits."
+gcc = "Accept nonnegative constant hint values, including conflicting standard pairs and undefined bits."
+gcc_observed = "GCC 16.2 accepts 0x1024, 3 and 12 as atomic hints and rejects -1 and 1.0."
+clang = "Same as GCC."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 accepts 0x1024, 3 and 12 as atomic hints and rejects -1 and 1.0."
+limits = "The supported expressions consist of integer literals and named integral constants joined by addition or bitwise OR."
+evidence = ["tests/own/openmp/atomic-hint.run.cpp", "tests/own/openmp/atomic-hint.reject.cpp", "tests/5.0/atomic/test_atomic_num_hint.c (OpenMP VV)"]
+
+[[divergence]]
+id = "openmp-shared-combined-loop-index"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §7.1.1, https://www.openmp.org/spec-html/6.1/openmpsu56.html, #2775"
+prior = "A combined worksharing loop required a declaration in its initializer."
+spec = "Privatize the predetermined loop index and diagnose an explicit shared or reduction clause naming it."
+gcc = "Accept an explicit shared clause naming the loop index and still privatize the index. Diagnose a reduction naming the index."
+gcc_observed = "GCC 16.2 with -fopenmp runs a loop with an explicitly shared index and preserves the original object. It diagnoses a reduction on the index at code generation."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp diagnoses both a shared clause and a reduction on the index."
+limits = "The experimental combined loop covers predeclared automatic int objects in the supported canonical form."
+evidence = ["tests/own/openmp/combined-index.run.cpp", "tests/own/openmp/combined-index.reject.cpp", "tests/own/openmp/combined-index-gcc.run.cpp"]
