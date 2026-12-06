@@ -134,6 +134,7 @@ std::optional<Parser::OpenMpParallelClauses> Parser::openmp_parallel_clauses(
     return std::nullopt;
   };
   OpenMpParallelClauses result;
+  bool default_seen = false;
   std::map<u32, bool> listed;
   const auto integer = s_->builtin(sema::Builtin::int_);
   while (!clauses.empty()) {
@@ -144,6 +145,11 @@ std::optional<Parser::OpenMpParallelClauses> Parser::openmp_parallel_clauses(
       clauses = clauses.subspan(1);
       if (!count || !take(")")) return malformed();
       result.threads = *count;
+      continue;
+    }
+    if (take("default")) {
+      if (default_seen || !take("(") || !take("shared") || !take(")")) return malformed();
+      default_seen = true;
       continue;
     }
     const bool privatize = take("private");

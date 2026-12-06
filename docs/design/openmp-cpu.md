@@ -203,6 +203,10 @@ parameters. A `private` item is initially an unqualified `int` object. Giving on
 both attributes is invalid. Repeated names with the same attribute have the same effect
 as one name.
 
+[#2759](https://github.com/yrashk/ycxx/issues/2759) accepts one explicit `default(shared)` on
+standalone `parallel`. It selects the same capture behavior as the implicit default. Explicit
+`private` list items still use the worker's private storage.
+
 The worker accesses a `shared` object through the existing capture of its original storage.
 Each implicit task instead begins an independently allocated lifetime for every private
 integer, including the encountering thread in a one-thread team. Its initial value is

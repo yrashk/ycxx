@@ -27,6 +27,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   associated body. [#2755](https://github.com/yrashk/ycxx/issues/2755)
 - Outlined regions can call supported ordinary free functions whose declarations omit
   `noexcept`, including functions in separately compiled objects. [#2757](https://github.com/yrashk/ycxx/issues/2757)
+- Standalone `parallel` accepts `default(shared)` alongside its explicit private and shared lists.
+  [#2759](https://github.com/yrashk/ycxx/issues/2759)
 - The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
   implementation choices, and the remaining OpenMP 6.1 work under #2723.
 
