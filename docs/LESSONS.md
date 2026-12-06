@@ -1265,6 +1265,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     that consumes the state, such as a call, not with a pure value.
   - Learned on #318.
 
+- **A POSIX runtime archive can acquire a C++ exception dependency.** The OpenMP team archive
+  had a C ABI and a nonthrowing callback, yet the bootstrap compiler emitted
+  `__gxx_personality_v0` for calls made by its `noexcept` entry point. A ycxx link with
+  `-nostdlib++` exposed the dependency. Build this runtime with exceptions disabled and check
+  the archive in a native link with `-nostdlib++`. Learned on #2722.
+
 ## Data the front end needs
 
 - **Check type identity and transport separately for extended floating types.** Binary32 and
