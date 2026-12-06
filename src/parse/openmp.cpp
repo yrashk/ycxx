@@ -279,14 +279,23 @@ Ex Parser::openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> c
 
 Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
   using ir::MemOrder;
-  std::optional<bool> read;
+  enum class Form { read, write, update };
+  std::optional<Form> form;
   std::optional<MemOrder> order;
   bool valid = true;
   for (const auto& token : clauses) {
     const auto spelling = token.spelling;
     if (spelling == ",") continue;
-    if (!read && (spelling == "read" || spelling == "write")) {
-      read = spelling == "read";
+    if (!form && spelling == "read") {
+      form = Form::read;
+      continue;
+    }
+    if (!form && spelling == "write") {
+      form = Form::write;
+      continue;
+    }
+    if (!form && spelling == "update") {
+      form = Form::update;
       continue;
     }
     if (order) {
@@ -303,18 +312,23 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
       break;
     }
   }
-  if (!valid || !read) s_->diag(begin, Diag::openmp_atomic_clause);
+  if (!valid) s_->diag(begin, Diag::openmp_atomic_clause);
   else if (!s_->openmp_function()) {
     s_->diag(begin, Diag::openmp_context);
     valid = false;
   }
   if (is(Tk::r_brace) || is(Tk::eof)) {
-    if (valid && read) s_->diag(begin, Diag::openmp_atomic_assignment);
+    if (valid) {
+      s_->diag(begin, form.value_or(Form::update) == Form::update ? Diag::openmp_atomic_update
+                                                                : Diag::openmp_atomic_assignment);
+    }
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   const auto body = statement();
-  if (!body.ok() || !valid || !read) return body;
-  return s_->openmp_atomic(body, *read, order.value_or(MemOrder::relaxed), begin);
+  if (!body.ok() || !valid) return body;
+  const auto memory_order = order.value_or(MemOrder::relaxed);
+  if (form.value_or(Form::update) == Form::update) return s_->openmp_atomic_update(body, memory_order, begin);
+  return s_->openmp_atomic(body, form == Form::read, memory_order, begin);
 }
 
 Ex Parser::openmp_statement() {
