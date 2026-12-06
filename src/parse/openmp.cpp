@@ -113,6 +113,44 @@ bool Parser::openmp_control_inputs(NodeId id, std::vector<u32>& inputs) {
          openmp_control_inputs(binary.lhs.id, inputs) && openmp_control_inputs(binary.rhs.id, inputs);
 }
 
+std::optional<std::int64_t> Parser::openmp_constant_loop_difference(Ex lower, Ex upper) {
+  const auto& in = s_->ins();
+  const auto integer = [&](std::optional<ConstId> constant) -> std::optional<std::int64_t> {
+    if (!constant || !in.values.is<ast::VInt>(*constant)) return std::nullopt;
+    return static_cast<std::int32_t>(ast::int_bits(in, *constant).lo);
+  };
+  const auto lower_constant = integer(s_->constant_probe_value(lower));
+  const auto upper_constant = integer(s_->constant_probe_value(upper));
+  if (lower_constant && upper_constant) return *upper_constant - *lower_constant;
+  if (s_->compatibility() == ast::Compatibility::clang) return std::nullopt;
+
+  const auto literal = [&](NodeId id) -> std::optional<std::int64_t> {
+    id = openmp_value_operand(id);
+    if (id == NodeId::none || !in.ast.is<ast::Literal>(id)) return std::nullopt;
+    return integer(in.ast.get<ast::Literal>(id).value);
+  };
+  // A common invariant base cancels when each endpoint has a constant displacement.
+  const auto endpoint = [&](Ex expression) -> std::pair<NodeId, std::int64_t> {
+    const auto id = openmp_value_operand(s_->builder().commit(expression.id));
+    if (id != NodeId::none && in.ast.is<ast::Binary>(id)) {
+      const auto operation = in.ast.get<ast::Binary>(id);
+      if (operation.op == ast::BinaryOp::add || operation.op == ast::BinaryOp::sub) {
+        if (const auto offset = literal(operation.rhs.id)) {
+          const auto displacement = operation.op == ast::BinaryOp::add ? *offset : -*offset;
+          return {openmp_value_operand(operation.lhs.id), displacement};
+        }
+        if (operation.op == ast::BinaryOp::add)
+          if (const auto offset = literal(operation.lhs.id)) return {openmp_value_operand(operation.rhs.id), *offset};
+      }
+    }
+    return {id, 0};
+  };
+  const auto [lower_base, lower_offset] = endpoint(lower);
+  const auto [upper_base, upper_offset] = endpoint(upper);
+  if (lower_base != NodeId::none && lower_base == upper_base) return upper_offset - lower_offset;
+  return std::nullopt;
+}
+
 std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<u32> first_local,
                                        std::optional<OpenMpLoopLocals> loop, std::span<const u32> private_locals,
                                        OpenMpRegion region, std::optional<NameId> critical) {
@@ -1072,16 +1110,15 @@ Ex Parser::openmp_statement() {
   u32 full_count = 0;
   const bool full = unroll && unroll->mode == OpenMpUnrollMode::full;
   if (full) {
-    const auto lower = s_->constant_probe_value({initial_expr, initial_at, initial_at + tree.width(initializer), initial_info});
-    const auto upper = s_->constant_probe_value({bound_expr, bound_at, bound_end, bound});
-    if (!lower || !upper || !s_->ins().values.is<ast::VInt>(*lower) || !s_->ins().values.is<ast::VInt>(*upper)) {
+    const auto difference = openmp_constant_loop_difference(
+        {initial_expr, initial_at, initial_at + tree.width(initializer), initial_info},
+        {bound_expr, bound_at, bound_end, bound});
+    if (!difference) {
       s_->diag(begin, Diag::openmp_unroll_full_bound);
       return loop;
     }
     if (!unroll->fully_unroll) return loop;
-    const auto first = static_cast<std::int32_t>(ast::int_bits(s_->ins(), *lower).lo);
-    const auto limit = static_cast<std::int32_t>(ast::int_bits(s_->ins(), *upper).lo);
-    const auto count = std::max<std::int64_t>(0, static_cast<std::int64_t>(limit) - first + inclusive);
+    const auto count = std::max<std::int64_t>(0, *difference + inclusive);
     if (count > max_openmp_unroll_copies) {
       s_->diag(begin, Diag::openmp_unroll_expansion);
       return loop;

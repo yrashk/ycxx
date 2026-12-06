@@ -482,5 +482,8 @@ start and bound expressions with unary signs, addition, subtraction, multiplicat
 division, and remainder. A combined region evaluates both in the encountering task before
 launching workers. Standalone worksharing evaluates them in the encountering implicit task.
 The loop count and partition arithmetic use the widened values. The original induction value
-is stored in the task's private `int` slot for each iteration.
+is stored in the task's private `int` slot for each iteration. Full unroll in spec and GCC
+modes also recognizes a constant difference between runtime endpoints with a common
+invariant base. Clang compatibility mode requires independently constant endpoints
+for this subset.
 [Canonical loop form](https://www.openmp.org/spec-html/6.1/openmpsu48.html)

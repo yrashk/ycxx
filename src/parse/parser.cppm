@@ -8975,6 +8975,7 @@ public:
   };
   std::optional<OpenMpUnrollClauses> openmp_unroll_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses);
   bool openmp_unroll_budget(const ast::Red& node, u32 copies);
+  std::optional<std::int64_t> openmp_constant_loop_difference(Ex lower, Ex upper);
   std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                                      OpenMpDataConstruct construct);
   bool openmp_task_shared(u32 local) const;
