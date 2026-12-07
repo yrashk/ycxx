@@ -459,6 +459,15 @@ parallel exit uses the same rule.
 [Task scheduling](https://www.openmp.org/spec-html/6.1/openmpse133.html) ·
 [Taskwait](https://www.openmp.org/spec-html/6.1/openmpse148.html)
 
+## Taskgroup completion
+
+[#2840](https://github.com/yrashk/ycxx/issues/2840) waits at a bare `taskgroup` exit
+for tasks generated in the region and their descendants bound to the same team.
+The runtime records each task's group at submission and counts it in each enclosing
+group. A group can finish once its own count reaches zero. The enclosing team's barrier
+still joins outstanding tasks that belong to the team.
+[Taskgroup construct](https://www.openmp.org/spec-html/6.1/openmpse147.html)
+
 ## Adjacent parallel directives
 
 [#2839](https://github.com/yrashk/ycxx/issues/2839) allows a standalone `parallel` pragma

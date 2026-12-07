@@ -1499,6 +1499,9 @@ class Gen {
       else unsupported(a, "an OpenMP task outside native compilation");
     } else if (is<ast::OpenMpTaskwait>(a)) {
       call_fn(get<ast::OpenMpTaskwait>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
+    } else if (is<ast::OpenMpTaskgroup>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_taskgroup(a);
+      else unsupported(a, "an OpenMP taskgroup outside native compilation");
     } else if (is<ast::OpenMpWorkshare>(a)) {
       if constexpr (!F::evaluating_constants) openmp_workshare(a);
       else unsupported(a, "an OpenMP worksharing loop outside native compilation");
@@ -2784,6 +2787,15 @@ class Gen {
     if (!live_) return;
     const ValueId argument[] = {handle};
     call_fn(critical.leave, facts_.int_type(), argument, ImplicitObject::none, true);
+  }
+
+  void openmp_taskgroup(At a) {
+    const auto group = get<ast::OpenMpTaskgroup>(a);
+    const auto handle = *call_fn(group.enter, facts_.void_pointer_type(), {});
+    substmt(child(a, group.body));
+    if (!live_) return;
+    const ValueId argument[] = {handle};
+    call_fn(group.leave, facts_.int_type(), argument, ImplicitObject::none, true);
   }
 
   void openmp_bind_private(ast::SeqId<std::uint32_t> locals) {

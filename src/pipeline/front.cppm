@@ -2326,6 +2326,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const auto visit = [&](this auto&& self, const ast::Red& node) -> void {
       if (node.is<ast::OpenMpBarrier>()) declare_runtime(node.get<ast::OpenMpBarrier>().runtime);
       if (node.is<ast::OpenMpTaskwait>()) declare_runtime(node.get<ast::OpenMpTaskwait>().runtime);
+      if (node.is<ast::OpenMpTaskgroup>()) {
+        const auto taskgroup = node.get<ast::OpenMpTaskgroup>();
+        declare_runtime(taskgroup.enter);
+        declare_runtime(taskgroup.leave);
+      }
       if (node.is<ast::OpenMpWorkshare>()) {
         const auto workshare = node.get<ast::OpenMpWorkshare>();
         for (const auto entity : {workshare.rank, workshare.threads, workshare.completion}) declare_runtime(entity);

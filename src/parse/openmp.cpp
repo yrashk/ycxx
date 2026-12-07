@@ -363,7 +363,7 @@ bool Parser::openmp_has_structured_body(NodeId root) {
          tree.is<ast::IfConsteval>(root) || tree.is<ast::Switch>(root) || tree.is<ast::For>(root) ||
          tree.is<ast::While>(root) || tree.is<ast::Do>(root) || tree.is<ast::OpenMpCritical>(root) ||
          tree.is<ast::OpenMpTask>(root) || tree.is<ast::OpenMpUnroll>(root) || tree.is<ast::OpenMpSingle>(root) ||
-         tree.is<ast::OpenMpMasked>(root) || tree.is<ast::OpenMpWorkshare>(root);
+         tree.is<ast::OpenMpMasked>(root) || tree.is<ast::OpenMpWorkshare>(root) || tree.is<ast::OpenMpTaskgroup>(root);
 }
 
 bool Parser::openmp_task_shared(u32 local) const {
@@ -549,6 +549,31 @@ Ex Parser::openmp_taskwait_statement(u32 begin, bool has_operands) {
   }
   const auto runtime = openmp_runtime_entity("__ycxx_omp_taskwait_v1", sema::Builtin::void_);
   return s_->node(ast::OpenMpTaskwait{runtime}, begin, pos());
+}
+
+Ex Parser::openmp_taskgroup_statement(u32 begin, bool has_operands) {
+  if (is(Tk::r_brace) || is(Tk::eof)) {
+    s_->diag(begin, Diag::openmp_taskgroup_body);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  if (has_operands || !s_->openmp_function()) {
+    s_->diag(begin, has_operands ? Diag::openmp_taskgroup_operands : Diag::openmp_context);
+    return substatement();
+  }
+  const auto body = substatement();
+  if (!body.ok()) return body;
+  auto& builder = s_->builder();
+  const auto root = builder.commit(body.id);
+  if (!openmp_has_structured_body(root)) {
+    s_->diag(begin, Diag::openmp_taskgroup_body);
+    return body;
+  }
+  openmp_captures(root, body.begin, std::nullopt);
+  const auto void_type = s_->builtin(sema::Builtin::void_);
+  const auto handle = s_->types().pointer(void_type);
+  const auto enter = openmp_runtime_entity("__ycxx_omp_taskgroup_begin_v1", handle, {});
+  const auto leave = openmp_runtime_entity("__ycxx_omp_taskgroup_end_v1", void_type, {&handle, 1});
+  return s_->node(ast::OpenMpTaskgroup{{builder.adopt(root), body.begin - begin}, enter, leave}, begin, pos());
 }
 
 Ex Parser::openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
@@ -855,6 +880,7 @@ Ex Parser::openmp_statement() {
   if (word("flush")) return openmp_flush_statement(begin, std::span(directive).subspan(next));
   if (word("task")) return openmp_task_statement(begin, std::span(directive).subspan(next));
   if (word("taskwait")) return openmp_taskwait_statement(begin, next < directive.size());
+  if (word("taskgroup")) return openmp_taskgroup_statement(begin, next < directive.size());
   if (word("single")) return openmp_single_statement(begin, std::span(directive).subspan(next));
   if (word("masked")) return openmp_masked_statement(begin, std::span(directive).subspan(next));
   if (word("atomic")) return openmp_atomic_statement(begin, std::span(directive).subspan(next));

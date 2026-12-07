@@ -4177,3 +4177,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `int` division when computing the source start or bound. Check a negative start, a range
   that becomes empty after division, and a captured variable used only in the initializer.
   - Learned on #2837.
+
+- **A taskgroup owns transitive members of its binding team.** Record membership at
+  submission and preserve the group until all those tasks finish. In the test, read
+  group effects immediately after group exit and unrelated task effects after the team join.
+  - Learned on #2840.

@@ -115,6 +115,8 @@ enum class Diag : std::uint32_t {
   openmp_task_capture [[=message{Severity::error, "an OpenMP task value capture requires int, float, double, or pointer type"}]],
   openmp_task_nesting [[=message{Severity::error, "this directive nesting is outside the experimental OpenMP task subset"}]],
   openmp_taskwait_operands [[=message{Severity::error, "an experimental OpenMP taskwait directive takes no operands"}]],
+  openmp_taskgroup_operands [[=message{Severity::error, "an experimental OpenMP taskgroup directive takes no clauses"}]],
+  openmp_taskgroup_body [[=message{Severity::error, "expected a structured statement after the OpenMP taskgroup directive"}]],
   openmp_unroll_clause [[=message{Severity::error, "expected OpenMP unroll with full, partial, or partial(positive int literal)"}]],
   openmp_unroll_full_bound [[=message{Severity::error, "OpenMP unroll full requires a constant trip count"}]],
   openmp_unroll_expansion [[=message{Severity::error, "the experimental OpenMP unroll expands at most 1024 copies including nested transforms"}]],
