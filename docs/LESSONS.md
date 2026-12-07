@@ -3766,6 +3766,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Test the actual blocking statement in the editor and trace. For a callee with no limit, check
   that the report retains the contract in the caller as well as the one in the callee's file.
 
+- **An unfinished linear obligation can have two different source locations.** Carry the
+  operation or scope exit as the primary span. Keep the owner's initialization as related
+  evidence. For a call nested inside a non-throwing expression, retain the inner operation
+  whose exception ends the checked path. A parameter without a body-relative location still
+  has an incoming obligation that can be named in a note.
+  - Learned on #2999.
+
 - **An ownership checker can stop while a resource is still live.** A generic unsupported-flow
   message hides which construct stopped verification and which ownership evidence the checker had.
   - Do: underline the construct and name a resource only when the known incoming state supports
