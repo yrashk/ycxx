@@ -449,6 +449,19 @@ lowers the associated block normally. The assumptions are advisory in this
 implementation. Compatibility mode controls optional operands and whether
 the tested return from the block is accepted.
 
+## Hosted teams and loop binding
+
+Hosted `teams` uses a one-dimensional league and establishes the initial
+team number, league size, and nested worker limit for each league member.
+The compatibility setting controls how the league and child teams use the
+outer thread limit. `distribute` assigns canonical integer iterations to
+league members and uses cyclic ownership for literal static chunks.
+Generic `loop` can use a teams or thread binding for the supported shapes.
+
+An integral `if` on `parallel` is evaluated at encounter. A false condition
+executes a serialized region with the supported inquiry behavior and restores
+the enclosing context before continuing.
+
 ## Direct function calls
 
 [#2757](https://github.com/yrashk/ycxx/issues/2757) accepts direct calls to supported free
