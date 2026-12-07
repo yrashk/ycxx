@@ -1523,6 +1523,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     line 596.
   - Learned on #1594.
 
+- **A nested template constraint can fail before the outer angle closes.** Keep the failed
+  requirement and its bound value. When two closers share a `>>` token, consume only the inner
+  closer. Verify that an actually missing closer still receives its own diagnostic.
+  - Learned on #3103.
+
 - **A declaration's identity is only complete after `associated_constraints()`.** Its
   `constraints_fp_` holds the requires-clauses' tokens from the start, but the head's and the
   invented parameters' type-constraints are mixed in only by `associated_constraints()`. The
