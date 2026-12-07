@@ -70,7 +70,6 @@ struct DeclSpec {
   bool defined_local_type = false;  // a local class or enumeration specifier
   bool anonymous_union_variable = false;
   bool ok = true;
-  bool failed_template_argument = false;  // its remaining type syntax can still be read
 };
 
 // A parameter of a function declarator ([dcl.fct]), its type adjusted.
@@ -818,9 +817,11 @@ public:
 
   // decl-specifier-seq ([dcl.spec.general]) with the simple-type-specifiers of [dcl.type.simple],
   // class names and elaborated-type-specifiers ([dcl.type.elab]), and the cv-qualifiers.
+  // A template type argument can opt in to reading trailing syntax after a diagnosed constraint.
   DeclSpec decl_specifiers(bool in_type_id = false, std::optional<u32>* friend_at = nullptr,
                            bool allow_conversion_id = false, bool class_member = false,
-                           bool allow_constrained_auto = false, bool before_lambda_front_attributes = false) {
+                           bool allow_constrained_auto = false, bool before_lambda_front_attributes = false,
+                           bool* failed_template_argument = nullptr) {
     DeclSpec d;
     d.begin = pos();
     // A parameter-declaration's own decl-specifier-seq, not one nested in it.
@@ -839,11 +840,10 @@ public:
       if (flag) s_->diag(pos(), Diag::duplicate_specifier, k);
       flag = true;
     };
-    const bool recover_template_argument = in_type_id && in_template_type_argument_ && !substituting_partial_arguments;
     auto recover_template_type = [&](u32 end) {
       take_qualified(end);
       cls = s_->builtin(Builtin::dependent);
-      d.failed_template_argument = true;
+      *failed_template_argument = true;
     };
     // A qualified type name here, taken as the type specifier.
     auto qualified_specifier = [&] {
@@ -854,7 +854,7 @@ public:
       std::optional<u32> failed_argument_end;
       auto q = qualified_type(0, true, /*type_only=*/false, nullptr, &terminal_template_id,
                               /*template_argument=*/false, /*conversion=*/false, nullptr,
-                              recover_template_argument ? &failed_argument_end : nullptr);
+                              failed_template_argument ? &failed_argument_end : nullptr);
       qualified_deduced_ok_ = saved_deduced;
       // In a block no constructor is declared, so `N::T(x);` has a grouped declarator ([stmt.ambig]).
       // Nor in a parameter, where `N::T(x)`, `N::T(&a)[2]` and `N::T(int)` declare a parameter of
@@ -1108,7 +1108,7 @@ public:
         auto q = qualified_type_ahead()
           ? qualified_type(0, true, /*type_only=*/false, nullptr, &terminal_template_id,
                            /*template_argument=*/false, /*conversion=*/false, nullptr,
-                           recover_template_argument ? &failed_argument_end : nullptr)
+                           failed_template_argument ? &failed_argument_end : nullptr)
           : std::nullopt;
         if (failed_argument_end && !any_type()) {
           recover_template_type(*failed_argument_end);
@@ -3880,10 +3880,15 @@ public:
   // A type-id ([dcl.name]): a type-specifier-seq and an optional abstract declarator.
   // A placeholder is allowed only where `placeholder_ok` says (a trailing return type,
   // [dcl.spec.auto.general]/3): not in a template argument, a cast or an alias ([dcl.spec.auto.general]/6).
-  std::optional<QualType> type_id(bool placeholder_ok = false, bool retain_alias_checks = false) {
+  std::optional<QualType> type_id(bool placeholder_ok = false, bool retain_alias_checks = false,
+                                  bool recover_template_argument = false) {
     const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     TypeAliasCheckScope aliases{*this, retain_alias_checks, !type_alias_checks_ || type_alias_checks_->type_default};
-    DeclSpec spec = decl_specifiers(/*in_type_id=*/true);
+    bool failed_template_argument = false;
+    DeclSpec spec = decl_specifiers(/*in_type_id=*/true, /*friend_at=*/nullptr, /*allow_conversion_id=*/false,
+                                    /*class_member=*/false, /*allow_constrained_auto=*/false,
+                                    /*before_lambda_front_attributes=*/false,
+                                    recover_template_argument ? &failed_template_argument : nullptr);
     if (!spec.ok) return std::nullopt;
     Declarator d = declarator(spec.type, true);
     if (!d.ok) return std::nullopt;
@@ -3891,7 +3896,7 @@ public:
       s_->diag(d.name_at, Diag::unexpected_identifier, d.name);
       return std::nullopt;
     }
-    if (spec.failed_template_argument) return std::nullopt;
+    if (failed_template_argument) return std::nullopt;
     if (!placeholder_ok && s_->types().has_placeholder(d.type)) {
       s_->diag(spec.begin, Diag::auto_not_allowed);
       return std::nullopt;
@@ -4650,7 +4655,8 @@ public:
   std::optional<QualType> template_type_argument() {
     const bool saved_type_argument = std::exchange(in_template_type_argument_, true);
     auto t = type_id(/*placeholder_ok=*/false,
-                     /*retain_alias_checks=*/type_alias_checks_ && argument_expands());
+                     /*retain_alias_checks=*/type_alias_checks_ && argument_expands(),
+                     /*recover_template_argument=*/!substituting_partial_arguments);
     in_template_type_argument_ = saved_type_argument;
     return t;
   }

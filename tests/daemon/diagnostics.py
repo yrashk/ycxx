@@ -1416,6 +1416,12 @@ def nested_policy_bound_reports(env):
     status, _, report = env.cxx(['-ffreestanding', '-fsyntax-only', generic.name], scope, env.daemon)
     assert status == 1 and report.count(b': error:') == 2 and b"constraints of 'Check' are not satisfied" in report, report
     assert f"{generic.name}:5:{both.index(';') + 1}: error: expected '>'".encode() in report, report
+    allocating = 'using Allocation = bounds::Box<decltype(new bounds::Check<1>)>;\n'
+    generic.write_text(declarations + allocating)
+    assert env.cxx(['-ffreestanding', '-fsyntax-only', generic.name], scope, env.daemon) == (0, b'', b'')
+    generic.write_text(declarations + allocating.replace('Check<1>', 'Check<0>'))
+    status, _, report = env.cxx(['-ffreestanding', '-fsyntax-only', generic.name], scope, env.daemon)
+    assert status == 1 and b"constraints of 'Check' are not satisfied" in report, report
     unit.write_text(repaired)
     assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
 
