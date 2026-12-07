@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import time
@@ -691,6 +692,277 @@ extern "C" __attribute__((export_name("test_pmd_vbase"))) int test_pmd_vbase() {
 }
 """
 
+VBASE_ZERO_FILL_SRC = r"""
+inline void* operator new(decltype(sizeof(0)), void* p) noexcept { return p; }
+
+struct S { int a; int b; void f() {} };
+using Pmd = int S::*;
+using Pmf = void (S::*)();
+
+static bool all_ff(const void* p, decltype(sizeof(0)) n) {
+  auto* b = static_cast<const unsigned char*>(p);
+  for (decltype(sizeof(0)) i = 0; i < n; ++i) if (b[i] != 0xFF) return false;
+  return true;
+}
+
+static bool all_zero(const void* p, decltype(sizeof(0)) n) {
+  auto* b = static_cast<const unsigned char*>(p);
+  for (decltype(sizeof(0)) i = 0; i < n; ++i) if (b[i] != 0x00) return false;
+  return true;
+}
+
+struct VBase { Pmd p; Pmf mf; int x; long long y; };
+struct Mid : virtual VBase { int m; };
+struct Trans : Mid { long long z; };
+
+struct Left : virtual VBase { int l; };
+struct Right : virtual VBase { int r; };
+struct Diamond : Left, Right { int d; };
+
+struct EmptyV {};
+struct WithEmptyV : virtual EmptyV, virtual VBase { int k; };
+
+struct BigVBase { Pmd p; long long words[16]; int tail; };
+struct BigMid : virtual BigVBase { int m; };
+struct BigTrans : BigMid { int z; };
+
+struct PolyVBase {
+  Pmd p;
+  Pmf mf;
+  int x;
+  virtual int get() const { return x; }
+};
+struct PolyMid : virtual PolyVBase { int m; int get() const override { return x + m + 7; } };
+struct PolyTrans : PolyMid { int z; };
+
+struct Wrapper { Trans t; Wrapper() : t() {} };
+struct WrapperConst { const Trans t; WrapperConst() : t() {} };
+struct HolderDMI { Trans t{}; };
+struct HolderArrDMI { Diamond arr[3] = {}; };
+struct HolderArrDMIUserCtor { Diamond arr[3] = {}; HolderArrDMIUserCtor() {} };
+union UTrans { Trans t; int u; UTrans() : t() {} };
+struct WrapperBig { BigTrans t; WrapperBig() : t() {} };
+struct WrapperPoly { PolyTrans t; WrapperPoly() : t() {} };
+struct WrapperEmpty { WithEmptyV w; WrapperEmpty() : w() {} };
+
+union UnionPmdFirst { Pmd p; long long ll; };
+union UnionIntFirst { int i; Pmd p; };
+struct VBaseU { UnionPmdFirst up; UnionIntFirst ui; int x; };
+struct MidU : virtual VBaseU { int m; };
+struct TransU : MidU { int z; };
+struct WrapTU { TransU t; WrapTU() : t() {} };
+
+// Base-object constructor zero_fill(complete=false) must NOT clobber already-constructed VBase.
+struct VBaseInit {
+  Pmd p;
+  int x;
+  VBaseInit() : p(&S::b), x(77) {}
+};
+struct MidInit : virtual VBaseInit { Pmd mp; int m; };
+struct DerPreserve : MidInit {
+  int z;
+  DerPreserve() : VBaseInit(), MidInit(), z(99) {}
+};
+
+__attribute__((noinline)) static void poison_stack() {
+  volatile unsigned char buf[4096];
+  for (unsigned i = 0; i < sizeof(buf); ++i) buf[i] = 0xAA;
+}
+
+static int check_vbase(const VBase& v) {
+  if (v.p != nullptr || !all_ff(&v.p, sizeof(Pmd))) return 1;
+  if (v.mf != nullptr || !all_zero(&v.mf, sizeof(Pmf))) return 2;
+  if (v.x != 0) return 3;
+  if (v.y != 0) return 4;
+  return 0;
+}
+
+__attribute__((noinline)) static int stack_wrapper() {
+  Wrapper w;
+  if (int e = check_vbase(w.t)) return 10 + e;
+  if (w.t.m != 0 || w.t.z != 0) return 19;
+  return 0;
+}
+
+__attribute__((noinline)) static int stack_wrapper_const() {
+  WrapperConst w;
+  if (int e = check_vbase(w.t)) return 20 + e;
+  if (w.t.m != 0 || w.t.z != 0) return 29;
+  return 0;
+}
+
+__attribute__((noinline)) static int stack_holder_dmi() {
+  HolderDMI h;
+  if (int e = check_vbase(h.t)) return 30 + e;
+  if (h.t.m != 0 || h.t.z != 0) return 39;
+  return 0;
+}
+
+__attribute__((noinline)) static int stack_arr_dmi() {
+  HolderArrDMI h;
+  for (int i = 0; i < 3; ++i) {
+    if (int e = check_vbase(h.arr[i])) return 40 + e;
+    if (h.arr[i].l != 0 || h.arr[i].r != 0 || h.arr[i].d != 0) return 49;
+  }
+  return 0;
+}
+
+__attribute__((noinline)) static int stack_arr_dmi_user() {
+  HolderArrDMIUserCtor h;
+  for (int i = 0; i < 3; ++i) {
+    if (int e = check_vbase(h.arr[i])) return 50 + e;
+    if (h.arr[i].l != 0 || h.arr[i].r != 0 || h.arr[i].d != 0) return 59;
+  }
+  return 0;
+}
+
+__attribute__((noinline)) static int stack_utrans() {
+  UTrans u;
+  if (int e = check_vbase(u.t)) return 60 + e;
+  if (u.t.m != 0 || u.t.z != 0) return 69;
+  return 0;
+}
+
+__attribute__((noinline)) static int stack_wraptu() {
+  WrapTU w;
+  if (w.t.up.p != nullptr || !all_ff(&w.t.up.p, sizeof(Pmd))) return 71;
+  auto* up_bytes = reinterpret_cast<const unsigned char*>(&w.t.up);
+  for (decltype(sizeof(0)) i = sizeof(Pmd); i < sizeof(UnionPmdFirst); ++i)
+    if (up_bytes[i] != 0) return 72;
+  if (!all_zero(&w.t.ui, sizeof(UnionIntFirst))) return 73;
+  if (w.t.x != 0 || w.t.m != 0 || w.t.z != 0) return 74;
+  return 0;
+}
+
+__attribute__((noinline)) static int stack_big_and_poly() {
+  WrapperBig wb;
+  if (wb.t.p != nullptr || !all_ff(&wb.t.p, sizeof(Pmd))) return 81;
+  for (int i = 0; i < 16; ++i) if (wb.t.words[i] != 0) return 82;
+  if (wb.t.tail != 0 || wb.t.m != 0 || wb.t.z != 0) return 83;
+  WrapperPoly wp;
+  if (wp.t.p != nullptr || !all_ff(&wp.t.p, sizeof(Pmd))) return 84;
+  if (wp.t.mf != nullptr || !all_zero(&wp.t.mf, sizeof(Pmf))) return 85;
+  if (wp.t.x != 0 || wp.t.m != 0 || wp.t.z != 0) return 86;
+  const PolyVBase& vb = wp.t;
+  if (vb.get() != 7) return 87;
+  return 0;
+}
+
+extern "C" __attribute__((export_name("test_vbase_zero_fill"))) int test_vbase_zero_fill() {
+  {
+    alignas(HolderDMI) unsigned char buf[sizeof(HolderDMI)];
+    for (unsigned i = 0; i < sizeof(buf); ++i) buf[i] = 0xAA;
+    auto* h = new (buf) HolderDMI;
+    if (int e = check_vbase(h->t)) return 100 + e;
+    if (h->t.m != 0 || h->t.z != 0) return 109;
+  }
+  {
+    alignas(Wrapper) unsigned char buf[sizeof(Wrapper)];
+    for (unsigned i = 0; i < sizeof(buf); ++i) buf[i] = 0xAA;
+    auto* w = new (buf) Wrapper();
+    if (int e = check_vbase(w->t)) return 110 + e;
+    if (w->t.m != 0 || w->t.z != 0) return 119;
+  }
+  {
+    alignas(HolderArrDMI) unsigned char buf[sizeof(HolderArrDMI)];
+    for (unsigned i = 0; i < sizeof(buf); ++i) buf[i] = 0xAA;
+    auto* h = new (buf) HolderArrDMI;
+    for (int i = 0; i < 3; ++i)
+      if (int e = check_vbase(h->arr[i])) return 120 + e;
+  }
+  {
+    alignas(UTrans) unsigned char buf[sizeof(UTrans)];
+    for (unsigned i = 0; i < sizeof(buf); ++i) buf[i] = 0xAA;
+    auto* u = new (buf) UTrans();
+    if (int e = check_vbase(u->t)) return 130 + e;
+  }
+  {
+    alignas(WrapTU) unsigned char buf[sizeof(WrapTU)];
+    for (unsigned i = 0; i < sizeof(buf); ++i) buf[i] = 0xAA;
+    auto* w = new (buf) WrapTU();
+    if (w->t.up.p != nullptr || !all_ff(&w->t.up.p, sizeof(Pmd))) return 141;
+    auto* up_bytes = reinterpret_cast<const unsigned char*>(&w->t.up);
+    for (decltype(sizeof(0)) i = sizeof(Pmd); i < sizeof(UnionPmdFirst); ++i)
+      if (up_bytes[i] != 0) return 142;
+    if (!all_zero(&w->t.ui, sizeof(UnionIntFirst))) return 143;
+    if (w->t.x != 0 || w->t.m != 0 || w->t.z != 0) return 144;
+  }
+  {
+    alignas(WrapperEmpty) unsigned char buf[sizeof(WrapperEmpty)];
+    for (unsigned i = 0; i < sizeof(buf); ++i) buf[i] = 0xAA;
+    auto* e = new (buf) WrapperEmpty();
+    if (int r = check_vbase(e->w)) return 150 + r;
+    if (e->w.k != 0) return 159;
+  }
+  {
+    alignas(DerPreserve) unsigned char buf[sizeof(DerPreserve)];
+    for (unsigned i = 0; i < sizeof(buf); ++i) buf[i] = 0xAA;
+    auto* d = new (buf) DerPreserve();
+    if (d->p != &S::b || d->x != 77) return 161;
+    if (d->mp != nullptr || !all_ff(&d->mp, sizeof(Pmd)) || d->m != 0 || d->z != 99) return 162;
+  }
+  poison_stack(); if (int e = stack_wrapper()) return e;
+  poison_stack(); if (int e = stack_wrapper_const()) return e;
+  poison_stack(); if (int e = stack_holder_dmi()) return e;
+  poison_stack(); if (int e = stack_arr_dmi()) return e;
+  poison_stack(); if (int e = stack_arr_dmi_user()) return e;
+  poison_stack(); if (int e = stack_utrans()) return e;
+  poison_stack(); if (int e = stack_wraptu()) return e;
+  poison_stack(); if (int e = stack_big_and_poly()) return e;
+  return 0;
+}
+"""
+
+WASM_LD_TABLE_NO_STRIP_CASES = (
+    (
+        "static_pmf_no_call_ind",
+        "7",
+        r"""
+struct S { void f() {} };
+using Pmf = void (S::*)();
+struct HasPmf { Pmf f; int x; };
+static constexpr HasPmf g_cmf = { &S::f, 7 };
+extern "C" __attribute__((export_name("run"))) int run() {
+  return g_cmf.f == &S::f ? g_cmf.x : -1;
+}
+""",
+    ),
+    (
+        "static_fnptr_no_call_ind",
+        "1",
+        r"""
+static void foo() {}
+static void (*const g_fp)() = &foo;
+extern "C" __attribute__((export_name("run"))) int run() {
+  return g_fp == &foo ? 1 : 0;
+}
+""",
+    ),
+    (
+        "vtable_no_call_ind",
+        "3",
+        r"""
+struct S { int a; virtual int vf(int x) const { return a + x; } };
+extern "C" __attribute__((export_name("run"))) int run() {
+  S s;
+  s.a = 3;
+  return s.a;
+}
+""",
+    ),
+    (
+        "code_fnaddr_no_call_ind",
+        "42",
+        r"""
+static void bar() {}
+extern "C" __attribute__((export_name("run"))) int run() {
+  void (*p)() = &bar;
+  return p != nullptr ? 42 : 0;
+}
+""",
+    ),
+)
+
 MINIMAL_ATEXIT_CASES = (
     ("min_global_dtor", "struct S { ~S() {} }; S g;\n"),
     ("min_static_local_dtor", "struct S { ~S() {} }; void f() { static S s; }\n"),
@@ -706,7 +978,9 @@ def main():
     ap.add_argument("--ar", required=True)
     ap.add_argument("--wasm-validate", required=True)
     ap.add_argument("--wasmtime", required=True)
+    ap.add_argument("--wasm-ld", default=None)
     args = ap.parse_args()
+    wasm_ld = args.wasm_ld or shutil.which("wasm-ld")
 
     with tempfile.TemporaryDirectory(prefix="ycxx_wasm_freestanding_") as td:
         tmp = pathlib.Path(td)
@@ -942,6 +1216,65 @@ def main():
             validate(args.wasm_validate, pmd_vb_wasm, is_64)
             got_pmd_vb = invoke(args.wasmtime, pmd_vb_wasm, "test_pmd_vbase")
             assert got_pmd_vb == "0", f"{triple} (virtual-base PMD zero-init): expected 0, got {got_pmd_vb!r}"
+
+        # Verify Gen::zero_fill zeroes virtual bases of complete records (mem-init, DMI,
+        # array-DMI, union variant, large/polymorphic/empty virtual base) while base-object
+        # zero_fill (complete=false) preserves already-constructed virtual bases.
+        vzf_src = tmp / "vbase_zero_fill.cpp"
+        vzf_src.write_text(VBASE_ZERO_FILL_SRC)
+        for triple, is_64 in [("wasm32-unknown-unknown", False), ("wasm64-unknown-unknown", True)]:
+            tag = "wasm64" if is_64 else "wasm32"
+            vzf_o = tmp / f"vbase_zero_fill_{tag}.o"
+            vzf_wasm = tmp / f"vbase_zero_fill_{tag}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-c", str(vzf_src), "-o", str(vzf_o),
+            ])
+            validate(args.wasm_validate, vzf_o, is_64)
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", "-Wl,-z,stack-size=131072",
+                "-Wl,--export=test_vbase_zero_fill",
+                str(vzf_o), "-o", str(vzf_wasm),
+            ])
+            validate(args.wasm_validate, vzf_wasm, is_64)
+            got_vzf = invoke(args.wasmtime, vzf_wasm, "test_vbase_zero_fill")
+            assert got_vzf == "0", f"{triple} (vbase zero_fill): expected 0, got {got_vzf!r}"
+
+        # Verify env.__indirect_function_table carries WASM_SYM_NO_STRIP so wasm-ld (--gc-sections)
+        # and ycxx native linker both link objects with R_WASM_TABLE_INDEX_* and no call_indirect.
+        for case_name, want_ret, case_src in WASM_LD_TABLE_NO_STRIP_CASES:
+            csrc = tmp / f"{case_name}.cpp"
+            csrc.write_text(case_src)
+            for triple, is_64 in [("wasm32-unknown-unknown", False), ("wasm64-unknown-unknown", True)]:
+                tag = "wasm64" if is_64 else "wasm32"
+                co = tmp / f"{case_name}_{tag}.o"
+                cnat = tmp / f"{case_name}_nat_{tag}.wasm"
+                run([
+                    args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                    "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                    "-c", str(csrc), "-o", str(co),
+                ])
+                validate(args.wasm_validate, co, is_64)
+                run([
+                    args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                    "-nostdlib", "-Wl,--no-entry", "-Wl,--export-dynamic",
+                    str(co), "-o", str(cnat),
+                ])
+                validate(args.wasm_validate, cnat, is_64)
+                got_nat = invoke(args.wasmtime, cnat, "run")
+                assert got_nat == want_ret, f"{triple} ({case_name} native): expected {want_ret!r}, got {got_nat!r}"
+                if wasm_ld:
+                    cld = tmp / f"{case_name}_ld_{tag}.wasm"
+                    ld_cmd = [wasm_ld, "--no-entry", "--export-dynamic"]
+                    if is_64:
+                        ld_cmd.append("-mwasm64")
+                    ld_cmd += [str(co), "-o", str(cld)]
+                    run(ld_cmd)
+                    validate(args.wasm_validate, cld, is_64)
+                    got_ld = invoke(args.wasmtime, cld, "run")
+                    assert got_ld == want_ret, f"{triple} ({case_name} wasm-ld): expected {want_ret!r}, got {got_ld!r}"
 
         # Verify Wasm .o determinism across consecutive cold runs and cold-vs-resident daemon runs
         # for TUs with static-local & global destructors (including duplicate local class names and

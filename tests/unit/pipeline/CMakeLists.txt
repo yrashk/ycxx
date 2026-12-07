@@ -444,10 +444,15 @@ find_program(YCXX_WASMTIME wasmtime)
 find_program(YCXX_WASM_CLANGXX NAMES clang++-23 clang++)
 find_program(YCXX_WASM_AR NAMES ar llvm-ar-23 llvm-ar)
 if(YCXX_WASM_VALIDATE AND YCXX_WASMTIME AND YCXX_WASM_AR)
+  set(_wasm_fs_ld_args)
+  if(YCXX_WASM_LD)
+    set(_wasm_fs_ld_args --wasm-ld ${YCXX_WASM_LD})
+  endif()
   add_test(NAME unit.wasm_freestanding
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/wasm_freestanding.py
             --ycxx $<TARGET_FILE:ycxxc> --ar ${YCXX_WASM_AR}
-            --wasm-validate ${YCXX_WASM_VALIDATE} --wasmtime ${YCXX_WASMTIME})
+            --wasm-validate ${YCXX_WASM_VALIDATE} --wasmtime ${YCXX_WASMTIME}
+            ${_wasm_fs_ld_args})
   set_tests_properties(unit.wasm_freestanding PROPERTIES LABELS "unit;area:pipeline")
 endif()
 set(_wasm_pipe_clang_ok FALSE)

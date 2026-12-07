@@ -2006,11 +2006,24 @@ class Gen {
     stateful(ir::Op::copy, {}, ops, imms);
   }
   // Zero-initializes ([dcl.init.general]) an object whose storage was not allocated zero: copies
-  // the representation of one that is.
+  // the representation of one that is. Because `ir::Op::copy` copies only a record's non-virtual
+  // size (`nvsize`), a complete record with virtual bases also copies each virtual base subobject
+  // from the same zeroed temporary.
   void zero_fill(const Place& p, bool complete = true) {
     const Place zeros = begin_object(p.type, ir::Init::zero, ir::Storage::temporary);
     begin_lifetime(zeros);
     copy(p, zeros);
+    if constexpr (!F::evaluating_constants) {
+      if (complete && cls(p.type) == TypeClass::record) {
+        const ast::EntityId owner = facts_.class_entity(p.type);
+        for (const ast::EntityId vbase : facts_.virtual_bases_of(owner)) {
+          const ast::QualType vbase_type = facts_.interners().intern_type(ast::TClass{vbase});
+          const std::uint32_t key = std::to_underlying(vbase);
+          copy(subobject(p, ir::Step::base, key, vbase_type),
+               subobject(zeros, ir::Step::base, key, vbase_type));
+        }
+      }
+    }
     ValueId ops[] = {zeros.ptr};
     stateful(ir::Op::obj__end, {}, ops);
     std::uint64_t imms[] = {std::to_underlying(ir::Storage::temporary)};

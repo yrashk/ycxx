@@ -833,7 +833,11 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
   if (indirect_table_idx) {
     obj::wasm::symbol_info ws;
     ws.kind = obj::wasm::symbol_kind::table;
-    ws.flags = obj::wasm::symbol_flags::binding_global | obj::wasm::symbol_flags::undefined;
+    // WebAssembly Tool Conventions linking v2: R_WASM_TABLE_INDEX_* relocations reference
+    // function symbols rather than the table symbol directly, so mark the synthetic indirect
+    // table symbol NO_STRIP to keep it alive under --gc-sections even without call_indirect.
+    ws.flags = obj::wasm::symbol_flags::binding_global | obj::wasm::symbol_flags::undefined |
+               obj::wasm::symbol_flags::no_strip;
     ws.index = *indirect_table_idx;
     table_sym_idx = static_cast<std::uint32_t>(symtab.size());
     symtab.push_back(std::move(ws));
