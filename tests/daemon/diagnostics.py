@@ -1364,13 +1364,13 @@ def builtin_subscript_reports(env):
         if kind == 'Build':
             assert origin['outcome'] == 'reused', origin
 
-    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(30, 380),
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 400),
                 command=['cxx', '--trace-engine=interactive', *promoted])
 
     def shows_index(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
         return (any(cause in row and '\x1b[1;31m' in row for row in pane)
-                and any(marker in line for line in plain_lines(pane))
+                and any(marker.strip() in line for line in plain_lines(pane))
                 and any(note in row and '\x1b[1;36m' in row for row in pane)
                 and any(help_text in row and '\x1b[1;32m' in row for row in pane)
                 and any('[expr.sub]' in line for line in plain_lines(pane)))
@@ -1441,6 +1441,13 @@ def builtin_subscript_reports(env):
     ]))
     editor = Editor(env, scope)
     try:
+        def published_diagnostics(path, version, description):
+            packet = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                                 and m['params']['uri'] == path.as_uri() and m['params'].get('version') == version,
+                                 description)
+            assert packet is not None
+            return packet['params']['diagnostics']
+
         def expect_diagnostic(diagnostic, line, column, length, code, severity, reason, repair):
             assert diagnostic['code'] == code and diagnostic['severity'] == severity, diagnostic
             assert diagnostic['range'] == {'start': {'line': line, 'character': column},
@@ -1449,17 +1456,17 @@ def builtin_subscript_reports(env):
             assert reason in diagnostic['message'] and f'help: {repair}' in diagnostic['message'], diagnostic
 
         editor.open(unit, source)
-        [diagnostic] = editor.diagnostics(unit, 1, 'the GCC subscript warning')
+        [diagnostic] = published_diagnostics(unit, 1, 'the GCC subscript warning')
         expect_diagnostic(diagnostic, 3, start, len(spelling), 'sema.subscript_comma', 2, cause, help_text)
         assert f'note: {note}' in diagnostic['message'], diagnostic
         editor.open(broken, broken_source)
-        reported = editor.diagnostics(broken, 1, 'built-in subscript errors')
+        reported = published_diagnostics(broken, 1, 'built-in subscript errors')
         assert len(reported) == len(problems), reported
         for number, (line, token, code, reason, repair) in enumerate(problems):
             [diagnostic] = [d for d in reported if d['range']['start']['line'] == number]
             expect_diagnostic(diagnostic, number, line.index(token), len(token), code, 1, reason, repair)
         editor.change(unit, '\n' + source, 2)
-        [diagnostic] = editor.diagnostics(unit, 2, 'the moved GCC subscript warning')
+        [diagnostic] = published_diagnostics(unit, 2, 'the moved GCC subscript warning')
         expect_diagnostic(diagnostic, 4, start, len(spelling), 'sema.subscript_comma', 2, cause, help_text)
         fixed = source.replace(spelling, f'({spelling})')
         editor.change(unit, fixed, 3)
