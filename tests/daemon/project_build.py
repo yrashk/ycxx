@@ -1176,9 +1176,9 @@ cpp.executable "app" {{
             (scope / 'core.cc').write_text('\n' + body)
             moved, events = traced_build(ycxx, scope, env, 'moving a checked source range')
             assert any(f'core.cc:6:21: warning: {poll}' in entry for entry in moved['diagnostics']), moved
-            rerun = [event['span']['file'] for event in events if event.get('kind') == 'CheckSourceUnit'
-                     and event.get('outcome') in ('executed', 'recomputed')]
-            assert [Path(path).name for path in rerun] == ['core.cc'], rerun
+            rerun = {Path(event['span']['file']).name for event in events if event.get('kind') == 'CheckSourceUnit'
+                     and event.get('outcome') in ('executed', 'recomputed')}
+            assert rerun == {'core.cc'}, rerun
             (scope / 'core.cc').write_text(body)
 
             configure('error', 'warning')

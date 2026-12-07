@@ -17,6 +17,7 @@ import ycxx.items;
 import ycxx.json;
 import ycxx.pp;
 import ycxx.sema;
+import ycxx.sema.check_catalog;
 import ycxx.sema.query;
 import :back;
 import :diagnostic;
@@ -52,14 +53,8 @@ export namespace ycxx::pipeline {
 // `-fsyntax-only`), then the program's link. A batch that stops it restarts the whole root, whose
 // finished cells survive, so the answer is of one revision (daemon design §4.3).
 enum class Until : std::uint8_t { syntax, object, link };
-enum class CheckLevel : std::uint8_t { off, warning, error };
-struct SourceCheck {
-  std::string id;
-  std::string message;
-  std::string query;
-  CheckLevel level;
-  bool operator==(const SourceCheck&) const = default;
-};
+using sema::query::CheckLevel;
+using sema::query::SourceCheck;
 struct BuildKey {
   std::vector<TuId> units;
   Until until = Until::link;

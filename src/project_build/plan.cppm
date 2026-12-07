@@ -14,13 +14,10 @@ import ycxx.build.rule_protocol;
 import ycxx.ast.target;
 import ycxx.diagnostics;
 import ycxx.hash;
-import ycxx.json;
-import ycxx.json.schema;
 import ycxx.lex;
-import ycxx.pipeline;
 import ycxx.pp;
 import ycxx.proposals;
-import ycxx.sema.query;
+import ycxx.sema.check_catalog;
 
 export namespace ycxx::build {
 
@@ -55,7 +52,7 @@ struct SourcePlan {
   proposals::Set proposals = {};
   // Its compatibility mode (`-fcompat=`, DECISIONS §1.8).
   ast::Compatibility compatibility = ast::Compatibility::spec;
-  std::vector<pipeline::SourceCheck> checks = {};
+  std::vector<sema::query::SourceCheck> checks = {};
 };
 
 struct ArtifactOutputPlan {
@@ -69,7 +66,7 @@ struct HostExecutablePlan {
   std::vector<ArtifactOutputPlan> generated_inputs = {};
   std::size_t first_own_source = 0;
   std::vector<ArtifactOutputPlan> link_inputs = {};
-  pipeline::CheckLevel policies = pipeline::CheckLevel::off;
+  sema::query::CheckLevel policies = sema::query::CheckLevel::off;
 };
 
 using LinkInputPlan = ArtifactOutputPlan;
@@ -80,7 +77,7 @@ struct ProjectPlan {
   std::vector<ArtifactOutputPlan> runtime_assets = {};
   std::vector<LinkInputPlan> link_inputs = {};
   std::vector<HostExecutablePlan> host_executables = {};
-  pipeline::CheckLevel policies = pipeline::CheckLevel::off;
+  sema::query::CheckLevel policies = sema::query::CheckLevel::off;
 };
 
 struct UnknownManifestField {
@@ -290,58 +287,7 @@ std::string tool_digest(Fp128 fp) { return std::format("{:016x}{:016x}", fp.lo, 
   throw PlanningError{std::format("build.ycxx:{}:{}: {}", at.line, at.column, why)};
 }
 
-const json::Json& source_catalog_schema() {
-  static const auto schema = [] {
-    auto value = *json::parse_strict(R"({
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "required": ["schemaVersion", "catalog", "rules"],
-      "additionalProperties": false,
-      "properties": {
-        "$schema": {"type": "string"},
-        "schemaVersion": {"const": 1},
-        "catalog": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
-        "rules": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "type": "object",
-            "required": ["id", "title", "check"],
-            "additionalProperties": false,
-            "properties": {
-              "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"},
-              "title": {"type": "string", "minLength": 1},
-              "message": {"type": "string", "minLength": 1},
-              "coverageNote": {"type": "string", "minLength": 1},
-              "check": {
-                "type": "object",
-                "required": ["kind"],
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {"enum": ["match", "unavailable"]},
-                  "query": {"$ref": "#/$defs/query"},
-                  "reason": {"enum": ["manual-review", "unsupported"]}
-                },
-                "if": {"properties": {"kind": {"const": "match"}}},
-                "then": {"required": ["query"], "not": {"required": ["reason"]}},
-                "else": {"required": ["reason"], "not": {"required": ["query"]}}
-              }
-            },
-            "if": {"properties": {"check": {"properties": {"kind": {"const": "match"}}}}},
-            "then": {"required": ["message"]},
-            "else": {"required": ["coverageNote"]}
-          }
-        }
-      }
-    })");
-    std::get<json::Object>(value.v).emplace_back("$defs", *sema::query::Query::schema()["$defs"]);
-    return value;
-  }();
-  return schema;
-}
-
-[[noreturn]] void invalid_catalog(std::string_view path, std::string_view contents, json::ByteRange range,
-                                  std::string_view pointer, std::string_view error);
+[[noreturn]] void invalid_catalog(std::string_view path, std::string_view contents, const sema::query::CatalogError& error);
 
 [[noreturn]] void reject_expansion(const TargetDecl& original, const RuleExpansion& expansion,
                                    std::string cause, std::string help,
@@ -568,7 +514,7 @@ struct CxxTargetPlan {
   ast::Compatibility compatibility = ast::Compatibility::spec;
   bool compatibility_declared = false;
   std::string compatibility_from = {};  // the library it was inherited from, or empty
-  pipeline::CheckLevel policies = pipeline::CheckLevel::off;
+  sema::query::CheckLevel policies = sema::query::CheckLevel::off;
 };
 
 struct CxxTraversal {
@@ -1697,16 +1643,16 @@ class Planner {
                                                         std::string(source_path_help(problem))}};
   }
 
-  static pipeline::CheckLevel check_level(const Value& value) {
+  static sema::query::CheckLevel check_level(const Value& value) {
     const auto& text = as<std::string>(value, "off, warning or error");
-    if (text == "off") return pipeline::CheckLevel::off;
-    if (text == "warning") return pipeline::CheckLevel::warning;
-    if (text == "error") return pipeline::CheckLevel::error;
+    if (text == "off") return sema::query::CheckLevel::off;
+    if (text == "warning") return sema::query::CheckLevel::warning;
+    if (text == "error") return sema::query::CheckLevel::error;
     fail(value.location, std::format("unknown check level '{}' (expected off, warning or error)", text));
   }
 
-  std::vector<pipeline::SourceCheck> source_checks(const TargetDecl& decl) {
-    std::map<std::string, pipeline::SourceCheck, std::less<>> entries;
+  std::vector<sema::query::SourceCheck> source_checks(const TargetDecl& decl) {
+    std::map<std::string, sema::query::SourceCheck, std::less<>> entries;
     if (const auto* catalogs = field(decl, "check_catalogs"))
       for (const auto& value : as<List>(*catalogs, "a list of JSON check catalogs")) {
         const auto relative = relative_path(as<std::string>(value, "a JSON catalog path"), value.location);
@@ -1714,27 +1660,22 @@ class Planner {
         observe(path);
         const auto contents = read_file(path, value.location);
         if (watch_) watch_->values.push_back(fingerprint128(contents));
-        const auto catalog = json::parse_strict(contents);
-        if (!catalog) invalid_catalog(path_text(relative), contents, catalog.error().range, {}, catalog.error().message);
-        if (auto valid = json::validate(*catalog, source_catalog_schema()); !valid)
-          invalid_catalog(path_text(relative), contents, valid.error().range, valid.error().pointer, valid.error().message);
-        for (const auto& rule : *(*catalog)["rules"]->array()) {
-          const auto id = std::format("{}/{}", *(*catalog)["catalog"]->string(), *rule["id"]->string());
-          const auto* query = (*rule["check"])["query"];
-          const auto* message = rule["message"];
-          if (!entries.emplace(id, pipeline::SourceCheck{id,
-                    message ? diagnostics::display_diagnostic_text(*message->string()) : std::string{},
-                    query ? json::dump(*query) : std::string{}, pipeline::CheckLevel::off}).second)
+        auto catalog = sema::query::parse_catalog(contents);
+        if (!catalog) invalid_catalog(path_text(relative), contents, catalog.error());
+        for (auto& rule : *catalog) {
+          const auto id = rule.id;
+          rule.message = diagnostics::display_diagnostic_text(rule.message);
+          if (!entries.emplace(id, std::move(rule)).second)
             fail(value.location, std::format("duplicate check rule '{}' in '{}'", id, path_text(relative)));
         }
       }
-    std::vector<pipeline::SourceCheck> selected;
+    std::vector<sema::query::SourceCheck> selected;
     if (const auto* overrides = field(decl, "checks"))
       for (const auto& [id, value] : as<Record>(*overrides, "a record of check levels by rule ID")) {
         const auto it = entries.find(id);
         if (it == entries.end()) fail(value.location, std::format("unknown check rule '{}'", id));
         const auto level = check_level(value);
-        if (level == pipeline::CheckLevel::off) continue;
+        if (level == sema::query::CheckLevel::off) continue;
         if (it->second.query.empty()) fail(value.location, std::format("check rule '{}' is unavailable", id));
         it->second.level = level;
         selected.push_back(std::move(it->second));
@@ -2109,9 +2050,8 @@ struct ManifestDiagnosticSource {
   }
 };
 
-[[noreturn]] void invalid_catalog(std::string_view path, std::string_view contents, json::ByteRange range,
-                                  std::string_view pointer, std::string_view error) {
-  auto text = pointer.empty() ? std::string(error) : std::format("{} at {}", error, pointer);
+[[noreturn]] void invalid_catalog(std::string_view path, std::string_view contents, const sema::query::CatalogError& error) {
+  auto text = error.pointer.empty() ? error.message : std::format("{} at {}", error.message, error.pointer);
   diagnostics::Message message{
       .offset = std::nullopt,
       .text = diagnostics::display_diagnostic_text(text),
@@ -2119,9 +2059,9 @@ struct ManifestDiagnosticSource {
       .code = "build.check_catalog"};
   if (std::in_range<std::uint32_t>(contents.size())) {
     const ManifestDiagnosticSource source{contents, path};
-    const auto at = source.lines.line_column(static_cast<std::uint32_t>(range.begin));
-    message.offset = static_cast<std::uint32_t>(range.begin);
-    message.source = source.range({{at.line, at.column, range.begin}, range.begin, range.end});
+    const auto at = source.lines.line_column(static_cast<std::uint32_t>(error.begin));
+    message.offset = static_cast<std::uint32_t>(error.begin);
+    message.source = source.range({{at.line, at.column, error.begin}, error.begin, error.end});
     message.where += std::format(":{}:{}", at.line, at.column);
   }
   throw PlanningError{.message = std::format("{}: {}", message.where, message.text), .diagnostic = std::move(message)};
