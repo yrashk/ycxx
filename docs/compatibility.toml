@@ -4388,3 +4388,31 @@ clang = "Use the same taskgroup and storage semantics as spec mode."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 passes the published case and both independent helpers at all three worker caps."
 limits = "One namespace-scope int under taskgroup task_reduction or the implicit group of taskloop reduction."
 evidence = ["tests/own/openmp/taskgroup-reduction-global.run.cpp", "tests/own/openmp/taskgroup-reduction-global-descendant.run.cpp"]
+
+[[divergence]]
+id = "openmp-legacy-master-compound-spelling"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.6 and Appendix D, https://www.openmp.org/spec-html/6.1/openmpap4.html, #2927"
+prior = "The hosted parser accepted standalone masked and did not recognize master or the compound masked forms."
+spec = "Accept the supported masked forms and diagnose the legacy master spelling."
+gcc = "Accept master as masked without filter, with a deprecation warning."
+gcc_observed = "GCC 16.2 accepts the tested master forms with a deprecation warning and rejects a filter on them."
+clang = "Accept master as masked without filter."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts the tested master forms without a deprecation warning and diagnoses a filter."
+limits = "Standalone master and the supported parallel and taskloop compound forms."
+evidence = ["tests/own/openmp/masked-master-spec.reject.cpp", "tests/own/openmp/masked-master-gcc.run.cpp", "tests/own/openmp/masked-master-clang.run.cpp", "tests/own/openmp/masked-master-filter-gcc.reject.cpp"]
+
+[[divergence]]
+id = "openmp-compound-masked-taskloop-filter"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.6.1 and §25.2, https://www.openmp.org/spec-html/6.1/openmpsu122.html, #2927"
+prior = "The hosted parser did not recognize masked taskloop or parallel masked taskloop."
+spec = "The literal filter selects the thread that generates the tasks."
+gcc = "Use the literal filter as in spec mode."
+gcc_observed = "GCC 16.2 uses the literal rank in both taskloop forms, with no encounterer when the rank is outside the team."
+clang = "Select rank zero on a compound masked taskloop with a literal filter. Continue to honor the literal on parallel masked."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 selects rank zero for both tested taskloop forms even with a nonzero or negative literal filter. Bare masked and parallel masked honor those literals."
+limits = "Literal filters and the supported hosted compound taskloops."
+evidence = ["tests/own/openmp/masked-combinations-filter-spec.run.cpp", "tests/own/openmp/masked-combinations-filter-gcc.run.cpp", "tests/own/openmp/masked-combinations-filter-clang.run.cpp"]
