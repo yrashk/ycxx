@@ -546,10 +546,14 @@ def check_blocked_build_directory(ycxx):
             if os.geteuid() != 0:
                 directory.chmod(0o500)
                 try:
-                    read_only, _ = traced_build(ycxx, scope, env, 'workspace prohibits creating jobs', succeeds=False)
+                    read_only, events = traced_build(ycxx, scope, env, 'workspace prohibits creating jobs', succeeds=False)
                     [permission_report] = read_only['diagnostics']
-                    assert f'cannot prepare build directory "{jobs}"' in permission_report, permission_report
-                    assert 'check the permissions on this path and its parent directory' in permission_report, permission_report
+                    headline, related, repair = permission_report.splitlines()
+                    assert headline.startswith(f'ycxx: error: cannot prepare build directory "{jobs}"'), permission_report
+                    assert 'check the permissions on this path and its parent directory' in repair, permission_report
+                    [origin] = [event for event in events if event.get('error_here')]
+                    assert origin['kind'] == 'BuildDirectory' and origin['errors'] == permission_report, origin
+                    check_workspace_directory_trace(ycxx, scope, env, headline, related, repair)
                 finally:
                     directory.chmod(0o700)
 
