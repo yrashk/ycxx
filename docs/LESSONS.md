@@ -4000,6 +4000,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the owning trace event and the written specialization and requirement in a real terminal.
   - Learned on #2781.
 
+- **An identical spelling in a borrow initializer can name the new reference.** Use the
+  resolved local slot to identify self-reference. Keep the written initializer as the primary
+  range and the new declarator as a related range. Exercise a shadowed outer borrow so the
+  diagnostic cannot accidentally point at the earlier reference.
+  - Learned on #3328.
+
 - **An orphaned barrier must bind to the caller's current team.** Exercise a barrier in
   an ordinary helper and run two nested teams through different synchronization rounds.
   Keep each team's barrier lifetime tied to formation and join.
