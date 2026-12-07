@@ -98,8 +98,9 @@ draft/dcl/dcl.ref-3.accept.cpp '&' not supported yet
 draft/dcl/dcl.spec.auto.general-5.accept.cpp 'auto' not supported yet
 draft/dcl/dcl.spec.auto.general-7.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/dcl/dcl.stc-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/dcl/dcl.struct.bind-1.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/dcl/dcl.struct.bind-3.accept.cpp 'struct' not supported yet
+draft/dcl/dcl.struct.bind-1.reject.cpp the parser rejects binding packs before checking the number of bindings (#285)
+draft/dcl/dcl.struct.bind-2.accept.cpp namespace-scope bindings and binding packs are unsupported (#285)
+draft/dcl/dcl.struct.bind-3.accept.cpp namespace-scope decomposition of a class with a bit-field is unsupported (#285)
 draft/dcl/dcl.type.auto.deduct-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.type.auto.deduct-3.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.type.decltype-1.accept.cpp '&&' not supported yet
