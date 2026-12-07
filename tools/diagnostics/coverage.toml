@@ -2537,7 +2537,7 @@ anchors = ["src/project_build/plan.cppm:623:5 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
-commit = "72952e081b2075591c193c32d05ff6000a35b13f"
+commit = "be9b034c5a3091d1dd1b2ef878e43c5337cc39db"
 regression = "tests/daemon/project_rule_package.py"
 assertions = [
     '''    check_rejected_expansions(ycxx, scope, env, executable)''',
@@ -2552,6 +2552,8 @@ assertions = [
     '''return all(any(tuple(rows[index:index + 3]) == excerpt''',
     '''and note_color.search(styled[index]) and caret_color.search(styled[index + 2])''',
     '''caret_color = re.compile(r'\x1b\[1;36m[^\x1b]*\^~~~~~~\x1b\[0m')''',
+    '''return any('ProjectPlan(app) failed' in row for row in plain_lines(tree))''',
+    '''assert terminal.read_until(plan_has_failed, timeout=15), plain_lines(terminal.last_frame())''',
     '''return ('ProjectPlan' in rows and''',
     '''and shows_related_excerpts(pane, ' ')''',
     '''for path in (scope / '.ycxx' / 'rules').glob('target-*.json')} == snapshots''',
