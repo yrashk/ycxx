@@ -1,5 +1,7 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
+    "src/pipeline/policies.cppm:2143:25 policy-finding",
+    "src/pipeline/policies.cppm:2148:25 policy-finding",
     "src/lex/diag.cppm:79:3 LexDiag-error",
     "src/pp/unit.cppm:2131:25 catalog-use",
     "src/lex/diag.cppm:124:3 LexDiag-warning",
@@ -2404,6 +2406,106 @@ anchors = ["src/daemon/watch_linux.cppm:42:15 worker-startup"]
 name = "project.action.deadline_monitor_startup"
 anchors = ["src/project_build/project.cppm:1969:5 worker-startup"]
 inapplicable = { lsp = "The monitor enforces deadlines for a project action; the C++ editor does not run this action." }
+
+[[route]]
+name = "policy.effect_call.missing_contract"
+anchors = ["src/pipeline/policies.cppm:2143:25 policy-finding"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''assert f'{unit.name}:7:10: error: {missing}' in report''', '''            policy_effect_call_contracts(env)''']
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''assert f'{unit.name}:7:10: error: {missing}' in report''', '''assert origin['kind'] == 'Build' and origin['outcome'] == outcome and origin['errors'] == report''', '''assert final['diagnostics'] == report''']
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''(unverified, missing, (6, 'external(42)'))''', '''assert diagnostic['codeDescription']['href'] == POLICY_EFFECT_CALL_GUIDE''', '''assert diagnostic['range'] == {'start': {'line': line, 'character': 9}''', '''assert published(3) == []''', '''            policy_effect_call_contracts(env)''']
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/trace_tui.py"
+assertions = ['''('7 |   return external(42);', '|          ^~~~~~~~~~~~')''', '''and all(any(lines[i] == excerpt and lines[i + 1] == marker''', '''the selected effect report shows both calls and their contracts in color''']
+surfaces = ["interactive"]
+
+
+[[route]]
+name = "policy.effect_call.disallowed_effect"
+anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''effect-service.hpp:5:3: note: the called function's contract permits 'Send'''', '''            policy_effect_call_contracts(env)''']
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''effect-service.hpp:5:3: note: the called function's contract permits 'Send'''', '''assert origin['kind'] == 'Build' and origin['outcome'] == outcome and origin['errors'] == report''', '''assert final['diagnostics'] == report''']
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''(disallowed, forbidden, (3, 'publish(42)'))''', '''assert diagnostic['codeDescription']['href'] == POLICY_EFFECT_CALL_GUIDE''', '''assert diagnostic['range'] == {'start': {'line': line, 'character': 9}''', '''assert published(3) == []''', '''            policy_effect_call_contracts(env)''']
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/trace_tui.py"
+assertions = ['''('4 |   return publish(42);', '|          ^~~~~~~~~~~')''', '''and all(any(lines[i] == excerpt and lines[i + 1] == marker''', '''the selected effect report shows both calls and their contracts in color''']
+surfaces = ["interactive"]
+
+
+[[route]]
+name = "policy.effect_call.default_without_contract"
+anchors = ["src/pipeline/policies.cppm:2143:25 policy-finding"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertions = ['''error="cannot verify the effects of 'read' because it has no effect contract"''', '''assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in unknown_default''', '''assert "this call evaluates a default argument that calls 'read'" in unknown_default''']
+surfaces = ["terminal"]
+
+
+[[route]]
+name = "policy.effect_call.default_with_disallowed_effect"
+anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertions = ['''default_report = syntax(default_call, error="'read' may use effect 'file::Read'")''', '''assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in default_report''', '''assert "this call evaluates a default argument that calls 'read'" in default_report''', '''syntax(explicit_call)''']
+surfaces = ["terminal"]
+
+
+[[route]]
+name = "policy.effect_call.separate_contract_units"
+anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
+inapplicable = { lsp = "Editor diagnostics check one explicit translation unit at a time. This report relates contracts from distinct compiled inputs." }
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertions = ['''assert remote_report == syntax(*remote_sources, error=wrong_effect)''', '''assert f"{remote_caller}:2:3: note: this contract lists the effects"''', '''assert f"{remote_provider}:{3 + inserted_lines}:3: note: the called function's contract permits 'file::Read'"''']
+surfaces = ["terminal"]
+
+
+[[route]]
+name = "policy.effect_call.scoped_handler_without_contract"
+anchors = ["src/pipeline/policies.cppm:2143:25 policy-finding"]
+
+[[route]]
+name = "policy.effect_call.scoped_handler_with_disallowed_effect"
+anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
 
 [[route]]
 name = "policy.effect_budget.missing_callee_limit"

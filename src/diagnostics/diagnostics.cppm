@@ -99,6 +99,7 @@ struct Message {
   std::string code{};
   std::string clause{};
   std::string help{};
+  std::string documentation_url{};
 
   void append_trace_error(std::string& out, const engine::Tracer* tracer) const;
 };
@@ -114,6 +115,7 @@ std::string display_diagnostic_text(std::string_view text);
 enum class CxxSymbolFormat { elf, macho };
 
 std::optional<std::string> demangle_cxx_symbol(std::string_view symbol, CxxSymbolFormat format);
+std::optional<std::string> demangle_cxx_type(std::string_view encoded_type);
 std::string linker_symbol_text(std::string_view symbol, CxxSymbolFormat format);
 
 }  // namespace ycxx::diagnostics

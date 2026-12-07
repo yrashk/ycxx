@@ -3,7 +3,9 @@ module ycxx.pipeline:policy_registry;
 
 import std;
 import ycxx.ast;
+import ycxx.diagnostics;
 import ycxx.sema;
+import :mangle;
 
 namespace ycxx::pipeline {
 
@@ -76,6 +78,35 @@ struct EffectBound {
   std::vector<std::pair<QualType, ast::u64>> grades;
   bool operator==(const EffectBound&) const = default;
 };
+
+std::string effect_name(const sema::World& world, QualType tag) {
+  const auto entity = world.types.rec(tag).entity;
+  bool specialized = false;
+  std::string name;
+  for (auto scope = entity; scope != EntityId::none;) {
+    const auto* part = world.entities.find(scope);
+    if (!part) break;
+    const auto component = world.ins.names.spelling(part->name);
+    if (!component.empty()) {
+      const bool specialization = part->templ != EntityId::none;
+      specialized |= specialization;
+      const auto spelling = specialization ? std::format("{}<…>", component) : std::string(component);
+      name = name.empty() ? spelling : std::format("{}::{}", spelling, name);
+    }
+    scope = part->scope;
+  }
+  if (name.empty()) return world.types.spell(tag);
+  if (!specialized) return name;
+
+  const auto encoding = mangled_type(world.ins, tag, [&](EntityId id) {
+    const auto& part = world.entities.rec(id);
+    return ClassName{std::string(world.ins.names.spelling(part.name)), part.scope, part.templ, part.args,
+                     part.kind == sema::EntityKind::class_ || part.kind == sema::EntityKind::class_template};
+  }, ast::Compatibility::spec, world.target);
+  if (encoding)
+    if (auto decoded = diagnostics::demangle_cxx_type(*encoding)) return std::move(*decoded);
+  return name;
+}
 
 struct PolicyDeclarations {
   std::vector<std::tuple<QualType, Ownership, PolicyOrigin>> resources;
@@ -377,19 +408,6 @@ std::string effect_allowance(const EffectBound& bound, QualType tag) {
   const auto grade = std::ranges::lower_bound(bound.grades, tag, {}, &std::pair<QualType, ast::u64>::first);
   if (grade == bound.grades.end() || grade->first != tag) return "allows unlimited uses";
   return std::format("allows at most {} {}", grade->second, grade->second == 1 ? "use" : "uses");
-}
-
-std::string effect_name(const sema::World& world, QualType tag) {
-  auto name = world.types.spell(tag);
-  const auto* entity = world.entities.find(world.types.rec(tag).entity);
-  for (auto scope = entity ? entity->scope : EntityId::none; scope != EntityId::none;) {
-    const auto* owner = world.entities.find(scope);
-    if (!owner) break;
-    const auto component = world.ins.names.spelling(owner->name);
-    if (!component.empty()) name = std::format("{}::{}", component, name);
-    scope = owner->scope;
-  }
-  return name;
 }
 
 std::vector<PolicyProblemNote> effect_conflict_notes(const sema::World& world, const EffectBound& bound,

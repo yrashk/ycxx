@@ -10,6 +10,10 @@ Trace error origins include compiler errors and warnings that the current invoca
 errors. Both use the source range recorded by the compiler. Each request applies its own
 warning options to the cached diagnostics.
 
+For a language rule, put the working draft clause name in the diagnostic's `clause` field.
+For a YCXX-specific rule, set `documentation_url` to the relevant guide section. The terminal
+and trace render the reference, and LSP carries it in the diagnostic's code description.
+
 ## Coverage
 
 Run `ctest --test-dir build -R 'daemon\.(diagnostics|member_diagnostics|trace|trace_tui)$'` to check
