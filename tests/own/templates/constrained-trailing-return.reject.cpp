@@ -4,4 +4,4 @@ template<class T> constexpr auto value(T input) -> constraints::Result auto {  /
   return input;  //! error[gcc] //! error[ycxx]
 }
 
-auto rejected = value(2.0);
+template auto value<double>(double) -> constraints::Result auto;
