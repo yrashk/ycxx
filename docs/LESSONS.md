@@ -4294,3 +4294,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   defining header in a resident run and check the resulting IR even when relaxed
   and acquire or release lower to the same processor instructions.
   - Learned on #2908.
+
+- **A combined loop must apply its order clause while parsing the associated body.**
+  Test the same nested atomic and runtime inquiry on standalone and combined
+  worksharing in every compatibility mode.
+  - Learned on #2910.

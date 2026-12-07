@@ -1522,8 +1522,13 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     word(",");
     if (generic && !bind_parallel && word("bind")) {
       bind_parallel = clauses_ok = word("(") && word("parallel") && word(")");
-    } else if (generic && !order_concurrent && word("order")) {
-      order_concurrent = clauses_ok = word("(") && word("concurrent") && word(")");
+    } else if (!order_concurrent && word("order")) {
+      clauses_ok = word("(");
+      if (clauses_ok && (word("reproducible") || word("unconstrained")) && !word(":")) {
+        clauses_ok = s_->compatibility() == ast::Compatibility::clang;
+        if (clauses_ok) s_->diag(begin, Diag::openmp_order_modifier_colon);
+      }
+      order_concurrent = clauses_ok = clauses_ok && word("concurrent") && word(")");
     } else if (generic && !collapse && word("collapse")) {
       clauses_ok = word("(");
       if (clauses_ok && word("1")) collapse = 1;
@@ -1699,8 +1704,9 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   }
 
   const u32 first_local = static_cast<u32>(s_->locals().size());
-  const Ex loop = combined || serial_unroll ? for_statement()
-                                            : for_statement(std::span<const u32>(data->private_locals), generic);
+  const bool concurrent = generic || order_concurrent;
+  const Ex loop = serial_unroll || (combined && !concurrent) ? for_statement()
+      : for_statement(std::span<const u32>(data->private_locals), concurrent);
   if (!loop.ok()) return loop;
   auto& builder = s_->builder();
   const auto& tree = s_->ins().ast;
@@ -1787,9 +1793,8 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
       openmp_local_ref(increment.operand.id) != induction) return canonical_error();
 
   std::erase(data->private_locals, *induction);
-  const auto region = generic ? OpenMpRegion::concurrent_loop
-                              : serial_unroll ? OpenMpRegion::unroll
-                                              : combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary;
+  const auto region = concurrent ? OpenMpRegion::concurrent_loop : serial_unroll ? OpenMpRegion::unroll
+      : combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary;
   const auto captures = openmp_captures(f.body.id, loop.begin + f.body.at,
                                         combined ? std::optional(first_local) : std::nullopt,
                                         OpenMpLoopLocals{*induction, reduction, control_inputs}, data->private_locals,
