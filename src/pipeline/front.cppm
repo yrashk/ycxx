@@ -486,6 +486,8 @@ struct Runtime {
     ast::LocalRec local{};
     local.name = param.name;
     local.type = vptr;
+    local.entity = EntityId::none;
+    local.decl = ast::NodeId::none;
     local.flags = sema::local_flag::parameter;
     ast::BodySema body{root.id, ins.intern_seq(std::span<const ast::LocalRec>(&local, 1)),
                        ins.intern_seq(std::span<const ast::ExpansionRec>{}),

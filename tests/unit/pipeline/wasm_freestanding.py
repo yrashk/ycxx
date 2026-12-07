@@ -418,6 +418,154 @@ int shift_entities(A x, B y, C z) {
 }
 """
 
+PMD_COMPOSITE_ZERO_SRC = r"""
+struct S { int a; int b; int c; };
+using Pmd = int S::*;
+struct HasPMD { Pmd p; };
+struct WrapPMD { HasPMD h; int z; };
+struct ArrPMD { Pmd a[2]; };
+struct DerivedPMD : HasPMD { int y; };
+struct B1 { int x; };
+struct B2 { Pmd p; };
+struct MultiDerived : B1, B2 { Pmd q; };
+struct DefaultedCtor { Pmd p; DefaultedCtor() = default; };
+struct DerivedDefaulted : HasPMD { int y; DerivedDefaulted() = default; };
+union UnionPMDFirst { Pmd p; int x; };
+union UnionIntFirst { int x; Pmd p; };
+union UnionWrapPMD { HasPMD h; int x; };
+struct Empty {};
+union EmptyUnion {};
+struct WithEmpty : Empty { Pmd p; };
+struct HasDMI { HasPMD h; int y = 7; };
+struct CtorMemberInit { HasPMD h; CtorMemberInit() : h() {} };
+struct DeepArr { HasPMD m[2][3]; };
+struct HasPMDDtor { Pmd p; ~HasPMDDtor() {} };
+
+static bool all_ff(const void* ptr, unsigned n) {
+  const unsigned char* b = static_cast<const unsigned char*>(ptr);
+  for (unsigned i = 0; i < n; ++i)
+    if (b[i] != 0xffu) return false;
+  return true;
+}
+
+static int v(Pmd p) {
+  if (p == nullptr) return 100;
+  if (p == &S::a) return 1;
+  if (p == &S::b) return 2;
+  if (p == &S::c) return 3;
+  return 99;
+}
+
+static Pmd g_pmd;
+static HasPMD g_has_pmd = {};
+static HasPMD g_arr_pmd[2] = {};
+static HasPMD g_partial_pmd[2] = {{&S::b}};
+static Pmd g_mat_pmd[2][2] = {};
+static DerivedPMD g_derived_pmd = {};
+static UnionPMDFirst g_u_pmd = {};
+static UnionIntFirst g_u_int = {};
+
+extern "C" __attribute__((export_name("test_pmd_zero"))) int test_pmd_zero() {
+  {
+    HasPMD a[2] = {};
+    if (v(a[0].p) != 100 || v(a[1].p) != 100) return 1;
+    if (!all_ff(&a[0].p, sizeof(Pmd)) || !all_ff(&a[1].p, sizeof(Pmd))) return 2;
+  }
+  {
+    HasPMD a[2000] = {};
+    if (v(a[0].p) != 100 || v(a[999].p) != 100 || v(a[1999].p) != 100) return 3;
+    if (!all_ff(&a[0].p, sizeof(Pmd)) || !all_ff(&a[1999].p, sizeof(Pmd))) return 4;
+  }
+  {
+    HasPMD a[2] = {{&S::b}};
+    if (v(a[0].p) != 2 || v(a[1].p) != 100 || !all_ff(&a[1].p, sizeof(Pmd))) return 5;
+    HasPMD a2[2000] = {{&S::b}};
+    if (v(a2[0].p) != 2 || v(a2[1].p) != 100 || v(a2[1999].p) != 100) return 6;
+    if (!all_ff(&a2[1999].p, sizeof(Pmd))) return 7;
+  }
+  {
+    Pmd m[2][2] = {};
+    if (v(m[0][0]) != 100 || v(m[1][1]) != 100 || !all_ff(&m[1][1], sizeof(Pmd))) return 8;
+    Pmd mp[2][2] = {{&S::b}};
+    if (v(mp[0][0]) != 2 || v(mp[0][1]) != 100 || v(mp[1][0]) != 100 || v(mp[1][1]) != 100) return 9;
+    Pmd big[40][50] = {};
+    if (v(big[0][0]) != 100 || v(big[19][25]) != 100 || v(big[39][49]) != 100) return 10;
+    if (!all_ff(&big[39][49], sizeof(Pmd))) return 11;
+  }
+  {
+    WrapPMD w = {};
+    if (v(w.h.p) != 100 || w.z != 0 || !all_ff(&w.h.p, sizeof(Pmd))) return 12;
+    ArrPMD x = {};
+    if (v(x.a[0]) != 100 || v(x.a[1]) != 100 || !all_ff(&x.a[1], sizeof(Pmd))) return 13;
+    DerivedPMD d = {};
+    if (v(d.p) != 100 || d.y != 0 || !all_ff(&d.p, sizeof(Pmd))) return 14;
+    MultiDerived md = {};
+    if (md.x != 0 || v(md.p) != 100 || v(md.q) != 100) return 15;
+  }
+  {
+    HasPMD h = HasPMD();
+    if (v(h.p) != 100 || !all_ff(&h.p, sizeof(Pmd))) return 16;
+    DefaultedCtor dc{};
+    if (v(dc.p) != 100 || !all_ff(&dc.p, sizeof(Pmd))) return 17;
+    DerivedDefaulted dd{};
+    if (v(dd.p) != 100 || dd.y != 0 || !all_ff(&dd.p, sizeof(Pmd))) return 18;
+  }
+  {
+    UnionPMDFirst u1 = {};
+    if (v(u1.p) != 100 || !all_ff(&u1.p, sizeof(Pmd))) return 19;
+    UnionIntFirst u2 = {};
+    if (u2.x != 0) return 20;
+    UnionWrapPMD u3[2] = {};
+    if (v(u3[0].h.p) != 100 || v(u3[1].h.p) != 100) return 21;
+    WithEmpty we = {};
+    if (v(we.p) != 100) return 22;
+    Empty em = {}; (void)em;
+    EmptyUnion eu = {}; (void)eu;
+    HasDMI dmi = {};
+    if (v(dmi.h.p) != 100 || dmi.y != 7) return 23;
+    CtorMemberInit cmi;
+    if (v(cmi.h.p) != 100) return 24;
+    DeepArr da[2] = {};
+    if (v(da[0].m[0][0].p) != 100 || v(da[1].m[1][2].p) != 100) return 25;
+    HasPMDDtor darr[2] = {};
+    if (v(darr[0].p) != 100 || v(darr[1].p) != 100) return 26;
+  }
+  {
+    if (v(g_pmd) != 100 || !all_ff(&g_pmd, sizeof(Pmd))) return 27;
+    if (v(g_has_pmd.p) != 100 || !all_ff(&g_has_pmd.p, sizeof(Pmd))) return 28;
+    if (v(g_arr_pmd[0].p) != 100 || v(g_arr_pmd[1].p) != 100) return 29;
+    if (v(g_partial_pmd[0].p) != 2 || v(g_partial_pmd[1].p) != 100) return 30;
+    if (v(g_mat_pmd[0][0]) != 100 || v(g_mat_pmd[1][1]) != 100) return 31;
+    if (v(g_derived_pmd.p) != 100 || g_derived_pmd.y != 0) return 32;
+    if (v(g_u_pmd.p) != 100 || !all_ff(&g_u_pmd.p, sizeof(Pmd))) return 33;
+    if (g_u_int.x != 0) return 34;
+  }
+  return 0;
+}
+"""
+
+PMD_COMPACT_2000_SRC = r"""
+struct S { int a; int b; };
+using Pmd = int S::*;
+struct HasPMD { Pmd p; };
+extern "C" __attribute__((export_name("test_pmd_compact"))) int test_pmd_compact() {
+  HasPMD a[2000] = {};
+  Pmd b[2000] = {};
+  Pmd m[40][50] = {};
+  HasPMD c[2000] = {{&S::b}};
+  return (a[1999].p == nullptr && b[1999] == nullptr && m[39][49] == nullptr &&
+          c[0].p == &S::b && c[1999].p == nullptr) ? 0 : 1;
+}
+"""
+
+MINIMAL_ATEXIT_CASES = (
+    ("min_global_dtor", "struct S { ~S() {} }; S g;\n"),
+    ("min_static_local_dtor", "struct S { ~S() {} }; void f() { static S s; }\n"),
+    ("min_ext_dtor", "struct Ext { ~Ext(); }; Ext g;\n"),
+    ("min_nonempty_global_dtor", "struct S { int x; ~S() {} }; S g;\n"),
+)
+
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -599,8 +747,53 @@ def main():
             got_large = invoke(args.wasmtime, large_wasm, "test_large")
             assert got_large == "0", f"{triple} (large aggregates): expected 0, got {got_large!r}"
 
+        # Verify composite/nested/2D/derived/union/defaulted-ctor/static Wasm PMD zero-init writes
+        # Itanium ABI -1 (0xFF bytes) instead of 0x00 and keeps large PMD arrays compact.
+        pmd_src = tmp / "pmd_composite.cpp"
+        pmd_src.write_text(PMD_COMPOSITE_ZERO_SRC)
+        pmd_compact_src = tmp / "pmd_compact_2000.cpp"
+        pmd_compact_src.write_text(PMD_COMPACT_2000_SRC)
+        for triple, is_64 in [("wasm32-unknown-unknown", False), ("wasm64-unknown-unknown", True)]:
+            tag = "wasm64" if is_64 else "wasm32"
+            pmd_o = tmp / f"pmd_composite_{tag}.o"
+            pmd_wasm = tmp / f"pmd_composite_{tag}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-c", str(pmd_src), "-o", str(pmd_o),
+            ])
+            validate(args.wasm_validate, pmd_o, is_64)
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", "-Wl,-z,stack-size=131072", "-Wl,--export=test_pmd_zero",
+                str(pmd_o), "-o", str(pmd_wasm),
+            ])
+            validate(args.wasm_validate, pmd_wasm, is_64)
+            got_pmd = invoke(args.wasmtime, pmd_wasm, "test_pmd_zero")
+            assert got_pmd == "0", f"{triple} (composite PMD zero-init): expected 0, got {got_pmd!r}"
+
+            pmd_c_o = tmp / f"pmd_compact_2000_{tag}.o"
+            pmd_c_wasm = tmp / f"pmd_compact_2000_{tag}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-c", str(pmd_compact_src), "-o", str(pmd_c_o),
+            ])
+            validate(args.wasm_validate, pmd_c_o, is_64)
+            pmd_c_size = pmd_c_o.stat().st_size
+            assert pmd_c_size < 4096, f"{triple}: large PMD array zero-init .o bloated to {pmd_c_size} bytes"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", "-Wl,-z,stack-size=131072", "-Wl,--export=test_pmd_compact",
+                str(pmd_c_o), "-o", str(pmd_c_wasm),
+            ])
+            validate(args.wasm_validate, pmd_c_wasm, is_64)
+            got_pmd_c = invoke(args.wasmtime, pmd_c_wasm, "test_pmd_compact")
+            assert got_pmd_c == "0", f"{triple} (compact PMD 2000): expected 0, got {got_pmd_c!r}"
+
         # Verify Wasm .o determinism across consecutive cold runs and cold-vs-resident daemon runs
-        # for TUs with static-local & global destructors (including duplicate local class names).
+        # for TUs with static-local & global destructors (including duplicate local class names and
+        # minimal destructor TUs with no kind-0 AST nodes).
         work_dir = tmp / "daemon_work"
         rt_dir = tmp / "daemon_rt"
         work_dir.mkdir(mode=0o700)
@@ -609,6 +802,11 @@ def main():
         det_src.write_text(ATEXIT_DETERMINISM_SRC)
         shift_src = work_dir / "atexit_shift.cpp"
         shift_src.write_text(ATEXIT_SHIFT_SRC)
+        min_atexit_srcs = []
+        for case_name, case_code in MINIMAL_ATEXIT_CASES:
+            p = work_dir / f"{case_name}.cpp"
+            p.write_text(case_code)
+            min_atexit_srcs.append((case_name, p))
         daemon_env = dict(os.environ)
         daemon_env["XDG_RUNTIME_DIR"] = str(rt_dir)
         daemon_proc = subprocess.Popen(
@@ -679,6 +877,28 @@ def main():
                 h_c1, h_c2, h_w1 = sha256_of(cold1), sha256_of(cold2), sha256_of(warm1)
                 assert h_c1 == h_c2, f"{triple}: non-deterministic cold .o ({h_c1} != {h_c2})"
                 assert h_c1 == h_w1, f"{triple}: cold vs daemon .o mismatch ({h_c1} != {h_w1})"
+
+                # Minimal destructor TUs (no kind-0 AST nodes): must not abort in Runtime::atexit_wrapper().
+                for case_name, case_src in min_atexit_srcs:
+                    mc_o = tmp / f"{case_name}_c_{tag}.o"
+                    mw_o = tmp / f"{case_name}_w_{tag}.o"
+                    run([
+                        args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                        "-std=c++26", "-fno-exceptions", "-fno-rtti",
+                        "-c", str(case_src), "-o", str(mc_o),
+                    ])
+                    p_mw = subprocess.run(
+                        [
+                            args.ycxx, "cxx", "--daemon=require", f"--target={triple}",
+                            "-std=c++26", "-fno-exceptions", "-fno-rtti",
+                            "-c", str(case_src), "-o", str(mw_o),
+                        ],
+                        env=daemon_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )
+                    assert p_mw.returncode == 0, f"{triple} {case_name} daemon failed:\n{p_mw.stderr}"
+                    validate(args.wasm_validate, mc_o, is_64)
+                    validate(args.wasm_validate, mw_o, is_64)
+                    assert sha256_of(mc_o) == sha256_of(mw_o), f"{triple} {case_name}: cold vs daemon mismatch"
         finally:
             subprocess.run(
                 [args.ycxx, "ctl", "shutdown", "--root", str(work_dir)],

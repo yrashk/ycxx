@@ -116,6 +116,10 @@ public:
       const ClassRec* r = q.classes().find(c);
       return r && field < r->fields.size() && r->fields[field].no_unique_address;
     };
+    is_union = [&q](EntityId c) {
+      const ClassRec* r = q.classes().find(c);
+      return r && r->union_;
+    };
   }
   static constexpr bool evaluating_constants = true;
   bool uses_local_scalar_array_layout(QualType type) { return local_scalar_array_record(*w_, *q_, type) != nullptr; }

@@ -1559,18 +1559,22 @@ class Gen {
     return b_.param(join, 1);
   }
 
-  void for_array_indices(ast::QualType array, auto&& emit_element) {
+  void for_index_range(std::uint64_t begin, std::uint64_t end, auto&& emit_element) {
     const ast::QualType index_type = facts_.ptrdiff_type();
-    const ValueId count = int_constant(index_type, std::int64_t(facts_.bound(array)));
+    const ValueId limit = int_constant(index_type, std::int64_t(end));
     ir::BlockId head = new_block({index_type}), body = new_block(), done = new_block();
-    br(head, {int_constant(index_type, 0)});
+    br(head, {int_constant(index_type, std::int64_t(begin))});
     enter(head);
     const ValueId index = b_.param(head, 1);
-    cond_br(pure(ir::Op::icmp, facts_.bool_type(), {index, count}, {std::to_underlying(ir::Pred::slt)}), edge(body), edge(done));
+    cond_br(pure(ir::Op::icmp, facts_.bool_type(), {index, limit}, {std::to_underlying(ir::Pred::slt)}), edge(body), edge(done));
     enter(body);
     emit_element(index);
     br(head, {arith(ast::BinaryOp::add, index_type, index, int_constant(index_type, 1))});
     enter(done);
+  }
+
+  void for_array_indices(ast::QualType array, auto&& emit_element) {
+    for_index_range(0, facts_.bound(array), emit_element);
   }
 
   Place indexed_element(Place first, ValueId index) {
@@ -1594,7 +1598,11 @@ class Gen {
     Position here(*this, e.offset);
     if (!is<ast::CtorCall>(e)) unsupported(e, "as a constructor target");
     auto c = get<ast::CtorCall>(e);
-    if (c.zero_first && !zeroed) zero_fill({object, info(e).type});
+    if (c.zero_first) {
+      const Place target{object, info(e).type};
+      if (!zeroed) zero_fill(target);
+      else if (contains_wasm_pmd(target.type)) zero_init_wasm_pmds(target);
+    }
     std::vector<ValueId> args{object};
     uint32_t byval = 0;
     for (ast::Child arg : ast_.children(c.args))
@@ -1776,62 +1784,82 @@ class Gen {
       // A class's elements are its direct bases, then its members ([dcl.init.aggr]/2).
       ast::EntityId owner = array ? ast::EntityId::none : facts_.class_entity(p.type);
       std::vector<ast::EntityId> bases = array ? std::vector<ast::EntityId>{} : facts_.bases_of(owner);
-      uint32_t i = 0;
-      for (ast::Child c : ast_.children(get<ast::InitList>(e).elems)) {
-        At x = child(e, c);
+      const auto children = ast_.children(get<ast::InitList>(e).elems);
+      for (uint32_t i = 0; i < uint32_t(children.size());) {
+        At x = child(e, children[i]);
         if (i < bases.size()) {
           const Place base = subobject(p, ir::Step::base, std::to_underlying(bases[i]), info(x).type);
           initialize(base, x, zeroed);
           elements.destroy(base, destructor_of(base.type));
-        } else {
-          uint32_t index = i - uint32_t(bases.size());
-          ast::QualType type = info(x).type;
-          // A reference initializer is a glvalue of the referent's type. The destination
-          // field's reference type tells initialize to store its address ([dcl.init.ref]).
-          if (!array)
-            if (auto field = facts_.field_type(owner, index); field && facts_.is_reference(*field)) type = *field;
-          // When the enclosing array was already allocated zeroed and this element's ValueInit or
-          // DefaultInit is a no-op (no subobject-init tracking, no destructor, not a -1 PMD null),
-          // skip emitting a dead `ptr_member` node per element.
-          if (array && zeroed && p.subobject_init == SubobjectInit::none &&
-              (is<ast::ValueInit>(x) || is<ast::DefaultInit>(x)) &&
-              destructor_of(type) == ast::EntityId::none && !is_wasm_pmd(type)) {
-            ++i;
+          ++i;
+          continue;
+        }
+        uint32_t index = i - uint32_t(bases.size());
+        ast::QualType type = info(x).type;
+        // A reference initializer is a glvalue of the referent's type. The destination
+        // field's reference type tells initialize to store its address ([dcl.init.ref]).
+        if (!array)
+          if (auto field = facts_.field_type(owner, index); field && facts_.is_reference(*field)) type = *field;
+        // When the enclosing array was already allocated zeroed and this element's ValueInit or
+        // DefaultInit is a no-op (no subobject-init tracking, no destructor, no Wasm -1 PMD null),
+        // skip emitting a dead `ptr_member` node per element.
+        if (array && zeroed && p.subobject_init == SubobjectInit::none &&
+            destructor_of(type) == ast::EntityId::none &&
+            (is<ast::DefaultInit>(x) || (is<ast::ValueInit>(x) && !contains_wasm_pmd(type)))) {
+          ++i;
+          continue;
+        }
+        // Coalesce contiguous ValueInit / null-PMD elements containing Wasm PMDs into one counted
+        // loop so large arrays such as `HasPMD a[2000] = {};`, `Pmd a[2000] = {};`, or
+        // `Pmd m[40][50] = {};` stay compact.
+        if (array && (p.subobject_init == SubobjectInit::none || p.subobject_init == SubobjectInit::record_array) &&
+            is_wasm_pmd_null_init(x) && destructor_of(type) == ast::EntityId::none && contains_wasm_pmd(type)) {
+          uint32_t end = i + 1;
+          while (end < uint32_t(children.size()) && is_wasm_pmd_null_init(child(e, children[end]))) ++end;
+          if (end - i >= 2) {
+            const ast::QualType elem_type = facts_.element(p.type);
+            const Place first = subobject(p, ir::Step::elem, 0, elem_type);
+            for_index_range(index, index + (end - i), [&](ValueId idx) {
+              const Place elem = indexed_element(first, idx);
+              if (zeroed || is_wasm_pmd(elem_type)) zero_init_wasm_pmds(elem);
+              else zero_fill(elem);
+            });
+            i = end;
             continue;
           }
-          Place destination = subobject(p, array ? ir::Step::elem : ir::Step::field, index, type);
-          const bool select_element = select_class && (array || !facts_.potentially_overlapping_field(owner, index));
-          if (is<ast::DefaultMemberInit>(x)) {
-            Position member_location(*this, x.offset);
-            // Only a replayed default uses the destination's `this`. An explicit clause can
-            // still refer to the enclosing member function's own object.
-            ValueId receiver = p.ptr;
-            if (p.type != ast::without_cv(p.type)) {
-              ast::QualType pointer = facts_.pointer_to(ast::without_cv(p.type));
-              receiver = pure(ir::Op::ptr_cast, pointer, {receiver}, {word(ty(pointer))});
+        }
+        Place destination = subobject(p, array ? ir::Step::elem : ir::Step::field, index, type);
+        const bool select_element = select_class && (array || !facts_.potentially_overlapping_field(owner, index));
+        if (is<ast::DefaultMemberInit>(x)) {
+          Position member_location(*this, x.offset);
+          // Only a replayed default uses the destination's `this`. An explicit clause can
+          // still refer to the enclosing member function's own object.
+          ValueId receiver = p.ptr;
+          if (p.type != ast::without_cv(p.type)) {
+            ast::QualType pointer = facts_.pointer_to(ast::without_cv(p.type));
+            receiver = pure(ir::Op::ptr_cast, pointer, {receiver}, {word(ty(pointer))});
+          }
+          struct RestoreDefault {
+            Gen& gen;
+            std::optional<ValueId> receiver;
+            bool in_default;
+            ~RestoreDefault() {
+              gen.this_ = receiver;
+              gen.in_aggregate_default_ = in_default;
             }
-            struct RestoreDefault {
-              Gen& gen;
-              std::optional<ValueId> receiver;
-              bool in_default;
-              ~RestoreDefault() {
-                gen.this_ = receiver;
-                gen.in_aggregate_default_ = in_default;
-              }
-            } restore{*this, std::exchange(this_, receiver), std::exchange(in_aggregate_default_, true)};
-            pinned([&] {
-              initialize(initializing_place(destination), child(x, get<ast::DefaultMemberInit>(x).init), false, select_element);
-            });
-          } else {
-            initialize(destination, x, zeroed, select_element);
-          }
-          elements.destroy(destination, destructor_of(type));
-          // [basic.life], [dcl.init.aggr]: a later default can read an earlier initialized
-          // scalar member before initialization of the complete aggregate finishes.
-          if (!array && bases.empty() && !destination.bit_field && destination.subobject_init != SubobjectInit::scalar) {
-            TypeClass kind = cls(type);
-            if (kind == TypeClass::bool_ || kind == TypeClass::integer) begin_lifetime(destination);
-          }
+          } restore{*this, std::exchange(this_, receiver), std::exchange(in_aggregate_default_, true)};
+          pinned([&] {
+            initialize(initializing_place(destination), child(x, get<ast::DefaultMemberInit>(x).init), false, select_element);
+          });
+        } else {
+          initialize(destination, x, zeroed, select_element);
+        }
+        elements.destroy(destination, destructor_of(type));
+        // [basic.life], [dcl.init.aggr]: a later default can read an earlier initialized
+        // scalar member before initialization of the complete aggregate finishes.
+        if (!array && bases.empty() && !destination.bit_field && destination.subobject_init != SubobjectInit::scalar) {
+          TypeClass kind = cls(type);
+          if (kind == TypeClass::bool_ || kind == TypeClass::integer) begin_lifetime(destination);
         }
         ++i;
       }
@@ -1881,6 +1909,7 @@ class Gen {
               else begin_lifetime(field);
             }
         }
+        if (contains_wasm_pmd(p.type)) zero_init_wasm_pmds(p);
         return;
       }
       // A flat record element's integral fields are initialized one at a time, in order.
@@ -1986,6 +2015,7 @@ class Gen {
     stateful(ir::Op::obj__end, {}, ops);
     std::uint64_t imms[] = {std::to_underlying(ir::Storage::temporary)};
     stateful(ir::Op::dealloc, {}, ops, imms);
+    if (contains_wasm_pmd(p.type)) zero_init_wasm_pmds(p);
   }
   ValueId zero(ast::QualType t) {
     if (in_.types.is<ast::TMemberPtr>(in_.types.canon(t))) throw Unsupported{"value-initializing a pointer to member"};
@@ -3876,16 +3906,19 @@ class Gen {
     const At bound = child(a, n.bound);
     const ast::QualType size_type = info(bound).type;
     const std::uint64_t element = in_.values.get<ast::VInt>(get<ast::Literal>(size_argument).value).bits.lo;
+    ValueId count_val{};
     ValueId bytes;
     if (is<ast::Literal>(bound) && in_.values.is<ast::VInt>(get<ast::Literal>(bound).value)) {
-      bytes = int_constant(size_type, std::int64_t(in_.values.get<ast::VInt>(get<ast::Literal>(bound).value).bits.lo * element));
+      const std::uint64_t n_elems = in_.values.get<ast::VInt>(get<ast::Literal>(bound).value).bits.lo;
+      count_val = int_constant(size_type, std::int64_t(n_elems));
+      bytes = int_constant(size_type, std::int64_t(n_elems * element));
     } else {
-      const ValueId count = rvalue(bound);
+      count_val = rvalue(bound);
       const std::uint32_t w = facts_.integer(size_type).width;
       const std::uint64_t size_max = w < 64 ? (std::uint64_t{1} << w) - 1 : ~std::uint64_t{0};
       const ValueId most = int_constant(size_type, std::int64_t(size_max / element));
-      const ValueId fits = pure(ir::Op::icmp, facts_.bool_type(), {count, most}, {std::to_underlying(ir::Pred::ule)});
-      const ValueId product = arith(ast::BinaryOp::mul, size_type, count, int_constant(size_type, std::int64_t(element)));
+      const ValueId fits = pure(ir::Op::icmp, facts_.bool_type(), {count_val, most}, {std::to_underlying(ir::Pred::ule)});
+      const ValueId product = arith(ast::BinaryOp::mul, size_type, count_val, int_constant(size_type, std::int64_t(element)));
       bytes = pure(ir::Op::select, size_type, {fits, product, int_constant(size_type, -1)});
     }
     std::vector<ValueId> args{bytes};
@@ -3902,13 +3935,31 @@ class Gen {
     // ([dcl.init.general]/9). The allocator returned the array address, or null from a
     // non-throwing allocation function, which leaves the elements uninitialized ([expr.new]/20).
     const At init = child(a, n.element_init);
+    const ValueId result = pure(ir::Op::ptr_cast, n.info.type, {storage}, {word(ty(n.info.type))});
     if (is<ast::ValueInit>(init)) {
-      if (may_throw) zero_bytes(storage, bytes, ir::Pred::ult, size_type);
-      else if_nonnull(storage, [&] { zero_bytes(storage, bytes, ir::Pred::ult, size_type); });
+      const ast::QualType elem_type = facts_.pointee(n.info.type);
+      auto init_storage = [&] {
+        zero_bytes(storage, bytes, ir::Pred::ult, size_type);
+        if (contains_wasm_pmd(elem_type)) {
+          const Place first{result, elem_type};
+          ir::BlockId head = new_block({size_type}), body = new_block(), done = new_block();
+          br(head, {int_constant(size_type, 0)});
+          enter(head);
+          const ValueId idx = b_.param(head, 1);
+          cond_br(pure(ir::Op::icmp, facts_.bool_type(), {idx, count_val}, {std::to_underlying(ir::Pred::ult)}),
+                  edge(body), edge(done));
+          enter(body);
+          zero_init_wasm_pmds(indexed_element(first, idx));
+          br(head, {arith(ast::BinaryOp::add, size_type, idx, int_constant(size_type, 1))});
+          enter(done);
+        }
+      };
+      if (may_throw) init_storage();
+      else if_nonnull(storage, init_storage);
     } else if (!is<ast::DefaultInit>(init)) {
       unsupported(a, "with this initializer");
     }
-    return pure(ir::Op::ptr_cast, n.info.type, {storage}, {word(ty(n.info.type))});
+    return result;
   }
 
   void if_nonnull(ValueId addr, auto&& body) {
@@ -4479,6 +4530,80 @@ class Gen {
   bool is_wasm_pmf(ast::QualType q) const { return facts_.target().is_wasm() && is_member_fn_ptr(q); }
   bool is_wasm_pmd(ast::QualType q) const { return facts_.target().is_wasm() && is_member_data_ptr(q); }
   bool is_wasm_mp(ast::QualType q) const { return is_wasm_pmf(q) || is_wasm_pmd(q) || is_complex(q); }
+  bool contains_pmd_subobject(ast::QualType q) {
+    if (is_member_data_ptr(q)) return true;
+    const TypeClass kind = cls(q);
+    if (kind == TypeClass::array)
+      return facts_.bound(q) > 0 && contains_pmd_subobject(facts_.element(q));
+    if (kind == TypeClass::record) {
+      const ast::EntityId owner = facts_.class_entity(q);
+      if (facts_.is_union(owner)) {
+        const auto first = facts_.field_type(owner, 0);
+        return first && !facts_.is_reference(*first) && contains_pmd_subobject(*first);
+      }
+      for (const ast::EntityId base : facts_.bases_of(owner)) {
+        const ast::QualType base_type = facts_.interners().intern_type(ast::TClass{base});
+        if (contains_pmd_subobject(base_type)) return true;
+      }
+      for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
+        if (!facts_.is_reference(*field) && contains_pmd_subobject(*field)) return true;
+    }
+    return false;
+  }
+  bool is_wasm_pmd_null_init(At x) {
+    if (is<ast::ValueInit>(x)) return true;
+    if (is<ast::Literal>(x)) {
+      const auto lit = get<ast::Literal>(x);
+      if (in_.values.is<ast::VMemberPtr>(lit.value)) {
+        const auto& mp = in_.values.get<ast::VMemberPtr>(lit.value);
+        return mp.field == ast::VMemberPtr::null_field && is_wasm_pmd(lit.info.type);
+      }
+    }
+    return false;
+  }
+  bool contains_wasm_pmd(ast::QualType q) {
+    if constexpr (F::evaluating_constants) {
+      return false;
+    } else {
+      return facts_.target().is_wasm() && contains_pmd_subobject(q);
+    }
+  }
+  // Itanium ABI / Wasm: a null pointer-to-data-member has representation -1, not 0.
+  // After all-zero byte initialization, store -1 into every PMD leaf subobject (recursing through
+  // non-union bases/fields, the first member of a union, and compact counted loops for arrays).
+  void zero_init_wasm_pmds(const Place& p) {
+    if (!contains_wasm_pmd(p.type)) return;
+    if (is_wasm_pmd(p.type)) {
+      store_pmd(p, int_constant(pmf_adj_word_type(), -1));
+      return;
+    }
+    const TypeClass kind = cls(p.type);
+    if (kind == TypeClass::array) {
+      const ast::QualType elem = facts_.element(p.type);
+      const Place first = subobject(p, ir::Step::elem, 0, elem);
+      for_array_indices(p.type, [&](ValueId index) {
+        zero_init_wasm_pmds(indexed_element(first, index));
+      });
+      return;
+    }
+    if (kind == TypeClass::record) {
+      const ast::EntityId owner = facts_.class_entity(p.type);
+      if (facts_.is_union(owner)) {
+        if (const auto first = facts_.field_type(owner, 0);
+            first && !facts_.is_reference(*first) && contains_wasm_pmd(*first))
+          zero_init_wasm_pmds(subobject(p, ir::Step::field, 0, *first));
+        return;
+      }
+      for (const ast::EntityId base : facts_.bases_of(owner)) {
+        const ast::QualType base_type = facts_.interners().intern_type(ast::TClass{base});
+        if (contains_wasm_pmd(base_type))
+          zero_init_wasm_pmds(subobject(p, ir::Step::base, std::to_underlying(base), base_type));
+      }
+      for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
+        if (!facts_.is_reference(*field) && contains_wasm_pmd(*field))
+          zero_init_wasm_pmds(subobject(p, ir::Step::field, i, *field));
+    }
+  }
   ast::QualType pmf_ptr_word_type() const { return ast::builtin(facts_.interners(), facts_.target().size_type); }
   ast::QualType pmf_adj_word_type() const { return facts_.ptrdiff_type(); }
 

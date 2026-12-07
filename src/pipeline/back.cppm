@@ -895,6 +895,21 @@ class QueryLayout {
     auto r = class_layout(universe().in->types.canon(q));
     return r ? std::move(r->bases) : std::vector<ir::SubObject>{};
   }
+  std::vector<ir::SubObject> virtual_bases(QualType q) const {
+    auto r = class_layout(universe().in->types.canon(q));
+    return r ? std::move(r->virtual_bases) : std::vector<ir::SubObject>{};
+  }
+  std::vector<ir::SubObject> fields(QualType q) const {
+    auto r = class_layout(universe().in->types.canon(q));
+    return r ? std::move(r->fields) : std::vector<ir::SubObject>{};
+  }
+  bool is_union(QualType q) const {
+    const ast::Interners& in = *universe().in;
+    const QualType c = in.types.canon(q);
+    if (!in.types.is<ast::TClass>(c)) return false;
+    const ClassShape* s = shape_of(in.types.get<ast::TClass>(c).entity);
+    return s && s->union_;
+  }
   bool is_class(EntityId e) const { return shape_of(e) != nullptr; }
   bool contains_mutable_field(QualType type) const;
   ir::ConstValue constant(ConstId c) const {
@@ -2066,6 +2081,10 @@ class UnitFacts : public irgen::TypeFacts {
       const ClassShape* s = class_shape(shapes, index, c);
       return s && std::ranges::binary_search(s->overlapping_fields, field);
     };
+    is_union = [&shapes, &index](EntityId c) {
+      const ClassShape* s = class_shape(shapes, index, c);
+      return s && s->union_;
+    };
     destructor_of = [&shapes, &index](EntityId c) {
       const ClassShape* s = class_shape(shapes, index, c);
       return s ? s->destructor : EntityId::none;
@@ -2968,6 +2987,7 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
   }
   if (l.kind == ir::TypeKind::member_pointer && layout.target().is_wasm() &&
       l.size == std::uint64_t(2) * layout.target().pointer_size) {
+    if (in.values.is<ast::VNullptr>(init)) return {};
     if (!in.values.is<ast::VMemberPtr>(init)) return std::unexpected("a member pointer initializer is not a member pointer");
     const auto& mp = in.values.get<ast::VMemberPtr>(init);
     const std::uint8_t ps = layout.target().pointer_size;
@@ -2983,6 +3003,22 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
       }
       for (std::uint8_t i = 0; i < ps; ++i) out.bytes[offset + ps + i] = std::uint8_t(adj_word >> (8 * i));
     }
+    return {};
+  }
+  if (l.kind == ir::TypeKind::member_pointer && layout.target().is_wasm() &&
+      l.size == layout.target().pointer_size) {
+    const std::uint8_t ps = layout.target().pointer_size;
+    std::uint64_t word = ~std::uint64_t{0};  // Itanium ABI null PMD: -1
+    if (!in.values.is<ast::VNullptr>(init)) {
+      if (!in.values.is<ast::VMemberPtr>(init)) return std::unexpected("a member pointer initializer is not a member pointer");
+      const auto& mp = in.values.get<ast::VMemberPtr>(init);
+      if (mp.field != ast::VMemberPtr::null_field) {
+        const auto t_mp = in.types.get<ast::TMemberPtr>(in.types.canon(type));
+        const std::int64_t off = std::int64_t(layout.step(t_mp.cls, {ir::Step::field, mp.field}).offset) + mp.adjustment;
+        word = std::uint64_t(off);
+      }
+    }
+    for (std::uint8_t i = 0; i < ps; ++i) out.bytes[offset + i] = std::uint8_t(word >> (8 * i));
     return {};
   }
   if (l.kind == ir::TypeKind::floating) {  // its encoding; an x87 value's sign and exponent follow its significand
@@ -3030,18 +3066,62 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
   return std::unexpected("a variable of this type");
 }
 
+// Fills -1 (0xFF bytes) into every pointer-to-data-member leaf of a zero-initialized Wasm object.
+void zero_init_wasm_pmd_bytes(const ast::Interners& in, const QueryLayout& layout, QualType type,
+                              std::uint64_t offset, std::vector<std::uint8_t>& bytes) {
+  const QualType c = in.types.canon(type);
+  if (in.types.is<ast::TMemberPtr>(c)) {
+    if (!ast::is_function(in, in.types.get<ast::TMemberPtr>(c).member)) {
+      const std::uint8_t ps = layout.target().pointer_size;
+      for (std::uint8_t i = 0; i < ps; ++i) bytes[offset + i] = 0xffu;
+    }
+    return;
+  }
+  if (in.types.is<ast::TArray>(c)) {
+    const auto a = in.types.get<ast::TArray>(c);
+    const std::uint64_t n = a.bound == ConstId::none ? 0 : in.values.get<ast::VInt>(a.bound).bits.lo;
+    const QualType elem = in.canonical(a.elem);
+    const ir::TypeLayout el = layout.type(elem);
+    if (n == 0 || !el.contains_member_pointer) return;
+    for (std::uint64_t i = 0; i < n; ++i)
+      zero_init_wasm_pmd_bytes(in, layout, elem, offset + i * el.size, bytes);
+    return;
+  }
+  if (in.types.is<ast::TClass>(c)) {
+    if (!layout.type(c).contains_member_pointer) return;
+    if (layout.is_union(c)) {
+      const auto fs = layout.fields(c);
+      if (!fs.empty() && !ast::is_reference(in, fs[0].type))
+        zero_init_wasm_pmd_bytes(in, layout, fs[0].type, offset + fs[0].offset, bytes);
+      return;
+    }
+    for (const ir::SubObject& b : layout.direct_bases(c))
+      zero_init_wasm_pmd_bytes(in, layout, b.type, offset + b.offset, bytes);
+    for (const ir::SubObject& b : layout.virtual_bases(c))
+      zero_init_wasm_pmd_bytes(in, layout, b.type, offset + b.offset, bytes);
+    for (const ir::SubObject& f : layout.fields(c))
+      if (!ast::is_reference(in, f.type))
+        zero_init_wasm_pmd_bytes(in, layout, f.type, offset + f.offset, bytes);
+  }
+}
+
 std::expected<Bytes, std::string> initial_bytes(const ast::Interners& in, const QueryLayout& layout, QualType type,
                                                 ConstId init) {
   layout.clear_overflow();
   ir::TypeLayout l = layout.type(type);
   if (layout.overflowed()) return std::unexpected("an object whose size exceeds the target limit");
   if (l.unusable_class_alignment) return std::unexpected("an object whose class alignment has no usable layout");
-  if (l.contains_member_pointer) return std::unexpected("static storage containing pointers to members");
+  if (l.contains_member_pointer && !layout.target().is_wasm())
+    return std::unexpected("static storage containing pointers to members");
   constexpr std::uint64_t max_static_object_bytes = std::uint64_t{1} << 28;
   if (l.size > max_static_object_bytes) return std::unexpected("a static object larger than 256 MiB");
   Bytes out;
   out.bytes.assign(l.size, 0);
-  if (init == ConstId::none) return out;
+  if (init == ConstId::none) {
+    if (layout.target().is_wasm() && l.contains_member_pointer)
+      zero_init_wasm_pmd_bytes(in, layout, type, 0, out.bytes);
+    return out;
+  }
   if (auto r = place_value(in, layout, type, init, 0, out); !r) return std::unexpected(r.error());
   return out;
 }
