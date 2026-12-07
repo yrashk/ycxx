@@ -8956,8 +8956,9 @@ public:
     std::optional<u32> inner_induction = std::nullopt;
   };
   enum class OpenMpRegion {
-    ordinary, single, sections, masked, task, combined_loop, concurrent_loop, unroll, simd, concurrent_simd
+    ordinary, single, sections, masked, task, combined_loop, concurrent_loop, unroll, simd, concurrent_simd, teams
   };
+  enum class OpenMpLoopBinding { none, parallel, teams, thread };
   NodeId openmp_value_operand(NodeId id);
   ast::Child openmp_value_child(ast::Child expression);
   std::optional<u32> openmp_local_ref(NodeId id);
@@ -8971,7 +8972,7 @@ public:
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
   EntityId openmp_runtime_entity(std::string_view name, QualType result, std::span<const QualType> params);
   enum class OpenMpDataConstruct {
-    parallel, combined_loop, combined_sections, worksharing_loop, sections, task, taskloop, simd
+    parallel, combined_loop, combined_sections, worksharing_loop, sections, task, taskloop, simd, teams, teams_distribute
   };
   struct OpenMpParallelContext {
     u32 first_local;
@@ -8992,11 +8993,16 @@ public:
   };
   struct OpenMpDataClauses {
     u32 threads = 0;
+    u32 teams = 0;
+    u32 team_thread_limit = 0;
+    std::optional<u32> distribute_chunk;
+    bool teams_default_none = false;
     u32 task_count = 0;
     u32 taskloop_grainsize = 0;
     bool nowait = false;
     bool taskloop_nogroup = false;
     std::optional<bool> task_condition;
+    std::optional<Ex> parallel_condition;
     std::optional<Ex> taskloop_immediate;
     std::optional<Ex> task_final;
     std::optional<ast::OpenMpTaskReductionItem> taskloop_reduction;
@@ -9029,6 +9035,9 @@ public:
   Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals, bool concurrent);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool sections,
                                std::function_ref<Ex()> parse_body);
+  Ex openmp_teams_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool distribute);
+  Ex openmp_distribute_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_distribute_loop(u32 begin, u32 chunk);
   Ex openmp_statement(bool immediate_substatement);
   Ex openmp_assume_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
@@ -9048,8 +9057,11 @@ public:
     ast::Child loop;
     ast::Child body;
   };
-  std::optional<OpenMpCanonicalLoopParts> openmp_canonical_loop_parts(NodeId root, bool allow_positive_stride);
-  std::optional<OpenMpCanonicalControl> openmp_canonical_control(NodeId root, u32 begin, u32 end);
+  bool openmp_league_size_query(NodeId id);
+  std::optional<OpenMpCanonicalLoopParts> openmp_canonical_loop_parts(NodeId root, bool allow_positive_stride,
+                                                                     bool allow_league_query = false);
+  std::optional<OpenMpCanonicalControl> openmp_canonical_control(NodeId root, u32 begin, u32 end,
+                                                                  bool allow_league_query = false);
   Ex openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
                            std::span<const std::string_view> lastprivate_names, bool concurrent);
@@ -10551,8 +10563,9 @@ private:
   const OpenMpParallelContext* openmp_parallel_context_ = nullptr;
   const OpenMpTaskContext* openmp_task_context_ = nullptr;
   bool openmp_simd_region_ = false;
+  bool openmp_teams_region_ = false;
   const OpenMpWorkshareContext* openmp_workshare_context_ = nullptr;
-  bool openmp_loop_defaults_to_parallel_ = false;
+  OpenMpLoopBinding openmp_loop_default_binding_ = OpenMpLoopBinding::none;
   sema::Questions* q_ = nullptr;
   LangLinkage linkage_ = LangLinkage::cxx;
   int in_params_ = 0;

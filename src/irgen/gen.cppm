@@ -1561,6 +1561,10 @@ class Gen {
       if constexpr (!F::evaluating_constants && requires { facts_.array_type(facts_.void_pointer_type(), 1); })
         openmp_parallel(a);
       else unsupported(a, "an OpenMP region outside native compilation");
+    } else if (is<ast::OpenMpTeams>(a)) {
+      if constexpr (!F::evaluating_constants && requires { facts_.array_type(facts_.void_pointer_type(), 1); })
+        openmp_teams(a);
+      else unsupported(a, "an OpenMP region outside native compilation");
     } else if (is<ast::OpenMpBarrier>(a)) {
       call_fn(get<ast::OpenMpBarrier>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
     } else if (is<ast::OpenMpTask>(a)) {
@@ -2581,21 +2585,49 @@ class Gen {
     pop_scope();
   }
 
-  void openmp_launch(At a, ValueId environment, ast::EntityId worker, std::uint32_t threads) {
+  void openmp_launch(At a, ValueId environment, ast::EntityId worker, std::uint32_t threads,
+                     std::optional<ValueId> enabled = std::nullopt, ast::EntityId conditional = ast::EntityId::none) {
     if (fn_.openmp_parallel_runtime == ast::EntityId::none)
       unsupported(a, "an OpenMP parallel region without a runtime binding");
     const auto number_type = ast::builtin(facts_.interners(), ast::Builtin::unsigned_int);
-    const ValueId args[] = {environment, pure(ir::Op::func_addr, facts_.void_pointer_type(), {}, {word(worker)}),
-                            int_constant(number_type, threads)};
+    const auto entry = pure(ir::Op::func_addr, facts_.void_pointer_type(), {}, {word(worker)});
+    auto requested = int_constant(number_type, threads);
+    if (conditional != ast::EntityId::none) {
+      const ValueId args[] = {environment, entry, requested, *enabled};
+      call_fn(conditional, facts_.int_type(), args, ImplicitObject::none, true);
+      return;
+    }
+    if (enabled) requested = pure(ir::Op::select, number_type, {*enabled, requested, int_constant(number_type, 1)});
+    const ValueId args[] = {environment, entry, requested};
     call_fn(fn_.openmp_parallel_runtime, facts_.int_type(), args, ImplicitObject::none, true);
   }
 
   void openmp_parallel(At a) {
     const auto region = get<ast::OpenMpParallel>(a);
     push_scope();
+    std::optional<ValueId> enabled;
+    auto runtime = ast::EntityId::none;
+    const auto body = child(a, region.body);
+    if (is<ast::OpenMpParallelConditionBody>(body)) {
+      const auto configured = get<ast::OpenMpParallelConditionBody>(body);
+      enabled = full_expression([&] { return condition(child(body, configured.condition)); });
+      runtime = configured.runtime;
+    }
     const auto environment = openmp_environment(a, in_.seqs.elements(region.shared), std::nullopt,
                                                 in_.seqs.elements(region.firstprivate_locals));
-    openmp_launch(a, environment, region.worker, region.threads);
+    openmp_launch(a, environment, region.worker, region.threads, enabled, runtime);
+    pop_scope();
+  }
+
+  void openmp_teams(At a) {
+    const auto region = get<ast::OpenMpTeams>(a);
+    const auto number_type = ast::builtin(facts_.interners(), ast::Builtin::unsigned_int);
+    const auto opaque = facts_.void_pointer_type();
+    push_scope();
+    const auto environment = openmp_environment(a, in_.seqs.elements(region.shared));
+    const ValueId args[] = {environment, pure(ir::Op::func_addr, opaque, {}, {word(region.worker)}),
+                            int_constant(number_type, region.teams), int_constant(number_type, region.thread_limit)};
+    call_fn(region.runtime, facts_.int_type(), args, ImplicitObject::none, true);
     pop_scope();
   }
 
@@ -3128,8 +3160,10 @@ class Gen {
     const auto integer = facts_.int_type();
     push_scope();
     const auto range = openmp_range(control);
-    const auto rank = *call_fn(directive.rank, integer, {});
-    const auto threads = *call_fn(directive.threads, integer, {});
+    const auto rank = directive.rank == ast::EntityId::none ? int_constant(integer, 0)
+                                                            : *call_fn(directive.rank, integer, {});
+    const auto threads = directive.threads == ast::EntityId::none ? int_constant(integer, 1)
+                                                                  : *call_fn(directive.threads, integer, {});
     const auto index = begin_object(integer, ir::Init::indeterminate);
     start_lifetime(index);
     const auto enclosing_index = slots_[loop.induction];
@@ -3306,6 +3340,14 @@ class Gen {
     const auto opaque = facts_.void_pointer_type();
     const auto integer = facts_.int_type();
     const Place environment{openmp_pointer(b_.param(block_, first), opaque), opaque};
+    if (is<ast::OpenMpTeams>(region)) {
+      const auto teams = get<ast::OpenMpTeams>(region);
+      openmp_bind_shared(environment, teams.shared, 0);
+      openmp_bind_private(teams.private_locals);
+      substmt(child(region, teams.body));
+      if (live_) ret_(int_constant(integer, 0));
+      return;
+    }
     if (is<ast::OpenMpTask>(region)) {
       const auto task = get<ast::OpenMpTask>(region);
       auto body = child(region, task.body);
@@ -3376,7 +3418,10 @@ class Gen {
         start_lifetime(object);
         slots_[local] = object;
       }
-      substmt(child(region, parallel.body));
+      auto body = child(region, parallel.body);
+      if (is<ast::OpenMpParallelConditionBody>(body))
+        body = child(body, get<ast::OpenMpParallelConditionBody>(body).body);
+      substmt(body);
       if (live_) ret_(int_constant(integer, 0));
       return;
     }

@@ -578,8 +578,8 @@ struct OpenMpWorkshare {
   Child loop;
   Child body;
   SeqId<u32> private_locals;
-  EntityId rank;
-  EntityId threads;
+  EntityId rank;     // Absent for thread binding, which uses rank zero.
+  EntityId threads;  // Absent for thread binding, which uses one participant.
   EntityId completion = EntityId::none;
 };
 
@@ -641,6 +641,22 @@ struct OpenMpParallel {
   SeqId<u32> firstprivate_locals;
   EntityId worker;
   u32 threads;  // Zero uses the runtime's default request.
+};
+
+struct OpenMpParallelConditionBody {
+  Child body;
+  Child condition;
+  EntityId runtime;
+};
+
+struct OpenMpTeams {
+  Child body;
+  SeqId<u32> shared;
+  SeqId<u32> private_locals;
+  EntityId worker;
+  EntityId runtime;
+  u32 teams;
+  u32 thread_limit;
 };
 
 struct OpenMpBarrier {
@@ -1021,7 +1037,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
                           OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
-                          OpenMpSimdData>;
+                          OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

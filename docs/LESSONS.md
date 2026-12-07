@@ -4418,3 +4418,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   an unrelated locator while two tasks contend for another address. Check
   the input and output dependence edges and the undeferred task path as well
   as the absence of overlapping holders. [#2941](https://github.com/yrashk/ycxx/issues/2941)
+
+- **Preserve reference differences when a test assumes a league size.** The
+  pinned Clang reduces the tested league under low outer worker limits. Record
+  the resulting V&V verdict by compatibility mode and keep separate checks
+  for valid team counts and limits. [#2943](https://github.com/yrashk/ycxx/issues/2943)

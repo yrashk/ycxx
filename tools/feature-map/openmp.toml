@@ -28,13 +28,18 @@ id = "parallel"
 name = "Parallel regions and teams"
 group = "execution"
 status = "partial"
-note = "Native host workers, ordinary structured blocks, and nested team limits."
-issues = [2739, 2741]
+note = "Native host workers, conditional parallel regions, nested limits, and host teams leagues."
+issues = [2739, 2741, 2943, 2948]
 coverage_tests = [
     "own/openmp/ordinary-calls.run.cpp",
     "own/openmp/parallel-nesting.run.cpp",
     "own/openmp/parallel-region.run.cpp",
     "own/openmp/structured-statements.run.cpp",
+    "own/openmp/host-teams-spec.run.cpp",
+    "own/openmp/host-teams-gcc.run.cpp",
+    "own/openmp/host-teams-clang.run.cpp",
+    "own/openmp/parallel-if.run.cpp",
+    "own/openmp/parallel-if-clang.run.cpp",
 ]
 
 [[feature]]
@@ -51,9 +56,11 @@ id = "worksharing"
 name = "Worksharing and scheduling"
 group = "execution"
 status = "partial"
-note = "Combined and standalone integer loops with static scheduling, plus single and masked regions."
-issues = [2746, 2752, 2767, 2797]
+note = "Static scheduling, league distribution, supported loop bindings, and single and masked regions."
+issues = [2746, 2752, 2767, 2797, 2947, 2950]
 coverage_tests = [
+    "own/openmp/host-distribute.run.cpp",
+    "own/openmp/host-loop-binding.run.cpp",
     "own/openmp/combined-index-gcc.run.cpp",
     "own/openmp/combined-index.run.cpp",
     "own/openmp/combined-loop-controls.run.cpp",
