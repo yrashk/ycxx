@@ -3411,7 +3411,7 @@ name = "policy.package.runtime_configuration.native"
 anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:22:1 policy-package-constraint"]
 
 [[route.verification]]
-commit = "1b59afe1fda1d4a3d7220ef8a8a3944099fb23c6"
+commit = "cd56a7522cad113b2108f0b3ef48ef1b0dc93c58"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            policy_runtime_mode_reports(env)''',
@@ -3422,7 +3422,7 @@ assertions = [
     '''            assert diagnostic['severity'] == 1 and diagnostic['message'] == message, diagnostic''',
     '''            assert diagnostic['range']['start']['line'] == line, diagnostic''',
     '''            assert cleared['params']['diagnostics'] == [], cleared''',
-    '''            assert env.cxx([*common, f'-D{macro}={value}', unit.name], scope, env.cold) == (0, b'', b'')''',
+    '''            assert env.cxx([*repairs, f'-D{macro}={value}', unit.name], scope, env.cold) == (0, b'', b'')''',
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
@@ -3432,7 +3432,7 @@ anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:22:1 polic
 inapplicable = { lsp = "The standalone GCC and Clang syntax checks do not use the YCXX language server.", json = "The standalone compiler invocation does not run in the YCXX engine.", interactive = "The standalone compiler writes its own diagnostics outside the YCXX trace browser." }
 
 [[route.verification]]
-commit = "1b59afe1fda1d4a3d7220ef8a8a3944099fb23c6"
+commit = "cd56a7522cad113b2108f0b3ef48ef1b0dc93c58"
 regression = "tests/unit/pipeline/policies_package.py"
 assertions = [
     '''                ("YCXX_POLICIES_RUNTIME_CHECKS", b"to enable runtime guards", b"to disable them"),''',
