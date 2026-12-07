@@ -732,6 +732,7 @@ auto ItemAnalysis::declaration() -> void {
       ps_.bump();
       const auto begin = ps_.pos();
       const auto calls = ps_.deferred_immediate_calls();
+      const auto dependent_calls = s_.dependent_calls.size();
       const auto class_calls = ps_.deferred_class_immediate_calls();
       const auto checks = ps_.deferred_argument_checks();
       const auto ranks = ps_.deferred_rank_checks();
@@ -760,8 +761,11 @@ auto ItemAnalysis::declaration() -> void {
       // where it is another alias template's.
       pattern.closures = s_.closures.size() != closures || s_.closure_alias_uses != closure_aliases;
       if (pattern.closures && pattern.kind == Kind::none) pattern.kind = Kind::unrepresented;
-      if (pattern.kind != Kind::none || pattern.rank_checks || pattern.qualified_type_arguments)
-        p_->alias_call_patterns_.emplace(decls_.back().entity, Program::AliasCallPattern{k_, begin, ps_.pos(), pattern});
+      if (pattern.kind != Kind::none || pattern.rank_checks || pattern.qualified_type_arguments) {
+        const auto offsets = std::span<const u32>(s_.dependent_calls).subspan(dependent_calls);
+        p_->alias_call_patterns_.emplace(decls_.back().entity,
+            Program::AliasCallPattern{k_, begin, ps_.pos(), pattern, {offsets.begin(), offsets.end()}});
+      }
       if (!ps_.expect(Tk::semi)) bad();
       return;
     }
@@ -3587,12 +3591,21 @@ auto ItemAnalysis::member_declaration() -> void {
     ps_.bump();
     ps_.skip_attributes();
     ps_.bump();
+    if (inst_) {
+      const auto written = p_->member_alias_dependent_calls_.find(k_);
+      if (written != p_->member_alias_dependent_calls_.end()) q_.instantiation_calls = written->second;
+    }
+    const auto dependent_calls = s_.dependent_calls.size();
     ps_.member_alias_type = true;
     ps_.replayed_member_alias_type = !s_.template_scopes.empty();
     auto t = ps_.type_id();
     ps_.replayed_member_alias_type = false;
     ps_.member_alias_type = false;
     if (!t || !member_alias(c, n, at, *t)) return bad();
+    if (!inst_ && s_.dependent_calls.size() != dependent_calls) {
+      const auto offsets = std::span<const u32>(s_.dependent_calls).subspan(dependent_calls);
+      p_->member_alias_dependent_calls_.try_emplace(k_, offsets.begin(), offsets.end());
+    }
     if (!ps_.expect(Tk::semi)) bad();
     return;
   }
