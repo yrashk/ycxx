@@ -27,10 +27,19 @@ VV_SKIP_STATUS = (-667) % 256  # OMPVV_SKIPPED_EXIT_CODE as a POSIX process stat
 # Both reference runtimes can schedule every deferrable task on the same thread (#3004).
 VV_TASKLOOP_IF = Path('tests/4.5/taskloop/test_taskloop_if.c')
 VV_TASKLOOP_IF_DIGEST = 'efda519538e0c1016e0f0219dfc5e3c88c06656249fbc60ca4f0dfe6ff08b79d'
-# The transparent-task example gives the final values in a source comment.
+# These examples document their expected output in the source comments.
 ARB_TRANSPARENT_TASK = Path('tasking/sources/task_dep.14.c')
 ARB_TRANSPARENT_TASK_DIGEST = '05efe9777f611d64536d80bfa25ae1d60442e5c06bb51cd78d879e22470f3294'
-ARB_STDOUT = {(ARB_TRANSPARENT_TASK, ARB_TRANSPARENT_TASK_DIGEST): 'x = 1, y = 100\n'}
+ARB_DISPATCH = Path('program_control/sources/dispatch.1.c')
+ARB_DISPATCH_DIGEST = 'cb5d1746c431631c4144704a41a4f2a3d78f9ae779a48d58cc6f46d32cb1c0e3'
+ARB_RECORD_REDUCTION = Path('data_environment/sources/udr.5.cpp')
+ARB_RECORD_REDUCTION_DIGEST = '79a33272510549374b025394c4345790867dd531b6671e6c894ce50acf62bad6'
+ARB_STDOUT = {
+    (ARB_TRANSPARENT_TASK, ARB_TRANSPARENT_TASK_DIGEST): 'x = 1, y = 100\n',
+    (ARB_DISPATCH, ARB_DISPATCH_DIGEST): 'in foo_variant1\nin foo\nin foo\nin foo_variant2\n'
+                                        'in foo\nin foo_variant1\nin foo\n',
+}
+ARB_REQUIRED_DIRECTIVE = {(ARB_RECORD_REDUCTION, ARB_RECORD_REDUCTION_DIGEST): 'declare_reduction'}
 COMPLETED = {'pass', 'scheduler-dependent'}
 TAG = re.compile(r'@@(name|type|operation|expect|version|env)\s*:\s*(.+)')
 DEVICE_PRAGMA = re.compile(r'^\s*#\s*pragma\s+omp\b[^\n]*\btarget\b|'
@@ -56,6 +65,7 @@ class Example:
     deferred: str = ''
     scheduler_dependent: bool = False
     expected_stdout: str | None = None
+    required_directive: str | None = None
 
 
 def checked_sources(root, paths, pin, expected):
@@ -101,7 +111,8 @@ def arb_cases(root):
             deferred = 'unhandled-upstream-metadata'
         cases.append(Example(relative, digest, language, operation, expected,
                              tags['version'][0], tuple(tags.get('env', ())), bool(VERSION_GUARD.search(effective)),
-                             deferred, expected_stdout=ARB_STDOUT.get((relative, digest))))
+                             deferred, expected_stdout=ARB_STDOUT.get((relative, digest)),
+                             required_directive=ARB_REQUIRED_DIRECTIVE.get((relative, digest))))
     return cases
 
 
@@ -198,7 +209,9 @@ def run_example(example, root, compiler, timeout, report, additional_flags, skip
             source.write_bytes(original.read_bytes())
         obj, program = work / 'example.o', work / 'example'
         flags = OPENMP_FLAGS[compiler.name]
-        commands = [('compile', compiler.build(source, obj, [*flags, *additional_flags, '-I', original.parent, '-c']))]
+        warning_flags = ('-Wunknown-pragmas',) if example.required_directive and compiler.name == 'gcc' else ()
+        compile_flags = [*flags, *additional_flags, *warning_flags, '-I', original.parent, '-c']
+        commands = [('compile', compiler.build(source, obj, compile_flags))]
         if example.operation != 'compile' and example.expected != 'ct-error':
             commands.append(('link', compiler.build(obj, program, flags)))
         # An unspecified outcome records build evidence without executing that behavior.
@@ -234,10 +247,17 @@ def run_example(example, root, compiler, timeout, report, additional_flags, skip
         if status == 'pass' and stdout_checks is not None and any(
                 cap['matches'] != len(cap['exit_statuses']) for cap in stdout_checks.values()):
             status = 'output-mismatch'
+        if status == 'pass' and warning_flags and stage == 'compile':
+            directive = re.escape(example.required_directive)
+            if re.search(rf'#\s*pragma\s+omp\s+{directive}\b[^\n]*\[-Wunknown-pragmas\]', result.stderr):
+                transcript.check(f'compiler ignored required OpenMP directive {example.required_directive}')
+                status = 'directive-ignored'
         if status == 'pass' and example.version_guard and compiler.name == 'ycxx':
             status = 'conditional-pass'
     transcript_path.write_text(transcript.output(), encoding='utf-8')
     record = {'verdict': status, 'exit_status': steps, 'transcript': str(transcript_path.relative_to(report))}
+    if status == 'directive-ignored':
+        record['ignored_directive'] = example.required_directive
     if run_statuses:
         record['run_exit_statuses'] = run_statuses
     if stdout_checks is not None:

@@ -4320,3 +4320,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   with one generated task and a zero original so the witness also covers runtimes
   that use the original in a serialized context.
   - Learned on #2915.
+
+- **Check an upstream compiler's evidence for OpenMP declarations.** A compiler
+  can ignore an unknown pragma and still produce an object or run a program.
+  Record the diagnostic or compare the expected output alongside the exit status.
+  [#3345](https://github.com/yrashk/ycxx/issues/3345)
