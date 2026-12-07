@@ -62,6 +62,7 @@ struct Task {
   Worker* worker = nullptr;
   void* environment = nullptr;
   Dependences dependences{};
+  bool final = false;
   size_t children = 0;
   size_t references = 1;
 };
@@ -399,11 +400,15 @@ static void* thread_entry(void* data) noexcept {
 }
 }
 
-void run_team(void* environment, Worker* worker, unsigned requested, int* original) noexcept {
+void run_team(void* environment, Worker* worker, unsigned requested, int* original,
+              bool preserve_serial_final = false) noexcept {
   const int active_level = omp_get_active_level();
   const Controls parent = current_controls();
   unsigned size = active_level >= parent.max_active_level ? 1u : requested != 0 ? requested : parent.threads.first;
   if (parent.dynamic && size > online_threads) size = online_threads;
+  // Clang preserves final state for an explicit one-thread clause and a global limit of one.
+  const bool serial_final = preserve_serial_final && (requested == 1 || parent.thread_limit == 1) &&
+                            current_task && current_task->final;
   ContentionGroup& group = current_group();
   size = reserve_workers(group, size, parent.thread_limit);
   const Controls child{parent.threads.nested(), parent.max_active_level, parent.thread_limit, parent.dynamic};
@@ -414,6 +419,7 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   team.participants = participants;
   participants[0].team = &team;
   participants[0].implicit_task.controls = child;
+  participants[0].implicit_task.final = serial_final;
   unsigned started = 1;
   for (; started < team.size; ++started) {
     auto& participant = participants[started];
@@ -467,6 +473,10 @@ extern "C" int omp_get_active_level() noexcept {
 
 extern "C" int omp_in_parallel() noexcept {
   return omp_get_active_level() != 0;
+}
+
+extern "C" int omp_in_final() noexcept {
+  return current_task && current_task->final;
 }
 
 extern "C" void omp_set_num_threads(int num_threads) noexcept {
@@ -568,8 +578,12 @@ Dependences copy_dependences(void* const* reads, size_t read_count, void* const*
 enum class TaskExecution { deferred, immediate };
 
 void submit_task(TaskExecution execution, void* environment, size_t bytes, Worker* worker,
-                 void* const* reads, size_t read_count, void* const* writes, size_t write_count) noexcept {
-  Task submitted{.controls = current_controls(), .parent = current_task, .group = current_taskgroup, .worker = worker};
+                 void* const* reads, size_t read_count, void* const* writes, size_t write_count,
+                 bool requested_final = false) noexcept {
+  const bool inherited_final = current_task && current_task->final;
+  if (inherited_final) execution = TaskExecution::immediate;
+  Task submitted{.controls = current_controls(), .parent = current_task, .group = current_taskgroup,
+                 .worker = worker, .final = requested_final || inherited_final};
   if (bytes != 0) {
     submitted.environment = malloc(bytes);
     if (!submitted.environment) fail("allocating task captures");
@@ -624,6 +638,13 @@ extern "C" void __ycxx_omp_task_execute_v1(void* environment, size_t bytes, Work
 extern "C" void __ycxx_omp_task_execute_depend_v1(void* environment, size_t bytes, Worker* worker, void** reads,
                                                  size_t read_count, void** writes, size_t write_count) noexcept {
   submit_task(TaskExecution::immediate, environment, bytes, worker, reads, read_count, writes, write_count);
+}
+
+extern "C" void __ycxx_omp_task_submit_final_v1(void* environment, size_t bytes, Worker* worker, void** reads,
+                                               size_t read_count, void** writes, size_t write_count,
+                                               bool requested_final, bool immediate) noexcept {
+  submit_task(immediate ? TaskExecution::immediate : TaskExecution::deferred,
+              environment, bytes, worker, reads, read_count, writes, write_count, requested_final);
 }
 
 extern "C" void __ycxx_omp_taskwait_v1() noexcept {
@@ -723,7 +744,15 @@ extern "C" void __ycxx_omp_parallel_v1(void* environment, Worker* worker, unsign
   run_team(environment, worker, requested, nullptr);
 }
 
+extern "C" void __ycxx_omp_parallel_clang_v1(void* environment, Worker* worker, unsigned requested) noexcept {
+  run_team(environment, worker, requested, nullptr, true);
+}
+
 extern "C" void __ycxx_omp_parallel_reduce_add_int_v1(void* environment, Worker* worker,
                                                       int* original) noexcept {
   run_team(environment, worker, 0, original);
+}
+
+extern "C" void __ycxx_omp_parallel_reduce_add_int_clang_v1(void* environment, Worker* worker, int* original) noexcept {
+  run_team(environment, worker, 0, original, true);
 }

@@ -2378,9 +2378,14 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         const QualType args[] = {vp, world.types.pointer(d.type), reduces ? world.types.pointer(runtime.int_())
                                                                        : world.types.builtin(sema::Builtin::unsigned_int)};
         auto& entry = reduces ? owner.openmp_runtime : owner.openmp_parallel_runtime;
-        if (entry == EntityId::none)
-          entry = runtime.declared(reduces ? "__ycxx_omp_parallel_reduce_add_int_v1" : "__ycxx_omp_parallel_v1",
+        if (entry == EntityId::none) {
+          const bool clang = program.compatibility() == ast::Compatibility::clang;
+          const auto symbol = reduces
+              ? (clang ? "__ycxx_omp_parallel_reduce_add_int_clang_v1" : "__ycxx_omp_parallel_reduce_add_int_v1")
+              : (clang ? "__ycxx_omp_parallel_clang_v1" : "__ycxx_omp_parallel_v1");
+          entry = runtime.declared(symbol,
               world.types.function(v, args, false, ast::LangLinkage::c, ast::Cv::none, ast::RefQual::none, true), true);
+        }
       }
 
       ast::Builder builder(ins);
