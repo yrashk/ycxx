@@ -101,18 +101,19 @@ std::expected<std::string, std::error_code> read_file(const std::string& path) {
 struct WriteFailure {
   std::filesystem::path path;
   std::error_code error;
+  bool staging;
 };
 
 std::expected<void, WriteFailure> write_file(const std::string& path, std::string_view text) {
   const std::filesystem::path target(path);
   std::error_code metadata;
   if (std::filesystem::is_directory(std::filesystem::symlink_status(target, metadata)))
-    return std::unexpected(WriteFailure{target, std::make_error_code(std::errc::is_a_directory)});
+    return std::unexpected(WriteFailure{target, std::make_error_code(std::errc::is_a_directory), false});
 
   // Private staging keeps ordinary creation permissions and never opens another writer's file.
   auto directory = (target.parent_path() / ".ycxx-rewrite-XXXXXX").native();
   if (!::mkdtemp(directory.data()))
-    return std::unexpected(WriteFailure{directory, stream_error()});
+    return std::unexpected(WriteFailure{directory, stream_error(), true});
   const std::filesystem::path temp = std::filesystem::path(directory) / "source";
   errno = 0;
   std::ofstream out(temp, std::ios::binary);
@@ -134,7 +135,7 @@ std::expected<void, WriteFailure> write_file(const std::string& path, std::strin
   if (error) std::filesystem::remove(temp, ignored);
   std::filesystem::remove(directory, ignored);
   if (!error) return {};
-  return std::unexpected(WriteFailure{ready ? target : temp, error});
+  return std::unexpected(WriteFailure{ready ? target : temp, error, !ready});
 }
 
 // The directory that holds `ycxx/proposals/p2688.hpp` among ycxx's system include directories.
@@ -359,17 +360,16 @@ export int run_rewrite(std::span<const std::string_view> args) {
         if (const auto written = write_file(destination, result.text); !written) {
           const auto& failure = written.error();
           const auto path = failure.path.generic_string<char>();
-          const bool staging = path != destination;
           diagnostics::Message message{.offset = std::nullopt,
               .text = std::format("cannot write rewritten source {}: {}", quoted_argument(destination),
                                   io_cause(failure.error)),
               .where = "ycxx rewrite",
               .help = "check that the output directory exists and that you can write there"};
-          if (staging) message.notes.push_back({"while preparing the temporary output at " + quoted_argument(path)});
+          if (failure.staging) message.notes.push_back({"while preparing the temporary output at " + quoted_argument(path)});
           std::error_code ignored;
           if (std::filesystem::is_directory(std::filesystem::symlink_status(failure.path, ignored)))
-            message.help = staging ? "move the directory blocking the temporary file, then retry the rewrite"
-                                   : "choose an output file path, or write to a file inside this directory";
+            message.help = failure.staging ? "move the directory blocking the temporary file, then retry the rewrite"
+                                           : "choose an output file path, or write to a file inside this directory";
           show_rewrite_error(message);
           status = 1;
         }

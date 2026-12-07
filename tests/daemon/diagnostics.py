@@ -391,14 +391,18 @@ def rewrite_invocation(env):
 
     marker = directory / 'keep.txt'
     marker.write_text('keep this directory\n')
-    for destination, expected_help in (
-        ('missing-parent/rewrite.cpp', b'check that the output directory exists and that you can write there'),
-        (directory.name, b'choose an output file path, or write to a file inside this directory'),
+    nested = directory / 'nested'
+    nested.mkdir()
+    for destination, expected_help, staging in (
+        ('missing-parent/rewrite.cpp', b'check that the output directory exists and that you can write there', True),
+        (directory.name, b'choose an output file path, or write to a file inside this directory', False),
+        (directory.name + '//nested', b'choose an output file path, or write to a file inside this directory', False),
     ):
         failed_write = run(proposal, '-o', destination, 'rewrite-valid.cpp')
         assert failed_write.returncode == 1 and not failed_write.stdout, failed_write
         assert f'cannot write rewritten source "{destination}":'.encode() in failed_write.stderr, failed_write
         assert b'help: ' + expected_help in failed_write.stderr, failed_write
+        assert (b'note: while preparing the temporary output' in failed_write.stderr) == staging, failed_write
     assert not list(scope.glob('.ycxx-rewrite-*'))
     assert marker.read_text() == 'keep this directory\n'
     assert (scope / 'rewrite-valid.cpp').read_bytes() == good and (scope / 'missing-arrow.cpp').read_bytes() == invalid
