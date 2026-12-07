@@ -17,6 +17,7 @@ import ycxx.items;
 import ycxx.pp;
 import ycxx.sema;
 import :back;
+import :tuning;
 import :diagnostic;
 import :front;
 import :policies;
@@ -57,6 +58,7 @@ struct BuildKey {
   bool want_dependencies = false;
   bool check_policies = false;
   OptimizationMode optimization = OptimizationMode::none;
+  TuningId tuning{};
   bool operator==(const BuildKey&) const = default;
 };
 // A request, numbered by the registry (`Session::request`): a key holds no vector.
@@ -256,6 +258,7 @@ class Session {
     }
     return TuId{it->second};
   }
+  TuningId tuning(std::vector<TuningRule> rules) { return tuning_.add(std::move(rules)); }
   // The program `in` names, likewise.
   ProgramId program(ProgramInputs in) {
     Bind bind(universe_);
@@ -418,7 +421,8 @@ class Session {
   sema::World aarch64_linux_world_{ins_, ast::aarch64_linux};
   ValueConstants consts_{world_};
   UnitStore units_;
-  Universe universe_{&ins_, &consts_, &ast::aarch64_darwin, &world_, &units_, &linux_world_, &aarch64_linux_world_};
+  TuningStore tuning_;
+  Universe universe_{&ins_, &consts_, &ast::aarch64_darwin, &world_, &units_, &linux_world_, &aarch64_linux_world_, &tuning_};
   engine::Db db_;
   engine::Pool* pool_ = nullptr;
   BuildCheckpoint checkpoint_;
@@ -511,7 +515,7 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
   std::vector<Tu::Key> compiled;
   for (std::size_t i = 0; i < k.units.size(); ++i)
     if (out.units[i].readable && !out.units[i].front_failed)
-      compiled.push_back({k.units[i], k.check_policies, k.optimization});
+      compiled.push_back({k.units[i], k.check_policies, k.optimization, k.tuning});
   {
     const auto tus = co_await cx.par_map<Tu>(compiled);
     std::size_t j = 0;
