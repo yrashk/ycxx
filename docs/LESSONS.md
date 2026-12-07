@@ -4050,3 +4050,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the originals. This catches a leaked private binding without introducing a race if
   the first loop accidentally accesses its original objects.
   - Learned on #2798.
+
+- **Pin the committed ledger when verifying a diagnostic release.** A worktree can contain proof
+  for a report that another revision cannot yet verify.
+  - Do: use `tools/diagnostics/audit --committed-ledger --main <revision>` with the inventory
+    scanner at the selected revision. Use the worktree ledger while developing new evidence.
+  - Learned on #2961.
