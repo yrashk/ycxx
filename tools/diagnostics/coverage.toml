@@ -3578,3 +3578,243 @@ assertions = [
     "assert terminal.read_until(identifies_both_inputs, timeout=15)",
 ]
 surfaces = ["terminal", "json", "interactive"]
+
+# The syntax-only compiler shares these structured policy reports with the editor and Build trace.
+
+[[route]]
+name = "policy.ownership.scope.early_return"
+anchors = ["src/pipeline/policies.cppm:1359:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('early-return',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.scope.fallthrough"
+anchors = ["src/pipeline/policies.cppm:1359:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('fallthrough',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.scope.break"
+anchors = ["src/pipeline/policies.cppm:1359:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('break',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.scope.continue"
+anchors = ["src/pipeline/policies.cppm:1359:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('continue',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.throwing_call"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('throwing-call',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.default_argument"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('default-argument',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.default_member_initializer"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('default-member-initializer',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.nested_default_member_initializer"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('nested-default-member-initializer',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.throw_expression"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('throw-expression',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.scope_cleanup"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('scope-cleanup',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.temporary_cleanup"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('temporary-cleanup',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.indirect_call"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('indirect-call',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.allocation"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('allocation',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.deallocation"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('deallocation',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.scope.incoming_parameter"
+anchors = ["src/pipeline/policies.cppm:1359:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/unit/pipeline/policies_ownership.py"
+assertions = ["parameter = source(\"parameter_exit\",", "enters this function as a live parameter"]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.ownership.unwind.wrapped_expression_span"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
