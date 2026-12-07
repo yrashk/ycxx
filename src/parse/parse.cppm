@@ -2175,7 +2175,7 @@ public:
         if (std::ranges::contains(pattern, diagnostic) &&
             sema::no_errors(std::span(&diagnostic, 1)))
           continue;
-        if (w_->entities.rec(in->spec).templ != EntityId::none) {
+        if (w_->entities.rec(in->spec).templ != EntityId::none || sites != instantiation_sites_.end()) {
           diagnostic.specialization = w_->ins.entities.fp(in->spec);
           if (sites != instantiation_sites_.end()) diagnostic.demand_sites = sites->second;
         }

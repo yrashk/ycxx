@@ -8594,8 +8594,12 @@ public:
     } else if (!v.value) {
       if (!v.diagnosed_failure()) s_->diag(e.begin, Diag::not_constant, v.reason);
     } else if (!template_definition && s_->world().values.rec(*v.value).bits == 0) {
-      if (message == sema::ConstId::none) s_->diag(begin, Diag::static_assert_failed);
-      else s_->diag(begin, Diag::static_assert_failed_message, message);
+      const auto at = s_->diagnostic_location(e.begin);
+      const auto kind = message == sema::ConstId::none ? Diag::static_assert_failed : Diag::static_assert_failed_message;
+      engine::Diagnostic diagnostic{at, sema::diag_id(kind), {}};
+      if (e.width()) diagnostic.range = engine::DiagnosticRange{at, e.width()};
+      if (message != sema::ConstId::none) diagnostic.args.push_back(s_->arg(message));
+      s_->emit_diagnostic(std::move(diagnostic));
     }
     return s_->node(ast::StaticAssert{sema::Sema::at(cond, begin), message}, begin, pos());
   }

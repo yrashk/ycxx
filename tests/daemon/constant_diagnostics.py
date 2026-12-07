@@ -1,14 +1,110 @@
-"""Immediate evaluation reports the failed call and the operation that caused it."""
+"""Show the predicate or operation that caused constant evaluation to fail."""
 import json
 import os
+import re
 import sys
 
+from diagnostics import terminal
+from lsp import Editor
 from process import Env
+from trace_tui import Tui, plain_lines
 
 
 HEADER = 'consteval int quotient(int x) { return 32 / x; }\n'
 SOURCE = '#include "quotient.hpp"\nint value = quotient(0);\n'
 FLAGS = ['-ffreestanding', '-fsyntax-only', 'constant.cpp']
+
+
+def assertion_reports(env):
+    scope = env.scope.resolve()
+    plain = scope / 'plain-assert.cpp'
+    header = scope / 'gate.hpp'
+    unit = scope / 'use-gate.cpp'
+    plain_text = 'static_assert(1 + 1 == 3);\n'
+    condition = 'sizeof(T) > 4'
+    message = 'the gate needs a larger value type'
+    declarations = f'''\
+template<class T> struct Gate {{
+  explicit Gate(T value) {{ static_assert({condition}, "{message}"); }}
+}};
+'''
+    invocation = 'Gate<int>{1}'
+    use = f'#include "gate.hpp"\nGate<int> make() {{ return {invocation}; }}\n'
+    plain.write_text(plain_text)
+    header.write_text(declarations)
+    unit.write_text(use)
+    flags = ['-ffreestanding', '-fsyntax-only', unit.name]
+    plain_column = plain_text.index('1 + 1 == 3')
+    status, _, report = env.cxx([*flags[:-1], plain.name], scope, env.cold)
+    assert status == 1 and f'{plain.name}:1:{plain_column + 1}: error: static assertion failed'.encode() in report, report
+    assert b'^~~~~~~~~~' in report and b'[dcl.pre]' in report, report
+
+    column = declarations.splitlines()[1].index(condition)
+    use_column = use.splitlines()[1].index(invocation)
+    primary = f'gate.hpp:2:{column + 1}: error: static assertion failed: {message}'
+    primary_marker = '    | ' + ' ' * column + '^' + '~' * (len(condition) - 1)
+    use_marker = '    | ' + ' ' * use_column + '^' + '~' * (len(invocation) - 1)
+    status, _, report = env.cxx(flags, scope, env.cold)
+    assert status == 1 and (status, b'', report) == env.cxx(flags, scope, env.daemon), report
+    assert all(text.encode() in report for text in (primary, primary_marker, use_marker, '[dcl.pre]')), report
+    assert f"{unit.name}:2:{use_column + 1}: note: instantiation of 'Gate<int>".encode() in report, report
+    status, styled = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;36mnote' in styled, styled
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
+
+    for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        records = [json.loads(row) for row in stderr.splitlines()]
+        [origin] = [record for record in records if record.get('error_here')]
+        [result] = [record for record in records if 'exit_status' in record]
+        assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records
+        if owner == 'Build':
+            assert origin['outcome'] == 'reused', origin
+
+    editor = Editor(env, scope)
+    try:
+        editor.open(header, declarations)
+        editor.open(unit, use)
+        published = editor.wait(lambda packet: packet.get('method') == 'textDocument/publishDiagnostics'
+                                and packet['params']['uri'] == header.as_uri()
+                                and any(message in item['message'] for item in packet['params']['diagnostics']),
+                                'the failed constructor assertion and its invoking expression')
+        assert published is not None
+        [error] = published['params']['diagnostics']
+        assert error['code'] == 'constant.static_assert_failed' and error['codeDescription']['href'].endswith('/dcl.pre'), error
+        assert error['range'] == {'start': {'line': 1, 'character': column},
+                                  'end': {'line': 1, 'character': column + len(condition)}}, error
+        [note] = error['relatedInformation']
+        assert note['location'] == {'uri': unit.as_uri(), 'range': {'start': {'line': 1, 'character': use_column},
+                                     'end': {'line': 1, 'character': use_column + len(invocation)}}}, note
+        assert note['message'].startswith("instantiation of 'Gate<int>"), note
+    finally:
+        assert editor.finish() == 0
+
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(32, 380),
+                command=['cxx', '--trace-engine=interactive', *flags])
+
+    def shows_assertion(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        for symbol, marker in (('\x1b[1;31m', primary_marker), ('\x1b[1;36m', use_marker)):
+            if not any(marker.strip() in row for row in plain_lines([row for row in pane if symbol in row])):
+                return False
+        return any(message in row for row in pane) and any("instantiation of 'Gate<int>" in row for row in pane)
+
+    try:
+        assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(shows_assertion, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    unit.write_text('#include "gate.hpp"\nusing DeclaredOnly = decltype(Gate<int>{1});\n')
+    assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
+    unit.write_text(use.replace('Gate<int>', 'Gate<long long>'))
+    assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
 
 
 def main():
@@ -36,6 +132,7 @@ def main():
 
         unit.write_text(SOURCE.replace('quotient(0)', 'quotient(2)'))
         assert env.cxx(FLAGS, env.scope, env.daemon) == (0, b'', b'')
+        assertion_reports(env)
     finally:
         env.close()
 

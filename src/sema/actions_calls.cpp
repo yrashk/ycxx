@@ -2011,7 +2011,11 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     }
   }
   // A specialization called is one whose definition the program requires ([temp.inst]/8).
-  if (k.pattern) demands.push_back({k.entity, ast::Loc{item_, loc_base_ + begin}});
+  const auto written_call = [&]() -> std::optional<engine::DiagnosticRange> {
+    if (unevaluated || end <= begin) return std::nullopt;
+    return engine::DiagnosticRange{diagnostic_location(begin), end - begin};
+  };
+  if (k.pattern) demands.push_back({k.entity, ast::Loc{item_, loc_base_ + begin}, std::nullopt, written_call()});
   // The selected constructor's exception specification is needed ([except.spec]/13): a
   // templated one's deferred condition is evaluated for this specialization, and an invalid one
   // is an error here.
@@ -2122,6 +2126,12 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     }
   }
   Ex construction = node(ast::CtorCall{info, callee, zero_first, b_->list(cs)}, begin, end, info);
+  // Keep the written call for an instantiated class's ordinary constructor as well. A materialized
+  // or folded reference to the same constructor may only retain the entity and lose its source.
+  if (!k.pattern && selected_member && defaulted == CopyState::ordinary && callee == k.entity &&
+      !in_pattern() && !k.is_consteval && w_->entities.rec(c).templ != EntityId::none) {
+    if (auto site = written_call()) demands.push_back({callee, ast::Loc{item_, loc_base_ + begin}, std::nullopt, site});
+  }
   if (!k.is_consteval) return construction;
   consteval_.insert(std::to_underlying(k.entity));
   return immediate_invocation(construction);
