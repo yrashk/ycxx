@@ -310,6 +310,198 @@ def terminal(env, args, *, front='cxx', **variables):
         os.close(master)
 
 
+def builtin_subscript_reports(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    unit = scope / 'index.cpp'
+    broken = scope / 'bad-index.cpp'
+    source = ('constexpr int read() {\n'
+              '  int calls = 0;\n'
+              '  int table[] = {10, 20};\n'
+              '  int value = table[++calls, 0];\n'
+              '  return calls + value;\n'
+              '}\n'
+              'static_assert(read() == 11);\n')
+    spelling = '++calls, 0'
+    source_line = source.splitlines()[3]
+    start = source_line.index(spelling)
+    marker = '    | ' + ' ' * start + '^' + '~' * (len(spelling) - 1)
+    cause = 'GCC compatibility mode treats these comma-separated operands as a single index expression'
+    note = 'the earlier operands are still evaluated, and the last operand supplies the index'
+    help_text = 'parenthesize the comma expression to preserve this behavior in standard C++'
+    gcc = ['-ffreestanding', '-fcompat=gcc', '-fsyntax-only', unit.name]
+    unit.write_text(source)
+    status, _, warning = env.cxx(gcc, scope, env.cold)
+    assert status == 0 and (status, b'', warning) == env.cxx(gcc, scope, env.daemon), warning
+    assert f'{unit.name}:4:{start + 1}: warning: {cause}'.encode() in warning, warning
+    assert all(row.encode() in warning for row in (marker, f'note: {note}', f'help: {help_text}', '[expr.sub]')), warning
+    status, colored = terminal(env, gcc)
+    roles = (b'\x1b[1;33mwarning', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')
+    assert status == 0 and all(role in colored for role in roles), colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == warning, colored
+
+    promoted = ['-Werror', *gcc]
+    status, _, error = env.cxx(promoted, scope, env.daemon)
+    assert status == 1 and error == warning.replace(b': warning: ', b': error: '), error
+    assert env.cxx(['-w', *promoted], scope, env.daemon) == (0, b'', b'')
+
+    def check_trace_json(flags, report):
+        for execution, kind in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+            status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+            records = [json.loads(line) for line in stderr.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and origin['kind'] == kind and origin['errors'] == final['diagnostics'] == report.decode(), records
+            if kind == 'Build':
+                assert origin['outcome'] == 'reused', origin
+
+    def check_trace_pane(flags, predicate):
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 400),
+                    command=['cxx', '--trace-engine=interactive', *flags])
+        try:
+            assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(predicate, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    def shows_index(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        red = plain_lines([row for row in pane if '\x1b[1;31m' in row])
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any(cause in row for row in red)
+                and any(row.strip() == marker.strip() for row in red)
+                and any(source_line in row for row in plain_lines(pane))
+                and any(note in row and '\x1b[1;36m' in row for row in pane)
+                and any(help_text in row and '\x1b[1;32m' in row for row in pane)
+                and any('[expr.sub]' in line for line in plain_lines(pane)))
+
+    # Restore promotion after the explicit suppression check for the resident trace.
+    assert env.cxx(promoted, scope, env.daemon) == (1, b'', error)
+    check_trace_json(promoted, error)
+    check_trace_pane(promoted, shows_index)
+
+    problems = (
+        ('int empty(int* table) { return table[]; }', '[]', 'sema.subscript_arity', 'this supplies 0',
+         'put an index expression inside the brackets'),
+        ('int braces(int* table) { return table[{1}]; }', '{1}', 'sema.subscript_braced_index',
+         'a braced initializer cannot be used', 'use an integer or unscoped enumeration expression'),
+        ('int two(int* table) { return table[1, 2]; }', '1, 2', 'sema.subscript_arity', 'this supplies 2',
+         'use one expression inside the brackets'),
+        ('template<class... I> int pack(int* table, I... i) { return table[i...]; }', 'i...',
+         'sema.subscript_arity', 'this supplies 2', 'make the pack supply one index'),
+        ('template<class... I> int mixed(int* table, I... i) { return table[0, i...]; }', '0, i...',
+         'sema.subscript_arity', 'this supplies 2', 'compute one index from the entire list'),
+    )
+    pack_call = 'int instantiate(int* table) { return pack(table, 1, 2); }\n'
+    mixed_call = 'int instantiate_mixed(int* table) { return mixed(table, 2); }\n'
+    broken_source = ''.join(problem[0] + '\n' for problem in problems) + pack_call + mixed_call
+    broken.write_text(broken_source)
+    spec = ['-ffreestanding', '-fcompat=spec', '-fsyntax-only', broken.name]
+    status, _, report = env.cxx(spec, scope, env.cold)
+    assert status == 1 and (status, b'', report) == env.cxx(spec, scope, env.daemon), report
+    assert b"note: instantiation of 'pack<pack<int, int>>' required here" in report, report
+    for number, (line, token, _, reason, repair) in enumerate(problems, 1):
+        column = line.index(token)
+        assert f'{broken.name}:{number}:{column + 1}: error:'.encode() in report, report
+        assert f'{number} | {line}\n    | {" " * column}^{"~" * (len(token) - 1)}'.encode() in report, report
+        assert reason.encode() in report and f'help: {repair}'.encode() in report, report
+    assert report.count(b'[expr.sub]') == len(problems), report
+    check_trace_json(spec, report)
+
+    # Check each authored index and its repair in an individually selected pane.
+    error_unit = scope / 'index-kinds.cpp'
+    instantiations = {3: pack_call, 4: mixed_call}
+    for number, (line, index, _, reason, repair) in enumerate(problems):
+        error_unit.write_text(line + '\n' + instantiations.get(number, ''))
+        caret = '| ' + ' ' * line.index(index) + '^' + '~' * (len(index) - 1)
+
+        def shows_bad_index(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            red = plain_lines([row for row in pane if '\x1b[1;31m' in row])
+            return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                    and any(reason in row for row in red)
+                    and any(row.strip() == caret for row in red)
+                    and any(line in row for row in plain_lines(pane))
+                    and any(repair in row and '\x1b[1;32m' in row for row in pane))
+
+        check_trace_pane([*spec[:-1], error_unit.name], shows_bad_index)
+
+    pack = scope / 'index-pack.cpp'
+    pack_source = problems[3][0] + '\n' + pack_call
+    pack.write_text(pack_source)
+    status, _, report = env.cxx([*gcc[:-1], pack.name], scope, env.daemon)
+    assert status == 0 and b'help: use an explicit left fold with the comma operator' in report, report
+    assert help_text.encode() not in report, report
+    pack.write_text(pack_source.replace('table[i...]', 'table[(..., i)]'))
+    assert env.cxx([*spec[:-1], pack.name], scope, env.daemon) == (0, b'', b'')
+
+    mixed = scope / 'index-mixed-pack.cpp'
+    mixed.write_text(problems[-1][0] + '\n' + mixed_call)
+    status, _, report = env.cxx([*gcc[:-1], mixed.name], scope, env.daemon)
+    assert status == 0 and b'help: compute one index from the entire list' in report, report
+    assert b'explicit left fold' not in report and help_text.encode() not in report, report
+
+    overload = scope / 'overloaded-comma.cpp'
+    overload.write_text('struct Index { int n; };\n'
+                        'constexpr int operator,(Index left, int right) { return left.n + right; }\n'
+                        'constexpr int table[] = {10, 20, 30};\n'
+                        'static_assert(table[Index{1}, 1] == 30);\n')
+    status, _, report = env.cxx([*gcc[:-1], overload.name], scope, env.daemon)
+    assert status == 0 and cause.encode() in report and note.encode() not in report, report
+
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': path.name, 'arguments': ['c++', *flags]}
+        for path, flags in ((unit, gcc), (broken, spec))
+    ]))
+    # The editor reuses the resident command for this file, including its warning settings.
+    assert env.cxx(gcc, scope, env.daemon) == (0, b'', warning)
+    editor = Editor(env, scope)
+    try:
+        def published_diagnostics(path, version, description):
+            packet = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                                 and m['params']['uri'] == path.as_uri() and m['params'].get('version') == version,
+                                 description)
+            assert packet is not None
+            return packet['params']['diagnostics']
+
+        def expect_diagnostic(diagnostic, line, column, length, code, severity, reason, repair):
+            assert diagnostic['code'] == code and diagnostic['severity'] == severity, diagnostic
+            assert diagnostic['range'] == {'start': {'line': line, 'character': column},
+                                          'end': {'line': line, 'character': column + length}}, diagnostic
+            assert diagnostic['codeDescription']['href'].endswith('/expr.sub'), diagnostic
+            assert reason in diagnostic['message'] and f'help: {repair}' in diagnostic['message'], diagnostic
+
+        editor.open(unit, source)
+        [diagnostic] = published_diagnostics(unit, 1, 'the GCC subscript warning')
+        expect_diagnostic(diagnostic, 3, start, len(spelling), 'sema.subscript_comma', 2, cause, help_text)
+        assert f'note: {note}' in diagnostic['message'], diagnostic
+        editor.open(broken, broken_source)
+        reported = published_diagnostics(broken, 1, 'built-in subscript errors')
+        assert len(reported) == len(problems), reported
+        for number, (line, token, code, reason, repair) in enumerate(problems):
+            [diagnostic] = [d for d in reported if d['range']['start']['line'] == number]
+            expect_diagnostic(diagnostic, number, line.index(token), len(token), code, 1, reason, repair)
+        editor.change(unit, '\n' + source, 2)
+        [diagnostic] = published_diagnostics(unit, 2, 'the moved GCC subscript warning')
+        expect_diagnostic(diagnostic, 4, start, len(spelling), 'sema.subscript_comma', 2, cause, help_text)
+        fixed = source.replace(spelling, f'({spelling})')
+        editor.change(unit, fixed, 3)
+        assert editor.diagnostics(unit, 3, 'the parenthesized index expression') == []
+    finally:
+        assert editor.finish() == 0
+
+    unit.write_text(fixed)
+    for mode in ('spec', 'gcc', 'clang'):
+        assert env.cxx(['-ffreestanding', '-fcompat=' + mode, '-fsyntax-only', unit.name],
+                       scope, env.daemon) == (0, b'', b'')
+
+
+
 def archive_invocation(env):
     def run(*args):
         return subprocess.run([env.ycxx, 'archive', *args], cwd=env.scope, env=dict(env.cold, LC_ALL='C'),
@@ -2264,6 +2456,7 @@ def main():
             policy_ownership_exit(env)
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
+            builtin_subscript_reports(env)
             policy_budget_missing_limit(env)
             policy_runtime_budget_constraint(env)
             portable_variant_transfer_reports(env)

@@ -1,5 +1,11 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
+    "src/sema/actions_expr.cpp:3399:15 catalog-use",
+    "src/sema/diag.cppm:249:3 Diag-error",
+    "src/sema/actions_expr.cpp:3412:15 catalog-use",
+    "src/sema/diag.cppm:247:3 Diag-error",
+    "src/sema/actions_expr.cpp:3403:29 catalog-use",
+    "src/sema/diag.cppm:248:3 Diag-warning",
     "src/lex/diag.cppm:79:3 LexDiag-error",
     "src/pp/unit.cppm:2131:25 catalog-use",
     "src/lex/diag.cppm:124:3 LexDiag-warning",
@@ -3594,6 +3600,69 @@ assertions = [
     '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.builtin_subscript.braced_index"
+anchors = ["src/sema/actions_expr.cpp:3399:15 catalog-use", "src/sema/diag.cppm:249:3 Diag-error"]
+
+[[route.verification]]
+commit = "472bbd98375bf2ac4bb7e487b09262d5bd1475ca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            builtin_subscript_reports(env)''',
+    '''('int braces(int* table) { return table[{1}]; }', '{1}', 'sema.subscript_braced_index',''',
+    '''assert reason.encode() in report and f'help: {repair}'.encode() in report, report''',
+    '''check_trace_json(spec, report)''',
+    '''origin['errors'] == final['diagnostics'] == report.decode()''',
+    '''check_trace_pane([*spec[:-1], error_unit.name], shows_bad_index)''',
+    '''for number, (line, index, _, reason, repair) in enumerate(problems):''',
+    '''and any(row.strip() == caret for row in red)''',
+    '''expect_diagnostic(diagnostic, number, line.index(token), len(token), code, 1, reason, repair)''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "sema.builtin_subscript.index_count"
+anchors = ["src/sema/actions_expr.cpp:3412:15 catalog-use", "src/sema/diag.cppm:247:3 Diag-error"]
+
+[[route.verification]]
+commit = "472bbd98375bf2ac4bb7e487b09262d5bd1475ca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            builtin_subscript_reports(env)''',
+    '''('int empty(int* table) { return table[]; }', '[]', 'sema.subscript_arity', 'this supplies 0',''',
+    '''('int two(int* table) { return table[1, 2]; }', '1, 2', 'sema.subscript_arity', 'this supplies 2',''',
+    ''''sema.subscript_arity', 'this supplies 2', 'make the pack supply one index')''',
+    ''''sema.subscript_arity', 'this supplies 2', 'compute one index from the entire list')''',
+    '''check_trace_json(spec, report)''',
+    '''origin['errors'] == final['diagnostics'] == report.decode()''',
+    '''check_trace_pane([*spec[:-1], error_unit.name], shows_bad_index)''',
+    '''for number, (line, index, _, reason, repair) in enumerate(problems):''',
+    '''and any(row.strip() == caret for row in red)''',
+    '''expect_diagnostic(diagnostic, number, line.index(token), len(token), code, 1, reason, repair)''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "sema.builtin_subscript.gcc_comma_expression"
+anchors = ["src/sema/actions_expr.cpp:3403:29 catalog-use", "src/sema/diag.cppm:248:3 Diag-warning"]
+
+[[route.verification]]
+commit = "472bbd98375bf2ac4bb7e487b09262d5bd1475ca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            builtin_subscript_reports(env)''',
+    '''assert status == 0 and (status, b'', warning) == env.cxx(gcc, scope, env.daemon), warning''',
+    '''assert status == 1 and error == warning.replace(b': warning: ', b': error: '), error''',
+    '''check_trace_json(promoted, error)''',
+    '''origin['errors'] == final['diagnostics'] == report.decode()''',
+    '''check_trace_pane(promoted, shows_index)''',
+    '''and any(row.strip() == marker.strip() for row in red)''',
+    '''expect_diagnostic(diagnostic, 3, start, len(spelling), 'sema.subscript_comma', 2, cause, help_text)''',
+    '''assert status == 0 and cause.encode() in report and note.encode() not in report, report''',
+    '''assert editor.diagnostics(unit, 3, 'the parenthesized index expression') == []''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
 
 [[route]]
 name = "sema.template.member_constraint_bindings"
