@@ -39,10 +39,16 @@ template<class T> struct ConstructorTemplate {{
     header.write_text(declarations)
     unit.write_text(use)
     flags = ['-ffreestanding', '-fsyntax-only', unit.name]
+    plain_flags = [*flags[:-1], plain.name]
     plain_column = plain_text.index('1 + 1 == 3')
-    status, _, report = env.cxx([*flags[:-1], plain.name], scope, env.cold)
-    assert status == 1 and f'{plain.name}:1:{plain_column + 1}: error: static assertion failed'.encode() in report, report
-    assert b'^~~~~~~~~~' in report and b'[dcl.pre]' in report, report
+    plain_marker = '    | ' + ' ' * plain_column + '^~~~~~~~~~'
+    status, _, plain_report = env.cxx(plain_flags, scope, env.cold)
+    assert status == 1 and (status, b'', plain_report) == env.cxx(plain_flags, scope, env.daemon), plain_report
+    assert f'{plain.name}:1:{plain_column + 1}: error: static assertion failed'.encode() in plain_report, plain_report
+    assert plain_marker.encode() in plain_report and b'[dcl.pre]' in plain_report, plain_report
+    status, styled_plain = terminal(env, plain_flags)
+    assert status == 1 and b'\x1b[1;31merror' in styled_plain, styled_plain
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled_plain) == plain_report, styled_plain
 
     column = declarations.splitlines()[1].index(condition)
     use_column = use.splitlines()[1].index(invocation)
@@ -57,17 +63,26 @@ template<class T> struct ConstructorTemplate {{
     assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;36mnote' in styled, styled
     assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
 
-    for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
-        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
-        records = [json.loads(row) for row in stderr.splitlines()]
-        [origin] = [record for record in records if record.get('error_here')]
-        [result] = [record for record in records if 'exit_status' in record]
-        assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records
-        if owner == 'Build':
-            assert origin['outcome'] == 'reused', origin
+    for arguments, expected in ((plain_flags, plain_report), (flags, report)):
+        for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+            status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, execution)
+            records = [json.loads(row) for row in stderr.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == expected.decode(), records
+            if owner == 'Build':
+                assert origin['outcome'] == 'reused', origin
 
     editor = Editor(env, scope)
     try:
+        editor.open(plain, plain_text)
+        published = editor.wait(lambda packet: packet.get('method') == 'textDocument/publishDiagnostics'
+                                and packet['params']['uri'] == plain.as_uri(), 'the failed standalone assertion')
+        [plain_error] = published['params']['diagnostics']
+        assert plain_error['code'] == 'constant.static_assert_failed' and plain_error['codeDescription']['href'].endswith('/dcl.pre'), plain_error
+        assert plain_error['range'] == {'start': {'line': 0, 'character': plain_column},
+                                        'end': {'line': 0, 'character': plain_column + len('1 + 1 == 3')}}, plain_error
+        assert not plain_error.get('relatedInformation'), plain_error
         editor.open(header, declarations)
         editor.open(unit, use)
         published = editor.wait(lambda packet: packet.get('method') == 'textDocument/publishDiagnostics'
@@ -86,8 +101,18 @@ template<class T> struct ConstructorTemplate {{
     finally:
         assert editor.finish() == 0
 
-    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(32, 380),
-                command=['cxx', '--trace-engine=interactive', *flags])
+    def check_trace(arguments, predicate):
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(32, 380),
+                    command=['cxx', '--trace-engine=interactive', *arguments])
+        try:
+            assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(predicate, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
     def shows_assertion(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
@@ -96,15 +121,13 @@ template<class T> struct ConstructorTemplate {{
                 return False
         return any(message in row for row in pane) and any("instantiation of 'Gate<int>" in row for row in pane)
 
-    try:
-        assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
-        trace.send(b'x')
-        assert trace.read_until(shows_assertion, timeout=15), plain_lines(trace.last_frame())
-    finally:
-        trace.send(b'q')
-        status, cooked = trace.wait()
-        os.close(trace.fd)
-    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+    def shows_plain_assertion(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        red = plain_lines([row for row in pane if '\x1b[1;31m' in row])
+        return any('static assertion failed' in row for row in red) and any(plain_marker.strip() in row for row in red)
+
+    check_trace(plain_flags, shows_plain_assertion)
+    check_trace(flags, shows_assertion)
 
     for expression in (f'Gate<int>{{{invocation}}}', f'Gate<int>{{Gate<int>{{{invocation}}}}}',
                        f'Gate<int>{{({invocation})}}'):
