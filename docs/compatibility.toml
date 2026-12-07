@@ -1552,6 +1552,19 @@ clang = "Same as GCC."
 evidence = ["tests/own/auto/p1-sb-array-cwg2506.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "inline-namespace-extension-ambiguity"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[namespace.def.general]/2 and /7"
+prior = "Namespace definitions considered the written enclosing namespace only."
+spec = "Find an existing namespace through the transitive inline namespace set. Diagnose an ambiguous extension."
+gcc = "Same as spec."
+clang = "When more than one namespace matches, define the namespace in its written enclosing scope."
+gcc_observed = "GCC 16.2 accepts unambiguous named and nested extensions and rejects the extension after two inline children declare matching namespaces."
+clang_observed = "Clang 23.1.6 accepts those unambiguous extensions. When two inline children declare matching namespaces, the later function has the symbol for the namespace directly in the written enclosing scope."
+evidence = ["tests/daemon/compatibility.py", "tests/own/namespaces/inline-extension.run.cpp", "https://github.com/yrashk/ycxx/issues/3126"]
+
+[[divergence]]
 id = "adl-alias-template-namespace"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

@@ -5930,6 +5930,24 @@ def qualified_friend_template_adl(world):
                 assert b"use of undeclared identifier 'read'" in warm[2], warm
 
 
+def inline_namespace_extension(world):
+    source = world.scope / 'inline-namespace-extension.cpp'
+    source.write_text('''\
+namespace lib {
+inline namespace one { namespace detail { struct First {}; } }
+inline namespace two { namespace detail { struct Second {}; } }
+namespace detail { int added() { return 42; } }
+}
+''')
+    for mode in MODES:
+        rejected = mode != 'clang'
+        command = ['-fcompat=' + mode, '-fsyntax-only', source.name]
+        cold, warm = (world.cxx(command, world.scope, env, timeout=40) for env in (world.cold, world.daemon))
+        assert cold == warm and warm[0] == int(rejected), (mode, cold, warm)
+        if rejected:
+            assert b"reference to 'detail' is ambiguous" in warm[2], (mode, warm)
+
+
 def general_syntax_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     flat_record_array_lifetime(world)
@@ -5944,6 +5962,7 @@ def general_syntax_tests(world, gxx):
     parenthesized_scalar_multi_clause_pack(world)
     reference_member_temporaries(world)
     qualified_friend_template_adl(world)
+    inline_namespace_extension(world)
     explicit_class_specialization_member_default(world)
     world.same_daemon('compatibility general syntax modes', pid)
 

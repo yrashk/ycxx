@@ -320,7 +320,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   // each once, and its classes' and enumerations' shapes, each once.
   std::set<std::uint32_t> declared_seen;
   std::set<EntityId> shaped, enumerated;
-  const auto index = parse::Program::make_index(world, region, items);
+  const auto index = parse::Program::make_index(world, region, items, unit_source.config.compatibility);
   // Classes whose layout keeps the unit's virtual tables from being emitted, applied to the unit
   // once it is made.
   auto collect = [&](parse::Program& program, std::uint32_t first, std::uint32_t end, const std::set<EntityId>& uncertain) {
