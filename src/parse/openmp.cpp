@@ -2665,7 +2665,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     return loop;
   }
   const auto step = openmp_positive_step(f.increment.id, *induction);
-  if (!step || (*step != 1 && (unroll || condition.op == ast::BinaryOp::ne))) return canonical_error();
+  if (!step || (*step != 1 && (has_unroll || condition.op == ast::BinaryOp::ne))) return canonical_error();
 
   std::erase(data->private_locals, *induction);
   const auto region = concurrent ? OpenMpRegion::concurrent_loop : serial_unroll ? OpenMpRegion::unroll

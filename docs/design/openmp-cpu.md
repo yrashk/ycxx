@@ -620,6 +620,15 @@ chunk size apply to those groups. Each body still observes the index value of th
 loop. Full and bare unroll produce no loop for a surrounding worksharing construct.
 [Unroll construct](https://www.openmp.org/spec-html/6.1/openmpse106.html)
 
+## Rectangular loop tiling
+
+Standalone `tile sizes` transforms a supported rectangular integer nest
+into an outer grid of tile starts and inner loops bounded by each tile and
+the original range. Positive literal strides are applied to logical
+iterations. Partial tiles keep the original endpoint and empty axes perform
+no visits. Host worksharing can distribute the outer grid, and supported
+stacked directives tile the generated grid again.
+
 ## Arithmetic loop starts and bounds
 
 [#2837](https://github.com/yrashk/ycxx/issues/2837) accepts invariant signed `int`
