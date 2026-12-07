@@ -526,6 +526,10 @@ def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, 
 
     terminal = Tui(str(ycxx), scope, terminal_env, size=(42, 360), command=['build', 'app', '--trace-engine=interactive'])
 
+    def plan_has_failed(output):
+        tree = [row.partition('│')[0] for row in Tui.frame_of(output)]
+        return any('ProjectPlan(app) failed' in row for row in plain_lines(tree))
+
     def shows_rejection(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
         rows = [row.strip() for row in plain_lines(pane)]
@@ -538,7 +542,7 @@ def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, 
                                          for row in pane)))
 
     try:
-        assert terminal.read_until(lambda output: b'ycxx trace' in output, timeout=15), plain_lines(terminal.last_frame())
+        assert terminal.read_until(plan_has_failed, timeout=15), plain_lines(terminal.last_frame())
         terminal.send(b'x')
         assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())
     finally:
