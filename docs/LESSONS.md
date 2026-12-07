@@ -3591,6 +3591,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   pinned lines and keep the producers and presentation paths available for coverage.
   - Learned on #2863.
 
+- **Catalog lookups can appear as separate uses in the inventory.** References that recover a
+  code or clause and locate cached text operate on an existing report.
+  - Classify the lookup in the pinned inventory and keep the original report and its
+    presentation in the verification ledger.
+  - Learned on #3085.
+
 - **A public diagnostics example should be reproducible on main.** The compiler, editor, and
   engine trace develop at different rates.
   - Do: use verified reports in the guide, explain which view shows which evidence, and link
