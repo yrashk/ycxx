@@ -9,7 +9,7 @@ import tempfile
 from project_build import (
     action_keys, check_program, check_workspace_directory_trace, env_for, run_client, traced_build, tu_outcomes,
 )
-from project_build_watch import Watch, replace_source
+from project_build_watch import Watch, check_imported_manifest_watch, replace_source
 from project_toolchain_probe import probe_actions, show
 from runtime_dir import runtime_root
 
@@ -323,6 +323,10 @@ def check_header(ycxx, scope, env, compiler):
         watch.idle('output publication and inspection do not rebuild')
     finally:
         watch.close()
+
+    malformed_package = package_definition(wrapper).replace('    outputs =', '    outputs = {}\n    outputs =')
+    check_imported_manifest_watch(ycxx, scope, env, PACKAGE_MANIFEST, malformed_package, 10,
+                                  f"while planning rule package '{PACKAGE}' required by rule 'profile'")
 
 
 def check_probe_input_recovery(ycxx, scope, env, compiler):

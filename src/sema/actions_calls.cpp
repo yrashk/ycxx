@@ -2043,7 +2043,11 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     }
   }
   // A specialization called is one whose definition the program requires ([temp.inst]/8).
-  if (k.pattern) demands.push_back({k.entity, ast::Loc{item_, loc_base_ + begin}});
+  if (k.pattern) {
+    const auto written_call = !unevaluated && end > begin
+      ? std::optional(engine::DiagnosticRange{diagnostic_location(begin), end - begin}) : std::nullopt;
+    demands.push_back({k.entity, ast::Loc{item_, loc_base_ + begin}, std::nullopt, written_call});
+  }
   // The selected constructor's exception specification is needed ([except.spec]/13): a
   // templated one's deferred condition is evaluated for this specialization, and an invalid one
   // is an error here.
@@ -3019,9 +3023,9 @@ auto Sema::openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin) -> E
   return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
 }
 
-auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin) -> Ex {
+auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, bool explicit_order, u32 begin) -> Ex {
   using enum lex::AtomicBuiltin;
-  if (compatibility() == ast::Compatibility::clang &&
+  if (explicit_order && compatibility() == ast::Compatibility::clang &&
       (order == ir::MemOrder::acquire || order == ir::MemOrder::acq_rel)) {
     diag(begin, Diag::openmp_atomic_order);
     return body;

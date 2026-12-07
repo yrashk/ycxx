@@ -111,11 +111,21 @@ enum class Diag : std::uint32_t {
   openmp_atomic_compare_form [[=message{Severity::error, "expected an OpenMP signed int extremum or equality update with literal replacement"}]],
   openmp_atomic_compare_braces [[=message{Severity::error, "GCC compatibility requires braces around the OpenMP atomic comparison assignment"}]],
   openmp_atomic_order [[=message{Severity::error, "the memory-order clause is invalid for this OpenMP atomic operation"}]],
+  openmp_requires_scope [[=message{Severity::error, "an OpenMP requires directive must appear at file or namespace scope"}]],
+  openmp_requires_clause [[=message{Severity::error, "expected one atomic_default_mem_order clause on OpenMP requires"}]],
+  openmp_requires_order [[=message{Severity::error, "invalid atomic_default_mem_order argument for this OpenMP compatibility mode"}]],
+  openmp_requires_repeated [[=message{Severity::error, "atomic_default_mem_order cannot be repeated in this OpenMP compatibility mode"}]],
+  openmp_requires_conflict [[=message{Severity::error, "conflicting OpenMP atomic_default_mem_order requirements"}]],
+  openmp_requires_late [[=message{Severity::error, "OpenMP atomic_default_mem_order must precede the affected atomic constructs"}]],
   openmp_atomic_hint [[=message{Severity::error, "expected one OpenMP atomic hint with a valid constant synchronization hint"}]],
   openmp_flush_clause [[=message{Severity::error, "expected an OpenMP flush list or one of seq_cst, acquire, release, or acq_rel"}]],
   openmp_flush_list [[=message{Severity::error, "expected a nonempty OpenMP flush list of named variables"}]],
   openmp_flush_extra_tokens [[=message{Severity::warning, "extra tokens at the end of '#pragma omp flush' are ignored"}]],
   openmp_task_clause [[=message{Severity::error, "expected shared, private, firstprivate, depend, literal if, or scalar final on an OpenMP task"}]],
+  openmp_taskloop_clause [[=message{Severity::error, "expected shared, private, firstprivate, lastprivate, or literal num_tasks on OpenMP taskloop"}]],
+  openmp_taskloop_lastprivate_type [[=message{Severity::error, "the experimental OpenMP taskloop lastprivate clause requires an unqualified supported scalar type"}]],
+  openmp_taskloop_lastprivate_conflict [[=message{Severity::error, "an OpenMP taskloop lastprivate variable cannot also be shared or private"}]],
+  openmp_taskloop_loop [[=message{Severity::error, "expected an OpenMP taskloop with a declared int index and canonical unit step"}]],
   openmp_task_depend [[=message{Severity::error, "expected OpenMP task depend(in, out, or inout: automatic scalar list)"}]],
   openmp_task_body [[=message{Severity::error, "expected a structured statement after the OpenMP task directive"}]],
   openmp_task_capture [[=message{Severity::error, "an OpenMP task value capture requires a supported scalar type"}]],
@@ -149,6 +159,9 @@ enum class Diag : std::uint32_t {
   openmp_barrier_nesting [[=message{Severity::error, "an OpenMP barrier cannot be closely nested in a worksharing region"}]],
   openmp_workshare_clause [[=message{Severity::error, "expected OpenMP static scheduling, private, lastprivate, integer reduction, or nowait"}]],
   openmp_generic_loop_clause [[=message{Severity::error, "expected bind(parallel), order(concurrent), private, lastprivate, or integer reduction on OpenMP loop"}]],
+  openmp_collapse_nest [[=message{Severity::error, "OpenMP collapse(2) requires two perfectly nested rectangular int loops"}]],
+  openmp_collapse_combination [[=message{Severity::error, "OpenMP collapse(2) with reduction or unroll is not supported yet"}]],
+  openmp_lastprivate_duplicate [[=message{Severity::error, "an OpenMP lastprivate variable may only be listed once"}]],
   openmp_generic_loop_binding [[=message{Severity::error, "OpenMP loop requires bind(parallel) or a closely enclosing parallel construct"}]],
   openmp_concurrent_api [[=message{Severity::error, "an OpenMP runtime call is not allowed in a concurrent loop"}]],
   openmp_concurrent_nesting [[=message{Severity::error, "this OpenMP construct is not allowed inside a concurrent loop"}]],
@@ -157,7 +170,8 @@ enum class Diag : std::uint32_t {
   openmp_workshare_nesting [[=message{Severity::error, "an OpenMP worksharing region cannot be closely nested in another worksharing region"}]],
   openmp_single_body [[=message{Severity::error, "expected a structured statement after the OpenMP single directive"}]],
   openmp_single_clause [[=message{Severity::error, "the experimental OpenMP single directive accepts only the bare nowait clause"}]],
-  openmp_sections_clause [[=message{Severity::error, "the experimental OpenMP sections directive accepts only the bare nowait clause"}]],
+  openmp_sections_clause [[=message{Severity::error, "expected OpenMP sections with private, firstprivate, or nowait"}]],
+  openmp_sections_firstprivate_shared [[=message{Severity::error, "the compatibility mode requires a firstprivate sections variable to be shared in the enclosing parallel region"}]],
   openmp_parallel_sections_clause [[=message{Severity::error, "expected num_threads, shared, or default(shared) on OpenMP parallel sections"}]],
   openmp_sections_body [[=message{Severity::error, "expected a compound statement after the OpenMP sections directive"}]],
   openmp_section_clause [[=message{Severity::error, "an OpenMP section marker takes no clauses"}]],
@@ -750,6 +764,8 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
+    case Diag::static_assert_failed:
+    case Diag::static_assert_failed_message: return {"constant.static_assert_failed", "dcl.pre"};
     case Diag::constraints_not_satisfied: return {"constraint.unsatisfied", "temp.constr"};
     case Diag::template_argument_extra:
     case Diag::template_argument_missing: return {"template.argument_count", "temp.arg.general"};
