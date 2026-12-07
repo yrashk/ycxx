@@ -2375,6 +2375,34 @@ anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project
 inapplicable = { lsp = "This watch request observes the project build definition outside the C++ editor protocol." }
 
 [[route.verification]]
+commit = "97bf3f6d3166c60b79045acd67596b7ba2dfc22f"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''    check_imported_manifest_watch(ycxx, scope, env, f'{PACKAGE}/build.ycxx', duplicate_package.decode(), 8,''',
+    '''f"while planning rule package '{PACKAGE}/rules' required by rule 'app'"''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "22e3ee30f067fa5d36a629ac5f217fe9cd2dcd66"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''assert all(piece in terminal.out for piece in colored), terminal.out''',
+    '''assert headline in output and earlier_note in output and context in output, output''',
+    "assert has_excerpt(styled_rows, duplicate_line, '31'), output",
+    "assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output",
+    "return any(before == source_row and marker == caret_row and caret_color.search(styled)",
+    '''armed = browser.read_until(lambda out: request_succeeded(out, 'build 1', watched=True), timeout=15)''',
+    "and has_excerpt(pane, duplicate_line, '31', ' ')",
+    "and has_excerpt(pane, duplicate_line - 1, '36', ' ')",
+    '''and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and any(repair in row and '\x1b[1;32m' in row for row in pane)''',
+    '''assert browser.read_until(request_report, timeout=15), plain_lines(browser.last_frame())''',
+    '''assert browser.read_until(lambda out: request_succeeded(out, 'build 3,'), timeout=15)''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
 commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''assert summary['diagnostics'] == [refreshed], (summary, events)'''
@@ -2384,6 +2412,34 @@ surfaces = ["json"]
 name = "project.manifest.capability_package.watch.duplicate_field"
 anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
 inapplicable = { lsp = "This watch request observes the package that provides project build probes." }
+
+[[route.verification]]
+commit = "97bf3f6d3166c60b79045acd67596b7ba2dfc22f"
+regression = "tests/daemon/project_capability_header.py"
+assertions = [
+    '''    check_imported_manifest_watch(ycxx, scope, env, PACKAGE_MANIFEST, malformed_package, 10,''',
+    '''f"while planning rule package '{PACKAGE}' required by rule 'profile'"''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "22e3ee30f067fa5d36a629ac5f217fe9cd2dcd66"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''assert all(piece in terminal.out for piece in colored), terminal.out''',
+    '''assert headline in output and earlier_note in output and context in output, output''',
+    "assert has_excerpt(styled_rows, duplicate_line, '31'), output",
+    "assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output",
+    "return any(before == source_row and marker == caret_row and caret_color.search(styled)",
+    '''armed = browser.read_until(lambda out: request_succeeded(out, 'build 1', watched=True), timeout=15)''',
+    "and has_excerpt(pane, duplicate_line, '31', ' ')",
+    "and has_excerpt(pane, duplicate_line - 1, '36', ' ')",
+    '''and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and any(repair in row and '\x1b[1;32m' in row for row in pane)''',
+    '''assert browser.read_until(request_report, timeout=15), plain_lines(browser.last_frame())''',
+    '''assert browser.read_until(lambda out: request_succeeded(out, 'build 3,'), timeout=15)''',
+]
+surfaces = ["terminal", "interactive"]
 
 [[route.verification]]
 commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
@@ -2695,6 +2751,31 @@ surfaces = ["terminal", "json", "interactive"]
 name = "project.rule.generated.cached_parse_rejection"
 anchors = ["src/project_build/plan.cppm:623:5 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "be9b034c5a3091d1dd1b2ef878e43c5337cc39db"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''    check_rejected_expansions(ycxx, scope, env, executable)''',
+    '''cached, events = traced_build(ycxx, scope, env, 'cached duplicate-output', succeeds=False)''',
+    '''assert not event_keys(events, 'RuleWorker'), events''',
+    '''report = cached['diagnostics'][0]''',
+    '''check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, related=related)''',
+    '''for line, note in ((3, 'the generated definition fails to parse here'),''',
+    '''(2, 'first assignment of this field')))''',
+    '''assert built.returncode == 1 and not built.stdout and built.stderr.startswith(report + 'Build failed · app ('), built''',
+    '''assert shows_related_excerpts(output.decode().splitlines()), output''',
+    '''return all(any(tuple(rows[index:index + 3]) == excerpt''',
+    '''and note_color.search(styled[index]) and caret_color.search(styled[index + 2])''',
+    '''caret_color = re.compile(r'\x1b\[1;36m[^\x1b]*\^~~~~~~\x1b\[0m')''',
+    '''return any('ProjectPlan(app) failed' in row for row in plain_lines(tree))''',
+    '''assert terminal.read_until(plan_has_failed, timeout=15), plain_lines(terminal.last_frame())''',
+    '''return ('ProjectPlan' in rows and''',
+    '''and shows_related_excerpts(pane, ' ')''',
+    '''for path in (scope / '.ycxx' / 'rules').glob('target-*.json')} == snapshots''',
+    "assert executable.read_bytes() == previous, 'preview replaced the last executable'",
+]
+surfaces = ["terminal", "interactive"]
 
 [[route.verification]]
 commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
