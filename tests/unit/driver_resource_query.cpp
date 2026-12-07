@@ -25,6 +25,7 @@ int main() {
   const auto resources = directory.path / "resources";
   const auto linux_headers = resources / "linux/include";
   const auto common_headers = resources / "common/include";
+  const auto include_path = linux_headers.generic_string<char>();
   fs::create_directories(linux_headers);
   fs::create_directories(common_headers);
   std::ofstream(linux_headers / "stddef.h").put('\n');
@@ -34,13 +35,13 @@ int main() {
   const std::array<std::string, 2> argv{"--target=x86_64-linux-gnu", "-print-file-name=include"};
   const auto installed = ycxx::compile::driver_query(argv, false, false);
   check(installed && !installed->problem && installed->done.exit_status == 0 && installed->done.err.empty() &&
-            installed->done.out == linux_headers.generic_string() + '\n',
+            installed->done.out == include_path + '\n',
         "resource query uses the registered SDK and writes its include directory");
   fs::remove_all(linux_headers);
   const auto missing = ycxx::compile::driver_query(argv, true, false);
   check(missing && missing->problem && missing->problem->code == "driver.resource_headers" &&
             missing->done.exit_status == 1 && missing->done.out.empty() &&
-            missing->done.err.contains(linux_headers.generic_string()) &&
+            missing->done.err.contains(include_path) &&
             missing->done.err.contains(std::make_error_code(std::errc::no_such_file_or_directory).message()) &&
             missing->done.err.contains("\x1b[1;31merror") && missing->done.err.contains("\x1b[1;36mnote") &&
             missing->done.err.contains("\x1b[1;32mhelp"),
