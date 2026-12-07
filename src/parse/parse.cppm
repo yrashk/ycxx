@@ -1256,6 +1256,14 @@ public:
       if (declared_at(k) <= item) r = completed_declaration(d);
     return r;
   }
+  bool static_reference_target(EntityId e, u32 item) {
+    const auto& entity = w_->entities.rec(e);
+    if (entity.kind != sema::EntityKind::variable ||
+        (entity.scope != EntityId::none && w_->entities.rec(entity.scope).kind != sema::EntityKind::namespace_))
+      return false;
+    const auto d = declaration(e, item);
+    return d && d->storage != ast::Storage::thread_local_ && d->storage != ast::Storage::automatic;
+  }
   // Where item `k`'s declarations are reached in item order: a local class's items are inside the
   // item whose block defines the class, which names them only after the definition ([class.local]).
   u32 declared_at(u32 k) const {
@@ -3157,6 +3165,7 @@ public:
     const std::optional<u32> diag_point = caller < item ? std::optional(caller) : std::nullopt;
     return p_->constant_value(v, item, member_demand(item), diag_point);
   }
+  bool static_reference_target(EntityId v) override { return p_->static_reference_target(v, value_point(v)); }
   sema::ConstantCallEvaluation constant_call(sema::Sema& s, const sema::Ex& call) override {
     auto result = sema::Evaluator(s, *this).evaluate(call);
     return {result.value, result.reason, result.diagnosed_failure()};
@@ -4455,6 +4464,7 @@ public:
   bool type_trait_instantiation_failed(EntityId e) override { return at_.type_trait_instantiation_failed(e); }
   bool variable_instantiation_failed(EntityId v) override { return p_->variable_instantiation_failed(v, p_->end()); }
   std::optional<ConstId> constant_value(EntityId v) override { return p_->constant_value(v, p_->end()); }
+  bool static_reference_target(EntityId v) override { return p_->static_reference_target(v, p_->end()); }
   sema::ConstantCallEvaluation constant_call(sema::Sema& s, const sema::Ex& call) override {
     auto result = sema::Evaluator(s, *this).evaluate(call);
     return {result.value, result.reason, result.diagnosed_failure()};

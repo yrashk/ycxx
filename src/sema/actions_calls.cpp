@@ -2474,6 +2474,14 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
       return Ex{NodeId::none, begin, end};
     }
     if (auto a = bound_arg(*p)) {
+      if (types().is_reference(a->type) && ins().values.is<ast::VLvalue>(a->value)) {
+        const auto target = ins().values.get<ast::VLvalue>(a->value);
+        const auto entity = ins().values.get<ast::VEntity>(target.base).entity;
+        ExprInfo info{types().referee(a->type), ValueCategory::lvalue, 0};
+        Ex result = node(ast::DeclRef{info, entity}, begin, end, info);
+        declared_types_[std::to_underlying(result.id)] = a->type;
+        return result;
+      }
       if (constraint_binding_notes && constraint_binding_notes->size() < 3 && !p->pack &&
           a->kind == ast::TemplateArgKind::value && ins().values.is<ast::VInt>(a->value) &&
           types().builtin_of(ins().values.get<ast::VInt>(a->value).type)) {
@@ -2498,11 +2506,13 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
     }
     ConstId v = ins().intern_value(ast::VDepParam{p->depth, p->index});
     QualType declared = Types::unqualified(p->type);
+    const bool reference_parameter = types().is_reference(declared) || ast::lvalue_placeholder(p->placeholder);
     const bool class_parameter = types().is_class(declared) && !types().is_dependent(declared);
-    ExprInfo info{class_parameter ? types().add_cv(declared, Cv::const_) : declared,
-                  class_parameter ? ValueCategory::lvalue : ValueCategory::prvalue, expr_flag::dependent};
+    QualType type = class_parameter ? types().add_cv(declared, Cv::const_) : types().referee(declared);
+    ExprInfo info{type, class_parameter || reference_parameter ? ValueCategory::lvalue : ValueCategory::prvalue,
+                  expr_flag::dependent};
     Ex result = node(ast::Literal{info, v}, begin, end, info);
-    if (class_parameter) declared_types_[std::to_underlying(result.id)] = declared;
+    if (class_parameter || reference_parameter) declared_types_[std::to_underlying(result.id)] = declared;
     return result;
   };
   if (!outer())

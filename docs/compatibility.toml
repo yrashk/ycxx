@@ -299,16 +299,16 @@ id = "function-template-placeholder-argument-prefix"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[temp.param], [dcl.spec.auto], Itanium C++ ABI §5.1.5.7, #1244"
-limits = "Uses current primary symbols, with no GCC legacy aliases. Placeholders in compound declarators (auto*, auto&) are rejected (#1401). A decltype(X) parameter type is mangled as a type (#1406)."
+limits = "Covers current primary symbols. Lvalue reference placeholders cover whole named namespace-scope objects. GCC legacy aliases, pointer placeholders and reference deduction for decltype(auto) remain open. A decltype(X) parameter type is mangled as a type (#1406)."
 prior = "Reject the tested placeholder-typed constant template parameter."
-spec = "Deduce auto and decltype(auto) from each argument. Write TnDa (TnDc for decltype(auto)) before each argument and TpTnDa before a pack, including an empty pack."
-gcc = "Write TnDa, TnDc and TpTnDa only after an unscoped name (global or St), and none before an empty pack."
+spec = "Deduce the parameter type from each argument. Write TnDa for auto, TnDc for decltype(auto), TnRDa for auto& and TnRKDa for const auto&. An auto pack uses TpTnDa, including when it is empty."
+gcc = "Write the parameter-declaration prefix only after an unscoped name (global or St). Omit it for an empty pack."
 clang = "Same as spec."
 spec_observed = "A placeholder type can be used in a constant template parameter."
 gcc_observed = "GCC 16.2 callers use TnDa for a single auto parameter and TpTnDa for a nonempty auto pack. An empty auto pack uses J...E alone."
 clang_observed = "Uses TnDa for a single auto parameter and TpTnDa for both empty and nonempty auto packs on x86-64 Linux and AArch64 Darwin."
 probe = 'template<auto... V> int f(); int use() { return f<>() + f<4>(); }'
-evidence = ["tests/draft/temp/temp.arg.template-2.accept.cpp", "tests/daemon/compatibility.py", "tests/own/templates/placeholder-parameters/mangling.run.cpp", "GCC 16.2 and Clang 23.1.6 primary symbols for single parameters, heterogeneously typed packs, and defaults"]
+evidence = ["tests/draft/temp/temp.arg.template-2.accept.cpp", "tests/daemon/compatibility.py", "tests/own/templates/placeholder-parameters/mangling.run.cpp", "tests/own/templates/placeholder-parameters/reference-mangling.run.cpp", "GCC 16.2 and Clang 23.1.6 primary symbols for single parameters, heterogeneously typed packs, defaults, and mixed objects with a namespace-scoped const auto& specialization"]
 
 [[divergence]]
 id = "placeholder-template-array-bound-deduction"
