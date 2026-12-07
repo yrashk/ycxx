@@ -27,7 +27,8 @@ from diagnostics import (MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
                          OWNERSHIP_CONTROL_FLAGS, OWNERSHIP_EXIT_CASES, OWNERSHIP_INITIALIZATION,
                          OWNERSHIP_INITIALIZATION_NOTE, POLICIES_INCLUDE, POLICY_BUDGET,
                          POLICY_BUDGET_LOOP, POLICY_BUDGET_UNCAPPED_CALL, POLICY_BUDGET_UNCAPPED_DECLARATION,
-                         budget_control_reports, ownership_control_source, ownership_variant_cases)
+                         budget_control_reports, ownership_control_source)
+from diagnostics import ownership_variant_cases
 from process import Env
 
 failures = []
