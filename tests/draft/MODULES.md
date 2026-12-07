@@ -79,9 +79,9 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | Paragraph | Evidence or tracking issue | Coverage to verify |
 | --- | --- | --- |
 | 1 | #2854 combined [module.context] example | Targeted ADL versus semantic reachability by program point. |
-| 2 | #319 | Test implicit definition of defaulted functions across modules, including comparison. |
-| 3 | #319 | Test enclosing specialization points and cross-interface context contribution. |
-| 4 | #319 | Test implicit specialization referenced from defaulted functions. |
+| 2 | #2894 defaulted-comparison probe | Both pinned peers run an exported defaulted comparison whose field uses a dependency from an ordinary, non-re-exported import. They reject written lookup of that dependency in the importer. Native named-module coverage remains. |
+| 3 | #2894 nested-specialization probe | Both pinned peers find the later declaration when a nested specialization performs dependent lookup. Both also accept the direct-template control and reject a call that spells the function in the importer. Verify the pinned instantiation points independently of those peer results. |
+| 4 | #2894 defaulted-comparison probe | The implicit comparison in the peer case instantiates a field's hidden friend, which makes the dependent call. Verify the context contribution in native cold and resident builds. |
 | 5 | #319 | Test ordinary point of instantiation with positive and negative lookup. |
 | 6 | #319 | Test points inherited from constant evaluation when instantiating a construct. |
 | 7 | #319 | Test current point in a non-instantiation context. |
@@ -104,7 +104,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | Paragraph | Evidence or tracking issue | Coverage to verify |
 | --- | --- | --- |
 | 1 | existing preprocessor suite | Test the header-unit macro capability from [cpp.import]. |
-| 2 | `cpp.pre-1` remains skipped in the ordered harness, #3056 | The native phase-four test checks the exact directive-token markings with prepared header units. The pinned peers can preprocess the file. Only Clang exposes the markings in its text output. |
+| 2 | `cpp.pre-1` remains skipped in the ordered harness, `unit.pp` passed on #3056 | The native phase-four test checks the exact directive-token markings with prepared header units. The pinned peers can preprocess the file. Only Clang exposes the markings in its text output. |
 | 3 | `cpp.pre-2` | Test invalid preprocessing file under the pinned wording and non-directive named tokens. |
 | 4 | existing preprocessor suite | Audit the shared preprocessing behavior for embed parameter names if it changes. |
 | 5 | #2844 global fragment text modes | Test both text lines and pp-import in the global fragment before expansion. |
