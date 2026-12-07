@@ -296,29 +296,38 @@ auto Program::choose_partial(EntityId spec, u32 point) -> std::optional<Chosen> 
   } matching{partial_matching_, key};
   // Substitution can instantiate a class and discover more partial specializations.
   const std::vector<Partial> candidates = it->second;
+  const auto& primary = w_->entities.rec(rec.templ);
+  const EntityId owner = primary.kind == sema::EntityKind::class_template ? primary.scope : EntityId::none;
   sema::Templates t = templates();
   struct Match {
     const Partial* p;
     std::vector<ast::TemplateParamSema> params;
-    std::vector<ast::TemplateArg> pattern, args;
+    std::vector<ast::TemplateArg> pattern;
+    sema::Bindings args;
     ConstId constraints;
   };
   std::vector<Match> matches;
   for (const Partial& p : candidates) {
     if (p.item >= point) continue;
-    const ast::DeclSema decl = w_->ins.seqs.at(item_sema(p.item).value.decls, 0);
+    const auto member = class_member_cells_.find({p.item, std::to_underlying(owner)});
+    const auto& declarations = member == class_member_cells_.end() ? item_sema(p.item) : member->second;
+    const ast::DeclSema decl = w_->ins.seqs.at(declarations.value.decls, 0);
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(decl.template_params);
     std::vector<ast::TemplateArg> pattern = w_->entities.rec(p.entity).args;
     auto a = t.deduce_partial(params, pattern, rec.args);
     if (!a) continue;
-    auto back = substitute_partial_args(p.item, point, params, pattern, sema::Bindings::of(params[0].depth, *a));
+    auto args = sema::Bindings::of(params[0].depth, *a);
+    if (const auto outer = class_args_.find(std::to_underlying(owner)); outer != class_args_.end())
+      for (std::size_t level = 0; level < outer->second.levels.size() && level < args.levels.size(); ++level)
+        if (args.levels[level].empty()) args.levels[level] = outer->second.levels[level];
+    auto back = substitute_partial_args(p.item, point, params, pattern, args);
     if (!back || !std::ranges::equal(*back, rec.args)) continue;
     // [temp.spec.partial.match]/2: the deduced arguments satisfy its associated constraints.
     if (decl.constraints != ConstId::none) {
-      auto nf = t.substitute_constraint(decl.constraints, sema::Bindings::of(params[0].depth, *a));
+      auto nf = t.substitute_constraint(decl.constraints, args);
       if (!nf || satisfied(*nf, point) != true) continue;
     }
-    matches.push_back({&p, std::move(params), std::move(pattern), std::move(*a), decl.constraints});
+    matches.push_back({&p, std::move(params), std::move(pattern), std::move(args), decl.constraints});
   }
   if (matches.empty()) return std::nullopt;
   auto best = std::ranges::find_if(matches, [&](const Match& m) {
@@ -327,7 +336,7 @@ auto Program::choose_partial(EntityId spec, u32 point) -> std::optional<Chosen> 
     });
   });
   if (best == matches.end()) return Chosen{matches[0].p->item, {}, true, true};
-  return Chosen{best->p->item, sema::Bindings::of(best->params[0].depth, best->args), false, best->p->defined};
+  return Chosen{best->p->item, std::move(best->args), false, best->p->defined};
 }
 
 auto Program::satisfied(ConstId c, u32 point) -> std::optional<bool> {
@@ -1499,10 +1508,12 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   // arguments when a specialization it matches is instantiated (`instantiate_base`).
   std::vector<sema::BaseRec> bases;
   std::vector<Program::ClassBasePattern> base_pattern;
-  if (ps_.is(Tk::colon) && !specialization_base_clause(key, name, pattern, bases, base_pattern)) return bad();
-  if (!ps_.is(Tk::l_brace)) {
-    ps_.unsupported(ps_.pos());
-    return bad();
+  if (!inst_) {
+    if (ps_.is(Tk::colon) && !specialization_base_clause(key, name, pattern, bases, base_pattern)) return bad();
+    if (!ps_.is(Tk::l_brace)) {
+      ps_.unsupported(ps_.pos());
+      return bad();
+    }
   }
   if (auto prior = p_->declaration(pattern, k_); prior && (prior->flags & sema::decl_flag::definition)) {
     s_.diag(name_at, Diag::class_redefinition, name);
@@ -1514,9 +1525,11 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
   sem.constraints = partial_constraints_;
   if (!class_declared(sem, key, name_at)) return bad();
-  if (!bases.empty()) p_->set_bases(pattern, std::move(bases));
-  if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
-  p_->current_instantiation(pattern, k_, sem);
+  if (!inst_) {
+    if (!bases.empty()) p_->set_bases(pattern, std::move(bases));
+    if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
+    p_->current_instantiation(pattern, k_, sem);
+  }
   ps_.seek(it_->brace_end);
   ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
   q_.own_class_complete = true;
