@@ -59,10 +59,9 @@ void Parser::diagnose_openmp_attributes(u32 begin, u32 end) {
   }
 }
 
-std::optional<u32> Parser::openmp_local_ref(NodeId id) {
+NodeId Parser::openmp_value_operand(NodeId id) {
   const auto& tree = s_->ins().ast;
   while (id != NodeId::none) {
-    if (tree.is<ast::LocalRef>(id)) return tree.get<ast::LocalRef>(id).local;
     if (tree.is<ast::Paren>(id)) id = tree.get<ast::Paren>(id).operand.id;
     else if (tree.is<ast::ImplicitConversion>(id)) {
       const auto conversion = tree.get<ast::ImplicitConversion>(id);
@@ -71,7 +70,29 @@ std::optional<u32> Parser::openmp_local_ref(NodeId id) {
       id = conversion.operand.id;
     } else break;
   }
+  return id;
+}
+
+std::optional<u32> Parser::openmp_local_ref(NodeId id) {
+  const auto& tree = s_->ins().ast;
+  id = openmp_value_operand(id);
+  if (id != NodeId::none && tree.is<ast::LocalRef>(id)) return tree.get<ast::LocalRef>(id).local;
   return std::nullopt;
+}
+
+bool Parser::openmp_bound_inputs(NodeId id, std::vector<u32>& inputs) {
+  const auto& tree = s_->ins().ast;
+  id = openmp_value_operand(id);
+  if (id == NodeId::none) return false;
+  if (tree.is<ast::LocalRef>(id)) {
+    inputs.push_back(tree.get<ast::LocalRef>(id).local);
+    return true;
+  }
+  if (tree.is<ast::Literal>(id)) return true;
+  if (!tree.is<ast::Binary>(id)) return false;
+  const auto binary = tree.get<ast::Binary>(id);
+  return (binary.op == ast::BinaryOp::add || binary.op == ast::BinaryOp::sub) &&
+         openmp_bound_inputs(binary.lhs.id, inputs) && openmp_bound_inputs(binary.rhs.id, inputs);
 }
 
 ast::SeqId<u32> Parser::openmp_shared(NodeId root, u32 offset, std::optional<u32> first_local,
@@ -84,7 +105,7 @@ ast::SeqId<u32> Parser::openmp_shared(NodeId root, u32 offset, std::optional<u32
   const auto writes_loop_input = [&](NodeId operand) {
     if (!loop) return false;
     const auto index = openmp_local_ref(operand);
-    return index && (*index == loop->induction || index == loop->bound);
+    return index && (*index == loop->induction || std::ranges::contains(loop->bound_inputs, *index));
   };
   const auto capture = [&](u32 index) {
     if (first_local && index < *first_local && (!loop || (index != loop->induction && index != loop->reduction)) &&
@@ -698,13 +719,15 @@ Ex Parser::openmp_statement() {
   const auto condition = tree.get<ast::Binary>(f.condition.id);
   const bool inclusive = condition.op == ast::BinaryOp::le;
   const auto bound = s_->expression_info(condition.rhs.id);
-  const auto bound_local = openmp_local_ref(condition.rhs.id);
+  std::vector<u32> bound_inputs;
   if ((!inclusive && condition.op != ast::BinaryOp::lt && condition.op != ast::BinaryOp::ne) ||
       openmp_local_ref(condition.lhs.id) != induction ||
-      s_->types().canonical(bound.type) != int_type || (reduction && bound_local == reduction) ||
-      bound_local == induction ||
-      (!bound_local && !tree.is<ast::Literal>(condition.rhs.id))) return canonical_error();
-  if (bound_local && std::ranges::binary_search(data->private_locals, *bound_local)) {
+      s_->types().canonical(bound.type) != int_type || !openmp_bound_inputs(condition.rhs.id, bound_inputs) ||
+      std::ranges::contains(bound_inputs, *induction) ||
+      (reduction && std::ranges::contains(bound_inputs, *reduction))) return canonical_error();
+  if (std::ranges::any_of(bound_inputs, [&](u32 local) {
+        return std::ranges::binary_search(data->private_locals, local);
+      })) {
     s_->diag(loop.begin, Diag::openmp_private_bound);
     return loop;
   }
@@ -717,7 +740,7 @@ Ex Parser::openmp_statement() {
 
   std::erase(data->private_locals, *induction);
   const auto shared = openmp_shared(f.body.id, loop.begin + f.body.at, combined ? std::optional(first_local) : std::nullopt,
-                                    OpenMpLoopLocals{*induction, reduction, bound_local}, data->private_locals);
+                                    OpenMpLoopLocals{*induction, reduction, bound_inputs}, data->private_locals);
   const u32 bound_at = loop.begin + f.condition.at + condition.rhs.at;
   const Ex loop_control = s_->node(ast::OpenMpLoop{{builder.adopt(condition.rhs.id), 0}, *induction,
                                                  reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,

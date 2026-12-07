@@ -8923,10 +8923,12 @@ public:
   struct OpenMpLoopLocals {
     u32 induction;
     std::optional<u32> reduction;
-    std::optional<u32> bound;
+    std::span<const u32> bound_inputs;
   };
   enum class OpenMpRegion { ordinary, single, masked };
+  NodeId openmp_value_operand(NodeId id);
   std::optional<u32> openmp_local_ref(NodeId id);
+  bool openmp_bound_inputs(NodeId id, std::vector<u32>& inputs);
   ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, std::optional<u32> first_local,
                                 std::optional<OpenMpLoopLocals> loop = std::nullopt,
                                 std::span<const u32> private_locals = {}, OpenMpRegion region = OpenMpRegion::ordinary,

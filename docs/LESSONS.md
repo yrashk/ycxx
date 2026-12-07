@@ -4056,3 +4056,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   different values. The first test checks the clause's implicit reference. The second checks
   that the common contribution is applied to every original once.
   - Learned on #2803.
+
+- **An invariant bound expression can read more than one local.** Test direct writes to every
+  operand, and exercise a valid expression with a negative intermediate and positive inclusive
+  bound. The whole bound still uses native C++ expression semantics before the loop computes its
+  widened trip count.
+  - Learned on #2804.
