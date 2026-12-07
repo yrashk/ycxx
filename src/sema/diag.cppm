@@ -150,6 +150,7 @@ enum class Diag : std::uint32_t {
   openmp_taskloop_loop [[=message{Severity::error, "expected an OpenMP taskloop with an automatic int index and canonical unit step"}]],
   openmp_taskloop_index_data [[=message{Severity::error, "an OpenMP taskloop index cannot be shared, firstprivate, or reduced"}]],
   openmp_task_depend [[=message{Severity::error, "expected OpenMP task depend(in, out, or inout: automatic scalar list)"}]],
+  openmp_task_mutex_depend [[=message{Severity::error, "expected OpenMP task depend(in, out, inout, or mutexinoutset: automatic scalar list)"}]],
   openmp_task_body [[=message{Severity::error, "expected a structured statement after the OpenMP task directive"}]],
   openmp_task_capture [[=message{Severity::error, "an OpenMP task value capture requires a supported scalar type"}]],
   openmp_task_nesting [[=message{Severity::error, "this directive nesting is outside the experimental OpenMP task subset"}]],

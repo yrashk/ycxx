@@ -50,6 +50,7 @@ struct Taskgroup {
 struct Dependences {
   void** locations = nullptr;
   size_t reads = 0;
+  size_t mutex_begin = 0;
   size_t count = 0;
 };
 
@@ -68,6 +69,7 @@ struct Task {
   int* reduction_sum = nullptr;
   bool final = false;
   bool explicit_context = false;
+  bool running = false;
   size_t children = 0;
   size_t references = 1;
 };
@@ -271,7 +273,21 @@ bool belongs_to(const Task& task, const Taskgroup* group) noexcept {
 bool conflicts(const Dependences& earlier, const Dependences& later) noexcept {
   for (size_t i = 0; i < earlier.count; ++i)
     for (size_t j = 0; j < later.count; ++j)
-      if ((i >= earlier.reads || j >= later.reads) && earlier.locations[i] == later.locations[j]) return true;
+      if ((i >= earlier.reads || j >= later.reads) &&
+          (i < earlier.mutex_begin || j < later.mutex_begin) &&
+          earlier.locations[i] == later.locations[j]) return true;
+  return false;
+}
+
+bool holds_matching_mutex(const Task* sibling, const Dependences& dependences) noexcept {
+  if (dependences.mutex_begin == dependences.count) return false;
+  for (; sibling; sibling = sibling->earlier_sibling) {
+    if (!sibling->running) continue;
+    const auto& active = sibling->dependences;
+    for (size_t i = active.mutex_begin; i < active.count; ++i)
+      for (size_t j = dependences.mutex_begin; j < dependences.count; ++j)
+        if (active.locations[i] == dependences.locations[j]) return true;
+  }
   return false;
 }
 
@@ -286,7 +302,8 @@ Task* take_task(Team& team, const Task* ancestor, const Taskgroup* group = nullp
   Task* previous = nullptr;
   auto* task = team.first_task;
   while (task && ((ancestor && !is_descendant(*task, ancestor)) || (group && !belongs_to(*task, group)) ||
-                  has_predecessor(task->earlier_sibling, task->dependences))) {
+                  has_predecessor(task->earlier_sibling, task->dependences) ||
+                  holds_matching_mutex(task->parent->last_child, task->dependences))) {
     previous = task;
     task = task->next;
   }
@@ -317,6 +334,7 @@ void execute_task(Task& task) noexcept {
 }
 
 void run_team_task(Team& team, Task& task) noexcept {
+  task.running = true;
   check(pthread_mutex_unlock(&team.mutex), "unlocking the team before executing a task");
   execute_task(task);
   free(task.environment);
@@ -333,7 +351,7 @@ void run_team_task(Team& team, Task& task) noexcept {
 }
 
 void wait_for_predecessors(Team& team, Task& parent, const Dependences& dependences) noexcept {
-  while (has_predecessor(parent.last_child, dependences)) {
+  while (has_predecessor(parent.last_child, dependences) || holds_matching_mutex(parent.last_child, dependences)) {
     if (auto* task = take_task(team, &parent)) run_team_task(team, *task);
     else check(pthread_cond_wait(&team.changed, &team.mutex), "waiting for task predecessors");
   }
@@ -575,23 +593,27 @@ extern "C" void __ycxx_omp_barrier_v1() noexcept {
 
 namespace {
 
-Dependences copy_dependences(void* const* reads, size_t read_count, void* const* writes, size_t write_count) noexcept {
+Dependences copy_dependences(void* const* reads, size_t read_count, void* const* writes, size_t write_count,
+                             void* const* mutexes = nullptr, size_t mutex_count = 0) noexcept {
   constexpr auto max_locations = SIZE_MAX / sizeof(void*);
   if (write_count > max_locations || read_count > max_locations - write_count) fail("sizing task dependences");
-  const auto count = read_count + write_count;
+  const auto mutex_begin = read_count + write_count;
+  if (mutex_count > max_locations - mutex_begin) fail("sizing task mutex dependences");
+  const auto count = mutex_begin + mutex_count;
   if (count == 0) return {};
   auto** locations = static_cast<void**>(malloc(count * sizeof(void*)));
   if (!locations) fail("allocating task dependences");
   if (read_count) memcpy(locations, reads, read_count * sizeof(void*));
   if (write_count) memcpy(locations + read_count, writes, write_count * sizeof(void*));
-  return {locations, read_count, count};
+  if (mutex_count) memcpy(locations + mutex_begin, mutexes, mutex_count * sizeof(void*));
+  return {locations, read_count, mutex_begin, count};
 }
 
 enum class TaskExecution { deferred, immediate };
 
 void submit_task(TaskExecution execution, void* environment, size_t bytes, Worker* worker,
                  void* const* reads, size_t read_count, void* const* writes, size_t write_count,
-                 bool requested_final = false) noexcept {
+                 bool requested_final = false, void* const* mutexes = nullptr, size_t mutex_count = 0) noexcept {
   const bool inherited_final = current_task && current_task->final;
   if (inherited_final) execution = TaskExecution::immediate;
   Task submitted{.controls = current_controls(), .parent = current_task, .group = current_taskgroup,
@@ -609,7 +631,7 @@ void submit_task(TaskExecution execution, void* environment, size_t bytes, Worke
   auto* task = static_cast<Task*>(malloc(sizeof(Task)));
   if (!task) fail("allocating a task");
   *task = submitted;
-  task->dependences = copy_dependences(reads, read_count, writes, write_count);
+  task->dependences = copy_dependences(reads, read_count, writes, write_count, mutexes, mutex_count);
   Team& team = *current_participant->team;
   check(pthread_mutex_lock(&team.mutex), "locking the task queue");
   // The encountering task cannot generate another sibling while its task is waiting.
@@ -657,6 +679,14 @@ extern "C" void __ycxx_omp_task_submit_final_v1(void* environment, size_t bytes,
                                                bool requested_final, bool immediate) noexcept {
   submit_task(immediate ? TaskExecution::immediate : TaskExecution::deferred,
               environment, bytes, worker, reads, read_count, writes, write_count, requested_final);
+}
+
+extern "C" void __ycxx_omp_task_submit_mutex_v1(void* environment, size_t bytes, Worker* worker, void** reads,
+                                               size_t read_count, void** writes, size_t write_count,
+                                               void** mutexes, size_t mutex_count, bool requested_final,
+                                               bool immediate) noexcept {
+  submit_task(immediate ? TaskExecution::immediate : TaskExecution::deferred, environment, bytes, worker,
+              reads, read_count, writes, write_count, requested_final, mutexes, mutex_count);
 }
 
 extern "C" void __ycxx_omp_taskwait_v1() noexcept {

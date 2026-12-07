@@ -389,19 +389,23 @@ EntityId Parser::openmp_worker_entity() {
 }
 
 bool Parser::openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>& clauses,
-                                    std::vector<ast::OpenMpDependence>& dependences) {
+                                    std::vector<ast::OpenMpDependence>& dependences, bool allow_mutex) {
   const auto take = [&](std::string_view token) {
     if (clauses.empty() || clauses.front().spelling != token) return false;
     clauses = clauses.subspan(1);
     return true;
   };
   const auto invalid = [&] {
-    s_->diag(begin, Diag::openmp_task_depend);
+    s_->diag(begin, allow_mutex ? Diag::openmp_task_mutex_depend : Diag::openmp_task_depend);
     return false;
   };
   if (!take("(")) return invalid();
-  const bool writes = take("out") || take("inout");
-  if ((!writes && !take("in")) || !take(":")) return invalid();
+  using enum ast::OpenMpDependenceKind;
+  auto kind = read;
+  if (take("out") || take("inout")) kind = write;
+  else if (allow_mutex && take("mutexinoutset")) kind = mutex;
+  else if (!take("in")) return invalid();
+  if (!take(":")) return invalid();
   do {
     if (clauses.empty() || clauses.front().kind != Tk::identifier) return invalid();
     const auto name = s_->ins().names.intern(clauses.front().spelling);
@@ -413,7 +417,7 @@ bool Parser::openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>&
     auto type = s_->types().canonical(s_->local(ref->local).type);
     if (s_->types().is_reference(type)) type = s_->types().canonical(s_->types().referee(type));
     if (!s_->types().is_scalar(type)) return invalid();
-    dependences.push_back({ref->local, writes});
+    dependences.push_back({ref->local, kind});
   } while (take(","));
   return take(")") || invalid();
 }
@@ -591,7 +595,7 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
       continue;
     }
     if (explicit_task && take("depend")) {
-      if (!openmp_task_dependence(begin, clauses, result.dependences)) return std::nullopt;
+      if (!openmp_task_dependence(begin, clauses, result.dependences, true)) return std::nullopt;
       continue;
     }
     if (explicit_task && take("affinity")) {
@@ -1208,8 +1212,11 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
   const auto callback = s_->types().pointer(s_->world().entities.rec(worker).type);
   const auto locations = s_->types().pointer(opaque);
   const bool dependences = !data->dependences.empty();
+  const bool mutex = std::ranges::contains(data->dependences, ast::OpenMpDependenceKind::mutex,
+                                           &ast::OpenMpDependence::kind);
   const auto boolean = s_->builtin(sema::Builtin::bool_);
   const QualType args[] = {opaque, size, callback, locations, size, locations, size, boolean, boolean};
+  const QualType mutex_args[] = {opaque, size, callback, locations, size, locations, size, locations, size, boolean, boolean};
   const bool immediate = !data->task_condition.value_or(true);
   auto symbol = dependences ? "__ycxx_omp_task_submit_depend_v1" : "__ycxx_omp_task_submit_v1";
   if (immediate)
@@ -1220,8 +1227,9 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
     symbol = "__ycxx_omp_task_submit_final_v1";
     argument_count = std::size(args);
   }
-  if (data->task_final && !control) {
-    const auto final_body = s_->node(ast::OpenMpTaskFinalBody{callback_body, sema::Sema::at(*data->task_final, begin),
+  if ((data->task_final || mutex) && !control) {
+    const auto final_condition = data->task_final ? *data->task_final : s_->bool_literal(false, begin, begin + 1);
+    const auto final_body = s_->node(ast::OpenMpTaskFinalBody{callback_body, sema::Sema::at(final_condition, begin),
                                                               immediate}, begin, pos());
     callback_body = sema::Sema::at(final_body, begin);
   }
@@ -1243,7 +1251,9 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
                                                                 lastprivate_index}, begin, body.end);
     callback_body = sema::Sema::at(taskloop_body, begin);
   }
-  const auto submit = openmp_runtime_entity(symbol, void_type, std::span(args).first(argument_count));
+  if (mutex) symbol = "__ycxx_omp_task_submit_mutex_v1";
+  const auto submit = openmp_runtime_entity(symbol, void_type, mutex ? std::span<const QualType>(mutex_args)
+                                                                   : std::span(args).first(argument_count));
   if (reduction) {
     const auto integer_pointer = s_->types().pointer(s_->builtin(sema::Builtin::int_));
     const QualType bind_args[] = {integer_pointer, integer_pointer};

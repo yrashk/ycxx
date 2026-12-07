@@ -443,6 +443,12 @@ the implicit scope. The resulting statement uses the existing OpenMP capture wal
 path. Validation still checks that control flow cannot branch into or out of the structured block.
 [Structured blocks](https://www.openmp.org/spec-html/6.1/openmpse32.html)
 
+Block-associated `assume` validates the supported `no_openmp_constructs`,
+`no_openmp_routines`, `no_openmp`, and `no_parallelism` clauses and then
+lowers the associated block normally. The assumptions are advisory in this
+implementation. Compatibility mode controls optional operands and whether
+the tested return from the block is accepted.
+
 ## Direct function calls
 
 [#2757](https://github.com/yrashk/ycxx/issues/2757) accepts direct calls to supported free
@@ -535,6 +541,13 @@ before waiting. The team waits for matching earlier children and publishes their
 through the task-queue mutex. The encountering task can resume with unrelated children
 still outstanding. The deferrable `nowait` form remains open under #2723.
 [Taskwait construct](https://www.openmp.org/spec-html/6.1/openmpse148.html)
+
+Hosted `affinity` on a task validates named objects, elements, and supported
+contiguous sections as placement hints. Task readiness continues to follow
+its dependencies. For a scalar `mutexinoutset` locator, tied sibling tasks
+with matching addresses reserve that locator while running. Ready tasks with
+unrelated locators can still run, and matching ordinary input and output
+dependencies preserve their required ordering.
 
 ## Literal task conditions
 

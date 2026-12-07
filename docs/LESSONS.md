@@ -4413,3 +4413,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   optimized build warns when submission reads the body through an optional
   guarded by a separate control node. Save the scalar while the body is present
   and compile the caller at Release optimization. [#3387](https://github.com/yrashk/ycxx/issues/3387)
+
+- **Exercise mutex task readiness alongside exclusion.** Give a ready sibling
+  an unrelated locator while two tasks contend for another address. Check
+  the input and output dependence edges and the undeferred task path as well
+  as the absence of overlapping holders. [#2941](https://github.com/yrashk/ycxx/issues/2941)

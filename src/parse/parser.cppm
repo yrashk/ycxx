@@ -9019,7 +9019,7 @@ public:
   std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                                      OpenMpDataConstruct construct);
   bool openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>& clauses,
-                              std::vector<ast::OpenMpDependence>& dependences);
+                              std::vector<ast::OpenMpDependence>& dependences, bool allow_mutex = false);
   bool openmp_task_affinity(u32 begin, std::span<const pp::OpenMpToken>& clauses);
   Ex openmp_scalar_condition(u32 begin, std::span<const pp::OpenMpToken> tokens);
   std::optional<ast::OpenMpTaskReductionItem> openmp_task_reduction_item(
