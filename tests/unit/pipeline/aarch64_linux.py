@@ -325,7 +325,7 @@ def main():
         # unit.aarch64_linux_shared's. A call whose exception would need a cleanup no landing pad
         # expresses (#1991, as on x86-64):
         run([*ycxx, '-c', 'unwind_refused_destructor.cpp', '-o', 'unwind_refused_destructor.o'], scope, env, status=1,
-            error='a potentially throwing call with an unsupported local unwind cleanup')
+            error='this operation may throw while a local object still needs cleanup that YCXX cannot generate')
 
         if not options.peer:
             print('No GCC for aarch64-linux-gnu: the mixed-object checks are skipped', flush=True)

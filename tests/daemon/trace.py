@@ -19,7 +19,7 @@
 - `ycxx cxx --watch --trace-engine` builds again when a header the build read changes, and only
   then: an unrelated file changes nothing.
 """
-import json, os, subprocess, sys, tempfile, threading, time, shutil
+import json, os, re, subprocess, sys, tempfile, threading, time, shutil
 from pathlib import Path
 
 from process import Env
@@ -103,9 +103,100 @@ def json_trace_with_non_utf8_path(ycxx):
         world.close()
 
 
+def backend_cleanup_report(ycxx):
+    from diagnostics import terminal
+    from trace_tui import Tui, plain_lines
+
+    world = Env(ycxx)
+    try:
+        scope = world.scope
+        fixture = Path(__file__).resolve().parents[1] / 'unit/pipeline/linux_local_unwind/throwing_destructor.cpp'
+        unit = scope / fixture.name
+        original = fixture.read_text()
+        target = '--target=x86_64-pc-linux-gnu'
+        flags = [target, '-c', unit.name, '-o', 'rejected.o']
+        headline = 'this operation may throw while a local object still needs cleanup that YCXX cannot generate'
+        note = 'this local object must be destroyed if the operation throws'
+        help_text = 'if the called function cannot throw, declare that guarantee with noexcept at its declaration and definition'
+        call = '    may_throw();'
+        marker = '|     ^' + '~' * (len('may_throw()') - 1)
+
+        for prefix in ('', '\n'):
+            unit.write_text(prefix + original)
+            assert world.cxx([target, '-fsyntax-only', unit.name], scope, world.cold) == (0, b'', b'')
+            status, out, report = world.cxx(flags, scope, world.cold)
+            text = report.decode()
+            shift = len(prefix)
+            assert status == 1 and not out and not (scope / 'rejected.o').exists(), text
+            assert f'{unit.name}:{10 + shift}:5: error: {headline}' in text, text
+            assert f'{10 + shift} | {call}' in text and marker in text, text
+            assert re.search(rf'{unit.name}:{9 + shift}:\d+: note: {note}', text), text
+            assert 'Guard guard{count};' in text and help_text in text and '[except.ctor]' in text, text
+            for mode, kinds in ((world.cold, ('Build', 'Tu', 'Lower', 'FunctionIr', 'FunctionGen')),
+                                (world.daemon, ('Build', 'Tu', 'Lower', 'FunctionIr', 'FunctionGen')),
+                                (world.daemon, ('Build',))):
+                status, _, encoded = world.cxx(['--trace-engine=json', *flags], scope, mode)
+                records = [json.loads(row) for row in encoded.splitlines()]
+                [origin] = [event for event in records if event.get('error_here')]
+                [result] = [event for event in records if 'exit_status' in event]
+                expected_origin = ('Build', 'reused') if len(kinds) == 1 else ('FunctionGen', 'executed')
+                assert status == result['exit_status'] == 1 and result['diagnostics'] == text, result
+                assert (origin['kind'], origin['outcome']) == expected_origin, origin
+                for kind in kinds:
+                    errors = [event['errors'] for event in records if event.get('kind') == kind and event.get('errors')]
+                    assert errors and all(error == text for error in errors), (kind, records)
+
+        status, styled = terminal(world, flags)
+        assert status == 1 and all(sequence in styled for sequence in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
+
+        trace = Tui(ycxx, scope, dict(world.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 440),
+                    command=['cxx', '--trace-engine=interactive', *flags])
+
+        def selected_cleanup(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            lines = plain_lines(pane)
+            return ('FunctionGen' in [row.strip() for row in lines]
+                    and any(headline in row and '\x1b[1;31m' in row for row in pane)
+                    and any(marker in row for row in lines)
+                    and any(note in row and '\x1b[1;36m' in row for row in pane)
+                    and any('Guard guard{count};' in row for row in lines)
+                    and any(help_text in row and '\x1b[1;32m' in row for row in pane))
+
+        try:
+            assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(selected_cleanup, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+        unit.write_text(original.replace('void may_throw();', 'void may_throw() noexcept;'))
+        assert world.cxx(flags, scope, world.daemon) == (0, b'', b'')
+        assert (scope / 'rejected.o').is_file()
+
+        # Array allocation can throw before the new object exists. The pending destructor
+        # belongs to the guard already in scope, and the written expression is the allocation.
+        allocation = scope / 'throwing-allocation.cpp'
+        allocation.write_text(original[:original.index('extern "C" void checked')] +
+                              'int* allocate(int size, int* count) {\n'
+                              '    Guard guard{count};\n    return new int[size];\n}\n')
+        assert world.cxx([target, '-fsyntax-only', allocation.name], scope, world.cold) == (0, b'', b'')
+        status, _, report = world.cxx([target, '-c', allocation.name, '-o', 'allocation.o'], scope, world.cold)
+        allocation_marker = '| ' + ' ' * 11 + '^' + '~' * (len('new int[size]') - 1)
+        assert status == 1 and headline.encode() in report and note.encode() in report, report
+        assert b'return new int[size];' in report and allocation_marker.encode() in report, report
+        assert not (scope / 'allocation.o').exists()
+    finally:
+        world.close()
+
+
 def main(ycxx):
     worker_settings(ycxx)
     json_trace_with_non_utf8_path(ycxx)
+    backend_cleanup_report(ycxx)
     runtime = tempfile.mkdtemp(prefix='yt', dir=runtime_root('yt'))
     os.chmod(runtime, 0o700)
     scope = Path(tempfile.mkdtemp(prefix='ycxx-trace-'))

@@ -386,12 +386,15 @@ struct BackError {
   std::optional<SourcePosition> source{};
   std::optional<DiagnosticSource> range{};
   std::string help{};
+  std::vector<DiagnosticNote> notes{};
+  std::string code{};
+  std::string clause{};
 
   Message diagnostic() const {
     std::optional<std::uint32_t> offset;
     if (source) offset = source->offset;
     return {.offset = offset, .text = message, .where = source ? source->where : std::string{},
-            .source = range, .help = help};
+            .source = range, .notes = notes, .code = code, .clause = clause, .help = help};
   }
   std::string detail() const {
     std::string out;
@@ -1056,6 +1059,24 @@ engine::query_task<BackError> located_signature_error(engine::Ctx& cx, TuId tu, 
       error.range = locations->tokens(in, *signature);
     }
     error.source = locations->at(in, *error.at);
+  }
+  co_return error;
+}
+
+engine::query_task<BackError> unwind_cleanup_error(engine::Ctx& cx, TuId tu, ast::Loc operation,
+                                                 const irgen::UnwindCleanupEvidence& evidence) {
+  BackError error{operation, "this operation may throw while a local object still needs cleanup that YCXX cannot generate"};
+  error.code = "backend.local_unwind_cleanup";
+  error.clause = "except.ctor";
+  error.help = "if the called function cannot throw, declare that guarantee with noexcept at its declaration and definition";
+  if (auto locations = co_await error_locations(cx, tu)) {
+    auto& in = *universe().in;
+    const auto item = static_cast<std::uint32_t>(operation.item);
+    error.source = locations->at(in, operation);
+    if (evidence.operation_tokens) error.range = locations->tokens(in, {{item, operation.offset}, evidence.operation_tokens});
+    if (evidence.local && evidence.local->second)
+      if (auto local = locations->tokens(in, {{item, evidence.local->first}, evidence.local->second}))
+        error.notes.push_back({"this local object must be destroyed if the operation throws", std::move(local)});
   }
   co_return error;
 }
@@ -1832,8 +1853,11 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   }
   auto f = irgen::function_ir(*universe().in, input, facts);
   if (!f) {
-    auto error = co_await located_error(cx, k.tu, ast::Loc{d.item, f.error().at.value_or(d.body_offset)},
-                                        std::move(f.error().message));
+    auto& failure = f.error();
+    const ast::Loc at{d.item, failure.at.value_or(d.body_offset)};
+    auto error = failure.unwind_cleanup
+        ? co_await unwind_cleanup_error(cx, k.tu, at, *failure.unwind_cleanup)
+        : co_await located_error(cx, k.tu, at, std::move(failure.message));
     co_return Generated{std::nullopt, std::move(error)};
   }
   co_return Generated{std::move(*f), std::nullopt, d.plain_immediate_template};
