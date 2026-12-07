@@ -3549,6 +3549,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     with direct lowering reports on the same malformed input.
   - Learned on #2547.
 
+- **Pin the committed ledger when verifying a diagnostic release.** A worktree can contain proof
+  for a report that another revision cannot yet verify.
+  - Do: use `tools/diagnostics/audit --committed-ledger --main <revision>` with the inventory
+    scanner at the selected revision. Use the worktree ledger while developing new evidence.
+  - Learned on #2961.
+
 - **An inventory hit is only a starting point for regression coverage.** Reporting paths that
   share a catalog identifier can differ in cause, source mapping, or presentation. A regression
   can verify one surface while a different surface still needs evidence.
