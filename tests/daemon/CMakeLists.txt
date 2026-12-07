@@ -39,6 +39,8 @@ add_test(NAME daemon.deduction_guide_diagnostics
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc> deduction-guides)
 add_test(NAME daemon.function_deduction_diagnostics
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc> function-deduction)
+add_test(NAME daemon.qualified_template_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/qualified_template_diagnostics.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.link_input_diagnostics
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.undefined_symbol_diagnostics
