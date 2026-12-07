@@ -204,7 +204,10 @@ bool materializes_temporary(const ast::Ast& ast, ast::NodeId n) {
   return found;
 }
 
+enum class UnwindCleanupOperation : std::uint8_t { direct_call, indirect_call, array_allocation };
+
 struct UnwindCleanupEvidence {
+  UnwindCleanupOperation operation;
   std::uint32_t operation_tokens = 0;
   // Item-relative token offset and width of a local object that needs destruction.
   std::optional<std::pair<std::uint32_t, std::uint32_t>> local{};
@@ -4355,7 +4358,8 @@ class Gen {
     }
     const bool may_throw = allocation_may_throw(allocation);
     if (may_throw)
-      if (const auto* cleanup = pending_unwind_cleanup()) refuse_unwind_cleanup(a, *cleanup);
+      if (const auto* cleanup = pending_unwind_cleanup())
+        refuse_unwind_cleanup(a, *cleanup, UnwindCleanupOperation::array_allocation);
     const ast::QualType void_pointer = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
     const ValueId storage = *call_fn(call.function, void_pointer, args);
     // Scalar default-initialization leaves the bytes alone; value-initialization zeroes them
@@ -4656,8 +4660,8 @@ class Gen {
         if (cleanup.destructor != ast::EntityId::none) return &cleanup;
     return nullptr;
   }
-  [[noreturn]] void refuse_unwind_cleanup(At operation, const Ending& cleanup) {
-    UnwindCleanupEvidence evidence;
+  [[noreturn]] void refuse_unwind_cleanup(At operation, const Ending& cleanup, UnwindCleanupOperation kind) {
+    UnwindCleanupEvidence evidence{kind};
     if (!pinned_) evidence.operation_tokens = in_.ast.width(operation.id);
     if (cleanup.declaration)
       evidence.local = std::pair{cleanup.declaration->offset, in_.ast.width(cleanup.declaration->id)};
@@ -4672,7 +4676,8 @@ class Gen {
       if (in_.types.is<ast::TFunction>(function)) {
         const auto spec = in_.types.get<ast::TFunction>(function).noexcept_;
         if (spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0)
-          refuse_unwind_cleanup(a, *cleanup);
+          refuse_unwind_cleanup(a, *cleanup, c.function == ast::EntityId::none ? UnwindCleanupOperation::indirect_call
+                                                                            : UnwindCleanupOperation::direct_call);
       }
     }
   }

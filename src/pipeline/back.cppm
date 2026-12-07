@@ -1068,7 +1068,17 @@ engine::query_task<BackError> unwind_cleanup_error(engine::Ctx& cx, TuId tu, ast
   BackError error{operation, "this operation may throw while a local object still needs cleanup that YCXX cannot generate"};
   error.code = "backend.local_unwind_cleanup";
   error.clause = "except.ctor";
-  error.help = "if the called function cannot throw, declare that guarantee with noexcept at its declaration and definition";
+  switch (evidence.operation) {
+    case irgen::UnwindCleanupOperation::direct_call:
+      error.help = "if the called function cannot throw, declare that guarantee with noexcept at its declaration and definition";
+      break;
+    case irgen::UnwindCleanupOperation::indirect_call:
+      error.help = "if the callback cannot throw, use a function pointer or reference type that carries the noexcept guarantee";
+      break;
+    case irgen::UnwindCleanupOperation::array_allocation:
+      error.help = "if you can preserve cleanup on failure, allocate the array before constructing the local object";
+      break;
+  }
   if (auto locations = co_await error_locations(cx, tu)) {
     auto& in = *universe().in;
     const auto item = static_cast<std::uint32_t>(operation.item);

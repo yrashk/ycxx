@@ -186,9 +186,28 @@ def backend_cleanup_report(ycxx):
         assert world.cxx([target, '-fsyntax-only', allocation.name], scope, world.cold) == (0, b'', b'')
         status, _, report = world.cxx([target, '-c', allocation.name, '-o', 'allocation.o'], scope, world.cold)
         allocation_marker = '| ' + ' ' * 11 + '^' + '~' * (len('new int[size]') - 1)
+        allocation_help = 'allocate the array before constructing the local object'
         assert status == 1 and headline.encode() in report and note.encode() in report, report
         assert b'return new int[size];' in report and allocation_marker.encode() in report, report
+        assert allocation_help.encode() in report and b'noexcept' not in report, report
         assert not (scope / 'allocation.o').exists()
+        allocation.write_text(allocation.read_text().replace('    Guard guard{count};\n    return new int[size];',
+                              '    int* storage = new int[size];\n    Guard guard{count};\n    return storage;'))
+        assert world.cxx([target, '-c', allocation.name, '-o', 'allocation.o'], scope, world.daemon) == (0, b'', b'')
+
+        callback = scope / 'throwing-callback.cpp'
+        declaration = 'void (*callback)()'
+        callback_text = original.replace('checked(int* count)', f'checked(int* count, {declaration})')
+        callback_text = callback_text.replace('    may_throw();', '    callback();')
+        callback.write_text(callback_text)
+        callback_flags = [target, '-c', callback.name, '-o', 'callback.o']
+        status, _, report = world.cxx(callback_flags, scope, world.cold)
+        callback_help = 'use a function pointer or reference type that carries the noexcept guarantee'
+        assert status == 1 and headline.encode() in report and note.encode() in report, report
+        assert b'callback();' in report and b'|     ^~~~~~~~~~' in report, report
+        assert callback_help.encode() in report and help_text.encode() not in report, report
+        callback.write_text(callback_text.replace(declaration, declaration + ' noexcept'))
+        assert world.cxx(callback_flags, scope, world.daemon) == (0, b'', b'')
     finally:
         world.close()
 
