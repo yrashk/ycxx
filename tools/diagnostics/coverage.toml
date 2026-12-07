@@ -3962,15 +3962,15 @@ name = "policy.ownership.variant.wrong_borrow"
 anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
 
 [[route.verification]]
-commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/diagnostics.py"
-assertions = ["'wrong-borrow'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []"]
+assertions = ["'wrong-borrow'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert case.evidence in finding['message']", "assert note['message'] == case.related and note['location']['uri'] == unit.as_uri()"]
 surfaces = ["terminal", "json", "lsp"]
 
 [[route.verification]]
-commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/trace_tui.py"
-assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "shows the selector, evidence, and repair in color"]
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if case.evidence and not any('\\x1b[1;36m' in pane and f'note: {case.evidence}' in pane for pane in panes):", "if len(prior_notes) != 1:", "if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']"]
 surfaces = ["interactive"]
 
 [[route]]
@@ -3978,15 +3978,15 @@ name = "policy.ownership.variant.wrong_direct_observation"
 anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
 
 [[route.verification]]
-commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/diagnostics.py"
-assertions = ["'wrong-direct-observation'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []"]
+assertions = ["'wrong-direct-observation'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert case.evidence in finding['message']", "assert note['message'] == case.related and note['location']['uri'] == unit.as_uri()"]
 surfaces = ["terminal", "json", "lsp"]
 
 [[route.verification]]
-commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/trace_tui.py"
-assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "shows the selector, evidence, and repair in color"]
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if case.evidence and not any('\\x1b[1;36m' in pane and f'note: {case.evidence}' in pane for pane in panes):", "if len(prior_notes) != 1:", "if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']"]
 surfaces = ["interactive"]
 
 [[route]]
@@ -3994,15 +3994,15 @@ name = "policy.ownership.variant.repeated_extraction"
 anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
 
 [[route.verification]]
-commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/diagnostics.py"
-assertions = ["'repeated-extraction'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []"]
+assertions = ["'repeated-extraction'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert note['message'] == case.related and note['location']['uri'] == unit.as_uri()"]
 surfaces = ["terminal", "json", "lsp"]
 
 [[route.verification]]
-commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/trace_tui.py"
-assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "shows the selector, evidence, and repair in color"]
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if len(prior_notes) != 1:", "if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']", "elif lines[previous + 2] != previous_marker + '~' * (len(case.expression) - 1):"]
 surfaces = ["interactive"]
 
 [[route]]
@@ -4010,15 +4010,15 @@ name = "policy.ownership.variant.repeated_direct_extraction"
 anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
 
 [[route.verification]]
-commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/diagnostics.py"
-assertions = ["'repeated-direct-extraction'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []"]
+assertions = ["'repeated-direct-extraction'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert note['message'] == case.related and note['location']['uri'] == unit.as_uri()"]
 surfaces = ["terminal", "json", "lsp"]
 
 [[route.verification]]
-commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/trace_tui.py"
-assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "shows the selector, evidence, and repair in color"]
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if len(prior_notes) != 1:", "if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']", "elif lines[previous + 2] != previous_marker + '~' * (len(case.expression) - 1):"]
 surfaces = ["interactive"]
 
 [[route]]
@@ -4026,15 +4026,15 @@ name = "policy.ownership.variant.direct_first_extraction"
 anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
 
 [[route.verification]]
-commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/diagnostics.py"
-assertions = ["'direct-first-extraction'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []"]
+assertions = ["'direct-first-extraction'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert note['message'] == case.related and note['location']['uri'] == unit.as_uri()"]
 surfaces = ["terminal", "json", "lsp"]
 
 [[route.verification]]
-commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/trace_tui.py"
-assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "shows the selector, evidence, and repair in color"]
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if len(prior_notes) != 1:", "if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']", "elif lines[previous + 2] != previous_marker + '~' * (len(case.expression) - 1):"]
 surfaces = ["interactive"]
 
 [[route]]
@@ -4042,17 +4042,29 @@ name = "policy.ownership.variant.narrowed_extraction"
 anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
 
 [[route.verification]]
-commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/diagnostics.py"
-assertions = ["'narrowed-extraction'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []"]
+assertions = ["'narrowed-extraction'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert note['message'] == case.related and note['location']['uri'] == unit.as_uri()"]
 surfaces = ["terminal", "json", "lsp"]
 
 [[route.verification]]
-commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/trace_tui.py"
-assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "shows the selector, evidence, and repair in color"]
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if len(prior_notes) != 1:", "if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']", "elif lines[previous + 2] != previous_marker + '~' * (len(case.expression) - 1):"]
 surfaces = ["interactive"]
 
 [[route]]
 name = "policy.ownership.variant.unavailable_on_reaching_path"
 anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'uninitialized-selection'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert case.evidence in finding['message']", "initialize the variant on every reaching path before selecting an alternative", "assert 'help: guard this use' not in report", "assert not finding.get('relatedInformation')"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if case.evidence and not any('\\x1b[1;36m' in pane and f'note: {case.evidence}' in pane for pane in panes):", "and any('\\x1b[1;32m' in pane and case.help in pane for pane in panes))"]
+surfaces = ["interactive"]
