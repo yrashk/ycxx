@@ -3265,9 +3265,16 @@ class Gen {
     // A pointer object is accessed as the integer of its width, and its arithmetic counts bytes
     // (GNU's `__atomic` builtins on pointers, as by `uintptr_t`).
     const bool pointer = cls(element) == TypeClass::pointer;
-    const auto integer = pointer ? facts_.ptrdiff_type() : element;
-    const auto as_integer = [&](ValueId v) { return pointer ? pure(ir::Op::ptr_to_int, integer, {v}) : v; };
-    const auto as_element = [&](ValueId v) { return pointer ? pure(ir::Op::int_to_ptr, element, {v}) : v; };
+    // A boolean value occupies one bit in IR and a byte in memory.
+    const bool boolean = !pointer && facts_.integer(element).width == 1;
+    const auto integer = pointer ? facts_.ptrdiff_type()
+                         : boolean ? ast::builtin(facts_.interners(), ast::Builtin::unsigned_char) : element;
+    const auto as_integer = [&](ValueId v) {
+      return pointer ? pure(ir::Op::ptr_to_int, integer, {v}) : arithmetic(element, integer, v);
+    };
+    const auto as_element = [&](ValueId v) {
+      return pointer ? pure(ir::Op::int_to_ptr, element, {v}) : arithmetic(integer, element, v);
+    };
     const bool offset = pointer && operation.op == ast::AtomicOp::rmw && ir::Rmw(operation.update) != ir::Rmw::xchg;
     if (operation.op != ast::AtomicOp::load && !offset) {
       ValueId& desired = values[operation.op == ast::AtomicOp::compare_exchange ? 2 : 1];

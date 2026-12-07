@@ -2494,6 +2494,20 @@ probe = 'int* p; void f() { __atomic_fetch_and(&p, 1, 0); __atomic_fetch_add(&p,
 evidence = ["GCC 16.2.0 and upstream Clang 23.1.6 Linux x86-64 strict C++26 syntax probes", "tests/own/builtins/gnu-atomics-pointer-bitwise.reject.cpp", "tests/own/builtins/gnu-atomics-pointer.run.cpp"]
 
 [[divergence]]
+id = "gnu-atomic-bool-storage"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "GNU __atomic builtins (https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html), #1922"
+prior = "Reject bool operands and fail to lower a bool-backed enumeration."
+spec = "Use byte storage for load, store, exchange and compare-exchange on bool and bool-backed enumerations."
+gcc = "Same as spec for the tested boolean and enumeration operands."
+clang = "Accept the four operations on bool and reject a bool-backed enumeration operand."
+gcc_observed = "GCC 16.2 accepts the four operations on both operand types and rejects the tested arithmetic and bitwise operations on bool."
+clang_observed = "Clang 23.1.6 accepts the four operations on bool, rejects the bool-backed enumeration, and accepts the tested arithmetic and bitwise operations on bool."
+limits = "ycxx Clang mode still rejects arithmetic and bitwise update operations on bool (#1922)."
+evidence = ["tests/own/builtins/gnu-atomics-bool.run.cpp", "tests/own/builtins/gnu-atomics-bool-enum.run.cpp", "GCC 16.2.0 and Clang 23.1.6 Linux x86-64 syntax and runtime probes"]
+
+[[divergence]]
 id = "gnu-checked-overflow-result-type"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
