@@ -19,6 +19,8 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:45:5 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:49:5 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime",
     "src/project_build/publication.cppm:434:42 error-result",
     "src/pipeline/executable.cppm:130:3 trace-error-callback",
@@ -3225,6 +3227,51 @@ assertions = [
     '''assert f"capabilities.hpp:{line}:" in rejected.stderr, rejected''',
 ]
 surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.variant.transfer.standalone_requirement"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/variant.hpp:45:5 policy-package-constraint", "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:49:5 policy-package-constraint"]
+inapplicable = { lsp = "GCC and Clang check the relocated package as independent C++ compiler invocations.", json = "This standalone compile invocation runs outside the YCXX engine.", interactive = "The separately invoked compiler presents its own diagnostics directly." }
+
+[[route.verification]]
+commit = "c4caa9821321f24ef449ef283b2d0d4a93c57fc7"
+regression = "tests/unit/pipeline/policies_variant_transfer.py"
+assertions = [
+    '''for destructor, transfer in ((0, 0), (0, 1), (1, 0), (1, 1)):''',
+    '''assert accepted.returncode == 0, accepted''',
+    '''for side in ("first", "second"):''',
+    '''assert result.returncode == 1 and result.stderr.count("error:") == 1, result''',
+    '''assert expected in result.stderr and unexpected not in result.stderr, result''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c4caa9821321f24ef449ef283b2d0d4a93c57fc7"
+regression = "tests/unit/pipeline/policies_package.py"
+assertions = [
+    '''for checks in (True, False):''',
+    '''check_variant_transfer([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.variant.transfer.native_requirement"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/variant.hpp:45:5 policy-package-constraint", "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:49:5 policy-package-constraint"]
+
+[[route.verification]]
+commit = "c4caa9821321f24ef449ef283b2d0d4a93c57fc7"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''for side, operation, explanation in cases:''',
+    '''for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):''',
+    '''assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert error['message'] == message and error['severity'] == 1, error''',
+    '''assert error['range'] == {'start': {'line': line - 1, 'character': column},''',
+    '''and any(marker.strip() in row for row in plain_lines(primary)))''',
+    '''assert trace.read_until(shows_transfer_error, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
 
 [[route]]
 name = "policy.package.runtime.capability_scope"
