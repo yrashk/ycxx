@@ -325,6 +325,12 @@ auto Sema::current_instantiation_static_call(Ex call) -> bool {
 // member `void f(T)` is resolved by each instantiation, whose parameter types are known.
 auto Sema::dependent_member_set(const Ex& callee) -> bool {
   if (!in_pattern()) return false;
+  // A member template-id can depend on a generic lambda's explicit parameters even
+  // when the enclosing class has already been instantiated ([temp.dep.expr]).
+  const auto args = explicit_args_.find(std::to_underlying(callee.id));
+  if (args != explicit_args_.end() &&
+      std::ranges::any_of(args->second, [&](const TemplateArg& arg) { return dependent(arg); }))
+    return true;
   const Bound& bound = bound_.at(std::to_underlying(callee.id));
   if (bound.cls == EntityId::none || !types().is_dependent(types().class_type(bound.cls))) return false;
   return std::ranges::any_of(bound.cands, [&](const MemberDeclRec* c) { return types().is_dependent(c->type); });
