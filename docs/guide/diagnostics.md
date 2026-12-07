@@ -65,6 +65,17 @@ unfinished, the report points to the exit or throwing operation and shows where 
 was initialized. Consume or transfer the resource before leaving the scope. Move fallible work
 before acquisition or after consumption when its ordering permits it.
 
+```text
+exception.cpp:7:3: error: this operation can throw while linear resource 'tx' is still live
+  7 |   log_progress();
+    |   ^~~~~~~~~~~~~~
+exception.cpp:6:8: note: linear resource 'tx' is initialized here
+  6 |   auto tx = begin();
+    |        ^~~~~~~~~~~~
+help: move the potentially throwing operation before acquiring or after consuming the resource, or use a non-throwing operation
+see: C++ working draft [except.spec] (https://eel.is/c++draft/except.spec)
+```
+
 An effect report can name the effect and say how many uses the contract allows per call. If a
 called function supplies no finite limit, the report can show both the caller's limit and the
 callee's declaration.
