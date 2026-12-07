@@ -537,6 +537,17 @@ def check_blocked_build_directory(ycxx):
             assert jobs.read_bytes() == data
             jobs.unlink()
 
+            # By design, a privileged test process can create the jobs directory despite these permissions.
+            if os.geteuid() != 0:
+                directory.chmod(0o500)
+                try:
+                    read_only, _ = traced_build(ycxx, scope, env, 'workspace prohibits creating jobs', succeeds=False)
+                    [permission_report] = read_only['diagnostics']
+                    assert f'cannot prepare build directory "{jobs}"' in permission_report, permission_report
+                    assert 'check the permissions on this path and its parent directory' in permission_report, permission_report
+                finally:
+                    directory.chmod(0o700)
+
             repaired, _ = traced_build(ycxx, scope, env, 'move the blocking file and retry')
             assert not repaired['diagnostics'] and original.read_bytes() == data, repaired
             check_program(directory / 'out' / 'app', 0)

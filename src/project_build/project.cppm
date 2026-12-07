@@ -1171,6 +1171,12 @@ pipeline::Message workspace_directory_failure(const BuildDirectoryFailure& failu
                                diagnostics::display_diagnostic_text(failure.system_error.message()));
     if (failure.system_error == std::errc::permission_denied)
       message.help = "check the permissions on this path and its parent directory, then retry";
+    else if (failure.system_error == std::errc::read_only_file_system)
+      message.help = "move the project to a writable filesystem, then retry the build";
+    else if (failure.system_error == std::errc::no_space_on_device)
+      message.help = "free space on the filesystem that contains this path, then retry the build";
+    else
+      message.help = "resolve the filesystem error at this path, then retry the build";
   } else {
     std::string_view entry;
     switch (failure.type) {
@@ -2504,27 +2510,45 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     if (plan.candidates.empty())
       return std::unexpected(std::format("rule package '{}': no configured C++ compiler is available", package.target));
 
+    const auto changed_package = [&] {
+      superseded = true;
+      return std::unexpected(std::format("rule package '{}' changed during resolution", package.target));
+    };
     std::string errors;
+    std::optional<pipeline::Message> blocked_directory;
     for (std::size_t index = 0; index < plan.candidates.size(); ++index) {
       const auto& candidate = plan.candidates[index];
       const auto label = std::format("{} via {}", package.target, candidate.action.tool);
       const auto attempt = fingerprint(std::tie(candidate, plan.inputs));
-      auto compiled = run_rule("RulePackage", label, candidate.action, plan.inputs, attempt, still_current, std::nullopt);
-      if (compiled) {
-        if (!still_current()) {
-          superseded = true;
-          return std::unexpected(std::format("rule package '{}' changed during resolution", package.target));
+      std::vector<NamedArtifact> outputs;
+      if (blocked_directory) {
+        // A later candidate can reuse a receipt even while workspace setup is blocked.
+        auto cached = session_.run<RuleActionResult>(attempt, poll, nullptr, tracer);
+        if (!cached || cancelled()) return std::unexpected("build cancelled");
+        if (!*cached) continue;
+        outputs = std::move(**cached);
+      } else {
+        auto compiled = run_rule("RulePackage", label, candidate.action, plan.inputs, attempt, still_current, std::nullopt);
+        if (!compiled) {
+          if (cancelled() || superseded) return std::unexpected(std::move(compiled.error()));
+          if (auto* setup = std::get_if<pipeline::Message>(&compiled.error())) {
+            blocked_directory = std::move(*setup);
+          } else {
+            if (!errors.empty()) errors += '\n';
+            errors += std::get<std::string>(compiled.error());
+          }
+          continue;
         }
-        RulePackageBuild selected{std::move(*compiled), index};
-        apply([&](engine::Db& db) { db.set<RulePackageReceipt>(id, selected); });
-        return selected;
+        outputs = std::move(*compiled);
       }
-      // Workspace setup is shared by all candidates. A different compiler can remedy a tool-specific failure.
-      if (auto* setup = std::get_if<pipeline::Message>(&compiled.error())) return std::unexpected(std::move(*setup));
-      const auto& failure = std::get<std::string>(compiled.error());
-      if (cancelled() || superseded) return std::unexpected(failure);
-      if (!errors.empty()) errors += '\n';
-      errors += failure;
+      if (!still_current()) return changed_package();
+      RulePackageBuild selected{std::move(outputs), index};
+      apply([&](engine::Db& db) { db.set<RulePackageReceipt>(id, selected); });
+      return selected;
+    }
+    if (blocked_directory) {
+      if (!still_current()) return changed_package();
+      return std::unexpected(std::move(*blocked_directory));
     }
     return std::unexpected(std::move(errors));
   };
