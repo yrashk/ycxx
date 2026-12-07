@@ -1355,13 +1355,13 @@ def nested_policy_bound_reports(env):
         if owner == 'Build':
             assert origin['outcome'] == 'reused', origin
 
-    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(32, 380),
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 400),
                 command=['cxx', '--trace-engine=interactive', *flags])
 
     def shows_only_constraint(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
         return (any(cause in row and '\x1b[1;31m' in row for row in pane)
-                and any(marker in line for line in plain_lines(pane))
+                and any(marker.strip() in line for line in plain_lines(pane))
                 and any(constraint in row and '\x1b[1;36m' in row for row in pane)
                 and any(binding in row and '\x1b[1;36m' in row for row in pane)
                 and all("expected '>'" not in row for row in pane))
@@ -1383,7 +1383,11 @@ def nested_policy_bound_reports(env):
     repaired = source.replace('fx::at_most<Send, 0>', '')
     try:
         editor.open(unit, source)
-        [error] = editor.diagnostics(unit, 1, 'the nested static effect constraint')
+        published = editor.wait(lambda packet: packet.get('method') == 'textDocument/publishDiagnostics'
+                                and packet['params']['uri'] == unit.as_uri() and packet['params'].get('version') == 1,
+                                'the nested static effect constraint')
+        assert published is not None
+        [error] = published['params']['diagnostics']
         assert error['code'] == 'constraint.unsatisfied' and cause in error['message'], error
         assert error['range'] == {'start': {'line': 3, 'character': column},
                                   'end': {'line': 3, 'character': column + len(spelling)}}, error
