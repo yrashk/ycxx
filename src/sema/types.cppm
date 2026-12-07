@@ -1831,6 +1831,9 @@ struct World {
     types.class_dependent = [this](EntityId e) {
       for (EntityId cls = e; cls != EntityId::none;) {
         const EntityRec& r = entities.rec(cls);
+        // A local class, including a closure, belongs to the function template's pattern until
+        // its enclosing function is instantiated ([temp.pre], [temp.dep.type]).
+        if (r.kind == EntityKind::function_template) return true;
         if (r.kind != EntityKind::class_) break;
         if (r.closure_pattern || std::ranges::any_of(r.args, [&](const ast::TemplateArg& a) { return arg_dependent(a); })) return true;
         cls = r.scope;
