@@ -3888,6 +3888,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     diagnostic colors. Exercise error navigation against the actual terminal frame.
   - Learned on #2742.
 
+- **Drain diagnostic output before closing the last terminal descriptor.** A short-lived macOS
+  project command returned the expected exit status with empty captured terminal output.
+  - Do: keep the parent pseudo-terminal slave open while collecting stderr. Drain the master
+    after the child exits, and capture stdout independently so a full pipe cannot block the child.
+  - Learned on #3295.
+
 - **CI can run the test driver from a shallow checkout.** The inventory scanner's regression
   originally needed a historical commit that the ARM job's two-commit checkout lacked.
   - Do: exercise scanner rules with self-contained input in unit tests. Use the pinned inventory
