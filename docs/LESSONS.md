@@ -4348,3 +4348,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   proceeds. Inspect the task submission and group references in emitted objects
   and check that editing the clause invalidates resident compilation.
   - Learned on #2919.
+
+- **Combined diagnostics must fit their fixed storage.** When composing OpenMP
+  clause lists on a rebased release branch, keep the combined taskloop message
+  within the diagnostic type’s 120-byte buffer and rebuild the exact branch.
+  Learned on #2917.

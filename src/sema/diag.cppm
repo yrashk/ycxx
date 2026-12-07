@@ -123,7 +123,7 @@ enum class Diag : std::uint32_t {
   openmp_flush_list [[=message{Severity::error, "expected a nonempty OpenMP flush list of named variables"}]],
   openmp_flush_extra_tokens [[=message{Severity::warning, "extra tokens at the end of '#pragma omp flush' are ignored"}]],
   openmp_task_clause [[=message{Severity::error, "expected shared, private, firstprivate, depend, literal if, or scalar final on an OpenMP task"}]],
-  openmp_taskloop_clause [[=message{Severity::error, "expected a supported data, num_tasks, grainsize, if, final, nogroup, or integer addition reduction clause on OpenMP taskloop"}]],
+  openmp_taskloop_clause [[=message{Severity::error, "expected an OpenMP taskloop data, num_tasks, grainsize, if, final, nogroup, or integer addition reduction clause"}]],
   openmp_taskloop_extra_tokens [[=message{Severity::warning, "extra tokens after OpenMP taskloop nogroup are ignored"}]],
   openmp_taskloop_nogroup_reduction [[=message{Severity::error, "OpenMP taskloop nogroup cannot be used with reduction"}]],
   openmp_taskloop_granularity_nonpositive [[=message{Severity::warning, "OpenMP taskloop granularity must be positive. Using one."}]],
