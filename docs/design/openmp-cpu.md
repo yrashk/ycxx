@@ -486,6 +486,16 @@ through the task-queue mutex. The encountering task can resume with unrelated ch
 still outstanding. The deferrable `nowait` form remains open under #2723.
 [Taskwait construct](https://www.openmp.org/spec-html/6.1/openmpse148.html)
 
+## Literal task conditions
+
+[#2851](https://github.com/yrashk/ycxx/issues/2851) accepts `if` with an optional `task:`
+modifier and a decimal or boolean literal. A false condition suspends the encountering
+task through the generated task's body. The worker first satisfies the earlier sibling
+dependences, then executes the tied task on the encountering thread. Tasks generated
+inside the body retain their own scheduling policy. A true condition uses ordinary
+task scheduling.
+[Task construct](https://www.openmp.org/spec-html/6.1/openmpse121.html)
+
 ## Adjacent parallel directives
 
 [#2839](https://github.com/yrashk/ycxx/issues/2839) allows a standalone `parallel` pragma
