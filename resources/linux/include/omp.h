@@ -33,6 +33,8 @@ int omp_get_supported_active_levels(void) __YCXX_OMP_NOTHROW;
 int omp_get_thread_limit(void) __YCXX_OMP_NOTHROW;
 void omp_set_dynamic(int dynamic_threads) __YCXX_OMP_NOTHROW;
 int omp_get_dynamic(void) __YCXX_OMP_NOTHROW;
+double omp_get_wtime(void) __YCXX_OMP_NOTHROW;
+double omp_get_wtick(void) __YCXX_OMP_NOTHROW;
 void omp_init_lock(omp_lock_t* lock) __YCXX_OMP_NOTHROW;
 void omp_init_lock_with_hint(omp_lock_t* lock, omp_sync_hint_t hint) __YCXX_OMP_NOTHROW;
 void omp_destroy_lock(omp_lock_t* lock) __YCXX_OMP_NOTHROW;

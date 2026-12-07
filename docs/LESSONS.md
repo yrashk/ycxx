@@ -4062,3 +4062,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   bound. The whole bound still uses native C++ expression semantics before the loop computes its
   widened trip count.
   - Learned on #2804.
+
+- **An OpenMP wall-clock origin can vary between threads.** Test elapsed time and positive
+  resolution independently within each participating thread. Use an interruptible short
+  sleep and handle interruptions so scheduler delays do not invalidate the test.
+  - Learned on #2806.

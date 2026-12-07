@@ -55,6 +55,8 @@ a block, an expression statement, or a selection or iteration statement. A paral
 call ordinary free functions, including definitions in separately compiled objects. Include
 `<omp.h>` for team and parallel level inquiries and to adjust the current task's thread request
 or active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and `OMP_MAX_ACTIVE_LEVELS`.
+Use `omp_get_wtime()` on the same thread to measure elapsed seconds and `omp_get_wtick()`
+to query the timer's resolution in seconds.
 The same mode supports combined `parallel for` with static scheduling and an optional integer
 addition reduction. A positive decimal chunk size selects cyclic distribution of chunks.
 An invariant upper bound can use integer addition, subtraction, and parentheses, as in `i < n - 1`.
