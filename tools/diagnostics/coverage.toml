@@ -1,5 +1,17 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
+    "src/driver/rewrite.cppm:196:7 direct-stderr",
+    "src/driver/rewrite.cppm:202:9 direct-stderr",
+    "src/driver/rewrite.cppm:216:9 direct-stderr",
+    "src/driver/rewrite.cppm:221:7 direct-stderr",
+    "src/driver/rewrite.cppm:227:5 direct-stderr",
+    "src/driver/rewrite.cppm:232:5 direct-stderr",
+    "src/driver/rewrite.cppm:236:5 direct-stderr",
+    "src/driver/rewrite.cppm:240:5 direct-stderr",
+    "src/driver/rewrite.cppm:244:5 direct-stderr",
+    "src/driver/rewrite.cppm:252:7 direct-stderr",
+    "src/driver/rewrite.cppm:272:7 direct-stderr",
+    "src/driver/rewrite.cppm:285:9 direct-stderr",
     "src/pipeline/policies.cppm:2143:25 policy-finding",
     "src/pipeline/policies.cppm:2148:25 policy-finding",
     "src/lex/diag.cppm:79:3 LexDiag-error",
@@ -4717,5 +4729,244 @@ assertions = [
     "template<class T, T Count> constexpr T slots = Count;",
     "help: replace this argument with a constant expression that satisfies the parameter's declaration",
     "source.write_text(include + bad.replace('char', '3'))",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.check.changed"
+anchors = ["src/driver/rewrite.cppm:285:9 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "changed = run(proposal, '--check', 'rewrite-valid.cpp')",
+    "changed.stderr == b'rewrite-valid.cpp: would be rewritten\\n'",
+    "unchanged.returncode == 0 and not unchanged.stdout and not unchanged.stderr",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.source.unterminated_restore_marker"
+# Restore reports through this same loop, with its own producer in proposals::restore.
+anchors = ["src/driver/rewrite.cppm:272:7 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route]]
+name = "driver.rewrite.support.directory"
+anchors = ["src/driver/rewrite.cppm:196:7 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/unit/pp/relocated_prefix.py"
+assertions = [
+    "no_support = run([*rewrite, '--print-support-dir'], scope, cold_env)",
+    "cannot find the proposal support headers",
+    "help: use a YCXX installation that includes ycxx/proposals/p2688.hpp",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.invocation.unknown_proposal"
+anchors = ["src/driver/rewrite.cppm:202:9 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "'-fproposal=unsupported'",
+    "the supported proposal names",
+    "assert b'help: ' in rejected.stderr and help_text in rejected.stderr, rejected",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.invocation.missing_output_path"
+anchors = ["src/driver/rewrite.cppm:216:9 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "'-o' requires an output file name",
+    "pass an output path after '-o'",
+    "assert rejected.returncode == 2 and not rejected.stdout, rejected",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.invocation.unknown_option"
+anchors = ["src/driver/rewrite.cppm:221:7 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "unknown = run(proposal, '--unknown-rewrite-option')",
+    "assert unknown.returncode == 2",
+    "assert b'usage: ycxx rewrite' in unknown.stderr, unknown",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.invocation.missing_proposal"
+anchors = ["src/driver/rewrite.cppm:227:5 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "no proposal was selected to rewrite",
+    "'-fproposal=p2688r6'",
+    "assert b'help: ' in rejected.stderr and help_text in rejected.stderr, rejected",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.invocation.conflicting_modes"
+anchors = ["src/driver/rewrite.cppm:232:5 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "'--diff', '--check', 'rewrite-valid.cpp'",
+    "choose one output mode",
+    "assert b'help: ' in rejected.stderr and help_text in rejected.stderr, rejected",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.invocation.explicit_output_multiple_inputs"
+anchors = ["src/driver/rewrite.cppm:236:5 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "'target.cpp', 'rewrite-valid.cpp', 'rewrite-clean.cpp'",
+    "'-o' takes one input file",
+    "assert b'help: ' in rejected.stderr and help_text in rejected.stderr, rejected",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.invocation.multiple_inputs_without_mode"
+anchors = ["src/driver/rewrite.cppm:240:5 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "((proposal, 'rewrite-valid.cpp', 'rewrite-clean.cpp')",
+    "several input files require",
+    "assert b'help: ' in rejected.stderr and help_text in rejected.stderr, rejected",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.invocation.in_place_stdin"
+anchors = ["src/driver/rewrite.cppm:244:5 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "'-i' cannot rewrite standard input",
+    "b\"omit '-i'\"",
+    "assert b'help: ' in rejected.stderr and help_text in rejected.stderr, rejected",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.support.inline_header"
+anchors = ["src/driver/rewrite.cppm:252:7 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/unit/pp/relocated_prefix.py"
+assertions = [
+    "cannot find the header required by",
+    "cannot read proposal support header",
+    "help: check that the header is readable or choose",
+    "help: use a YCXX installation that includes ycxx/proposals/p2688.hpp",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.input.read"
+# The baseline read site remains unclassified until stream read failures are verified.
+anchors = ["src/driver/rewrite.cppm:261:7 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "cannot read source \"missing-source.cpp\"",
+    "cannot read source \"rewrite-directory\"",
+    "help: check the input path and whether it is readable",
+    "help: pass the path of a source file in this directory",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.source.missing_case_arrow"
+anchors = ["src/driver/rewrite.cppm:272:7 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "3:18: error: expected '=>' after the pattern of a match case",
+    "(b'<stdin>', (), invalid)",
+    "assert b'3 |     case 1 return;' in rejected.stderr",
+    "assert b'see: https://wg21.link/p2688r6' in rejected.stderr",
+    "assert b'\\x1b[1;31merror' in ansi and b'\\x1b[1;31m^' in ansi",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.output.in_place_write"
+# These exercises cover denied staging and destination preflight. The original write
+# sites remain unclassified pending temporary stream-write and rename failures.
+anchors = ["src/driver/rewrite.cppm:292:9 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "unwritable = run(proposal, '-i', 'rewrite-read-only/original.cpp')",
+    "cannot write rewritten source \"rewrite-read-only/original.cpp\"",
+    "assert original.read_bytes() == good and list(readonly.iterdir()) == [original]",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.rewrite.output.destination_write"
+anchors = ["src/driver/rewrite.cppm:297:9 direct-stderr"]
+inapplicable = { lsp = "The standalone rewrite command does not participate in editor compilation.", json = "The standalone rewrite command does not emit a JSON engine trace.", interactive = "The standalone rewrite command does not start the interactive engine browser." }
+
+[[route.verification]]
+commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "failed_write = run(proposal, '-o', destination, 'rewrite-valid.cpp')",
+    "cannot write rewritten source \"{destination}\"",
+    "assert (b'note: while preparing the temporary output' in failed_write.stderr) == staging",
+    "assert not list(scope.glob('.ycxx-rewrite-*'))",
 ]
 surfaces = ["terminal"]
