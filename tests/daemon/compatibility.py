@@ -5923,11 +5923,12 @@ static_assert(Scale<int>::value() == 8);
 
 
 def throwing_return_cleanup_modes(world, gxx):
-    fixture_dir = Path(__file__).resolve().parents[1] / 'own' / 'block-try-catch'
-    source = 'returned-object-cleanup.run.cpp'
-    shutil.copyfile(fixture_dir / source, world.scope / source)
-    header = 'returned-object-cleanup.hpp'
-    shutil.copyfile(fixture_dir / header, world.scope / header)
+    fixtures = Path(__file__).resolve().parents[1] / 'own'
+    fixture_dir = Path('block-try-catch')
+    source = fixture_dir / 'returned-object-cleanup.run.cpp'
+    (world.scope / fixture_dir).mkdir()
+    for path in (source, fixture_dir / 'returned-object-cleanup.hpp', Path('coverage-checks.h')):
+        shutil.copyfile(fixtures / path, world.scope / path)
     definitions = {'spec': [], 'gcc': ['-DTEST_GCC_COMPATIBILITY'], 'clang': ['-DTEST_CLANG_COMPATIBILITY']}
     executable = world.scope / 'returned-object-cleanup'
     # PARITY: #72. Use the system linker where ycxx cannot yet carry a handler LSDA.
@@ -5935,7 +5936,7 @@ def throwing_return_cleanup_modes(world, gxx):
     output = executable.with_suffix('.o') if use_system_linker else executable
     compile_only = ['-c'] if use_system_linker else []
     for mode in (*MODES, 'spec'):
-        args = ['-fcompat=' + mode, *definitions[mode], *compile_only, source, '-o', str(output)]
+        args = ['-fcompat=' + mode, *definitions[mode], *compile_only, str(source), '-o', str(output)]
         for env in (world.cold, world.daemon):
             result = world.cxx(args, world.scope, env, timeout=40)
             assert result == (0, b'', b''), (mode, result)
