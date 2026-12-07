@@ -1,5 +1,13 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
+    "packages/ycxx-policies/include/ycxx/capabilities.hpp:28:23 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/handler.hpp:14:41 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/handler.hpp:15:36 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:18:25 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:19:20 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:48:39 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:52:27 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:53:22 policy-package-constraint",
     "src/lex/diag.cppm:79:3 LexDiag-error",
     "src/pp/unit.cppm:2131:25 catalog-use",
     "src/lex/diag.cppm:124:3 LexDiag-warning",
@@ -3270,6 +3278,61 @@ assertions = [
     '''assert error['range'] == {'start': {'line': line - 1, 'character': column},''',
     '''and any(marker.strip() in row for row in plain_lines(primary)))''',
     '''assert trace.read_until(shows_transfer_error, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "policy.package.deleted_constructor.standalone"
+anchors = [
+    "packages/ycxx-policies/include/ycxx/capabilities.hpp:28:23 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/handler.hpp:14:41 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/handler.hpp:15:36 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:18:25 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:19:20 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:48:39 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:52:27 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:53:22 policy-package-constraint",
+]
+inapplicable = { lsp = "This route uses an independently invoked host compiler consuming the portable package.", json = "The host compiler runs outside the YCXX engine.", interactive = "The host compiler uses its own reporting interface." }
+
+[[route.verification]]
+commit = "a04373138ece6f16b9ded6e2778d704ae5eca2a5"
+regression = "tests/unit/pipeline/policies_package.py"
+assertions = [
+    '''for checks in (True, False):''',
+    '''check_deleted_constructors(compiler, relocated / "include", checks)''',
+    '''subprocess.run([*flags, "-DSHARE_OR_TRANSFER"], check=True, timeout=30)''',
+    '''assert len(errors) == len(cases) == 8, rejected''',
+    '''assert int(error[1]) == line and re.search(r"\bdeleted\b", error[2]), rejected''',
+    '''assert f"{path}:{declared}:" in rejected.stderr[error.end():end], rejected''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.deleted_constructor.native_selection"
+anchors = [
+    "packages/ycxx-policies/include/ycxx/capabilities.hpp:28:23 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/handler.hpp:14:41 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/handler.hpp:15:36 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:18:25 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:19:20 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:48:39 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:52:27 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:53:22 policy-package-constraint",
+]
+
+[[route.verification]]
+commit = "e9c4676a4105f5d2717e1a3c50435eff95cc608b"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_deleted_constructor_reports(env)''',
+    '''for (name, header, signature, expression), error, end in zip(cases, errors, boundaries):''',
+    '''assert f'{declared}:{declared_line}:{declared_column}: note: {note}' in diagnostic, diagnostic''',
+    '''assert env.cxx([*flags[:-1], '-DSHARE_OR_TRANSFER', unit.name], scope, env.daemon) == (0, b'', b'')''',
+    '''assert origin['errors'] == final['diagnostics'] == report.decode(), (origin, final)''',
+    '''and note_location in colored_trace_text(pane, 36)''',
+    '''assert error['range'] == {'start': {'line': start_line, 'character': start_column},''',
+    '''assert related['message'] == note and related['location']['uri'] == declared.as_uri(), related''',
 ]
 surfaces = ["terminal", "json", "lsp", "interactive"]
 
