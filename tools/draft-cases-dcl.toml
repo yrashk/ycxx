@@ -212,7 +212,6 @@ task<void> g3(int a, ...) {     // error: variable parameter list not allowed
 fingerprint = "9ee9efe8c639c46b"
 kind = "run"
 reason = "Declare the nothrow allocation overload, check the two yielded values, and observe the empty generator if frame allocation is attempted and fails."
-xfail = "missing coroutine frame builtins and co_yield syntax prevent building the generator (#318)"
 stdout = "1\n2\n"
 prepend = '''
 #include <cstdlib>
@@ -321,6 +320,17 @@ errors = [4, 6, 9, 13]
 fingerprint = "03e28b73926fdf84"
 reason = "The second block illustrates an implementation and assumes a nonstandard initializer_list constructor."
 blocks = [1]
+
+["dcl.init.ref-5"]
+fingerprint = "226be1b917b0567a"
+reason = "Give the independent constant-expression and array-reference snippets their own scopes. GCC diagnoses the mutation inside the function, while Clang and ycxx diagnose the required initializer."
+replace = [
+    { from = "constexpr int f() {", to = "namespace modifying_const {\nconstexpr int f() {" },
+    { from = "// undefined behavior", to = "//! error[gcc]: modification of a const object in a constant expression" },
+    { from = "//! error: not a constant expression", to = "//! error[clang] //! error[ycxx]: not a constant expression" },
+    { from = "typedef int *AP[3];", to = "}\n\nnamespace array_reference {\ntypedef int *AP[3];" },
+]
+append = "}\n"
 
 ["dcl.enum-3"]
 fingerprint = "7e113ce01af55a41"

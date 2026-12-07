@@ -131,7 +131,7 @@ def main():
         reject('-c', 'main.cpp', 'chain.a', error='archive inputs require an executable link')
         reject('main.cpp', 'chain.a', '--dynamic-linker=/some/loader', error='archive inputs cannot be combined')
         reject('main.cpp', 'chain.a', 'provider.so', error='archive inputs cannot be combined')
-        reject('main.cpp', 'absent.a', error="cannot read 'absent.a'")
+        reject('main.cpp', 'absent.a', error="cannot read archive 'absent.a'")
 
         # Two members can have the same name. Selection follows physical order even if the
         # index presents the later member first, and includes all definitions of a member.
@@ -154,7 +154,8 @@ def main():
         link('main.cpp', 'duplicate.a', result=13)
         source('duplicate-main.cpp', 'extern "C" int head(); extern "C" int extra();'
                ' int main() { return head() + extra(); }')
-        reject('duplicate-main.cpp', 'duplicate.a', error="duplicate.a(same.o): duplicate symbol 'head'")
+        reject('duplicate-main.cpp', 'duplicate.a',
+               error="duplicate symbol 'head' in duplicate.a(same.o) (input #2) and duplicate.a(same.o) (input #3)")
 
         source('weak-use.cpp', 'extern "C" int head(); int main(int n, char**) {'
                ' if (n == 999) return head(); return 17; }', 'weak-use.o')

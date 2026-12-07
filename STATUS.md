@@ -3,6 +3,21 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Expansion statements (#325, 2026-12-07)
+
+- `template for` enumerates expression lists and parameter packs. It also destructures arrays
+  and records with public data members. Each element gets a fresh block, and a destructuring
+  initializer is evaluated once, including when the expansion has no elements.
+- The parser checks the body pattern before replay and discards unselected `if constexpr`
+  arms during replay. The expansion's `continue` advances to the next body and its `break`
+  exits the expansion. Tests cover temporary bindings, empty ranges, and returning from an arm.
+- In `spec` and `gcc` modes, supported class ranges use member or ADL `begin` and `end` to
+  determine the iteration count in constant evaluation. Each instance computes its iterator and
+  binds its own element. `clang` mode diagnoses iterating expansions as unsupported.
+- Tuple-like decomposition remains tracked in #325. Using a local `constexpr std::array` in the
+  pinned iterator example depends on #1906. Entities that require distinct identities in each
+  instance remain tracked in #80.
+
 ## Experimental OpenMP on x86-64 Linux (#2722, #2739, 2026-12-06)
 
 - `-fopenmp=experimental` enables a combined `parallel for` with static scheduling and an
@@ -10,6 +25,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   `num_threads` literal. Both forms use native outlined workers and POSIX thread teams.
 - `schedule(static, chunk)` on the combined loop assigns contiguous chunks cyclically. The
   chunk is a positive decimal `int` literal. [#2746](https://github.com/yrashk/ycxx/issues/2746)
+- Standalone and combined loops accept invariant `int` upper bounds with addition, subtraction,
+  and parentheses, such as `n - 1`. [#2804](https://github.com/yrashk/ycxx/issues/2804)
 - `<omp.h>` provides team and region inquiries, plus task-local control of the requested team
   size and active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and
   `OMP_MAX_ACTIVE_LEVELS`. It restores the caller's state after nested entry through a
@@ -17,12 +34,26 @@ What is true of the code today. Work in progress and its owners are tracked in
 - The runtime enforces `OMP_THREAD_LIMIT` across concurrently active teams in each contention
   group. `OMP_DYNAMIC` and `omp_set_dynamic` control the task-local cap based on online processors.
   [#2747](https://github.com/yrashk/ycxx/issues/2747)
+- `omp_get_wtime` and `omp_get_wtick` report elapsed seconds and resolution from the hosted
+  monotonic clock. [#2806](https://github.com/yrashk/ycxx/issues/2806)
 - `#pragma omp barrier` synchronizes the current team, including when encountered by a helper
   called from the parallel region. [#2748](https://github.com/yrashk/ycxx/issues/2748)
-- Standalone `parallel` accepts named automatic variables in `shared` and unqualified `int`
-  variables in `private`. Each implicit task gets its own private storage. [#2753](https://github.com/yrashk/ycxx/issues/2753)
+- `#pragma omp atomic compare` supports signed `int` extrema and equality updates with a
+  literal replacement. Specify the failure memory order with `fail(...)`.
+  [#2817](https://github.com/yrashk/ycxx/issues/2817) · [#2823](https://github.com/yrashk/ycxx/issues/2823)
+- `#pragma omp masked` selects the current team's primary thread or a rank named by a signed
+  decimal `filter` value, with no entry or exit barrier. [#2797](https://github.com/yrashk/ycxx/issues/2797)
+- Standalone `parallel` accepts named automatic variables in `shared`. Standalone `parallel`
+  and `for`, and combined `parallel for`, accept unqualified automatic `int`, `float`, and
+  `double` objects in `private`. Each implicit task gets its own private storage.
+  [#2753](https://github.com/yrashk/ycxx/issues/2753) · [#2798](https://github.com/yrashk/ycxx/issues/2798)
 - The canonical combined loop can omit the reduction and schedule clauses. The default schedule
   partitions the range into contiguous chunks. [#2752](https://github.com/yrashk/ycxx/issues/2752)
+- `lastprivate(i)` on standalone `for` copies the final sequential value to a predeclared
+  shared `int` induction variable. [#2812](https://github.com/yrashk/ycxx/issues/2812)
+- Standalone `for` accepts an addition reduction on `int` objects and references. It combines
+  partial results at the implicit barrier and updates the original objects according to sharing.
+  [#2803](https://github.com/yrashk/ycxx/issues/2803) · [#2808](https://github.com/yrashk/ycxx/issues/2808)
 - Standalone `parallel` also accepts expression, iteration and selection statements as its
   associated body. [#2755](https://github.com/yrashk/ycxx/issues/2755)
 - Outlined regions can call supported ordinary free functions whose declarations omit
@@ -46,8 +77,7 @@ What is true of the code today. Work in progress and its owners are tracked in
 - In a template definition a coroutine whose return type, object type or parameter types are
   dependent keeps `co_await`, `co_yield` and `co_return` as dependent nodes; each instantiation
   is analysed as a coroutine of its own ([temp.res], D1.10 of the plan).
-- Not yet: a function parameter pack among a coroutine's parameters (#2685), and a promise's
-  own `operator new` (#293), which libycxx's `std::generator` needs.
+- Not yet: a function parameter pack among a coroutine's parameters (#2685).
 
 ## Coroutines compile (#318, slice 4, 2026-12-05)
 
@@ -64,7 +94,12 @@ What is true of the code today. Work in progress and its owners are tracked in
 - Frames interoperate with GCC's and Clang's: `own/coroutines/interop.run.cpp` resumes ycxx
   frames from Clang code and back through a chain of 200,000 mixed links.
 - Not yet: exceptions in a coroutine terminate, and its locals get no unwind cleanup (slice 6,
-  after #2608); a promise's own `operator new` (#293, `promise-allocation.run.cpp` XFAIL).
+  after #2608).
+- A promise's own `operator new` and `operator delete` allocate and release the frame
+  ([dcl.fct.def.coroutine]/9-12, #293, `promise-allocation.run.cpp`). With
+  `get_return_object_on_allocation_failure`, the allocation must be non-throwing (globally the
+  `std::nothrow_t` form), and a null frame returns that function's result from the ramp (/10,
+  `allocation-failure.run.cpp`, `allocation-failure.reject.cpp`).
 
 ## Coroutine definitions: the front end (#318, slice 2, 2026-12-05)
 
@@ -1465,8 +1500,9 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   arm64 macOS with or without runtime guards.
   [Variant conformance](tests/unit/pipeline/policies_variants.py)
   The standalone C++20 package also provides move-only issuer-scoped capability tokens with
-  rights constraints and runtime scope checks. On Linux x86-64, a checked YCXX object and a
-  hosted GCC or Clang object exchange the token by value in either direction.
+  rights constraints and runtime scope checks. YCXX shows the supplied rights masks next to a
+  failed constraint on a token or a consuming call (#2830). On Linux x86-64, a checked YCXX
+  object and a hosted GCC or Clang object exchange the token by value in either direction.
   [ABI support #661](https://github.com/yrashk/ycxx/issues/661) · [Dependent type friends #689](https://github.com/yrashk/ycxx/issues/689)
   Finite effect bounds from `<ycxx/effects.hpp>` check every direct callee of an annotated
   function, including calls in default arguments and recursive calls. Typed declarations
@@ -1651,8 +1687,15 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   through arrays and unions, are all such classes, up to two eightbytes: an empty class with
   empty bases, several empty bases, or two subobjects of one empty base (NO_CLASS, as with GCC
   16 and Clang 23). Past two eightbytes it is MEMORY, as with Clang; `-fcompat=gcc` keeps it
-  NO_CLASS, as GCC does (docs/compatibility.toml, `empty-class-argument-transport`). A class
-  whose only content is a nonzero unnamed bit-field stays rejected. An empty base next to data
+  NO_CLASS, as GCC does (docs/compatibility.toml, `empty-class-argument-transport`). Calls
+  through pointers and variadic functions transport these classes the same way, as fixed
+  parameters, results and arguments an ellipsis matches; a variadic signature or ellipsis
+  argument takes one of at most 16 bytes only, as GCC's variadic callees disagree with its
+  callers past that. On AArch64 Linux such a class of at most 16 bytes passes through an
+  ellipsis in a register or stack slot of its own, as a named one does, as with Clang; other
+  class arguments through an ellipsis stay rejected there and on arm64 Darwin
+  ([#196](https://github.com/yrashk/ycxx/issues/196)). `va_arg` of a class type stays
+  unsupported (#196). A class whose only content is a nonzero unnamed bit-field stays rejected. An empty base next to data
   members adds nothing to the record's eightbytes.
   An empty class not trivial for calls passes by address and returns through the hidden
   pointer, as any such class does. `tests/own/abi/empty-*.run.cpp` check both directions
@@ -1666,6 +1709,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   accepts the supported x86-64 `ET_REL` subset emitted by ycxx. The native ELF linker consumes
   the same in-memory objects, resolves absolute and PC-relative relocations, and writes a static
   `ET_EXEC` image with load segments and a non-executable stack.
+  Duplicate strong definitions identify both input objects or archive members (#2926).
 - A hosted peer's exception can unwind through cleanup-free ycxx functions on x86-64 Linux.
   The compiler certifies ordinary strong definitions with fixed scalar parameters using all
   resolved declarations and the typed body. The proof visits selected default member initializers
@@ -2567,8 +2611,21 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   [over.match.ref] selects binds the reference to its reference-compatible result: to an lvalue
   first (/5.1.2), else, for an rvalue or const lvalue reference, to an xvalue or materialized
   prvalue (/5.3.2), with no copy of an lvalue or xvalue result. Arguments rank the same binding as a
-  user-defined conversion (`Sema::bind_through_conversion`, #2352). Tests:
+  user-defined conversion (`Sema::bind_through_conversion`, #2352). The second standard
+  conversion breaks a tie when two sequences select the same conversion function or template
+  specialization ([over.ics.rank]/3.3, #2714). It records qualifications, the distance to a base
+  subobject, and the rank of a promotion or conversion. The tests live in
   `tests/own/reference-binding/conversion-function-*`.
+  Direct-initialization and casts consider the explicit candidates allowed by [over.match.ref].
+  The fallback binding uses the chosen conversion function's result with its original type and
+  value category ([dcl.init.ref]/5.4.1, #2694). Simple class value-initialization retains
+  top-level cv-qualifiers in a functional cast (#2838).
+  An overload taking an rvalue reference is nonviable when the selected fallback conversion
+  yields a related lvalue, including a result from a conversion function template (#2841).
+  A related result that drops qualifiers makes the overload nonviable in `spec` and `gcc` modes.
+  In `clang` mode the selected call diagnoses the rejected binding (#2957).
+  References bind directly through same-bound array and pointer qualification, preserving
+  the array storage and the lifetime of a materialized array prvalue (#2935).
 - **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
   `constructor_ics` ranks the converting constructors of an ordinary class without constructor
   templates. For a class template specialization, or a class with constructor templates, a
@@ -3305,8 +3362,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   ([class.copy.ctor]/10, [class.copy.assign]/7). An enclosing class that does not write its own
   copy loses its implicit one with the anonymous union's, and one that writes it copies the
   active member itself. This holds in named unions too.
-- Not yet: pointers to variant members (`&S::x`), anonymous unions at namespace and block scope,
-  and anonymous structs (#1755); a default member initializer on a nontrivial variant of an
+- Block-scope and namespace-scope anonymous unions bind their variant names to members of one
+  unnamed object. In a namespace with external linkage the declaration uses `static`. GCC mode
+  requires `static` in unnamed namespaces too ([class.union.anon]/1–2, #1755).
+- Pointers to variant members (`&S::x`) and anonymous structs are tracked in #1755. A default
+  member initializer on a nontrivial variant of an
   anonymous union (#203 item 1); and changing the active member in constant evaluation (#25). `std::construct_at` on a
   variant member in constant evaluation is #321.
 - Tests: `tests/own/unions/anonymous-*` (a Clang peer checks the shared layout),
@@ -4397,9 +4457,14 @@ session's.*
   So `std::pair`'s constrained user-provided assignment operators make it not trivially copyable.
   Under `-fcompat=clang`, a kind with no satisfied declaration is nontrivial, as Clang 23 has it
   (docs/compatibility.toml, `trivially-copyable-unsatisfied-kind`, #2077).
+  A volatile class member whose class writes no copy or move operation, constructor template or
+  assignment template has no implicit operation to select, so the enclosing class's copy and move
+  are ineligible: not trivially copyable and passed by address, as with Clang. Under
+  `-fcompat=gcc` the member counts as if it were not volatile, as GCC 16 has it
+  (docs/compatibility.toml, `volatile-member-call-abi`, #641).
   A selection the facts do not settle stays unknown: a copy taking a non-const
-  reference, a volatile member, a subobject whose class has several eligible declarations of one
-  kind, a union variant member whose operations are not all trivial (#203), and unions needing
+  reference, a volatile member whose class writes a copy or move operation, a subobject whose
+  class has several eligible declarations of one kind, a union variant member whose operations are not all trivial (#203), and unions needing
   default-constructor selection ([class.prop], [special], #218, #2077).
 - A direct `__is_trivially_copyable(T)` produces a `bool` constant for supported concrete
   operands. It peels all array extents, including an unknown outer bound. It accepts existing
@@ -4654,6 +4719,15 @@ gives those bytes the value zero and reads every source byte, as GCC 16 does
 (docs/compatibility.toml, `bit-cast-x87-padding`). IR node flags are 32 bits wide, with a
 compile-time check that every `ir::Flag` fits. The remaining constant-evaluation layouts stay in
 #330. The pinned x87 template branch parses when discarded.
+
+## Vector conversion builtin (#2785)
+
+`__builtin_convertvector(e, T)` parses an expression and a type-id. A use whose operand and
+destination types both depend on a template parameter is checked at instantiation, so libycxx's
+`<simd>` parses its vector-chunk branches, which stay discarded. ycxx has no GNU vector types
+(#2800), so a known operand or destination type is an error, in a template's definition as Clang
+does, or at instantiation as GCC does under `-fcompat=gcc` (docs/compatibility.toml,
+`convertvector-template-definition`). `__has_builtin` answers 0.
 
 ## String length builtin (#531)
 
@@ -5382,8 +5456,9 @@ share its name but are not found by lookup ([class.ctor]/1). They no longer hide
   `<wchar.h>`, `<strings.h>` and `bits/pthreadtypes.h` write them. The item splitter and parser
   use the declaration after the marker for lookup, scope and C linkage. The source token remains
   in the item and its identity (`Item::declaration_begin`).
-- A marker within a declaration or expression is diagnosed. Its expression-operand form is not
-  supported yet (#1913).
+- A leading `__extension__` before a cast-expression preserves its type and value category in
+  every compatibility mode. glibc's `assert` uses it before `__PRETTY_FUNCTION__`.
+  [#1913](https://github.com/yrashk/ycxx/issues/1913)
 - The lexer reads the GNU alternate spellings `__inline`, `__inline__`, `__const`, `__const__`,
   `__volatile`, `__volatile__`, `__signed`, `__signed__`, `__asm` and `__asm__` as the keywords
   they name (`lex::keyword`). See `docs/EXTENSIONS.md`.
@@ -5626,6 +5701,10 @@ epochs. Each generated path is a separate input, so unchanged sibling bytes cut
 off compiler work. Ordinary include probes continue to use the daemon file table,
 including missing candidates. The existing trace carries the native query tree,
 and reports external tool execution between workspace query attempts.
+
+Native linker failures use the individual shared diagnostic reports in the project terminal and
+watch request pane. A reused failure carries those reports on its `WorkspaceBuild` event
+(#2890, #2900).
 
 `ycxx build --watch` uses the compiler watch loop and live trace browser
 (#1263). The daemon watches native compiler inputs and reobserves the project
@@ -6005,6 +6084,8 @@ request it serves.
   marked, with its message, and every cell above names it (`error below:`, JSON `error_at`).
   Preprocessing, front-end and back-end diagnostics include the source file, line and byte column
   where available (#404). The trace keeps error-severity messages only, so a `#warning` is no error.
+  Standalone `-E` failures appear as one selectable `Preprocess` event per failed input, including
+  missing primary inputs and warnings promoted to errors (#2885).
 - Values shown: L1 (`FunctionIr`), L2 (`Lower`), and assembly (`Codegen`, `Optimized`) from
   `aarch64::disassemble`, which decodes with the encoder's own form table.
 - `--trace-engine=json`: JSON Lines on stderr (events with values and errors, the diagnostics and
@@ -7740,8 +7821,13 @@ for calls and for selection against a static function-pointer target.
   the placement argument values the allocation function received, each evaluated once; storage
   reuse releases nothing (#1135, `tests/own/placement-new/release.run.cpp`, and `placed` in
   `unit.linux_local_unwind`). Such a release with a class-type placement argument is not
-  supported yet (#2558). Class-specific placement functions and class-type placement arguments
-  for arrays are diagnosed as not supported yet (#293).
+  supported yet (#2558). Class-type placement arguments for arrays are diagnosed as not supported
+  yet (#293).
+- A single object's global placement cleanup can name a function template specialization.
+  Sema fills defaults, checks associated constraints, and demands the selected specialization
+  for lowering. Spec mode requires one match with identical parameter types after the first
+  ([expr.new]/30-31, #2987). GCC and Clang modes follow the observed deductions and selection
+  recorded in `docs/compatibility.toml`.
 - A scalar new-initializer may throw: a frame with landing pads releases the storage first, and
   elsewhere, as on arm64 Darwin until #1930, the frame has no unwind information and the
   exception terminates the program there (#1135). Constant evaluation of allocation remains in
@@ -7764,9 +7850,31 @@ for calls and for selection against a static function-pointer target.
   ill-formed in C++26 and diagnosed. On Linux, a constructor that throws releases the storage
   first ([expr.new]/28, #1135). On arm64 Darwin the frame gets no unwind information yet, so the
   exception terminates the program ([#1930](https://github.com/yrashk/ycxx/issues/1930)). Polymorphic deletion through a virtual
-  destructor ([#931](https://github.com/yrashk/ycxx/issues/931)), class-specific allocation
-  functions, over-aligned classes, class arrays and a braced argument inside parentheses are
-  diagnosed as not supported yet (#293).
+  destructor ([#931](https://github.com/yrashk/ycxx/issues/931)), over-aligned classes, class
+  arrays and a braced argument inside parentheses are diagnosed as not supported yet (#293).
+- Class-specific allocation and deallocation functions ([class.free], #293) are implicitly
+  static members, templates and constrained ones included. Without a leading `::`, a
+  single-object `new` or `delete` of class type uses the class's own, declared in it or a base,
+  before the global ones ([expr.new]/12, [expr.delete]/9):
+  - `new` passes the size and then the new-placement's arguments;
+  - a throwing initializer releases the storage through the class's matching deallocation
+    function ([expr.new]/28–31). A placement allocation whose match is a usual deallocator is
+    ill-formed. For a deleted usual cleanup function, `gcc` mode permits the new-expression
+    and omits the cleanup call. `spec` and `clang` diagnose the deleted selection (#2719).
+  - `delete` selects the class's usual deallocation function, the one without a `size_t`
+    when there are both ([expr.delete]/10). Selecting a deleted deallocator is ill-formed.
+  - an unqualified `operator new(n)` or `operator delete(p)` in a member function finds the
+    class's own by unqualified lookup ([basic.lookup.unqual]);
+  - `Base::operator new(n)` and `Base::operator delete(p)` use qualified lookup, including the
+    explicit `new[]` and `delete[]` names (#2719).
+  - a virtual destructor's deleting entry calls the usual deallocation function its class's
+    scope declares ([class.dtor]/16), which sema records on the destructor's body
+    (`ast::Destructor::deallocation`).
+  The symbols match Itanium's (`_ZN1SnwEm`). A destroying `operator delete` and the
+  `std::align_val_t` forms are diagnosed as not supported yet (#293, #303).
+  Tests cover `tests/own/class-allocation/member-*.cpp`, `qualified-calls.run.cpp`,
+  `deleting-destructor.run.cpp` (a Clang peer deletes through the virtual destructor),
+  `unqualified-call.run.cpp`.
   `tests/own/class-allocation/` runs on Darwin, and `unit.linux_class_new` runs the same
   sources on Linux x86-64 with a host-built replacement allocator.
 - Syntax checking supports one-dimensional `new T[n]` and `delete[] p` for integral and ordinary

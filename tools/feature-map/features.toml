@@ -2768,6 +2768,8 @@ coverage_tests = [
   'own/coroutines/co-yield.run.cpp',
   'own/coroutines/aggregate-promise.reject.cpp',
   'own/coroutines/allocation.run.cpp',
+  'own/coroutines/allocation-failure.reject.cpp',
+  'own/coroutines/allocation-failure.run.cpp',
   'own/coroutines/builtin-arguments.reject.cpp',
   'own/coroutines/events.run.cpp',
   'own/coroutines/example.run.cpp',
@@ -3148,18 +3150,23 @@ clauses = ['stmt.expand']
 std = 'C++26'
 ftm = '__cpp_expansion_statements'
 detect = '\btemplate\s+for\b'
-status = 'missing'
+status = 'partial'
 probe = '''
-int main() { int s = 0; template for (auto x : {1, 2, 3}) s += x; return s - 6; }
+int main() { int s = 0; template for (auto x : {1, 2, 3}) { s += x; } return s - 6; }
 '''
-issues = [325, 80]
+issues = [325, 80, 1906]
 coverage_tests = [
   'own/expansion-statements/enumerating.run.cpp',
+  'own/expansion-statements/enumerating-array-pack.accept.cpp',
   'own/expansion-statements/iterating.run.cpp',
+  'own/expansion-statements/iterating-adl-sentinel.run.cpp',
+  'own/expansion-statements/iterating-runtime-distance.reject.cpp',
   'own/expansion-statements/destructuring.run.cpp',
+  'own/expansion-statements/destructuring-temporaries.run.cpp',
   'own/expansion-statements/isolated-bodies.run.cpp',
+  'own/expansion-statements/nondependent-discarded-arm.reject.cpp',
 ]
-note = 'Separate cases exercise enumerating, iterating and destructuring expansion statements, plus distinct static locals in the expanded bodies.'
+note = 'Enumerates lists and packs, destructures arrays and record members, and iterates supported constant-distance class ranges in spec and GCC modes. The pinned local constexpr array, tuple-like decomposition, and instance-specific local entities remain open.'
 
 # --- Contracts -------------------------------------------------------------------------------------------------
 

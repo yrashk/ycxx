@@ -61,6 +61,8 @@ export struct TypeLayout {
   bool sysv_stack_record = false;  // by-value MEMORY argument and hidden-pointer result
   bool sysv_x87_record = false;    // X87 then X87UP: by-value MEMORY argument and a result in ST0
   bool sysv_empty_record = false;  // a call-trivial empty record classified as NO_CLASS
+  // Linux: a call-trivial record whose bases and members, through arrays, are all such records
+  bool no_data_record = false;
   bool copy_abi_unknown = false;  // records whose defaulted copy has unresolved triviality
   bool calls_abi_uncertain = false;  // records whose non-triviality for calls is not established
   bool layout_uncertain = false;     // records whose source layout directives are not applied
@@ -97,12 +99,10 @@ concept layout_source = requires(const L& l, QualType t, PathStep s, ConstId c) 
 // The Itanium runtime for certified Linux throws, keyed by normalized exception object type.
 // A record payload is represented by the address of its staged object in L1.
 export struct ThrowRuntime {
-  QualType int_type;
   EntityId allocate;
   EntityId throw_;
-  EntityId int_type_info;
   EntityId free = EntityId::none;  // `__cxa_free_exception`
-  std::map<QualType, EntityId> class_type_info{};
+  std::map<QualType, EntityId> type_info{};
   // The complete-object destructor of each class built in place that has a nontrivial one.
   std::map<QualType, EntityId> class_destructor{};
 };
@@ -114,9 +114,8 @@ export struct CatchAllRuntime {
   // `void __cxa_rethrow()` (Itanium C++ ABI §2.5.4), for `throw;` in a function with landing
   // pads (`LowerConfig::unwind_cleanups`); none for a hosted handler.
   EntityId rethrow = EntityId::none;
-  // The `type_info` of each class a handler names, keyed by the unqualified class type
-  // (Itanium C++ ABI §2.9.5); a class missing here cannot be caught yet.
-  std::map<QualType, EntityId> class_type_info{};
+  // The `type_info` of each supported handler type, keyed by the unqualified object type.
+  std::map<QualType, EntityId> type_info{};
   // `void std::terminate() noexcept` for the frame's terminate pads ([except.terminate]).
   EntityId terminate = EntityId::none;
   EntityId object = EntityId::none;  // `__cxa_get_exception_ptr`, for copy-initialized class parameters
@@ -1057,7 +1056,7 @@ class Lowering {
     const Node& nd = f_.node(n);
     auto imms = f_.imms_of(n);
     const bool ind = nd.op == Op::call_ind || nd.op == Op::invoke_ind;
-    const bool fixed_direct = !ind && !(nd.flags & bit(Flag::variadic));
+    const bool variadic = nd.flags & bit(Flag::variadic);
     std::vector<ValueId> ops{in(n, 0)};
     auto l1ops = f_.operands_of(n);
     if (ind) ops.push_back(in(n, 1));
@@ -1069,6 +1068,7 @@ class Lowering {
       if (in_words(b_.peek().type(map_[raw(l1ops[i])]))) place_amd64 |= config_.sysv_amd64;
     // L1's last arguments, which the callee's ellipsis matches.
     const std::size_t named = l1ops.size() - std::size_t(imms[ind ? 0 : 1]);
+    std::size_t omitted_ellipsis = 0;     // arguments the ellipsis matches that L2 omits
     std::uint32_t indirect = 0;           // L2's: 1 + the index of the indirect result's address
     std::optional<ValueId> result_dst;    // a class result in registers: where it goes
     ClassPieces result_pieces;
@@ -1098,8 +1098,17 @@ class Lowering {
         if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
         if (!config_.sysv_amd64 && object.contains_explicit_alignment)
           return fail("AAPCS64: explicitly aligned classes by value are not supported yet");
+        // AAPCS64 places an argument the ellipsis matches as a named one, a class that holds no
+        // data in general registers, as Clang does (#641). Other classes and Apple's stack
+        // slots remain (#196); System V AMD64's are checked before lowering.
+        if (class_arg && i >= named && !config_.sysv_amd64 &&
+            !(config_.passes_empty_records && object.no_data_record && object.size <= 16))
+          return fail("a class argument through an ellipsis is not supported yet");
         // L1 already has an object for the argument or result. Omit only its transport.
-        if (omits_class_transport(object, class_result, fixed_direct)) continue;
+        if (omits_class_transport(object, class_result, variadic)) {
+          omitted_ellipsis += i >= named;
+          continue;
+        }
       }
       if (class_result) {
         result_pieces = class_pieces(c);
@@ -1177,7 +1186,7 @@ class Lowering {
     std::vector<std::uint64_t> im;
     if (!ind) im.push_back(imms[0]);
     im.push_back(sext);
-    im.push_back(imms[ind ? 0 : 1]);  // the arguments the ellipsis matches
+    im.push_back(imms[ind ? 0 : 1] - omitted_ellipsis);  // the L2 arguments the ellipsis matches
     im.push_back(indirect);
     Flags flags = nd.flags & bit(Flag::variadic);
     NodeId c = b_.emit(ind ? Op2::call_ind : Op2::call, res, ops, im, flags, {}, o);
@@ -1272,15 +1281,15 @@ class Lowering {
     chain_of_.emplace(raw(target), action);
     return action;
   }
-  // The type filter of an `eh.match`: its class's `type_info`, or catch (...)'s null entry, as the
+  // The type filter of an `eh.match`: its `type_info`, or catch (...)'s null entry, as the
   // 1-based index of its entry in the function's type table (Itanium C++ ABI §2.5.3).
   std::expected<std::int32_t, LowerError> handler_filter(NodeId n) {
     EntityId type_info = EntityId::none;
     if (!(f_.node(n).flags & bit(Flag::catch_all))) {
       if (!config_.catch_all) return fail("a handler without the handler runtime");
-      const auto& known = config_.catch_all->class_type_info;
+      const auto& known = config_.catch_all->type_info;
       const auto found = known.find(QualType(std::uint32_t(f_.imms_of(n)[0])));
-      if (found == known.end()) return fail("a handler of a class whose type information the unit cannot name");
+      if (found == known.end()) return fail("a handler whose type information the unit cannot name");
       type_info = found->second;
     }
     auto entry = std::ranges::find(type_table_, type_info);
@@ -1973,22 +1982,22 @@ class Lowering {
         const auto& abi = *config_.throw_runtime;
         const auto type = QualType(std::uint32_t(imms[0]));
         const bool in_place = nd.flags & bit(Flag::in_place);
-        const bool scalar = !in_place && type == abi.int_type;
+        const TypeLayout object = layout(type);
+        const bool scalar = object.kind == TypeKind::integer || object.kind == TypeKind::pointer;
+        const auto info = abi.type_info.find(type);
+        if (info == abi.type_info.end())
+          return fail(object.kind == TypeKind::record ? "`throw` of this class exception object is not supported yet"
+                                                      : "`throw` is not in the α subset");
         const ValueId operand = in(n, 1);
-        if (b_.peek().type(operand) != (scalar ? T::i32 : T::ptr))
+        const T operand_type = object.kind == TypeKind::integer ? T::i32 : T::ptr;
+        if (b_.peek().type(operand) != operand_type || (scalar && in_place))
           return fail("`throw` is not in the α subset");
 
-        EntityId rtti = abi.int_type_info;
         TypeLayout record;
         if (!scalar) {
-          // Other scalars, pointers included, have no type information here yet.
-          if (layout(type).kind != TypeKind::record) return fail("`throw` is not in the α subset");
-          const auto found = abi.class_type_info.find(type);
           const auto layout_of = exception_layout(type);
-          if (found == abi.class_type_info.end() || !layout_of)
-            return fail("`throw` of this class exception object is not supported yet");
+          if (!layout_of) return fail("`throw` of this class exception object is not supported yet");
           record = *layout_of;
-          rtti = found->second;
         }
         const auto o = origin();
         const T state_result[] = {T::state};
@@ -2005,7 +2014,7 @@ class Lowering {
           // The L1 operand has already been evaluated. Its call, if any, can unwind without
           // leaving an allocated exception object behind (Itanium EH ABI §2.4).
           const T allocation_results[] = {T::state, T::ptr};
-          const auto size = scalar ? l2::bytes(T::i32) : record.size;
+          const auto size = scalar ? object.size : record.size;
           const ValueId allocation_args[] = {state, constant(T::i64, size)};
           const std::uint64_t allocation_call[] = {raw(abi.allocate), 0, 0, 0};
           const NodeId allocation = b_.emit(Op2::call, allocation_results, allocation_args, allocation_call, 0, {}, o);
@@ -2019,7 +2028,7 @@ class Lowering {
             state = copy_bytes(state, payload, operand, record, imms[0]);
           }
         }
-        const ValueId type_info = emit1(Op2::symbol, T::ptr, {}, {raw(rtti)});
+        const ValueId type_info = emit1(Op2::symbol, T::ptr, {}, {raw(info->second)});
         const ValueId throw_args[] = {state, payload, type_info, destroy};
         const std::uint64_t throw_call[] = {raw(abi.throw_), 0, 0, 0};
         const NodeId thrown = b_.emit(Op2::call, state_result, throw_args, throw_call, 0, {}, o);
@@ -2185,9 +2194,10 @@ class Lowering {
             (!l.empty && !l.sysv_empty_record && (l.sysv_stack_record || l.size > 16)));
   }
   // Apple's Darwin convention omits empty call-trivial arguments (#116). GCC transports the
-  // one-byte empty argument. System V omits a NO_CLASS record in fixed direct calls (#641).
-  bool omits_class_transport(const TypeLayout& l, bool result, bool fixed_direct = true) const {
-    if (config_.sysv_amd64) return fixed_direct && l.sysv_empty_record;
+  // one-byte empty argument. System V omits a NO_CLASS record in every call, through a pointer or
+  // an ellipsis too; GCC and Clang agree on a variadic one only up to 16 bytes (#641).
+  bool omits_class_transport(const TypeLayout& l, bool result, bool variadic = false) const {
+    if (config_.sysv_amd64) return l.sysv_empty_record && (!variadic || l.size <= 16);
     return l.kind == TypeKind::record && l.trivial_calls && l.empty &&
            (result || !config_.passes_empty_argument || (l.size != 1 && !config_.passes_empty_records));
   }

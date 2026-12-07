@@ -53,6 +53,19 @@ struct ArgShape {
   std::vector<ArgShape> elements{};
 };
 
+// Evidence from the deduction that was actually attempted. A caller can keep it if no
+// candidate is selected. A failed trial inside a successful deduction is never reported.
+struct CallDeductionFailure {
+  enum class Kind { other, too_few, too_many, argument, conflicting_types };
+  struct TypeConflict {
+    QualType earlier;
+    QualType current;
+  };
+  Kind kind = Kind::other;
+  std::size_t index = 0;  // argument index, or the arity threshold
+  std::optional<TypeConflict> conflict = std::nullopt;
+};
+
 // How far a deduced A may differ from A at the top of a P/A pair ([temp.deduct.call]/4): with
 // `more_cv` it may be more cv-qualified (P was a reference, /4.1); with `qualification` A may be
 // a pointer that converts to the deduced A by a qualification conversion (/4.2).
@@ -1663,6 +1676,8 @@ private:
     // deductions together until ordinary deductions are combined ([temp.deduct.type]/2).
     std::map<u16, ArrayBound> array_bounds;
     bool checking_partial_declaration = false;
+    bool record_type_conflicts = false;
+    std::optional<CallDeductionFailure::TypeConflict> type_conflict;
 
     explicit Deductions(std::size_t size) : arguments(size) {}
     explicit Deductions(std::vector<std::optional<TemplateArg>> values) : arguments(std::move(values)) {}
@@ -1855,7 +1870,13 @@ private:
         if (*binding == synthetic) binding.reset();
       }
     }
-    return bind(out.arguments, parameter.index, argument);
+    if (bind(out.arguments, parameter.index, argument)) return true;
+    if (out.record_type_conflicts && parameter.index < out.arguments.size()) {
+      const auto& earlier = out.arguments[parameter.index];
+      if (earlier && earlier->kind == TemplateArgKind::type && argument.kind == TemplateArgKind::type)
+        out.type_conflict = {earlier->type, argument.type};
+    }
+    return false;
   }
 
   // Fixed and placeholder parameter types still use the existing value deduction. A dependent
@@ -1962,7 +1983,8 @@ private:
   // ([temp.deduct.type]/9). A pack whose leading elements were specified explicitly is extended
   // past them: as many leading arguments are theirs ([temp.arg.explicit]/9).
   bool deduce_expansion(const TemplateArg& pattern, std::span<const TemplateArg> a, u16 depth,
-                        Deductions& out, Allowance allow = {}) {
+                        Deductions& out, Allowance allow = {},
+                        std::optional<std::size_t>* failed_element = nullptr) {
     std::vector<u16> packs;
     for (auto [d, i] : own_packs(pattern))
       if (d == depth && i < out.arguments.size() && is_pack_ref(pattern, depth, i) && !std::ranges::contains(packs, i))
@@ -1981,7 +2003,11 @@ private:
                                    : (pattern.kind == TemplateArgKind::type && a[j].kind == TemplateArgKind::type
                                           ? deduce(pattern.type, a[j].type, depth, tmp, allow)
                                           : deduce_arg(pattern, a[j], depth, tmp));
-      if (!ok) return false;
+      if (!ok) {
+        out.type_conflict = tmp.type_conflict;
+        if (failed_element) *failed_element = j;
+        return false;
+      }
       out.array_bounds = std::move(tmp.array_bounds);
       for (std::size_t k = 0; k < out.arguments.size(); ++k) {
         if (std::ranges::contains(packs, k)) continue;
@@ -2056,12 +2082,14 @@ public:
   // `defaults` are its parameters' default arguments, by position ([dcl.fct.default]).
   std::optional<std::vector<TemplateArg>> deduce_call(const ast::DeclSema& tmpl, std::span<const ArgShape> args,
                                                        std::span<const TemplateArg> explicit_args,
-                                                       std::span<const ast::NodeId> defaults = {}) {
+                                                       std::span<const ast::NodeId> defaults = {},
+                                                       CallDeductionFailure* failure = nullptr) {
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(tmpl.template_params);
     if (params.empty()) return std::nullopt;
     Deducing deducing(this, params);
     u16 depth = params[0].depth;
     Deductions out(params.size());
+    out.record_type_conflicts = failure != nullptr;
     if (!explicit_into(params, explicit_args, out.arguments)) return std::nullopt;
     TypeRec f = types().rec(tmpl.type);
     // A trailing function parameter pack takes the remaining arguments ([temp.deduct.call]/1); one
@@ -2078,7 +2106,12 @@ public:
     const std::size_t last = std::min(fixed, defaults.size());
     while (defaulted < last && defaults[last - 1 - defaulted] != ast::NodeId::none) ++defaulted;
     const std::size_t least = fixed - defaulted;  // with no pack, `fixed` is every parameter
-    if (args.size() < least || (args.size() > n && !trailing && !f.variadic)) return std::nullopt;
+    if (args.size() < least || (args.size() > n && !trailing && !f.variadic)) {
+      if (failure)
+        *failure = args.size() < least ? CallDeductionFailure{CallDeductionFailure::Kind::too_few, least}
+                                       : CallDeductionFailure{CallDeductionFailure::Kind::too_many, n};
+      return std::nullopt;
+    }
     // The explicitly specified arguments are substituted first ([temp.deduct.general]/2); packs
     // stay open, to be extended by deduction ([temp.arg.explicit]/9).
     Bindings given = bindings(depth, out.arguments);
@@ -2104,7 +2137,16 @@ public:
       }
       if (tmpl.has_trailing_return && !valid_return()) return std::nullopt;
     }
+    const auto argument_failure = [&](std::size_t i) -> std::nullopt_t {
+      if (failure) {
+        const auto kind = out.type_conflict ? CallDeductionFailure::Kind::conflicting_types
+                                            : CallDeductionFailure::Kind::argument;
+        *failure = {kind, i, out.type_conflict};
+      }
+      return std::nullopt;
+    };
     for (std::size_t i = 0; i < fixed && i < args.size(); ++i) {
+      out.type_conflict.reset();
       if (!args[i].deducible && args[i].overloads.empty() && args[i].elements.empty()) continue;
       auto p0 = explicit_args.empty() ? substitute(f.params[i], given)
                                       : std::optional{explicit_parameters[i]};
@@ -2116,14 +2158,14 @@ public:
         const auto element = initializer_list_pattern(*p0);
         if (!element || !mentions(*element, depth)) continue;
         for (const ArgShape& e : args[i].elements)
-          if (e.deducible && !deduce_fixed_call_argument(*element, e, depth, out)) return std::nullopt;
+          if (e.deducible && !deduce_fixed_call_argument(*element, e, depth, out)) return argument_failure(i);
         continue;
       }
       if (!args[i].overloads.empty()) {
-        if (!deduce_overload_argument(*p0, args[i], depth, out)) return std::nullopt;
+        if (!deduce_overload_argument(*p0, args[i], depth, out)) return argument_failure(i);
         continue;
       }
-      if (!deduce_fixed_call_argument(*p0, args[i], depth, out)) return std::nullopt;
+      if (!deduce_fixed_call_argument(*p0, args[i], depth, out)) return argument_failure(i);
     }
     if (trailing) {
       auto p0 = explicit_args.empty() ? substitute(types().rec(f.params[n - 1]).inner, given)
@@ -2137,13 +2179,18 @@ public:
       QualType p = *p0;
       Allowance allow;
       for (std::size_t i = fixed; i < args.size(); ++i) {
-        if (i - fixed >= skip && !args[i].deducible) return std::nullopt;
+        if (i - fixed >= skip && !args[i].deducible) return argument_failure(i);
         auto [pi, a, al] = call_pair(*p0, args[i], depth);
         p = pi;
         allow = al;
         as.push_back(type_arg(a));
       }
-      if (!deduce_expansion(type_arg(p), as, depth, out, allow)) return std::nullopt;
+      out.type_conflict.reset();
+      std::optional<std::size_t> element;
+      if (!deduce_expansion(type_arg(p), as, depth, out, allow, failure ? &element : nullptr)) {
+        if (element) return argument_failure(fixed + *element);
+        return std::nullopt;
+      }
     }
     return finish_deduction(tmpl, params, std::move(out));
   }
@@ -2278,11 +2325,15 @@ public:
 
     // Each P/A pair deduces independently ([temp.deduct.type]/2). A match must agree with
     // other arguments, but a disagreement cannot make a different base match.
-    auto matches = [&](QualType candidate) {
+    std::optional<CallDeductionFailure::TypeConflict> direct_conflict;
+    auto matches = [&](QualType candidate, bool direct = false) {
       Deductions trial(out.arguments.size());
-      return deduce(p, candidate, depth, trial, allow) && merge_array_bounds(trial, head_);
+      trial.record_type_conflicts = direct && out.record_type_conflicts;
+      const bool matched = deduce(p, candidate, depth, trial, allow) && merge_array_bounds(trial, head_);
+      if (trial.record_type_conflicts && !matched) direct_conflict = trial.type_conflict;
+      return matched;
     };
-    if (matches(a)) return deduce(p, a, depth, out, allow);
+    if (matches(a, true)) return deduce(p, a, depth, out, allow);
 
     const Cv class_cv = Types::cv(types().canonical(actual));
     const Cv pointer_cv = Types::cv(types().canonical(a));
@@ -2318,6 +2369,7 @@ public:
       if (dominated.insert(cls).second) pending.append_range(bases.at(cls));
     }
     std::erase_if(matching, [&](EntityId cls) { return dominated.contains(cls); });
+    if (matching.empty() && direct_conflict) out.type_conflict = direct_conflict;
     return matching.size() == 1 && deduce(p, base_argument(matching.front()), depth, out, allow);
   }
   // [temp.deduct.call]/6: try each non-template overload independently. Deduction from other

@@ -51,13 +51,13 @@ def map_data(fm):
             for f in fm['features']}
 
 
-def map_figure(fm):
-    data = json.dumps(map_data(fm), separators=(',', ':')).replace('</', '<\\/')
+def map_figure(fm, *, data=None, label='C++26 feature map', destination='feature'):
+    data = json.dumps(map_data(fm) if data is None else data, separators=(',', ':')).replace('</', '<\\/')
     state = fm['inventory']['state']
     return ('<figure class="tm-fig"><figcaption class="tm-cap">'
-            '<span>Hover or focus a tile for details. Select it to open the feature.</span>'
+            f'<span>Hover or focus a tile for details. Select it to open the {escape(destination)}.</span>'
             '<span class="tm-scroll">Scroll sideways to see the whole map.</span></figcaption>'
-            f'<div class="tm" tabindex="0" role="region" aria-label="Scrollable C++26 feature map" data-state="{state}">'
+            f'<div class="tm" tabindex="0" role="region" aria-label="Scrollable {escape(label)}" data-state="{state}">'
             f'{fm["site_map"]}<script type="application/json">{data}</script></div></figure>')
 
 

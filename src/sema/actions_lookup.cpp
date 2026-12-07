@@ -148,7 +148,8 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
             found && !found->ambiguous &&
             (found->nested_type == EntityId::none || found->enumerator != EntityId::none))
           return std::nullopt;
-      if (c.name == name && enclosing_class(current_class) != EntityId::none) return types().class_type(current_class);
+      if (c.has_class_tag(name) && enclosing_class(current_class) != EntityId::none)
+        return types().class_type(current_class);
       if (auto r = nested_member(current_class, name, true)) {
         if (!aliases && w_->entities.rec(r->first.entity).kind == EntityKind::type_alias) return std::nullopt;
         return r->first.type;
@@ -169,8 +170,8 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
       }
       // The injected-class-name is declared in the class's own scope ([class.pre]). A nested
       // class's is the only declaration of its name lookup reaches from here ([class.nest]).
-      if ((!prefix_bases.empty() || enclosing_class(current_class) != EntityId::none || c.templ != EntityId::none) &&
-          c.name == name)
+      if (c.has_class_tag(name) &&
+          (!prefix_bases.empty() || enclosing_class(current_class) != EntityId::none || c.templ != EntityId::none))
         return types().class_type(current_class);
       if (c.kind == EntityKind::class_) {
         const auto lookup = !prefix_bases.empty() ? ClassBodyLookup::class_prefix : ClassBodyLookup::unqualified;
@@ -266,7 +267,7 @@ auto Sema::enclosing_prefix_value(EntityId cls, NameId name, u32 begin, u32 end,
     diag(begin, is_type(m->kind) ? Diag::type_as_expression : Diag::member_without_object, name);
     return Ex{NodeId::none, begin, end};
   }
-  if (w_->entities.rec(cls).name == name) {
+  if (w_->entities.rec(cls).has_class_tag(name)) {
     diag(name_at, Diag::type_as_expression, name);
     return Ex{NodeId::none, begin, end};
   }
@@ -324,7 +325,7 @@ auto Sema::class_body_type(EntityId naming, const ClassRec& root, NameId name, s
         return;
       }
     }
-    if (c.kind == EntityKind::class_ && c.name == name && (!before_parameter || cls != naming)) {
+    if (c.kind == EntityKind::class_ && c.has_class_tag(name) && (!before_parameter || cls != naming)) {
       hits.push_back({types().class_type(cls), cls, cls, ast::Access::public_, true, path});
       return;
     }
@@ -808,7 +809,10 @@ auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const Template
           diagnostic.range = engine::DiagnosticRange{location, *written_end - at};
         if (checked != ConstId::none) {
           const auto evidence = q_->constraint_failure(checked);
-          diagnostic.notes.append_range(evidence);
+          // The class template-id already reports its own bindings at the written use.
+          diagnostic.notes.append_range(evidence | std::views::filter([](const auto& note) {
+            return note.id != diag_id(Diag::constraint_integer_binding);
+          }));
           if (!evidence.empty()) {
             const auto binding_site = diagnostic.range.value_or(engine::DiagnosticRange{location, 1});
             const auto parameters = ins().seqs.elements(tmpl.template_params);
@@ -2206,7 +2210,7 @@ auto Sema::trait_operation(TraitOperation kind, std::span<const QualType> operan
     switch (kind) {
       case TraitOperation::construct:
         if (ts.is_reference(target))
-          e = bind_reference(args.front(), target, at_);
+          e = bind_reference(args.front(), target, at_, false, ReferenceInit::direct);
         else if (ts.is_class(target))
           e = new_class_initializer(object, args, nullptr, at_, at_);
         else
@@ -3272,14 +3276,17 @@ auto Sema::element_default(const Element& e, bool value, bool replay, u32 begin,
   // any aggregate, whatever its class's other members are (#118).
   const bool class_member = e.default_member != EntityId::none && required_base == EntityId::none &&
                             types().is_class(types().innermost_array_element(e.type));
-  const bool fallback = !replay && required_base == EntityId::none && !class_member;
+  // The check at the declaration must see omitted reference defaults even when their runtime
+  // replay is unavailable. Otherwise an earlier unsupported default can hide a recursive one.
+  const bool checking_reference_default = types().is_reference(e.type) && q_->checking_default_member_initializer();
+  const bool fallback = !checking_reference_default && !replay && required_base == EntityId::none && !class_member;
   if (e.default_member != EntityId::none && (!fallback || e.init == ConstId::none)) {
     if (auto init = q_->replay_default_member(*this, e.default_member, required_base, fallback)) {
       if (*init == NodeId::none) return {NodeId::none, begin, end};
       if (fallback) return {*init, begin, end, {Types::unqualified(e.type), ValueCategory::prvalue, 0}};
       ExprInfo info{e.type, ValueCategory::prvalue, 0};
       // A named declaration in a template is also a newly supported replay.
-      if ((!replay_default_members_ || templated()) && required_base == EntityId::none &&
+      if (!checking_reference_default && (!replay_default_members_ || templated()) && required_base == EntityId::none &&
           !unevaluated && !constant_reference_context) {
         const Ex operand{*init, begin, end, info};
         // An aggregate's elements have no cleanup if a later one throws: the replayed default of
@@ -4164,6 +4171,9 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
     ExprInfo info{types().referee(local->type), ValueCategory::lvalue, 0};
     return node(ast::DeclRef{info, local->entity}, begin, end, info);
   }
+  if (local && local->anonymous_union != ~0u &&
+      lambdas_[ctx].outer_locals[local->anonymous_union].entity != EntityId::none)
+    return source_expr(ctx, key, begin, end);
   // In an unevaluated operand naming it is no odr-use: no capture ([expr.prim.lambda.capture]/8),
   // only its type, and for `decltype` its declared type.
   if (unevaluated > 0) {
@@ -4172,6 +4182,10 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
     Ex e = node(ast::Dependent{info, b_->list(std::vector<Child>{})}, begin, end, info);
     declared_types_[std::to_underlying(e.id)] = declared;
     return e;
+  }
+  if (local && local->anonymous_union != ~0u) {
+    diag(begin, Diag::cannot_capture, name);
+    return {NodeId::none, begin, end};
   }
   // When the usual capture path is unavailable, keep the enclosing name's lvalue type
   // until a selected conversion or reference binding determines whether it odr-uses it.
@@ -4384,12 +4398,14 @@ auto Sema::open_lambda(LambdaSpec spec) -> bool {
     case K::copy:
     case K::ref:
       if (!c.init.ok()) return false;
-      // A variable with static storage duration is not captured ([expr.prim.lambda.capture]/5).
-      if (!(c.source->second & capture_bit) &&
-          (c.source->first == lambdas_.size() ? locals_[c.source->second] : lambdas_[c.source->first].outer_locals[c.source->second])
-                  .entity != EntityId::none) {
-        diag(c.at, Diag::cannot_capture, c.name);
-        return false;
+      // Static variables and anonymous union members are not capturable local entities.
+      if (!(c.source->second & capture_bit)) {
+        const auto& storage = c.source->first == lambdas_.size() ? locals_ : lambdas_[c.source->first].outer_locals;
+        const auto& local = storage[c.source->second];
+        if (local.entity != EntityId::none || local.anonymous_union != ~0u) {
+          diag(c.at, Diag::cannot_capture, c.name);
+          return false;
+        }
       }
       if (!add_capture(f, c.source->first, c.source->second, c.name, c.kind == K::ref, c.init)) return false;
       break;

@@ -35,8 +35,20 @@ add_test(NAME daemon.pic
           "${YCXXC_LIBYCXX_SOURCE_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_LINKER}")
 add_test(NAME daemon.lsp COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/lsp.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.deduction_guide_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc> deduction-guides)
+add_test(NAME daemon.function_deduction_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc> function-deduction)
+add_test(NAME daemon.link_input_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.undefined_symbol_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/undefined_symbol_diagnostics.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.trace COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/trace.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.trace_tui COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/trace_tui.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.frontend_trace_callbacks
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/frontend_trace_callbacks.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.backend_link_trace_callbacks
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/backend_link_trace_callbacks.py $<TARGET_FILE:ycxxc>)
 # PARITY: by design: Linux RLIMIT_AS reliably rejects worker stack reservations, rather than
 # depending on thread quotas or exhausting resources shared by the machine.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT YCXXC_SANITIZE)
@@ -104,12 +116,16 @@ add_test(NAME daemon.engine_snapshot
 add_test(NAME daemon.project_build COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/project_build.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_build_watch COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/project_build_watch.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.project_library_cycle
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_library_cycle.py $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
 
 add_test(NAME daemon.project_targets
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_targets.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_action_target
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_action_target.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.staged_output_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/staged_output_diagnostics.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_module_discovery
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_module_discovery.py $<TARGET_FILE:ycxxc>)

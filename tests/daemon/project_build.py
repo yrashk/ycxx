@@ -32,10 +32,13 @@ case "$value" in
     quiet) exit 7 ;;
     signal) kill -TERM "$$" ;;
     missing) printf 'int wire() { return 0; }\n' > "$2"; exit 0 ;;
+    directory) printf 'int wire() { return 0; }\n' > "$2"; /bin/mkdir "$3"; exit $? ;;
+    alias) printf 'int wire() { return 0; }\n' > "$2"; /bin/ln "$2" "$3"; exit $? ;;
 esac
 printf 'int wire() { return %s; }\n' "$value" > "$2" || exit 5
 printf 'inline int header_value() { return 5; }\n' > "$3"
 '''
+WIRE_OUTPUTS = '    outputs = { source = "wire.cc" header = "wire.h" }'
 
 
 def run_client(ycxx, cwd, env, *args):
@@ -95,7 +98,7 @@ generate "wire" {{
     args = ["-c", {json.dumps(GENERATOR)}, "generator",
             input("input"), output("source"), output("header")]
     inputs = {{ input = "schema.txt" }}
-    outputs = {{ source = "wire.cc" header = "wire.h" }}
+{WIRE_OUTPUTS}
 }}
 cpp.library "core" {{
     sources = ["core.cc"]
@@ -154,17 +157,86 @@ def check_wire_action(summary, events, outcome='executed'):
     assert action_keys(events, 'ExternalAction', outcome) == ['wire'], events
 
 
-def check_wire_failure(summary, events, status, cause, *evidence, line=1):
+def check_wire_failure(summary, events, status, cause, *evidence, line=1, output=None):
     check_wire_action(summary, events, 'failed')
     assert summary['status'] == status, summary
     event, = [event for event in events if event.get('kind') == 'ExternalAction' and event.get('outcome') == 'failed']
-    headline = f"build.ycxx:{line}:1: error: generator 'wire' {cause}"
+    source, token = (WIRE_OUTPUTS, f'"{output}"') if output else ('generate "wire" {', 'generate')
+    column = source.index(token) + 1
+    headline = f"build.ycxx:{line}:{column}: error: generator 'wire' {cause}"
     report, = [diagnostic for diagnostic in summary['diagnostics'] if diagnostic.startswith(headline)]
     assert event['errors'] == report, (event, report)
-    assert event['span']['file'] == 'build.ycxx' and event['span']['line'] == line, event
-    assert f'  {line} | generate "wire" {{' in report and '^~~~~~~~' in report, report
+    assert event['span'] == {'file': 'build.ycxx', 'line': line, 'column': column,
+                             'end_line': line, 'end_column': column + len(token)}, event
+    marker = ' ' * (column - 1) + '^' + '~' * (len(token) - 1)
+    assert f'  {line} | {source}\n    | {marker}\n' in report, report
     assert 'note: tool "/bin/sh" for build target "app"' in report, report
     assert all(text in report for text in evidence), report
+    return report
+
+
+def check_wire_output_terminal(ycxx, scope, env, report, *, has_source=True, generator='wire'):
+    plain = run_client(ycxx, scope, env, 'build', 'app')
+    assert plain.returncode == 1 and not plain.stdout and report in plain.stderr, plain
+    colored_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+    status, stdout, ansi = terminal_build(ycxx, scope, colored_env)
+    assert status == 1 and not stdout, (status, stdout, ansi)
+    assert all(style in ansi for style in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), ansi
+    assert report.rstrip() in '\n'.join(plain_lines(ansi.decode().splitlines())), ansi
+
+    headline = report.splitlines()[0]
+    note = next(line for line in report.splitlines() if 'note: ' in line)
+    help_line = next(line for line in report.splitlines() if line.startswith('help: '))
+    browser = Tui(str(ycxx), scope, colored_env, size=(39, 340), command=['build', 'app', '--trace-engine=interactive'])
+
+    def generator_has_failed(out):
+        tree = [row.partition('│')[0] for row in Tui.frame_of(out)]
+        return any(f'ExternalAction({generator}) failed' in row for row in plain_lines(tree))
+
+    def output_is_visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        caret = any('\x1b[1;31m' in row and '^~~~~~~~' in row for row in pane)
+        return ('ExternalAction' in [line.strip() for line in plain_lines(pane)]
+                and any(f'\x1b[1;31m{headline}\x1b[0m' in row for row in pane)
+                and any(f'\x1b[1;36m{note}\x1b[0m' in row for row in pane)
+                and any(f'\x1b[1;32m{help_line}\x1b[0m' in row for row in pane)
+                and caret == has_source)
+
+    try:
+        assert browser.read_until(generator_has_failed, timeout=15), plain_lines(browser.last_frame())
+        browser.send(b'x')
+        assert browser.read_until(output_is_visible, timeout=15), plain_lines(browser.last_frame())
+    finally:
+        browser.send(b'q')
+        status, cooked = browser.wait()
+        os.close(browser.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
+def check_wire_output_escaping(ycxx, scope, env):
+    manifest = scope / 'build.ycxx'
+    original = manifest.read_bytes()
+    try:
+        renamed = (original.replace(b'source = "wire.cc"', b'"first\\noutput" = "wire.cc"')
+                   .replace(b'output("source")', b'output("first\\noutput")')
+                   .replace(b'artifact("wire", "source")', b'artifact("wire", "first\\noutput")'))
+        manifest.write_bytes(renamed)
+        (scope / 'schema.txt').write_text('alias\n')
+        summary, events = traced_build(ycxx, scope, env, 'quoted alias binding', succeeds=False)
+        [report] = summary['diagnostics']
+        assert r"note: the same file also supplies output 'first\u{a}output' (" in report, report
+        assert "first\noutput" not in report, report
+        assert any(event.get('kind') == 'ExternalAction' and event.get('errors') == report for event in events), events
+
+        manifest.write_bytes(original.replace(b'header = "wire.h"', b'header = "wire\\n.h"'))
+        (scope / 'schema.txt').write_text('directory\n')
+        summary, events = traced_build(ycxx, scope, env, 'quoted output filename', succeeds=False)
+        [report] = summary['diagnostics']
+        assert r'note: action output is not a regular file: wire\u{a}.h' in report, report
+        assert 'wire\n.h' not in report, report
+        assert any(event.get('kind') == 'ExternalAction' and event.get('errors') == report for event in events), events
+    finally:
+        manifest.write_bytes(original)
 
 
 def check_program(executable, expected):
@@ -255,13 +327,34 @@ def check_edit_sequence(ycxx, scope, env):
         ('rejected', 7, 'exited with status 7', ('note: tool stderr: "schema rejected"',)),
         ('quiet', 7, 'exited with status 7', ()),
         ('signal', 128 + signal.SIGTERM, 'was terminated by SIGTERM', ()),
-        ('missing', 1, 'did not produce required output \'header\' ("wire.h")',
-         ('help: make the tool write to "outputs/wire.h" before returning successfully',)),
     ):
         schema.write_text(value + '\n')
         summary, events = traced_build(ycxx, scope, env, value, succeeds=False)
         check_wire_failure(summary, events, status, cause, *evidence, line=3)
         assert executable.read_bytes() == incremental, 'failed generator replaced the last successful output'
+
+    other_output_column = WIRE_OUTPUTS.index('"wire.cc"') + 1
+    other_output_marker = ' ' * (other_output_column - 1) + '^~~~~~~~~'
+    for value, cause, evidence in (
+        ('missing', 'did not produce required output',
+         ('help: make the tool write to "outputs/wire.h" before returning successfully',)),
+        ('directory', 'could not collect required output',
+         ('note: action output is not a regular file: wire.h',
+          'help: make the tool write a regular file at "outputs/wire.h"')),
+        ('alias', 'could not collect required output',
+         (f'build.ycxx:8:{other_output_column}: '
+          'note: the same file also supplies output \'source\' ("wire.cc")',
+          f'  8 | {WIRE_OUTPUTS}\n    | {other_output_marker}\n',
+          'help: make the tool write each declared output to a separate regular file')),
+    ):
+        schema.write_text(value + '\n')
+        summary, events = traced_build(ycxx, scope, env, value, succeeds=False)
+        report = check_wire_failure(summary, events, 1, f"{cause} 'header' (\"wire.h\")", *evidence,
+                                    line=8, output='wire.h')
+        check_wire_output_terminal(ycxx, scope, env, report)
+        assert executable.read_bytes() == incremental, 'failed output collection replaced the last successful output'
+    check_wire_output_escaping(ycxx, scope, env)
+    assert executable.read_bytes() == incremental, 'failed output collection replaced the last successful output'
     check_program(executable, 31)
     schema.write_text('slow\n')
     terminal_env = dict(env, TERM='xterm')
@@ -790,6 +883,101 @@ def check_missing_project_targets(ycxx):
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
 
+def check_cached_link_diagnostic(ycxx):
+    triple = 'arm64-apple-darwin'
+    args = [f'--target={triple}']
+    with tempfile.TemporaryDirectory(prefix='ycxx-project-link-report-') as workspace, \
+            tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        env = env_for(runtime)
+        (scope / 'build.ycxx').write_text('cpp.executable "app" { sources = ["main.cpp", "other.cpp"] }\n')
+        (scope / 'main.cpp').write_text('int alpha() { return 1; }\nint beta() { return 2; }\n'
+                                        'int main() { return alpha() + beta(); }\n')
+        other = scope / 'other.cpp'
+        other.write_text('int alpha() { return 3; }\nint beta() { return 4; }\n')
+        try:
+            fresh, events = traced_build(ycxx, scope, env, 'first native link fails', *args, succeeds=False)
+            [link] = [event for event in events if event.get('error_here')]
+            assert link['kind'] == 'Link' and link['outcome'] == 'executed', link
+            first, second = fresh['diagnostics']
+            assert first.startswith("duplicate symbol 'alpha()'") and second.startswith("duplicate symbol 'beta()'"), fresh
+            report = f'ycxx: error: {first}\nycxx: error: {second}\n'
+            assert link['errors'] == report, link
+
+            terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+            styled = [f'ycxx: \x1b[1;31merror\x1b[0m: {message}'.encode() for message in (first, second)]
+            status, stdout, stderr = terminal_build(ycxx, scope, terminal_env, *args)
+            assert status == 1 and not stdout, (status, stdout, stderr)
+            assert [row for row in stderr.splitlines() if row in styled] == styled, stderr
+
+            reused, events = traced_build(ycxx, scope, env, 'unchanged native link stays failed', *args, succeeds=False)
+            [workspace_event] = [event for event in events if event.get('error_here')]
+            assert workspace_event['kind'] == 'WorkspaceBuild' and workspace_event['outcome'] == 'reused', workspace_event
+            assert workspace_event['errors'] == report and reused['diagnostics'] == fresh['diagnostics'], reused
+            assert not any(event.get('kind') == 'Link' for event in events), events
+
+            lines = report.splitlines()
+            streamed = run_client(ycxx, scope, env, 'build', 'app', '--trace-engine=stream', *args)
+            assert streamed.returncode == 1 and not streamed.stdout, streamed
+            trace_lines = streamed.stderr.splitlines()
+            [origin] = [i for i, row in enumerate(trace_lines)
+                        if 'WorkspaceBuild(' in row and ' reused ' in row and row.endswith('← error here')]
+            assert [row.lstrip() for row in trace_lines[origin + 1:origin + 1 + len(lines)]] == lines, streamed
+
+            columns = max(340, 3 * (max(map(len, lines)) + 4))
+            browser = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, columns),
+                          command=['build', 'app', '--trace-engine=interactive', *args])
+
+            def reused_report_is_visible(out, kind='WorkspaceBuild'):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+                return (kind in [row.strip() for row in plain_lines(pane)]
+                        and all(any(f'\x1b[1;31m{line}\x1b[0m' in row for row in pane) for line in lines))
+
+            try:
+                assert browser.read_until(lambda out: b'ycxx trace' in out and out.endswith(b'\x1b[?25l'), timeout=15)
+                browser.send(b'x')
+                assert browser.read_until(reused_report_is_visible, timeout=15), plain_lines(browser.last_frame())
+            finally:
+                browser.send(b'q')
+                status, cooked = browser.wait()
+                os.close(browser.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+            _, restored, final_report = browser.out.rpartition(b'\x1b[?1049l')
+            assert restored and [row for row in final_report.splitlines() if row in styled] == styled, final_report
+
+            watch = Tui(str(ycxx), scope, terminal_env, size=(42, columns),
+                        command=['build', 'app', '--watch', '--trace-engine=interactive', *args])
+
+            def request_finished(out):
+                return out.endswith(b'\x1b[?25l') and any(
+                    'request(build 1)' in row and (') executed' in row or ') reused' in row)
+                    for row in plain_lines(Tui.frame_of(out)))
+
+            try:
+                assert watch.read_until(request_finished, timeout=15), plain_lines(watch.last_frame())
+                watch.send(b'g')
+                assert watch.read_until(lambda out: reused_report_is_visible(out, 'request'), timeout=15), \
+                    plain_lines(watch.last_frame())
+            finally:
+                watch.send(b'q')
+                status, cooked = watch.wait()
+                os.close(watch.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
+
+            other.write_text('int alpha() { return 6; }\nint beta() { return 7; }\n')
+            status, stdout, stderr = terminal_build(ycxx, scope, terminal_env, *args)
+            assert status == 1 and not stdout, (status, stdout, stderr)
+            assert [row for row in stderr.splitlines() if row in styled] == styled, stderr
+
+            other.write_text('int unrelated() { return 5; }\n')
+            output = f'.ycxx/targets/{triple}/out/app'
+            repaired, events = traced_build(ycxx, scope, env, 'repair the duplicate definitions', *args, output=output)
+            assert not repaired['diagnostics'] and not any(event.get('error_here') for event in events), repaired
+            assert (scope / output).is_file(), repaired
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix='ycxx-project-') as workspace:
@@ -820,6 +1008,7 @@ def main():
     check_publication_escaped_path(ycxx)
     check_manifest_syntax_diagnostic(ycxx)
     check_missing_project_targets(ycxx)
+    check_cached_link_diagnostic(ycxx)
 
 
 if __name__ == '__main__':

@@ -203,6 +203,18 @@ parameters. A `private` item is initially an unqualified `int` object. Giving on
 both attributes is invalid. Repeated names with the same attribute have the same effect
 as one name.
 
+[#2794](https://github.com/yrashk/ycxx/issues/2794) applies the same private storage
+to automatic `int` list items on a combined `parallel for`. The canonical induction
+variable already has private storage, so an explicit entry uses that same object.
+Other private names receive separate worker storage and their enclosing objects keep
+their values. A reduction item cannot also appear in the private list. Spec mode
+accepts an ordinary temporary in both lists because `shared` applies to the enclosing
+`parallel` and `private` to the worksharing loop. GCC and Clang modes diagnose that
+combination. The supported invariant bound is evaluated before the workers launch
+and cannot be a private list item.
+[List item privatization](https://www.openmp.org/spec-html/6.1/openmpse35.html) ·
+[Clauses on compound constructs](https://www.openmp.org/spec-html/6.1/openmpse159.html)
+
 [#2759](https://github.com/yrashk/ycxx/issues/2759) accepts one explicit `default(shared)` on
 standalone `parallel`. It selects the same capture behavior as the implicit default. Explicit
 `private` list items still use the worker's private storage.
@@ -214,6 +226,15 @@ indeterminate and the original object remains accessible after the region.
 [Shared clause](https://www.openmp.org/spec-html/6.1/openmpsu58.html) ·
 [Private clause](https://www.openmp.org/spec-html/6.1/openmpsu59.html)
 
+[#2826](https://github.com/yrashk/ycxx/issues/2826) accepts automatic `int`, `float`, and
+`double` objects in `firstprivate` on standalone `parallel`. The encountering task
+snapshots each referenced value before team launch. Each implicit task initializes its own
+object from that snapshot. Aliases established before the region still refer to the enclosing
+objects. An item cannot be both firstprivate and shared or private on the same construct.
+Clang compatibility mode accepts repeated firstprivate entries for the same item.
+[Firstprivate clause](https://www.openmp.org/spec-html/6.1/openmpsu60.html) ·
+[List item uniqueness](https://www.openmp.org/spec-html/6.1/openmpsu36.html)
+
 ## Worksharing without a reduction
 
 [#2752](https://github.com/yrashk/ycxx/issues/2752) allows the supported canonical `parallel for`
@@ -224,6 +245,150 @@ variable. A loop without a reduction uses the team launch already used by standa
 It returns after joining every worker. A loop with an addition reduction still calls the reduction
 entry point and combines one private integer per participant.
 [Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
+
+## Predeclared combined-loop indices
+
+[#2775](https://github.com/yrashk/ycxx/issues/2775) accepts a canonical assignment to a predeclared
+automatic `int` in a combined loop. Each worker binds the induction variable to its own
+storage and the enclosing object retains its value. The spec and Clang modes reject a
+`shared` clause on the index. GCC mode accepts it and still privatizes the index. All
+modes diagnose a reduction clause on the index.
+[Data-sharing attributes](https://www.openmp.org/spec-html/6.1/openmpsu56.html)
+
+## Standalone CPU worksharing
+
+[#2758](https://github.com/yrashk/ycxx/issues/2758) adds `omp for` to the canonical integer
+loop subset. Each encountering thread partitions the range using its current rank and team size.
+This works both in the body of `parallel` and in a helper called by the team. The encountering
+thread allocates its own induction storage and executes its assigned iterations in the same
+function. The worksharing region ends at the existing team barrier. The initial slice supports
+the default and static schedules and one positive literal chunk size. The iteration variable
+may be declared in the loop initializer or refer to an existing automatic `int` assigned zero
+there. Its enclosing storage remains available after the worksharing statement.
+[Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
+
+### Standalone integer addition reduction
+
+For `omp for reduction(+:item)`, each implicit task initializes a private integer accumulator
+to zero. The compiler preserves the original storage binding and submits its address and the
+partial value to `__ycxx_omp_for_reduce_add_int_v1` at the implicit barrier. The clause introduces
+an implicit reference in enclosing constructs, including when the loop body omits the variable.
+
+For teams with multiple threads, the first rendezvous publishes the participants' partial values
+and original addresses. The primary combines the partials in rank order. Equal original addresses
+identify one shared original, which the primary updates once. For private originals, each object
+receives the same combined contribution and retains its own starting value. The second rendezvous
+publishes the updated values and permits reuse of the participants' storage by the next reduction.
+The one-thread case updates directly.
+[#2803](https://github.com/yrashk/ycxx/issues/2803) · [Reduction clause](https://www.openmp.org/spec-html/6.1/openmpse48.html)
+
+## Single regions
+
+[#2767](https://github.com/yrashk/ycxx/issues/2767) supports `single` and `single nowait` in the
+ordinary-function subset. The implementation-defined selection policy chooses the primary
+thread of the current team, including in a helper called from a region. Every participant
+joins the implicit team barrier after `single`. Bare `nowait` omits that barrier. The parser
+checks direct nesting of worksharing and barrier regions.
+[Single construct](https://www.openmp.org/spec-html/6.1/openmpse113.html)
+
+## Combined loop clauses and inequality bounds
+
+[#2760](https://github.com/yrashk/ycxx/issues/2760) exercises combined loops with
+`num_threads`, `shared` (including local arrays), and `default(shared)`. The canonical
+zero-start, unit-increment loop may use `i != bound` when the bound can be reached.
+The team-size literal follows the same rules as standalone `parallel`. The supported
+combined form with a requested team size uses the non-reducing runtime entry point.
+
+## Nonnegative starts, inclusive ends and standalone nowait
+
+[#2771](https://github.com/yrashk/ycxx/issues/2771) supports a nonnegative literal start and a
+strict or inclusive upper comparison on increasing unit-stride integer loops. Compute the
+nonnegative trip count in the widened representation by subtracting the start from the bound
+and adding one for an inclusive comparison. Both static partitioners schedule logical
+positions. Materialize the private `int` induction value for each visited position after
+adding the start. Standalone `for nowait` omits the implied team barrier.
+[Canonical loop form](https://www.openmp.org/spec-html/6.1/openmpsu48.html) ·
+[Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
+
+## Host atomic reads and writes
+
+[#2761](https://github.com/yrashk/ycxx/issues/2761) translates `atomic read` and `atomic write`
+assignments to the existing native atomic access operations. Ordinary assignment conversion
+still applies, and the addressed object must have a supported integral width and alignment.
+The default order is relaxed. A read can use acquire or sequentially consistent ordering,
+and a write can use release or sequentially consistent ordering. For `acq_rel`, spec and
+GCC modes use the acquire half of a read and the release half of a write. Clang mode
+diagnoses that spelling on both forms, matching the reference probe.
+[OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
+
+## Host atomic integer updates
+
+[#2773](https://github.com/yrashk/ycxx/issues/2773) supports implicit and explicit `atomic update`
+for increment, decrement, and compound addition, subtraction and bitwise operations on
+native integral storage. Lower each update to a single atomic read-modify-write. A compound
+assignment evaluates its right operand before the addressed object, keeping the base-language
+sequence. The default order is relaxed. Spec and GCC modes accept all five orders. Clang
+mode diagnoses acquire and acquire-release ordering on these updates.
+[Atomic structured blocks](https://www.openmp.org/spec-html/6.1/openmpsu47.html) ·
+[OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
+
+The optional atomic `hint` accepts integer literals and named constants in expressions
+using addition and bitwise OR. Resolve the names and evaluate the expression using C++
+constant evaluation. Spec mode checks the standard hint bits and conflicting pairs.
+The GCC and Clang modes accept other nonnegative values as observed in the host tests.
+The native atomic operation has identical semantics for each accepted hint.
+[Hint clause](https://www.openmp.org/spec-html/6.1/openmpse144.html) ·
+[Synchronization hint type](https://www.openmp.org/spec-html/6.1/openmpsu186.html)
+
+## Host floating atomic updates
+
+[#2790](https://github.com/yrashk/ycxx/issues/2790) extends host addition and subtraction
+updates to naturally aligned `float` and `double` objects. The frontend retains the
+C++ arithmetic type and the position of the accessed object in a simple assignment.
+Evaluate the address and non-atomic operand once. Read the old representation with a
+relaxed integer atomic load. Compute and convert the new value in the ordinary
+floating-point types, then attempt an integer compare-and-exchange with the requested
+success order. Use the returned representation for retries with relaxed failure order.
+The existing native atomic operations supply ordering and compare the representation
+even for NaNs and signed zero.
+This path uses the ordinary floating environment. An observable strict floating
+environment needs a model for flags raised by unsuccessful CAS attempts. The
+frontend currently matches repeated locators by their typed syntax after peeling
+parentheses and implicit conversions.
+[OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
+
+## Host critical regions
+
+Each initial pthread owns one contention group through a POSIX thread-specific key.
+Nested teams borrow the group and join before the initial thread releases it. The group
+owns one unnamed mutex and a list of named mutexes. Compare names by spelling across
+translation units. Hold the group mutex for lookup and insertion, then release it before
+waiting on the selected mutex. The enter call returns the acquired mutex as an opaque
+handle for the leave call. POSIX mutex operations provide the acquire and release
+effects. The key destructor frees the group's locks when its initial thread exits.
+This uses the existing hosted runtime and retains separate linking under `-nostdlib++`.
+The parser rejects direct same-name nesting and invalid hint values. An unnamed
+critical region can carry the none hint in spec and GCC modes. Clang mode requires a
+name whenever a hint is present. Program-wide hint consistency and indirect nesting
+checks remain part of [#2723](https://github.com/yrashk/ycxx/issues/2723).
+Design reviewed for [#2784](https://github.com/yrashk/ycxx/issues/2784).
+[Critical construct](https://www.openmp.org/spec-html/6.1/openmpse145.html)
+
+## Host simple locks
+
+[#2792](https://github.com/yrashk/ycxx/issues/2792) gives each initialized `omp_lock_t`
+an opaque handle to one allocated POSIX mutex. Blocking acquisition uses the mutex
+lock, and the test routine tries once and returns one on success or zero on contention.
+Unlocking releases the mutex. Destruction tears it down and clears the handle so
+the same storage can be initialized again. Initialization hints are advisory and
+use the same mutex implementation. The header includes the older hint type alias
+used by the pinned OpenMP 5.0 example.
+
+The hosted subset executes each implicit task on its assigned pthread. Extending
+locks to migration or explicit task scheduling can replace the private lock state
+without changing the public handle. The implementation uses libc and POSIX
+threads and links with `-nostdlib++`.
+[OpenMP lock routines](https://www.openmp.org/spec-html/6.1/openmpch35.html)
 
 ## Unbraced structured statements
 
@@ -264,3 +429,32 @@ The design witness used a hand-written callback and an independently built proto
 GCC 16.2 and Clang 23.1 both ran the logical and physical worker check. A ycxx-compiled caller
 linked the prototype through the native Linux linker and ran its two-worker reduction. This
 checks the linker and callback ABI before integrating pragma lowering.
+
+## List-free host flush
+
+[#2828](https://github.com/yrashk/ycxx/issues/2828) accepts standalone `flush`
+with no order or with `seq_cst`, `acquire`, `release`, or `acq_rel`. It uses the
+existing native thread fence with the same order. The default is sequentially
+consistent. On x86-64, a sequentially consistent fence emits `mfence`. Acquire
+and release orders retain compiler memory ordering and use the ordering the
+CPU already provides.
+[Flush construct](https://www.openmp.org/spec-html/6.1/openmpsu149.html)
+
+## Tied tasks and taskwait
+
+[#2829](https://github.com/yrashk/ycxx/issues/2829) outlines tied `task` bodies using
+the hosted worker calling convention. It copies automatic `int`, `float`, `double`,
+and pointer values in firstprivate storage and retains the addresses of shared
+objects. The runtime owns queued capture storage and snapshots the generating task's
+control variables. Tasks inside standalone worksharing copy the loop's private index
+and private list items unless the task specifies shared storage. An orphaned task outside
+a parallel team executes synchronously.
+
+At a bare `taskwait`, the team worker may execute tasks descended from its current
+task. The wait finishes when the current task's direct children complete. Team workers at
+a barrier may execute any queued tied task in the binding team. The barrier advances only
+after every worker arrives and all tasks for that team complete. The implicit barrier at
+parallel exit uses the same rule.
+[Task construct](https://www.openmp.org/spec-html/6.1/openmpse121.html) ·
+[Task scheduling](https://www.openmp.org/spec-html/6.1/openmpse133.html) ·
+[Taskwait](https://www.openmp.org/spec-html/6.1/openmpse148.html)

@@ -671,6 +671,8 @@ struct EntityRec {
   std::vector<ast::TemplateParamSema> closure_head{};
   // An unnamed type in a class has a lexical ordinal in that scope (Itanium ABI §5.1.5.5).
   std::optional<u32> unnamed_type_ordinal{};
+  // An unnamed class has this spelling for linkage. It introduces no class tag.
+  bool typedef_class_name = false;
   // An unnamed enumeration's first enumerator and canonical underlying `type` denote it for
   // linkage purposes ([dcl.enum]/12). Neither binds the type's name in source lookup.
   std::optional<NameId> enum_linkage_name{};
@@ -692,6 +694,8 @@ struct EntityRec {
   u16 lambda_constraint_depth = 0;
   Fp128 lambda_signature{};
   bool static_closure = false;
+
+  bool has_class_tag(NameId expected) const { return !typedef_class_name && name == expected; }
 };
 
 class Entities {
@@ -749,6 +753,7 @@ public:
     if (r.kind == EntityKind::enum_ && r.head != Fp128{}) f = ast::mix(f, r.head);
     if (r.unnamed_type_ordinal)
       f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.unnamed-type-in-class")), *r.unnamed_type_ordinal);
+    if (r.typedef_class_name) f = ast::mix(f, ast::seed("ycxx.sema.typedef-class-name"));
     if (r.enum_linkage_name) {
       f = ast::mix(f, ins_->names.fp(*r.enum_linkage_name));
       f = ast::mix(f, types_->fp(r.type));
@@ -1122,6 +1127,9 @@ struct ClassRec {
   EntityId copy_ctor = EntityId::none;
   bool copy_deleted = false;
   bool copy_deleted_by_class_subobject = false;
+  // The implicit copy is deleted only because no implicit operation takes a volatile class
+  // member, which GCC copies as if it were not volatile (volatile-member-call-abi, #641).
+  bool copy_deleted_by_volatile_subobject = false;
   CopyState defaulted_copy = CopyState::ordinary;
   bool defaulted_copy_const = true;  // whether the implicit copy constructor takes `const C&` ([class.copy.ctor]/7)
   // The move constructor ([class.copy.ctor]/8): whether one is declared and not deleted, and
@@ -1519,6 +1527,8 @@ public:
       return false;
     // GCC passes classes with implicitly deleted subobject copies directly in this case.
     if (rule == ast::CallTriviality::gcc && c->copy_deleted_by_class_subobject && !c->move_nontrivial) return true;
+    // GCC copies a volatile class member as if it were not volatile: trivially.
+    if (rule == ast::CallTriviality::gcc && c->copy_deleted_by_volatile_subobject) return true;
     return !c->copy_deleted || c->move_usable;
   }
 

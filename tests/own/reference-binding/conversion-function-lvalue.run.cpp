@@ -1,8 +1,10 @@
+// CHECKS: local-return prvalue-return parameter-return mutable-return xvalue-return local-bind
+// CHECKS: mutable-bind xvalue-bind implicit-object base-subobject converted-temporary argument
+#include "../coverage-checks.h"
 // #2352 [dcl.init.ref]/5.1.2, /5.3.2, [over.match.ref]: a reference to a type that is not
 // reference-related to the initializer's class binds to the result of the conversion function
 // selected for it, when that result is reference-compatible: the object the function refers to,
 // with no temporary. [over.ics.ref]/1: an argument binds the same way.
-// EXIT: 0
 int g = 42, spare;
 long other = 7;
 
@@ -29,29 +31,30 @@ int& from_mutable() { Mutable m; return m; }
 const int& from_xvalue() { return Moving{}; }
 
 int main() {
-  int fails = 0;
-  if (&from_local() != &g) fails |= 1;
-  if (&from_prvalue() != &g) fails |= 2;
-  if (&from_parameter(Ref{}) != &g) fails |= 4;
-  if (&from_mutable() != &g) fails |= 8;
-  if (&from_xvalue() != &g) fails |= 16;
+  ycxx_test::Checks<12> checks;
+  checks.fail_if("local-return", (&from_local() != &g) ? true : false);
+  checks.fail_if("prvalue-return", (&from_prvalue() != &g) ? true : false);
+  checks.fail_if("parameter-return", (&from_parameter(Ref{}) != &g) ? true : false);
+  checks.fail_if("mutable-return", (&from_mutable() != &g) ? true : false);
+  checks.fail_if("xvalue-return", (&from_xvalue() != &g) ? true : false);
   const int& local = Ref{};
-  if (&local != &g) fails |= 32;
+  checks.fail_if("local-bind", (&local != &g) ? true : false);
   Mutable m;
   int& lvalue = m;
   lvalue = 43;
-  if (g != 43) fails |= 64;
+  checks.fail_if("mutable-bind", (g != 43) ? true : false);
   int&& xvalue = Moving{};
-  if (&xvalue != &g) fails |= 128;
+  checks.fail_if("xvalue-bind", (&xvalue != &g) ? true : false);
   Both both;
   const int& selected = both;
-  if (&selected != &g) fails |= 256;
+  checks.fail_if("implicit-object", (&selected != &g) ? true : false);
   ToDerived to_derived;
   Base& base = to_derived;
-  if (&base != &derived) fails |= 512;
+  checks.fail_if("base-subobject", (&base != &derived) ? true : false);
   ToLong to_long;
   const int& converted = to_long;
-  if (&converted == &g || converted != 7) fails |= 1024;
-  if (take(m) != 0) fails |= 2048;
-  return fails;
+  checks.fail_if("converted-temporary", (&converted == &g || converted != 7) ? true : false);
+  checks.fail_if("argument", (take(m) != 0) ? true : false);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }

@@ -1,7 +1,6 @@
 // CHECKS: record-integer record-boolean
 #include "../coverage-checks.h"
 // [stmt.expand]/6. The expanded references modify the original members.
-// XFAIL: ycxx expansion statements are unsupported (#325).
 struct Record { int integer; bool boolean; };
 using Coverage = ycxx_test::Checks<2>;
 

@@ -4,10 +4,12 @@ import os
 import pty
 import re
 import select
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from lsp import Editor
 from process import Env
@@ -29,6 +31,21 @@ MISSING_CLASS_SEMICOLON = 'struct Record { int value; }\n'
 MISSING_MACRO_SEMICOLON = '#define RECORD struct Record { int value; }\nRECORD\n'
 EXPLICIT_TEMPLATE_DECLARATION = 'template<class T, int Count>\ninline constexpr int cells = Count;\n'
 EXPLICIT_TEMPLATE_USE = 'int value = cells<long, char>;\n'
+MEMBER_CONSTRAINT_HEADER = '''\
+template<unsigned Granted, unsigned Required>
+concept Fits = (Granted & Required) == Required;
+
+template<unsigned Granted, unsigned Unused = 17>
+struct Gate {
+  template<unsigned Required> requires (Fits<Granted, Required> && Required != 0)
+  int take(int) const;
+
+  template<unsigned Filter> requires (Filter == 0)
+  int take(double) const;
+};
+struct Child : Gate<1> {};
+'''
+MEMBER_CONSTRAINT_CALL = 'int read(const Child& gate) { return gate.take<3>(1); }\n'
 POLICIES_INCLUDE = Path(__file__).resolve().parents[2] / 'packages' / 'ycxx-policies' / 'include'
 POLICIES_EXAMPLES = Path(__file__).resolve().parents[2] / 'examples' / 'affine'
 OWNERSHIP_CONTROL_FLAGS = ('-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-I', str(POLICIES_EXAMPLES))
@@ -45,6 +62,183 @@ OWNERSHIP_CONTROL_CASES = (
 def ownership_control_source(statement):
     return ('#include "permit.hpp"\nusing namespace ycxx_affine;\n'
             'void run(int n) {\n  auto p = issue();\n  ' + statement + '\n  inspect(p);\n}\n')
+
+
+class OwnershipExitCase(NamedTuple):
+    name: str
+    body: str
+    line: str
+    span: str
+    headline: str
+    help: str
+    repair: tuple[str, str]
+    clause: str = ''
+
+    @property
+    def source(self):
+        return '#include "transaction.hpp"\nusing namespace ycxx_affine;\n' + self.body
+
+    @property
+    def source_range(self):
+        line = self.source.splitlines().index(self.line)
+        column = self.line.index(self.span)
+        return ownership_source_range(line, column, self.span)
+
+    @property
+    def owner_line(self):
+        return next(line for line in self.source.splitlines() if line.strip() == f'auto {OWNERSHIP_INITIALIZATION};')
+
+
+OWNERSHIP_INITIALIZATION = 'tx = begin()'
+OWNERSHIP_INITIALIZATION_NOTE = "linear resource 'tx' is initialized here"
+OWNERSHIP_SCOPE_HEADLINE = "linear resource 'tx' may leave its scope without being consumed or transferred"
+OWNERSHIP_SCOPE_HELP = 'consume the resource or transfer its obligation to a surviving owner on every path that leaves this scope'
+OWNERSHIP_DESTRUCTOR_HELP = ("end the object's lifetime before acquiring or after consuming the resource, "
+                             'or use a non-throwing destructor')
+OWNERSHIP_ALLOCATION_HELP = 'move this operation before acquiring or after consuming the resource'
+OWNERSHIP_EXIT_CASES = (
+    OwnershipExitCase('early-return', '''\
+void finish(bool cancel) {
+  auto tx = begin();
+  if (cancel) return;
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  if (cancel) return;', 'return', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
+        ('if (cancel) return;', 'if (cancel) { rollback(static_cast<Transaction&&>(tx)); return; }')),
+    OwnershipExitCase('fallthrough', '''\
+void finish(bool success) {
+  auto tx = begin();
+  if (success) commit(static_cast<Transaction&&>(tx));
+}
+''', '}', '}', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
+        ('  if (success) commit(static_cast<Transaction&&>(tx));',
+         '  if (success) commit(static_cast<Transaction&&>(tx));\n  else rollback(static_cast<Transaction&&>(tx));')),
+    OwnershipExitCase('break', '''\
+void finish(bool running) {
+  while (running) {
+    auto tx = begin();
+    break;
+  }
+}
+''', '    break;', 'break', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
+        ('    break;', '    rollback(static_cast<Transaction&&>(tx));\n    break;')),
+    OwnershipExitCase('continue', '''\
+void finish(bool running) {
+  while (running) {
+    auto tx = begin();
+    continue;
+  }
+}
+''', '    continue;', 'continue', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
+        ('    continue;', '    rollback(static_cast<Transaction&&>(tx));\n    continue;')),
+    OwnershipExitCase('throwing-call', '''\
+int measure();
+void record(int) noexcept;
+void finish() {
+  auto tx = begin();
+  record(measure());
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  record(measure());', 'measure()', "this operation can throw while linear resource 'tx' is still live",
+        'move the potentially throwing operation before acquiring or after consuming the resource, or use a non-throwing operation',
+        ('  auto tx = begin();\n  record(measure());', '  record(measure());\n  auto tx = begin();'), 'except.spec'),
+    OwnershipExitCase('default-argument', '''\
+int measure(int, int);
+void record(int = measure(1, 2)) noexcept;
+void finish() {
+  auto tx = begin();
+  record();
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  record();', 'record()', "ownership checking cannot verify this call's default argument while linear resource 'tx' is live",
+        'pass an equivalent non-throwing argument, or move the call before acquiring or after consuming the resource',
+        ('  auto tx = begin();\n  record();', '  record();\n  auto tx = begin();'), 'dcl.fct.default'),
+    OwnershipExitCase('default-member-initializer', '''\
+int measure(int, int);
+struct Audit { int value = measure(1, 2); };
+void finish() {
+  auto tx = begin();
+  Audit marker{};
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  Audit marker{};', '{}', "ownership checking cannot verify this default member initializer while linear resource 'tx' is live",
+        'supply an equivalent non-throwing initializer, or construct the object before acquiring or after consuming the resource',
+        ('  auto tx = begin();\n  Audit marker{};', '  Audit marker{};\n  auto tx = begin();'), 'class.mem.general'),
+    OwnershipExitCase('nested-default-member-initializer', '''\
+extern int (*read_value)(int, int) noexcept;
+struct Audit { int value = read_value(1, 2); };
+struct Outer { Audit member; };
+void finish() {
+  auto tx = begin();
+  Outer marker{};
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  Outer marker{};', '{}', "ownership checking cannot verify this default member initializer while linear resource 'tx' is live",
+        'supply an equivalent non-throwing initializer, or construct the object before acquiring or after consuming the resource',
+        ('  auto tx = begin();\n  Outer marker{};', '  Outer marker{};\n  auto tx = begin();'), 'class.mem.general'),
+    OwnershipExitCase('throw-expression', '''\
+void finish() {
+  auto tx = begin();
+  throw 42;
+}
+''', '  throw 42;', 'throw 42', "throwing here can leave linear resource 'tx' live",
+        'consume the resource or transfer its obligation to a surviving owner before throwing',
+        ('  throw 42;', '  rollback(static_cast<Transaction&&>(tx));\n  throw 42;'), 'except.throw'),
+    OwnershipExitCase('scope-cleanup', '''\
+struct Audit { ~Audit() noexcept(false); };
+void finish() {
+  auto tx = begin();
+  {
+    Audit marker;
+  }
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  }', '}', "destroying 'marker' can throw while linear resource 'tx' is still live", OWNERSHIP_DESTRUCTOR_HELP,
+        ('  {\n    Audit marker;\n  }\n  commit(static_cast<Transaction&&>(tx));',
+         '  commit(static_cast<Transaction&&>(tx));\n  {\n    Audit marker;\n  }'), 'except.spec'),
+    OwnershipExitCase('temporary-cleanup', '''\
+struct Audit { ~Audit() noexcept(false); };
+void finish() {
+  auto tx = begin();
+  Audit{};
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  Audit{};', 'Audit{}', "a destructor can throw while linear resource 'tx' is still live", OWNERSHIP_DESTRUCTOR_HELP,
+        ('  auto tx = begin();\n  Audit{};', '  Audit{};\n  auto tx = begin();'), 'except.spec'),
+    OwnershipExitCase('indirect-call', '''\
+void finish(void (*record)() noexcept) {
+  auto tx = begin();
+  record();
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  record();', 'record()',
+        "ownership checking cannot establish that this indirect call is non-throwing while linear resource 'tx' is live",
+        'call a known non-throwing function directly, or move the call before acquiring or after consuming the resource',
+        ('  auto tx = begin();\n  record();', '  record();\n  auto tx = begin();'), 'except.spec'),
+    OwnershipExitCase('allocation', '''\
+void finish() {
+  auto tx = begin();
+  auto p = new int;
+  commit(static_cast<Transaction&&>(tx));
+  delete p;
+}
+''', '  auto p = new int;', 'new int', "ownership checking cannot verify this allocation while linear resource 'tx' is live",
+        OWNERSHIP_ALLOCATION_HELP, ('  auto tx = begin();\n  auto p = new int;', '  auto p = new int;\n  auto tx = begin();'),
+        'expr.new'),
+    OwnershipExitCase('deallocation', '''\
+static_assert(noexcept(delete static_cast<int*>(nullptr)));
+void finish(int* p) {
+  auto tx = begin();
+  delete p;
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  delete p;', 'delete p', "ownership checking cannot verify this deallocation while linear resource 'tx' is live",
+        OWNERSHIP_ALLOCATION_HELP, ('  auto tx = begin();\n  delete p;', '  delete p;\n  auto tx = begin();'), 'expr.delete'),
+)
+
+
+def ownership_source_range(line, column, span):
+    return {'start': {'line': line, 'character': column}, 'end': {'line': line, 'character': column + len(span)}}
 
 
 POLICY_BUDGET = '''\
@@ -280,6 +474,300 @@ def class_semicolon_trace(env):
         assert status == 0 and final == {'exit_status': 0, 'diagnostics': ''}, final
 
 
+def deduction_guide_reports(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header, unit = scope / 'guides.hpp', scope / 'guides.cpp'
+    declarations = '''\
+template<class T> struct Pair { Pair(T, T) {} };
+template<class T> struct Wire { Wire(T*) {} };
+Wire(int*) -> Wire<int>;
+template<class T> concept Ready = requires(T v) { v.ready(); };
+template<Ready T> struct Box { Box(T) {} };
+template<class T> struct Direct { Direct(T) {} };
+template<class T> explicit Direct(T) -> Direct<T>;
+template<class T> struct Choice { Choice(int, int) {} };
+Choice(int, long) -> Choice<int>;
+Choice(long, int) -> Choice<long>;
+template<class T, class U> struct Same {};
+template<class T> struct Nested { Nested(const Same<T,T>&) {} };
+template<class... T> struct Spread { Spread(T...) {} };
+void select(int);
+void select(long);
+'''
+    prefix = '#include "guides.hpp"\n'
+    conflict = "Pair conflicting(1, 'x');"
+    attempt = prefix + conflict + '\n'
+    selection = prefix + 'Direct copy = {1};\nChoice ambiguous(1, 2);\n'
+    header.write_text(declarations)
+    unit.write_text(attempt)
+    flags = ['-ffreestanding', '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+    }]))
+    cause = "argument 2 deduces 'char', conflicting with 'int' for the same template parameter"
+    clause = '[over.match.class.deduct]'
+    status, _, report = env.cxx(flags, scope, env.cold)
+    assert status == 1 and (status, b'', report) == env.cxx(flags, scope, env.daemon), report
+    assert cause.encode() in report and clause.encode() in report, report
+    assert b'guides.hpp:1:' in report and b'help: pass arguments accepted by a deduction guide' in report, report
+    start = conflict.index('(')
+    initializer = conflict[start:-1]
+    marker = '    | ' + ' ' * start + '^' + '~' * (len(initializer) - 1)
+    assert marker.encode() in report, report
+    status, colored = terminal(env, flags)
+    assert status == 1 and all(role in colored for role in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
+
+    for execution, kind in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [origin] = [record for record in records if record.get('error_here')]
+        assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin
+        if kind == 'Build':
+            assert origin['outcome'] == 'reused', origin
+
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(34, 440),
+                command=['cxx', '--trace-engine=interactive', *flags])
+    def shows_guide(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any(cause in row and '\x1b[1;36m' in row for row in pane)
+                and any('matches the initializer' in row and '\x1b[1;31m' in row for row in pane)
+                and any('write the template arguments' in row and '\x1b[1;32m' in row for row in pane))
+    try:
+        assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(shows_guide, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    editor = Editor(env, scope)
+    try:
+        editor.open(header, declarations)
+        editor.open(unit, attempt)
+        def check_guide(version, shift):
+            published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                                    m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                                    'class deduction with conflicting argument types')
+            [error] = published['params']['diagnostics']
+            assert error['code'] == 'ctad.no_viable_guide' and error['codeDescription']['href'].endswith('over.match.class.deduct'), error
+            assert error['range'] == {'start': {'line': 1 + shift, 'character': start},
+                                      'end': {'line': 1 + shift, 'character': start + len(initializer)}}, error
+            [note] = [note for note in error['relatedInformation'] if cause in note['message']]
+            assert note['location']['uri'] == header.as_uri(), note
+            assert note['location']['range']['start'] == {'line': shift, 'character': declarations.index('Pair(T, T)')}, note
+        check_guide(1, 0)
+        editor.change(header, '\n' + declarations, 2)
+        editor.change(unit, '\n' + attempt, 2)
+        check_guide(2, 1)
+        editor.change(unit, prefix + 'Pair<int> fixed(1, 2);\n', 3)
+        assert editor.diagnostics(unit, 3, 'explicit class template arguments') == []
+        editor.change(unit, selection, 4)
+        published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                                m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 4,
+                                'explicit and ambiguous deduction guide selection')
+        explicit, ambiguous = published['params']['diagnostics']
+        assert (explicit['code'], ambiguous['code']) == ('ctad.explicit_guide', 'ctad.ambiguous_guide'), published
+        assert explicit['codeDescription']['href'].endswith('over.match.list'), explicit
+        assert explicit['relatedInformation'][0]['location']['uri'] == header.as_uri(), explicit
+        assert len(ambiguous['relatedInformation']) == 2, ambiguous
+    finally:
+        assert editor.finish() == 0
+
+    unit.write_text(prefix + '''\
+Wire invalid('x');
+struct Missing {};
+Box broken(Missing{});
+Direct copy = {1};
+Choice ambiguous(1, 2);
+Same<int, char> unequal;
+Nested nested(unequal);
+Spread unresolved(select);
+''')
+    status, _, detail = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and b"argument 1 of type 'char' cannot convert to 'int *'" in detail, detail
+    assert b'guides.hpp:3:' in detail and b"candidate 'Box' has unsatisfied constraints" in detail, detail
+    assert b'  3 | Wire(int*) -> Wire<int>;\n    | ^~~~\n' in detail, detail
+    assert b'v.ready()' in detail and b"constraint 'Ready<Missing>'" in detail, detail
+    assert b'this explicit deduction guide was selected' in detail and b"by removing '='" in detail, detail
+    assert b"deduction for class template 'Choice' is ambiguous" in detail, detail
+    assert detail.count(b'note: viable candidate') == 2 and b'better than every other candidate' in detail, detail
+    assert b"argument 1 deduces 'char', conflicting with 'int' for the same template parameter" in detail, detail
+    assert b"candidate 'Spread': template arguments could not be deduced from argument 1\n" in detail, detail
+    unit.write_text(selection)
+    status, _, selected = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and b'this explicit deduction guide was selected' in selected, selected
+    assert selected.count(b'note: viable candidate') == 2 and b'better than every other candidate' in selected, selected
+    status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, env.daemon)
+    records = [json.loads(line) for line in stderr.splitlines()]
+    [origin] = [record for record in records if record.get('error_here')]
+    assert status == 1 and origin['outcome'] == 'reused' and origin['errors'] == selected.decode(), origin
+
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(34, 440),
+                command=['cxx', '--trace-engine=interactive', *flags])
+    def shows_selection(output, note):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return any(note in row and '\x1b[1;36m' in row for row in pane)
+    try:
+        assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(lambda out: shows_selection(out, 'this explicit deduction guide was selected'), timeout=15), plain_lines(trace.last_frame())
+        trace.send(b'J' * 18)
+        assert trace.read_until(lambda out: shows_selection(out, 'better than every other candidate'), timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    unit.write_text(prefix + '''\
+int i;
+Wire valid(&i);
+struct HasReady { void ready(); };
+Box made(HasReady{});
+Direct direct{1};
+Choice selected(1, 2L);
+template<class T> concept CanChoose = requires(T value) { Choice(value, 1L); };
+static_assert(CanChoose<int>);
+static_assert(!CanChoose<long>);
+Same<int, int> equal;
+Nested nested(equal);
+Spread resolved(1, 2L);
+''')
+    assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
+
+
+def function_deduction_reports(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header, unit = scope / 'templates.hpp', scope / 'function-deduction.cpp'
+    declarations = '''\
+template<class T> int mix(T, T);
+struct Wire {
+  template<class T> int send(T, T) const;
+  template<class T> int send_from(this const Wire&, T, T);
+  template<class T> int via_pointer(T*) const;
+};
+template<class A, class B> struct Receiver {
+  template<class T> int same(this const Receiver<T, T>&);
+};
+template<class T> int choose(T, T);
+int choose(int, char);
+'''
+    prefix = '#include "templates.hpp"\n'
+    header.write_text(declarations)
+    flags = ['-ffreestanding', '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+    }]))
+    conflict = "argument 2 deduces 'char', conflicting with 'int' for the same template parameter"
+
+    def check_deduction(name, call, fixed, reason):
+        source = prefix + call
+        unit.write_text(source)
+        line, column = next((i, decl.index(name)) for i, decl in enumerate(declarations.splitlines())
+                            if name + '(' in decl)
+        note = f"candidate '{name}': {reason}"
+        status, _, report = env.cxx(flags, scope, env.cold)
+        located_note = f'templates.hpp:{line + 1}:{column + 1}: note: {note}'
+        assert status == 1 and located_note.encode() in report, report
+        assert env.cxx(flags, scope, env.daemon) == (status, b'', report)
+        status, colored = terminal(env, flags)
+        assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
+
+        for execution, kind in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+            status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+            records = [json.loads(line) for line in stderr.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin
+            if kind == 'Build':
+                assert origin['outcome'] == 'reused', origin
+
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(32, 440),
+                    command=['cxx', '--trace-engine=interactive', *flags])
+        def shows_deduction(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                    and any(note in row and '\x1b[1;36m' in row for row in pane)
+                    and any('no matching function' in row and '\x1b[1;31m' in row for row in pane))
+        try:
+            assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+        editor = Editor(env, scope)
+        try:
+            editor.open(header, '\n' + declarations)
+            editor.open(unit, source)
+            published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                                    m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                                    'function-template deduction and its declaration range')
+            [error] = published['params']['diagnostics']
+            assert error['code'] == 'overload.no_viable' and error['range'] == {
+                'start': {'line': 1, 'character': call.index('return ') + len('return ')},
+                'end': {'line': 1, 'character': call.index(';')},
+            }, error
+            [related] = [related for related in error['relatedInformation'] if related['message'] == note]
+            assert related['location']['uri'] == header.as_uri(), related
+            assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related
+            editor.change(unit, prefix + fixed, 2)
+            assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []
+        finally:
+            assert editor.finish() == 0
+
+    for name, call in (
+        ('mix', "int free_call() { return mix(1, 'x'); }\n"),
+        ('send', "int member_call(const Wire& wire) { return wire.send(1, 'x'); }\n"),
+        ('send_from', "int explicit_object(const Wire& wire) { return wire.send_from(1, 'x'); }\n"),
+    ):
+        check_deduction(name, call, call.replace("'x'", '2'), conflict)
+    pointer_call = 'int pointer_call(const Wire& wire, int* pointer) { return wire.via_pointer(1); }\n'
+    check_deduction('via_pointer', pointer_call, pointer_call.replace('pointer(1)', 'pointer(pointer)'),
+                    "template arguments could not be deduced from argument 1 of type 'int'")
+    receiver_call = 'int calls(const Receiver<int, char>& value) { return value.same(); }\n'
+    check_deduction('same', receiver_call, receiver_call.replace('int, char', 'int, int'),
+                    "the object deduces both 'int' and 'char' for the same template parameter")
+
+    unit.write_text(prefix + 'int short_call(const Wire& wire) { return wire.send_from(1); }\n')
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and b"candidate 'send_from' requires at least 2 arguments, but the call supplies 1" in report, report
+    unit.write_text(prefix + "int fallback() { return choose(1, 'x'); }\n")
+    assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
+
+    unit.write_text('int lambda_default() {\n'
+                    '  auto select = [](auto x, int y = 1) { return x + y; };\n'
+                    '  return select.operator()(1);\n}\n')
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    if status:  # #300 will make the lambda default usable.
+        assert b"candidate 'operator()': template argument deduction failed" in report, report
+
+    unit.write_text('''\
+struct Memory {
+  template<class T> static void* operator new(decltype(sizeof(0)), T, T);
+  static void* operator new(decltype(sizeof(0)), float*, char);
+  static void* named() { return operator new(sizeof(Memory), 1, 'x'); }
+};
+void* placement() { return new (1, 'x') Memory; }
+''')
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and f"candidate 'operator new': {conflict}".encode() in report, report
+    assert f"candidate 'operator new': {conflict.replace('argument 2', 'argument 3')}".encode() in report, report
+    for position in (1, 2):
+        assert f"candidate 'operator new': argument {position} of type 'int' cannot convert to 'float *'".encode() in report, report
+
+
 def driver_invocations(env):
     scope = env.scope
     (scope / 'driver.cpp').write_text('int main() { return 0; }\n')
@@ -345,6 +833,74 @@ def driver_invocations(env):
     accepted = env.cxx([target, '-c', '-MD', '-MF', 'deps.d', '-o', 'driver.o', 'driver.cpp'], scope, env.cold)
     assert accepted == (0, b'', b'') and (scope / 'driver.o').is_file(), accepted
     assert 'driver.cpp' in (scope / 'deps.d').read_text()
+
+
+def unreadable_link_inputs(env):
+    scope = env.scope
+    target = '--target=x86_64-pc-linux-gnu'
+    flags = (target, '-nostdlib', '-o', 'link-app')
+    (scope / 'directory.o').mkdir()
+    (scope / 'link-source.cpp').write_text('int main() { return 0; }\n')
+    status, _, stderr = env.cxx([target, '-c', 'link-source.cpp', '-o', 'present.o'], scope, env.cold)
+    assert status == 0 and not stderr, stderr
+
+    for args, message, repair in (
+        (('missing.o',), "cannot read object file 'missing.o': No such file or directory",
+         'check the input path, or build the file before linking'),
+        (('directory.o',), "cannot read object file 'directory.o': the path is a directory",
+         'replace the directory with the path to the file you want to link'),
+        (('present.o', 'missing.a'), "cannot read archive 'missing.a': No such file or directory",
+         'check the input path, or build the file before linking'),
+    ):
+        headline = f'ycxx: error: {message}\n'
+        report = headline + f"note: this invocation links to 'link-app'\nhelp: {repair}\n"
+        status, colored = terminal(env, [*flags, *args], LC_ALL='C')
+        assert status == 1 and all(style in colored for style in
+                                   (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report.encode(), colored
+        for mode in (env.cold, env.daemon):
+            env_vars = dict(mode, LC_ALL='C')
+            assert env.cxx([*flags, *args], scope, env_vars) == (1, b'', report.encode())
+            assert env.cxx([*flags, *args, '-fdiagnostics-plain-output'], scope, env_vars) == (1, b'', headline.encode())
+            status, stdout, stderr = env.cxx(['--trace-engine=json', *flags, *args], scope, env_vars)
+            assert status == 1 and not stdout, (status, stdout, stderr)
+            records = [json.loads(line) for line in stderr.splitlines()]
+            [inputs] = [event for event in records if event.get('kind') == 'LinkInputs']
+            assert inputs['key'] == 'link-app' and inputs['outcome'] == 'failed' and 'span' not in inputs, inputs
+            assert inputs['errors'] == report and '\x1b' not in inputs['errors'], inputs
+            [result] = [record for record in records if 'exit_status' in record]
+            assert result == {'exit_status': 1, 'diagnostics': report}, result
+        assert not (scope / 'link-app').exists()
+
+    status, _, stderr = env.cxx(['--trace-engine=stream', target, '-nostdlib', '-o',
+                               'link\napp', 'missing\x1b.o'], scope, dict(env.cold, LC_ALL='C'))
+    assert status == 1 and b'LinkInputs(link\\u{a}app)' in stderr and b'link\napp' not in stderr, stderr
+    assert b"object file 'missing\\u{1b}.o'" in stderr and b'\x1b' not in stderr, stderr
+
+    (scope / 'bad\nformat.o').write_bytes(b'\x7fELF')
+    status, colored = terminal(env, [*flags, 'bad\nformat.o'], LC_ALL='C')
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'bad\\u{a}format.o: truncated ELF header' in colored, colored
+    status, _, stderr = env.cxx(['--trace-engine=stream', *flags, 'bad\nformat.o'], scope, env.cold)
+    assert status == 1 and b'bad\\u{a}format.o: truncated ELF header' in stderr, stderr
+    assert b'bad\nformat.o' not in stderr and b'LinkInputs(link-app)' in stderr, stderr
+
+    (scope / 'bad-link-source.cpp').write_text('int main() { return unknown; }\n')
+    status, _, stderr = env.cxx(['--trace-engine=json', *flags, 'bad-link-source.cpp', 'missing.o'],
+                               scope, env.daemon)
+    records = [json.loads(line) for line in stderr.splitlines()]
+    assert status == 1 and any(event.get('kind') == 'TuFront' and 'unknown' in event.get('errors', '')
+                               for event in records), records
+    assert not any(event.get('kind') == 'LinkInputs' for event in records), records
+
+    # Replace the directory operand with a valid file and rerun the same invocation.
+    (scope / 'directory.o').rmdir()
+    (scope / 'present.o').rename(scope / 'directory.o')
+    status, stdout, stderr = env.cxx(['--trace-engine=json', *flags, 'directory.o'], scope, env.daemon)
+    assert status == 0 and not stdout and (scope / 'link-app').is_file(), (status, stdout, stderr)
+    records = [json.loads(line) for line in stderr.splitlines()]
+    [result] = [record for record in records if 'exit_status' in record]
+    assert result == {'exit_status': 0, 'diagnostics': ''}, result
+    assert not any(event.get('kind') == 'LinkInputs' for event in records), records
 
 
 def instantiation_paths(env):
@@ -478,6 +1034,90 @@ def instantiation_paths(env):
     assert 'instantiate.cpp:4:' not in nested_unevaluated, nested_unevaluated
 
 
+def member_constraint_arguments(env):
+    scope = env.scope.resolve()
+    header = scope / 'member-gate.hpp'
+    source = scope / 'member-constraint.cpp'
+    text = '#include "member-gate.hpp"\n' + MEMBER_CONSTRAINT_CALL
+    header.write_text(MEMBER_CONSTRAINT_HEADER)
+    source.write_text(text)
+    args = ['-ffreestanding', '-fsyntax-only', source.name]
+    wanted = ('Granted = 1', 'Required = 3', 'Filter = 3')
+
+    status, _, stderr = env.cxx(args, scope, env.cold)
+    report = stderr.decode()
+    assert status == 1 and "no matching function for call to 'take'" in report, report
+    assert report.count("candidate 'take' has unsatisfied constraints") == 2, report
+    assert report.count('this constraint evaluated to false') == 2, report
+    notes = [line.split('note: this specialization supplies ')[-1] for line in report.splitlines()
+             if 'note: this specialization supplies ' in line]
+    assert tuple(notes) == wanted, report
+    first, second = report.split("candidate 'take' has unsatisfied constraints")[1:]
+    assert all(value in first for value in wanted[:2]) and wanted[2] not in first, report
+    assert wanted[2] in second and all(value not in second for value in wanted[:2]), report
+    assert 'gate.take<3>(1)' in report and '[over.match.viable]' in report, report
+
+    status, colored = terminal(env, args)
+    assert status == 1 and b'\x1b[1;31merror' in colored, colored
+    assert all(any(b'\x1b[1;36mnote' in line and value.encode() in line for line in colored.splitlines())
+               for value in wanted), colored
+    for mode, kind, outcome in ((env.cold, 'TuFront', 'executed'),
+                                (env.daemon, 'Build', 'reused')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *args], scope, mode)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [owner] = [event for event in records if event.get('kind') == kind]
+        [result] = [record for record in records if 'exit_status' in record]
+        assert owner['outcome'] == outcome and owner['errors'] == report, owner
+        assert status == 1 and result == {'exit_status': 1, 'diagnostics': report}, result
+
+    editor = Editor(env, scope)
+    editor.open(header, MEMBER_CONSTRAINT_HEADER)
+    editor.open(source, text)
+
+    def editor_report(version, shift):
+        def received(message):
+            params = message.get('params', {})
+            if (message.get('method') != 'textDocument/publishDiagnostics' or params.get('uri') != source.as_uri()
+                    or params.get('version') != version or not params.get('diagnostics')):
+                return False
+            return any(item['location']['range']['start']['line'] == 1 + shift
+                       for item in params['diagnostics'][0].get('relatedInformation', [])
+                       if item['message'].endswith('Granted = 1'))
+
+        [diagnostic] = editor.wait(received, 'bound values from both member template candidates')['params']['diagnostics']
+        related = diagnostic['relatedInformation']
+        [granted, required, filtered] = [note for note in related if 'this specialization supplies ' in note['message']]
+        assert [note['message'].split('supplies ')[-1] for note in (granted, required, filtered)] == list(wanted), related
+        [first, second] = [note for note in related if note['message'] == 'this constraint evaluated to false']
+        assert granted['location'] == required['location'] == first['location'], related
+        assert filtered['location'] == second['location'], related
+        for note, index, expression in ((first, 1, '(Granted & Required) == Required'), (second, 8, 'Filter == 0')):
+            column = MEMBER_CONSTRAINT_HEADER.splitlines()[index].index(expression)
+            assert note['location'] == {'uri': header.as_uri(), 'range': {
+                'start': {'line': index + shift, 'character': column},
+                'end': {'line': index + shift, 'character': column + len(expression)},
+            }}, related
+
+    editor_report(1, 0)
+    editor.change(header, '\n' + MEMBER_CONSTRAINT_HEADER, 2)
+    editor.change(source, '\n' + text, 2)
+    editor_report(2, 1)
+    valid = text.replace('take<3>(1)', 'take<0>(1)')
+    editor.change(source, valid, 3)
+    assert editor.diagnostics(source, 3, 'a different overload meets the constraint') == []
+    assert editor.finish() == 0
+
+    for accepted in (valid, text.replace('take<3>(1)', 'take<1>(1)')):
+        source.write_text(accepted)
+        assert env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+    # A plain class has no outer template head, but its member still binds its own argument.
+    source.write_text('struct Local { template<unsigned Flags> requires (Flags == 0) int read() const; };\n'
+                      'int read(const Local& local) { return local.read<4>(); }\n')
+    status, _, stderr = env.cxx(args, scope, env.daemon)
+    assert status == 1 and b'note: this specialization supplies Flags = 4' in stderr, stderr
+
+
 def named_class_constraints(env):
     scope = env.scope.resolve()
     header = scope / 'positive.hpp'
@@ -577,12 +1217,60 @@ def named_class_constraints(env):
                       'static_assert(Available<1>);\nstatic_assert(!Available<0>);\n')
     assert env.cxx(flags, env.scope, env.daemon) == (0, b'', b'')
 
-    policy_headers = Path(__file__).resolve().parents[2] / 'packages/ycxx-policies/include'
-    source.write_text('#include <ycxx/effects/runtime.hpp>\n'
-                      'struct Send {};\nycxx::effects::budget<Send, 0> quota;\n')
-    budget = env.cxx([*flags, '-I', str(policy_headers)], env.scope, env.cold)
-    assert budget[0] == 1 and b'budget<Send, 0>' in budget[2] and b'Maximum > 0' in budget[2], budget
-    assert b'this specialization supplies Maximum = 0' in budget[2], budget
+
+def policy_runtime_budget_constraint(env):
+    scope = env.scope.resolve()
+    unit = scope / 'runtime-budget.cpp'
+    header = (POLICIES_INCLUDE / 'ycxx' / 'effects' / 'runtime.hpp').resolve()
+    source = '#include <ycxx/effects/runtime.hpp>\nstruct Send;\nycxx::effects::budget<Send, 0> quota;\n'
+    unit.write_text(source)
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+    }]))
+    constraint = 'Maximum > 0'
+    [written] = [(line, text.index(constraint)) for line, text in enumerate(header.read_text().splitlines())
+                 if constraint in text]
+    line, column = written
+    binding = 'this specialization supplies Maximum = 0'
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and b'budget<Send, 0>' in report and constraint.encode() in report, report
+    assert binding.encode() in report, report
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
+
+    for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        records = [json.loads(text) for text in stderr.splitlines()]
+        [origin] = [event for event in records if event.get('error_here')]
+        [result] = [record for record in records if 'exit_status' in record]
+        assert status == 1 and origin['kind'] == kind and origin['outcome'] == outcome, origin
+        assert origin['errors'] == result['diagnostics'] == report.decode(), (origin, result)
+
+    editor = Editor(env, scope)
+    try:
+        editor.open(unit, source)
+        published = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics'
+                                and message['params']['uri'] == unit.as_uri()
+                                and message['params'].get('version') == 1, 'the runtime budget requirement')
+        [diagnostic] = published['params']['diagnostics']
+        assert diagnostic['code'] == 'constraint.unsatisfied', diagnostic
+        specialization = 'budget<Send, 0>'
+        use_column = source.splitlines()[2].index(specialization)
+        use_range = {'start': {'line': 2, 'character': use_column},
+                     'end': {'line': 2, 'character': use_column + len(specialization)}}
+        assert diagnostic['range'] == use_range, diagnostic
+        related, value = diagnostic['relatedInformation']
+        assert related['location'] == {'uri': header.as_uri(), 'range': {
+            'start': {'line': line, 'character': column},
+            'end': {'line': line, 'character': column + len(constraint)},
+        }}, related
+        assert value == {'location': {'uri': unit.as_uri(), 'range': use_range}, 'message': binding}, value
+        editor.change(unit, source.replace('budget<Send, 0>', 'budget<Send, 1>'), 2)
+        assert editor.diagnostics(unit, 2, 'a positive runtime budget') == []
+    finally:
+        assert editor.finish() == 0
 
 
 def explicit_template_argument(env):
@@ -825,6 +1513,89 @@ def floating_literal_reports(env):
     assert editor.finish() == 0
 
 
+def portable_variant_transfer_reports(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    include = scope / 'include'
+    shutil.copytree(POLICIES_INCLUDE, include)
+    header = include / 'ycxx' / 'ownership' / 'variant.hpp'
+    declarations = header.read_text()
+    fixture = Path(__file__).resolve().parents[1] / 'unit' / 'pipeline' / 'policies_variant_transfer.cpp'
+    source = fixture.read_text()
+    cases = (
+        ('first', 'destructor', 'the first alternative of a YCXX Policies variant has a destructor that may throw'),
+        ('first', 'transfer', 'constructing the first alternative of a YCXX Policies variant from an rvalue may throw'),
+        ('second', 'destructor', 'the second alternative of a YCXX Policies variant has a destructor that may throw'),
+        ('second', 'transfer', 'constructing the second alternative of a YCXX Policies variant from an rvalue may throw'),
+    )
+    for side, operation, explanation in cases:
+        unit = scope / f'{side}-throwing-{operation}.cpp'
+        unit.write_text(source)
+        flags = ['-ffreestanding', '-I', str(include), '-fsyntax-only', '-DSELECT_' + side.upper() + '=1',
+                 '-DTHROWING_' + operation.upper() + '=1', unit.name]
+        (scope / 'compile_commands.json').write_text(json.dumps([{
+            'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+        }]))
+        message = f'static assertion failed: {explanation}'
+        [line] = [index for index, text in enumerate(declarations.splitlines()) if explanation in text]
+        assertion = declarations.splitlines()[line - 1]
+        column = assertion.index('static_assert')
+        marker = '     | ' + ' ' * column + '^' + '~' * (len('static_assert') - 1)
+        status, _, report = env.cxx(flags, scope, env.cold)
+        assert status == 1 and (status, b'', report) == env.cxx(flags, scope, env.daemon), report
+        assert report.count(b': error:') == 1 and f'variant.hpp:{line}:{column + 1}: error: {message}'.encode() in report, report
+        assert assertion.encode() in report and marker.encode() in report, report
+        status, styled = terminal(env, flags)
+        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;31m^~~~~~~~~~~~~' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
+
+        for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+            status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+            records = [json.loads(row) for row in stderr.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records
+            if owner == 'Build':
+                assert origin['outcome'] == 'reused', origin
+
+        editor = Editor(env, scope)
+        try:
+            editor.open(header, declarations)
+            editor.open(unit, source)
+            published = editor.wait(lambda packet: packet.get('method') == 'textDocument/publishDiagnostics'
+                                    and packet['params']['uri'] == header.as_uri()
+                                    and any(item['message'] == message for item in packet['params']['diagnostics']),
+                                    f'the portable variant reports the throwing {operation}')
+            assert published is not None
+            [error] = published['params']['diagnostics']
+            assert error['message'] == message and error['severity'] == 1, error
+            assert error['range'] == {'start': {'line': line - 1, 'character': column},
+                                      'end': {'line': line - 1, 'character': column + len('static_assert')}}, error
+        finally:
+            assert editor.finish() == 0
+
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(32, 380),
+                    command=['cxx', '--trace-engine=interactive', *flags])
+
+        def shows_transfer_error(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            primary = [row for row in pane if '\x1b[1;31m' in row]
+            return (message in ' '.join(row.strip() for row in plain_lines(primary))
+                    and any(assertion.strip() in row for row in plain_lines(pane))
+                    and any(marker.strip() in row for row in plain_lines(primary)))
+
+        try:
+            assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(shows_transfer_error, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
 def policy_budget(env):
     scope = env.scope.resolve()
     unit = scope / 'budget.cpp'
@@ -976,6 +1747,65 @@ def policy_ownership_control(env):
             assert b'ownership-control.cpp:6:' in report and expected_owner in report, report
         else:
             assert b'note:' not in report, report
+
+
+def policy_ownership_exit(env):
+    scope = env.scope.resolve()
+    unit = scope / 'linear-ownership.cpp'
+    arguments = ['-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS, unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *arguments],
+    }]))
+    editor = Editor(env, scope)
+
+    def diagnostics(version):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             f'linear ownership diagnostic at version {version}')
+        return report['params']['diagnostics']
+
+    for index, case in enumerate(OWNERSHIP_EXIT_CASES):
+        version = 2 * index + 1
+        unit.write_text(case.source)
+        start = case.source_range['start']
+        line, column = start['line'], start['character']
+        owner_line = case.source.splitlines().index(case.owner_line)
+        owner_column = case.owner_line.index(OWNERSHIP_INITIALIZATION)
+        status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
+        assert status == 1, stderr
+        [build] = [event for event in map(json.loads, stderr.splitlines()) if event.get('error_here')]
+        assert build['kind'] == 'Build' and build['outcome'] == 'executed', build
+        report = build['errors']
+        marker = '^' + '~' * (len(case.span) - 1)
+        owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
+        assert f'{unit.name}:{line + 1}:{column + 1}: error: {case.headline}' in report, report
+        assert f'| {" " * column}{marker}\n' in report, report
+        assert f'{unit.name}:{owner_line + 1}:{owner_column + 1}: note: {OWNERSHIP_INITIALIZATION_NOTE}' in report, report
+        assert f'| {" " * owner_column}{owner_marker}\n' in report and f'help: {case.help}' in report, report
+        assert not case.clause or f'https://eel.is/c++draft/{case.clause}' in report, report
+        assert '\x1b' not in report, report
+        status, colored = terminal(env, arguments)
+        assert status == 1 and f'\x1b[1;31m{marker}'.encode() in colored, colored
+        assert b'\x1b[1;36mnote' in colored and b'\x1b[1;32mhelp' in colored, colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+
+        if index == 0:
+            editor.open(unit, case.source)
+        else:
+            editor.change(unit, case.source, version)
+        [finding] = diagnostics(version)
+        assert finding['code'] == 'policy.ownership' and case.headline in finding['message'], finding
+        assert case.help in finding['message'] and finding['range'] == case.source_range, finding
+        [note] = finding['relatedInformation']
+        assert note['message'] == OWNERSHIP_INITIALIZATION_NOTE and note['location'] == {
+            'uri': unit.as_uri(), 'range': ownership_source_range(owner_line, owner_column, OWNERSHIP_INITIALIZATION),
+        }, note
+
+        repaired = case.source.replace(*case.repair)
+        assert repaired != case.source
+        editor.change(unit, repaired, version + 1)
+        assert diagnostics(version + 1) == []
+    assert editor.finish() == 0
 
 
 def policy_budget_missing_limit(env):
@@ -1168,11 +1998,17 @@ def policy_capability_rights(env):
 
     scope = env.scope.resolve()
     unit = scope / 'rights.cpp'
-    header = (POLICIES_INCLUDE / 'ycxx' / 'capabilities.hpp').resolve()
+    relative_header = Path('ycxx') / 'capabilities.hpp'
+    # A 139-character header path makes the related note wrap at 380 columns.
+    unpadded_length = len(str(scope / 'p' / 'include' / relative_header))
+    padding = max(8, 139 - unpadded_length + 1)
+    include = scope / ('p' * padding) / 'include'
+    shutil.copytree(POLICIES_INCLUDE, include)
+    header = include / relative_header
     source = ('#include <ycxx/capabilities.hpp>\nnamespace caps = ycxx::capabilities;\nstruct Store;\n'
               'void publish(const caps::token<Store, 1>& reader) {\n  reader.require<2>(1);\n}\n')
     unit.write_text(source)
-    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only', unit.name]
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(include), '-fsyntax-only', unit.name]
     (scope / 'compile_commands.json').write_text(json.dumps([{
         'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
     }]))
@@ -1186,6 +2022,8 @@ def policy_capability_rights(env):
     status, _, report = env.cxx(flags, scope, env.daemon)
     assert status == 1 and cause.encode() in report and rights_note.encode() in report, report
     assert requirement.encode() in report and f'capabilities.hpp:{zero_line}:5: note:'.encode() not in report, report
+    bindings = ('this specialization supplies Granted = 1', 'this specialization supplies Required = 2')
+    assert all(report.count(binding.encode()) == 1 for binding in bindings), report
     status, colored = terminal(env, flags)
     assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
     assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
@@ -1199,12 +2037,18 @@ def policy_capability_rights(env):
 
     trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(43, 380),
                 command=['cxx', '--trace-engine=interactive', *flags])
+    constraint_note = f'{header}:{rights_line}:5: note: this constraint evaluated to false'
+    cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')
 
     def shows_requirement(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        # Reassemble consecutive colored fragments while retaining the original note's spacing.
+        cyan_rows = [match.group(1) if (match := cyan_span.match(row)) else '\n' for row in pane]
         return ('TuFront' in [row.strip() for row in plain_lines(pane)]
                 and any(cause in row and '\x1b[1;31m' in row for row in pane)
-                and any(rights_note in row and '\x1b[1;36m' in row for row in pane)
+                and constraint_note in ''.join(cyan_rows)
+                and all(constraint_note not in row for row in cyan_rows)
+                and all(binding in ''.join(cyan_rows) for binding in bindings)
                 and any(requirement in row for row in plain_lines(pane)))
 
     try:
@@ -1229,15 +2073,233 @@ def policy_capability_rights(env):
     [note] = [note for note in diagnostic['relatedInformation'] if 'this constraint evaluated to false' in note['message']]
     assert note['location']['uri'] == header.as_uri(), note
     assert note['location']['range']['start'] == {'line': rights_line - 1, 'character': 4}, note
+    supplied = [item for item in diagnostic['relatedInformation'] if item['message'].startswith('this specialization supplies ')]
+    assert [item['message'] for item in supplied] == list(bindings), diagnostic
+    assert all(item['location'] == note['location'] for item in supplied), diagnostic
     editor.change(unit, source.replace('require<2>', 'require<1>'), 2)
     assert editor.diagnostics(unit, 2, 'the token grants the corrected requirement') == []
     assert editor.finish() == 0
+
+    unit.write_text(source.replace('require<2>', 'require<3>'))
+    status, _, partial = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and partial.count(b'this specialization supplies ') == 2, partial
+    assert b'this specialization supplies Granted = 1' in partial and b'this specialization supplies Required = 3' in partial, partial
 
     unit.write_text(source.replace('require<2>', 'require<0>'))
     status, colored = terminal(env, flags)
     assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
     assert f'capabilities.hpp:{zero_line}:5: \x1b[1;36mnote'.encode() in colored and cause.encode() in colored, colored
     assert requirement.encode() not in colored, colored
+    assert colored.count(b'this specialization supplies ') == 1, colored
+    assert b'this specialization supplies Required = 0' in colored, colored
+
+
+def policy_capability_constraint_cases(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header = POLICIES_INCLUDE / 'ycxx' / 'capabilities.hpp'
+    declarations = header.read_text().splitlines()
+    prefix = '#include <ycxx/capabilities.hpp>\nnamespace caps = ycxx::capabilities;\n'
+    cases = (
+        ('empty-rights.cpp', 'require', 'reader.require<0>(1)', 'reader.require<1>(1)',
+         'struct Store;\nvoid use(const caps::token<Store, 1>& reader) {\n  reader.require<0>(1);\n}\n',
+         'Required != 0', ('Required = 0',)),
+        ('consumer-grants.cpp', 'publish', 'publish<2>()', 'publish<1>()',
+         'template<caps::rights_mask Required> requires caps::grants<1, Required>\n'
+         'void publish() {}\nvoid use() { publish<2>(); }\n',
+         'detail::missing_requested_rights(Granted, Required) == 0', ('Granted = 1', 'Required = 2')),
+    )
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
+    cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, name]} for name, *_ in cases
+    ]))
+
+    for name, function, call, repaired, body, requirement, values in cases:
+        unit = scope / name
+        source = prefix + body
+        unit.write_text(source)
+        options = [*flags, name]
+        [line] = [line for line, text in enumerate(declarations) if requirement in text]
+        column = declarations[line].index(requirement)
+        headline = f"no matching function for call to '{function}'"
+        note = 'this constraint evaluated to false'
+        bindings = ['this specialization supplies ' + value for value in values]
+
+        status, stdout, report = env.cxx(options, scope, env.daemon)
+        assert status == 1 and not stdout and headline.encode() in report, report
+        assert f'{header}:{line + 1}:{column + 1}: note: {note}'.encode() in report, report
+        assert report.count(b'this specialization supplies ') == len(bindings), report
+        assert all(report.count(binding.encode()) == 1 for binding in bindings), report
+        status, colored = terminal(env, options)
+        assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
+
+        for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+            status, stdout, encoded = env.cxx(['--trace-engine=json', *options], scope, execution)
+            records = [json.loads(row) for row in encoded.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == final['exit_status'] == 1 and not stdout, final
+            assert origin['kind'] == kind and origin['outcome'] == outcome, origin
+            assert origin['errors'] == final['diagnostics'] == report.decode(), final
+
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(52, 380),
+                    command=['cxx', '--trace-engine=interactive', *options])
+
+        def selected_constraint(out):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+            cyan = ''.join(match.group(1) if (match := cyan_span.match(row)) else '\n' for row in pane)
+            return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                    and any('\x1b[1;31m' in row and headline in row for row in pane)
+                    and all('note: ' + message in cyan for message in [note, *bindings])
+                    and any(requirement in row for row in plain_lines(pane)))
+
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(selected_constraint, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+        editor = Editor(env, scope)
+        try:
+            editor.open(unit, source)
+            message = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                                  m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1, headline)
+            [diagnostic] = message['params']['diagnostics']
+            assert diagnostic['code'] == 'overload.no_viable' and headline in diagnostic['message'], diagnostic
+            [call_site] = [i for i, text in enumerate(source.splitlines()) if call in text]
+            start = source.splitlines()[call_site].index(call)
+            assert diagnostic['range'] == {'start': {'line': call_site, 'character': start},
+                                           'end': {'line': call_site, 'character': start + len(call)}}, diagnostic
+            evidence = [item for item in diagnostic['relatedInformation'] if item['message'] in (note, *bindings)]
+            assert sorted(item['message'] for item in evidence) == sorted([note, *bindings]), diagnostic
+            expected_location = {'uri': header.as_uri(), 'range': {'start': {'line': line, 'character': column},
+                                  'end': {'line': line, 'character': column + len(requirement)}}}
+            assert all(item['location'] == expected_location for item in evidence), evidence
+            editor.change(unit, source.replace(call, repaired), 2)
+            assert editor.diagnostics(unit, 2, 'the supplied right is granted') == []
+        finally:
+            assert editor.finish() == 0
+
+
+def primary_once_warning(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    headline = "'#pragma once' is ignored in the primary source file"
+    repair = 'remove it if this file is never included. It takes effect when another file includes it'
+    cases = (
+        ('once-directive.cpp', '#pragma once', 1, 8, 4),
+        ('once-operator.cpp', '_Pragma("once")', 1, 0, 7),
+        ('once-macro.cpp', '#define ONCE _Pragma("once")\nONCE', 2, 0, 4),
+    )
+    sources = {name: directive + '\nint result;\n' for name, directive, *_ in cases}
+    target = '--target=x86_64-linux-gnu'
+    for name, directive, line, column, width in cases:
+        (scope / name).write_text(sources[name])
+        written_line = directive.splitlines()[line - 1]
+        report = (f'{name}:{line}:{column + 1}: warning: {headline}\n'
+                  f'  {line} | {written_line}\n    | {" " * column}^{"~" * (width - 1)}\nhelp: {repair}\n')
+        for front in ('-E', '-fsyntax-only'):
+            for execution in (env.cold, env.daemon):
+                status, stdout, stderr = env.cxx([target, front, name], scope, execution)
+                assert status == 0 and stderr.decode() == report, (front, status, stdout, stderr)
+                status, _, stderr = env.cxx(['--trace-engine=json', target, front, name], scope, execution)
+                records = [json.loads(row) for row in stderr.splitlines()]
+                [result] = [record for record in records if 'exit_status' in record]
+                assert status == result['exit_status'] == 0 and result['diagnostics'] == report, result
+        status, colored = terminal(env, [target, '-fsyntax-only', name])
+        assert status == 0 and b'\x1b[1;33mwarning' in colored and b'\x1b[1;32mhelp' in colored, colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, colored
+        assert env.cxx([target, '-w', '-fsyntax-only', name], scope, env.cold) == (0, b'', b'')
+
+        promoted = [target, '-Werror', '-fsyntax-only', name]
+        expected_error = report.replace(': warning:', ': error:', 1)
+        assert env.cxx(promoted, scope, env.daemon) == (1, b'', expected_error.encode())
+        for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+            status, stdout, stderr = env.cxx(['--trace-engine=json', *promoted], scope, execution)
+            records = [json.loads(row) for row in stderr.splitlines()]
+            [origin] = [event for event in records if event.get('error_here')]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and not stdout and origin['kind'] == owner, (origin, result)
+            assert origin['errors'] == result['diagnostics'] == expected_error, (origin, result)
+
+            status, stdout, stderr = env.cxx(['--trace-engine=json', target, '-Werror', '-E', name], scope, execution)
+            records = [json.loads(row) for row in stderr.splitlines()]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == result['exit_status'] == 1 and b'int result;' in stdout, result
+            [preprocess] = [record for record in records if record.get('error_here')]
+            assert preprocess['kind'] == 'Preprocess' and preprocess['key'] == name, preprocess
+            assert preprocess['errors'] == result['diagnostics'] == expected_error, (preprocess, result)
+
+        # The editor reuses the last resident compile options for this file.
+        assert env.cxx([target, '-fsyntax-only', name], scope, env.daemon) == (0, b'', report.encode())
+
+    for name, directive, line, column, width in cases:
+        underline = '^' + '~' * (width - 1)
+        selected_headline = f'{name}:{line}:{column + 1}: error: {headline}'
+        selected_caret = f'    | {" " * column}{underline}'
+        written = directive.splitlines()[line - 1]
+
+        def promoted_once_is_visible(out):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+            visible = [row.strip() for row in plain_lines(pane)]
+            return (owner in visible and f'{line} | {written}' in visible
+                    and any(f'\x1b[1;31m{selected_headline}\x1b[0m' in row for row in pane)
+                    and any(f'\x1b[1;31m{selected_caret}\x1b[0m' in row for row in pane)
+                    and any(f'\x1b[1;32mhelp: {repair}\x1b[0m' in row for row in pane))
+
+        for front in ('-E', '-fsyntax-only'):
+            owner = 'Preprocess' if front == '-E' else 'TuFront'
+            for promoted in (False, True):
+                flags = ['-Werror'] if promoted else []
+                trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(42, 320),
+                            command=['cxx', '--trace-engine=interactive', target, *flags, front, name])
+                try:
+                    assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+                    if promoted:
+                        trace.send(b'x')
+                        assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())
+                finally:
+                    trace.send(b'q')
+                    status, cooked = trace.wait()
+                    os.close(trace.fd)
+                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == int(promoted) and cooked, (status, cooked)
+                # The final diagnostic is also printed on the restored terminal after the browser closes.
+                _, restored, final_report = trace.out.rpartition(b'\x1b[?1049l')
+                color, label = (b'\x1b[1;31m', b'error') if promoted else (b'\x1b[1;33m', b'warning')
+                assert restored and color + label in final_report and color + underline.encode() in final_report, final_report
+                assert b'\x1b[1;32mhelp' in final_report and repair.encode() in final_report, final_report
+
+    editor = Editor(env, scope)
+    try:
+        for name, _, line, column, width in cases:
+            unit = scope / name
+            editor.open(unit, sources[name])
+            published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                                    and m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                                    'ignored directive in the primary source file')
+            [diagnostic] = published['params']['diagnostics']
+            assert diagnostic['code'] == 'pp.pragma_once_in_main' and diagnostic['severity'] == 2, diagnostic
+            assert diagnostic['range'] == {'start': {'line': line - 1, 'character': column},
+                                           'end': {'line': line - 1, 'character': column + width}}, diagnostic
+            assert headline in diagnostic['message'] and f'help: {repair}' in diagnostic['message'], diagnostic
+            editor.change(unit, 'int result;\n', 2)
+            assert editor.diagnostics(unit, 2, 'remove the ignored directive') == []
+    finally:
+        assert editor.finish() == 0
+
+    (scope / 'guarded.cpp').write_text('#pragma once\nstruct Guarded {};\n')
+    (scope / 'unity.cpp').write_text('#include "guarded.cpp"\n#include "guarded.cpp"\nGuarded guarded;\n')
+    status, _, report = env.cxx([target, '-fsyntax-only', 'guarded.cpp'], scope, env.daemon)
+    assert status == 0 and headline.encode() in report and repair.encode() in report, report
+    assert env.cxx([target, '-Werror', '-fsyntax-only', 'unity.cpp'], scope, env.daemon) == (0, b'', b'')
 
 
 def main():
@@ -1248,12 +2310,18 @@ def main():
             (env.scope / name).write_text(source, encoding='utf-8')
         if sys.argv[2:] == ['instantiations']:
             instantiation_paths(env)
+        elif sys.argv[2:] == ['deduction-guides']:
+            deduction_guide_reports(env)
+        elif sys.argv[2:] == ['function-deduction']:
+            function_deduction_reports(env)
         else:
             command_line(env)
             class_semicolon_trace(env)
+            member_constraint_arguments(env)
             named_class_constraints(env)
             explicit_template_argument(env)
             driver_invocations(env)
+            unreadable_link_inputs(env)
             archive_invocation(env)
             editor_snapshot(env)
             instantiation_paths(env)
@@ -1261,10 +2329,15 @@ def main():
             editor_policy_composition(env)
             policy_budget(env)
             policy_ownership_control(env)
+            policy_ownership_exit(env)
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
             policy_budget_missing_limit(env)
+            policy_runtime_budget_constraint(env)
+            portable_variant_transfer_reports(env)
+            primary_once_warning(env)
             policy_capability_rights(env)
+            policy_capability_constraint_cases(env)
     finally:
         env.close()
 

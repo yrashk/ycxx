@@ -27,6 +27,9 @@ SITES = {
     "placed-message": r"\bMessage(?:\s+\w+)?\s*\{|\bmessages\.(?:push_back|emplace_back)\s*\(|\breturn\s*\{\s*\.offset\s*=",
     "error-value": r"\b(?:BackError|CodegenError|LowerError|LegalizeError|ManifestError|PlanningError)\s*\{",
     "error-result": r"\bstd::unexpected\s*[({]|\b(?:errors|warnings)\.(?:push_back|emplace_back)\s*\(",
+    "link-error-helper": (
+        r"\breturn\s+(?:object_error|section_error)\s*\(|(?<!void )\bfail\s*\(|\bmissing\.push_back\s*\("
+    ),
     "direct-stderr": r"\b(?:std::)?(?:println|print)\s*\(\s*std::cerr\b|\bstd::cerr\s*<<|\b(?:std::)?fprintf\s*\(\s*stderr\b",
     "diagnostic-stream": r"\b(?:std::)?(?:println|print)\s*\(\s*err\b",
     "direct-error-buffer": (
@@ -59,6 +62,7 @@ SITES = {
 SITE_PATTERNS = {name: re.compile(pattern) for name, pattern in SITES.items()}
 GENERATED_DIAGNOSTIC = re.compile(r"#error\s|static_assert\s*\(")
 SITE_SCOPES = {
+    "link-error-helper": ("src/link/",),
     "trace-json-encoder": ("src/trace/model.cppm",),
     "queued-client-note": ("src/client/client.cppm",),
     "worker-startup": (
@@ -151,4 +155,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     main()
