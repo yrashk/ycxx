@@ -145,6 +145,13 @@ CONFLICTING_EFFECT_LIMITS = (
                            'one entry allows at most 1 use per call and another allows at most 2 uses per call'),
     conflicting_limit_case('activated-policy-limits.cpp', 'Once, Twice', EFFECT_LIMIT_POLICY, (8, 1, len('using')),
                            'one entry allows at most 1 use per call and another allows at most 2 uses per call'),
+    conflicting_limit_case('trusted-annotation-limits.cpp', 'Once, Twice',
+                           EFFECT_LIMIT_ANNOTATION.replace('contract', 'trusted_contract'),
+                           (7, 4, len('fx::trusted_contract<Bound>{}')),
+                           'one entry allows at most 1 use per call and another allows at most 2 uses per call'),
+    conflicting_limit_case('trusted-policy-limits.cpp', 'Once, mail::Send',
+                           EFFECT_LIMIT_POLICY.replace('fx::bound', 'fx::trusted'), (8, 1, len('using')),
+                           'one entry allows unlimited uses per call and another allows at most 1 use per call'),
 )
 
 
@@ -271,7 +278,7 @@ def main(ycxx):
                 check_editor(editor, unit, case, 2, added_lines=1)
                 if case.repaired_source is not None:
                     editor.change(unit, case.repaired_source, 3)
-                    assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []
+                    assert editor.diagnostics(unit, 3, f'apply the repair for {case.filename}') == []
                     unit.write_text(case.repaired_source)
                     args = ['-fsyntax-only', *flags, case.filename]
                     assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
