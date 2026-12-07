@@ -3905,11 +3905,6 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   tests. Trace displays use `ir::print` and carry their own reporting routes.
   - Learned on #3291.
 
-- **A diagnostic catalog can retain IDs with no emitter.** Check named and numeric references
-  before excluding a catalog-only entry. Keep the active producer for a similar error in the
-  reporting inventory.
-  - Learned on #3291.
-
 - **A readable function signature can represent several linker names.** The Itanium ABI gives
   constructor and destructor variants distinct names even when they demangle to the same signature.
   - Do: place the readable name first in a native link error and retain the exact linker name
