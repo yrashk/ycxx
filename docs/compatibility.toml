@@ -3901,3 +3901,59 @@ clang = "Accept repeated firstprivate entries and initialize one private copy of
 clang_observed = "Clang 23.1 with -fopenmp-version=61 accepts both repeated forms and preserves the original."
 limits = "Automatic int, float, and double objects on standalone parallel."
 evidence = ["tests/own/openmp/parallel-firstprivate-duplicates.reject.cpp", "tests/own/openmp/parallel-firstprivate.run.cpp"]
+
+[[divergence]]
+id = "openmp-unroll-full-logical-argument"
+status = "partial"
+mode_status = { spec = "partial", gcc = "supported", clang = "partial" }
+reference = "OpenMP 6.1 §17.11.1, https://www.openmp.org/spec-html/6.1/openmpsu111.html, #2836"
+prior = "The host did not implement unroll."
+spec = "Accept the optional true or false argument. Emit full unrolling when true and use the bare policy when false."
+gcc = "Accept bare full and reject the parenthesized argument."
+gcc_observed = "GCC 16.2 rejects both full(true) and full(false)."
+clang = "Accept the two tested boolean arguments and apply bare full semantics."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 warns that it ignores the trailing argument and fully unrolls the loop."
+limits = "Boolean literal arguments on canonical constant-trip int loops. Clang mode implements the accepted syntax and effect."
+evidence = ["tests/own/openmp/unroll-standalone.run.cpp"]
+
+[[divergence]]
+id = "openmp-unroll-full-runtime-endpoints"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §17.11.1, https://www.openmp.org/spec-html/6.1/openmpsu111.html, #2837"
+prior = "Full unroll required independently constant endpoints."
+spec = "Accept the supported invariant endpoints when their difference, and therefore the trip count, is provably constant."
+gcc = "Same as spec for the matching-base arithmetic form."
+gcc_observed = "GCC 16.2 fully unrolls the loop from a runtime int first to first plus four at -O0 and -O2."
+clang = "Require independently constant endpoints in the tested form."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 diagnoses the constant-trip-count test with runtime endpoints at -O0 and -O2."
+limits = "Canonical signed int loops with independently constant endpoints or a common invariant base and a literal displacement."
+evidence = ["tests/own/openmp/unroll-runtime-endpoints.run.cpp", "tests/own/openmp/loop-arithmetic.run.cpp"]
+
+[[divergence]]
+id = "openmp-final-serialized-parallel"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.1 and §20.7, https://www.openmp.org/spec-html/6.1/openmpse107.html, #2853"
+prior = "The hosted runtime did not expose omp_in_final."
+spec = "Start a fresh implicit task when entering a parallel region, including a serialized region. Restore the final state of the encountering task at region exit."
+gcc = "Use the same final state as spec mode."
+gcc_observed = "GCC 16.2 clears final state inside both active and serialized nested teams and restores it at exit."
+clang = "Preserve final state for a requested one-thread team or a globally limited one-thread team. Start fresh state in active teams and teams reduced solely by other workers being busy."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 preserves the final state when the nested team requests one worker or OMP_THREAD_LIMIT is one. It clears final state in an active nested team and in the tested launches serialized by contention, an active-level limit, or an inherited thread request."
+limits = "Hosted tied tasks and CPU parallel regions. Covers the tested explicit request, worker limit, and final-state inquiry."
+evidence = ["tests/own/openmp/task-final-serialized-spec.run.cpp", "tests/own/openmp/task-final-serialized-gcc.run.cpp", "tests/own/openmp/task-final-serialized-clang.run.cpp", "tests/own/openmp/task-final-parallel.run.cpp"]
+
+[[divergence]]
+id = "openmp-task-bare-final"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.7, https://www.openmp.org/spec-html/6.1/openmpsu127.html, #2853"
+prior = "The host did not implement final state on tasks."
+spec = "Treat the final clause without an operand as final(true)."
+gcc = "Require a parenthesized final operand."
+gcc_observed = "GCC 16.2 diagnoses bare final and executes the same task with final(true)."
+clang = "Require a parenthesized final operand."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 diagnoses bare final and executes the same task with final(true)."
+limits = "Hosted tied tasks and the supported literal or named integer final operands."
+evidence = ["tests/own/openmp/task-final-bare.run.cpp", "tests/own/openmp/task-final-bare-gcc.reject.cpp", "tests/own/openmp/task-final-bare-clang.reject.cpp"]

@@ -8931,12 +8931,12 @@ public:
   struct OpenMpLoopLocals {
     u32 induction;
     std::optional<u32> reduction;
-    std::span<const u32> bound_inputs;
+    std::span<const u32> control_inputs;
   };
-  enum class OpenMpRegion { ordinary, single, masked, task, combined_loop };
+  enum class OpenMpRegion { ordinary, single, masked, task, combined_loop, unroll };
   NodeId openmp_value_operand(NodeId id);
   std::optional<u32> openmp_local_ref(NodeId id);
-  bool openmp_bound_inputs(NodeId id, std::vector<u32>& inputs);
+  bool openmp_control_inputs(NodeId id, std::vector<u32>& inputs);
   std::vector<u32> openmp_captures(NodeId root, u32 offset, std::optional<u32> first_local,
                                    std::optional<OpenMpLoopLocals> loop = std::nullopt,
                                    std::span<const u32> private_locals = {}, OpenMpRegion region = OpenMpRegion::ordinary,
@@ -8963,20 +8963,36 @@ public:
   };
   struct OpenMpDataClauses {
     u32 threads = 0;
+    std::optional<bool> task_condition;
+    std::optional<Ex> task_final;
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
     std::vector<u32> firstprivate_locals;
+    std::vector<ast::OpenMpDependence> dependences;
   };
+  enum class OpenMpUnrollMode { bare, full, partial };
+  struct OpenMpUnrollClauses {
+    OpenMpUnrollMode mode;
+    u32 factor;
+    bool fully_unroll = true;
+  };
+  std::optional<OpenMpUnrollClauses> openmp_unroll_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  bool openmp_unroll_budget(const ast::Red& node, u32 copies);
+  std::optional<std::int64_t> openmp_constant_loop_difference(Ex lower, Ex upper);
   std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                                      OpenMpDataConstruct construct);
+  bool openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>& clauses,
+                              std::vector<ast::OpenMpDependence>& dependences);
   bool openmp_task_shared(u32 local) const;
+  bool openmp_task_value_type(QualType type) const;
   Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
-  Ex openmp_taskwait_statement(u32 begin, bool has_operands);
+  Ex openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_taskgroup_statement(u32 begin, bool has_operands);
   Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_masked_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   std::optional<u64> openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses);

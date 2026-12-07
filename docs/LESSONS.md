@@ -3400,7 +3400,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   not identify which storage owns it.
   - Pass the storage context when a helper reads both. For a draft that adopts a published node,
     look up the adopted node through the builder before reading it from the interner.
-  - The discarded-cast and `noexcept` probes exercise both paths.
+  - The discarded-cast and `noexcept` probes exercise both paths. OpenMP full unroll in #2836
+    also probes committed loop controls. Read an adopted literal through the interner and
+    adopt an interned child before recursively probing it.
 - **A trait that answers "no conversion" must find every conversion the language provides,
   recorded or not.** The first #1680 version answered `__is_convertible(closure, int (*)(int))`
   false. A closure's conversion function is not a recorded member, so the class looked like it
@@ -4165,3 +4167,29 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   environment from the enclosing parallel scope. Include the implicit worksharing barrier
   of a one-thread reduction, which must still finish the team's tasks.
   - Learned on #2829.
+
+- **Partial unroll changes the units worksharing assigns to threads.** Check rank ownership
+  with a unit static chunk, then check both the values and visit count of the original iterations
+  across a partial final group.
+  - Learned on #2836.
+
+- **Initialize loop transformation controls before lowering.** Keep the optional parse result
+  local to validation and copy a successful result into controls with a defined default factor.
+  Check GCC 16 Release as well as the development build. Optimization can produce warnings about
+  optional payload reads and the development build disables `-Wmaybe-uninitialized`.
+  - Learned on #3183.
+
+- **Widen canonical loop controls after evaluating the written arithmetic.** Preserve signed
+  `int` division when computing the source start or bound. Check a negative start, a range
+  that becomes empty after division, and a captured variable used only in the initializer.
+  - Learned on #2837.
+
+- **A taskgroup owns transitive members of its binding team.** Record membership at
+  submission and preserve the group until all those tasks finish. In the test, read
+  group effects immediately after group exit and unrelated task effects after the team join.
+  - Learned on #2840.
+
+- **Dependence locators identify storage.** Check a scalar and a C++ reference to it
+  in both lookup directions. Include a one-worker taskgroup whose member waits for an
+  earlier sibling generated before the group.
+  - Learned on #2842.
