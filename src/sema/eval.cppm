@@ -104,6 +104,11 @@ public:
       if (edge == cr->bases.end() || !edge->virtual_) return std::nullopt;
       return cr->vbase_layout->vbase_index(base);
     };
+    virtual_bases_of = [&q](EntityId c) {
+      const ClassRec* cr = q.classes().find(c);
+      if (cr && cr->vbase_layout) return cr->vbase_layout->virtual_bases;
+      return std::vector<EntityId>{};
+    };
     bit_field_width = [&q](EntityId c, std::uint32_t field) -> std::uint8_t {
       const ClassRec* r = q.classes().find(c);
       return r && field < r->fields.size() ? r->fields[field].bit_width : 0;

@@ -1616,7 +1616,7 @@ class Gen {
     Position here(*this, e.offset);
     auto c = get<ast::CtorCall>(e);
     if (facts_.ellipsis_after(c.ctor)) unsupported(e, "a variadic constructor of a base with virtual bases");
-    if (c.zero_first) zero_fill({object, info(e).type});
+    if (c.zero_first) zero_fill({object, info(e).type}, false);
     std::vector<ValueId> args{object, vtt_entry(entry.vtt_index)};
     uint32_t byval = 0;
     for (ast::Child arg : ast_.children(c.args))
@@ -2007,7 +2007,7 @@ class Gen {
   }
   // Zero-initializes ([dcl.init.general]) an object whose storage was not allocated zero: copies
   // the representation of one that is.
-  void zero_fill(const Place& p) {
+  void zero_fill(const Place& p, bool complete = true) {
     const Place zeros = begin_object(p.type, ir::Init::zero, ir::Storage::temporary);
     begin_lifetime(zeros);
     copy(p, zeros);
@@ -2015,7 +2015,7 @@ class Gen {
     stateful(ir::Op::obj__end, {}, ops);
     std::uint64_t imms[] = {std::to_underlying(ir::Storage::temporary)};
     stateful(ir::Op::dealloc, {}, ops, imms);
-    if (contains_wasm_pmd(p.type)) zero_init_wasm_pmds(p);
+    if (contains_wasm_pmd(p.type, complete)) zero_init_wasm_pmds(p, complete);
   }
   ValueId zero(ast::QualType t) {
     if (in_.types.is<ast::TMemberPtr>(in_.types.canon(t))) throw Unsupported{"value-initializing a pointer to member"};
@@ -4530,23 +4530,30 @@ class Gen {
   bool is_wasm_pmf(ast::QualType q) const { return facts_.target().is_wasm() && is_member_fn_ptr(q); }
   bool is_wasm_pmd(ast::QualType q) const { return facts_.target().is_wasm() && is_member_data_ptr(q); }
   bool is_wasm_mp(ast::QualType q) const { return is_wasm_pmf(q) || is_wasm_pmd(q) || is_complex(q); }
-  bool contains_pmd_subobject(ast::QualType q) {
+  bool contains_pmd_subobject(ast::QualType q, bool complete = true) {
     if (is_member_data_ptr(q)) return true;
     const TypeClass kind = cls(q);
     if (kind == TypeClass::array)
-      return facts_.bound(q) > 0 && contains_pmd_subobject(facts_.element(q));
+      return facts_.bound(q) > 0 && contains_pmd_subobject(facts_.element(q), true);
     if (kind == TypeClass::record) {
       const ast::EntityId owner = facts_.class_entity(q);
       if (facts_.is_union(owner)) {
         const auto first = facts_.field_type(owner, 0);
-        return first && !facts_.is_reference(*first) && contains_pmd_subobject(*first);
+        return first && !facts_.is_reference(*first) && contains_pmd_subobject(*first, true);
       }
       for (const ast::EntityId base : facts_.bases_of(owner)) {
+        if (facts_.virtual_base_index(owner, base).has_value()) continue;
         const ast::QualType base_type = facts_.interners().intern_type(ast::TClass{base});
-        if (contains_pmd_subobject(base_type)) return true;
+        if (contains_pmd_subobject(base_type, false)) return true;
+      }
+      if (complete) {
+        for (const ast::EntityId vbase : facts_.virtual_bases_of(owner)) {
+          const ast::QualType vbase_type = facts_.interners().intern_type(ast::TClass{vbase});
+          if (contains_pmd_subobject(vbase_type, false)) return true;
+        }
       }
       for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
-        if (!facts_.is_reference(*field) && contains_pmd_subobject(*field)) return true;
+        if (!facts_.is_reference(*field) && contains_pmd_subobject(*field, true)) return true;
     }
     return false;
   }
@@ -4561,18 +4568,20 @@ class Gen {
     }
     return false;
   }
-  bool contains_wasm_pmd(ast::QualType q) {
+  bool contains_wasm_pmd(ast::QualType q, bool complete = true) {
     if constexpr (F::evaluating_constants) {
       return false;
     } else {
-      return facts_.target().is_wasm() && contains_pmd_subobject(q);
+      return facts_.target().is_wasm() && contains_pmd_subobject(q, complete);
     }
   }
   // Itanium ABI / Wasm: a null pointer-to-data-member has representation -1, not 0.
   // After all-zero byte initialization, store -1 into every PMD leaf subobject (recursing through
-  // non-union bases/fields, the first member of a union, and compact counted loops for arrays).
-  void zero_init_wasm_pmds(const Place& p) {
-    if (!contains_wasm_pmd(p.type)) return;
+  // non-union direct non-virtual bases as non-complete subobjects, all transitive virtual bases
+  // once from the enclosing complete object, non-reference fields and union first members as
+  // complete objects, and compact counted loops for arrays).
+  void zero_init_wasm_pmds(const Place& p, bool complete = true) {
+    if (!contains_wasm_pmd(p.type, complete)) return;
     if (is_wasm_pmd(p.type)) {
       store_pmd(p, int_constant(pmf_adj_word_type(), -1));
       return;
@@ -4582,7 +4591,7 @@ class Gen {
       const ast::QualType elem = facts_.element(p.type);
       const Place first = subobject(p, ir::Step::elem, 0, elem);
       for_array_indices(p.type, [&](ValueId index) {
-        zero_init_wasm_pmds(indexed_element(first, index));
+        zero_init_wasm_pmds(indexed_element(first, index), true);
       });
       return;
     }
@@ -4590,18 +4599,26 @@ class Gen {
       const ast::EntityId owner = facts_.class_entity(p.type);
       if (facts_.is_union(owner)) {
         if (const auto first = facts_.field_type(owner, 0);
-            first && !facts_.is_reference(*first) && contains_wasm_pmd(*first))
-          zero_init_wasm_pmds(subobject(p, ir::Step::field, 0, *first));
+            first && !facts_.is_reference(*first) && contains_wasm_pmd(*first, true))
+          zero_init_wasm_pmds(subobject(p, ir::Step::field, 0, *first), true);
         return;
       }
       for (const ast::EntityId base : facts_.bases_of(owner)) {
+        if (facts_.virtual_base_index(owner, base).has_value()) continue;
         const ast::QualType base_type = facts_.interners().intern_type(ast::TClass{base});
-        if (contains_wasm_pmd(base_type))
-          zero_init_wasm_pmds(subobject(p, ir::Step::base, std::to_underlying(base), base_type));
+        if (contains_wasm_pmd(base_type, false))
+          zero_init_wasm_pmds(subobject(p, ir::Step::base, std::to_underlying(base), base_type), false);
+      }
+      if (complete) {
+        for (const ast::EntityId vbase : facts_.virtual_bases_of(owner)) {
+          const ast::QualType vbase_type = facts_.interners().intern_type(ast::TClass{vbase});
+          if (contains_wasm_pmd(vbase_type, false))
+            zero_init_wasm_pmds(subobject(p, ir::Step::base, std::to_underlying(vbase), vbase_type), false);
+        }
       }
       for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
-        if (!facts_.is_reference(*field) && contains_wasm_pmd(*field))
-          zero_init_wasm_pmds(subobject(p, ir::Step::field, i, *field));
+        if (!facts_.is_reference(*field) && contains_wasm_pmd(*field, true))
+          zero_init_wasm_pmds(subobject(p, ir::Step::field, i, *field), true);
     }
   }
   ast::QualType pmf_ptr_word_type() const { return ast::builtin(facts_.interners(), facts_.target().size_type); }

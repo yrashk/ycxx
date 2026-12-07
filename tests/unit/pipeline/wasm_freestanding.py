@@ -448,6 +448,13 @@ static bool all_ff(const void* ptr, unsigned n) {
   return true;
 }
 
+static bool all_zero(const void* ptr, unsigned n) {
+  const unsigned char* b = static_cast<const unsigned char*>(ptr);
+  for (unsigned i = 0; i < n; ++i)
+    if (b[i] != 0u) return false;
+  return true;
+}
+
 static int v(Pmd p) {
   if (p == nullptr) return 100;
   if (p == &S::a) return 1;
@@ -514,7 +521,7 @@ extern "C" __attribute__((export_name("test_pmd_zero"))) int test_pmd_zero() {
     UnionPMDFirst u1 = {};
     if (v(u1.p) != 100 || !all_ff(&u1.p, sizeof(Pmd))) return 19;
     UnionIntFirst u2 = {};
-    if (u2.x != 0) return 20;
+    if (u2.x != 0 || !all_zero(&u2, sizeof(UnionIntFirst))) return 20;
     UnionWrapPMD u3[2] = {};
     if (v(u3[0].h.p) != 100 || v(u3[1].h.p) != 100) return 21;
     WithEmpty we = {};
@@ -538,7 +545,7 @@ extern "C" __attribute__((export_name("test_pmd_zero"))) int test_pmd_zero() {
     if (v(g_mat_pmd[0][0]) != 100 || v(g_mat_pmd[1][1]) != 100) return 31;
     if (v(g_derived_pmd.p) != 100 || g_derived_pmd.y != 0) return 32;
     if (v(g_u_pmd.p) != 100 || !all_ff(&g_u_pmd.p, sizeof(Pmd))) return 33;
-    if (g_u_int.x != 0) return 34;
+    if (g_u_int.x != 0 || !all_zero(&g_u_int, sizeof(UnionIntFirst))) return 34;
   }
   return 0;
 }
@@ -555,6 +562,132 @@ extern "C" __attribute__((export_name("test_pmd_compact"))) int test_pmd_compact
   HasPMD c[2000] = {{&S::b}};
   return (a[1999].p == nullptr && b[1999] == nullptr && m[39][49] == nullptr &&
           c[0].p == &S::b && c[1999].p == nullptr) ? 0 : 1;
+}
+"""
+
+PMD_VBASE_ZERO_SRC = r"""
+struct S { int a; int b; };
+using Pmd = int S::*;
+
+struct VBase { Pmd p; int x; };
+struct VDerived : virtual VBase { long long z; };
+struct Mid : virtual VBase { int m; };
+struct TransVDerived : Mid { long long z; };
+struct Left : virtual VBase { Pmd pl; int l; };
+struct Right : virtual VBase { Pmd pr; int r; };
+struct Diamond : Left, Right { long long z; };
+struct MidV : virtual VBase { Pmd pm; int m; };
+struct TopV : virtual MidV { long long z; };
+struct NVBase { Pmd pnv; int nv; };
+struct VFromNV : NVBase { Pmd pv; int vx; };
+struct TopNV : virtual VFromNV { long long z; };
+struct V2 { int v2; };
+struct BigPad { long long pad[4]; };
+struct MultiVBase : virtual V2, BigPad, Mid { long long z; };
+struct MemberWrap { long long head; TransVDerived tvd; TransVDerived arr[3]; long long tail; };
+struct UserCtorDerived : Mid {
+  long long z;
+  UserCtorDerived() : VBase(), Mid(), z(42) {}
+};
+
+static bool all_ff(const void* ptr, unsigned n) {
+  const unsigned char* b = static_cast<const unsigned char*>(ptr);
+  for (unsigned i = 0; i < n; ++i)
+    if (b[i] != 0xffu) return false;
+  return true;
+}
+
+static bool is_null_pmd(const Pmd& p) {
+  return p == nullptr && p != &S::a && all_ff(&p, sizeof(Pmd));
+}
+
+static VDerived g_vd;
+static TransVDerived g_tvd;
+static Diamond g_dia;
+static TopV g_topv;
+static TopNV g_topnv;
+static MultiVBase g_mvb;
+static MemberWrap g_wrap;
+static TransVDerived g_arr[3];
+
+extern "C" void __wasm_call_ctors();
+
+extern "C" __attribute__((export_name("test_pmd_vbase"))) int test_pmd_vbase() {
+  // Check static derived fields before constructors run (raw static data bytes).
+  if (g_vd.z != 0) return 1;
+  if (g_tvd.z != 0 || g_tvd.m != 0) return 2;
+  if (g_dia.z != 0 || g_dia.l != 0 || g_dia.r != 0) return 3;
+  if (g_topv.z != 0) return 4;
+  if (g_topnv.z != 0) return 5;
+  if (g_mvb.z != 0 || g_mvb.m != 0 || g_mvb.pad[0] != 0 || g_mvb.pad[3] != 0) return 6;
+  if (g_wrap.head != 0 || g_wrap.tvd.z != 0 || g_wrap.arr[0].z != 0 || g_wrap.arr[2].z != 0 || g_wrap.tail != 0) return 7;
+  if (g_arr[0].z != 0 || g_arr[1].z != 0 || g_arr[2].z != 0) return 8;
+
+  __wasm_call_ctors();
+
+  // Static virtual-base objects after vptr installation.
+  if (!is_null_pmd(g_vd.p) || g_vd.x != 0 || g_vd.z != 0) return 11;
+  if (!is_null_pmd(g_tvd.p) || g_tvd.x != 0 || g_tvd.m != 0 || g_tvd.z != 0) return 12;
+  if (!is_null_pmd(g_dia.p) || !is_null_pmd(g_dia.pl) || !is_null_pmd(g_dia.pr) ||
+      g_dia.x != 0 || g_dia.l != 0 || g_dia.r != 0 || g_dia.z != 0) return 13;
+  if (!is_null_pmd(g_topv.p) || !is_null_pmd(g_topv.pm) ||
+      g_topv.x != 0 || g_topv.m != 0 || g_topv.z != 0) return 14;
+  if (!is_null_pmd(g_topnv.pnv) || !is_null_pmd(g_topnv.pv) ||
+      g_topnv.nv != 0 || g_topnv.vx != 0 || g_topnv.z != 0) return 15;
+  if (!is_null_pmd(g_mvb.p) || g_mvb.v2 != 0 || g_mvb.x != 0 || g_mvb.m != 0 ||
+      g_mvb.pad[0] != 0 || g_mvb.pad[3] != 0 || g_mvb.z != 0) return 16;
+  if (g_wrap.head != 0 || g_wrap.tail != 0 ||
+      !is_null_pmd(g_wrap.tvd.p) || g_wrap.tvd.z != 0) return 17;
+  for (int i = 0; i < 3; ++i) {
+    if (!is_null_pmd(g_wrap.arr[i].p) || g_wrap.arr[i].x != 0 || g_wrap.arr[i].m != 0 || g_wrap.arr[i].z != 0) return 18;
+    if (!is_null_pmd(g_arr[i].p) || g_arr[i].x != 0 || g_arr[i].m != 0 || g_arr[i].z != 0) return 19;
+  }
+
+  // Local value-initialized virtual-base objects.
+  {
+    VDerived vd = {};
+    if (!is_null_pmd(vd.p) || vd.x != 0 || vd.z != 0) return 21;
+  }
+  {
+    TransVDerived tvd = {};
+    if (!is_null_pmd(tvd.p) || tvd.x != 0 || tvd.m != 0 || tvd.z != 0) return 22;
+  }
+  {
+    Diamond dia = {};
+    if (!is_null_pmd(dia.p) || !is_null_pmd(dia.pl) || !is_null_pmd(dia.pr) ||
+        dia.x != 0 || dia.l != 0 || dia.r != 0 || dia.z != 0) return 23;
+  }
+  {
+    TopV tv = {};
+    if (!is_null_pmd(tv.p) || !is_null_pmd(tv.pm) ||
+        tv.x != 0 || tv.m != 0 || tv.z != 0) return 24;
+  }
+  {
+    TopNV tnv = {};
+    if (!is_null_pmd(tnv.pnv) || !is_null_pmd(tnv.pv) ||
+        tnv.nv != 0 || tnv.vx != 0 || tnv.z != 0) return 25;
+  }
+  {
+    MultiVBase mvb = {};
+    if (!is_null_pmd(mvb.p) || mvb.v2 != 0 || mvb.x != 0 || mvb.m != 0 ||
+        mvb.pad[0] != 0 || mvb.pad[3] != 0 || mvb.z != 0) return 26;
+  }
+  {
+    MemberWrap w = {};
+    if (w.head != 0 || w.tail != 0 || !is_null_pmd(w.tvd.p) || w.tvd.z != 0) return 27;
+    for (int i = 0; i < 3; ++i)
+      if (!is_null_pmd(w.arr[i].p) || w.arr[i].x != 0 || w.arr[i].m != 0 || w.arr[i].z != 0) return 28;
+  }
+  {
+    TransVDerived arr[3] = {};
+    for (int i = 0; i < 3; ++i)
+      if (!is_null_pmd(arr[i].p) || arr[i].x != 0 || arr[i].m != 0 || arr[i].z != 0) return 29;
+  }
+  {
+    UserCtorDerived ucd;
+    if (!is_null_pmd(ucd.p) || ucd.x != 0 || ucd.m != 0 || ucd.z != 42) return 30;
+  }
+  return 0;
 }
 """
 
@@ -753,6 +886,8 @@ def main():
         pmd_src.write_text(PMD_COMPOSITE_ZERO_SRC)
         pmd_compact_src = tmp / "pmd_compact_2000.cpp"
         pmd_compact_src.write_text(PMD_COMPACT_2000_SRC)
+        pmd_vbase_src = tmp / "pmd_vbase.cpp"
+        pmd_vbase_src.write_text(PMD_VBASE_ZERO_SRC)
         for triple, is_64 in [("wasm32-unknown-unknown", False), ("wasm64-unknown-unknown", True)]:
             tag = "wasm64" if is_64 else "wasm32"
             pmd_o = tmp / f"pmd_composite_{tag}.o"
@@ -790,6 +925,23 @@ def main():
             validate(args.wasm_validate, pmd_c_wasm, is_64)
             got_pmd_c = invoke(args.wasmtime, pmd_c_wasm, "test_pmd_compact")
             assert got_pmd_c == "0", f"{triple} (compact PMD 2000): expected 0, got {got_pmd_c!r}"
+
+            pmd_vb_o = tmp / f"pmd_vbase_{tag}.o"
+            pmd_vb_wasm = tmp / f"pmd_vbase_{tag}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-c", str(pmd_vbase_src), "-o", str(pmd_vb_o),
+            ])
+            validate(args.wasm_validate, pmd_vb_o, is_64)
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", "-Wl,-z,stack-size=131072", "-Wl,--export=test_pmd_vbase",
+                str(pmd_vb_o), "-o", str(pmd_vb_wasm),
+            ])
+            validate(args.wasm_validate, pmd_vb_wasm, is_64)
+            got_pmd_vb = invoke(args.wasmtime, pmd_vb_wasm, "test_pmd_vbase")
+            assert got_pmd_vb == "0", f"{triple} (virtual-base PMD zero-init): expected 0, got {got_pmd_vb!r}"
 
         # Verify Wasm .o determinism across consecutive cold runs and cold-vs-resident daemon runs
         # for TUs with static-local & global destructors (including duplicate local class names and

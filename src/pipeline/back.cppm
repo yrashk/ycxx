@@ -895,6 +895,20 @@ class QueryLayout {
     auto r = class_layout(universe().in->types.canon(q));
     return r ? std::move(r->bases) : std::vector<ir::SubObject>{};
   }
+  // A class's direct non-virtual base subobjects; none for another type.
+  std::vector<ir::SubObject> nonvirtual_direct_bases(QualType q) const {
+    const ast::Interners& in = *universe().in;
+    const QualType c = in.types.canon(q);
+    auto r = class_layout(c);
+    if (!r) return {};
+    const ClassShape* s = shape_of(in.types.get<ast::TClass>(c).entity);
+    if (!s || !s->vbase_layout) return std::move(r->bases);
+    std::vector<ir::SubObject> out;
+    out.reserve(s->vbase_layout->nonvirtual.size());
+    for (const std::uint32_t i : s->vbase_layout->nonvirtual)
+      if (i < r->bases.size()) out.push_back(r->bases[i]);
+    return out;
+  }
   std::vector<ir::SubObject> virtual_bases(QualType q) const {
     auto r = class_layout(universe().in->types.canon(q));
     return r ? std::move(r->virtual_bases) : std::vector<ir::SubObject>{};
@@ -2068,6 +2082,11 @@ class UnitFacts : public irgen::TypeFacts {
         return std::nullopt;
       return s->vbase_layout->vbase_index(base);
     };
+    virtual_bases_of = [&shapes, &index](EntityId c) {
+      const ClassShape* s = class_shape(shapes, index, c);
+      if (s && s->vbase_layout) return s->vbase_layout->virtual_bases;
+      return std::vector<EntityId>{};
+    };
     bit_field_width = [&shapes, &index](EntityId c, std::uint32_t field) -> std::uint8_t {
       const ClassShape* s = class_shape(shapes, index, c);
       return s && field < s->bit_widths.size() ? s->bit_widths[field] : 0;
@@ -3067,8 +3086,10 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
 }
 
 // Fills -1 (0xFF bytes) into every pointer-to-data-member leaf of a zero-initialized Wasm object.
+// Virtual bases belong to the enclosing complete object ([intro.object]/3, [class.base.init]/7)
+// and are visited once from it rather than from non-complete base subobjects.
 void zero_init_wasm_pmd_bytes(const ast::Interners& in, const QueryLayout& layout, QualType type,
-                              std::uint64_t offset, std::vector<std::uint8_t>& bytes) {
+                              std::uint64_t offset, std::vector<std::uint8_t>& bytes, bool complete = true) {
   const QualType c = in.types.canon(type);
   if (in.types.is<ast::TMemberPtr>(c)) {
     if (!ast::is_function(in, in.types.get<ast::TMemberPtr>(c).member)) {
@@ -3084,7 +3105,7 @@ void zero_init_wasm_pmd_bytes(const ast::Interners& in, const QueryLayout& layou
     const ir::TypeLayout el = layout.type(elem);
     if (n == 0 || !el.contains_member_pointer) return;
     for (std::uint64_t i = 0; i < n; ++i)
-      zero_init_wasm_pmd_bytes(in, layout, elem, offset + i * el.size, bytes);
+      zero_init_wasm_pmd_bytes(in, layout, elem, offset + i * el.size, bytes, true);
     return;
   }
   if (in.types.is<ast::TClass>(c)) {
@@ -3092,16 +3113,17 @@ void zero_init_wasm_pmd_bytes(const ast::Interners& in, const QueryLayout& layou
     if (layout.is_union(c)) {
       const auto fs = layout.fields(c);
       if (!fs.empty() && !ast::is_reference(in, fs[0].type))
-        zero_init_wasm_pmd_bytes(in, layout, fs[0].type, offset + fs[0].offset, bytes);
+        zero_init_wasm_pmd_bytes(in, layout, fs[0].type, offset + fs[0].offset, bytes, true);
       return;
     }
-    for (const ir::SubObject& b : layout.direct_bases(c))
-      zero_init_wasm_pmd_bytes(in, layout, b.type, offset + b.offset, bytes);
-    for (const ir::SubObject& b : layout.virtual_bases(c))
-      zero_init_wasm_pmd_bytes(in, layout, b.type, offset + b.offset, bytes);
+    for (const ir::SubObject& b : layout.nonvirtual_direct_bases(c))
+      zero_init_wasm_pmd_bytes(in, layout, b.type, offset + b.offset, bytes, false);
+    if (complete)
+      for (const ir::SubObject& b : layout.virtual_bases(c))
+        zero_init_wasm_pmd_bytes(in, layout, b.type, offset + b.offset, bytes, false);
     for (const ir::SubObject& f : layout.fields(c))
       if (!ast::is_reference(in, f.type))
-        zero_init_wasm_pmd_bytes(in, layout, f.type, offset + f.offset, bytes);
+        zero_init_wasm_pmd_bytes(in, layout, f.type, offset + f.offset, bytes, true);
   }
 }
 
