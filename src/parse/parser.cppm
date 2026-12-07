@@ -8980,6 +8980,7 @@ public:
     u32 first_local;
     std::span<const u32> private_locals;
     std::span<const u32> firstprivate_locals;
+    std::optional<u32> reduction;
   };
   struct OpenMpWorkshareContext {
     const OpenMpWorkshareContext* parent;
@@ -8994,6 +8995,7 @@ public:
     std::optional<bool> task_condition;
     std::optional<Ex> taskloop_immediate;
     std::optional<Ex> task_final;
+    std::optional<u32> taskloop_reduction;
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
     std::vector<u32> firstprivate_locals;
@@ -9033,7 +9035,7 @@ public:
   Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
                            std::span<const std::string_view> lastprivate_names);
   Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop);
-  Ex openmp_taskgroup_body(u32 begin, Ex body);
+  Ex openmp_taskgroup_body(u32 begin, Ex body, std::optional<u32> reduction = std::nullopt);
   Ex openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_taskyield_statement(u32 begin, std::span<const pp::OpenMpToken> operands);
   Ex openmp_taskgroup_statement(u32 begin, bool has_operands);

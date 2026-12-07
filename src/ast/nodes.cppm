@@ -675,12 +675,14 @@ struct OpenMpTaskloopBody {
   Child control;
   Child body;
   SeqId<u32> lastprivate_locals;
+  u32 reduction = OpenMpLoop::no_reduction;
 };
 
 struct OpenMpTaskgroup {
   Child body;
   EntityId enter;
   EntityId leave;
+  u32 reduction = OpenMpLoop::no_reduction;
 };
 
 // The outlined definition reuses the enclosing part's local indices and source offsets.

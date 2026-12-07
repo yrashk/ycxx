@@ -2519,7 +2519,7 @@ class Gen {
     pop_scope();
   }
 
-  void openmp_task(At a) {
+  void openmp_task(At a, std::optional<Place> reduction = std::nullopt) {
     const auto task = get<ast::OpenMpTask>(a);
     const auto body = child(a, task.body);
     const auto final_body = is<ast::OpenMpTaskFinalBody>(body) ? std::optional(get<ast::OpenMpTaskFinalBody>(body))
@@ -2556,7 +2556,7 @@ class Gen {
     const auto opaque = facts_.void_pointer_type();
     const auto opaque_pointee = facts_.pointee(opaque);
     const std::uint32_t prefix = taskloop ? 2u + !lastprivate.empty() : 0u;
-    const auto count = prefix + shared.size() + firstprivate.size() + lastprivate.size();
+    const auto count = prefix + shared.size() + firstprivate.size() + lastprivate.size() + reduction.has_value();
     push_scope();
     const auto storage = begin_object(facts_.array_type(opaque, std::max<std::size_t>(1, count)),
                                       ir::Init::indeterminate);
@@ -2582,6 +2582,8 @@ class Gen {
         store(openmp_task_slot(environment, i++, opaque), openmp_pointer(slots_[local]->ptr, opaque_pointee));
       }
     }
+    if (reduction)
+      store(openmp_task_slot(environment, i, opaque), openmp_pointer(reduction->ptr, opaque_pointee));
     std::array<ValueId, 9> args{
         openmp_pointer(environment.ptr, opaque_pointee),
         int_constant(facts_.size_type(), static_cast<std::int64_t>(count * facts_.pointer_size())),
@@ -3095,10 +3097,28 @@ class Gen {
   void openmp_taskgroup(At a) {
     const auto group = get<ast::OpenMpTaskgroup>(a);
     const auto handle = *call_fn(group.enter, facts_.void_pointer_type(), {});
-    substmt(child(a, group.body));
-    if (!live_) return;
-    const ValueId argument[] = {handle};
-    call_fn(group.leave, facts_.int_type(), argument, ImplicitObject::none, true);
+    const auto integer = facts_.int_type();
+    std::optional<Place> accumulator;
+    if (group.reduction == ast::OpenMpLoop::no_reduction) {
+      substmt(child(a, group.body));
+    } else {
+      if (!slots_[group.reduction]) unsupported(a, "an OpenMP taskloop reduction without original storage");
+      push_scope();
+      accumulator = begin_object(integer, ir::Init::zero);
+      start_lifetime(*accumulator);
+      openmp_task(child(a, group.body), accumulator);
+    }
+    if (live_) {
+      const ValueId argument[] = {handle};
+      call_fn(group.leave, integer, argument, ImplicitObject::none, true);
+      if (accumulator) {
+        const auto original = *slots_[group.reduction];
+        const auto initial = load(original);
+        const auto contribution = load(*accumulator);
+        store(original, arith(ast::BinaryOp::add, integer, initial, contribution));
+      }
+    }
+    if (accumulator) pop_scope();
   }
 
   void openmp_bind_private(ast::SeqId<std::uint32_t> locals) {
@@ -3163,10 +3183,22 @@ class Gen {
         const auto loop = get<ast::OpenMpLoop>(child(controls, get<ast::OpenMpTaskloopControl>(controls).loop));
         const auto wide = facts_.ptrdiff_type();
         const auto induction = openmp_scalar_slot(loop.induction, integer);
+        std::optional<Place> partial;
+        if (taskloop->reduction != ast::OpenMpLoop::no_reduction)
+          partial = openmp_scalar_slot(taskloop->reduction, integer);
         const auto begin = load(openmp_task_slot(environment, 0, wide));
         const auto end = load(openmp_task_slot(environment, 1, wide));
         openmp_iterations(child(body, taskloop->body), induction, begin, end, int_constant(wide, 0));
         if (!lastprivate.empty()) openmp_copy_taskloop_lastprivate(environment, index, lastprivate, end);
+        if (partial) {
+          const auto accumulator = openmp_capture(environment, index + static_cast<std::uint32_t>(lastprivate.size()),
+                                                  integer);
+          const ValueId values[] = {accumulator.ptr, load(*partial)};
+          const ir::Ty result[] = {vty(integer)};
+          const std::uint64_t update[] = {word(integer), std::to_underlying(ir::Rmw::add),
+                                          std::to_underlying(ir::MemOrder::relaxed)};
+          stateful(ir::Op::atomic__rmw, result, values, update, access_flags(accumulator.type));
+        }
       } else {
         if (is<ast::OpenMpTaskFinalBody>(body)) body = child(body, get<ast::OpenMpTaskFinalBody>(body).body);
         substmt(body);
