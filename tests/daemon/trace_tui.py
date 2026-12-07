@@ -558,6 +558,10 @@ def main(ycxx):
     )
     for filename, source, cause, mode in floating_ranges:
         (scope / filename).write_text(source + '\n')
+        literal = source.partition(' = ')[2].removesuffix(';')
+        column = source.index(literal)
+        source_row = f'1 | {source}'
+        caret_row = '| ' + ' ' * column + '^' + '~' * (len(literal) - 1)
         t = Tui(ycxx, scope, env, filename, size=(42, 234), options=(mode, '-Werror'))
         try:
             check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), filename)
@@ -565,11 +569,11 @@ def main(ycxx):
 
             def floating_error_visible(out):
                 pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-                details = ' '.join(row.strip() for row in plain_lines(pane))
-                return (cause in details
-                        and any('\x1b[1;31m' in row and f'{filename}:1:' in row and 'error:' in row for row in pane)
-                        and any(source in row for row in pane)
-                        and any('\x1b[1;31m' in row and '^~~~~' in row for row in pane)
+                details = [row.strip() for row in plain_lines(pane)]
+                return ('TuFront' in details and cause in ' '.join(details)
+                        and any('\x1b[1;31m' in row and f'{filename}:1:{column + 1}:' in row and 'error:' in row for row in pane)
+                        and any(details[i:i + 2] == [source_row, caret_row] and '\x1b[1;31m' in pane[i + 1]
+                                for i in range(len(details) - 1))
                         and any('\x1b[1;32m' in row and 'help:' in row for row in pane))
 
             check(t.read_until(floating_error_visible, timeout=15),
