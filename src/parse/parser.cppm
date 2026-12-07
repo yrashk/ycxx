@@ -6408,13 +6408,15 @@ public:
         bump();
         Unangle u{angle_};
         std::vector<Ex> args;
+        bool written_expansion = false;
         if (!is(Tk::r_square)) {
           do {
             if (is(Tk::l_brace)) {
               args.push_back(s_->braced_argument(braced_init_list()));
               continue;
             }
-            for (const Ex& x : expandable([&] { return assignment_expression(); })) args.push_back(x);
+            for (const Ex& x : expandable([&] { return assignment_expression(); }, &written_expansion))
+              args.push_back(x);
           } while (accept(Tk::comma));
         }
         if (!expect(Tk::r_square)) return {NodeId::none, e.begin, pos()};
@@ -6423,7 +6425,7 @@ public:
           operands.push_back(written_atom(e));
           for (Ex arg : args) operands.push_back(written_atom(arg));
         }
-        e = s_->subscript(e, std::move(args), pos(), at);
+        e = s_->subscript(e, std::move(args), pos(), at, written_expansion);
         if (writing_constraint_atom_) record_written_operator(e, Tk::l_square, operands);
         break;
       }
