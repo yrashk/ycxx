@@ -4215,3 +4215,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   in both lookup directions. Include a one-worker taskgroup whose member waits for an
   earlier sibling generated before the group.
   - Learned on #2842.
+
+- **Template template argument checking already knows which inner argument failed.** Keep
+  that evidence when reporting a committed rejection. The number of declared parameters alone
+  cannot establish a mismatch because template defaults and packs can accept a different arity.
+  - Learned on #3232.
