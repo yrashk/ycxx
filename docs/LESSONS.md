@@ -4050,3 +4050,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the originals. This catches a leaked private binding without introducing a race if
   the first loop accidentally accesses its original objects.
   - Learned on #2798.
+
+- **An unfinished linear obligation can have two different source locations.** Carry the
+  operation or scope exit as the primary span. Keep the owner's initialization as related
+  evidence. For a call nested inside a non-throwing expression, retain the inner operation
+  whose exception ends the checked path. A parameter without a body-relative location still
+  has an incoming obligation that can be named in a note.
+  - Learned on #2999.

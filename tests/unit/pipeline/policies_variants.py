@@ -167,7 +167,7 @@ using Choice = own::variant<Receipt, Permit>;
           "owner variant 'choice' may leave its scope")
     check("throwing", "void potentially_throwing();\n" + source.replace("    read(view);",
           "    read(view);\n    potentially_throwing();"),
-          "operation may unwind while owner variant 'choice' is live")
+          "this operation can throw while a linear alternative of owner variant 'choice' is still live")
     check("escaped", source.replace("  if (choice.holds_first())", "  auto* escaped = &choice;\n"
           "  if (choice.holds_first())"),
           "resource aliases are outside the checked protocol")
