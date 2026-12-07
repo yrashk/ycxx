@@ -35,6 +35,7 @@ reviewed = [
     "src/sema/actions_calls.cpp:1447:64 catalog-use",
     "src/sema/actions_calls.cpp:1453:14 catalog-use",
     "src/sema/diag.cppm:109:3 Diag-error",
+    "src/pipeline/back.cppm:751:3 trace-error-callback",
     "src/pipeline/front.cppm:170:3 trace-error-callback",
     "src/pipeline/front.cppm:171:3 trace-error-callback",
 ]
@@ -1038,14 +1039,123 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
+name = "backend.local_unwind_cleanup.direct_call"
+anchors = ["src/irgen/gen.cppm:3595:5 backend-exception"]
+inapplicable = { lsp = "Syntax checking succeeds and does not generate function IR." }
+
+[[route.verification]]
+commit = "fb3fd73c380e86bbc293eae8505baa6505213850"
+regression = "tests/daemon/trace.py"
+assertions = [
+    '''    backend_cleanup_report(ycxx)''',
+    '''check_json(flags, text)''',
+    '''check_terminal_and_trace(flags, report, caret, help_text)''',
+    '''unit.write_text(original.replace('void may_throw();', 'void may_throw() noexcept;'))''',
+    '''assert status == result['exit_status'] == 1 and result['diagnostics'] == expected, result''',
+    '''assert (origin['kind'], origin['outcome']) == expected_origin, origin''',
+    '''assert errors and all(error == expected for error in errors), (kind, records)''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled''',
+    '''assert trace.read_until(selected_cleanup, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "backend.local_unwind_cleanup.indirect_call"
+anchors = ["src/irgen/gen.cppm:3595:5 backend-exception"]
+inapplicable = { lsp = "Syntax checking succeeds and does not generate function IR." }
+
+[[route.verification]]
+commit = "fb3fd73c380e86bbc293eae8505baa6505213850"
+regression = "tests/daemon/trace.py"
+assertions = [
+    '''    backend_cleanup_report(ycxx)''',
+    '''declaration = 'void (*callback)()'''',
+    '''check_json(callback_flags, report.decode())''',
+    '''check_terminal_and_trace(callback_flags, report, '^~~~~~~~~~', callback_help)''',
+    '''callback.write_text(callback_text.replace(declaration, declaration + ' noexcept'))''',
+    '''assert status == result['exit_status'] == 1 and result['diagnostics'] == expected, result''',
+    '''assert (origin['kind'], origin['outcome']) == expected_origin, origin''',
+    '''assert errors and all(error == expected for error in errors), (kind, records)''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled''',
+    '''assert trace.read_until(selected_cleanup, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "backend.local_unwind_cleanup.allocation"
+anchors = ["src/irgen/gen.cppm:3595:5 backend-exception"]
+inapplicable = { lsp = "Syntax checking succeeds and does not generate function IR." }
+
+[[route.verification]]
+commit = "fb3fd73c380e86bbc293eae8505baa6505213850"
+regression = "tests/daemon/trace.py"
+assertions = [
+    '''    backend_cleanup_report(ycxx)''',
+    '''for allocated in ('new int', 'new int[size]'):''',
+    '''check_json(allocation_flags, report.decode())''',
+    '''check_terminal_and_trace(allocation_flags, report, '^' + '~' * (len(allocated) - 1), allocation_help)''',
+    '''assert world.cxx(allocation_flags, scope, world.daemon) == (0, b'', b'')''',
+    '''assert status == result['exit_status'] == 1 and result['diagnostics'] == expected, result''',
+    '''assert (origin['kind'], origin['outcome']) == expected_origin, origin''',
+    '''assert errors and all(error == expected for error in errors), (kind, records)''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled''',
+    '''assert trace.read_until(selected_cleanup, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "backend.local_unwind_cleanup.replayed_initializer"
+anchors = ["src/irgen/gen.cppm:3595:5 backend-exception"]
+inapplicable = { lsp = "Syntax checking does not request IR for the replayed initializer." }
+
+[[route]]
 name = "trace.function_gen.errors"
 anchors = ["src/pipeline/back.cppm:751:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking, which stops before function IR generation." }
+
+[[route.verification]]
+commit = "fb3fd73c380e86bbc293eae8505baa6505213850"
+regression = "tests/daemon/trace.py"
+assertions = [
+    '''    backend_cleanup_report(ycxx)''',
+    '''check_json(flags, text)''',
+    '''check_terminal_and_trace(flags, report, caret, help_text)''',
+    '''assert status == result['exit_status'] == 1 and result['diagnostics'] == expected, result''',
+    '''assert (origin['kind'], origin['outcome']) == expected_origin, origin''',
+    '''assert errors and all(error == expected for error in errors), (kind, records)''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled''',
+    '''assert trace.read_until(selected_cleanup, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["json", "interactive"]
+
+[[route.verification]]
+commit = "48f8dfbb2c4c55699110ce1b4a7fedb658fb0e9d"
+regression = "tests/daemon/trace.py"
+assertions = [
+    '''    backend_cleanup_report(ycxx)''',
+    '''        check_stream(flags, report.decode())''',
+    """            for execution, kind, outcome in ((world.cold, 'FunctionGen', 'executed'), (world.daemon, 'Build', 'reused')):""",
+    """if f'{kind}(' in row and outcome in row and '← error here' in row""",
+    '''                status, stdout, stderr = world.cxx(['--trace-engine=stream', *options], scope, execution)''',
+    '''                assert [row.removeprefix(indentation) for row in details] == expected_lines, lines''',
+]
+surfaces = ["terminal"]
 
 [[route]]
 name = "trace.function_ir.errors"
 anchors = ["src/pipeline/back.cppm:768:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking, which stops before the IR projection." }
+
+[[route.verification]]
+commit = "fb3fd73c380e86bbc293eae8505baa6505213850"
+regression = "tests/daemon/trace.py"
+assertions = [
+    '''    backend_cleanup_report(ycxx)''',
+    '''forwarded = ('Build', 'Tu', 'Lower', 'FunctionIr', 'FunctionGen')''',
+    '''check_json(flags, text)''',
+    '''assert errors and all(error == expected for error in errors), (kind, records)''',
+]
+surfaces = ["json"]
 
 [[route]]
 name = "trace.lower.errors"
@@ -1089,6 +1199,17 @@ inapplicable = { lsp = "The editor runs syntax checking, which stops before code
 name = "trace.tu.errors"
 anchors = ["src/pipeline/back.cppm:897:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking and requests no object file." }
+
+[[route.verification]]
+commit = "fb3fd73c380e86bbc293eae8505baa6505213850"
+regression = "tests/daemon/trace.py"
+assertions = [
+    '''    backend_cleanup_report(ycxx)''',
+    '''forwarded = ('Build', 'Tu', 'Lower', 'FunctionIr', 'FunctionGen')''',
+    '''check_json(flags, text)''',
+    '''assert errors and all(error == expected for error in errors), (kind, records)''',
+]
+surfaces = ["json"]
 
 [[route]]
 name = "trace.division_fusion_validation.errors"

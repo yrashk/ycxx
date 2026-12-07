@@ -1049,6 +1049,24 @@ class DiagnosticInventory(unittest.TestCase):
             ('src/project_build/project.cppm', 1, 15),
         ])
 
+    def test_tracks_native_ir_exceptions_and_rejection_calls(self):
+        scan = runpy.run_path(str(REPO / 'tools/diagnostics/inventory'))
+        sources = dict.fromkeys(scan['CATALOGS'], '')
+        source = 'src/irgen/gen.cppm'
+        sources[source] = (
+            '  throw Unsupported{"missing implementation"};\n'
+            '  if (!ok) unsupported(call, "without cleanup");\n'
+            '  [[noreturn]] void unsupported(At value);\n'
+            '  // throw Unsupported{"documented example"};\n'
+            '  auto example = R"(unsupported(call, "example");)";\n'
+        )
+        sources['src/parse/parser.cppm'] = 'throw Unsupported{"outside the native IR generator"};\n'
+        found = [row[:4] for row in scan['inventory'](sources)]
+        self.assertEqual(found, [
+            (source, 1, 3, 'backend-exception'),
+            (source, 2, 12, 'backend-rejection'),
+        ])
+
 
 class DiagnosticAudit(unittest.TestCase):
     def setUp(self):
