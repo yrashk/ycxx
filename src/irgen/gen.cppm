@@ -1494,6 +1494,11 @@ class Gen {
       else unsupported(a, "an OpenMP region outside native compilation");
     } else if (is<ast::OpenMpBarrier>(a)) {
       call_fn(get<ast::OpenMpBarrier>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
+    } else if (is<ast::OpenMpTask>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_task(a);
+      else unsupported(a, "an OpenMP task outside native compilation");
+    } else if (is<ast::OpenMpTaskwait>(a)) {
+      call_fn(get<ast::OpenMpTaskwait>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
     } else if (is<ast::OpenMpWorkshare>(a)) {
       if constexpr (!F::evaluating_constants) openmp_workshare(a);
       else unsupported(a, "an OpenMP worksharing loop outside native compilation");
@@ -2469,6 +2474,42 @@ class Gen {
     pop_scope();
   }
 
+  Place openmp_task_slot(Place environment, std::uint32_t index, ast::QualType type) {
+    const auto position = indexed_element(environment, int_constant(facts_.ptrdiff_type(), index));
+    return {openmp_pointer(position.ptr, type), type};
+  }
+
+  void openmp_task(At a) {
+    const auto task = get<ast::OpenMpTask>(a);
+    const auto shared = in_.seqs.elements(task.shared);
+    const auto firstprivate = in_.seqs.elements(task.firstprivate_locals);
+    const auto opaque = facts_.void_pointer_type();
+    const auto opaque_pointee = facts_.pointee(opaque);
+    const auto count = shared.size() + firstprivate.size();
+    push_scope();
+    const auto storage = begin_object(facts_.array_type(opaque, std::max<std::size_t>(1, count)),
+                                      ir::Init::indeterminate);
+    start_lifetime(storage);
+    const auto environment = subobject(storage, ir::Step::elem, 0, opaque);
+    std::uint32_t i = 0;
+    for (const auto local : shared) {
+      if (!slots_[local]) unsupported(a, "an OpenMP task shared variable without storage");
+      store(openmp_task_slot(environment, i++, opaque), openmp_pointer(slots_[local]->ptr, opaque_pointee));
+    }
+    // Store copies inline because the runtime retains the buffer past the generating statement.
+    for (const auto local : firstprivate) {
+      if (!slots_[local]) unsupported(a, "an OpenMP task firstprivate variable without original storage");
+      const auto original = *slots_[local];
+      store(openmp_task_slot(environment, i++, original.type), load(original));
+    }
+    const ValueId args[] = {
+        openmp_pointer(environment.ptr, opaque_pointee),
+        int_constant(facts_.size_type(), static_cast<std::int64_t>(count * facts_.pointer_size())),
+        pure(ir::Op::func_addr, opaque, {}, {word(task.worker)})};
+    call_fn(task.submit, facts_.int_type(), args, ImplicitObject::none, true);
+    pop_scope();
+  }
+
   Place openmp_capture(Place environment, std::uint32_t index, ast::QualType type) {
     const auto position = indexed_element(environment, int_constant(facts_.ptrdiff_type(), index));
     return {openmp_pointer(load(position), type), type};
@@ -2683,6 +2724,22 @@ class Gen {
     const auto opaque = facts_.void_pointer_type();
     const auto integer = facts_.int_type();
     const Place environment{openmp_pointer(b_.param(block_, first), opaque), opaque};
+    if (is<ast::OpenMpTask>(region)) {
+      const auto task = get<ast::OpenMpTask>(region);
+      openmp_bind_shared(environment, task.shared, 0);
+      openmp_bind_private(task.private_locals);
+      auto index = static_cast<std::uint32_t>(in_.seqs.elements(task.shared).size());
+      for (const auto local : in_.seqs.elements(task.firstprivate_locals)) {
+        const auto type = in_.seqs.at(fn_.body.locals, local).type;
+        const auto object = begin_object(type, ir::Init::indeterminate);
+        store(object, load(openmp_task_slot(environment, index++, type)));
+        start_lifetime(object);
+        slots_[local] = object;
+      }
+      substmt(child(region, task.body));
+      if (live_) ret_(int_constant(integer, 0));
+      return;
+    }
     if (is<ast::OpenMpParallel>(region)) {
       const auto parallel = get<ast::OpenMpParallel>(region);
       openmp_bind_shared(environment, parallel.shared, 0);
