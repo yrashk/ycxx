@@ -1432,7 +1432,12 @@ template<template<class...> class F> struct AcceptsPack { F<int> field; };
 
             def visible(output):
                 pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-                return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                lines = [row.strip() for row in plain_lines(pane)]
+                source_row = f'2 | {use.rstrip()}'
+                caret_row = '| ' + ' ' * start + marker
+                marked_use = any(lines[i:i + 2] == [source_row, caret_row] and '\x1b[1;31m' in pane[i + 1]
+                                 for i in range(len(lines) - 1))
+                return ('TuFront' in lines and marked_use
                         and any(cause in row and '\x1b[1;31m' in row for row in pane)
                         and any(f"template '{supplied}' is declared here" in row and '\x1b[1;36m' in row for row in pane)
                         and any(help_text in row and '\x1b[1;32m' in row for row in pane))
