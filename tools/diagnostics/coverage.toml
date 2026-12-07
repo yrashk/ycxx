@@ -1,13 +1,5 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
-    "packages/ycxx-policies/include/ycxx/capabilities.hpp:28:23 policy-package-constraint",
-    "packages/ycxx-policies/include/ycxx/effects/handler.hpp:14:41 policy-package-constraint",
-    "packages/ycxx-policies/include/ycxx/effects/handler.hpp:15:36 policy-package-constraint",
-    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:18:25 policy-package-constraint",
-    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:19:20 policy-package-constraint",
-    "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:48:39 policy-package-constraint",
-    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:52:27 policy-package-constraint",
-    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:53:22 policy-package-constraint",
     "src/lex/diag.cppm:79:3 LexDiag-error",
     "src/pp/unit.cppm:2131:25 catalog-use",
     "src/lex/diag.cppm:124:3 LexDiag-warning",
@@ -43,6 +35,14 @@ reviewed = [
     "src/sema/diag.cppm:109:3 Diag-error",
     "src/pipeline/front.cppm:170:3 trace-error-callback",
     "src/pipeline/front.cppm:171:3 trace-error-callback",
+    "packages/ycxx-policies/include/ycxx/capabilities.hpp:28:23 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/handler.hpp:14:41 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/handler.hpp:15:36 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:18:25 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:19:20 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:48:39 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:52:27 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:53:22 policy-package-constraint",
 ]
 
 [[route]]
