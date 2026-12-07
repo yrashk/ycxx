@@ -17,6 +17,35 @@ from policies_runtime_budget import check_runtime_budget_constraint
 from policies_variant_transfer import check_variant_transfer
 
 
+def check_deleted_constructors(compiler, include, checks):
+    deleted = pathlib.Path(__file__).with_name("policies_deleted_constructors.cpp")
+    flags = [compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}",
+             "-I", str(include), "-fsyntax-only", str(deleted)]
+    subprocess.run([*flags, "-DSHARE_OR_TRANSFER"], check=True, timeout=30)
+    rejected = subprocess.run(flags, capture_output=True, text=True, timeout=30)
+    assert rejected.returncode == 1, rejected
+    expected = {
+        "token": ("capabilities.hpp", "token"),
+        "owner": ("ownership/runtime.hpp", "runtime_state"),
+        "handler": ("effects/handler.hpp", "scoped_handler"),
+        "budget": ("effects/runtime.hpp", "budget"),
+        "choice": ("ownership/variant.hpp", "variant"),
+    }
+    cases = [(line, *match.groups()) for line, statement in enumerate(deleted.read_text().splitlines(), 1)
+             if (match := re.match(r"void (copy|move)_(\w+)\(", statement))]
+    errors = list(re.finditer(rf"^{re.escape(str(deleted))}:(\d+):\d+: error: (.*)$", rejected.stderr, re.M))
+    assert len(errors) == len(cases) == 8, rejected
+    boundaries = [error.start() for error in errors[1:]] + [len(rejected.stderr)]
+    for (line, operation, guard), error, end in zip(cases, errors, boundaries):
+        assert int(error[1]) == line and re.search(r"\bdeleted\b", error[2]), rejected
+        header, name = expected[guard]
+        path = include / "ycxx" / header
+        parameter = f"const {name}&" if operation == "copy" else f"{name}&&"
+        declaration = f"{name}({parameter}) = delete"
+        [declared] = [line for line, text in enumerate(path.read_text().splitlines(), 1) if declaration in text]
+        assert f"{path}:{declared}:" in rejected.stderr[error.end():end], rejected
+
+
 cmake, compiler, source = sys.argv[1:]
 with tempfile.TemporaryDirectory() as tmp:
     root = pathlib.Path(tmp)
@@ -328,32 +357,7 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
                                 relocated / "include", root)
         check_runtime_budget_constraint([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],
                                         relocated / "include", root)
-        deleted = pathlib.Path(__file__).with_name("policies_deleted_constructors.cpp")
-        flags = [compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}",
-                 "-I", str(relocated / "include"), "-fsyntax-only", str(deleted)]
-        subprocess.run([*flags, "-DSHARE_OR_TRANSFER"], check=True, timeout=30)
-        rejected = subprocess.run(flags, capture_output=True, text=True, timeout=30)
-        assert rejected.returncode == 1, rejected
-        expected = {
-            "token": ("capabilities.hpp", "token"),
-            "owner": ("ownership/runtime.hpp", "runtime_state"),
-            "handler": ("effects/handler.hpp", "scoped_handler"),
-            "budget": ("effects/runtime.hpp", "budget"),
-            "choice": ("ownership/variant.hpp", "variant"),
-        }
-        cases = [(line, *match.groups()) for line, statement in enumerate(deleted.read_text().splitlines(), 1)
-                 if (match := re.match(r"void (copy|move)_(\w+)\(", statement))]
-        errors = list(re.finditer(rf"^{re.escape(str(deleted))}:(\d+):\d+: error: (.*)$", rejected.stderr, re.M))
-        assert len(errors) == len(cases) == 8, rejected
-        boundaries = [error.start() for error in errors[1:]] + [len(rejected.stderr)]
-        for (line, operation, guard), error, end in zip(cases, errors, boundaries):
-            assert int(error[1]) == line and re.search(r"\bdeleted\b", error[2]), rejected
-            header, name = expected[guard]
-            path = relocated / "include" / "ycxx" / header
-            parameter = f"const {name}&" if operation == "copy" else f"{name}&&"
-            declaration = f"{name}({parameter}) = delete"
-            [declared] = [line for line, text in enumerate(path.read_text().splitlines(), 1) if declaration in text]
-            assert f"{path}:{declared}:" in rejected.stderr[error.end():end], rejected
+        check_deleted_constructors(compiler, relocated / "include", checks)
         if checks:
             subprocess.run([compiler, "-std=c++20", "-DYCXX_POLICIES_HOSTED_DIAGNOSTICS=1",
                             "-I", relocated / "include", "-fsyntax-only", signal_macros], check=True, timeout=30)
