@@ -472,6 +472,10 @@ template<class T> int mix(T, T);
 struct Wire {
   template<class T> int send(T, T) const;
   template<class T> int send_from(this const Wire&, T, T);
+  template<class T> int via_pointer(T*) const;
+};
+template<class A, class B> struct Receiver {
+  template<class T> int same(this const Receiver<T, T>&);
 };
 template<class T> int choose(T, T);
 int choose(int, char);
@@ -484,12 +488,12 @@ int choose(int, char);
     }]))
     conflict = "argument 2 deduces 'char', conflicting with 'int' for the same template parameter"
 
-    def report_conflict(name, call):
+    def check_deduction(name, call, fixed, reason):
         source = prefix + call
         unit.write_text(source)
         line, column = next((i, decl.index(name)) for i, decl in enumerate(declarations.splitlines())
                             if name + '(' in decl)
-        note = f"candidate '{name}': {conflict}"
+        note = f"candidate '{name}': {reason}"
         status, _, report = env.cxx(flags, scope, env.cold)
         located_note = f'templates.hpp:{line + 1}:{column + 1}: note: {note}'
         assert status == 1 and located_note.encode() in report, report
@@ -508,7 +512,7 @@ int choose(int, char);
 
         trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(32, 440),
                     command=['cxx', '--trace-engine=interactive', *flags])
-        def shows_conflict(output):
+        def shows_deduction(output):
             pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
             return ('TuFront' in [row.strip() for row in plain_lines(pane)]
                     and any(note in row and '\x1b[1;36m' in row for row in pane)
@@ -516,7 +520,7 @@ int choose(int, char);
         try:
             assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
             trace.send(b'x')
-            assert trace.read_until(shows_conflict, timeout=15), plain_lines(trace.last_frame())
+            assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())
         finally:
             trace.send(b'q')
             status, cooked = trace.wait()
@@ -538,14 +542,23 @@ int choose(int, char);
             [related] = [related for related in error['relatedInformation'] if related['message'] == note]
             assert related['location']['uri'] == header.as_uri(), related
             assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related
-            editor.change(unit, source.replace("'x'", '2'), 2)
-            assert editor.diagnostics(unit, 2, 'agreeing function template arguments') == []
+            editor.change(unit, prefix + fixed, 2)
+            assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []
         finally:
             assert editor.finish() == 0
 
-    report_conflict("mix", "int free_call() { return mix(1, 'x'); }\n")
-    report_conflict("send", "int member_call(const Wire& wire) { return wire.send(1, 'x'); }\n")
-    report_conflict("send_from", "int explicit_object(const Wire& wire) { return wire.send_from(1, 'x'); }\n")
+    for name, call in (
+        ('mix', "int free_call() { return mix(1, 'x'); }\n"),
+        ('send', "int member_call(const Wire& wire) { return wire.send(1, 'x'); }\n"),
+        ('send_from', "int explicit_object(const Wire& wire) { return wire.send_from(1, 'x'); }\n"),
+    ):
+        check_deduction(name, call, call.replace("'x'", '2'), conflict)
+    pointer_call = 'int pointer_call(const Wire& wire, int* pointer) { return wire.via_pointer(1); }\n'
+    check_deduction('via_pointer', pointer_call, pointer_call.replace('pointer(1)', 'pointer(pointer)'),
+                    "template arguments could not be deduced from argument 1 of type 'int'")
+    receiver_call = 'int calls(const Receiver<int, char>& value) { return value.same(); }\n'
+    check_deduction('same', receiver_call, receiver_call.replace('int, char', 'int, int'),
+                    "the object deduces both 'int' and 'char' for the same template parameter")
 
     unit.write_text(prefix + 'int short_call(const Wire& wire) { return wire.send_from(1); }\n')
     status, _, report = env.cxx(flags, scope, env.daemon)
@@ -567,17 +580,12 @@ struct Memory {
   static void* named() { return operator new(sizeof(Memory), 1, 'x'); }
 };
 void* placement() { return new (1, 'x') Memory; }
-template<class A, class B> struct Receiver {
-  template<class T> int same(this const Receiver<T, T>&);
-};
-int calls(const Receiver<int, char>& value) { return value.same(); }
 ''')
     status, _, report = env.cxx(flags, scope, env.daemon)
     assert status == 1 and f"candidate 'operator new': {conflict}".encode() in report, report
     assert f"candidate 'operator new': {conflict.replace('argument 2', 'argument 3')}".encode() in report, report
     for position in (1, 2):
         assert f"candidate 'operator new': argument {position} of type 'int' cannot convert to 'float *'".encode() in report, report
-    assert b"candidate 'same': the object deduces both 'int' and 'char' for the same template parameter" in report, report
 
 
 def driver_invocations(env):
