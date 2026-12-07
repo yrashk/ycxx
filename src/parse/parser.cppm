@@ -817,9 +817,11 @@ public:
 
   // decl-specifier-seq ([dcl.spec.general]) with the simple-type-specifiers of [dcl.type.simple],
   // class names and elaborated-type-specifiers ([dcl.type.elab]), and the cv-qualifiers.
+  // A template type argument can opt in to reading trailing syntax after a diagnosed constraint.
   DeclSpec decl_specifiers(bool in_type_id = false, std::optional<u32>* friend_at = nullptr,
                            bool allow_conversion_id = false, bool class_member = false,
-                           bool allow_constrained_auto = false, bool before_lambda_front_attributes = false) {
+                           bool allow_constrained_auto = false, bool before_lambda_front_attributes = false,
+                           bool* failed_template_argument = nullptr) {
     DeclSpec d;
     d.begin = pos();
     // A parameter-declaration's own decl-specifier-seq, not one nested in it.
@@ -838,13 +840,21 @@ public:
       if (flag) s_->diag(pos(), Diag::duplicate_specifier, k);
       flag = true;
     };
+    auto recover_template_type = [&](u32 end) {
+      take_qualified(end);
+      cls = s_->builtin(Builtin::dependent);
+      *failed_template_argument = true;
+    };
     // A qualified type name here, taken as the type specifier.
     auto qualified_specifier = [&] {
       const auto diags = s_->diag_count();
       const auto alias_failures = alias_constraint_failures_;
       const bool saved_deduced = std::exchange(qualified_deduced_ok_, deduced_ok);
       bool terminal_template_id = false;
-      auto q = qualified_type(0, true, /*type_only=*/false, nullptr, &terminal_template_id);
+      std::optional<u32> failed_argument_end;
+      auto q = qualified_type(0, true, /*type_only=*/false, nullptr, &terminal_template_id,
+                              /*template_argument=*/false, /*conversion=*/false, nullptr,
+                              failed_template_argument ? &failed_argument_end : nullptr);
       qualified_deduced_ok_ = saved_deduced;
       // In a block no constructor is declared, so `N::T(x);` has a grouped declarator ([stmt.ambig]).
       // Nor in a parameter, where `N::T(x)`, `N::T(&a)[2]` and `N::T(int)` declare a parameter of
@@ -859,6 +869,10 @@ public:
         cls = q->first;
         d.written_type_template_id = terminal_template_id;
         take_qualified(q->second);
+        return true;
+      }
+      if (failed_argument_end) {
+        recover_template_type(*failed_argument_end);
         return true;
       }
       if (s_->has_error_since(diags) || alias_constraint_failures_ != alias_failures) d.ok = false;
@@ -1090,8 +1104,16 @@ public:
         const auto diagnosed = s_->diagnosed_constant_calls;
         const auto diags = s_->diag_count();
         bool terminal_template_id = false;
-        auto q = qualified_type_ahead() ? qualified_type(0, true, /*type_only=*/false, nullptr, &terminal_template_id)
-                                        : std::nullopt;
+        std::optional<u32> failed_argument_end;
+        auto q = qualified_type_ahead()
+          ? qualified_type(0, true, /*type_only=*/false, nullptr, &terminal_template_id,
+                           /*template_argument=*/false, /*conversion=*/false, nullptr,
+                           failed_template_argument ? &failed_argument_end : nullptr)
+          : std::nullopt;
+        if (failed_argument_end && !any_type()) {
+          recover_template_type(*failed_argument_end);
+          continue;
+        }
         if (!q || any_type()) {
           if (alias_constraint_failures_ == alias_failures && diagnosed == s_->diagnosed_constant_calls &&
               (q || !s_->has_error_since(diags)))
@@ -2417,8 +2439,8 @@ public:
   // A component `X<args>::` at `j` ahead naming a class template specialization, found by
   // unqualified lookup or in namespace `in` ([temp.names]); `j` moves past the `::`. The arguments
   // are parsed ahead of the tokens being taken. A speculative lookup discards its diagnostics.
-  // A chosen expression retains a constraint failure within a complete argument list and records
-  // where to resume after its `::`.
+  // A chosen expression or type argument can retain a constraint failure in a complete template-id
+  // and record where to resume. A qualifier resumes after its `::`.
   std::optional<sema::Sema::Scope> template_id_scope(std::optional<sema::Sema::Scope> in, u32& j, bool scope = true,
                                                      bool checked = false, bool* failed_qualifier = nullptr,
                                                      std::optional<u32>* committed_failure = nullptr,
@@ -2502,13 +2524,13 @@ public:
     if (alias_failed && selected && committed_failure && scope && (known_qualifier || closed))
       *committed_failure = (known_qualifier ? extent.next : after) + 1;
     const bool probe_failure = args && failed_qualifier && (scope || constrained_alias);
-    const bool commit_argument_failure = scope && !args && committed_failure;
+    const bool commit_argument_failure = committed_failure && (scope ? !args : checked && selected);
     if (!t && closed && (probe_failure || commit_argument_failure)) {
       const bool unsatisfied = std::ranges::any_of(std::span(s_->diagnostics()).subspan(diags), [](const auto& d) {
         return sema::sema_diag_of(d.id) == Diag::constraints_not_satisfied;
       });
       if (probe_failure) *failed_qualifier |= unsatisfied || constrained_alias;
-      if (commit_argument_failure && unsatisfied) *committed_failure = after + 1;
+      if (commit_argument_failure && unsatisfied) *committed_failure = after + (scope ? 1 : 0);
     }
     if (t && checked && tmpl) {
       if (!in) s_->unqualified_type_template_access(*tmpl, n, name_at);
@@ -2535,12 +2557,14 @@ public:
   // `dependent_member`: whether the name is a member of a dependent class, which in a block names a
   // type only after `typename` ([temp.res.general]/4-5). A namespace's alias template whose target
   // is a dependent member type is not one ([temp.alias]).
+  // `failed_argument_end`: the extent of a complete type argument rejected by a constraint.
   std::optional<std::pair<QualType, u32>> qualified_type(u32 start, bool checked = false, bool type_only = false,
                                                        bool* failed_qualifier = nullptr,
                                                        bool* terminal_template_id = nullptr,
                                                        bool template_argument = false,
                                                        bool conversion = false,
-                                                       bool* dependent_member = nullptr) {
+                                                       bool* dependent_member = nullptr,
+                                                       std::optional<u32>* failed_argument_end = nullptr) {
     const bool classify_only = !checked && alias_constraints_enabled_ && !s_->templated();
     const TemplateIdLookahead lookahead{*this, in_template_id_lookahead_ || !checked};
     u32 next = 0;
@@ -2566,11 +2590,12 @@ public:
       // The terminal name of a typename-specifier is type-only ([temp.names], [temp.res.general]).
       const bool implicit_template = s_->compatibility() != ast::Compatibility::clang && first != 0 &&
                                      r_->tokens[first - 1].kind == Tk::kw_typename;
-      if (auto t = template_id_scope(s, j, /*scope=*/false, checked, nullptr, nullptr,
+      if (auto t = template_id_scope(s, j, /*scope=*/false, checked, nullptr, failed_argument_end,
                                      /*conversion=*/false, /*committed_type=*/false, classify_only, implicit_template)) {
         if (terminal_template_id && kind(j) != Tk::coloncolon) *terminal_template_id = true;
         return std::pair{*t->type, j - start};
       }
+      if (failed_argument_end && *failed_argument_end) return std::nullopt;
       if (kind(next) == Tk::kw_template) return std::nullopt;
     }
     if (kind(next) != Tk::identifier || kind(next + 1) == Tk::coloncolon) return std::nullopt;
@@ -2583,7 +2608,7 @@ public:
     if (kind(next + 1) == Tk::less && s->ns) {
       u32 j = next;
       const auto diags = s_->diag_count();
-      if (auto t = template_id_scope(s, j, /*scope=*/false, checked, failed_qualifier, nullptr, conversion,
+      if (auto t = template_id_scope(s, j, /*scope=*/false, checked, failed_qualifier, failed_argument_end, conversion,
                                      /*committed_type=*/false, classify_only)) {
         if (terminal_template_id && kind(j) != Tk::coloncolon) *terminal_template_id = true;
         return std::pair{*t->type, j - start};
@@ -3855,10 +3880,15 @@ public:
   // A type-id ([dcl.name]): a type-specifier-seq and an optional abstract declarator.
   // A placeholder is allowed only where `placeholder_ok` says (a trailing return type,
   // [dcl.spec.auto.general]/3): not in a template argument, a cast or an alias ([dcl.spec.auto.general]/6).
-  std::optional<QualType> type_id(bool placeholder_ok = false, bool retain_alias_checks = false) {
+  std::optional<QualType> type_id(bool placeholder_ok = false, bool retain_alias_checks = false,
+                                  bool recover_template_argument = false) {
     const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     TypeAliasCheckScope aliases{*this, retain_alias_checks, !type_alias_checks_ || type_alias_checks_->type_default};
-    DeclSpec spec = decl_specifiers(/*in_type_id=*/true);
+    bool failed_template_argument = false;
+    DeclSpec spec = decl_specifiers(/*in_type_id=*/true, /*friend_at=*/nullptr, /*allow_conversion_id=*/false,
+                                    /*class_member=*/false, /*allow_constrained_auto=*/false,
+                                    /*before_lambda_front_attributes=*/false,
+                                    recover_template_argument ? &failed_template_argument : nullptr);
     if (!spec.ok) return std::nullopt;
     Declarator d = declarator(spec.type, true);
     if (!d.ok) return std::nullopt;
@@ -3866,6 +3896,7 @@ public:
       s_->diag(d.name_at, Diag::unexpected_identifier, d.name);
       return std::nullopt;
     }
+    if (failed_template_argument) return std::nullopt;
     if (!placeholder_ok && s_->types().has_placeholder(d.type)) {
       s_->diag(spec.begin, Diag::auto_not_allowed);
       return std::nullopt;
@@ -4624,7 +4655,8 @@ public:
   std::optional<QualType> template_type_argument() {
     const bool saved_type_argument = std::exchange(in_template_type_argument_, true);
     auto t = type_id(/*placeholder_ok=*/false,
-                     /*retain_alias_checks=*/type_alias_checks_ && argument_expands());
+                     /*retain_alias_checks=*/type_alias_checks_ && argument_expands(),
+                     /*recover_template_argument=*/!substituting_partial_arguments);
     in_template_type_argument_ = saved_type_argument;
     return t;
   }
