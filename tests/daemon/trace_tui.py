@@ -24,7 +24,8 @@ from pathlib import Path
 
 from diagnostics import (MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
                          MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
-                         OWNERSHIP_CONTROL_FLAGS, POLICIES_INCLUDE, POLICY_BUDGET,
+                         OWNERSHIP_CONTROL_FLAGS, OWNERSHIP_EXIT_CASES, OWNERSHIP_INITIALIZATION,
+                         OWNERSHIP_INITIALIZATION_NOTE, POLICIES_INCLUDE, POLICY_BUDGET,
                          POLICY_BUDGET_LOOP, POLICY_BUDGET_UNCAPPED_CALL, POLICY_BUDGET_UNCAPPED_DECLARATION,
                          budget_control_reports, ownership_control_source)
 from process import Env
@@ -689,6 +690,44 @@ def main(ycxx):
         status, cooked = t.wait()
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
               'the ownership failure returns the compile error and restores the terminal')
+
+    for case in OWNERSHIP_EXIT_CASES:
+        unit = scope / 'linear-ownership.cpp'
+        unit.write_text(case.source)
+        # The detail pane starts at 60% of the screen. Keep report lines intact for range assertions.
+        t = Tui(ycxx, scope, env, unit.name, size=(46, 384), options=OWNERSHIP_CONTROL_FLAGS)
+        try:
+            check(t.read_until(lambda out: b'the build has ended' in out, timeout=15),
+                  f'{case.name} finishes checking ownership')
+            t.send(b'x')
+
+            def ownership_exit_is_visible(out):
+                panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+                lines = [line.strip() for line in plain_lines(panes)]
+                start = case.source_range['start']
+                line, column = start['line'] + 1, start['character']
+                marker = '^' + '~' * (len(case.span) - 1)
+                owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
+                owner_column = case.owner_line.index(OWNERSHIP_INITIALIZATION)
+                return ('Build' in lines and '● executed' in lines
+                        and any('\x1b[1;31m' in pane and case.headline in pane for pane in panes)
+                        and any(lines[i] == f'{line} | {case.line}'
+                                and lines[i + 1] == f'| {" " * column}{marker}'
+                                and '\x1b[1;31m' in panes[i + 1] for i in range(len(lines) - 1))
+                        and any('\x1b[1;36m' in pane and OWNERSHIP_INITIALIZATION_NOTE in pane for pane in panes)
+                        and any(lines[i].endswith(f'| {case.owner_line}')
+                                and lines[i + 1] == f'| {" " * owner_column}{owner_marker}'
+                                and '\x1b[1;36m' in panes[i + 1] for i in range(len(lines) - 1))
+                        and any('\x1b[1;32m' in pane and case.help in pane for pane in panes))
+
+            check(t.read_until(ownership_exit_is_visible, timeout=15),
+                  f'{case.name} shows the operation, live owner, and repair in color: {plain_lines(t.last_frame())}')
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              f'{case.name} returns the policy error and restores the terminal')
 
     t = Tui(ycxx, scope, dict(env, YCXX_THREADS='many'), options=('-Werror',))
     check(t.read_until(lambda o: b'the build has ended' in o), 'the build ends with a worker setting warning')
