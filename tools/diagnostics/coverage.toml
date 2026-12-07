@@ -4535,3 +4535,84 @@ commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/trace_tui.py"
 assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if case.evidence and not any('\\x1b[1;36m' in pane and f'note: {case.evidence}' in pane for pane in panes):", "and any('\\x1b[1;32m' in pane and case.help in pane for pane in panes))"]
 surfaces = ["interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.class.missing_required_parameter"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('required', 'AcceptsOne', 'Pair', 'DefaultPair',",
+    "template 'Pair' needs an argument for parameter 2, but the receiving parameter does not supply one",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "assert trace.read_until(visible, timeout=15)",
+    "assert diagnostic['code'] == 'template.argument_compatibility'",
+    "assert editor.diagnostics(source, 2, 'compatible template argument') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.class.incompatible_parameter_kind"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('kind', 'AcceptsTwo', 'Block', 'Pair', kind_cause)",
+    "template 'Block' takes a constant value at parameter 2, but the receiving parameter supplies a type",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "assert trace.read_until(visible, timeout=15)",
+    "assert diagnostic['code'] == 'template.argument_compatibility'",
+    "assert editor.diagnostics(source, 2, 'compatible template argument') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.class.extra_supplied_argument"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('extra', 'AcceptsTwo', 'Single', 'Pair',",
+    "template 'Single' has no parameter for argument 2 supplied by the receiving parameter",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "assert trace.read_until(visible, timeout=15)",
+    "assert diagnostic['code'] == 'template.argument_compatibility'",
+    "assert editor.diagnostics(source, 2, 'compatible template argument') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.class.incompatible_parameter_pack_kind"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('pack-kind', 'AcceptsPack', 'Block', 'Single', kind_cause)",
+    "template<template<class...> class F> struct AcceptsPack",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "assert trace.read_until(visible, timeout=15)",
+    "assert diagnostic['code'] == 'template.argument_compatibility'",
+    "assert editor.diagnostics(source, 2, 'compatible template argument') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.variable.missing_required_parameter"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/own/templates/explicit-argument-diagnostics.reject.cpp"
+assertions = [
+    "bound<Pair, long>",
+    "template 'Pair' needs an argument for parameter 2, but the receiving parameter does not supply one",
+]
+surfaces = ["terminal"]
