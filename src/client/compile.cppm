@@ -155,7 +155,7 @@ namespace {
 // silently. Tests pass `-Wno-pedantic` so that the oracles accept them under `-pedantic-errors`.
 enum class WarningFlag : std::uint8_t {
   all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large,
-  bit_field_width, overflow, literal_range, pedantic, count
+  bit_field_width, overflow, literal_range, pedantic, deprecated, count
 };
 
 struct WarningSelection {
@@ -179,10 +179,12 @@ std::optional<WarningSelection> warning_option(std::string_view arg) {
       {"bitfield-width", WarningFlag::bit_field_width},
       {"overflow", WarningFlag::overflow},
       {"literal-range", WarningFlag::literal_range},
-      {"pedantic", WarningFlag::pedantic}};
+      {"pedantic", WarningFlag::pedantic},
+      {"deprecated", WarningFlag::deprecated}};
   for (const auto& [name, flag] : names)
     if (arg == name && (!as_error || flag == WarningFlag::enum_too_large || flag == WarningFlag::overflow ||
-                        flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width))
+                        flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width ||
+                        flag == WarningFlag::deprecated))
       return WarningSelection{flag, enabled, as_error};
   return std::nullopt;
 }
@@ -236,6 +238,14 @@ class WarningOptions {
     std::unreachable();
   }
 
+  bool emits_deprecated() const {
+    if (suppress_warnings_) return false;
+    return flags_[std::to_underlying(WarningFlag::deprecated)].value_or(true);
+  }
+  bool deprecated_is_error() const {
+    return errors_[std::to_underlying(WarningFlag::deprecated)].value_or(warnings_as_errors_);
+  }
+
  private:
   std::array<std::optional<bool>, std::to_underlying(WarningFlag::count)> flags_{};
   std::array<std::optional<bool>, std::to_underlying(WarningFlag::count)> errors_{};
@@ -268,6 +278,7 @@ struct Options {
   enum class Stop { link, object, syntax, preprocess } stop = Stop::link;
   enum class Query { none, include, machine } query = Query::none;
   pp::Config pp;  // include paths, macros and target
+  std::string deprecated_target_triple;
   WarningOptions warnings;
   bool plain_diagnostics = false;
   std::optional<bool> color_diagnostics;
@@ -613,6 +624,7 @@ std::expected<Options, std::string> parse_options(std::span<const std::string_vi
       const ast::Target* target = ast::target_for_triple(triple);
       if (!target) return std::unexpected(std::format("unsupported target '{}'", triple));
       o.pp.target = target;
+      o.deprecated_target_triple = ast::is_deprecated_target_triple(triple) ? std::string(triple) : std::string{};
     } else if (a == "-o") {
       if (i + 1 == args.size()) return std::unexpected("argument to '-o' is missing");
       o.output = std::string(args[++i]);
@@ -1239,19 +1251,41 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     return d;
   }
   if (opts->query != Options::Query::none) return answer_query(*opts);
+  if (!opts->deprecated_target_triple.empty() && opts->warnings.emits_deprecated()) {
+    if (opts->warnings.deprecated_is_error()) {
+      d.err += std::format(
+          "ycxx: error: argument '--target={}' is deprecated, use '--target={}' instead [-Werror,-Wdeprecated]\n",
+          opts->deprecated_target_triple, opts->pp.target->triple);
+      d.exit_status = 1;
+      return d;
+    }
+    d.err += std::format(
+        "ycxx: warning: argument '--target={}' is deprecated, use '--target={}' instead [-Wdeprecated]\n",
+        opts->deprecated_target_triple, opts->pp.target->triple);
+  }
   if (opts->pp.target->is_wasm() && !opts->pp.nostdinc && !opts->pp.nostdincxx &&
       (opts->pp.target->architecture == ast::Architecture::wasm64 || !opts->pp.freestanding)) {
-    // When explicit `<dir>/libycxx.a` is passed on the CLI (as in external harnesses),
-    // also add `<dir>/generated/include` as a system include directory if present.
+    // When explicit `<dir>/libycxx.a` or `-L <dir> -lycxx` is passed on the CLI (as in external
+    // harnesses), also add `<dir>/generated/include` as a system include directory if present.
     std::error_code ec;
+    auto add_generated_include = [&](const std::filesystem::path& dir) {
+      const std::filesystem::path gen = dir / "generated/include";
+      if (std::filesystem::is_directory(gen, ec)) {
+        const std::string gen_str = gen.lexically_normal().generic_string<char>();
+        if (!std::ranges::contains(opts->pp.angle_dirs, gen_str)) opts->pp.angle_dirs.push_back(gen_str);
+      }
+    };
     for (const auto& entry : opts->archives) {
       if (entry.from_l_flag) continue;
       const std::filesystem::path ap(in_cwd(r, entry.spec));
       if (ap.filename() != "libycxx.a") continue;
-      const std::filesystem::path gen = ap.parent_path() / "generated/include";
-      if (std::filesystem::is_directory(gen, ec)) {
-        const std::string gen_str = gen.lexically_normal().generic_string<char>();
-        if (!std::ranges::contains(opts->pp.angle_dirs, gen_str)) opts->pp.angle_dirs.push_back(gen_str);
+      add_generated_include(ap.parent_path());
+    }
+    for (const std::string& dir : opts->library_dirs) {
+      const std::filesystem::path d(in_cwd(r, dir));
+      if (std::filesystem::is_regular_file(d / "libycxx.a", ec)) {
+        add_generated_include(d);
+        break;
       }
     }
   }

@@ -42,6 +42,8 @@ struct DeclAttributes {
   bool weak = false;
   bool used = false;
   std::optional<u32> constructor_priority{};  // 65535 for bare constructor
+  std::optional<u32> init_priority{};
+  bool bad_init_priority = false;
   std::string export_name{};
   std::string import_module{};
   std::string import_name{};
@@ -53,6 +55,8 @@ struct DeclAttributes {
     if (later.constructor_priority &&
         (!constructor_priority || *later.constructor_priority != 65535u))
       constructor_priority = later.constructor_priority;
+    if (later.init_priority) init_priority = later.init_priority;
+    bad_init_priority |= later.bad_init_priority;
     if (!later.export_name.empty()) export_name = later.export_name;
     if (!later.import_module.empty()) import_module = later.import_module;
     if (!later.import_name.empty()) import_name = later.import_name;
@@ -1876,6 +1880,13 @@ public:
           } else if (auto p = read_priority(first, lim)) {
             attributes.constructor_priority = *p;
           }
+          return;
+        }
+        if (named(first, "init_priority", "__init_priority__")) {
+          if (auto p = read_priority(first, lim); p && *p >= 101u)
+            attributes.init_priority = *p;
+          else
+            attributes.bad_init_priority = true;
           return;
         }
       }

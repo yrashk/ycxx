@@ -70,6 +70,51 @@ def read_wasm_exports(path):
     return exports
 
 
+def read_wasm_init_funcs(path):
+    """Parse linking v2 WASM_INIT_FUNCS subsection (type 6) priorities from a .o file."""
+    data = path.read_bytes()
+    assert data[:8] == b"\x00asm\x01\x00\x00\x00", f"bad wasm header in {path}"
+    pos = 8
+    def uleb():
+        nonlocal pos
+        val = 0
+        shift = 0
+        while True:
+            b = data[pos]
+            pos += 1
+            val |= (b & 0x7F) << shift
+            if (b & 0x80) == 0:
+                return val
+            shift += 7
+    priorities = []
+    while pos < len(data):
+        sec_id = data[pos]
+        pos += 1
+        sec_len = uleb()
+        sec_end = pos + sec_len
+        if sec_id == 0:
+            nlen = uleb()
+            name = data[pos:pos + nlen].decode("utf-8", errors="replace")
+            pos += nlen
+            if name == "linking":
+                version = uleb()
+                assert version == 2, f"unexpected linking version {version}"
+                while pos < sec_end:
+                    sub_type = data[pos]
+                    pos += 1
+                    sub_len = uleb()
+                    sub_end = pos + sub_len
+                    if sub_type == 6:  # WASM_INIT_FUNCS
+                        count = uleb()
+                        for _ in range(count):
+                            prio = uleb()
+                            _sym = uleb()
+                            priorities.append(prio)
+                    pos = sub_end
+        pos = sec_end
+    return priorities
+
+
 FREESTANDING_SRC = r"""
 using uptr = __UINTPTR_TYPE__;
 using iptr = __INTPTR_TYPE__;
@@ -970,6 +1015,80 @@ MINIMAL_ATEXIT_CASES = (
     ("min_nonempty_global_dtor", "struct S { int x; ~S() {} }; S g;\n"),
 )
 
+INIT_PRIORITY_SINGLE_SRC = r"""
+extern "C" void __wasm_call_ctors();
+static int g_log[8];
+static int g_n = 0;
+struct Rec {
+  Rec(int tag) { g_log[g_n++] = tag; }
+};
+// Multi-declarator with distinct priorities must split into separate init functions.
+Rec g_a __attribute__((init_priority(300)))(30), g_b __attribute__((init_priority(105)))(10);
+[[gnu::init_priority(200)]] Rec g_c(20);
+Rec g_d __attribute__((__init_priority__(150)))(15);
+Rec g_default(40);
+
+extern "C" __attribute__((export_name("run_init_prio"))) int run_init_prio() {
+  __wasm_call_ctors();
+  if (g_n != 5) return 100 + g_n;
+  if (g_log[0] != 10) return 1;
+  if (g_log[1] != 15) return 2;
+  if (g_log[2] != 20) return 3;
+  if (g_log[3] != 30) return 4;
+  if (g_log[4] != 40) return 5;
+  return 0;
+}
+"""
+
+INIT_PRIORITY_TU1_SRC = r"""
+extern "C" void __wasm_call_ctors();
+extern "C" {
+int g_xlog[8];
+int g_xn = 0;
+}
+struct R1 {
+  R1(int tag) { g_xlog[g_xn++] = tag; }
+};
+R1 g_first __attribute__((init_priority(105)))(10);
+R1 g_third __attribute__((init_priority(300)))(30);
+R1 g_last(40);
+
+extern "C" __attribute__((export_name("run_cross_prio"))) int run_cross_prio() {
+  __wasm_call_ctors();
+  if (g_xn != 4) return 100 + g_xn;
+  if (g_xlog[0] != 10) return 1;
+  if (g_xlog[1] != 20) return 2;
+  if (g_xlog[2] != 30) return 3;
+  if (g_xlog[3] != 40) return 4;
+  return 0;
+}
+"""
+
+INIT_PRIORITY_TU2_SRC = r"""
+extern "C" {
+extern int g_xlog[8];
+extern int g_xn;
+}
+struct R2 {
+  R2(int tag) { g_xlog[g_xn++] = tag; }
+};
+R2 g_second __attribute__((init_priority(200)))(20);
+"""
+
+STATIC_LOCAL_TSS_SRC = r"""
+static int g_calls = 0;
+static int make_val(int base) { ++g_calls; return base + 17; }
+static int get_val(int base) {
+  static int v = make_val(base);
+  return v;
+}
+extern "C" __attribute__((export_name("run_tss"))) int run_tss() {
+  int a = get_val(25);
+  int b = get_val(99);
+  return (a == 42 && b == 42 && g_calls == 1) ? 42 : -1;
+}
+"""
+
 
 
 def main():
@@ -1384,6 +1503,23 @@ def main():
                     validate(args.wasm_validate, mc_o, is_64)
                     validate(args.wasm_validate, mw_o, is_64)
                     assert sha256_of(mc_o) == sha256_of(mw_o), f"{triple} {case_name}: cold vs daemon mismatch"
+
+                # Verify deprecated WASI target alias warnings match identically in cold and daemon modes.
+                if triple in ("wasm32-wasip1", "wasm64-wasip1"):
+                    alias = "wasm32-wasi" if triple == "wasm32-wasip1" else "wasm64-wasi"
+                    dep_src = work_dir / "dep_alias.cpp"
+                    dep_src.write_text("int dep_val = 1;\n")
+                    p_cold = subprocess.run(
+                        [args.ycxx, "cxx", "--no-daemon", f"--target={alias}", "-E", str(dep_src)],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )
+                    p_warm_dep = subprocess.run(
+                        [args.ycxx, "cxx", "--daemon=require", f"--target={alias}", "-E", str(dep_src)],
+                        env=daemon_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )
+                    assert p_cold.returncode == 0 and p_warm_dep.returncode == 0, (p_cold, p_warm_dep)
+                    assert "deprecated" in p_cold.stderr and triple in p_cold.stderr, p_cold.stderr
+                    assert p_cold.stderr == p_warm_dep.stderr, (p_cold.stderr, p_warm_dep.stderr)
         finally:
             subprocess.run(
                 [args.ycxx, "ctl", "shutdown", "--root", str(work_dir)],
@@ -1394,6 +1530,116 @@ def main():
             except subprocess.TimeoutExpired:
                 daemon_proc.kill()
                 daemon_proc.wait(timeout=5)
+
+        # Verify GNU init_priority / __init_priority__ / [[gnu::init_priority(N)]] on globals,
+        # multi-declarator splitting, cross-TU priority ordering (ycxx native linker & wasm-ld),
+        # and rejection of out-of-range / misplaced init_priority attributes.
+        ip_src = tmp / "init_prio.cpp"
+        ip_src.write_text(INIT_PRIORITY_SINGLE_SRC)
+        ip_tu1 = tmp / "init_prio_tu1.cpp"
+        ip_tu1.write_text(INIT_PRIORITY_TU1_SRC)
+        ip_tu2 = tmp / "init_prio_tu2.cpp"
+        ip_tu2.write_text(INIT_PRIORITY_TU2_SRC)
+        tss_src = tmp / "static_tss.cpp"
+        tss_src.write_text(STATIC_LOCAL_TSS_SRC)
+
+        for triple, is_64 in [("wasm32-unknown-unknown", False), ("wasm64-unknown-unknown", True)]:
+            tag = "wasm64" if is_64 else "wasm32"
+            ip_o = tmp / f"init_prio_{tag}.o"
+            ip_wasm = tmp / f"init_prio_{tag}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-c", str(ip_src), "-o", str(ip_o),
+            ])
+            validate(args.wasm_validate, ip_o, is_64)
+            got_prios = read_wasm_init_funcs(ip_o)
+            assert got_prios == [105, 150, 200, 300, 65535], f"{triple}: unexpected init_funcs priorities {got_prios}"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", "-Wl,--export=run_init_prio",
+                str(ip_o), "-o", str(ip_wasm),
+            ])
+            validate(args.wasm_validate, ip_wasm, is_64)
+            assert invoke(args.wasmtime, ip_wasm, "run_init_prio") == "0", f"{triple}: single-TU init_priority order failed"
+
+            tu1_o = tmp / f"init_prio_tu1_{tag}.o"
+            tu2_o = tmp / f"init_prio_tu2_{tag}.o"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-c", str(ip_tu1), "-o", str(tu1_o),
+            ])
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-c", str(ip_tu2), "-o", str(tu2_o),
+            ])
+            assert read_wasm_init_funcs(tu1_o) == [105, 300, 65535]
+            assert read_wasm_init_funcs(tu2_o) == [200]
+            cross_nat = tmp / f"init_prio_cross_nat_{tag}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", "-Wl,--export=run_cross_prio",
+                str(tu1_o), str(tu2_o), "-o", str(cross_nat),
+            ])
+            validate(args.wasm_validate, cross_nat, is_64)
+            assert invoke(args.wasmtime, cross_nat, "run_cross_prio") == "0"
+            if wasm_ld:
+                cross_ld = tmp / f"init_prio_cross_ld_{tag}.wasm"
+                ld_cmd = [wasm_ld, "--no-entry", "--export=run_cross_prio"]
+                if is_64:
+                    ld_cmd.append("-mwasm64")
+                ld_cmd += [str(tu1_o), str(tu2_o), "-o", str(cross_ld)]
+                run(ld_cmd)
+                validate(args.wasm_validate, cross_ld, is_64)
+                assert invoke(args.wasmtime, cross_ld, "run_cross_prio") == "0"
+
+            # Verify -fno-threadsafe-statics and -fthreadsafe-statics on freestanding Wasm.
+            for tss_flag, tss_tag in (("-fno-threadsafe-statics", "notss"), ("-fthreadsafe-statics", "tss")):
+                tss_o = tmp / f"static_{tss_tag}_{tag}.o"
+                tss_wasm = tmp / f"static_{tss_tag}_{tag}.wasm"
+                run([
+                    args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                    "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti", tss_flag,
+                    "-c", str(tss_src), "-o", str(tss_o),
+                ])
+                validate(args.wasm_validate, tss_o, is_64)
+                run([
+                    args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                    "-nostdlib", "-Wl,--no-entry", "-Wl,--export=run_tss",
+                    str(tss_o), "-o", str(tss_wasm),
+                ])
+                validate(args.wasm_validate, tss_wasm, is_64)
+                assert invoke(args.wasmtime, tss_wasm, "run_tss") == "42", (triple, tss_flag)
+
+        # Out-of-range or misplaced init_priority must be diagnosed, never silently accepted.
+        for bad_idx, bad_code in enumerate((
+            "struct S { S(); }; S g __attribute__((init_priority(0)));\n",
+            "struct S { S(); }; S g __attribute__((init_priority(100)));\n",
+            "struct S { S(); }; S g __attribute__((init_priority(65536)));\n",
+            "struct S { S(); }; S g __attribute__((init_priority()));\n",
+            "void f() __attribute__((init_priority(200))) {}\n",
+        )):
+            bad_p = tmp / f"bad_init_prio_{bad_idx}.cpp"
+            bad_p.write_text(bad_code)
+            p_bad = subprocess.run(
+                [args.ycxx, "cxx", "--no-daemon", "--target=wasm32-unknown-unknown", "-fsyntax-only", str(bad_p)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            assert p_bad.returncode != 0, f"expected bad init_priority case {bad_idx} to fail: {bad_code}"
+
+        # Verify -fno-threadsafe-statics on threaded x86-64 emits inline guards with zero __cxa_guard_* references.
+        x86_tss_src = tmp / "x86_tss.cpp"
+        x86_tss_src.write_text("int mk(int x); int f(int x) { static int v = mk(x); return v; }\n")
+        x86_tss_o = tmp / "x86_tss.o"
+        run([
+            args.ycxx, "cxx", "--no-daemon", "--target=x86_64-pc-linux-gnu",
+            "-fno-threadsafe-statics", "-c", str(x86_tss_src), "-o", str(x86_tss_o),
+        ])
+        x86_obj_bytes = x86_tss_o.read_bytes()
+        for guard_sym in (b"__cxa_guard_acquire", b"__cxa_guard_release", b"__cxa_guard_abort"):
+            assert guard_sym not in x86_obj_bytes, f"unexpected {guard_sym!r} in -fno-threadsafe-statics x86-64 .o"
 
     print("unit.wasm_freestanding: PASS")
 

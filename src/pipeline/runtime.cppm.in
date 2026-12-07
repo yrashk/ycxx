@@ -137,11 +137,11 @@ inline std::expected<WasiRuntime, std::string> wasi_runtime(const WasiRuntimeOpt
     for (const std::string& dir : opt.explicit_cxx_dirs) {
       if (const fs::path p = fs::path(dir) / name; fs::is_regular_file(p, ec)) return p;
     }
-    if (has_own) {
-      if (const fs::path p = own / name; fs::is_regular_file(p, ec)) return p;
-    }
     for (const std::string& dir : opt.library_dirs) {
       if (const fs::path p = fs::path(dir) / name; fs::is_regular_file(p, ec)) return p;
+    }
+    if (has_own) {
+      if (const fs::path p = own / name; fs::is_regular_file(p, ec)) return p;
     }
     return std::nullopt;
   };

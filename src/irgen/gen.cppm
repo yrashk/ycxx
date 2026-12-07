@@ -106,6 +106,7 @@ struct FunctionInput {
   std::span<const ast::QualType> handler_classes{};
   ast::EntityId terminate = ast::EntityId::none;
   bool exceptions_enabled = true;  // native lowering's language mode
+  bool threadsafe_statics = true;  // `-fno-threadsafe-statics` uses inline byte guards
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
   ast::EntityId destructor_table = ast::EntityId::none;
   // The table a dynamic class's constructor installs once its base subobject is initialized (#309).
@@ -2184,7 +2185,7 @@ class Gen {
                              (s.value == ast::ConstId::none && s.init.id != NodeId::none);
     const auto g = needs_guard ? std::ranges::find(fn_.guards, rec.entity, &FunctionInput::StaticGuard::variable)
                                : fn_.guards.end();
-    const bool inline_guard = !facts_.target().threads;
+    const bool inline_guard = !facts_.target().threads || !fn_.threadsafe_statics;
     if (needs_guard && (g == fn_.guards.end() || (!inline_guard && fn_.guard_acquire == ast::EntityId::none))) {
       // Constant evaluation has no guard or exit registration. A usable object is already
       // constant-initialized. Otherwise, passing the declaration is not constant ([expr.const]).
@@ -2204,7 +2205,7 @@ class Gen {
     }
     if (!needs_guard) return;
     if (inline_guard) {
-      // Single-threaded targets (WebAssembly without threads): test/set byte 0 of the guard inline
+      // Single-threaded targets or `-fno-threadsafe-statics`: test/set byte 0 of the guard inline
       // with zero `__cxa_guard_*` runtime calls.
       const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
       const Place guard_byte{pure(ir::Op::global, facts_.pointer_to(byte), {}, {word(g->guard)}), byte};

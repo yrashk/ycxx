@@ -161,6 +161,8 @@ struct Config {
   bool exceptions_enabled = true;
   // `-fno-rtti` disables runtime type operations and the typeinfo word's relocation in vtables.
   bool rtti_enabled = true;
+  // `-fno-threadsafe-statics` disables `__cxa_guard_*` synchronization for local statics.
+  bool threadsafe_statics = true;
   // The root of every prefix (§6.1): regions are shared only within the same view.
   View view = View::disk;
   // A language option the unit's front end reads: `-ftemplate-depth=N`, the limit on nested
@@ -220,6 +222,7 @@ struct Config {
     h.uint(u8(8)).uint(std::to_underlying(compatibility));
     if (host_overlay) h.uint(u8(9)).fp(host_overlay->fingerprint());
     if (!proposals.empty()) h.uint(u8(10)).uint(proposals.bits);
+    if (!threadsafe_statics && target->threads) h.uint(u8(11));
     return h.finish();
   }
 };

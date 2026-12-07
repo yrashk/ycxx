@@ -404,6 +404,7 @@ struct UnitPart {
   // A candidate C2/D2 alias and the layouts its eligibility depends on.
   std::vector<std::pair<EntityId, std::vector<EntityId>>> base_object_variant_layouts;
   std::map<EntityId, std::uint32_t> constructor_priorities;
+  std::map<EntityId, std::uint32_t> var_init_priorities;
 };
 
 // The C++ runtime symbols the unit references, declared on first use.
@@ -597,7 +598,7 @@ struct Runtime {
 // guard variable, and the function the runtime entry points its initialization calls.
 template <class R>
 void static_locals(sema::World& world, TranslationUnit& tu, std::size_t fn_index,
-                   std::span<const ast::LocalRec> locals, R& runtime) {
+                   std::span<const ast::LocalRec> locals, R& runtime, bool threadsafe_statics) {
   ast::Interners& ins = world.ins;
   for (const ast::LocalRec& l : locals) {
     if (l.entity == EntityId::none || l.decl == ast::NodeId::none || !ins.ast.is<ast::StaticVar>(l.decl)) continue;
@@ -633,7 +634,7 @@ void static_locals(sema::World& world, TranslationUnit& tu, std::size_t fn_index
       tu.functions[fn_index].dso = runtime.dso();
     }
     tu.functions[fn_index].guards.push_back({l.entity, g, dtor_cb});
-    if (world.target.threads) {
+    if (world.target.threads && threadsafe_statics) {
       tu.functions[fn_index].guard_acquire = runtime.acquire();
       tu.functions[fn_index].guard_release = runtime.release();
     }
@@ -647,6 +648,7 @@ void init_function_def(sema::World& world, TranslationUnit& tu, EntityId fn, Qua
                        ast::ItemId item);
 template <class Declare, class R>
 void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dynamic> dynamic,
+                   const std::map<EntityId, std::uint32_t>& var_init_priorities,
                    Declare& declare, R& runtime, std::string_view source) {
   if (dynamic.empty()) return;
   ast::Interners& ins = world.ins;
@@ -688,10 +690,18 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
     std::ranges::find(tu.variables, variable, &Variable::entity)->guarded = true;
     return g;
   };
-  // One function per declaration, so that what fails points at it; startup runs them in order.
+  auto prio_of = [&](EntityId variable) -> std::uint32_t {
+    const auto it = var_init_priorities.find(variable);
+    return it == var_init_priorities.end() ? 65535u : it->second;
+  };
+  // One function per declaration (split when declarators have distinct init_priority), so that what
+  // fails points at it; startup runs them in priority then definition order.
   for (std::size_t first = 0, n = 0; first < dynamic.size(); ++n) {
+    const std::uint32_t prio = prio_of(dynamic[first].variable);
     std::size_t last = first;
-    while (last < dynamic.size() && dynamic[last].item == dynamic[first].item) ++last;
+    while (last < dynamic.size() && dynamic[last].item == dynamic[first].item &&
+           prio_of(dynamic[last].variable) == prio)
+      ++last;
     std::string fn_name = n == 0 ? base : std::format("{}.{}", base, n);
     EntityId fn = entity(sema::EntityKind::function, fn_name, fn_type, ast::LangLinkage::cxx, ast::Linkage::internal);
     symbol(fn, fn_type);
@@ -706,7 +716,9 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
     }
     ast::Child root = b.commit(ast::Child{b.add(ast::Compound{b.list(stmts)}, 0), 0});
     init_function_def(world, tu, fn, fn_type, root.id, dynamic[first].item);
-    tu.init_functions.push_back({fn, entity(sema::EntityKind::variable, fn_name + ".ptr", vp, ast::LangLinkage::cxx, ast::Linkage::internal)});
+    tu.init_functions.push_back(
+        {fn, entity(sema::EntityKind::variable, fn_name + ".ptr", vp, ast::LangLinkage::cxx, ast::Linkage::internal),
+         prio});
     first = last;
   }
 }
@@ -2042,6 +2054,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   // The Linux targets whose back ends emit Itanium unwind tables with landing pads (#1991).
   const bool linux_unwind = target_is_linux || world.target.triple == ast::aarch64_linux.triple;
   const bool exceptions_enabled = program.exceptions_enabled();
+  const bool threadsafe_statics = program.threadsafe_statics();
   std::set<std::uint32_t> seen;
   std::set<EntityId> inline_declarations;
   std::set<EntityId> noexcept_declarations;
@@ -3204,7 +3217,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         declare_virtual_table(table, ast::Loc{f.item, f.body_offset});
       }
     }
-    static_locals(world, tu, fi, locals, runtime);
+    static_locals(world, tu, fi, locals, runtime, threadsafe_statics);
   }
   if (has_typed_cast) {
     // Any definition that can reach native emission needs its RTTI checked here. The object
@@ -3403,6 +3416,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if (!sa->import_module.empty()) e.import_module = sa->import_module;
       if (!sa->import_name.empty()) e.import_name = sa->import_name;
       if (sa->constructor_priority) part.constructor_priorities[e.id] = *sa->constructor_priority;
+    } else if (sa->init_priority) {
+      part.var_init_priorities[e.id] = *sa->init_priority;
     }
   }
   for (Variable& v : tu.variables) {
@@ -3435,6 +3450,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
   std::set<EntityId> classes_with_unapplied_rtti_abi, described_exception_classes;
   std::map<EntityId, FunctionVisibility> function_visibility;
   std::map<EntityId, std::uint32_t> constructor_priorities;
+  std::map<EntityId, std::uint32_t> var_init_priorities;
   std::vector<Dynamic> dynamic;
   std::set<EntityId> dynamic_variables;
   std::vector<DynamicClassEmission> dynamic_classes;
@@ -3480,6 +3496,10 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     }
     for (const auto& [fn_id, prio] : p.constructor_priorities) {
       auto [it, added] = constructor_priorities.try_emplace(fn_id, prio);
+      if (!added && prio != 65535u) it->second = prio;
+    }
+    for (const auto& [var_id, prio] : p.var_init_priorities) {
+      auto [it, added] = var_init_priorities.try_emplace(var_id, prio);
       if (!added && prio != 65535u) it->second = prio;
     }
     for (FunctionDef& f : p.tu.functions)
@@ -3639,7 +3659,8 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
       tu.init_functions.push_back({f.entity, slot, found->second});
     }
   }
-  init_function(world, tu, dynamic, declare, runtime, source);
+  init_function(world, tu, dynamic, var_init_priorities, declare, runtime, source);
+  std::ranges::stable_sort(tu.init_functions, {}, &InitFunction::priority);
   auto unwind_provider = [&](EntityId callee) {
     return !defined.contains(callee) && !noexcept_declarations.contains(callee) && asm_label(callee).empty();
   };
@@ -3662,7 +3683,8 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
                           f.cleanup_call == ast::NodeId::none && !f.hosted_catch &&
                           f.unwind_through_constructor == EntityId::none;
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
-      if (f.unwind_cleanups && !f.guards.empty()) f.guard_abort = runtime.abort();
+      if (f.unwind_cleanups && !f.guards.empty() && f.guard_acquire != EntityId::none)
+        f.guard_abort = runtime.abort();
       // Its throw-expressions unwind to its landing pads (#2162).
       if (f.unwind_cleanups)
         f.unwind_throws = certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi,

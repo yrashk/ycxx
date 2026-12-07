@@ -154,6 +154,46 @@ def run_tier_a(ycxx: Path, env: dict[str, str], tmp: Path) -> None:
         )
         assert p4.returncode == 1 and flag in p4.stderr, (flag, p4.stderr)
 
+    # 5. Deprecated WASI target triple aliases emit -Wdeprecated warning on -E and -c,
+    # respect -w / -Wno-deprecated / -Werror / -Werror=deprecated / -Wno-error=deprecated,
+    # follow last-flag-wins, and keep canonical triples silent under -Werror.
+    for alias, canon in (
+        ("wasm32-wasi", "wasm32-wasip1"),
+        ("wasm32-unknown-wasi", "wasm32-wasip1"),
+        ("wasm64-wasi", "wasm64-wasip1"),
+        ("wasm64-unknown-wasi", "wasm64-wasip1"),
+    ):
+        p_pp = run_cmd([ycxx, "cxx", "--no-daemon", f"--target={alias}", "-E", src], env=env, check=False)
+        assert p_pp.returncode == 0 and "deprecated" in p_pp.stderr and canon in p_pp.stderr, (alias, p_pp)
+
+        obj_out = tmp / f"a_dep_{alias}.o"
+        p_obj = run_cmd([ycxx, "cxx", "--no-daemon", f"--target={alias}", "-c", src, "-o", obj_out], env=env, check=False)
+        assert p_obj.returncode == 0 and "deprecated" in p_obj.stderr and canon in p_obj.stderr and obj_out.is_file(), (alias, p_obj)
+
+        for quiet in (("-w",), ("-Wno-deprecated",), ("-Wno-deprecated", "-Werror")):
+            p_q = run_cmd([ycxx, "cxx", "--no-daemon", f"--target={alias}", *quiet, "-E", src], env=env, check=False)
+            assert p_q.returncode == 0 and p_q.stderr == "", (alias, quiet, p_q)
+
+        for err_flags in (("-Werror",), ("-Werror=deprecated",), ("-Wno-deprecated", "-Werror=deprecated")):
+            p_e = run_cmd([ycxx, "cxx", "--no-daemon", f"--target={alias}", *err_flags, "-E", src], env=env, check=False)
+            assert p_e.returncode == 1 and "error:" in p_e.stderr and "deprecated" in p_e.stderr, (alias, err_flags, p_e)
+
+        p_downgrade = run_cmd(
+            [ycxx, "cxx", "--no-daemon", f"--target={alias}", "-Werror", "-Wno-error=deprecated", "-E", src],
+            env=env, check=False,
+        )
+        assert p_downgrade.returncode == 0 and "warning:" in p_downgrade.stderr and "deprecated" in p_downgrade.stderr, (alias, p_downgrade)
+
+        p_override = run_cmd(
+            [ycxx, "cxx", "--no-daemon", f"--target={alias}", f"--target={canon}", "-Werror", "-E", src],
+            env=env, check=False,
+        )
+        assert p_override.returncode == 0 and p_override.stderr == "", (alias, canon, p_override)
+
+    for canon in ("wasm32-unknown-unknown", "wasm32-wasip1", "wasm64-unknown-unknown", "wasm64-wasip1"):
+        p_c = run_cmd([ycxx, "cxx", "--no-daemon", f"--target={canon}", "-Werror", "-E", src], env=env, check=False)
+        assert p_c.returncode == 0 and p_c.stderr == "", (canon, p_c)
+
     print("  Tier A (diagnostics & CLI): PASS")
 
 
@@ -639,6 +679,26 @@ def run_tier_c(
     validate_wasm(wasm_validate, out_lflag, is_64=True)
     p = run_cmd([wasmtime, "--env", "W64_KEY=ok=1", out_lflag], env=env)
     assert p.stdout.splitlines() == ["initB64", "initA64", "h64=ok=1 v=30 r=3.0", "dtorA64", "dtorB64"], p.stdout.splitlines()
+
+    # 9. User -L directory takes precedence over staged lib/ycxx/wasm64-wasip1/ defaults.
+    override_dir = tmp / "c_override_lib"
+    override_dir.mkdir()
+    s_custom_crt = tmp / "c_custom_crt.cpp"
+    s_custom_crt.write_text(
+        'extern "C" [[clang::import_module("wasi_snapshot_preview1"), clang::import_name("proc_exit")]] '
+        'void wasi_proc_exit(int code);\n'
+        'extern "C" void _start() { wasi_proc_exit(41); }\n'
+    )
+    custom_crt_o = tmp / "c_custom_crt.o"
+    run_cmd([ycxx, "cxx", "--no-daemon", "--target=wasm64-wasip1", "-ffreestanding", "-fno-exceptions",
+             "-c", s_custom_crt, "-o", custom_crt_o], env=env)
+    run_cmd([ycxx, "archive", "-o", override_dir / "libycxx-wasi-crt.a", custom_crt_o], env=env)
+    out_override = tmp / "c_override_crt.wasm"
+    run_cmd([ycxx, "cxx", "--no-daemon", "--target=wasm64-wasip1", "-nostdlib++",
+             f"-L{override_dir}", s_raw, "-o", out_override], env=env)
+    validate_wasm(wasm_validate, out_override, is_64=True)
+    p_ov = run_cmd([wasmtime, out_override], env=env, check=False)
+    assert p_ov.returncode == 41, (p_ov.returncode, p_ov.stdout, p_ov.stderr)
 
     print("  Tier C (hosted wasm64-wasip1): PASS")
 

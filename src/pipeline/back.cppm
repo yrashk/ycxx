@@ -2134,6 +2134,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   const FunctionDef& d = src.def;
   irgen::FunctionInput input{d.entity, d.decl, d.body, d.item, d.body_offset};
   input.exceptions_enabled = !config || config->exceptions_enabled;
+  input.threadsafe_statics = !config || config->threadsafe_statics;
   input.this_type = d.this_type;
   input.returns_this = src.returns_this;
   input.destructor_table = d.destructor_table;

@@ -111,7 +111,8 @@ public:
   Program(sema::World& w, const pp::Region& r, const items::Items& its, const pp::Config& config = {},
           std::shared_ptr<const Index> index = nullptr)
       : instantiation_limit(config.template_depth), exceptions_enabled_(config.exceptions_enabled),
-        rtti_enabled_(config.rtti_enabled), compatibility_(config.compatibility), w_(&w), r_(&r),
+        rtti_enabled_(config.rtti_enabled), threadsafe_statics_(config.threadsafe_statics),
+        compatibility_(config.compatibility), w_(&w), r_(&r),
         view_(its), items_(&view_), ix_(index ? std::move(index) : make_index(w, r, its)) {
     w.install_builtin_classes(classes_);
     may_have_virtual_layouts_ = classes_.has_virtual_layouts() || ix_->says_virtual;
@@ -383,6 +384,7 @@ public:
   const pp::Region& region() const { return *r_; }
   bool exceptions_enabled() const { return exceptions_enabled_; }
   bool rtti_enabled() const { return rtti_enabled_; }
+  bool threadsafe_statics() const { return threadsafe_statics_; }
   ast::Compatibility compatibility() const { return compatibility_; }
   const ItemsView& items() const { return *items_; }
   // Records the items this Program reads into `reads` (#947).
@@ -510,6 +512,7 @@ public:
   struct SymbolAttrs {
     bool used = false;
     std::optional<u32> constructor_priority{};
+    std::optional<u32> init_priority{};
     std::string export_name{};
     std::string import_module{};
     std::string import_name{};
@@ -2197,6 +2200,7 @@ private:
 
   const bool exceptions_enabled_;
   const bool rtti_enabled_;
+  const bool threadsafe_statics_;
   const ast::Compatibility compatibility_;
   sema::World* w_;
   const pp::Region* r_;

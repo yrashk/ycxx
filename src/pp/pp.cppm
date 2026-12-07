@@ -184,6 +184,7 @@ void serialize_into(engine::Sink& out, const Source& s) {
   if (s.config.host_overlay) modes |= host_overlay_bit;
   engine::serialize(out, modes);
   engine::serialize(out, static_cast<std::uint64_t>(s.config.proposals.bits));
+  engine::serialize(out, static_cast<std::uint8_t>(s.config.threadsafe_statics ? 1 : 0));
   if (s.config.host_overlay) {
     const auto& files = s.config.host_overlay->files();
     engine::serialize(out, static_cast<std::uint64_t>(files.size()));
@@ -221,6 +222,9 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
   s.config.pic = (modes & pic_bit) != 0 ? 2 : (modes & small_pic_bit) != 0 ? 1 : 0;
   s.config.compatibility = static_cast<ast::Compatibility>(compatibility);
   s.config.proposals.bits = static_cast<std::uint32_t>(engine::deserialize<std::uint64_t>(in));
+  const auto threadsafe_statics = engine::deserialize<std::uint8_t>(in);
+  if (threadsafe_statics > 1) in.fail();
+  s.config.threadsafe_statics = threadsafe_statics != 0;
   if (modes & host_overlay_bit) {
     HostOverlay::Files files;
     const auto count = in.length();
@@ -640,6 +644,10 @@ std::expected<bool, std::string> take_option(std::span<const std::string_view> a
   }
   if (a == "-frtti" || a == "-fno-rtti") {
     cfg.rtti_enabled = a == "-frtti";
+    return true;
+  }
+  if (a == "-fthreadsafe-statics" || a == "-fno-threadsafe-statics") {
+    cfg.threadsafe_statics = a == "-fthreadsafe-statics";
     return true;
   }
   // The last of `-fpic`, `-fPIC` and `-fno-pic` wins, as with Clang and GCC.

@@ -60,7 +60,9 @@ def main():
 
         assert query('--target', 'x86_64-linux-gnu', DUMP_MACHINE) == LINUX
         assert query('--target', 'wasm32-wasi', DUMP_MACHINE) == 'wasm32-wasip1'
+        assert query('--target=wasm32-unknown-wasi', DUMP_MACHINE) == 'wasm32-wasip1'
         assert query('--target=wasm64-wasi', DUMP_MACHINE) == 'wasm64-wasip1'
+        assert query('--target', 'wasm64-unknown-wasi', DUMP_MACHINE) == 'wasm64-wasip1'
         assert directories['wasm32-wasip1'] == directories[LINUX], directories
         assert directories['wasm64-wasip1'] == directories[LINUX], directories
         assert directories[LINUX] != directories[DARWIN], directories

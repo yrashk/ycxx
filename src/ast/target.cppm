@@ -891,4 +891,9 @@ constexpr const Target* target_for_triple(std::string_view triple) {
   return nullptr;
 }
 
+constexpr bool is_deprecated_target_triple(std::string_view triple) noexcept {
+  return triple == "wasm32-wasi" || triple == "wasm32-unknown-wasi" ||
+         triple == "wasm64-wasi" || triple == "wasm64-unknown-wasi";
+}
+
 }  // namespace ycxx::ast
