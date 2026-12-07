@@ -95,9 +95,17 @@ coverage_tests = ["own/openmp/tasks-and-taskwait.run.cpp", "own/openmp/tasks-wor
 id = "simd"
 name = "SIMD and declare simd"
 group = "execution"
-status = "missing"
-note = "Track SIMD loop semantics, data clauses, and declarative variants."
-issues = [2723, 3131, 3136]
+status = "partial"
+note = "One-lane standalone SIMD loops with scalar conditions, length hints, nontemporal lists, and concurrent ordering."
+issues = [2723, 2931, 3131, 3136]
+coverage_tests = [
+    "own/openmp/simd.run.cpp",
+    "own/openmp/simd-concurrent-safelen-clang.run.cpp",
+    "own/openmp/simd-concurrent-safelen-gcc.run.cpp",
+    "own/openmp/simd-empty-index-clang.run.cpp",
+    "own/openmp/simd-empty-index-gcc.run.cpp",
+    "own/openmp/simd-empty-index-spec.run.cpp",
+]
 
 [[feature]]
 id = "transforms"

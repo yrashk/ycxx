@@ -710,6 +710,13 @@ completion. The parser applies the SIMD nesting restrictions to its associated
 body. The same lowering applies to the supported masked compositions.
 [SIMD construct](https://www.openmp.org/spec-html/6.1/openmpse111.html)
 
+Standalone `simd` executes a supported canonical integer loop with one lane.
+It evaluates the `if` expression once, validates literal lengths and named
+`nontemporal` objects, and applies the nesting rules for `order(concurrent)`.
+The loop keeps a predeclared induction variable private until copy-out. Spec
+and GCC modes copy its post-loop value even when the body is never entered.
+Clang mode preserves the original value on an empty range.
+
 ### Rectangular collapse
 
 A parallel-bound generic loop with `collapse(1)` uses the one-dimensional loop path.

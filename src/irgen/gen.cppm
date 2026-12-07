@@ -1580,6 +1580,9 @@ class Gen {
     } else if (is<ast::OpenMpUnroll>(a)) {
       if constexpr (!F::evaluating_constants) openmp_unroll(a);
       else unsupported(a, "an OpenMP unroll outside native compilation");
+    } else if (is<ast::OpenMpSimd>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_simd(a);
+      else unsupported(a, "an OpenMP region outside native compilation");
     } else if (is<ast::OpenMpSingle>(a)) {
       if constexpr (!F::evaluating_constants) openmp_single(a);
       else unsupported(a, "an OpenMP single region outside native compilation");
@@ -3367,7 +3370,8 @@ class Gen {
   // increment block, which `continue` reaches. A variable the condition declares lives for one
   // iteration ([stmt.while]/2), through the increment ([stmt.for]/1): `break` and a false
   // condition end it, `continue` goes to the block that ends it.
-  void loop(At a, ast::Child init, ast::Child cond, ast::Child incr, ast::Child body, bool body_first) {
+  void loop(At a, ast::Child init, ast::Child cond, ast::Child incr, ast::Child body, bool body_first,
+            std::optional<Place> entered = std::nullopt) {
     push_scope();  // a for-init-statement's scope ([stmt.for])
     if (init.id != NodeId::none) stmt(child(a, init));
     bool decl = cond.id != NodeId::none && is<ast::CondDecl>(child(a, cond));
@@ -3390,6 +3394,7 @@ class Gen {
       br(body_b);
     }
     enter(body_b);
+    if (entered) store(*entered, int_constant(facts_.bool_type(), 1));
     loops_.push_back({next, exit, outer, scopes_.size()});
     substmt(child(a, body));
     loops_.pop_back();
@@ -3406,6 +3411,45 @@ class Gen {
     }
     if (decl) drop_scope();
     enter(exit);
+    pop_scope();
+  }
+
+  void openmp_simd(At a) {
+    const auto simd = get<ast::OpenMpSimd>(a);
+    const auto statement = child(a, simd.loop);
+    const auto control = get<ast::For>(statement);
+    if (simd.condition.id != NodeId::none)
+      full_expression([&] {
+        discard(child(a, simd.condition));
+        return 0;
+      });
+    if (simd.index == ast::OpenMpLastprivateIndex::none) {
+      stmt(statement);
+      return;
+    }
+    // Keep aliases of a predeclared index bound to its original storage until copy-out.
+    const auto original = slots_[simd.induction];
+    if (!original) unsupported(a, "an OpenMP SIMD index without original storage");
+    push_scope();
+    const auto index = openmp_scalar_slot(simd.induction, original->type);
+    std::optional<Place> entered;
+    if (simd.index == ast::OpenMpLastprivateIndex::nonempty) {
+      const auto type = facts_.bool_type();
+      entered = begin_object(type, ir::Init::indeterminate);
+      store(*entered, int_constant(type, 0));
+      start_lifetime(*entered);
+    }
+    loop(statement, control.init, control.condition, control.increment, control.body, false, entered);
+    if (entered) {
+      const auto copy = new_block();
+      const auto done = new_block();
+      cond_br(load(*entered), edge(copy), edge(done));
+      enter(copy);
+      store(*original, load(index));
+      br(done);
+      enter(done);
+    } else store(*original, load(index));
+    slots_[simd.induction] = original;
     pop_scope();
   }
 

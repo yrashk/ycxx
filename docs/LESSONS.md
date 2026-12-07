@@ -4390,3 +4390,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   it when compiling an object. Keep that diagnostic in the native checks and use
   the unchanged executable witnesses for shared updates and reductions.
   - Learned on #2930.
+
+- **Observe the original SIMD index through an alias.** A predeclared
+  induction variable uses private storage during iteration. Check the
+  alias within the loop and the published value afterward. Include an
+  empty range because Clang 23.1.7 preserves the incoming index there.
+  - Learned on #2931.

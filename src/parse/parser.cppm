@@ -8955,7 +8955,9 @@ public:
     std::span<const u32> control_inputs;
     std::optional<u32> inner_induction = std::nullopt;
   };
-  enum class OpenMpRegion { ordinary, single, sections, masked, task, combined_loop, concurrent_loop, unroll };
+  enum class OpenMpRegion {
+    ordinary, single, sections, masked, task, combined_loop, concurrent_loop, unroll, simd, concurrent_simd
+  };
   NodeId openmp_value_operand(NodeId id);
   ast::Child openmp_value_child(ast::Child expression);
   std::optional<u32> openmp_local_ref(NodeId id);
@@ -8981,7 +8983,6 @@ public:
     std::span<const u32> private_locals;
     std::span<const u32> firstprivate_locals;
     std::optional<u32> reduction;
-    bool simd;
   };
   struct OpenMpWorkshareContext {
     const OpenMpWorkshareContext* parent;
@@ -9019,7 +9020,7 @@ public:
                                                      OpenMpDataConstruct construct);
   bool openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>& clauses,
                               std::vector<ast::OpenMpDependence>& dependences);
-  Ex openmp_taskloop_condition(u32 begin, std::span<const pp::OpenMpToken> tokens);
+  Ex openmp_scalar_condition(u32 begin, std::span<const pp::OpenMpToken> tokens);
   std::optional<ast::OpenMpTaskReductionItem> openmp_task_reduction_item(
       u32 begin, std::span<const pp::OpenMpToken>& tokens);
   bool openmp_task_shared(u32 local) const;
@@ -9031,14 +9032,23 @@ public:
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   bool openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  struct OpenMpCanonicalLoopParts {
+    u32 induction;
+    std::vector<u32> inputs;
+    ast::Child initial;
+    ast::Child bound;
+    ast::Child body;
+    bool inclusive;
+  };
   struct OpenMpCanonicalControl {
     u32 induction;
     std::vector<u32> inputs;
     ast::Child loop;
     ast::Child body;
   };
-  std::optional<OpenMpCanonicalControl> openmp_canonical_control(NodeId root, u32 begin, u32 end,
-                                                                  bool allow_predeclared);
+  std::optional<OpenMpCanonicalLoopParts> openmp_canonical_loop_parts(NodeId root, bool allow_positive_stride);
+  std::optional<OpenMpCanonicalControl> openmp_canonical_control(NodeId root, u32 begin, u32 end);
+  Ex openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
                            std::span<const std::string_view> lastprivate_names);
   Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop, bool simd = false);
@@ -10538,6 +10548,7 @@ private:
   u32 openmp_ordinal_ = 0;
   const OpenMpParallelContext* openmp_parallel_context_ = nullptr;
   const OpenMpTaskContext* openmp_task_context_ = nullptr;
+  bool openmp_simd_region_ = false;
   const OpenMpWorkshareContext* openmp_workshare_context_ = nullptr;
   bool openmp_loop_defaults_to_parallel_ = false;
   sema::Questions* q_ = nullptr;
