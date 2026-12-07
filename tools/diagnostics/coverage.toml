@@ -4523,6 +4523,9 @@ assertions = [
     "assert build['kind'] == 'Build' and build['outcome'] == 'executed'",
     "reused['kind'] == 'Build' and reused['outcome'] == 'reused'",
     "ownership_source_range(owner_line, owner_column, case.owner_span)",
+    "            policy_ownership_exit(env)",
+    "assert reused['errors'] == final['diagnostics'] == report, final",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
     "assert diagnostics(version + 1) == []",
 ]
 surfaces = ["terminal", "json", "lsp"]
@@ -4533,6 +4536,9 @@ regression = "tests/daemon/trace_tui.py"
 assertions = [
     "for case in OWNERSHIP_EXIT_CASES:",
     "owner_column = case.owner_line.index(case.owner_span)",
+    "and any('\\x1b[1;36m' in pane and case.owner_note in pane for pane in panes)",
+    "check(t.read_until(ownership_exit_is_visible, timeout=15),",
+    "and '\\x1b[1;36m' in panes[i + 1] for i in range(len(lines) - 1))",
     "'● executed' in lines",
     "lines[i].endswith(f'| {case.owner_line}')",
     "and lines[i + 1] == f'| {\" \" * owner_column}{owner_marker}'",
