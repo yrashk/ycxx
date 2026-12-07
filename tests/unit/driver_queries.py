@@ -56,12 +56,28 @@ def main():
                 assert query(*options, *ignored, *flags) == triple
 
         assert query('--target', 'x86_64-linux-gnu', DUMP_MACHINE) == LINUX
-        malformed = subprocess.run([ycxx, 'cxx', '--trace-engine=json', DUMP_MACHINE, '--target=invalid'],
-                                   cwd=scope, env=env, capture_output=True, text=True, timeout=30)
-        assert malformed.returncode == 1 and not malformed.stdout, malformed
-        report = json.loads(malformed.stderr)
-        assert report['exit_status'] == 1 and "unsupported target 'invalid'\nhelp:" in report['diagnostics'], report
-        assert DARWIN in report['diagnostics'] and LINUX in report['diagnostics'], report
+        def malformed(flag, *trace):
+            result = subprocess.run([ycxx, 'cxx', *trace, DUMP_MACHINE, flag], cwd=scope, env=env,
+                                    capture_output=True, text=True, timeout=30)
+            assert result.returncode == 1 and not result.stdout, result
+            return result.stderr
+
+        for flag, cause, repairs in (
+            ('--target=invalid', "unsupported target 'invalid'", (DARWIN, LINUX)),
+            ('-fcheck-policy', "unsupported option '-fcheck-policy'", ("use '-fcheck-policies'",)),
+        ):
+            report = malformed(flag)
+            assert f'ycxx: error: {cause}\nhelp:' in report and all(repair in report for repair in repairs), report
+            records = [json.loads(line) for line in malformed(flag, '--trace-engine=json').splitlines()]
+            event, result, summary = records
+            assert (event['kind'], event['key'], event['outcome']) == ('DriverQuery', 'ycxx cxx query', 'failed'), event
+            assert event['error_here'] and event['errors'] == report and 'span' not in event, event
+            assert result == {'exit_status': 1, 'diagnostics': report}, result
+            assert summary['summary']['executed'] == 0 and summary['summary']['events'] == 1, summary
+            streamed = malformed(flag, '--trace-engine=stream')
+            assert 'DriverQuery' in streamed and '1 failed' in streamed and report in streamed, streamed
+
+        assert query('--trace-engine=json', f'--target={LINUX}', DUMP_MACHINE, '-fcheck-policies') == LINUX
         assert directories[LINUX] != directories[DARWIN], directories
         # PARITY: by design: these build hosts have configured native defaults.
         machine = platform.machine().lower()

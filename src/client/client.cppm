@@ -248,11 +248,12 @@ std::expected<std::unique_ptr<engine::Pool>, pipeline::Message> compiler_workers
   }
 }
 
-trace::Event worker_failure_event(const pipeline::Message& message) {
+trace::Event driver_failure_event(std::string_view kind, std::string_view key, const pipeline::Message& message) {
   // The engine never started. Give the driver failure its own trace entry, without a source span.
   trace::Event event;
   event.id = 1;
-  event.kind = "CompilerWorkers";
+  event.kind = kind;
+  event.key = key;
   event.outcome = engine::Outcome::failed;
   message.append_trace_error(event.errors, nullptr);
   return event;
@@ -795,7 +796,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       auto failed = compile::startup_failure(r, workers.error());
       failed.err.insert(0, compile::render_worker_warnings(t, &r));
       std::lock_guard g(shared.m);
-      shared.events.push_back(worker_failure_event(workers.error()));
+      shared.events.push_back(driver_failure_event("CompilerWorkers", {}, workers.error()));
       shared.done = std::move(failed);
       shared.ended = true;
       return;
@@ -981,8 +982,19 @@ int cxx(std::span<const std::string_view> args) {
   if (trace_mode == TraceMode::off) memory::disable();
 
   const bool diagnostic_terminal = compile::diagnostic_terminal();
-  if (auto query = compile::driver_query(argv, diagnostic_terminal, trace_mode == TraceMode::json))
-    return query->exit_status != 0 && trace_mode == TraceMode::json ? finish_json(*query) : compile::finish(*query);
+  if (auto query = compile::driver_query(argv, diagnostic_terminal, trace_mode == TraceMode::json)) {
+    if (!query->problem || trace_mode == TraceMode::off) return compile::finish(query->done);
+    const auto event = driver_failure_event("DriverQuery", "ycxx cxx query", *query->problem);
+    TraceOut output(trace_mode);
+    output.events(std::span(&event, 1));
+    if (trace_mode == TraceMode::interactive) {
+      output.finish();
+      return compile::finish(query->done);
+    }
+    const int status = trace_mode == TraceMode::json ? finish_json(query->done) : compile::finish(query->done);
+    output.finish();
+    return status;
+  }
 
   if (watch && use == Use::off) {
     std::string help;
@@ -1062,7 +1074,7 @@ int cxx(std::span<const std::string_view> args) {
   auto workers = compiler_workers(t);
   if (!workers) {
     if (traced) {
-      const auto event = worker_failure_event(workers.error());
+      const auto event = driver_failure_event("CompilerWorkers", {}, workers.error());
       traced->events(std::span(&event, 1));
     }
     auto failed = compile::startup_failure(r, workers.error());
