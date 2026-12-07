@@ -29,6 +29,8 @@ AMBIGUOUS = 'void choose(int, long);\nvoid choose(long, int);\nvoid f() { choose
 SYNTAX = "auto tag() { return 'az'; }\nstruct Record { int value; }\n"
 MISSING_CLASS_SEMICOLON = 'struct Record { int value; }\n'
 MISSING_MACRO_SEMICOLON = '#define RECORD struct Record { int value; }\nRECORD\n'
+EXPLICIT_TEMPLATE_DECLARATION = 'template<class T, int Count>\ninline constexpr int cells = Count;\n'
+EXPLICIT_TEMPLATE_USE = 'int value = cells<long, char>;\n'
 MEMBER_CONSTRAINT_HEADER = '''\
 template<unsigned Granted, unsigned Required>
 concept Fits = (Granted & Required) == Required;
@@ -1364,6 +1366,111 @@ def policy_runtime_budget_constraint(env):
         assert editor.diagnostics(unit, 2, 'a positive runtime budget') == []
     finally:
         assert editor.finish() == 0
+
+
+def explicit_template_argument(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header = scope / 'template-parameters.hpp'
+    source = scope / 'explicit-template-argument.cpp'
+    declaration = EXPLICIT_TEMPLATE_DECLARATION
+    include = '#include "template-parameters.hpp"\n'
+    call = EXPLICIT_TEMPLATE_USE
+    column = call.index('char')
+    header.write_text(declaration)
+    source.write_text(include + call)
+    flags = ['-ffreestanding', '-fsyntax-only', source.name]
+
+    cold = env.cxx(flags, scope, env.cold)
+    warm = env.cxx(flags, scope, env.daemon)
+    assert cold == warm and cold[0] == 1, (cold, warm)
+    report = cold[2].decode()
+    headline = f"{source.name}:2:{column + 1}: error: argument 2 to template 'cells' must be a constant value"
+    repair = "supply a constant template argument for parameter type 'int'"
+    assert report.startswith(headline + '\n'), report
+    assert '| ' + ' ' * column + '^~~~\n' in report, report
+    assert "note: template 'cells' is declared here" in report and f'{header.name}:2:' in report, report
+    assert "names parameter 2 'Count'" in report and '[temp.arg.nontype]' in report, report
+    assert f'help: {repair}' in report, report
+
+    for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+        status, out, traced = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        assert status == 1 and not out, (status, out, traced)
+        events = [json.loads(line) for line in traced.splitlines()]
+        [origin] = [event for event in events if event.get('kind') == kind and event.get('error_here')]
+        [final] = [event for event in events if 'exit_status' in event]
+        assert origin['outcome'] == outcome and origin['errors'] == final['diagnostics'] == report, (origin, final)
+
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31m^~~~' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert b'\x1b[1;32mhelp\x1b[0m: ' + repair.encode() in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+
+    def visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        lines = [row.strip() for row in plain_lines(pane)]
+        source_row = f'2 | {call.rstrip()}'
+        caret_row = '| ' + ' ' * column + '^~~~'
+        return ('TuFront' in lines
+                and any(lines[i:i + 2] == [source_row, caret_row] and '\x1b[1;31m' in pane[i + 1]
+                        for i in range(len(lines) - 1))
+                and any("template 'cells' is declared here" in row and '\x1b[1;36m' in row for row in pane)
+                and any(repair in row and '\x1b[1;32m' in row for row in pane))
+
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(35, 400),
+                command=['cxx', '--trace-engine=interactive', *flags])
+    try:
+        assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(visible, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    editor = Editor(env, scope)
+    try:
+        def check_report(version, source_line, declaration_line):
+            published = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics' and
+                                    message['params']['uri'] == source.as_uri() and message['params']['version'] == version,
+                                    'wrong explicit template argument')
+            [diagnostic] = published['params']['diagnostics']
+            assert diagnostic['code'] == 'template.argument_kind', diagnostic
+            assert f'help: {repair}' in diagnostic['message'], diagnostic
+            assert diagnostic['range'] == {
+                'start': {'line': source_line, 'character': column},
+                'end': {'line': source_line, 'character': column + len('char')},
+            }, diagnostic
+            [note] = [entry for entry in diagnostic['relatedInformation'] if entry['location']['uri'] == header.as_uri()]
+            name_column = declaration.splitlines()[1].index('cells')
+            assert note['location']['range'] == {
+                'start': {'line': declaration_line, 'character': name_column},
+                'end': {'line': declaration_line, 'character': name_column + len('cells')},
+            }, note
+
+        editor.open(header, declaration)
+        editor.open(source, include + call)
+        check_report(1, 1, 1)
+        editor.change(header, '\n\n' + declaration, 2)
+        editor.change(source, include + '\n' + call, 2)
+        check_report(2, 2, 3)
+        editor.change(source, include + call.replace('char', '3'), 3)
+        assert editor.diagnostics(source, 3, 'corrected explicit template argument') == []
+    finally:
+        assert editor.finish() == 0
+
+    fallback = "help: replace this argument with a constant expression that satisfies the parameter's declaration"
+    for header_source, arguments in (('template<auto Count> constexpr auto slots = Count;\n', 'char'),
+                                     ('template<class T, T Count> constexpr T slots = Count;\n', 'int, char')):
+        header.write_text(header_source)
+        bad = f'int result = slots<{arguments}>;\n'
+        source.write_text(include + bad)
+        status, _, stderr = env.cxx(flags, scope, env.cold)
+        assert status == 1 and fallback.encode() in stderr, stderr
+        source.write_text(include + bad.replace('char', '3'))
+        assert env.cxx(flags, scope, env.cold) == (0, b'', b'')
 
 
 def editor_snapshot(env):
@@ -2721,6 +2828,7 @@ def main():
             class_semicolon_trace(env)
             member_constraint_arguments(env)
             named_class_constraints(env)
+            explicit_template_argument(env)
             driver_invocations(env)
             unreadable_link_inputs(env)
             archive_invocation(env)

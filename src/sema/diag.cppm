@@ -718,6 +718,19 @@ enum class Diag : std::uint32_t {
   // Help attached to the floating-point range warnings.
   float_overflow_help [[=message{Severity::error, "use a smaller magnitude, or express infinity explicitly if that is your intended value"}]],
   float_underflow_help [[=message{Severity::error, "use a larger magnitude if the value must stay nonzero, or spell zero directly if that is what you intend"}]],
+
+  template_argument_extra [[=message{Severity::error, "template '{0:n}' accepts at most {1} arguments, but {2} were supplied"}]],
+  template_argument_missing [[=message{Severity::error, "template '{0:n}' requires an argument for parameter {1}"}]],
+  template_argument_needs_type [[=message{Severity::error, "argument {1} to template '{0:n}' must be a type"}]],
+  template_argument_needs_value [[=message{Severity::error, "argument {1} to template '{0:n}' must be a constant value"}]],
+  template_argument_needs_template [[=message{Severity::error, "argument {1} to template '{0:n}' must name a template"}]],
+  template_argument_head [[=message{Severity::error, "the template supplied as argument {1} to '{0:n}' has incompatible parameters or constraints"}]],
+  template_argument_value [[=message{Severity::error, "the value supplied as argument {1} to '{0:n}' cannot be bound to parameter {2}"}]],
+  template_argument_conversion [[=message{Severity::error, "argument {1} to template '{0:n}' cannot be converted from '{2:t}' to a constant expression of type '{3:t}'"}]],
+  template_argument_declared [[=message{Severity::error, "template '{0:n}' is declared here"}]],
+  template_argument_parameter [[=message{Severity::error, "the selected declaration of '{1:n}' names parameter {0} '{2:n}'"}]],
+  template_argument_value_help [[=message{Severity::error, "replace this argument with a constant expression that satisfies the parameter's declaration"}]],
+  template_argument_typed_value_help [[=message{Severity::error, "supply a constant template argument for parameter type '{0:t}'"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
@@ -729,6 +742,14 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
     case Diag::constraints_not_satisfied: return {"constraint.unsatisfied", "temp.constr"};
+    case Diag::template_argument_extra:
+    case Diag::template_argument_missing: return {"template.argument_count", "temp.arg.general"};
+    case Diag::template_argument_needs_type: return {"template.argument_kind", "temp.arg.type"};
+    case Diag::template_argument_needs_value: return {"template.argument_kind", "temp.arg.nontype"};
+    case Diag::template_argument_needs_template: return {"template.argument_kind", "temp.arg.template"};
+    case Diag::template_argument_head: return {"template.argument_compatibility", "temp.arg.template"};
+    case Diag::template_argument_value:
+    case Diag::template_argument_conversion: return {"template.argument_conversion", "temp.arg.nontype"};
     case Diag::class_deduction_failed: return {"ctad.no_viable_guide", "over.match.class.deduct"};
     case Diag::class_deduction_ambiguous: return {"ctad.ambiguous_guide", "over.match.best.general"};
     case Diag::class_deduction_explicit: return {"ctad.explicit_guide", "over.match.list"};
