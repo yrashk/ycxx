@@ -25,7 +25,7 @@ from pathlib import Path
 from diagnostics import (MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
                          MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
                          OWNERSHIP_CONTROL_FLAGS, OWNERSHIP_EXIT_CASES, OWNERSHIP_INITIALIZATION,
-                         OWNERSHIP_INITIALIZATION_NOTE, POLICIES_INCLUDE, POLICY_BUDGET,
+                         OWNERSHIP_INITIALIZATION_LINE, OWNERSHIP_INITIALIZATION_NOTE, POLICIES_INCLUDE, POLICY_BUDGET,
                          POLICY_BUDGET_LOOP, POLICY_BUDGET_UNCAPPED_CALL, POLICY_BUDGET_UNCAPPED_DECLARATION,
                          budget_control_reports, ownership_control_source)
 from process import Env
@@ -708,14 +708,15 @@ def main(ycxx):
                 line, column = start['line'] + 1, start['character']
                 marker = '^' + '~' * (len(case.span) - 1)
                 owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
+                owner_column = OWNERSHIP_INITIALIZATION_LINE.index(OWNERSHIP_INITIALIZATION)
                 return ('Build' in lines and '● executed' in lines
                         and any('\x1b[1;31m' in pane and case.headline in pane for pane in panes)
                         and any(lines[i] == f'{line} | {case.line}'
                                 and lines[i + 1] == f'| {" " * column}{marker}'
                                 and '\x1b[1;31m' in panes[i + 1] for i in range(len(lines) - 1))
                         and any('\x1b[1;36m' in pane and OWNERSHIP_INITIALIZATION_NOTE in pane for pane in panes)
-                        and any(lines[i].endswith(f'|   {OWNERSHIP_INITIALIZATION};')
-                                and lines[i + 1] == f'|   {owner_marker}'
+                        and any(lines[i].endswith(f'| {OWNERSHIP_INITIALIZATION_LINE}')
+                                and lines[i + 1] == f'| {" " * owner_column}{owner_marker}'
                                 and '\x1b[1;36m' in panes[i + 1] for i in range(len(lines) - 1))
                         and any('\x1b[1;32m' in pane and case.help in pane for pane in panes))
 

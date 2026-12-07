@@ -83,7 +83,8 @@ class OwnershipExitCase(NamedTuple):
         return ownership_source_range(line, column, self.span)
 
 
-OWNERSHIP_INITIALIZATION = 'auto tx = begin()'
+OWNERSHIP_INITIALIZATION_LINE = '  auto tx = begin();'
+OWNERSHIP_INITIALIZATION = 'tx = begin()'
 OWNERSHIP_INITIALIZATION_NOTE = "linear resource 'tx' is initialized here"
 OWNERSHIP_SCOPE_HEADLINE = "linear resource 'tx' may leave its scope without being consumed or transferred"
 OWNERSHIP_SCOPE_HELP = 'consume the resource or transfer its obligation to a surviving owner on every path that leaves this scope'
@@ -1303,7 +1304,8 @@ def policy_ownership_exit(env):
         unit.write_text(case.source)
         start = case.source_range['start']
         line, column = start['line'], start['character']
-        owner_line = case.source.splitlines().index(f'  {OWNERSHIP_INITIALIZATION};')
+        owner_line = case.source.splitlines().index(OWNERSHIP_INITIALIZATION_LINE)
+        owner_column = OWNERSHIP_INITIALIZATION_LINE.index(OWNERSHIP_INITIALIZATION)
         status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
         assert status == 1, stderr
         [build] = [event for event in map(json.loads, stderr.splitlines()) if event.get('error_here')]
@@ -1313,8 +1315,8 @@ def policy_ownership_exit(env):
         owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
         assert f'{unit.name}:{line + 1}:{column + 1}: error: {case.headline}' in report, report
         assert f'| {" " * column}{marker}\n' in report, report
-        assert f'{unit.name}:{owner_line + 1}:3: note: {OWNERSHIP_INITIALIZATION_NOTE}' in report, report
-        assert f'|   {owner_marker}\n' in report and f'help: {case.help}' in report, report
+        assert f'{unit.name}:{owner_line + 1}:{owner_column + 1}: note: {OWNERSHIP_INITIALIZATION_NOTE}' in report, report
+        assert f'| {" " * owner_column}{owner_marker}\n' in report and f'help: {case.help}' in report, report
         assert not case.clause or f'https://eel.is/c++draft/{case.clause}' in report, report
         assert '\x1b' not in report, report
         status, colored = terminal(env, arguments)
@@ -1331,7 +1333,7 @@ def policy_ownership_exit(env):
         assert case.help in finding['message'] and finding['range'] == case.source_range, finding
         [note] = finding['relatedInformation']
         assert note['message'] == OWNERSHIP_INITIALIZATION_NOTE and note['location'] == {
-            'uri': unit.as_uri(), 'range': ownership_source_range(owner_line, 2, OWNERSHIP_INITIALIZATION),
+            'uri': unit.as_uri(), 'range': ownership_source_range(owner_line, owner_column, OWNERSHIP_INITIALIZATION),
         }, note
 
         repaired = case.source.replace(*case.repair)
