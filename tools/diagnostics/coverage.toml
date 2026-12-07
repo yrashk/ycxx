@@ -2751,18 +2751,20 @@ surfaces = ["terminal"]
 
 
 [[route.verification]]
-commit = "0f1fe69313ba31e2514f7a37b6a105ed58a6d2a5"
+commit = "e3c6d30c606734f566032780071eed9fb2a839d4"
 regression = "tests/daemon/policy_default_effect_arguments.py"
 assertions = [
     "\n            check_default(env, editor, 'unchecked-default.cpp', '', UNVERIFIED, KNOWN_HELP, CALLER_KNOWN)\n",
     "UNVERIFIED = \"cannot verify the effects of 'read' because it has no effect contract\"",
     "    check_rendering(env, args, filename, 5, 'callee()', cause, notes, help_text)\n",
     "assert diagnostic['range'] == {'start': {'line': 4, 'character': 9},",
-    "assert related[note]['range']['start'] == {'line': line, 'character': column}, related",
-    "editor.change(unit, explicit, 2)\n    assert editor.diagnostics(unit, 2, 'an explicit argument bypasses the unverified default') == []",
+    "expected = {IMPLICIT: (4, 9), obligation: (3, 2)}\n    if contract:\n        expected[CALLEE] = (1, 2)",
+    "assert related.keys() == expected.keys() and len(diagnostic['relatedInformation']) == len(expected), related",
+    "\n    for note, (line, column) in expected.items():\n        assert related[note]['uri'] == unit.as_uri(), related\n        span = diagnostic['range'] if note == IMPLICIT else {'start': {'line': line, 'character': column},\n                                                             'end': {'line': line, 'character': column + 1}}\n        assert related[note]['range'] == span, related\n",
+    "editor.change(unit, explicit, 2)\n    assert editor.diagnostics(unit, 2, 'an explicit argument bypasses the unverified default') == []\n    unit.write_text(explicit)\n    assert env.cxx(args, env.scope, env.cold) == env.cxx(args, env.scope, env.daemon) == (0, b'', b'')",
     "assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin",
     "assert status == result['exit_status'] == 1 and not out and result['diagnostics'] == report, result",
-    "    assert status == 1 and re.sub",
+    "    assert status == 1 and re.sub(rb'\\x1b\\[[0-9;]*m', b'', ansi) == stderr, ansi",
     "        assert trace.read_until(shows_cause, timeout=15), plain_lines(trace.last_frame())",
     "and any(text[i:i + 2] == [excerpt, '| ' + ' ' * 9 + caret] and '\\x1b[1;31m' in pane[i + 1]",
     "and all(any(note in row and '\\x1b[1;36m' in row for row in pane) for note in notes)",
@@ -2781,18 +2783,20 @@ surfaces = ["terminal"]
 
 
 [[route.verification]]
-commit = "0f1fe69313ba31e2514f7a37b6a105ed58a6d2a5"
+commit = "e3c6d30c606734f566032780071eed9fb2a839d4"
 regression = "tests/daemon/policy_default_effect_arguments.py"
 assertions = [
     "\n            check_default(env, editor, 'default-arg.cpp', DECLARED, FORBIDDEN, ALLOW_HELP, CALLER_ALLOWED)\n",
     "FORBIDDEN = \"'read' may use effect 'file::Read', which the caller's contract does not allow\"",
     "    check_rendering(env, args, filename, 5, 'callee()', cause, notes, help_text)\n",
     "assert diagnostic['range'] == {'start': {'line': 4, 'character': 9},",
-    "assert related[note]['range']['start'] == {'line': line, 'character': column}, related",
-    "editor.change(unit, explicit, 2)\n    assert editor.diagnostics(unit, 2, 'an explicit argument bypasses the unverified default') == []",
+    "expected = {IMPLICIT: (4, 9), obligation: (3, 2)}\n    if contract:\n        expected[CALLEE] = (1, 2)",
+    "assert related.keys() == expected.keys() and len(diagnostic['relatedInformation']) == len(expected), related",
+    "\n    for note, (line, column) in expected.items():\n        assert related[note]['uri'] == unit.as_uri(), related\n        span = diagnostic['range'] if note == IMPLICIT else {'start': {'line': line, 'character': column},\n                                                             'end': {'line': line, 'character': column + 1}}\n        assert related[note]['range'] == span, related\n",
+    "editor.change(unit, explicit, 2)\n    assert editor.diagnostics(unit, 2, 'an explicit argument bypasses the unverified default') == []\n    unit.write_text(explicit)\n    assert env.cxx(args, env.scope, env.cold) == env.cxx(args, env.scope, env.daemon) == (0, b'', b'')",
     "assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin",
     "assert status == result['exit_status'] == 1 and not out and result['diagnostics'] == report, result",
-    "    assert status == 1 and re.sub",
+    "    assert status == 1 and re.sub(rb'\\x1b\\[[0-9;]*m', b'', ansi) == stderr, ansi",
     "        assert trace.read_until(shows_cause, timeout=15), plain_lines(trace.last_frame())",
     "and any(text[i:i + 2] == [excerpt, '| ' + ' ' * 9 + caret] and '\\x1b[1;31m' in pane[i + 1]",
     "and all(any(note in row and '\\x1b[1;36m' in row for row in pane) for note in notes)",
@@ -2812,17 +2816,17 @@ surfaces = ["terminal"]
 
 
 [[route.verification]]
-commit = "0f1fe69313ba31e2514f7a37b6a105ed58a6d2a5"
+commit = "e3c6d30c606734f566032780071eed9fb2a839d4"
 regression = "tests/daemon/policy_default_effect_arguments.py"
 assertions = [
     "\n        check_separate_units(env)\n",
     "    for padding in (0, 2):\n        provider.write_text",
     "        check_rendering(env, args, 'caller.cpp', 3, 'step(n)', cause, notes, ALLOW_HELP)\n",
     "f'{provider.name}:{2 + padding}:3: note: {CALLEE}'",
-    "    (env.scope / 'caller-contract.cpp').write_text(caller_contract.replace('contract<Empty>', 'contract<Read>'))\n",
+    "    (env.scope / 'caller-contract.cpp').write_text(caller_contract.replace('contract<Empty>', 'contract<Read>'))\n    assert env.cxx(args, env.scope, env.cold) == env.cxx(args, env.scope, env.daemon) == (0, b'', b'')",
     "assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin",
     "assert status == result['exit_status'] == 1 and not out and result['diagnostics'] == report, result",
-    "    assert status == 1 and re.sub",
+    "    assert status == 1 and re.sub(rb'\\x1b\\[[0-9;]*m', b'', ansi) == stderr, ansi",
     "        assert trace.read_until(shows_cause, timeout=15), plain_lines(trace.last_frame())",
     "and any(text[i:i + 2] == [excerpt, '| ' + ' ' * 9 + caret] and '\\x1b[1;31m' in pane[i + 1]",
     "and all(any(note in row and '\\x1b[1;36m' in row for row in pane) for note in notes)",
