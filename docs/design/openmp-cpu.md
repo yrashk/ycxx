@@ -474,3 +474,16 @@ Worksharing can consume the groups produced by partial unroll. Its static schedu
 chunk size apply to those groups. Each body still observes the index value of the original
 loop. Full and bare unroll produce no loop for a surrounding worksharing construct.
 [Unroll construct](https://www.openmp.org/spec-html/6.1/openmpse106.html)
+
+## Arithmetic loop starts and bounds
+
+[#2837](https://github.com/yrashk/ycxx/issues/2837) accepts invariant signed `int`
+start and bound expressions with unary signs, addition, subtraction, multiplication,
+division, and remainder. A combined region evaluates both in the encountering task before
+launching workers. Standalone worksharing evaluates them in the encountering implicit task.
+The loop count and partition arithmetic use the widened values. The original induction value
+is stored in the task's private `int` slot for each iteration. Full unroll in spec and GCC
+modes also recognizes a constant difference between runtime endpoints with a common
+invariant base. Clang compatibility mode requires independently constant endpoints
+for this subset.
+[Canonical loop form](https://www.openmp.org/spec-html/6.1/openmpsu48.html)

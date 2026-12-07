@@ -49,6 +49,7 @@ coverage_tests = [
     "own/openmp/combined-index.run.cpp",
     "own/openmp/combined-loop-controls.run.cpp",
     "own/openmp/invariant-loop-bounds.run.cpp",
+    "own/openmp/loop-arithmetic.run.cpp",
     "own/openmp/loop-endpoints.run.cpp",
     "own/openmp/masked-worksharing.run.cpp",
     "own/openmp/masked.run.cpp",
@@ -85,6 +86,7 @@ issues = [2836, 2837, 2723]
 coverage_tests = [
     "own/openmp/unroll-parallel-barrier.run.cpp",
     "own/openmp/unroll-partial-continue.run.cpp",
+    "own/openmp/unroll-runtime-endpoints.run.cpp",
     "own/openmp/unroll-standalone.run.cpp",
     "own/openmp/unroll-worksharing.run.cpp",
 ]
