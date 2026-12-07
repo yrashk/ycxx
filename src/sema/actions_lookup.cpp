@@ -3946,7 +3946,7 @@ auto Sema::dependent_immediate_template_call(Ex callee, std::span<const Template
   return dependent_call_value(selected->entity, fn.inner, args, callee.begin, end);
 }
 
-auto Sema::dependent_immediate_call(Ex callee, std::span<const Ex> args, u32 end, bool template_default) -> std::optional<Ex> {
+auto Sema::dependent_constant_call(Ex callee, std::span<const Ex> args, u32 end, bool template_default) -> std::optional<Ex> {
   auto reference = as<ast::DeclRef>(callee);
   if (!reference || !any_dependent(args)) return std::nullopt;
   std::vector<TemplateArg> operands;
@@ -3981,7 +3981,8 @@ auto Sema::dependent_immediate_call(Ex callee, std::span<const Ex> args, u32 end
     function = declaration.entity;
     type = declaration.type;
   } else {
-    if (!types().is_function(type) || !is_consteval(function)) return std::nullopt;
+    if (!types().is_function(type) ||
+        !(is_consteval(function) || (!template_default && q_->is_constexpr(function)))) return std::nullopt;
     if (deleted_.contains(std::to_underlying(function))) {
       if (!template_default) return std::nullopt;
       diag(callee.begin, Diag::deleted_function, w_->entities.rec(function).name);
@@ -4004,7 +4005,7 @@ auto Sema::dependent_immediate_call(Ex callee, std::span<const Ex> args, u32 end
 
 auto Sema::evaluate_dependent_call(EntityId function, std::span<const TemplateArg> args, u32 at, bool diagnose) -> std::optional<TemplateArg> {
   auto decl = q_->replay_function_decl(function);
-  if (!decl || !(decl->flags & decl_flag::consteval_)) return std::nullopt;
+  if (!decl || !(decl->flags & (decl_flag::constexpr_ | decl_flag::consteval_))) return std::nullopt;
   Ex callee = decls_expr({*decl}, false, w_->entities.rec(function).name, at, at);
   std::vector<Ex> operands;
   if (decl->flags & decl_flag::template_) {

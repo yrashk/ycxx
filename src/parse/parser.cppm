@@ -6397,7 +6397,7 @@ public:
               return argument.width() == 1 &&
                      (token == Tk::int_lit || token == Tk::char_lit || token == Tk::kw_true || token == Tk::kw_false);
             }))
-          if (auto call = s_->dependent_immediate_call(e, args, pos(), in_integral_template_default_)) {
+          if (auto call = s_->dependent_constant_call(e, args, pos(), in_integral_template_default_)) {
             e = *call;
             ++deferred_immediate_calls_;
             break;

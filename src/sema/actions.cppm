@@ -3999,7 +3999,7 @@ public:
   std::optional<Ex> dependent_immediate_template_call(Ex callee, std::span<const TemplateArg> args, u32 end,
                                                       bool allow_class_result);
 
-  std::optional<Ex> dependent_immediate_call(Ex callee, std::span<const Ex> args, u32 end, bool template_default);
+  std::optional<Ex> dependent_constant_call(Ex callee, std::span<const Ex> args, u32 end, bool template_default);
 
   Ex dependent_call_value(EntityId callee, QualType type, std::span<const TemplateArg> args, u32 begin, u32 end) {
     const auto result = Types::unqualified(types().canonical(type));
