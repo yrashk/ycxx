@@ -468,6 +468,15 @@ group. A group can finish once its own count reaches zero. The enclosing team's 
 still joins outstanding tasks that belong to the team.
 [Taskgroup construct](https://www.openmp.org/spec-html/6.1/openmpse147.html)
 
+## Scalar task dependences
+
+[#2842](https://github.com/yrashk/ycxx/issues/2842) accepts `depend(in: ...)`, `depend(out: ...)`,
+and `depend(inout: ...)` on automatic scalar storage in tied tasks. The generating task records the
+locations. The team checks earlier unfinished siblings for matching locations and schedules a task
+once its predecessors complete. A taskgroup waiter can run an earlier sibling outside the group
+when it is needed for the group's progress.
+[Depend clause](https://www.openmp.org/spec-html/6.1/openmpsu156.html)
+
 ## Adjacent parallel directives
 
 [#2839](https://github.com/yrashk/ycxx/issues/2839) allows a standalone `parallel` pragma

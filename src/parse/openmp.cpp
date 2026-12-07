@@ -241,6 +241,7 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
       const auto task = node.get<ast::OpenMpTask>();
       for (const auto locals : {task.shared, task.firstprivate_locals})
         for (const auto local : s_->ins().seqs.elements(locals)) capture(local);
+      for (const auto& dependence : s_->ins().seqs.elements(task.dependences)) capture(dependence.local);
       return;
     }
     if (node.is<ast::OpenMpWorkshare>()) {
@@ -284,6 +285,10 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
                          : workshare ? Diag::openmp_workshare_clause : Diag::openmp_parallel_clause);
     return std::nullopt;
   };
+  const auto invalid_dependence = [&] {
+    s_->diag(begin, Diag::openmp_task_depend);
+    return std::nullopt;
+  };
   OpenMpDataClauses result;
   bool default_seen = false;
   constexpr u8 shared_attribute = 1;
@@ -297,6 +302,26 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
   const auto double_precision = s_->builtin(sema::Builtin::double_);
   while (!clauses.empty()) {
     take(",");
+    if (task && take("depend")) {
+      if (!take("(")) return invalid_dependence();
+      const bool writes = take("out") || take("inout");
+      if ((!writes && !take("in")) || !take(":")) return invalid_dependence();
+      do {
+        if (clauses.empty() || clauses.front().kind != Tk::identifier) return invalid_dependence();
+        const auto name = s_->ins().names.intern(clauses.front().spelling);
+        clauses = clauses.subspan(1);
+        const auto expression = s_->name_expr(name, begin, begin + 1);
+        if (!expression.ok()) return std::nullopt;
+        const auto ref = s_->as<ast::LocalRef>(expression);
+        if (!ref || s_->local(ref->local).entity != EntityId::none) return invalid_dependence();
+        auto type = s_->types().canonical(s_->local(ref->local).type);
+        if (s_->types().is_reference(type)) type = s_->types().canonical(s_->types().referee(type));
+        if (!s_->types().is_scalar(type)) return invalid_dependence();
+        result.dependences.push_back({ref->local, writes});
+      } while (take(","));
+      if (!take(")")) return invalid_dependence();
+      continue;
+    }
     if (!workshare && !task && !result.threads && take("num_threads")) {
       if (!take("(") || clauses.empty()) return malformed();
       const auto count = positive_decimal(clauses.front().spelling);
@@ -534,12 +559,19 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
   }
   const auto worker = openmp_worker_entity();
   const auto void_type = s_->builtin(sema::Builtin::void_);
-  const QualType args[] = {s_->types().pointer(void_type), s_->builtin(s_->world().target.size_type),
-                          s_->types().pointer(s_->world().entities.rec(worker).type)};
-  const auto submit = openmp_runtime_entity("__ycxx_omp_task_submit_v1", void_type, args);
+  const auto opaque = s_->types().pointer(void_type);
+  const auto size = s_->builtin(s_->world().target.size_type);
+  const auto callback = s_->types().pointer(s_->world().entities.rec(worker).type);
+  const auto locations = s_->types().pointer(opaque);
+  const bool dependences = !data->dependences.empty();
+  const QualType args[] = {opaque, size, callback, locations, size, locations, size};
+  const auto submit = openmp_runtime_entity(dependences ? "__ycxx_omp_task_submit_depend_v1" : "__ycxx_omp_task_submit_v1",
+                                            void_type, std::span(args).first(dependences ? 7 : 3));
   return s_->node(ast::OpenMpTask{{builder.adopt(root), body.begin - begin}, builder.seq(std::span<const u32>(shared)),
                                   builder.seq(std::span<const u32>(data->private_locals)),
-                                  builder.seq(std::span<const u32>(firstprivate)), worker, submit}, begin, pos());
+                                  builder.seq(std::span<const u32>(firstprivate)),
+                                  builder.seq(std::span<const ast::OpenMpDependence>(data->dependences)), worker, submit},
+                  begin, pos());
 }
 
 Ex Parser::openmp_taskwait_statement(u32 begin, bool has_operands) {
