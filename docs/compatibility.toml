@@ -3846,3 +3846,17 @@ clang = "Accept implicit sharing and the private and shared modifiers. Diagnose 
 clang_observed = "Clang 23.1 with -fopenmp-version=61 passes the implicit, private, and shared reference fixtures and diagnoses original(default)."
 limits = "One mutable int item under a standalone worksharing loop with an implicit barrier. The shared controls use a lexical shared reference, and the private control uses distinct per-task referents."
 evidence = ["tests/own/openmp/worksharing-reduction-reference.run.cpp", "tests/own/openmp/worksharing-reduction-original-private.run.cpp", "tests/own/openmp/worksharing-reduction-original-shared.run.cpp", "tests/own/openmp/worksharing-reduction-original-default.run.cpp"]
+
+[[divergence]]
+id = "openmp-lastprivate-empty-induction"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §7.3.4, https://www.openmp.org/spec-html/6.1/openmpsu61.html, #2812"
+prior = "Standalone worksharing loops did not support lastprivate."
+spec = "Copy the final sequential value of a predeclared induction variable. If the condition is initially false, copy the initializer value assigned by the canonical loop."
+gcc = "Copy the final sequential value for a nonempty loop and keep the original value for an empty loop."
+gcc_observed = "GCC 16.2 leaves the original sentinel on both tested empty loops and copies the final index on nonempty loops."
+clang = "Same as GCC."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 leaves the original sentinel on both tested empty loops and copies the final index on nonempty loops."
+limits = "The supported form is one predeclared shared int induction variable on a standalone static worksharing loop."
+evidence = ["tests/own/openmp/lastprivate-index.run.cpp", "tests/own/openmp/lastprivate-index-empty-spec.run.cpp", "tests/own/openmp/lastprivate-index-empty-gcc.run.cpp", "tests/own/openmp/lastprivate-index-empty-clang.run.cpp"]

@@ -177,6 +177,7 @@ ast::SeqId<u32> Parser::openmp_shared(NodeId root, u32 offset, std::optional<u32
       const auto workshare = node.get<ast::OpenMpWorkshare>();
       const auto control = s_->ins().ast.get<ast::OpenMpLoop>(workshare.loop.id);
       if (control.has_reduction()) capture(control.reduction);
+      if (control.lastprivate_index != ast::OpenMpLastprivateIndex::none) capture(control.induction);
     }
     if (unsupported) s_->diag(node.offset(), Diag::openmp_region);
     else node.for_each_child(walk);
@@ -580,6 +581,7 @@ Ex Parser::openmp_statement() {
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   std::optional<std::string_view> reduction_name;
+  std::optional<std::string_view> lastprivate_name;
   std::vector<pp::OpenMpToken> data_clauses;
   u32 chunk = 0;
   bool schedule = false;
@@ -600,6 +602,12 @@ Ex Parser::openmp_statement() {
       clauses_ok = schedule = clauses_ok && word(")");
     } else if (!combined && !nowait && word("nowait")) {
       nowait = true;
+    } else if (!combined && !lastprivate_name && word("lastprivate")) {
+      clauses_ok = word("(") && next < directive.size() && directive[next].kind == Tk::identifier;
+      if (clauses_ok) {
+        lastprivate_name = directive[next++].spelling;
+        clauses_ok = word(")");
+      }
     } else if (!reduction_name && word("reduction")) {
       clauses_ok = word("(");
       if (clauses_ok && !combined && word("original")) {
@@ -651,6 +659,17 @@ Ex Parser::openmp_statement() {
     return for_statement();
   }
   const auto int_type = s_->builtin(sema::Builtin::int_);
+  std::optional<u32> lastprivate;
+  if (lastprivate_name) {
+    const auto name = s_->ins().names.intern(*lastprivate_name);
+    const auto expression = s_->name_expr(name, begin, begin + 1);
+    const auto local = s_->as<ast::LocalRef>(expression);
+    if (!local) {
+      if (expression.ok()) s_->diag(begin, Diag::openmp_lastprivate_index);
+      return for_statement();
+    }
+    lastprivate = local->local;
+  }
   std::optional<u32> reduction;
   if (reduction_name) {
     const auto expression = s_->name_expr(s_->ins().names.intern(*reduction_name), begin, begin + 1);
@@ -720,6 +739,21 @@ Ex Parser::openmp_statement() {
   if (!induction || s_->local(*induction).entity != ast::EntityId::none ||
       s_->types().canonical(s_->local(*induction).type) != int_type ||
       initializer == NodeId::none || !tree.is<ast::Literal>(initializer)) return canonical_error();
+  auto lastprivate_index = ast::OpenMpLastprivateIndex::none;
+  if (lastprivate) {
+    if (lastprivate != induction || std::ranges::binary_search(data->private_locals, *lastprivate)) {
+      s_->diag(begin, Diag::openmp_lastprivate_index);
+      return loop;
+    }
+    const auto* context = openmp_parallel_context_;
+    if (!context || *lastprivate >= context->first_local ||
+        std::ranges::binary_search(context->private_locals, *lastprivate)) {
+      s_->diag(begin, Diag::openmp_lastprivate_shared);
+      return loop;
+    }
+    lastprivate_index = s_->compatibility() == ast::Compatibility::spec ? ast::OpenMpLastprivateIndex::including_empty
+                                                                        : ast::OpenMpLastprivateIndex::nonempty;
+  }
   const auto initial = tree.get<ast::Literal>(initializer).value;
   if (!s_->ins().values.is<ast::VInt>(initial)) return canonical_error();
   const auto start = ast::int_bits(s_->ins(), initial);
@@ -758,7 +792,7 @@ Ex Parser::openmp_statement() {
   const u32 bound_at = loop.begin + f.condition.at + condition.rhs.at;
   const Ex loop_control = s_->node(ast::OpenMpLoop{{builder.adopt(condition.rhs.id), 0}, *induction,
                                                  reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,
-                                                 static_cast<u32>(start.lo), inclusive},
+                                                 static_cast<u32>(start.lo), inclusive, lastprivate_index},
                                    bound_at, bound_at + tree.width(condition.rhs.id));
   const auto control = sema::Sema::at(loop_control, begin);
   const ast::Child body{builder.adopt(f.body.id), loop.begin + f.body.at - begin};
