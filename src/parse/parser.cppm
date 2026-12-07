@@ -70,6 +70,7 @@ struct DeclSpec {
   bool defined_local_type = false;  // a local class or enumeration specifier
   bool anonymous_union_variable = false;
   bool ok = true;
+  bool failed_template_argument = false;  // its remaining type syntax can still be read
 };
 
 // A parameter of a function declarator ([dcl.fct]), its type adjusted.
@@ -838,6 +839,12 @@ public:
       if (flag) s_->diag(pos(), Diag::duplicate_specifier, k);
       flag = true;
     };
+    const bool recover_template_argument = in_type_id && in_template_type_argument_ && !substituting_partial_arguments;
+    auto recover_template_type = [&](u32 end) {
+      take_qualified(end);
+      cls = s_->builtin(Builtin::dependent);
+      d.failed_template_argument = true;
+    };
     // A qualified type name here, taken as the type specifier.
     auto qualified_specifier = [&] {
       const auto diags = s_->diag_count();
@@ -847,7 +854,7 @@ public:
       std::optional<u32> failed_argument_end;
       auto q = qualified_type(0, true, /*type_only=*/false, nullptr, &terminal_template_id,
                               /*template_argument=*/false, /*conversion=*/false, nullptr,
-                              in_template_type_argument_ ? &failed_argument_end : nullptr);
+                              recover_template_argument ? &failed_argument_end : nullptr);
       qualified_deduced_ok_ = saved_deduced;
       // In a block no constructor is declared, so `N::T(x);` has a grouped declarator ([stmt.ambig]).
       // Nor in a parameter, where `N::T(x)`, `N::T(&a)[2]` and `N::T(int)` declare a parameter of
@@ -864,9 +871,12 @@ public:
         take_qualified(q->second);
         return true;
       }
+      if (failed_argument_end) {
+        recover_template_type(*failed_argument_end);
+        return true;
+      }
       if (s_->has_error_since(diags) || alias_constraint_failures_ != alias_failures) d.ok = false;
-      if (failed_argument_end) take_qualified(*failed_argument_end);
-      else if (!d.ok && decltype_qualifier_ahead()) {  // past `decltype(e)::n`, which was diagnosed
+      if (!d.ok && decltype_qualifier_ahead()) {  // past `decltype(e)::n`, which was diagnosed
         for (u32 j = past_parentheses(1); j != 0; --j) bump();
         while (is(Tk::identifier) || is(Tk::coloncolon)) bump();
       }
@@ -1098,13 +1108,16 @@ public:
         auto q = qualified_type_ahead()
           ? qualified_type(0, true, /*type_only=*/false, nullptr, &terminal_template_id,
                            /*template_argument=*/false, /*conversion=*/false, nullptr,
-                           in_template_type_argument_ ? &failed_argument_end : nullptr)
+                           recover_template_argument ? &failed_argument_end : nullptr)
           : std::nullopt;
+        if (failed_argument_end && !any_type()) {
+          recover_template_type(*failed_argument_end);
+          continue;
+        }
         if (!q || any_type()) {
           if (alias_constraint_failures_ == alias_failures && diagnosed == s_->diagnosed_constant_calls &&
               (q || !s_->has_error_since(diags)))
             s_->diag(at, Diag::expected_type_specifier);
-          if (failed_argument_end) take_qualified(*failed_argument_end);
           d.ok = false;
           goto done;
         }
@@ -2511,7 +2524,7 @@ public:
     if (alias_failed && selected && committed_failure && scope && (known_qualifier || closed))
       *committed_failure = (known_qualifier ? extent.next : after) + 1;
     const bool probe_failure = args && failed_qualifier && (scope || constrained_alias);
-    const bool commit_argument_failure = committed_failure && (scope ? !args : checked);
+    const bool commit_argument_failure = committed_failure && (scope ? !args : checked && selected);
     if (!t && closed && (probe_failure || commit_argument_failure)) {
       const bool unsatisfied = std::ranges::any_of(std::span(s_->diagnostics()).subspan(diags), [](const auto& d) {
         return sema::sema_diag_of(d.id) == Diag::constraints_not_satisfied;
@@ -3878,6 +3891,7 @@ public:
       s_->diag(d.name_at, Diag::unexpected_identifier, d.name);
       return std::nullopt;
     }
+    if (spec.failed_template_argument) return std::nullopt;
     if (!placeholder_ok && s_->types().has_placeholder(d.type)) {
       s_->diag(spec.begin, Diag::auto_not_allowed);
       return std::nullopt;

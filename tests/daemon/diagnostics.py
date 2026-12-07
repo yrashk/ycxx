@@ -1403,13 +1403,19 @@ def nested_policy_bound_reports(env):
                     '  template<class T> struct Box {};\n'
                     '}\n')
     for nested in ('bounds::Box<bounds::Check<0>>', 'bounds::Box<bounds::Check<0> >',
-                   'bounds::Box<bounds::Box<bounds::Check<0>>>', 'bounds::Box<typename bounds::Check<0>>'):
+                   'bounds::Box<bounds::Box<bounds::Check<0>>>', 'bounds::Box<typename bounds::Check<0>>',
+                   'bounds::Box<bounds::Check<0> const*>', 'bounds::Box<bounds::Check<0>[2]>'):
         generic.write_text(declarations + f'using Result = {nested};\n')
         status, _, report = env.cxx(['-ffreestanding', '-fsyntax-only', generic.name], scope, env.daemon)
         assert status == 1 and report.count(b': error:') == 1 and b"constraints of 'Check' are not satisfied" in report, report
     generic.write_text(declarations + 'using Missing = bounds::Box<bounds::Check<1>;\n')
     status, _, report = env.cxx(['-ffreestanding', '-fsyntax-only', generic.name], scope, env.daemon)
     assert status == 1 and report.count(b': error:') == 1 and b"expected '>'" in report, report
+    both = 'using MissingAndInvalid = bounds::Box<bounds::Check<0>*;'
+    generic.write_text(declarations + both + '\n')
+    status, _, report = env.cxx(['-ffreestanding', '-fsyntax-only', generic.name], scope, env.daemon)
+    assert status == 1 and report.count(b': error:') == 2 and b"constraints of 'Check' are not satisfied" in report, report
+    assert f"{generic.name}:5:{both.index(';') + 1}: error: expected '>'".encode() in report, report
     unit.write_text(repaired)
     assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
 
