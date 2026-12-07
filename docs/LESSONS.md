@@ -3058,6 +3058,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `.accept.cpp`, `.reject.cpp` and `.run.cpp` under `tests/unit/` and ran Linux fixtures with the
   default Darwin target, after their Linux CTest passed.
   - Do: give CTest-only C++ fixtures plain `.cpp` names and check discovery before the full gate.
+
+- **Shared JSON readers can have different duplicate-member policies.** Preserve the wire
+  parser's behavior when extracting it from the language server. Validate configuration
+  documents through the strict entry point and test both against the same upstream fixtures.
+  Keep deliberate malformed byte sequences in the repository's binary test input layout.
+  - Learned on #3054.
   - Learned on #196.
 
 - **A harness check must be able to fail: mutate where the data actually flows.** On #19, a
