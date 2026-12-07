@@ -462,8 +462,8 @@
 <text x="379.1" y="479.2" font-size="10" fill="#ffffff">literals,</text>
 <text x="379.1" y="490.2" font-size="10" fill="#ffffff">arithmetic, …</text>
 </g>
-<g><title>#40 `new` and `delete` expressions, placement new, replaceable allocation functions: partial, coverage 90% (conformance cases 8/8), usage 4.16</title>
-<rect x="480.3" y="275.3" width="87.4" height="68.5" rx="2" fill="#4777b6"/>
+<g><title>#40 `new` and `delete` expressions, placement new, replaceable allocation functions: partial, coverage 89% (conformance cases 8/9), usage 4.16</title>
+<rect x="480.3" y="275.3" width="87.4" height="68.5" rx="2" fill="#4b7ab7"/>
 <text x="483.3" y="290.3" font-size="13.0" font-weight="600" fill="#ffffff">40</text>
 <text x="483.3" y="302.3" font-size="10" fill="#ffffff">new and delete</text>
 <text x="483.3" y="313.3" font-size="10" fill="#ffffff">expressions,</text>
