@@ -8973,7 +8973,7 @@ public:
   EntityId openmp_worker_entity();
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
   EntityId openmp_runtime_entity(std::string_view name, QualType result, std::span<const QualType> params);
-  enum class OpenMpDataConstruct { parallel, combined_loop, combined_sections, worksharing_loop, task };
+  enum class OpenMpDataConstruct { parallel, combined_loop, combined_sections, worksharing_loop, task, taskloop };
   struct OpenMpParallelContext {
     u32 first_local;
     std::span<const u32> private_locals;
@@ -8992,6 +8992,7 @@ public:
   };
   struct OpenMpDataClauses {
     u32 threads = 0;
+    u32 task_count = 0;
     std::optional<bool> task_condition;
     std::optional<Ex> task_final;
     std::vector<u32> private_locals;
@@ -9020,7 +9021,15 @@ public:
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   bool openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
-  Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  struct OpenMpTaskloopControl {
+    u32 induction;
+    std::vector<u32> inputs;
+    ast::Child loop;
+    ast::Child body;
+  };
+  std::optional<OpenMpTaskloopControl> openmp_taskloop_control(NodeId root, Ex statement, u32 first_local);
+  Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop);
+  Ex openmp_taskgroup_body(u32 begin, Ex body);
   Ex openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_taskyield_statement(u32 begin, std::span<const pp::OpenMpToken> operands);
   Ex openmp_taskgroup_statement(u32 begin, bool has_operands);

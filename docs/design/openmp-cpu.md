@@ -604,3 +604,19 @@ barrier. A combined `parallel sections` outlines the existing parallel constitue
 uses its body to execute sections. Its sections barrier precedes worker return and the
 parallel join. The parallel constituent accepts literal `num_threads`, `shared`, and
 `default(shared)`. Section-specific data clauses remain tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723).
+
+### Taskloop
+
+A host `taskloop` partitions a canonical declared `int` loop with a unit step into
+consecutive tied tasks. Literal `num_tasks` requests up to one task per iteration. The
+default requests up to the actual team size. Divide the widened iteration count among
+the selected tasks, giving one extra iteration to each of the first tasks when there is
+a remainder. A zero-trip loop submits no tasks and does not initialize firstprivate
+copies.
+
+Evaluate both bounds at encounter, including bounds used only in the generating frame.
+Store two widened absolute endpoints followed by the ordinary shared and firstprivate
+captures. Each invocation of the task submission ABI copies the endpoints and captures
+before publishing the task. The worker binds private storage once and executes its
+whole interval. The existing taskgroup encloses the submissions and waits for the
+generated tasks and their descendants.

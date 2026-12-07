@@ -3353,6 +3353,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   copy. For a changed list, pair the rule invocation with the exact generated entry.
   - Learned on #3181.
 
+- **Wait for the watched file before making a watch test's first edit.** The trace window can
+  show its watch title before the first request has installed its file list. Wait for the
+  successful request to list the relevant path, then edit it to test the next request. Page
+  the detail pane when toolchain search paths push the watched file past the first screen.
+  - Learned on #2914.
+
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call
@@ -4243,3 +4249,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   a skipped sequence or a sequence that accidentally runs on every worker. Check barrier
   visibility and `nowait` progress independently of the implementation's choice of worker.
   - Learned on #2880.
+
+- **Count OpenMP taskloop tasks independently of worker identities.** Several logical tasks
+  can execute on the same worker. Use a firstprivate counter reset by each task, and verify
+  descendants immediately after the implicit taskgroup before a surrounding team join can
+  complete them.
+  - Learned on #2883.
