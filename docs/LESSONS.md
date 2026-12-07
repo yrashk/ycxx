@@ -3715,6 +3715,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     repeating the same written constraint diagnoses a redeclaration.
   - Learned on #2251.
 
+- **Preserve dependent constexpr calls in a written return type.** For a non-type template
+  argument such as `Result<T, next(N)>`, keep the call until substitution and check its written
+  form in the instantiated function symbol. A declaration-only draft case and a concrete
+  instantiation exercise different stages.
+  - Learned on #3298.
+
 - **A direct class template use can reuse constraint evidence from satisfaction.** A zero
   runtime budget identified the class but omitted the positive-limit check.
   - Do: carry the decided constraint and its range into the diagnostic, show concrete bindings

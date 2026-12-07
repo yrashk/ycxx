@@ -223,8 +223,8 @@ struct [[=dependent]] VDepVariable {
   SeqId<NameId> qualifier{};
 };
 
-// A call to a named immediate function. The arguments are explicit types for a function
-// template without function arguments, or ordinary values for a non-template function.
+// A call to a named constant function. The arguments are explicit types for an immediate
+// function template without function arguments, or ordinary values for a non-template function.
 struct [[=dependent]] VDepCall {
   QualType result_type;
   EntityId callee;
