@@ -721,7 +721,7 @@ enum class Diag : std::uint32_t {
   template_argument_declared [[=message{Severity::error, "template '{0:n}' is declared here"}]],
   template_argument_parameter [[=message{Severity::error, "the selected declaration of '{1:n}' names parameter {0} '{2:n}'"}]],
   template_argument_value_help [[=message{Severity::error, "replace this argument with a constant expression that satisfies the parameter's declaration"}]],
-  template_argument_typed_value_help [[=message{Severity::error, "replace this argument with a constant expression convertible to '{0:t}'"}]],
+  template_argument_typed_value_help [[=message{Severity::error, "supply a constant template argument for parameter type '{0:t}'"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {

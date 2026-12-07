@@ -1310,7 +1310,7 @@ def explicit_template_argument(env):
     assert cold == warm and cold[0] == 1, (cold, warm)
     report = cold[2].decode()
     headline = f"{source.name}:2:{column + 1}: error: argument 2 to template 'cells' must be a constant value"
-    repair = "replace this argument with a constant expression convertible to 'int'"
+    repair = "supply a constant template argument for parameter type 'int'"
     assert report.startswith(headline + '\n'), report
     assert '| ' + ' ' * column + '^~~~\n' in report, report
     assert "note: template 'cells' is declared here" in report and f'{header.name}:2:' in report, report
