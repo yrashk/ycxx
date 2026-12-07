@@ -2781,15 +2781,24 @@ auto Sema::constant_probe_safe(const ast::Red& expression, bool runtime_invarian
 }
 
 auto Sema::constant_probe_value(Ex operand, bool runtime_invariant) -> std::optional<ConstId> {
-  while (const auto paren = as<ast::Paren>(operand))
-    operand = {paren->operand.id, operand.begin + paren->operand.at, operand.end, paren->info};
-  if (const auto lit = as<ast::Literal>(operand)) return lit->value;
+  if (!operand.ok()) return std::nullopt;
+  // Loop controls can come from a statement tree that the parser already committed.
+  const auto read = [&]<class T>() -> std::optional<T> {
+    if (const auto published = b_->adopted_node(operand.id); published != NodeId::none) {
+      if (ins().ast.is<T>(published)) return ins().ast.get<T>(published);
+      return std::nullopt;
+    }
+    return as<T>(operand);
+  };
+  const auto child = [&](Child expr, ExprInfo info) {
+    const auto id = b_->adopted_node(operand.id) == NodeId::none ? expr.id : b_->adopt(expr.id);
+    return Ex{id, operand.begin + expr.at, operand.end, info};
+  };
+  while (const auto paren = read.operator()<ast::Paren>()) operand = child(paren->operand, paren->info);
+  if (const auto lit = read.operator()<ast::Literal>()) return lit->value;
   if (!types().is_scalar(operand.type()) && !types().is_floating(operand.type())) return std::nullopt;
   const ExprInfo boolean{builtin(Builtin::bool_), ValueCategory::prvalue, 0};
-  const auto child = [&](Child expr, ExprInfo info) {
-    return Ex{expr.id, operand.begin + expr.at, operand.end, info};
-  };
-  if (const auto logical = as<ast::OrderedBinary>(operand);
+  if (const auto logical = read.operator()<ast::OrderedBinary>();
       logical && (logical->op == ast::OrderedOp::logical_and || logical->op == ast::OrderedOp::logical_or)) {
     const auto lhs = constant_probe_value(child(logical->lhs, boolean), runtime_invariant);
     if (lhs && ins().values.is<ast::VInt>(*lhs)) {
@@ -2799,7 +2808,7 @@ auto Sema::constant_probe_value(Ex operand, bool runtime_invariant) -> std::opti
     }
     return std::nullopt;
   }
-  if (const auto cond = as<ast::Conditional>(operand)) {
+  if (const auto cond = read.operator()<ast::Conditional>()) {
     const auto choice = constant_probe_value(child(cond->condition, boolean), runtime_invariant);
     if (!choice || !ins().values.is<ast::VInt>(*choice)) return std::nullopt;
     return constant_probe_value(child(ins().values.get<ast::VInt>(*choice).bits.lo ? cond->then_ : cond->else_, cond->info),
