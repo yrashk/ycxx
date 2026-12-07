@@ -1507,8 +1507,10 @@ def builtin_subscript_reports(env):
 
     def shows_index(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-        return (any(cause in row and '\x1b[1;31m' in row for row in pane)
-                and any(marker.strip() in line for line in plain_lines(pane))
+        red = plain_lines([row for row in pane if '\x1b[1;31m' in row])
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any(cause in row for row in red)
+                and any(marker.strip() in row for row in red)
                 and any(note in row and '\x1b[1;36m' in row for row in pane)
                 and any(help_text in row and '\x1b[1;32m' in row for row in pane)
                 and any('[expr.sub]' in line for line in plain_lines(pane)))
@@ -1546,17 +1548,22 @@ def builtin_subscript_reports(env):
     assert report.count(b'[expr.sub]') == len(problems), report
     check_trace_json(spec, report)
 
-    # Keep the two kinds of hard error visible in the selected pane with both repairs.
+    # Check each authored index and its repair in an individually selected pane.
     error_unit = scope / 'index-kinds.cpp'
-    error_unit.write_text(''.join(line + '\n' for line, *_ in problems[:2]))
+    instantiations = {3: pack_call, 4: mixed_call}
+    for number, (line, index, _, reason, repair) in enumerate(problems):
+        error_unit.write_text(line + '\n' + instantiations.get(number, ''))
+        caret = '| ' + ' ' * line.index(index) + '^' + '~' * (len(index) - 1)
 
-    def shows_bad_indices(output):
-        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-        return all(any(reason in row and '\x1b[1;31m' in row for row in pane)
-                   and any(repair in row and '\x1b[1;32m' in row for row in pane)
-                   for _, _, _, reason, repair in problems[:2])
+        def shows_bad_index(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            red = plain_lines([row for row in pane if '\x1b[1;31m' in row])
+            return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                    and any(reason in row for row in red)
+                    and any(caret in row for row in red)
+                    and any(repair in row and '\x1b[1;32m' in row for row in pane))
 
-    check_trace_pane([*spec[:-1], error_unit.name], shows_bad_indices)
+        check_trace_pane([*spec[:-1], error_unit.name], shows_bad_index)
 
     pack = scope / 'index-pack.cpp'
     pack_source = problems[3][0] + '\n' + pack_call
