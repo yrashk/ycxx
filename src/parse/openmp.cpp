@@ -435,9 +435,18 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
   using ir::MemOrder;
   enum class Form { read, write, update };
   std::optional<Form> form;
-  std::optional<MemOrder> order;
+  std::optional<MemOrder> order, failure_order;
+  bool compare = false;
   bool hint_seen = false;
   bool valid = true;
+  const auto memory_order_of = [](std::string_view spelling) -> std::optional<MemOrder> {
+    if (spelling == "relaxed") return MemOrder::relaxed;
+    if (spelling == "acquire") return MemOrder::acquire;
+    if (spelling == "release") return MemOrder::release;
+    if (spelling == "acq_rel") return MemOrder::acq_rel;
+    if (spelling == "seq_cst") return MemOrder::seq_cst;
+    return std::nullopt;
+  };
   while (!clauses.empty()) {
     const auto spelling = clauses.front().spelling;
     clauses = clauses.subspan(1);
@@ -463,20 +472,32 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
       form = Form::update;
       continue;
     }
+    if (!compare && spelling == "compare") {
+      compare = true;
+      continue;
+    }
+    if (!failure_order && spelling == "fail") {
+      if (clauses.size() >= 3 && clauses[0].kind == Tk::l_paren && clauses[2].kind == Tk::r_paren)
+        failure_order = memory_order_of(clauses[1].spelling);
+      if (!failure_order || !ir::atomic_load_order(*failure_order)) {
+        valid = false;
+        break;
+      }
+      clauses = clauses.subspan(3);
+      continue;
+    }
     if (order) {
       valid = false;
       break;
     }
-    if (spelling == "relaxed") order = MemOrder::relaxed;
-    else if (spelling == "acquire") order = MemOrder::acquire;
-    else if (spelling == "release") order = MemOrder::release;
-    else if (spelling == "acq_rel") order = MemOrder::acq_rel;
-    else if (spelling == "seq_cst") order = MemOrder::seq_cst;
-    else {
+    order = memory_order_of(spelling);
+    if (!order) {
       valid = false;
       break;
     }
   }
+  if (compare && form && (*form != Form::update || s_->compatibility() == ast::Compatibility::clang)) valid = false;
+  if (!compare && failure_order) valid = false;
   if (!valid) s_->diag(begin, Diag::openmp_atomic_clause);
   else if (!s_->openmp_function()) {
     s_->diag(begin, Diag::openmp_context);
@@ -484,14 +505,16 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
   }
   if (is(Tk::r_brace) || is(Tk::eof)) {
     if (valid) {
-      s_->diag(begin, form.value_or(Form::update) == Form::update ? Diag::openmp_atomic_update
-                                                                : Diag::openmp_atomic_assignment);
+      if (compare) s_->diag(begin, Diag::openmp_atomic_compare_form);
+      else s_->diag(begin, form.value_or(Form::update) == Form::update ? Diag::openmp_atomic_update
+                                                                      : Diag::openmp_atomic_assignment);
     }
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   const auto body = statement();
   if (!body.ok() || !valid) return body;
   const auto memory_order = order.value_or(MemOrder::relaxed);
+  if (compare) return s_->openmp_atomic_compare(body, memory_order, failure_order, begin);
   if (form.value_or(Form::update) == Form::update) return s_->openmp_atomic_update(body, memory_order, begin);
   return s_->openmp_atomic(body, form == Form::read, memory_order, begin);
 }

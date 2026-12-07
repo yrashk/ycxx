@@ -552,7 +552,8 @@ auto Sema::placement_allocation_call(std::string_view name, Ex size, std::span<c
   std::vector<Ex> arguments{size};
   arguments.insert(arguments.end(), placement.begin(), placement.end());
   const u32 end = placement.back().end;
-  Ex allocation = call(allocation_name_expr(name, begin, begin), std::move(arguments), end, end);
+  Ex allocation = call(allocation_name_expr(name, begin, begin), std::move(arguments), end, end,
+                       std::nullopt, /*enum_operator=*/false, /*implicit_allocation_size=*/true);
   if (!allocation.ok() || dependent(allocation)) return allocation;
   const auto selected = as<ast::Call>(allocation);
   if (!selected || selected->function == EntityId::none ||
@@ -783,7 +784,8 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
     if (!callee || !callee->ok()) return fail;
     std::vector<Ex> arguments{size};
     arguments.insert(arguments.end(), placement.begin(), placement.end());
-    allocation = call(*callee, std::move(arguments), end, end);
+    allocation = call(*callee, std::move(arguments), end, end,
+                      std::nullopt, /*enum_operator=*/false, /*implicit_allocation_size=*/true);
     if (!allocation.ok()) return fail;
     if (dependent(allocation) || dependent(init)) return dependent_node({allocation, init}, begin, end, pointer);
     const auto selected = as<ast::Call>(allocation);

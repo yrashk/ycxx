@@ -1894,6 +1894,74 @@ anchors = [
 ]
 reason = "Operator resolution reads previously produced failures when determining whether a nonmember candidate competed with a member or the built-in fallback."
 
+[[inapplicable]]
+anchors = [
+    "src/parse/parse.cppm:8750:9 catalog-use",
+    "src/parse/parse.cppm:8750:38 catalog-use",
+    "src/parse/parse.cppm:8750:67 catalog-use",
+    "src/parse/parse.cppm:8750:94 catalog-use",
+    "src/parse/parse.cppm:8751:9 catalog-use",
+    "src/parse/parse.cppm:8751:31 catalog-use",
+    "src/parse/parse.cppm:8751:55 catalog-use",
+    "src/parse/parse.cppm:8751:77 catalog-use",
+    "src/parse/parse.cppm:8752:9 catalog-use",
+    "src/parse/parse.cppm:8752:34 catalog-use",
+    "src/parse/parse.cppm:8752:61 catalog-use",
+    "src/parse/parse.cppm:8752:86 catalog-use",
+    "src/parse/parse.cppm:8753:9 catalog-use",
+    "src/parse/parse.cppm:8753:38 catalog-use",
+    "src/parse/parse.cppm:8753:60 catalog-use",
+    "src/parse/parse.cppm:8753:81 catalog-use",
+    "src/parse/parse.cppm:8754:9 catalog-use",
+    "src/parse/parse.cppm:8754:41 catalog-use",
+    "src/parse/parse.cppm:8754:67 catalog-use",
+]
+reason = "Defaulted special-member analysis classifies diagnostics already collected for an attempted subobject operation to determine whether to treat it as deleted or unsupported."
+
+[[inapplicable]]
+anchors = [
+    "src/parse/special_member_facts.cpp:75:15 catalog-use",
+    "src/parse/special_member_facts.cpp:75:50 catalog-use",
+    "src/parse/special_member_facts.cpp:75:85 catalog-use",
+    "src/parse/special_member_facts.cpp:76:15 catalog-use",
+    "src/parse/special_member_facts.cpp:76:47 catalog-use",
+    "src/parse/special_member_facts.cpp:76:75 catalog-use",
+    "src/parse/special_member_facts.cpp:77:15 catalog-use",
+    "src/parse/special_member_facts.cpp:77:43 catalog-use",
+    "src/parse/special_member_facts.cpp:77:73 catalog-use",
+    "src/parse/special_member_facts.cpp:78:15 catalog-use",
+    "src/parse/special_member_facts.cpp:78:48 catalog-use",
+    "src/parse/special_member_facts.cpp:78:79 catalog-use",
+    "src/parse/special_member_facts.cpp:79:15 catalog-use",
+    "src/parse/special_member_facts.cpp:79:50 catalog-use",
+    "src/parse/special_member_facts.cpp:79:78 catalog-use",
+]
+reason = "Implicit special-member analysis uses diagnostics from a trial construction or assignment to decide whether the selected subobject operation is ineligible or unknown."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/actions.cppm:1804:20 catalog-use",
+    "src/sema/actions.cppm:1804:49 catalog-use",
+    "src/sema/actions.cppm:1804:75 catalog-use",
+    "src/sema/actions.cppm:1805:20 catalog-use",
+    "src/sema/actions.cppm:1805:49 catalog-use",
+    "src/sema/actions.cppm:1805:76 catalog-use",
+    "src/sema/actions.cppm:1806:20 catalog-use",
+    "src/sema/actions.cppm:1806:42 catalog-use",
+    "src/sema/actions.cppm:1806:66 catalog-use",
+    "src/sema/actions.cppm:1806:91 catalog-use",
+    "src/sema/actions.cppm:1807:20 catalog-use",
+    "src/sema/actions.cppm:1807:41 catalog-use",
+    "src/sema/actions.cppm:1807:63 catalog-use",
+    "src/sema/actions.cppm:1807:85 catalog-use",
+    "src/sema/actions.cppm:1808:20 catalog-use",
+    "src/sema/actions.cppm:1808:54 catalog-use",
+    "src/sema/actions.cppm:1808:76 catalog-use",
+    "src/sema/actions.cppm:1808:99 catalog-use",
+    "src/sema/actions.cppm:1809:20 catalog-use",
+]
+reason = "The immediate-initialization predicate compares an existing diagnostic ID so a type-trait trial can classify a failed initialization without reporting the trial diagnostics."
+
 [[route]]
 name = "policy.effect_budget.excess"
 anchors = ["src/pipeline/policies.cppm:2022:14 policy-finding"]
@@ -3384,6 +3452,101 @@ commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
 regression = "tests/unit/pipeline/policies_package.py"
 assertion = '''assert broken.returncode in guard_traps, broken'''
 surfaces = ["terminal"]
+
+[[route]]
+name = "sema.template.function_deduction.ordinary_conflict"
+anchors = ["src/sema/actions.cppm:8036:41 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''('mix', "int free_call()''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.template.function_deduction.member_conflict"
+anchors = ["src/sema/actions_calls.cpp:787:38 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''('send', "int member_call(''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.template.function_deduction.explicit_object_argument_conflict"
+anchors = ["src/sema/actions_calls.cpp:653:38 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''('send_from', "int explicit_object(''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.template.function_deduction.member_argument_shape"
+anchors = ["src/sema/actions_calls.cpp:787:38 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''check_deduction('via_pointer', pointer_call,''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.template.function_deduction.explicit_object_receiver_conflict"
+anchors = ["src/sema/actions_calls.cpp:653:38 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''check_deduction('same', receiver_call,''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
 name = "sema.template.member_constraint_bindings"

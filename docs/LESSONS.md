@@ -2283,6 +2283,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     semantic ranges, and preserve the initializer and guide locations when the source moves.
   - Report crossed conversion rankings as ambiguous deduction. Learned on #2632.
 
+- **The explicit object participates in deduction before the arguments written in the call.**
+  Count the written arguments after the object, and say when deduction failed on the object itself.
+  Use a second viable overload to check that trial failures stay silent. Learned on #2982.
+
 ## Evidence and tests
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
@@ -3347,6 +3351,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Resolve the output mode before reporting launcher settings (#2526).** Carry option and
   environment diagnostics through mode selection so an invocation can report the effective setting
   and keep every stderr record parseable in JSON mode.
+- **Speculative semantic checks can contain catalog references in decision lists.** Trace the
+  diagnostic through the trial before treating the reference as a producer. A predicate that
+  only returns a language-failure classification has its own audit entry. Keep the original
+  emitters and any later user-facing report in the coverage inventory.
+  - Learned on #3029.
+
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 - **An unreadable input still has an origin.** Keep the operand as written in the per-input build
@@ -3562,6 +3572,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: include the generator and shipped headers in the census, and compare generated reports
     with direct lowering reports on the same malformed input.
   - Learned on #2547.
+
+- **Pin the committed ledger when verifying a diagnostic release.** A worktree can contain proof
+  for a report that another revision cannot yet verify.
+  - Do: use `tools/diagnostics/audit --committed-ledger --main <revision>` with the inventory
+    scanner at the selected revision. Use the worktree ledger while developing new evidence.
+  - Learned on #2961.
 
 - **An inventory hit is only a starting point for regression coverage.** Reporting paths that
   share a catalog identifier can differ in cause, source mapping, or presentation. A regression
@@ -4098,3 +4114,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   distinct from the initializer and verify both static ownership and the completed sequential
   value. The OpenMP induction-specific rule applies even when the first condition is false.
   - Learned on #2812.
+
+- **Atomic extrema checks need signed values and both comparison orientations.** Use disjoint
+  candidate data and a join before checking the result. Include an update whose condition
+  fails and separate that unchanged value from successful compare-and-exchange cases.
+  - Learned on #2817.
+
+- **OpenMP can specify a stronger order on failure than on success.** Test acquire success
+  with sequentially consistent failure. Add a separate publication witness whose acquire
+  ordering comes from a failed comparison.
+  - Learned on #2823.
