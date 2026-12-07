@@ -10,6 +10,10 @@ Trace error origins include compiler errors and warnings that the current invoca
 errors. Both use the source range recorded by the compiler. Each request applies its own
 warning options to the cached diagnostics.
 
+For a language rule, put the working draft clause name in the diagnostic's `clause` field.
+For a YCXX-specific rule, set `documentation_url` to the relevant guide section. The terminal
+and trace render the reference, and LSP carries it in the diagnostic's code description.
+
 ## Coverage
 
 Run `ctest --test-dir build -R 'daemon\.(diagnostics|member_diagnostics|trace|trace_tui)$'` to check
@@ -50,7 +54,11 @@ in the inventory.
 Run `tools/diagnostics/audit` to see unclassified baseline anchors and reporting paths that need
 verification. `--list-unclassified` includes the exact anchor keys. Use `--require-complete` to
 check that all anchors have a classification and all recorded paths have verification on `main`.
-The default verification revision is `origin/main`. `--main` selects an exact checkout or commit.
+The default verification revision is `origin/main`. `--main` selects a branch or commit and the
+audit resolves it to a commit ID. Use `tools/diagnostics/audit --committed-ledger --main <revision>`
+to read the ledger at that commit. For exact release counts, run the audit with the inventory
+scanner at the same revision. The default ledger comes from the worktree so changes can be checked
+as they are written. Use `--ledger <file>` to supply another draft.
 
 In `tools/diagnostics/coverage.toml`, group anchors under a stable name for each distinct path.
 An anchor can lead to several paths when its branch or presentation depends on context. Anchor
@@ -62,6 +70,9 @@ checks that every assertion exists at both the proof commit and the target revis
 under `route.inapplicable` when a surface cannot present that report. Classify an anchor with no
 user-facing path as `inapplicable` with a reason, such as a diagnostic catalog reference that
 only filters an already reported error.
+Code and clause lookup, retained diagnostics, and reconstruction of cached text can also refer to
+an existing diagnostic. Keep the source that emitted it and any distinct presentation routes in
+the coverage ledger.
 
 Review how each producer reaches the shared diagnostic and where it can be observed. Check the
 cause and the available source or invocation context. Record conditional notes, help, and edits

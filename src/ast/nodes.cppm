@@ -236,7 +236,7 @@ struct BuiltinCall {
 };
 
 // Native atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
-enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence, floating_update };
+enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence, floating_update, integer_conditional_update };
 struct AtomicCall {
   ExprInfo info;
   AtomicOp op;
@@ -537,15 +537,31 @@ struct For {
   Child body;
 };
 
+enum class OpenMpLastprivateIndex : u8 { none, nonempty, including_empty };
+enum class OpenMpLogicalReduction : u8 { none, normalize_empty, preserve_empty };
+
+struct OpenMpLoopBounds {
+  Child initial;
+  Child bound;
+};
+
+struct OpenMpCollapsedLoop {
+  Child outer;
+  Child inner;
+};
+
 // The checked loop bounds, private local indices, and optional static chunk.
 struct OpenMpLoop {
   static constexpr u32 no_reduction = ~0u;
-  Child bound;
+  Child bounds;
   u32 induction;
   u32 reduction;
   u32 chunk;  // Zero selects the contiguous static partition.
-  u32 initial;
+  std::int32_t reduction_identity;
   bool inclusive;
+  OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
+  OpenMpLogicalReduction logical_reduction = OpenMpLogicalReduction::none;
+  u16 unroll_factor = 1;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
@@ -567,9 +583,25 @@ struct OpenMpWorkshare {
   EntityId completion = EntityId::none;
 };
 
+struct OpenMpUnroll {
+  Child loop;
+  Child body;
+  bool full;
+  u32 full_count;
+};
+
 struct OpenMpSingle {
   Child body;
   EntityId rank;
+  EntityId barrier = EntityId::none;
+};
+
+struct OpenMpSections {
+  ChildList sequences;
+  SeqId<u32> private_locals;
+  SeqId<u32> firstprivate_locals;
+  EntityId rank;
+  EntityId threads;
   EntityId barrier = EntityId::none;
 };
 
@@ -591,12 +623,58 @@ struct OpenMpParallel {
   Child body;
   SeqId<u32> shared;
   SeqId<u32> private_locals;
+  SeqId<u32> firstprivate_locals;
   EntityId worker;
   u32 threads;  // Zero uses the runtime's default request.
 };
 
 struct OpenMpBarrier {
   EntityId runtime;
+};
+
+struct OpenMpDependence {
+  u32 local;
+  bool writes;
+  constexpr bool operator==(const OpenMpDependence&) const = default;
+};
+
+struct OpenMpTask {
+  Child body;
+  SeqId<u32> shared;
+  SeqId<u32> private_locals;
+  SeqId<u32> firstprivate_locals;
+  SeqId<OpenMpDependence> dependences;
+  EntityId worker;
+  EntityId submit;
+};
+
+struct OpenMpTaskFinalBody {
+  Child body;
+  Child condition;
+  bool immediate;
+};
+
+struct OpenMpTaskwait {
+  EntityId runtime;
+  SeqId<OpenMpDependence> dependences;
+};
+
+struct OpenMpTaskyield {
+  EntityId runtime;
+};
+
+struct OpenMpTaskloopBody {
+  Child loop;
+  Child body;
+  SeqId<u32> lastprivate_locals;
+  EntityId threads;
+  u32 requested_tasks;
+};
+
+struct OpenMpTaskgroup {
+  Child body;
+  EntityId enter;
+  EntityId leave;
 };
 
 // The outlined definition reuses the enclosing part's local indices and source offsets.
@@ -901,8 +979,10 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpWorkshare, OpenMpSingle,
-                          OpenMpCritical, OpenMpMasked>;
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait, OpenMpTaskgroup,
+                          OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
+                          OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
+                          OpenMpSections, OpenMpTaskloopBody, OpenMpCollapsedLoop>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

@@ -1,5 +1,7 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
+    "src/pipeline/policies.cppm:2143:25 policy-finding",
+    "src/pipeline/policies.cppm:2148:25 policy-finding",
     "src/lex/diag.cppm:79:3 LexDiag-error",
     "src/pp/unit.cppm:2131:25 catalog-use",
     "src/lex/diag.cppm:124:3 LexDiag-warning",
@@ -19,6 +21,8 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:45:5 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:49:5 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime",
     "src/project_build/publication.cppm:434:42 error-result",
     "src/pipeline/executable.cppm:130:3 trace-error-callback",
@@ -33,6 +37,10 @@ reviewed = [
     "src/sema/diag.cppm:109:3 Diag-error",
     "src/pipeline/front.cppm:170:3 trace-error-callback",
     "src/pipeline/front.cppm:171:3 trace-error-callback",
+    "src/parse/parser.cppm:8211:59 catalog-use",
+    "src/sema/diag.cppm:220:3 Diag-error",
+    "src/parse/parser.cppm:8212:28 catalog-use",
+    "src/sema/diag.cppm:221:3 Diag-error",
 ]
 
 [[route]]
@@ -250,6 +258,60 @@ surfaces = ["json", "interactive"]
 [[inapplicable]]
 anchors = ["src/pp/unit.cppm:2146:25 catalog-use"]
 reason = "Every successful resolve checks Files::exists, which calls and caches the same Files::content lookup. The synchronous include operation cannot invalidate that generation between resolution and reading the same file ID."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/diag.cppm:583:10 catalog-use",
+    "src/sema/diag.cppm:584:10 catalog-use",
+    "src/sema/diag.cppm:585:10 catalog-use",
+    "src/sema/diag.cppm:586:10 catalog-use",
+    "src/sema/diag.cppm:587:10 catalog-use",
+    "src/sema/diag.cppm:588:10 catalog-use",
+    "src/sema/diag.cppm:589:10 catalog-use",
+]
+reason = "The catalog lookup supplies a code or working-draft clause to a diagnostic the semantic producer already recorded."
+
+[[inapplicable]]
+anchors = [
+    "src/lex/diag.cppm:52:3 LexDiag-error",
+    "src/lex/diag.cppm:74:3 LexDiag-error",
+    "src/sema/diag.cppm:268:3 Diag-error",
+    "src/sema/diag.cppm:350:3 Diag-error",
+]
+reason = "These pinned catalog entries have no emitting reference. The floating-point divide-by-zero flag and the destructor analysis flag use separate declarations."
+
+[[inapplicable]]
+anchors = [
+    "src/pipeline/front.cppm:3157:23 catalog-use",
+    "src/pipeline/front.cppm:3161:30 catalog-use",
+    "src/pipeline/front.cppm:3161:74 catalog-use",
+]
+reason = "The frontend consumes existing lexer diagnostic records and attaches codes, clauses, and help as it places each report."
+
+[[inapplicable]]
+anchors = [
+    "src/pipeline/groups.cpp:378:50 catalog-use",
+]
+reason = "The semantic renderer reads an existing instantiation-depth ID to carry a limit marker into the grouped report."
+
+[[inapplicable]]
+anchors = [
+    "src/pp/pp.cppm:535:69 catalog-use",
+    "src/pp/pp.cppm:536:42 catalog-use",
+]
+reason = "The preprocessor renderer tests an existing macro-arity ID to look up its cached text."
+
+[[inapplicable]]
+anchors = [
+    "src/parse/parse.cppm:10253:69 catalog-use",
+]
+reason = "Template argument replay compares an existing diagnostic ID when deciding whether to retain it after substitution."
+
+[[inapplicable]]
+anchors = [
+    "src/parse/parser.cppm:5188:44 catalog-use",
+]
+reason = "Requirement analysis recognizes an existing invalid-operands diagnostic so it can label the specific operator on the related note."
 
 [[route]]
 name = "pp.directive.preprocess_only.error"
@@ -686,14 +748,14 @@ anchors = ["src/pipeline/front.cppm:170:3 trace-error-callback", "src/pipeline/f
 inapplicable = { lsp = "The editor consumes the placed diagnostic records without invoking the trace renderer." }
 
 [[route.verification]]
-commit = "b59eae6fe6a31ed02594ef47bdb219a7e5e2755f"
+commit = "e07318976e8efd95e509a797b3f1a51745a728d5"
 regression = "tests/daemon/frontend_trace_callbacks.py"
 assertions = [
     '''        check_frontend_callbacks(env)''',
-    '''(env.cold, 'TuFront', 'executed', '● executed'),''',
+    '''check_failed_trace(env, flags, 'TuFront', colors)''',
     '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored''',
     '''assert (origin['kind'], origin['outcome'], origin['errors']) == (kind, outcome, plain), origin''',
-    '''assert [line.lstrip() for line in lines[index + 1:index + 1 + len(expected_lines)]] == expected_lines, lines''',
+    '''assert [line.removeprefix(indentation) for line in details] == expected_lines, lines''',
     '''assert trace.read_until(shows_report, timeout=15), plain_lines(trace.last_frame())''',
 ]
 surfaces = ["terminal", "json", "interactive"]
@@ -704,7 +766,7 @@ anchors = ["src/pipeline/session.cppm:88:3 trace-error-callback", "src/pipeline/
 inapplicable = { lsp = "The editor consumes the placed diagnostic records without invoking the trace renderer." }
 
 [[route.verification]]
-commit = "b59eae6fe6a31ed02594ef47bdb219a7e5e2755f"
+commit = "e07318976e8efd95e509a797b3f1a51745a728d5"
 regression = "tests/daemon/frontend_trace_callbacks.py"
 assertions = [
     '''        check_frontend_callbacks(env)''',
@@ -712,7 +774,7 @@ assertions = [
     '''(env.daemon, 'Build', 'reused', '○ reused'),''',
     '''assert (origin['kind'], origin['outcome'], origin['errors']) == (kind, outcome, plain), origin''',
     '''assert summary == {'exit_status': 1, 'diagnostics': plain}, summary''',
-    '''assert [line.lstrip() for line in lines[index + 1:index + 1 + len(expected_lines)]] == expected_lines, lines''',
+    '''assert [line.removeprefix(indentation) for line in details] == expected_lines, lines''',
     '''assert trace.read_until(shows_report, timeout=15), plain_lines(trace.last_frame())''',
 ]
 surfaces = ["terminal", "json", "interactive"]
@@ -722,10 +784,78 @@ name = "trace.build.backend_errors"
 anchors = ["src/pipeline/session.cppm:88:3 trace-error-callback", "src/pipeline/session.cppm:89:3 trace-error-callback"]
 inapplicable = { lsp = "The editor does not run the compiler backend." }
 
+[[route.verification]]
+commit = "e07318976e8efd95e509a797b3f1a51745a728d5"
+regression = "tests/daemon/backend_link_trace_callbacks.py"
+assertions = [
+    '''        check_backend_callback(env)''',
+    '''check_failed_trace(env, flags, 'Lower', (('1;31', cause), ('1;32', help_line)))''',
+    '''assert 'abi.cpp:1:1: error:' in report and f'  1 | {signature} {{' in report, report''',
+    '''assert '    | ^~~~~~~~~~~~~~~~~~~~~~~~~~~' in report, report''',
+    '''assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "e07318976e8efd95e509a797b3f1a51745a728d5"
+regression = "tests/daemon/frontend_trace_callbacks.py"
+assertions = [
+    '''(env.daemon, 'Build', 'reused', '○ reused'),''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == (kind, outcome, plain), origin''',
+    '''assert [line.removeprefix(indentation) for line in details] == expected_lines, lines''',
+    '''assert trace.read_until(shows_report, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
 [[route]]
 name = "trace.build.link_errors"
 anchors = ["src/pipeline/session.cppm:88:3 trace-error-callback", "src/pipeline/session.cppm:89:3 trace-error-callback"]
 inapplicable = { lsp = "The editor does not link a binary." }
+
+[[route.verification]]
+commit = "031036ed1af344321067db0c0d46fe371cd926bd"
+regression = "tests/daemon/backend_link_trace_callbacks.py"
+assertions = [
+    '''        check_link_callback(env)''',
+    '''flags = ['--target=arm64-apple-darwin', '-dynamiclib', '-nostdlib', '-fPIC',''',
+    '''duplicate = "duplicate symbol 'publish(int)' (linker name __Z7publishi) in first.o and second.o"''',
+    '''check_failed_trace(env, flags, 'Link', (('1;31', duplicate),))''',
+    '''assert duplicate in report, report''',
+    '''assert repaired == (0, b'', b''), repaired''',
+    '''assert (scope / 'libduplicate.dylib').is_file()''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "e07318976e8efd95e509a797b3f1a51745a728d5"
+regression = "tests/daemon/frontend_trace_callbacks.py"
+assertions = [
+    '''(env.daemon, 'Build', 'reused', '○ reused'),''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == (kind, outcome, plain), origin''',
+    '''assert [line.removeprefix(indentation) for line in details] == expected_lines, lines''',
+    '''assert trace.read_until(shows_report, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.host_witness.native_build_diagnostics"
+anchors = ["src/pipeline/session.cppm:89:3 trace-error-callback"]
+inapplicable = { lsp = "The project planner builds host executables for rule witnesses outside the C++ editor request." }
+
+[[route]]
+name = "project.rule_planning.host_native_build_diagnostics"
+anchors = ["src/pipeline/session.cppm:89:3 trace-error-callback"]
+inapplicable = { lsp = "Rule planning evaluates host executables outside the C++ editor request." }
+
+[[route]]
+name = "project.host_executable.native_build_diagnostics"
+anchors = ["src/pipeline/session.cppm:89:3 trace-error-callback"]
+inapplicable = { lsp = "Project host executables are built outside the C++ editor diagnostic request." }
+
+[[route]]
+name = "project.target.native_build_diagnostics"
+anchors = ["src/pipeline/session.cppm:89:3 trace-error-callback"]
+inapplicable = { lsp = "Project target builds are separate from the editor's source-only request." }
 
 [[route]]
 name = "trace.project.native_link_failure.cached_workspace"
@@ -804,6 +934,75 @@ assertions = [
     '''assert not repaired['diagnostics'] and output.read_bytes() == published, repaired''',
 ]
 surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.plan.invalid_path.authored_source"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not plan the workspace sources list." }
+
+[[route.verification]]
+commit = "75f4f670c8a3a1a0dd33fc1e2fcc63c4ec02adc9"
+regression = "tests/daemon/project_source_path.py"
+assertions = [
+    '''            check_authored(ycxx, scope, env)''',
+    '''assert (plan['kind'], plan['outcome'], plan['errors']) == ('ProjectPlan', 'failed', report), plan''',
+    '''assert plan['span'] == dict(file='build.ycxx', line=line, column=column,''',
+    '''check_terminal_and_trace(ycxx, scope, env, report,''',
+    '''json.loads(shown.stderr) == {'error': report}''',
+    '''assert str(scope / 'build.ycxx') in watched and executable.read_bytes() == published, watched''',
+    '''assert not summary['diagnostics'] and executable.read_bytes() == published, summary''',
+    '''manifest(PARENT).replace('\n', '\r')''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.plan.invalid_path.generated_source"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not run a workspace rule to generate sources." }
+
+[[route.verification]]
+commit = "75f4f670c8a3a1a0dd33fc1e2fcc63c4ec02adc9"
+regression = "tests/daemon/project_source_path.py"
+assertions = [
+    '''            check_generated(ycxx, scope, env, compiler)''',
+    '''the rule emitted the invalid source path here''',
+    '''check_report(summary, events, report, 2, 1, len(invocation) + 1)''',
+    '''assert ('app' in action_keys(events, 'RuleWorker')) == executes, events''',
+    '''('31', headline), ('31', caret), ('36', note), ('36', generated_caret), ('32', help_line),''',
+    ''''the rule copies the authored sources list'''',
+    ''''repair the path emitted by the rule'''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.plan.invalid_path.workspace_package_reference"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not resolve workspace rule package references." }
+
+[[route]]
+name = "project.plan.invalid_path.rule_read"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not plan a workspace rule read set." }
+
+[[route]]
+name = "project.plan.invalid_path.toolchain_probe_input"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not plan a toolchain probe." }
+
+[[route]]
+name = "project.plan.invalid_path.staged_rule_or_generator_input"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not stage files for rule or generator actions." }
+
+[[route]]
+name = "project.plan.invalid_path.include_directory"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not resolve include directories from the project manifest." }
+
+[[route]]
+name = "project.plan.invalid_path.workspace_package_target"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not locate and build a workspace rule package target." }
 
 [[route]]
 name = "project.plan.generated_library_cycle"
@@ -1289,6 +1488,21 @@ name = "driver.interactive_required_daemon.failure"
 anchors = ["src/client/client.cppm:538:11 queued-client-note"]
 inapplicable = { lsp = "The branch is part of the interactive browser's daemon requests.", json = "The JSON trace has a separate daemon failure route." }
 
+[[route.verification]]
+commit = "2f3e83c6fe99f41904a9cd51b4af9ba3759f3117"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    '''    required_daemon_failure_pane(ycxx)''',
+    '''assert world.cxx(required, scope, invalid) == (2, b'', expected)''',
+    '''assert status == 2 and re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == expected, styled''',
+    '''if 'DaemonConnection' not in [row.strip() for row in plain_lines(pane)]:''',
+    '''for color, text in ((31, cause), (36, note), (32, help_text)):''',
+    '''assert browser.read_until(selected_failure, timeout=15), plain_lines(browser.last_frame())''',
+    '''assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 2 and cooked, (status, cooked)''',
+    '''assert separator and tail.count(styled.replace(b'\n', b'\r\n')) == 1, tail''',
+]
+surfaces = ["terminal", "interactive"]
+
 [[route]]
 name = "project.action.output_read.failure"
 anchors = ["src/project_build/action/action.cppm:356:61 direct-error-buffer", "src/project_build/action/action.cppm:357:7 direct-error-buffer"]
@@ -1496,6 +1710,72 @@ assertions = [
     '''assert not action_keys(events, 'ExternalAction') and journal_bytes(journal) == recorded, events''',
 ]
 surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.workspace_directory.rule_package_entry_type"
+anchors = ["src/project_build/publication.cppm:467:14 error-result"]
+inapplicable = { lsp = "The C++ editor request does not execute project rule packages." }
+
+[[route.verification]]
+commit = "9fa70b35c3add9cf36a96a458b690f84794a644e"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_blocked_build_directory(ycxx)''',
+    '''headline = f'ycxx: error: build directory "{directory}" is occupied by a regular file'''',
+    '''assert plain.stderr.count('build directory') == 1 and 'RulePackage' not in plain.stderr, plain''',
+    '''assert (origin['kind'], origin['key'], origin['outcome']) == ('BuildDirectory', 'app', 'failed'), origin''',
+    '''assert summary['diagnostics'] == [report] and summary['actions_executed'] == 0, summary''',
+    '''            check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line)''',
+    '''assert trace.read_until(setup_has_failed, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert trace.read_until(selected_setup, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert directory.readlink() == original and original.read_bytes() == data''',
+    '''assert not repaired['diagnostics'] and original.read_bytes() == data, repaired''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.workspace_directory.capability_package_entry_type"
+anchors = ["src/project_build/publication.cppm:467:14 error-result"]
+inapplicable = { lsp = "The C++ editor request does not execute project rule packages." }
+
+[[route.verification]]
+commit = "9fa70b35c3add9cf36a96a458b690f84794a644e"
+regression = "tests/daemon/project_capability_header.py"
+assertions = [
+    '''    check_blocked_capability_package(ycxx, scope, env, wrapper, log, executable)''',
+    '''wrapper.write_bytes(compiler + b'\n# change the capability compiler fingerprint\n')''',
+    '''assert origin['kind'] == 'BuildDirectory' and origin['outcome'] == 'failed', origin''',
+    '''assert summary['diagnostics'] == [origin['errors']] and summary['actions_executed'] == 0, summary''',
+    '''        check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line)''',
+    '''assert log.read_bytes() == journal and executable.read_bytes() == program''',
+    '''assert jobs.read_bytes() == marker''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.workspace_directory.rule_package_permission_denied"
+anchors = ["src/project_build/publication.cppm:467:14 error-result"]
+inapplicable = { lsp = "The C++ editor request does not execute project rule packages." }
+
+[[route.verification]]
+commit = "9fa70b35c3add9cf36a96a458b690f84794a644e"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_blocked_build_directory(ycxx)''',
+    '''directory.chmod(0o500)''',
+    '''read_only, events = traced_build(ycxx, scope, env, 'workspace prohibits creating jobs', succeeds=False)''',
+    '''assert 'check the permissions on this path and its parent directory' in repair, permission_report''',
+    '''assert origin['kind'] == 'BuildDirectory' and origin['errors'] == permission_report, origin''',
+    '''                    check_workspace_directory_trace(ycxx, scope, env, headline, related, repair)''',
+    '''assert trace.read_until(setup_has_failed, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert trace.read_until(selected_setup, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.workspace_directory.rule_package_other_filesystem_errors"
+anchors = ["src/project_build/publication.cppm:467:14 error-result"]
+inapplicable = { lsp = "The C++ editor request does not execute project rule packages." }
 
 [[route]]
 name = "project.rule_witness.timeout"
@@ -1825,6 +2105,74 @@ anchors = [
     "src/sema/actions_expr.cpp:1893:38 catalog-use",
 ]
 reason = "Operator resolution reads previously produced failures when determining whether a nonmember candidate competed with a member or the built-in fallback."
+
+[[inapplicable]]
+anchors = [
+    "src/parse/parse.cppm:8750:9 catalog-use",
+    "src/parse/parse.cppm:8750:38 catalog-use",
+    "src/parse/parse.cppm:8750:67 catalog-use",
+    "src/parse/parse.cppm:8750:94 catalog-use",
+    "src/parse/parse.cppm:8751:9 catalog-use",
+    "src/parse/parse.cppm:8751:31 catalog-use",
+    "src/parse/parse.cppm:8751:55 catalog-use",
+    "src/parse/parse.cppm:8751:77 catalog-use",
+    "src/parse/parse.cppm:8752:9 catalog-use",
+    "src/parse/parse.cppm:8752:34 catalog-use",
+    "src/parse/parse.cppm:8752:61 catalog-use",
+    "src/parse/parse.cppm:8752:86 catalog-use",
+    "src/parse/parse.cppm:8753:9 catalog-use",
+    "src/parse/parse.cppm:8753:38 catalog-use",
+    "src/parse/parse.cppm:8753:60 catalog-use",
+    "src/parse/parse.cppm:8753:81 catalog-use",
+    "src/parse/parse.cppm:8754:9 catalog-use",
+    "src/parse/parse.cppm:8754:41 catalog-use",
+    "src/parse/parse.cppm:8754:67 catalog-use",
+]
+reason = "Defaulted special-member analysis classifies diagnostics already collected for an attempted subobject operation to determine whether to treat it as deleted or unsupported."
+
+[[inapplicable]]
+anchors = [
+    "src/parse/special_member_facts.cpp:75:15 catalog-use",
+    "src/parse/special_member_facts.cpp:75:50 catalog-use",
+    "src/parse/special_member_facts.cpp:75:85 catalog-use",
+    "src/parse/special_member_facts.cpp:76:15 catalog-use",
+    "src/parse/special_member_facts.cpp:76:47 catalog-use",
+    "src/parse/special_member_facts.cpp:76:75 catalog-use",
+    "src/parse/special_member_facts.cpp:77:15 catalog-use",
+    "src/parse/special_member_facts.cpp:77:43 catalog-use",
+    "src/parse/special_member_facts.cpp:77:73 catalog-use",
+    "src/parse/special_member_facts.cpp:78:15 catalog-use",
+    "src/parse/special_member_facts.cpp:78:48 catalog-use",
+    "src/parse/special_member_facts.cpp:78:79 catalog-use",
+    "src/parse/special_member_facts.cpp:79:15 catalog-use",
+    "src/parse/special_member_facts.cpp:79:50 catalog-use",
+    "src/parse/special_member_facts.cpp:79:78 catalog-use",
+]
+reason = "Implicit special-member analysis uses diagnostics from a trial construction or assignment to decide whether the selected subobject operation is ineligible or unknown."
+
+[[inapplicable]]
+anchors = [
+    "src/sema/actions.cppm:1804:20 catalog-use",
+    "src/sema/actions.cppm:1804:49 catalog-use",
+    "src/sema/actions.cppm:1804:75 catalog-use",
+    "src/sema/actions.cppm:1805:20 catalog-use",
+    "src/sema/actions.cppm:1805:49 catalog-use",
+    "src/sema/actions.cppm:1805:76 catalog-use",
+    "src/sema/actions.cppm:1806:20 catalog-use",
+    "src/sema/actions.cppm:1806:42 catalog-use",
+    "src/sema/actions.cppm:1806:66 catalog-use",
+    "src/sema/actions.cppm:1806:91 catalog-use",
+    "src/sema/actions.cppm:1807:20 catalog-use",
+    "src/sema/actions.cppm:1807:41 catalog-use",
+    "src/sema/actions.cppm:1807:63 catalog-use",
+    "src/sema/actions.cppm:1807:85 catalog-use",
+    "src/sema/actions.cppm:1808:20 catalog-use",
+    "src/sema/actions.cppm:1808:54 catalog-use",
+    "src/sema/actions.cppm:1808:76 catalog-use",
+    "src/sema/actions.cppm:1808:99 catalog-use",
+    "src/sema/actions.cppm:1809:20 catalog-use",
+]
+reason = "The immediate-initialization predicate compares an existing diagnostic ID so a type-trait trial can classify a failed initialization without reporting the trial diagnostics."
 
 [[route]]
 name = "policy.effect_budget.excess"
@@ -2237,6 +2585,37 @@ anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project
 inapplicable = { lsp = "This watch request observes the project build definition outside the C++ editor protocol." }
 
 [[route.verification]]
+commit = "97bf3f6d3166c60b79045acd67596b7ba2dfc22f"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''    check_imported_manifest_watch(ycxx, scope, env, f'{PACKAGE}/build.ycxx', duplicate_package.decode(), 8,''',
+    '''f"while planning rule package '{PACKAGE}/rules' required by rule 'app'"''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "eb5886171e58b51d6e3271b0b9338bde21bae1cf"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''assert all(piece in terminal.out for piece in colored), terminal.out''',
+    '''assert headline in output and earlier_note in output and context in output, output''',
+    "assert has_excerpt(styled_rows, duplicate_line, '31'), output",
+    "assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output",
+    "return any(before == source_row and marker == caret_row and caret_color.search(styled)",
+    '''assert browser.read_until(watch_ready, timeout=15)''',
+    '''while not any(row.endswith(manifest) for row in detail_rows(browser.out)):''',
+    '''browser.send(b']')''',
+    '''page[0] > window[0]''',
+    "and has_excerpt(pane, duplicate_line, '31', ' ')",
+    "and has_excerpt(pane, duplicate_line - 1, '36', ' ')",
+    '''and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and any(repair in row and '\x1b[1;32m' in row for row in pane)''',
+    '''assert browser.read_until(request_report, timeout=15), plain_lines(browser.last_frame())''',
+    '''assert browser.read_until(lambda out: request_succeeded(out, 'build 3,'), timeout=15)''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
 commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''assert summary['diagnostics'] == [refreshed], (summary, events)'''
@@ -2246,6 +2625,37 @@ surfaces = ["json"]
 name = "project.manifest.capability_package.watch.duplicate_field"
 anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
 inapplicable = { lsp = "This watch request observes the package that provides project build probes." }
+
+[[route.verification]]
+commit = "97bf3f6d3166c60b79045acd67596b7ba2dfc22f"
+regression = "tests/daemon/project_capability_header.py"
+assertions = [
+    '''    check_imported_manifest_watch(ycxx, scope, env, PACKAGE_MANIFEST, malformed_package, 10,''',
+    '''f"while planning rule package '{PACKAGE}' required by rule 'profile'"''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "eb5886171e58b51d6e3271b0b9338bde21bae1cf"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''assert all(piece in terminal.out for piece in colored), terminal.out''',
+    '''assert headline in output and earlier_note in output and context in output, output''',
+    "assert has_excerpt(styled_rows, duplicate_line, '31'), output",
+    "assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output",
+    "return any(before == source_row and marker == caret_row and caret_color.search(styled)",
+    '''assert browser.read_until(watch_ready, timeout=15)''',
+    '''while not any(row.endswith(manifest) for row in detail_rows(browser.out)):''',
+    '''browser.send(b']')''',
+    '''page[0] > window[0]''',
+    "and has_excerpt(pane, duplicate_line, '31', ' ')",
+    "and has_excerpt(pane, duplicate_line - 1, '36', ' ')",
+    '''and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and any(repair in row and '\x1b[1;32m' in row for row in pane)''',
+    '''assert browser.read_until(request_report, timeout=15), plain_lines(browser.last_frame())''',
+    '''assert browser.read_until(lambda out: request_succeeded(out, 'build 3,'), timeout=15)''',
+]
+surfaces = ["terminal", "interactive"]
 
 [[route.verification]]
 commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
@@ -2336,6 +2746,140 @@ anchors = ["src/daemon/watch_linux.cppm:42:15 worker-startup"]
 name = "project.action.deadline_monitor_startup"
 anchors = ["src/project_build/project.cppm:1969:5 worker-startup"]
 inapplicable = { lsp = "The monitor enforces deadlines for a project action; the C++ editor does not run this action." }
+
+[[route]]
+name = "policy.effect_call.missing_contract"
+anchors = ["src/pipeline/policies.cppm:2143:25 policy-finding"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''assert f'{unit.name}:7:10: error: {missing}' in report''', '''            policy_effect_call_contracts(env)''']
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''assert f'{unit.name}:7:10: error: {missing}' in report''', '''assert origin['kind'] == 'Build' and origin['outcome'] == outcome and origin['errors'] == report''', '''assert final['diagnostics'] == report''']
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''(unverified, missing, (6, 'external(42)'))''', '''assert diagnostic['codeDescription']['href'] == POLICY_EFFECT_CALL_GUIDE''', '''assert diagnostic['range'] == {'start': {'line': line, 'character': 9}''', '''assert published(3) == []''', '''            policy_effect_call_contracts(env)''']
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/trace_tui.py"
+assertions = ['''('7 |   return external(42);', '|          ^~~~~~~~~~~~')''', '''and all(any(lines[i] == excerpt and lines[i + 1] == marker''', '''the selected effect report shows both calls and their contracts in color''']
+surfaces = ["interactive"]
+
+
+[[route]]
+name = "policy.effect_call.disallowed_effect"
+anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''effect-service.hpp:5:3: note: the called function's contract permits 'Send'''', '''            policy_effect_call_contracts(env)''']
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''effect-service.hpp:5:3: note: the called function's contract permits 'Send'''', '''assert origin['kind'] == 'Build' and origin['outcome'] == outcome and origin['errors'] == report''', '''assert final['diagnostics'] == report''']
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''(disallowed, forbidden, (3, 'publish(42)'))''', '''assert diagnostic['codeDescription']['href'] == POLICY_EFFECT_CALL_GUIDE''', '''assert diagnostic['range'] == {'start': {'line': line, 'character': 9}''', '''assert published(3) == []''', '''            policy_effect_call_contracts(env)''']
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/trace_tui.py"
+assertions = ['''('4 |   return publish(42);', '|          ^~~~~~~~~~~')''', '''and all(any(lines[i] == excerpt and lines[i + 1] == marker''', '''the selected effect report shows both calls and their contracts in color''']
+surfaces = ["interactive"]
+
+
+[[route]]
+name = "policy.effect_call.default_without_contract"
+anchors = ["src/pipeline/policies.cppm:2143:25 policy-finding"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertions = ['''error="cannot verify the effects of 'read' because it has no effect contract"''', '''assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in unknown_default''', '''assert "this call evaluates a default argument that calls 'read'" in unknown_default''']
+surfaces = ["terminal"]
+
+
+[[route]]
+name = "policy.effect_call.default_with_disallowed_effect"
+anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertions = ['''default_report = syntax(default_call, error="'read' may use effect 'file::Read'")''', '''assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in default_report''', '''assert "this call evaluates a default argument that calls 'read'" in default_report''', '''syntax(explicit_call)''']
+surfaces = ["terminal"]
+
+
+[[route]]
+name = "policy.effect_call.separate_contract_units"
+anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
+inapplicable = { lsp = "Editor diagnostics check one explicit translation unit at a time. This report relates contracts from distinct compiled inputs." }
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertions = ['''assert remote_report == syntax(*remote_sources, error=wrong_effect)''', '''assert f"{remote_caller}:2:3: note: this contract lists the effects"''', '''assert f"{remote_provider}:{3 + inserted_lines}:3: note: the called function's contract permits 'file::Read'"''']
+surfaces = ["terminal"]
+
+
+[[route]]
+name = "policy.effect_call.scoped_handler_without_contract"
+anchors = ["src/pipeline/policies.cppm:2143:25 policy-finding"]
+
+[[route.verification]]
+commit = "aa3f33ac5a14fa2fedfbcae21c4617add19b08a8"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_scoped_effect_handlers(env)''',
+    '''('handler-unverified.cpp',''',
+    '''assert f'{bound}\n  10 |     Scope selected({binding});\n     | {" " * 19}{binding_caret}\n' in report, report''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''assert status == 1 and re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == stderr, ansi''',
+    '''assert trace.read_until(shows_binding, timeout=15), plain_lines(trace.last_frame())''',
+    '''and any(binding_caret + '\x1b[0m' in row and '\x1b[1;36m' in row for row in pane)''',
+    '''[note] = [note for note in diagnostic['relatedInformation'] if note['message'] == binding_note]''',
+    ''''start': {'line': 9, 'character': 19}, 'end': {'line': 9, 'character': 19 + len(binding)},''',
+    '''assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_call.scoped_handler_with_disallowed_effect"
+anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
+
+[[route.verification]]
+commit = "aa3f33ac5a14fa2fedfbcae21c4617add19b08a8"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_scoped_effect_handlers(env)''',
+    '''('handler-forbidden.cpp',''',
+    '''assert f'{bound}\n  10 |     Scope selected({binding});\n     | {" " * 19}{binding_caret}\n' in report, report''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''assert status == 1 and re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == stderr, ansi''',
+    '''assert trace.read_until(shows_binding, timeout=15), plain_lines(trace.last_frame())''',
+    '''and any(binding_caret + '\x1b[0m' in row and '\x1b[1;36m' in row for row in pane)''',
+    '''[note] = [note for note in diagnostic['relatedInformation'] if note['message'] == binding_note]''',
+    ''''start': {'line': 9, 'character': 19}, 'end': {'line': 9, 'character': 19 + len(binding)},''',
+    '''assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
 name = "policy.effect_budget.missing_callee_limit"
@@ -2557,6 +3101,31 @@ surfaces = ["terminal", "json", "interactive"]
 name = "project.rule.generated.cached_parse_rejection"
 anchors = ["src/project_build/plan.cppm:623:5 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
+
+[[route.verification]]
+commit = "be9b034c5a3091d1dd1b2ef878e43c5337cc39db"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''    check_rejected_expansions(ycxx, scope, env, executable)''',
+    '''cached, events = traced_build(ycxx, scope, env, 'cached duplicate-output', succeeds=False)''',
+    '''assert not event_keys(events, 'RuleWorker'), events''',
+    '''report = cached['diagnostics'][0]''',
+    '''check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, related=related)''',
+    '''for line, note in ((3, 'the generated definition fails to parse here'),''',
+    '''(2, 'first assignment of this field')))''',
+    '''assert built.returncode == 1 and not built.stdout and built.stderr.startswith(report + 'Build failed · app ('), built''',
+    '''assert shows_related_excerpts(output.decode().splitlines()), output''',
+    '''return all(any(tuple(rows[index:index + 3]) == excerpt''',
+    '''and note_color.search(styled[index]) and caret_color.search(styled[index + 2])''',
+    '''caret_color = re.compile(r'\x1b\[1;36m[^\x1b]*\^~~~~~~\x1b\[0m')''',
+    '''return any('ProjectPlan(app) failed' in row for row in plain_lines(tree))''',
+    '''assert terminal.read_until(plan_has_failed, timeout=15), plain_lines(terminal.last_frame())''',
+    '''return ('ProjectPlan' in rows and''',
+    '''and shows_related_excerpts(pane, ' ')''',
+    '''for path in (scope / '.ycxx' / 'rules').glob('target-*.json')} == snapshots''',
+    "assert executable.read_bytes() == previous, 'preview replaced the last executable'",
+]
+surfaces = ["terminal", "interactive"]
 
 [[route.verification]]
 commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
@@ -3091,6 +3660,55 @@ assertions = [
 surfaces = ["terminal"]
 
 [[route]]
+name = "policy.package.variant.transfer.standalone_requirement"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/variant.hpp:45:5 policy-package-constraint", "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:49:5 policy-package-constraint"]
+inapplicable = { lsp = "GCC and Clang check the relocated package as independent C++ compiler invocations.", json = "This standalone compile invocation runs outside the YCXX engine.", interactive = "The separately invoked compiler presents its own diagnostics directly." }
+
+[[route.verification]]
+commit = "c4caa9821321f24ef449ef283b2d0d4a93c57fc7"
+regression = "tests/unit/pipeline/policies_variant_transfer.py"
+assertions = [
+    '''for destructor, transfer in ((0, 0), (0, 1), (1, 0), (1, 1)):''',
+    '''assert accepted.returncode == 0, accepted''',
+    '''for side in ("first", "second"):''',
+    '''assert result.returncode == 1 and result.stderr.count("error:") == 1, result''',
+    '''assert expected in result.stderr and unexpected not in result.stderr, result''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c4caa9821321f24ef449ef283b2d0d4a93c57fc7"
+regression = "tests/unit/pipeline/policies_package.py"
+assertions = [
+    '''for checks in (True, False):''',
+    '''check_variant_transfer([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.variant.transfer.native_requirement"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/variant.hpp:45:5 policy-package-constraint", "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:49:5 policy-package-constraint"]
+
+[[route.verification]]
+commit = "b8531d081ada56a608b0472522c00a99b3674cea"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''for side, operation, explanation in cases:''',
+    '''predicate = assertion.partition('static_assert(')[2].removesuffix(',')''',
+    '''b'\x1b[1;31m' + caret.encode() in styled''',
+    '''assert error['codeDescription']['href'].endswith('/dcl.pre'), error''',
+    ''''character': column + len(predicate)''',
+    '''for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):''',
+    '''assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert error['message'] == message and error['severity'] == 1, error''',
+    '''assert error['range'] == {'start': {'line': line - 1, 'character': column},''',
+    '''and any(marker.strip() in row for row in plain_lines(primary)))''',
+    '''assert trace.read_until(shows_transfer_error, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
 name = "policy.package.runtime.capability_scope"
 anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/capabilities.hpp:40:45 policy-runtime"]
 inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
@@ -3318,6 +3936,101 @@ assertion = '''assert broken.returncode in guard_traps, broken'''
 surfaces = ["terminal"]
 
 [[route]]
+name = "sema.template.function_deduction.ordinary_conflict"
+anchors = ["src/sema/actions.cppm:8036:41 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''('mix', "int free_call()''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.template.function_deduction.member_conflict"
+anchors = ["src/sema/actions_calls.cpp:787:38 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''('send', "int member_call(''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.template.function_deduction.explicit_object_argument_conflict"
+anchors = ["src/sema/actions_calls.cpp:653:38 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''('send_from', "int explicit_object(''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.template.function_deduction.member_argument_shape"
+anchors = ["src/sema/actions_calls.cpp:787:38 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''check_deduction('via_pointer', pointer_call,''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.template.function_deduction.explicit_object_receiver_conflict"
+anchors = ["src/sema/actions_calls.cpp:653:38 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''check_deduction('same', receiver_call,''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
 name = "sema.template.member_constraint_bindings"
 anchors = ["src/sema/actions_calls.cpp:581:39 catalog-use", "src/parse/parse.cppm:8337:41 catalog-use"]
 
@@ -3502,6 +4215,49 @@ anchors = ["src/link/elf_hosted.cpp:862:7 link-error-helper"]
 inapplicable = { lsp = "Checking shared-library imports requires the hosted ELF link inputs." }
 
 [[route]]
+name = "constant.static_assertion.plain_predicate"
+anchors = ["src/parse/parser.cppm:8211:59 catalog-use", "src/sema/diag.cppm:220:3 Diag-error"]
+
+[[route.verification]]
+commit = "eb05d1399725f23a64657d61c0d6f04640479b28"
+regression = "tests/daemon/constant_diagnostics.py"
+assertions = [
+    '''        assertion_reports(env)''',
+    '''plain_text = 'static_assert(1 + 1 == 3);\n'''',
+    '''assert plain_marker.encode() in plain_report and b'[dcl.pre]' in plain_report, plain_report''',
+    '''re.sub(rb'\x1b\[[0-9;]*m', b'', styled_plain) == plain_report''',
+    '''for arguments, expected in ((plain_flags, plain_report), (flags, report)):''',
+    '''origin['errors'] == result['diagnostics'] == expected.decode()''',
+    '''assert plain_error['range'] == {'start': {'line': 0, 'character': plain_column},''',
+    '''assert not plain_error.get('relatedInformation'), plain_error''',
+    '''check_trace(plain_flags, shows_plain_assertion)''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "constant.static_assertion.authored_predicate_and_invocation"
+anchors = ["src/parse/parser.cppm:8212:28 catalog-use", "src/sema/diag.cppm:221:3 Diag-error"]
+
+[[route.verification]]
+commit = "eb05d1399725f23a64657d61c0d6f04640479b28"
+regression = "tests/daemon/constant_diagnostics.py"
+assertions = [
+    '''        assertion_reports(env)''',
+    '''condition = 'sizeof(T) > 4'''',
+    '''invocation = 'Gate<int>{1}'''',
+    '''assert all(text.encode() in report for text in (primary, primary_marker, use_marker, '[dcl.pre]')), report''',
+    '''re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report''',
+    '''for arguments, expected in ((plain_flags, plain_report), (flags, report)):''',
+    '''origin['errors'] == result['diagnostics'] == expected.decode()''',
+    '''assert note['location'] == {'uri': unit.as_uri(), 'range': {'start': {'line': 1, 'character': use_column},''',
+    '''check_trace(flags, shows_assertion)''',
+    '''for expression in (f'Gate<int>{{{invocation}}}', f'Gate<int>{{Gate<int>{{{invocation}}}}}',''',
+    '''specialized = 'ConstructorTemplate<int>{1}'''',
+    '''unit.write_text('#include "gate.hpp"\nusing DeclaredOnly = decltype(Gate<int>{1});\n')''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
 name = "sema.ctad.no_viable_guide"
 anchors = ["src/sema/actions_calls.cpp:1447:64 catalog-use", "src/sema/diag.cppm:108:3 Diag-error"]
 
@@ -3578,3 +4334,388 @@ assertions = [
     "assert terminal.read_until(identifies_both_inputs, timeout=15)",
 ]
 surfaces = ["terminal", "json", "interactive"]
+
+# The syntax-only compiler shares these structured policy reports with the editor and Build trace.
+
+[[route]]
+name = "policy.ownership.scope.early_return"
+anchors = ["src/pipeline/policies.cppm:1359:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('early-return',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.scope.fallthrough"
+anchors = ["src/pipeline/policies.cppm:1359:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('fallthrough',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.scope.break"
+anchors = ["src/pipeline/policies.cppm:1359:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('break',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.scope.continue"
+anchors = ["src/pipeline/policies.cppm:1359:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('continue',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.throwing_call"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('throwing-call',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.default_argument"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('default-argument',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.default_member_initializer"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('default-member-initializer',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.nested_default_member_initializer"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('nested-default-member-initializer',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.throw_expression"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('throw-expression',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.scope_cleanup"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('scope-cleanup',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.temporary_cleanup"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('temporary-cleanup',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.indirect_call"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('indirect-call',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.allocation"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('allocation',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.deallocation"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["OwnershipExitCase('deallocation',", "case.help in finding['message'] and finding['range'] == case.source_range", "assert diagnostics(version + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.scope.incoming_parameter"
+anchors = ["src/pipeline/policies.cppm:1359:16 policy-finding"]
+
+[[route.verification]]
+commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
+regression = "tests/unit/pipeline/policies_ownership.py"
+assertions = ["parameter = source(\"parameter_exit\",", "enters this function as a live parameter"]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.ownership.unwind.wrapped_expression_span"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+# Observation and extraction share a primary range builder. The earlier extraction is a separate related span.
+
+[[route]]
+name = "policy.ownership.variant.wrong_borrow"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'wrong-borrow'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert case.evidence in finding['message']", "assert note['message'] == case.related and note['location']['uri'] == unit.as_uri()"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if case.evidence and not any('\\x1b[1;36m' in pane and f'note: {case.evidence}' in pane for pane in panes):", "if len(prior_notes) != 1:", "if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.variant.wrong_direct_observation"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'wrong-direct-observation'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert case.evidence in finding['message']", "assert note['message'] == case.related and note['location']['uri'] == unit.as_uri()"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if case.evidence and not any('\\x1b[1;36m' in pane and f'note: {case.evidence}' in pane for pane in panes):", "if len(prior_notes) != 1:", "if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.variant.repeated_extraction"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'repeated-extraction'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert note['message'] == case.related and note['location']['uri'] == unit.as_uri()"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if len(prior_notes) != 1:", "if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']", "elif lines[previous + 2] != previous_marker + '~' * (len(case.expression) - 1):"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.variant.repeated_direct_extraction"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'repeated-direct-extraction'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert note['message'] == case.related and note['location']['uri'] == unit.as_uri()"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if len(prior_notes) != 1:", "if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']", "elif lines[previous + 2] != previous_marker + '~' * (len(case.expression) - 1):"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.variant.direct_first_extraction"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'direct-first-extraction'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert note['message'] == case.related and note['location']['uri'] == unit.as_uri()"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if len(prior_notes) != 1:", "if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']", "elif lines[previous + 2] != previous_marker + '~' * (len(case.expression) - 1):"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.variant.narrowed_extraction"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'narrowed-extraction'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert note['message'] == case.related and note['location']['uri'] == unit.as_uri()"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if len(prior_notes) != 1:", "if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']", "elif lines[previous + 2] != previous_marker + '~' * (len(case.expression) - 1):"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.variant.unavailable_on_reaching_path"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'uninitialized-selection'", "assert origin['kind'] == 'Build' and origin['outcome'] == 'executed'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []", "assert case.evidence in finding['message']", "initialize the variant on every reaching path before selecting an alternative", "assert 'help: guard this use' not in report", "assert not finding.get('relatedInformation')"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "ffafce276687f39abc100df2cb1aafd810965689"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if case.evidence and not any('\\x1b[1;36m' in pane and f'note: {case.evidence}' in pane for pane in panes):", "and any('\\x1b[1;32m' in pane and case.help in pane for pane in panes))"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.variable_template.type_for_constant_parameter"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "43d45734a68f007aabfa0c636de2c676360781e3"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "int value = cells<long, char>;",
+    "argument 2 to template 'cells' must be a constant value",
+    "supply a constant template argument for parameter type 'int'",
+    "assert trace.read_until(visible, timeout=15)",
+    "editor.change(source, include + call.replace('char', '3'), 3)",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.variable_template.type_for_placeholder_or_dependent_parameter"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "43d45734a68f007aabfa0c636de2c676360781e3"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "template<auto Count> constexpr auto slots = Count;",
+    "template<class T, T Count> constexpr T slots = Count;",
+    "help: replace this argument with a constant expression that satisfies the parameter's declaration",
+    "source.write_text(include + bad.replace('char', '3'))",
+]
+surfaces = ["terminal"]

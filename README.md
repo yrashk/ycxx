@@ -68,15 +68,16 @@ contracts enabled) and libycxx, and uses as much of C++20–26 as that compiler 
 
 ## How it is written
 
-ycxx is implemented by AI agents (Claude, directed by the author) from the C++ working draft,
-the CWG issues list, WG21 papers, the Itanium C++ ABI, the target architectures' and object
-formats' published specifications (Arm and Intel architecture manuals, AAPCS64, the System V
-psABI, ELF, Mach-O, DWARF) and cppreference.com. During development the agents have no access to
-the sources of other C++ compilers, assemblers or linkers (Clang/LLVM, GCC/binutils, MSVC, EDG,
-lld, mold, ld64, Zig's compiler) and do not read their generated code. Compilers are used as
-black-box oracles: their outputs and accept/reject behaviour are compared with ycxx's. Their
-conformance test suites may be run unmodified as external oracles, and their *test* files read
-to triage failures. Nothing from them is copied into this repository.
+ycxx is implemented by AI coding agents directed by the author. It uses whichever frontier agents
+deliver results; so far these are Claude (Opus, Fable), Codex (Sol, Astra) and Gemini (Nano,
+Carbon). The agents work from the C++ working draft, the CWG issues list, WG21 papers, the Itanium
+C++ ABI, the target architectures' and object formats' published specifications (Arm and Intel
+architecture manuals, AAPCS64, the System V psABI, ELF, Mach-O, DWARF) and cppreference.com. During
+development the agents have no access to the sources of other C++ compilers, assemblers or linkers
+(Clang/LLVM, GCC/binutils, MSVC, EDG, lld, mold, ld64, Zig's compiler) and do not read their
+generated code. Compilers are used as black-box oracles: their outputs and accept/reject behaviour
+are compared with ycxx's. Their conformance test suites may be run unmodified as external oracles,
+and their *test* files read to triage failures. Nothing from them is copied into this repository.
 
 This is not a clean-room claim in the legal sense. The models the agents run on were trained on
 public code that very likely includes those compilers, so no separation from them can be shown,

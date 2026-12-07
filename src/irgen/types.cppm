@@ -109,7 +109,9 @@ class TypeFacts {
     return ast::array_of(*in_, *target_, element, int_constant(ptrdiff_type(), static_cast<std::int64_t>(count)));
   }
   ast::QualType bool_type() { return ast::builtin(*in_, ast::Builtin::bool_); }
+  ast::QualType size_type() { return ast::builtin(*in_, target_->size_type); }
   ast::QualType ptrdiff_type() { return ast::builtin(*in_, target_->ptrdiff_type); }
+  std::uint64_t pointer_size() const { return target_->pointer_size; }
   // The format of floating type `q`.
   ast::FloatFormat float_format(ast::QualType q) { return ast::float_format(*in_, *target_, canonical(q)); }
   // The integer type as wide as floating type `q` when its format is binary32, binary64, x87

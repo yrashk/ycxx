@@ -2346,6 +2346,14 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     };
     const auto visit = [&](this auto&& self, const ast::Red& node) -> void {
       if (node.is<ast::OpenMpBarrier>()) declare_runtime(node.get<ast::OpenMpBarrier>().runtime);
+      if (node.is<ast::OpenMpTaskwait>()) declare_runtime(node.get<ast::OpenMpTaskwait>().runtime);
+      if (node.is<ast::OpenMpTaskyield>()) declare_runtime(node.get<ast::OpenMpTaskyield>().runtime);
+      if (node.is<ast::OpenMpTaskloopBody>()) declare_runtime(node.get<ast::OpenMpTaskloopBody>().threads);
+      if (node.is<ast::OpenMpTaskgroup>()) {
+        const auto taskgroup = node.get<ast::OpenMpTaskgroup>();
+        declare_runtime(taskgroup.enter);
+        declare_runtime(taskgroup.leave);
+      }
       if (node.is<ast::OpenMpWorkshare>()) {
         const auto workshare = node.get<ast::OpenMpWorkshare>();
         for (const auto entity : {workshare.rank, workshare.threads, workshare.completion}) declare_runtime(entity);
@@ -2355,6 +2363,10 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         declare_runtime(single.rank);
         declare_runtime(single.barrier);
       }
+      if (node.is<ast::OpenMpSections>()) {
+        const auto sections = node.get<ast::OpenMpSections>();
+        for (const auto entity : {sections.rank, sections.threads, sections.barrier}) declare_runtime(entity);
+      }
       if (node.is<ast::OpenMpMasked>()) declare_runtime(node.get<ast::OpenMpMasked>().rank);
       if (node.is<ast::OpenMpCritical>()) {
         const auto critical = node.get<ast::OpenMpCritical>();
@@ -2363,9 +2375,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       }
       node.for_each_child(self);
       const bool loop = node.is<ast::OpenMpFor>();
-      if (!loop && !node.is<ast::OpenMpParallel>()) return;
+      const bool task = node.is<ast::OpenMpTask>();
+      if (!loop && !task && !node.is<ast::OpenMpParallel>()) return;
       ast::DeclSema d{};
-      d.entity = loop ? node.get<ast::OpenMpFor>().worker : node.get<ast::OpenMpParallel>().worker;
+      d.entity = loop ? node.get<ast::OpenMpFor>().worker
+                      : task ? node.get<ast::OpenMpTask>().worker : node.get<ast::OpenMpParallel>().worker;
       d.type = world.entities.rec(d.entity).type;
       d.kind = ast::DeclKind::function;
       d.linkage = ast::Linkage::internal;
@@ -2382,15 +2396,24 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       d.template_params = ins.intern_seq(std::span<const ast::TemplateParamSema>{});
       declare(d, ast::Loc{owner.item, node.offset()});
 
-      const auto v = world.types.builtin(sema::Builtin::void_);
-      const auto vp = world.types.pointer(v);
-      const bool reduces = loop && ins.ast.get<ast::OpenMpLoop>(node.get<ast::OpenMpFor>().loop.id).has_reduction();
-      const QualType args[] = {vp, world.types.pointer(d.type), reduces ? world.types.pointer(runtime.int_())
-                                                                     : world.types.builtin(sema::Builtin::unsigned_int)};
-      auto& entry = reduces ? owner.openmp_runtime : owner.openmp_parallel_runtime;
-      if (entry == EntityId::none)
-        entry = runtime.declared(reduces ? "__ycxx_omp_parallel_reduce_add_int_v1" : "__ycxx_omp_parallel_v1",
-            world.types.function(v, args, false, ast::LangLinkage::c, ast::Cv::none, ast::RefQual::none, true), true);
+      if (task) {
+        declare_runtime(node.get<ast::OpenMpTask>().submit);
+      } else {
+        const auto v = world.types.builtin(sema::Builtin::void_);
+        const auto vp = world.types.pointer(v);
+        const bool reduces = loop && ins.ast.get<ast::OpenMpLoop>(node.get<ast::OpenMpFor>().loop.id).has_reduction();
+        const QualType args[] = {vp, world.types.pointer(d.type), reduces ? world.types.pointer(runtime.int_())
+                                                                       : world.types.builtin(sema::Builtin::unsigned_int)};
+        auto& entry = reduces ? owner.openmp_runtime : owner.openmp_parallel_runtime;
+        if (entry == EntityId::none) {
+          const bool clang = program.compatibility() == ast::Compatibility::clang;
+          const auto symbol = reduces
+              ? (clang ? "__ycxx_omp_parallel_reduce_add_int_clang_v1" : "__ycxx_omp_parallel_reduce_add_int_v1")
+              : (clang ? "__ycxx_omp_parallel_clang_v1" : "__ycxx_omp_parallel_v1");
+          entry = runtime.declared(symbol,
+              world.types.function(v, args, false, ast::LangLinkage::c, ast::Cv::none, ast::RefQual::none, true), true);
+        }
+      }
 
       ast::Builder builder(ins);
       auto body = owner.body;

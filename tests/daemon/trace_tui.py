@@ -19,14 +19,18 @@ under a pseudo-terminal.
 
 The model behind the frames is unit-tested (`unit.trace`); this checks the terminal around it.
 """
-import base64, fcntl, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
+import base64, fcntl, json, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
-from diagnostics import (MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
+from diagnostics import (EXPLICIT_TEMPLATE_DECLARATION, EXPLICIT_TEMPLATE_USE,
+                         MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
                          MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
-                         OWNERSHIP_CONTROL_FLAGS, POLICIES_INCLUDE, POLICY_BUDGET,
+                         OWNERSHIP_CONTROL_FLAGS, OWNERSHIP_EXIT_CASES, OWNERSHIP_INITIALIZATION,
+                         OWNERSHIP_INITIALIZATION_NOTE, POLICIES_INCLUDE, POLICY_BUDGET,
                          POLICY_BUDGET_LOOP, POLICY_BUDGET_UNCAPPED_CALL, POLICY_BUDGET_UNCAPPED_DECLARATION,
+                         POLICY_EFFECT_CALLS, POLICY_EFFECT_CALL_DECLARATIONS, POLICY_EFFECT_CALL_GUIDE,
                          budget_control_reports, ownership_control_source)
+from diagnostics import ownership_variant_cases
 from process import Env
 
 failures = []
@@ -173,8 +177,67 @@ def plain_lines(frame):
     return [SGR.sub('', l) for l in frame]
 
 
+def required_daemon_failure_pane(ycxx):
+    from diagnostics import terminal
+
+    world = Env(ycxx)
+    try:
+        scope = world.scope.resolve()
+        (scope / 'daemon.cpp').write_text('int value;\n')
+        runtime = scope / 'runtime-\nfile'
+        runtime.write_text('this path is occupied\n')
+        settings = dict(YCXX_RUNTIME_DIR=str(runtime), YCXX_DAEMON='on')
+        invalid = dict(world.base, **settings)
+        flags = ['--target=x86_64-pc-linux-gnu', '-ffreestanding', '-fsyntax-only', 'daemon.cpp']
+        required = ['--daemon=require', *flags]
+        shown_runtime = str(runtime).replace('\n', r'\u{a}')
+        cause = f'cannot use the required compilation daemon ({shown_runtime} is not a directory)'
+        note = 'requiring the daemon disables the local compiler fallback'
+        help_text = 'fix the daemon setup or pass --no-daemon if local compilation is acceptable'
+        expected = f'ycxx: error: {cause}\nnote: {note}\nhelp: {help_text}\n'.encode()
+
+        assert world.cxx(required, scope, invalid) == (2, b'', expected)
+        assert world.cxx(['-fdiagnostics-plain-output', *required], scope, invalid) == (
+            2, b'', f'ycxx: error: {cause}\n'.encode())
+        status, out, data = world.cxx(['--trace-engine=json', *required], scope, invalid)
+        assert status == 2 and not out and json.loads(data) == {'error': expected.decode()}, data
+        assert world.cxx(flags, scope, invalid) == (0, b'', b'')
+        assert world.cxx(['--no-daemon', *required], scope, invalid) == (0, b'', b'')
+
+        status, styled = terminal(world, required, **settings)
+        assert status == 2 and re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == expected, styled
+        browser = Tui(ycxx, scope, dict(invalid, TERM='xterm-256color', NO_COLOR=''), size=(33, 360),
+                      command=['cxx', '--trace-engine=interactive', *required])
+
+        def selected_failure(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            if 'DaemonConnection' not in [row.strip() for row in plain_lines(pane)]:
+                return False
+            for color, text in ((31, cause), (36, note), (32, help_text)):
+                painted = re.compile(rf'^(?:\x1b\[0m)? \x1b\[1;{color}m([^\x1b]*)\x1b\[0m')
+                combined = ''.join(match.group(1) if (match := painted.match(row)) else '\n' for row in pane)
+                if text not in combined:
+                    return False
+            return True
+
+        try:
+            assert browser.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            browser.send(b'x')
+            assert browser.read_until(selected_failure, timeout=15), plain_lines(browser.last_frame())
+        finally:
+            browser.send(b'q')
+            status, cooked = browser.wait()
+            os.close(browser.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 2 and cooked, (status, cooked)
+        _, separator, tail = browser.out.rpartition(b'\x1b[?1049l')
+        assert separator and tail.count(styled.replace(b'\n', b'\r\n')) == 1, tail
+    finally:
+        world.close()
+
+
 def main(ycxx):
     resident_failure_summary(ycxx)
+    required_daemon_failure_pane(ycxx)
     scope = Path(tempfile.mkdtemp(prefix='ycxx-tui-'))
     (scope / 'a.cpp').write_text(SOURCE)
     env = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'YCXX_DAEMON')}
@@ -598,6 +661,36 @@ def main(ycxx):
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the rejected budget returns the compile error and restores the terminal')
 
+    (scope / 'template-parameters.hpp').write_text(EXPLICIT_TEMPLATE_DECLARATION)
+    (scope / 'explicit-template-argument.cpp').write_text('#include "template-parameters.hpp"\n' + EXPLICIT_TEMPLATE_USE)
+    t = Tui(ycxx, scope, env, 'explicit-template-argument.cpp', size=(44, 320))
+
+    def explicit_argument_visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        rows = [row.strip() for row in plain_lines(pane)]
+        caret = '| ' + ' ' * EXPLICIT_TEMPLATE_USE.index('char') + '^~~~'
+        return ('TuFront' in rows
+                and any("argument 2 to template 'cells' must be a constant value" in row and '\x1b[1;31m' in row
+                        for row in pane)
+                and any(row == f'2 | {EXPLICIT_TEMPLATE_USE.rstrip()}' and rows[i + 1] == caret
+                        and '\x1b[1;31m' in pane[i + 1] for i, row in enumerate(rows[:-1]))
+                and any('template-parameters.hpp:2:' in row and '\x1b[1;36m' in row for row in pane)
+                and any("names parameter 2 'Count'" in row and '\x1b[1;36m' in row for row in pane)
+                and any("help: supply a constant template argument for parameter type 'int'" in row
+                        and '\x1b[1;32m' in row for row in pane))
+
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the wrong template argument ends the build')
+        t.send(b'x')
+        check(t.read_until(explicit_argument_visible, timeout=15),
+              f'the template argument and declaration appear in color: {plain_lines(t.last_frame())}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the wrong template argument returns the compile error and restores the terminal')
+
     arithmetic_cases = (
         (POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10',
          ('8 |   return send(n);', 'budget.cpp:7:3: note: this call may use the effect up to 1 time'),
@@ -630,6 +723,43 @@ def main(ycxx):
         status, cooked = t.wait()
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
               'the policy failure returns the compile error and restores the terminal')
+
+    (scope / 'effect-service.hpp').write_text(POLICY_EFFECT_CALL_DECLARATIONS)
+    (scope / 'effect-calls.cpp').write_text(POLICY_EFFECT_CALLS)
+    t = Tui(ycxx, scope, env, 'effect-calls.cpp', size=(48, 350),
+            options=('-ffreestanding', '-fcheck-policies', '-I', str(POLICIES_INCLUDE)))
+
+    def effect_contracts_are_visible(out):
+        pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+        lines = [line.strip() for line in plain_lines(pane)]
+        checks = (
+            ('31', "'publish' may use effect 'Send', which the caller's contract does not allow"),
+            ('31', "cannot verify the effects of 'external' because it has no effect contract"),
+            ('36', 'effect-calls.cpp:3:3: note: this contract lists the effects the caller permits'),
+            ('36', "effect-service.hpp:5:3: note: the called function's contract permits 'Send'"),
+            ('36', "effect-calls.cpp:6:3: note: this contract requires each call's effects to be known"),
+            ('32', "help: use a call within the declared effects, or allow the effect named by the callee's contract"),
+            ('32', "help: declare the called function's effects"),
+        )
+        spans = (('4 |   return publish(42);', '|          ^~~~~~~~~~~'),
+                 ('7 |   return external(42);', '|          ^~~~~~~~~~~~'))
+        return ('Build' in lines and lines.count('see: ' + POLICY_EFFECT_CALL_GUIDE) == 2
+                and all(any(lines[i] == excerpt and lines[i + 1] == marker and '\x1b[1;31m' in pane[i + 1]
+                            for i in range(len(lines) - 1)) for excerpt, marker in spans)
+                and all(any(f'\x1b[1;{color}m' in row and text in SGR.sub('', row) for row in pane)
+                        for color, text in checks))
+
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the effect failures end the build')
+        t.send(b'x')
+        check(t.read_until(effect_contracts_are_visible, timeout=15),
+              f'the selected effect report shows both calls and their contracts in color: {plain_lines(t.last_frame())}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the effect contract failures return the compile error and restore the terminal')
 
     (scope / 'uncapped.hpp').write_text(POLICY_BUDGET_UNCAPPED_DECLARATION)
     (scope / 'missing-limit.cpp').write_text(POLICY_BUDGET_UNCAPPED_CALL)
@@ -689,6 +819,94 @@ def main(ycxx):
         status, cooked = t.wait()
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
               'the ownership failure returns the compile error and restores the terminal')
+
+    for case in OWNERSHIP_EXIT_CASES:
+        unit = scope / 'linear-ownership.cpp'
+        unit.write_text(case.source)
+        # The detail pane starts at 60% of the screen. Keep report lines intact for range assertions.
+        t = Tui(ycxx, scope, env, unit.name, size=(46, 384), options=OWNERSHIP_CONTROL_FLAGS)
+        try:
+            check(t.read_until(lambda out: b'the build has ended' in out, timeout=15),
+                  f'{case.name} finishes checking ownership')
+            t.send(b'x')
+
+            def ownership_exit_is_visible(out):
+                panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+                lines = [line.strip() for line in plain_lines(panes)]
+                start = case.source_range['start']
+                line, column = start['line'] + 1, start['character']
+                marker = '^' + '~' * (len(case.span) - 1)
+                owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
+                owner_column = case.owner_line.index(OWNERSHIP_INITIALIZATION)
+                return ('Build' in lines and '● executed' in lines
+                        and any('\x1b[1;31m' in pane and case.headline in pane for pane in panes)
+                        and any(lines[i] == f'{line} | {case.line}'
+                                and lines[i + 1] == f'| {" " * column}{marker}'
+                                and '\x1b[1;31m' in panes[i + 1] for i in range(len(lines) - 1))
+                        and any('\x1b[1;36m' in pane and OWNERSHIP_INITIALIZATION_NOTE in pane for pane in panes)
+                        and any(lines[i].endswith(f'| {case.owner_line}')
+                                and lines[i + 1] == f'| {" " * owner_column}{owner_marker}'
+                                and '\x1b[1;36m' in panes[i + 1] for i in range(len(lines) - 1))
+                        and any('\x1b[1;32m' in pane and case.help in pane for pane in panes))
+
+            check(t.read_until(ownership_exit_is_visible, timeout=15),
+                  f'{case.name} shows the operation, live owner, and repair in color: {plain_lines(t.last_frame())}')
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              f'{case.name} returns the policy error and restores the terminal')
+
+    _, variant_cases = ownership_variant_cases()
+    for case in variant_cases:
+        unit = scope / 'owner-variant.cpp'
+        unit.write_text(case.source)
+        t = Tui(ycxx, scope, env, unit.name, size=(42, 340), options=OWNERSHIP_CONTROL_FLAGS)
+        try:
+            check(t.read_until(lambda out: b'the build has ended' in out, timeout=15),
+                  f'{case.name} finishes checking the variant selection')
+            t.send(b'x')
+
+            def variant_selection_is_visible(out):
+                panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+                lines = [line.strip() for line in plain_lines(panes)]
+                start = case.source_range['start']
+                line, column = start['line'] + 1, start['character']
+                marker = '^' + '~' * (len(case.expression) - 1)
+                if case.evidence and not any('\x1b[1;36m' in pane and f'note: {case.evidence}' in pane for pane in panes):
+                    return False
+                if case.related_start:
+                    previous_line, previous_column = case.related_start
+                    note_heading = f'{unit.name}:{previous_line + 1}:{previous_column + 1}: note: {case.related}'
+                    prior_notes = [i for i, row in enumerate(lines) if case.related in row and '\x1b[1;36m' in panes[i]]
+                    if len(prior_notes) != 1:
+                        return False
+                    [previous] = prior_notes
+                    previous_marker = f'| {" " * previous_column}^'
+                    if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']
+                            or previous + 2 >= len(lines) or '\x1b[1;36m' not in panes[previous + 2]):
+                        return False
+                    if case.evidence:
+                        if not lines[previous + 2].startswith(previous_marker):
+                            return False
+                    elif lines[previous + 2] != previous_marker + '~' * (len(case.expression) - 1):
+                        return False
+                return ('Build' in lines and '● executed' in lines
+                        and any('\x1b[1;31m' in pane and case.headline in pane for pane in panes)
+                        and any(lines[i] == f'{line} | {case.line}'
+                                and lines[i + 1] == f'| {" " * column}{marker}'
+                                and '\x1b[1;31m' in panes[i + 1] for i in range(len(lines) - 1))
+                        and any('\x1b[1;32m' in pane and case.help in pane for pane in panes))
+
+            check(t.read_until(variant_selection_is_visible, timeout=15),
+                  f'{case.name} shows the selector, evidence, and repair in color: {plain_lines(t.last_frame())}')
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              f'{case.name} returns the variant error and restores the terminal')
 
     t = Tui(ycxx, scope, dict(env, YCXX_THREADS='many'), options=('-Werror',))
     check(t.read_until(lambda o: b'the build has ended' in o), 'the build ends with a worker setting warning')

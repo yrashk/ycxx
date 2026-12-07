@@ -28,6 +28,47 @@ class OpenMpExternalOracles(unittest.TestCase):
         self.assertEqual(openmp_oracles.verdict(-11, 'ct-error', 'compile'), 'process-error')
         self.assertEqual(openmp_oracles.verdict(None, 'success', 'run'), 'timeout')
 
+    def test_arb_stdout_policy_requires_the_reviewed_path_and_source(self):
+        path = openmp_oracles.ARB_TRANSPARENT_TASK
+        digest = openmp_oracles.ARB_TRANSPARENT_TASK_DIGEST
+        text = '\n'.join(('@@name: sample', '@@type: C', '@@operation: run', '@@expect: success', '@@version: omp_6.0'))
+        sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
+        with mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
+            cases = openmp_oracles.arb_cases(Path('.'))
+        self.assertEqual([case.expected_stdout for case in cases], ['x = 1, y = 100\n', None, None])
+
+    def test_arb_stdout_replays_distinguish_wrong_output_and_process_failure(self):
+        expected = 'x = 1, y = 100\n'
+        wrong = 'x = 0, y = 100\n'
+        positive = Run(0, expected, '', 0)
+        negative = Run(0, wrong, '', 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'example.c'
+            source.write_text('int main() { return 0; }\n')
+            report = root / 'report'
+            report.mkdir()
+            example = openmp_oracles.Example(Path(source.name), '', 'C', 'run', 'success', '6.0', (), False,
+                                            expected_stdout=expected)
+            compiler = toolchain.Compiler('clang', 'clang++')
+            for runs, outcome in (([positive] * 60, 'pass'),
+                                  ([positive] * 31 + [negative] + [positive] * 28, 'output-mismatch'),
+                                  ([negative, Run(None, '', '', 0)], 'timeout')):
+                steps = [Run(0, '', '', 0)] * 2 + runs
+                with self.subTest(outcome=outcome), mock.patch.object(Transcript, 'run', side_effect=steps) as run:
+                    result = openmp_oracles.run_example(example, root, compiler, 5, report, (), None)
+                    self.assertEqual(run.call_count, len(steps))
+                    expected_caps = [str(cap) for cap in (1, 2, 8) for _ in range(20)]
+                    settings = [call.kwargs['env'] for call in run.call_args_list[2:]]
+                    self.assertEqual([env['OMP_THREAD_LIMIT'] for env in settings], expected_caps[:len(settings)])
+                self.assertEqual(result['verdict'], outcome)
+                checks = result['stdout_checks']
+                self.assertEqual([status for cap in checks.values() for status in cap['exit_statuses']],
+                                 [attempt.status for attempt in runs])
+                if outcome == 'output-mismatch':
+                    self.assertEqual([cap['matches'] for cap in checks.values()], [20, 19, 20])
+                    self.assertEqual(result['exit_status']['run'], 0)
+
     def test_vv_host_logging_probe_stays_separate_from_device_tests(self):
         host = Path('tests/5.1/env_var/test_omp_places_env_numa_domains.c')
         device = host.with_name('device.c')
@@ -1061,6 +1102,22 @@ class DiagnosticAudit(unittest.TestCase):
     def test_rejects_moving_baseline(self):
         with self.assertRaisesRegex(ValueError, 'full commit ID'):
             self.audit_tool['inventory_anchors']('origin/main')
+
+    def test_committed_ledger_is_read_from_resolved_revision(self):
+        main = self.audit_tool['main']
+        args = ['audit', '--committed-ledger', '--main', 'origin/main']
+        ledger_text = f'baseline = "{self.commit}"\nlabel = "line ← source"\n'
+        audit = mock.Mock(return_value=(set(), [], 0, 0))
+        with (mock.patch.dict(main.__globals__, {'audit': audit}), mock.patch.object(sys, 'argv', args),
+              mock.patch('subprocess.check_output', side_effect=[self.main + '\n', ledger_text]) as git,
+              redirect_stdout(StringIO())):
+            self.assertEqual(main(), 0)
+        self.assertEqual(git.call_args_list[0].args[0], ['git', 'rev-parse', '--verify', '--end-of-options',
+                                                       'origin/main^{commit}'])
+        self.assertEqual(git.call_args_list[1].args[0], ['git', 'cat-file', 'blob',
+                                                       f'{self.main}:tools/diagnostics/coverage.toml'])
+        self.assertEqual(git.call_args_list[1].kwargs['encoding'], 'utf-8')
+        audit.assert_called_once_with({'baseline': self.commit, 'label': 'line ← source'}, self.main)
 
     def test_reporting_path_needs_an_applicable_surface(self):
         route = {'name': 'example', 'inapplicable': dict.fromkeys(self.audit_tool['SURFACES'], 'reason')}

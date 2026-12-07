@@ -599,7 +599,24 @@ auto ItemAnalysis::analyse() -> void {
     return bad();
   }
   switch (it_->kind) {
-  case ItemKind::empty:
+  case ItemKind::empty: {
+    if (!ps_.is(Tk::omp_directive)) break;
+    const auto& directive = p_->region().openmp_directives[ps_.tok().payload];
+    if (member) {
+      s_.diag(0, Diag::openmp_requires_scope);
+      break;
+    }
+    using enum pp::OpenMpRequirementIssue;
+    switch (directive.requirement_issue) {
+    case none: break;
+    case clause: s_.diag(0, Diag::openmp_requires_clause); break;
+    case order: s_.diag(0, Diag::openmp_requires_order); break;
+    case repeated: s_.diag(0, Diag::openmp_requires_repeated); break;
+    case conflict: s_.diag(0, Diag::openmp_requires_conflict); break;
+    case late: s_.diag(0, Diag::openmp_requires_late); break;
+    }
+    break;
+  }
   case ItemKind::access_spec: break;
   case ItemKind::stray:  // a `}` that closes nothing ([gram]: no declaration begins with it)
     s_.diag(0, Diag::extraneous_brace);

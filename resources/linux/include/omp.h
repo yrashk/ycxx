@@ -25,6 +25,8 @@ int omp_get_num_threads(void) __YCXX_OMP_NOTHROW;
 int omp_get_level(void) __YCXX_OMP_NOTHROW;
 int omp_get_active_level(void) __YCXX_OMP_NOTHROW;
 int omp_in_parallel(void) __YCXX_OMP_NOTHROW;
+int omp_in_explicit_task(void) __YCXX_OMP_NOTHROW;
+int omp_in_final(void) __YCXX_OMP_NOTHROW;
 void omp_set_num_threads(int num_threads) __YCXX_OMP_NOTHROW;
 int omp_get_max_threads(void) __YCXX_OMP_NOTHROW;
 void omp_set_max_active_levels(int max_levels) __YCXX_OMP_NOTHROW;

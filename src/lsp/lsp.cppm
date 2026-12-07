@@ -54,6 +54,7 @@ struct Diagnostic {
   std::string code{};
   std::string clause{};
   std::optional<DiagnosticInsertion> insertion = std::nullopt;
+  std::string documentation_url{};
 };
 
 // The open documents: absolute path -> text.
@@ -467,7 +468,8 @@ private:
       x.severity = d.severity;
       x.message = d.message;
       if (!d.code.empty()) x.code = d.code;
-      if (!d.clause.empty()) x.codeDescription = CodeDescription{"https://eel.is/c++draft/" + d.clause};
+      if (!d.documentation_url.empty()) x.codeDescription = CodeDescription{d.documentation_url};
+      else if (!d.clause.empty()) x.codeDescription = CodeDescription{"https://eel.is/c++draft/" + d.clause};
       if (!d.related.empty()) {
         auto& related = x.relatedInformation.emplace();
         for (const auto& note : d.related) {

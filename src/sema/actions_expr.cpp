@@ -497,6 +497,20 @@ auto Sema::reinterpret_cast_to(Ex e, QualType to, u32 at_) -> Ex {
   return invalid(from);
 }
 
+auto Sema::c_style_cast_to(Ex e, QualType to, u32 at_) -> Ex {
+  if (e.ok() && !dependent(e) && !types().is_dependent(to) &&
+      types().is_pointer(e.type()) && types().is_pointer(to)) {
+    const auto from = types().pointee(e.type());
+    const auto target = types().pointee(to);
+    if (types().is_array(from) != types().is_array(target) && types().is_object(from) &&
+        types().is_object(target) && !casts_away_constness(e.type(), to)) {
+      // [expr.cast] permits reinterpretation when these object pointer shapes differ.
+      return reinterpret_cast_to(e, to, at_);
+    }
+  }
+  return static_cast_to(e, to, at_);
+}
+
 auto Sema::new_class_initializer(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end) -> Ex {
   Ex fail{NodeId::none, begin, end};
   if (braces) {
@@ -552,7 +566,8 @@ auto Sema::placement_allocation_call(std::string_view name, Ex size, std::span<c
   std::vector<Ex> arguments{size};
   arguments.insert(arguments.end(), placement.begin(), placement.end());
   const u32 end = placement.back().end;
-  Ex allocation = call(allocation_name_expr(name, begin, begin), std::move(arguments), end, end);
+  Ex allocation = call(allocation_name_expr(name, begin, begin), std::move(arguments), end, end,
+                       std::nullopt, /*enum_operator=*/false, /*implicit_allocation_size=*/true);
   if (!allocation.ok() || dependent(allocation)) return allocation;
   const auto selected = as<ast::Call>(allocation);
   if (!selected || selected->function == EntityId::none ||
@@ -611,19 +626,56 @@ bool placement_parameters_match(Types& types, const TypeRec& allocation, const T
 
 }  // namespace
 
-auto Sema::matching_placement_deallocation(EntityId allocation, bool array) -> EntityId {
-  // [expr.new]/31 classifies the selected candidate after matching its parameter types.
+auto Sema::matching_placement_deallocation(EntityId allocation, bool array, u32 at) -> EntityId {
   const TypeRec allocating = types().rec(types().canonical(w_->entities.rec(allocation).type));
   const auto name = allocation_name(AllocationFunction::deallocate, array);
-  EntityId found = EntityId::none;
-  for (const ast::DeclSema& d : written_allocation_declarations(ins().names.intern(name))) {
-    const EntityId candidate = d.entity;
-    if (d.kind != ast::DeclKind::function) continue;
-    const TypeRec releasing = types().rec(types().canonical(w_->entities.rec(candidate).type));
-    if (!placement_parameters_match(types(), allocating, releasing) || candidate == found) continue;
-    if (found != EntityId::none) return EntityId::none;  // not unambiguous
-    found = candidate;
+  auto decls = written_allocation_declarations(ins().names.intern(name));
+  std::erase_if(decls, [](const ast::DeclSema& d) { return d.kind != ast::DeclKind::function; });
+  if (decls.empty()) return EntityId::none;
+
+  // [expr.new]/30: replace the templates by their specializations deduced from the
+  // deallocation arguments. Deduction sees the converted placement argument types.
+  const QualType result = builtin(Builtin::void_);
+  auto params = allocating.params;
+  params.front() = types().pointer(result);
+  const auto matches_parameters = [&](QualType type) {
+    return placement_parameters_match(types(), allocating, types().rec(types().canonical(type)));
+  };
+  std::vector<AddressMatch> matches;
+  if (compatibility() == ast::Compatibility::spec) {
+    std::vector<ArgShape> arguments;
+    arguments.reserve(params.size());
+    for (const QualType param : params) {
+      const auto p = types().rec(param);
+      arguments.push_back({types().referee(param), p.kind == TypeKind::reference && !p.rvalue_ref});
+    }
+    Templates t = templates_for_use(at);
+    for (const ast::DeclSema& d : decls) {
+      if (!(d.flags & decl_flag::template_)) {
+        if (matches_parameters(d.type) && constraints_satisfied(d)) matches.push_back({d.entity, d.type, &d});
+      } else if (auto args = t.deduce_call(d, arguments, {})) {
+        // The identical-parameter check precedes associated constraint satisfaction.
+        const auto type = t.specialization_type(d, *args);
+        if (type && matches_parameters(*type) && constraints_satisfied(d, *args))
+          matches.push_back({specialization(d, *args, *type), *type, &d});
+      }
+    }
+  } else {
+    // GCC and Clang deduce against the exact deallocation function type. GCC then orders
+    // the matching functions, while Clang requires a unique match.
+    const auto target = types().function(result, params, allocating.variadic, ast::LangLinkage::cxx,
+                                         Cv::none, ast::RefQual::none, /*noexcept=*/true);
+    const Ex site{NodeId::none, at, at};
+    matches = address_matches(AddressSet{site, false, &decls}, target, compatibility() == ast::Compatibility::gcc);
   }
+  EntityId found = EntityId::none;
+  for (const AddressMatch& match : matches) {
+    if (!matches_parameters(match.type) || match.entity == found) continue;
+    if (found != EntityId::none) return EntityId::none;  // not unambiguous
+    found = match.entity;
+  }
+  if (found != EntityId::none && !unevaluated && w_->entities.rec(found).templ != EntityId::none)
+    demands.push_back({found, ast::Loc{item_, loc_base_ + at}});
   return found;
 }
 
@@ -783,7 +835,8 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
     if (!callee || !callee->ok()) return fail;
     std::vector<Ex> arguments{size};
     arguments.insert(arguments.end(), placement.begin(), placement.end());
-    allocation = call(*callee, std::move(arguments), end, end);
+    allocation = call(*callee, std::move(arguments), end, end,
+                      std::nullopt, /*enum_operator=*/false, /*implicit_allocation_size=*/true);
     if (!allocation.ok()) return fail;
     if (dependent(allocation) || dependent(init)) return dependent_node({allocation, init}, begin, end, pointer);
     const auto selected = as<ast::Call>(allocation);
@@ -810,10 +863,11 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
   if (reuses_storage) {
   } else if (placed) {
     deallocation = member_release ? matching_member_deallocation(cls, allocator)
-                                  : matching_placement_deallocation(allocator, false);
+                                  : matching_placement_deallocation(allocator, false, begin);
     if (deallocation != EntityId::none) {
       const auto& function = w_->entities.rec(deallocation);
-      if (usual_deallocation_type(*this, function.type)) {
+      // [basic.stc.dynamic.deallocation]/3: a template specialization is never usual.
+      if (function.templ == EntityId::none && usual_deallocation_type(*this, function.type)) {
         diag(begin, Diag::placement_matches_usual_delete, function.name);
         return fail;
       }

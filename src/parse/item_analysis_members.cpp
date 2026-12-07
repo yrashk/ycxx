@@ -2059,11 +2059,28 @@ auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::
   };
   // A class member's definition outside its class matches the member's declaration ([class.free]).
   if (d.function && d.qualified && !d.scope.ns) return true;
-  if (!d.function || d.qualified || ns_entity() != EntityId::none || lang != LangLinkage::cxx || template_ ||
+  if (!d.function || d.qualified || ns_entity() != EntityId::none || lang != LangLinkage::cxx ||
       explicit_ || spec.is_static || spec.is_typedef || spec.is_consteval || deleted_body() || !d.asm_label.empty())
     return unsupported();
 
   auto& world = s_.world();
+  if (template_) {
+    if (!sema::is_deallocation_name(name) || spec.is_constexpr) return unsupported();
+    // [basic.stc.dynamic.deallocation]/3: neither the return type nor the first parameter
+    // depends on a template parameter. Only the placement parameters may be dependent.
+    const auto fn = s_.types().rec(s_.types().canonical(d.type));
+    if (fn.params.size() < 2) {
+      s_.diag(d.name_at, Diag::allocation_template_arity, d.name);
+      return false;
+    }
+    const QualType result = s_.builtin(Builtin::void_);
+    const QualType first = s_.types().pointer(result);
+    if (fn.inner != result || fn.params.front() != first) {
+      s_.diag(d.name_at, Diag::allocation_signature, d.name, result, first);
+      return false;
+    }
+    return fn.fn_noexcept ? defaults_allowed(d.params, true, d.name) : unsupported();
+  }
   if (world.matches_reserved_placement_function(name, d.type)) return defaults_allowed(d.params, true, d.name);
   if (world.matches_allocation_function(name, d.type)) {
     if (spec.is_inline || spec.is_constexpr) return unsupported();

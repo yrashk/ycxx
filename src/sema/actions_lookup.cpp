@@ -745,7 +745,8 @@ auto Sema::canonical_clang_class_argument(TemplateArg arg) -> TemplateArg {
 
 auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at,
                              std::optional<u32> written_end, bool directly_named, bool* alias_constraint_failed,
-                             bool replay_partial_alias, bool record_spelling) -> std::optional<QualType> {
+                             bool replay_partial_alias, bool record_spelling,
+                             std::span<const WrittenTemplateArgument> written) -> std::optional<QualType> {
   // `cpv<Vs...>` for `template <class F, class... Vs>`: a pack expansion for a parameter that is
   // not a pack. The specialization keeps the arguments as written until substitution matches
   // them to the parameters ([temp.arg.general]/4, [temp.variadic]/5, #2577).
@@ -761,7 +762,7 @@ auto Sema::class_template_id(const ast::DeclSema& tmpl, std::span<const Template
       return types().class_type(class_specialization(tmpl.entity, written));
     }
   }
-  auto full = template_arguments(tmpl, args, at);
+  auto full = template_arguments(tmpl, args, at, written_end.value_or(0), written);
   if (!full) return std::nullopt;
   if (tmpl.kind == ast::DeclKind::type_alias) {
     std::vector<ast::TemplateParamSema> params = ins().seqs.elements(tmpl.template_params);
@@ -900,14 +901,82 @@ auto Sema::substitute_alias(const ast::DeclSema& tmpl, std::span<const TemplateA
   return templates_for_use(at).substitute(tmpl.type, bindings);
 }
 
-auto Sema::variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end) -> Ex {
+void Sema::report_template_argument_failure(NameId name, EntityId entity,
+                                            std::span<const ast::TemplateParamSema> params,
+                                            std::span<const TemplateArg> args, u32 at, u32 end,
+                                            std::span<const WrittenTemplateArgument> written,
+                                            const std::optional<TemplateArgumentFailure>& failure) {
+  if (!failure) {
+    diag(at, Diag::template_args_mismatch, name);
+    return;
+  }
+
+  using Reason = TemplateArgumentFailure::Reason;
+  const auto& rejected = *failure;
+  if (rejected.reason != Reason::missing && rejected.argument < written.size()) {
+    at = written[rejected.argument].begin;
+    end = written[rejected.argument].end;
+  }
+  const auto location = diagnostic_location(at);
+  const auto declaration = [&](EntityId declared) -> std::optional<engine::DiagnosticRange> {
+    if (declared != EntityId::none)
+      if (auto loc = q_->diagnostic_declaration(declared)) return engine::DiagnosticRange{*loc, 1};
+    return std::nullopt;
+  };
+  const auto emit = [&]<class... A>(Diag id, const A&... values) {
+    engine::Diagnostic diagnostic{location, diag_id(id), {arg(values)...}};
+    if (end > at) diagnostic.range = engine::DiagnosticRange{location, end - at};
+    if (auto range = declaration(entity))
+      diagnostic.notes.push_back({range, diag_id(Diag::template_argument_declared), {arg(name)}});
+    // The entity location can name an earlier declaration whose parameter names differ.
+    if (rejected.parameter < params.size() && params[rejected.parameter].name != no_name())
+      diagnostic.notes.push_back({{}, diag_id(Diag::template_argument_parameter),
+                                  {arg(u64(rejected.parameter + 1)), arg(name), arg(params[rejected.parameter].name)}});
+    if (rejected.reason == Reason::template_head) {
+      const auto supplied = args[rejected.argument].templ;
+      if (auto supplied_range = declaration(supplied))
+        diagnostic.notes.push_back({supplied_range, diag_id(Diag::template_argument_declared),
+                                    {arg(w_->entities.rec(supplied).name)}});
+    }
+    if (id == Diag::template_argument_needs_value) {
+      const auto& parameter = params[rejected.parameter];
+      if (parameter.placeholder == ast::Placeholder::none && !types().is_dependent(parameter.type))
+        diagnostic.notes.push_back({{}, diag_id(Diag::template_argument_typed_value_help), {arg(parameter.type)}, true});
+      else
+        diagnostic.notes.push_back({{}, diag_id(Diag::template_argument_value_help), {}, true});
+    }
+    emit_diagnostic(std::move(diagnostic));
+  };
+  const auto argument = u64(rejected.argument + 1);
+  const auto parameter = u64(rejected.parameter + 1);
+  switch (rejected.reason) {
+    case Reason::extra: emit(Diag::template_argument_extra, name, u64(params.size()), u64(args.size())); return;
+    case Reason::missing: emit(Diag::template_argument_missing, name, parameter); return;
+    case Reason::kind:
+      switch (params[rejected.parameter].kind) {
+        case TemplateArgKind::type: emit(Diag::template_argument_needs_type, name, argument); return;
+        case TemplateArgKind::value: emit(Diag::template_argument_needs_value, name, argument); return;
+        case TemplateArgKind::template_: emit(Diag::template_argument_needs_template, name, argument); return;
+        case TemplateArgKind::pack: emit(Diag::template_args_mismatch, name); return;
+      }
+      break;
+    case Reason::template_head: emit(Diag::template_argument_head, name, argument); return;
+    case Reason::value: emit(Diag::template_argument_value, name, argument, parameter); return;
+    case Reason::conversion:
+      emit(Diag::template_argument_conversion, name, argument, args[rejected.argument].type, *rejected.target);
+      return;
+  }
+}
+
+auto Sema::variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
+                                std::span<const WrittenTemplateArgument> written) -> Ex {
   // A static data member template of the current instantiation is value-dependent: each
   // specialization of the class names its own ([temp.dep.constexpr]/2.3, [temp.inst]/3).
   if (const EntityId owner = w_->entities.rec(tmpl.entity).scope;
       owner != EntityId::none && w_->entities.rec(owner).kind == EntityKind::class_ &&
       types().is_dependent(types().class_type(owner)))
-    return dependent_variable_template_id(tmpl, args, begin, end);
-  auto full = template_arguments(tmpl, args, begin);
+    return dependent_variable_template_id(tmpl, args, begin, end, false, false, {}, written);
+  auto full = template_arguments(tmpl, args, begin, end, written);
   if (!full) return {NodeId::none, begin, end};
   std::vector<ast::TemplateParamSema> params = ins().seqs.elements(tmpl.template_params);
   const Bindings bindings = Bindings::of(params.empty() ? 0 : params[0].depth, *full);
@@ -3519,17 +3588,22 @@ auto Sema::narrows(const Ex& from, QualType to) -> bool {
   return y != x || (sa.is_signed && ast::is_negative(x)) != (sb.is_signed && ast::is_negative(y));
 }
 
-auto Sema::template_param_id(const ast::TemplateParamSema& p, std::span<const TemplateArg> args, u32 at) -> std::optional<QualType> {
+auto Sema::template_param_id(const ast::TemplateParamSema& p, std::span<const TemplateArg> args, u32 at, u32 end,
+                             std::span<const WrittenTemplateArgument> written) -> std::optional<QualType> {
   // The arguments fit the parameter's own head, whose defaults complete them, whatever template
   // it is bound to ([temp.arg]/4, [temp.arg.template]); a pack parameter's arguments grouped, as
   // Itanium mangles them (`T_IclE`, `T_IcJEE`).
   std::vector<ast::TemplateParamSema> head = ins().seqs.elements(p.params);
   Templates t = templates();
   std::vector<std::optional<TemplateArg>> out(head.size());
+  std::optional<TemplateArgumentFailure> failure;
   std::optional<std::vector<TemplateArg>> full;
-  if (t.explicit_into(head, args, out)) full = t.complete(ast::DeclSema{}, head, out);
+  const auto before = diag_count();
+  if (t.explicit_into(head, args, out, /*defer_values=*/false, &failure))
+    full = t.complete(ast::DeclSema{}, head, out, &failure);
   if (!full) {
-    diag(at, Diag::template_args_mismatch, p.name);
+    if (!has_error_since(before))
+      report_template_argument_failure(p.name, EntityId::none, head, args, at, end, written, failure);
     return std::nullopt;
   }
   if (auto a = bound_arg(p); a && a->kind == ast::TemplateArgKind::template_) {
