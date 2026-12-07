@@ -5918,7 +5918,6 @@ public:
     }
   }
 
-  // cast-expression ([expr.cast]); explicit type conversion is beyond the α subset.
   // Diagnoses and abandons the item when the nesting is too deep for the stack (#187).
   void deep_enough() {
     if (!stack::deep()) return;
@@ -5929,7 +5928,7 @@ public:
   Ex cast_expression() {
     deep_enough();  // parentheses and casts nest through here
     if (is(Tk::l_paren)) {
-      // `(T)e` ([expr.cast]), as static_cast performs it; a parenthesized expression otherwise.
+      // `(T)e` ([expr.cast]) or a parenthesized expression.
       u32 back = i_, begin = pos();
       bump();
       if (starts_type_id()) {
@@ -5938,7 +5937,7 @@ public:
         auto t = type_id();
         if (t && accept(Tk::r_paren) && !is(Tk::l_brace) && !is(Tk::period) && !is(Tk::arrow)) {
           Ex e = cast_expression();
-          Ex r = s_->static_cast_to(e, *t, begin);
+          Ex r = s_->c_style_cast_to(e, *t, begin);
           if (writing_constraint_atom_) record_written_operator(r, Tk::l_paren, {written_type(*t), written_atom(e)});
           // `(T)e` is `T(e)` ([expr.type.conv]/2), and the ABI spells both `cv` (§5.1.6).
           record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_construct, s_->types().is_void(*t));
@@ -8960,9 +8959,11 @@ public:
     u32 induction;
     std::optional<u32> reduction;
     std::span<const u32> control_inputs;
+    std::optional<u32> inner_induction = std::nullopt;
   };
   enum class OpenMpRegion { ordinary, single, sections, masked, task, combined_loop, concurrent_loop, unroll };
   NodeId openmp_value_operand(NodeId id);
+  ast::Child openmp_value_child(ast::Child expression);
   std::optional<u32> openmp_local_ref(NodeId id);
   bool openmp_control_inputs(NodeId id, std::vector<u32>& inputs);
   std::vector<u32> openmp_captures(NodeId root, u32 offset, std::optional<u32> first_local,
@@ -9021,13 +9022,16 @@ public:
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   bool openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
-  struct OpenMpTaskloopControl {
+  struct OpenMpCanonicalControl {
     u32 induction;
     std::vector<u32> inputs;
     ast::Child loop;
     ast::Child body;
   };
-  std::optional<OpenMpTaskloopControl> openmp_taskloop_control(NodeId root, Ex statement, u32 first_local);
+  std::optional<OpenMpCanonicalControl> openmp_canonical_control(NodeId root, u32 begin, u32 end,
+                                                                  bool allow_predeclared);
+  Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
+                           std::span<const std::string_view> lastprivate_names);
   Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop);
   Ex openmp_taskgroup_body(u32 begin, Ex body);
   Ex openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);

@@ -4083,3 +4083,45 @@ clang = "Keep a leading unmarked using or typedef declaration visible in the enc
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts the uses of unmarked leading aliases and rejects the marked forms. It executes the tested using and typedef witnesses at worker caps 1, 2, and 8."
 limits = "Unmarked leading using and typedef declarations in standalone or combined sections. Cross-sequence automatic object lifetimes are outside this extension."
 evidence = ["tests/own/openmp/sections-leading-alias-clang.run.cpp", "tests/own/openmp/sections-leading-alias-spec.reject.cpp", "tests/own/openmp/sections-leading-alias-gcc.reject.cpp", "tests/own/openmp/sections-marked-alias-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-collapsed-indices-lastprivate-empty"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §7.3.4 and §6.4.5, https://www.openmp.org/spec-html/6.1/openmpsu61.html, #2886"
+prior = "The host supported one-dimensional induction lastprivate."
+spec = "Copy the sequential post-loop values of listed indices. Preserve an inner original when an empty outer loop leaves the inner value unspecified."
+gcc = "Preserve the original index values for an empty rectangular iteration space."
+gcc_observed = "GCC 16.2 preserves both originals when only the inner range is empty. The result varies across repeated runs and optimization levels when the outer range is empty."
+clang = "Preserve the original index values for an empty rectangular iteration space."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 preserves both originals for empty outer, inner and combined cases."
+limits = "Parallel-bound generic loop with collapse(2) on two rectangular, canonical signed integer loops."
+evidence = ["tests/own/openmp/loop-collapse-empty-spec.run.cpp", "tests/own/openmp/loop-collapse-empty-gcc.run.cpp", "tests/own/openmp/loop-collapse-empty-clang.run.cpp"]
+
+[[divergence]]
+id = "openmp-collapsed-single-index-lastprivate"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §7.3.4, https://www.openmp.org/spec-html/6.1/openmpsu61.html, #2886"
+prior = "The host did not support collapsed induction lastprivate."
+spec = "Copy back only the listed induction variable."
+gcc = "Copy both predeclared shared induction variables from a nonempty rectangle when either one is listed."
+gcc_observed = "GCC 16.2 copies both axes in the tested outer-only and inner-only cases with worker limits 1, 2, and 8."
+clang = "Copy back only the listed induction variable."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 copies only the listed axis and preserves the other original."
+limits = "Both indices have shared original storage, and neither index has an additional private clause."
+evidence = ["tests/own/openmp/loop-collapse-single-index-spec.run.cpp", "tests/own/openmp/loop-collapse-single-index-gcc.run.cpp", "tests/own/openmp/loop-collapse-single-index-clang.run.cpp"]
+
+[[divergence]]
+id = "openmp-collapsed-lastprivate-duplicate"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §5.2.1 and §7.3.4, https://www.openmp.org/spec-html/6.1/openmpsu61.html, #2886"
+prior = "The host did not support lastprivate on collapsed loops."
+spec = "Allow separate lastprivate clauses with distinct list items. Diagnose a repeated list item in the directive."
+gcc = "Diagnose repetition within one list or across two lastprivate clauses."
+gcc_observed = "GCC 16.2 accepts separate clauses for distinct indices and rejects both tested spellings of a repeated index."
+clang = "Accept repetition and copy back each listed induction variable once."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts both duplicate spellings and publishes just the listed index."
+limits = "Induction-variable lastprivate on the supported two-dimensional rectangular loop."
+evidence = ["tests/own/openmp/loop-collapse-parentheses-and-clauses.run.cpp", "tests/own/openmp/loop-collapse-lastprivate-duplicates-clang.run.cpp", "tests/own/openmp/loop-collapse-lastprivate-duplicates-gcc.reject.cpp"]

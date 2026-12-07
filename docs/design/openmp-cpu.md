@@ -620,3 +620,17 @@ captures. Each invocation of the task submission ABI copies the endpoints and ca
 before publishing the task. The worker binds private storage once and executes its
 whole interval. The existing taskgroup encloses the submissions and waits for the
 generated tasks and their descendants.
+
+### Rectangular collapse
+
+A parallel-bound generic loop with `collapse(1)` uses the one-dimensional loop path.
+For `collapse(2)`, associate two perfectly nested rectangular `int` loops with a unit
+step. Evaluate each axis's invariant bounds, check the widened product, and divide the
+flattened space with the existing contiguous team partition. Quotient and remainder
+recover the original outer and inner indices. Any loop within the innermost associated
+body retains ordinary serial lowering.
+
+The owner of the last logical iteration publishes the selected induction values before
+the worksharing barrier. When the logical iteration space is empty, spec mode uses the
+sequential post-loop values and preserves an inner index that would never be assigned.
+Compatibility modes follow the stable reference behaviors recorded in the ledger.

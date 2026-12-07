@@ -67,6 +67,15 @@ coverage_tests = [
     "own/openmp/sections-structured.run.cpp",
     "own/openmp/sections-unbraced-gcc.run.cpp",
     "own/openmp/sections-unbraced-spec.run.cpp",
+    "own/openmp/loop-collapse-empty-clang.run.cpp",
+    "own/openmp/loop-collapse-empty-gcc.run.cpp",
+    "own/openmp/loop-collapse-empty-spec.run.cpp",
+    "own/openmp/loop-collapse-lastprivate-duplicates-clang.run.cpp",
+    "own/openmp/loop-collapse-parentheses-and-clauses.run.cpp",
+    "own/openmp/loop-collapse-rectangular.run.cpp",
+    "own/openmp/loop-collapse-single-index-clang.run.cpp",
+    "own/openmp/loop-collapse-single-index-gcc.run.cpp",
+    "own/openmp/loop-collapse-single-index-spec.run.cpp",
 ]
 
 [[feature]]

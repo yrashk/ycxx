@@ -4250,3 +4250,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   descendants immediately after the implicit taskgroup before a surrounding team join can
   complete them.
   - Learned on #2883.
+
+- **A C-style cast can select object pointer reinterpretation.** For array pointers,
+  round-trip through an equally aligned non-array object pointer before accessing the
+  array. Check named `static_cast` separately so the cast-notation fallback stays
+  confined to that syntax.
+  - Learned on #2888.
+
+- **Collapse only the associated loop dimensions.** A third loop can carry a serial
+  recurrence even when the surrounding rectangle is workshared. Check both the flattened
+  visits and the sequential induction values when either dimension has no iterations.
+  - Learned on #2886.

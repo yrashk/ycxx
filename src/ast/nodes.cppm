@@ -545,6 +545,11 @@ struct OpenMpLoopBounds {
   Child bound;
 };
 
+struct OpenMpCollapsedLoop {
+  Child outer;
+  Child inner;
+};
+
 // The checked loop bounds, private local indices, and optional static chunk.
 struct OpenMpLoop {
   static constexpr u32 no_reduction = ~0u;
@@ -974,7 +979,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait, OpenMpTaskgroup,
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
-                          OpenMpSections, OpenMpTaskloopBody>;
+                          OpenMpSections, OpenMpTaskloopBody, OpenMpCollapsedLoop>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);
