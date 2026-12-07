@@ -1737,6 +1737,35 @@ void test_in_process_suite(obj::target arch) {
     run_merge(true);
     run_merge(false);
   }
+
+  // 7. Strictly block-local dead-local reuse keeps local count bounded under >120k SSA values
+  //    (avoiding Wasm's 50,000-local validation ceiling) while preserving loop-carried & dead-def safety.
+  {
+    l2::Builder b;
+    b.set_pointer_bytes(pb);
+    const l2::Type p0[] = {l2::Type::state, l2::Type::i32};
+    const auto bb0 = b.begin_block(p0);
+    const auto st0 = b.param(bb0, 0);
+    auto acc = b.param(bb0, 1);
+    for (std::uint32_t i = 0; i < 60000u; ++i) {
+      const auto k = b.value(l2::Op::const_, l2::Type::i32, {}, {1});
+      acc = b.value(l2::Op::add, l2::Type::i32, {acc, k});
+    }
+    // Also exercise multi-use (`add acc, acc`) and an unused result in the same block.
+    const auto doubled = b.value(l2::Op::add, l2::Type::i32, {acc, acc});
+    (void)b.value(l2::Op::const_, l2::Type::i32, {}, {999});
+    const ir::ValueId rops[] = {st0, doubled};
+    b.emit(l2::Op::ret, {}, rops);
+    const auto fn = b.finish({l2::Type::i32});
+    auto mc = wasm::compile_function(fn);
+    check(mc.has_value(), mc ? "ok" : mc.error());
+    std::uint64_t total_locals = 0;
+    if (mc) {
+      for (const auto& run : mc->locals) total_locals += run.count;
+    }
+    check(total_locals < 20u,
+          std::format("dead-local reuse compresses >120k SSA values to <20 locals (got {})", total_locals));
+  }
 }
 
 void test_negative_errors() {

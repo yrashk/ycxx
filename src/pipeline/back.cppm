@@ -92,7 +92,9 @@ enum class Special : std::uint8_t {
   vtt,  // a class's VTT (Itanium C++ ABI §2.6.2)
   // `scope` is its target: `Th <offset> _`, or `Tv <offset> _ <vcall offset> _`, before the
   // target's encoding (§5.1.4.2)
-  this_adjusting_entry
+  this_adjusting_entry,
+  // WebAssembly `void(void*)` `__cxa_atexit` trampoline for a destructor (`scope` is the destructor).
+  wasm_atexit_wrapper
 };
 struct Entity {
   EntityId id = EntityId::none;
@@ -4603,10 +4605,15 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   std::vector<EntityId> asm_hidden;
   std::set<EntityId> template_parameter_objects;
   std::vector<const Entity*> adjusting_entries;  // named after their targets, below
+  std::vector<const Entity*> atexit_wrappers;    // named after their destructors, below
   for (const Entity& e : tu.entities) {
     if (!used.contains(ir::raw(e.id))) continue;
     if (e.special == Special::this_adjusting_entry) {
       adjusting_entries.push_back(&e);
+      continue;
+    }
+    if (e.special == Special::wasm_atexit_wrapper) {
+      atexit_wrappers.push_back(&e);
       continue;
     }
     if (e.unsupported_class_parameter_signature) {
@@ -4743,6 +4750,14 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
                                                           : std::format("v{}_n{}_", offset, e->vcall_offset);
     symbols.push_back({e->id, std::format("{}_ZT{}{}", target->second.substr(0, at), call_offset, target->second.substr(at + 2)),
                        hidden ? obj::binding::hidden : obj::binding::global});
+  }
+  for (const Entity* e : atexit_wrappers) {
+    const auto target = mangled.find(ir::raw(e->scope));
+    if (target == mangled.end()) {
+      errors.push_back({e->at, "the WebAssembly atexit destructor wrapper has no target destructor symbol"});
+      continue;
+    }
+    symbols.push_back({e->id, std::format("__cxx_atexit_dtor.{}", target->second), obj::binding::local});
   }
   for (const AsmHiddenSymbol& directive : tu.asm_hidden_symbols)
     if (!asm_names.at(directive.name))

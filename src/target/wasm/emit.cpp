@@ -1528,7 +1528,17 @@ struct Emitter {
       mc.uses_memory = true;
     }
 
-    // 3. Allocate parameter locals and non-parameter locals.
+    // 3. Allocate parameter locals and non-parameter locals with provably sound strictly
+    // block-local dead-local reuse:
+    // - Entry parameters get fixed locals 0..P-1 and are never reused.
+    // - Non-entry block parameters and any value used outside its defining block get dedicated
+    //   permanent locals and are never reused.
+    // - A non-parameter value whose uses occur exclusively within its defining block `def_b` is
+    //   live strictly over the closed node interval `[def_node, last_use_node]` inside `def_b`
+    //   (L2 SSA guarantees `def_node < use_node` for operands and `def_node <= term_node` for
+    //   terminator edge arguments). Its local is drawn from a per-type block-local pool reset at
+    //   each block boundary, and released only AFTER all results of `last_use_node` have been
+    //   allocated (preventing operand/result aliasing within multi-result or complex nodes).
     val_local.assign(f.values.size(), detail::invalid_index);
     std::uint32_t next_local = 0;
     std::vector<std::pair<std::uint32_t, l2::Type>> narrow_entry_params;
@@ -1551,13 +1561,120 @@ struct Emitter {
       return loc;
     };
 
+    auto val_type_bucket = [](obj::wasm::val_type vt) -> std::uint8_t {
+      switch (vt.kind) {
+        case obj::wasm::val_kind::i32: return 0;
+        case obj::wasm::val_kind::i64: return 1;
+        case obj::wasm::val_kind::f32: return 2;
+        case obj::wasm::val_kind::f64: return 3;
+        default: return 4;
+      }
+    };
+
+    // Compute defining block and cross-block/last-use facts across ALL blocks (conservatively
+    // including unreachable blocks when marking cross-block uses).
+    std::vector<std::uint32_t> def_block(f.values.size(), detail::invalid_index);
+    std::vector<std::uint32_t> last_use_node(f.values.size(), 0);
+    std::vector<std::uint8_t> cross_block(f.values.size(), 0);
+    std::vector<std::uint8_t> val_bucket(f.values.size(), 4);
+
     for (std::uint32_t vi = 0; vi < f.values.size(); ++vi) {
-      if (val_local[vi] != detail::invalid_index) continue;
-      const auto t = f.values[vi].type;
-      if (t == l2::Type::state) continue;
-      auto vt = to_val_type(t, mc.pointer_bytes);
+      const auto& val = f.values[vi];
+      if (val.type == l2::Type::state) continue;
+      auto vt = to_val_type(val.type, mc.pointer_bytes);
       if (!vt) return std::unexpected(vt.error());
-      val_local[vi] = alloc_local(*vt);
+      val_bucket[vi] = val_type_bucket(*vt);
+      if (val.param) {
+        cross_block[vi] = 1;
+        def_block[vi] = val.def;
+      } else {
+        const auto dn = val.def;
+        def_block[vi] = f.node(ir::NodeId(dn)).block;
+        last_use_node[vi] = dn;
+      }
+    }
+
+    auto note_use = [&](ir::ValueId u, std::uint32_t use_block, std::uint32_t use_node) {
+      const auto ui = ir::raw(u);
+      if (f.values[ui].type == l2::Type::state) return;
+      if (cross_block[ui]) return;
+      if (def_block[ui] != use_block) {
+        cross_block[ui] = 1;
+        return;
+      }
+      if (use_node > last_use_node[ui]) last_use_node[ui] = use_node;
+    };
+
+    for (std::uint32_t bi = 0; bi < f.blocks.size(); ++bi) {
+      for (const auto nid : f.nodes_of(ir::BlockId(bi))) {
+        const auto ni = ir::raw(nid);
+        for (const auto u : f.operands_of(nid)) note_use(u, bi, ni);
+        for (const auto& s : f.succs_of(nid)) {
+          for (const auto u : f.args_of(s)) note_use(u, bi, ni);
+        }
+      }
+    }
+
+    std::array<std::vector<std::uint32_t>, 4> all_block_locals{};
+    std::array<std::vector<std::uint32_t>, 4> free_pool{};
+    std::vector<std::uint8_t> freed(f.values.size(), 0);
+
+    for (const std::uint32_t bi : cfg.rpo) {
+      const auto blk = ir::BlockId(bi);
+      if (bi != 0) {
+        for (const auto p : f.params_of(blk)) {
+          const auto pi = ir::raw(p);
+          const auto t = f.type(p);
+          if (t == l2::Type::state) continue;
+          auto vt = to_val_type(t, mc.pointer_bytes);
+          if (!vt) return std::unexpected(vt.error());
+          val_local[pi] = alloc_local(*vt);
+        }
+      }
+
+      // Every strictly block-local value from prior blocks is dead here; all pooled locals are free.
+      for (std::size_t k = 0; k < 4; ++k) free_pool[k] = all_block_locals[k];
+
+      for (const auto nid : f.nodes_of(blk)) {
+        const auto ni = ir::raw(nid);
+        const auto& nd = f.node(nid);
+
+        for (std::uint32_t r = 0; r < nd.nres; ++r) {
+          const auto vi = nd.res0 + r;
+          const auto t = f.values[vi].type;
+          if (t == l2::Type::state) continue;
+          auto vt = to_val_type(t, mc.pointer_bytes);
+          if (!vt) return std::unexpected(vt.error());
+          const auto bucket = val_bucket[vi];
+          if (cross_block[vi] || bucket >= 4) {
+            val_local[vi] = alloc_local(*vt);
+          } else if (!free_pool[bucket].empty()) {
+            val_local[vi] = free_pool[bucket].back();
+            free_pool[bucket].pop_back();
+          } else {
+            const auto loc = alloc_local(*vt);
+            all_block_locals[bucket].push_back(loc);
+            val_local[vi] = loc;
+          }
+        }
+
+        auto maybe_free = [&](ir::ValueId u) {
+          const auto ui = ir::raw(u);
+          if (f.values[ui].type == l2::Type::state) return;
+          if (cross_block[ui] || freed[ui]) return;
+          if (last_use_node[ui] != ni) return;
+          const auto loc = val_local[ui];
+          const auto bucket = val_bucket[ui];
+          if (loc == detail::invalid_index || bucket >= 4) return;
+          freed[ui] = 1;
+          free_pool[bucket].push_back(loc);
+        };
+        for (const auto u : f.operands_of(nid)) maybe_free(u);
+        for (const auto& s : f.succs_of(nid)) {
+          for (const auto u : f.args_of(s)) maybe_free(u);
+        }
+        for (std::uint32_t r = 0; r < nd.nres; ++r) maybe_free(ir::ValueId(nd.res0 + r));
+      }
     }
 
     const auto ptr_vt = is_64 ? obj::wasm::val_type::i64() : obj::wasm::val_type::i32();

@@ -513,6 +513,90 @@ func @1 {
 )");
 }
 
+void test_bulk_memory() {
+  struct BulkLayout {
+    std::uint8_t ptr_bytes = 8;
+    ir::TypeLayout type(ir::QualType t) const {
+      switch (ir::raw(t)) {
+        case 1: return {ir::TypeKind::integer, 4, 4, true};
+        case 2: return {ir::TypeKind::boolean, 1, 1, false};
+        case 3: return {ir::TypeKind::pointer, ptr_bytes, ptr_bytes, false, ir::QualType(4)};
+        case 4: {  // 20,000-byte 1-byte-aligned record/array
+          ir::TypeLayout l{ir::TypeKind::record, 20000, 1, false};
+          l.data = 20000;
+          return l;
+        }
+        case 5: {  // 10,503-byte 4-byte-aligned record with 3-byte tail
+          ir::TypeLayout l{ir::TypeKind::record, 10503, 4, false};
+          l.data = 10503;
+          return l;
+        }
+        default: return {ir::TypeKind::integer, 1, 1, false};
+      }
+    }
+    ir::SubObject step(ir::QualType, ir::PathStep) const { return {}; }
+    ir::ConstValue constant(ir::ConstId) const { return 0; }
+  };
+
+  constexpr std::string_view src = R"(
+func @1 {
+^0(%s: !state, %dst: T3, %src: T3, %c: T2):
+  %s1: !state, %buf: T3 = alloc %s [T4, automatic, zero]
+  %s2: !state = copy %s1, %dst, %src [T5]
+  cond_br %c ^1(%s2), ^2(%s2)
+^1(%sa: !state):
+  %s3: !state = copy %sa, %buf, %src [T4]
+  ret %s3
+^2(%sb: !state):
+  ret %sb
+}
+)";
+  auto fs = ir::parse(src);
+  check(fs.has_value(), "bulk L1 parses");
+  if (!fs) return;
+  const auto& f = fs->front();
+  check(ir::verify(f.body).has_value(), "bulk L1 verifies");
+
+  // WebAssembly (wasm32 & wasm64): emits wasm_memory_fill / wasm_memory_copy with bounded nodes.
+  for (std::uint8_t pb : {std::uint8_t{4}, std::uint8_t{8}}) {
+    ir::LowerConfig cfg{};
+    cfg.pointer_bytes = pb;
+    cfg.wasm_abi = true;
+    auto lowered = ir::lower(f.body, f.name, BulkLayout{pb}, cfg);
+    check(lowered.has_value(), lowered ? "ok" : lowered.error().message);
+    if (!lowered) continue;
+    auto verified = l2::verify(*lowered);
+    check(verified.has_value(), verified ? "ok" : verified.error());
+    check(lowered->nodes.size() < 32u,
+          std::format("wasm{} bulk lowering stays compact ({} nodes)", pb * 8, lowered->nodes.size()));
+    check(std::ranges::contains(lowered->nodes, l2::Op::wasm_memory_fill, &l2::Node::op),
+          "wasm bulk zero emits wasm_memory_fill");
+    check(std::ranges::contains(lowered->nodes, l2::Op::wasm_memory_copy, &l2::Node::op),
+          "wasm bulk copy emits wasm_memory_copy");
+  }
+
+  // Native 64-bit: emits compact counted L2 loops (no external libc calls) and patches block targets.
+  {
+    ir::LowerConfig cfg{};
+    cfg.pointer_bytes = 8;
+    cfg.wasm_abi = false;
+    auto lowered = ir::lower(f.body, f.name, BulkLayout{8}, cfg);
+    check(lowered.has_value(), lowered ? "ok" : lowered.error().message);
+    if (lowered) {
+      auto verified = l2::verify(*lowered);
+      check(verified.has_value(), verified ? "ok" : verified.error());
+      check(lowered->nodes.size() < 80u,
+            std::format("native bulk lowering stays compact ({} nodes)", lowered->nodes.size()));
+      check(!std::ranges::contains(lowered->nodes, l2::Op::call, &l2::Node::op),
+            "native bulk lowering emits zero external calls");
+      check(!std::ranges::contains(lowered->nodes, l2::Op::wasm_memory_fill, &l2::Node::op),
+            "native bulk lowering does not emit wasm_memory_fill");
+      check(!std::ranges::contains(lowered->nodes, l2::Op::wasm_memory_copy, &l2::Node::op),
+            "native bulk lowering does not emit wasm_memory_copy");
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -523,5 +607,6 @@ int main() {
   test_unwind_br_verification();
   test_errors();
   test_int128();
+  test_bulk_memory();
   return ycxx::unit::result("unit.lower");
 }

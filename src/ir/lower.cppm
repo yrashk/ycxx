@@ -343,6 +343,23 @@ class Lowering {
       if (block_map_[raw(b)] == none) continue;
       if (auto e = block(b); !e) return std::unexpected(e.error());
     }
+    const std::uint32_t actual_landing_base = std::uint32_t(b_.peek().blocks.size());
+    const std::uint32_t delta = actual_landing_base - landing_base_;
+    if (delta != 0) {
+      landing_base_ = actual_landing_base;
+      if (catch_edges_) {
+        if (catch_edges_->cleanup) {
+          catch_edges_->landing = l1_actual_block_[raw(catch_edges_->handler)];
+        } else {
+          catch_edges_->landing = BlockId(raw(catch_edges_->landing) + delta);
+          catch_edges_->resume = BlockId(raw(catch_edges_->resume) + delta);
+        }
+      }
+      for (auto& landing : landings_) landing.block = BlockId(raw(landing.block) + delta);
+      for (const std::uint32_t si : landing_succ_patches_)
+        b_.set_target(si, BlockId(raw(b_.peek().succs[si].target) + delta));
+      for (const auto& [si, l1_target] : l1_succ_patches_) b_.set_target(si, l1_actual_block_[raw(l1_target)]);
+    }
     if (catch_edges_ && !catch_edges_->cleanup) emit_catch_dispatch();
     emit_landing_pads();
     std::vector<l2::Type> final_results = results_.value_or(std::vector<l2::Type>{});
@@ -398,6 +415,9 @@ class Lowering {
   l2::Builder b_;
   std::vector<ValueId> map_;  // L1 value → L2 value
   std::vector<std::uint32_t> block_map_;
+  std::vector<BlockId> l1_actual_block_;
+  std::vector<std::pair<std::uint32_t, BlockId>> l1_succ_patches_;
+  std::vector<std::uint32_t> landing_succ_patches_;
   struct CatchEdges {
     NodeId invoke;
     BlockId normal, handler;  // L1 blocks
@@ -441,8 +461,10 @@ class Lowering {
   // Blocks reachable from the entry, `consteval_br` taking only its runtime edge.
   void reachable() {
     block_map_.assign(f_.blocks.size(), none);
+    l1_actual_block_.assign(f_.blocks.size(), BlockId(none));
     if (config_.unreachable_body) {
       block_map_[0] = 0;
+      landing_base_ = 1;
       return;
     }
     std::vector<std::uint8_t> seen(f_.blocks.size());
@@ -794,6 +816,7 @@ class Lowering {
     }
     if (catch_edges_ && catch_edges_->cleanup && b == catch_edges_->handler) params.push_back(T::i64);
     BlockId nb = b_.begin_block(params);
+    l1_actual_block_[raw(b)] = nb;
     if (config_.unreachable_body) {
       at_ = *config_.unreachable_body;
       emit_unreachable();
@@ -859,7 +882,7 @@ class Lowering {
     const auto state = b_.param(landing, 0), header = b_.param(landing, 1), selector = b_.param(landing, 2);
     const auto matches = emit1(Op2::icmp, T::i1, {selector, constant(T::i64, 1)}, {std::to_underlying(Pred::eq)});
     const l2::Builder::SuccArgs paths[] = {
-      {BlockId(block_map_[raw(edges.handler)]), {state, header}},
+      {l1_actual_block_[raw(edges.handler)], {state, header}},
       {edges.resume, {state, header}},
     };
     b_.emit(Op2::cond_br, {}, std::span(&matches, 1), {}, 0, paths, o);
@@ -1109,7 +1132,10 @@ class Lowering {
     const l2::Builder::SuccArgs paths[] = {{BlockId(block_map_[raw(edges[0].target)]), {map_[raw(l1_result(n))]}},
                                            {landing, {}}};
     const std::uint64_t imms[] = {*action};
+    const std::uint32_t succ0 = std::uint32_t(b_.peek().succs.size());
     b_.emit(Op2::unwind_br, {}, {}, imms, 0, paths, origin());
+    l1_succ_patches_.emplace_back(succ0, edges[0].target);
+    landing_succ_patches_.push_back(succ0 + 1);
     return {};
   }
 
@@ -1205,7 +1231,10 @@ class Lowering {
     landings_.push_back({landing, f_.succs_of(n)[0].target, n, BlockId(none)});
     const l2::Builder::SuccArgs paths[] = {{BlockId(raw(landing) + 1), {state}}, {landing, {}}};
     const std::uint64_t imms[] = {*action};
+    const std::uint32_t succ0 = std::uint32_t(b_.peek().succs.size());
     b_.emit(Op2::unwind_br, {}, {}, imms, 0, paths, origin());
+    landing_succ_patches_.push_back(succ0);
+    landing_succ_patches_.push_back(succ0 + 1);
     return {};
   }
 
@@ -1219,7 +1248,7 @@ class Lowering {
       ValueId state = b_.param(block, 0);
       if (selector_slot_)
         state = emit1(Op2::store, T::state, {state, *selector_slot_, emit1(Op2::trunc, T::i32, {b_.param(block, 2)})}, {0});
-      const l2::Builder::SuccArgs to[] = {{BlockId(block_map_[raw(target)]), {state, b_.param(block, 1)}}};
+      const l2::Builder::SuccArgs to[] = {{l1_actual_block_[raw(target)], {state, b_.param(block, 1)}}};
       b_.emit(Op2::br, {}, {}, {}, 0, to, origin());
       if (normal == BlockId(none)) {
         const T state[] = {T::state};
@@ -1494,7 +1523,11 @@ class Lowering {
           return fail("zero-initializing a pointer-to-member object is not supported yet");
         ValueId p = emit1(Op2::alloca, T::ptr, {}, {l.size, eff_align, raw(n)});
         ValueId s = in(n, 0);
-        if (init_kind != Init::indeterminate) s = zero(s, p, l, imms[0]);
+        if (init_kind != Init::indeterminate) {
+          TypeLayout init_layout = l;
+          init_layout.align = std::uint32_t(std::max<std::uint64_t>(l.align, std::min<std::uint64_t>(eff_align, 8)));
+          s = zero(s, p, init_layout, imms[0]);
+        }
         out(n, 0, s);
         out(n, 1, p);
         return {};
@@ -1778,16 +1811,20 @@ class Lowering {
       case Op::cond_br:
       case Op::consteval_br: {
         std::vector<l2::Builder::SuccArgs> succs;
+        std::vector<BlockId> l1_targets;
         auto l1succs = f_.succs_of(n);
         for (std::uint32_t i = 0; i < l1succs.size(); ++i) {
           if (nd.op == Op::consteval_br && i == 0) continue;
           auto& s = succs.emplace_back(BlockId(block_map_[raw(l1succs[i].target)]));
+          l1_targets.push_back(l1succs[i].target);
           for (ValueId a : f_.args_of(l1succs[i])) s.args.push_back(map_[raw(a)]);
         }
         auto o = origin();
         std::vector<ValueId> ops;
         if (nd.op == Op::cond_br) ops.push_back(in(n, 0));
+        const std::uint32_t succ0 = std::uint32_t(b_.peek().succs.size());
         b_.emit(nd.op == Op::cond_br ? Op2::cond_br : Op2::br, {}, ops, {}, 0, succs, o);
+        for (std::uint32_t k = 0; k < l1_targets.size(); ++k) l1_succ_patches_.emplace_back(succ0 + k, l1_targets[k]);
         return {};
       }
       case Op::invoke:
@@ -1803,7 +1840,10 @@ class Lowering {
           const l2::Builder::SuccArgs paths[] = {{BlockId(block_map_[raw(edges[0].target)]), {}}, {landing, {}}};
           const ValueId args[] = {in(n, 0)};
           const std::uint64_t target[] = {imms[0], 0, 0, 0};
+          const std::uint32_t succ0 = std::uint32_t(b_.peek().succs.size());
           b_.emit(Op2::invoke_cleanup, {}, args, target, 0, paths, origin());
+          l1_succ_patches_.emplace_back(succ0, edges[0].target);
+          l1_succ_patches_.emplace_back(succ0 + 1, edges[1].target);
           return {};
         }
         if (!config_.catch_all || catch_edges_ || nd.nopnd != 2 || nd.nres != 2 ||
@@ -1821,7 +1861,10 @@ class Lowering {
         };
         const ValueId args[] = {in(n, 0), in(n, 1)};
         const std::uint64_t target[] = {imms[0], 1, 0, 0};
+        const std::uint32_t succ0 = std::uint32_t(b_.peek().succs.size());
         b_.emit(Op2::invoke, {}, args, target, 0, paths, origin());
+        l1_succ_patches_.emplace_back(succ0, edges[0].target);
+        landing_succ_patches_.push_back(succ0 + 1);
         return {};
       }
       case Op::resume: {
@@ -2279,9 +2322,61 @@ class Lowering {
     return s;
   }
 
-  // Copies the object at `src` to `dst`, chunk by chunk.
+  static constexpr std::uint64_t bulk_max_unroll_chunks = 16;
+  static constexpr std::uint64_t bulk_max_unroll_bytes = 64;
+
+  static constexpr std::uint64_t bulk_step(std::uint32_t align) {
+    std::uint64_t w = 8;
+    while (w > 1 && w > align) w /= 2;
+    return w;
+  }
+
+  static constexpr bool should_use_bulk(std::uint64_t size, std::uint32_t align) {
+    const std::uint64_t step = bulk_step(align);
+    return size > bulk_max_unroll_bytes || size > bulk_max_unroll_chunks * step;
+  }
+
+  // Copies the object at `src` to `dst`, chunk by chunk, using bulk memory ops on WebAssembly
+  // or a compact counted loop on native targets for large objects.
   ValueId copy_bytes(ValueId s, ValueId dst, ValueId src, const TypeLayout& l, std::uint64_t alias) {
+    if (l.size == 0) return s;
     std::uint64_t off = 0;
+    if (should_use_bulk(l.size, l.align)) {
+      if (config_.wasm_abi) {
+        return emit1(Op2::wasm_memory_copy, T::state, {s, dst, src, constant(ptr_int(), std::int64_t(l.size))});
+      }
+      const std::uint64_t step = bulk_step(l.align);
+      const std::uint64_t bulk_bytes = (l.size / step) * step;
+      const T t = *l2::int_of_bits(step * 8);
+      const T pi = ptr_int();
+      const auto o = origin();
+      const ValueId zero_off = constant(pi, 0);
+      const ValueId step_v = constant(pi, std::int64_t(step));
+      const ValueId limit_v = constant(pi, std::int64_t(bulk_bytes));
+      const BlockId hdr_id{std::uint32_t(b_.peek().blocks.size())};
+      const BlockId cont_id{raw(hdr_id) + 1};
+      const l2::Builder::SuccArgs enter[] = {{hdr_id, {s, zero_off}}};
+      b_.emit(Op2::br, {}, {}, {}, 0, enter, o);
+      const T hdr_params[] = {T::state, pi};
+      const BlockId hdr = b_.begin_block(hdr_params);
+      const ValueId cur_s = b_.param(hdr, 0);
+      const ValueId cur_off = b_.param(hdr, 1);
+      const ValueId src_at = emit1(Op2::ptradd, T::ptr, {src, cur_off});
+      const ValueId dst_at = emit1(Op2::ptradd, T::ptr, {dst, cur_off});
+      const ValueId v = b_.value(Op2::load, t, {cur_s, src_at}, {alias}, 0, o);
+      const T st[] = {T::state};
+      const ValueId store_ops[] = {cur_s, dst_at, v};
+      const std::uint64_t im[] = {alias};
+      const ValueId next_s = b_.peek().result(b_.emit(Op2::store, st, store_ops, im, 0, {}, o));
+      const ValueId next_off = emit1(Op2::add, pi, {cur_off, step_v});
+      const ValueId more = emit1(Op2::icmp, T::i1, {next_off, limit_v}, {std::to_underlying(Pred::ult)});
+      const l2::Builder::SuccArgs loop_edges[] = {{hdr, {next_s, next_off}}, {cont_id, {next_s}}};
+      b_.emit(Op2::cond_br, {}, std::span(&more, 1), {}, 0, loop_edges, o);
+      const T cont_params[] = {T::state};
+      const BlockId after = b_.begin_block(cont_params);
+      s = b_.param(after, 0);
+      off = bulk_bytes;
+    }
     while (off < l.size) {
       std::uint64_t w = 8;
       while (w > 1 && (w > l.size - off || off % w || w > l.align)) w /= 2;
@@ -2298,9 +2393,47 @@ class Lowering {
   }
 
   // Stores zero over the object at `p` (the erroneous value is zero on every target, and `zero`
-  // initialization is zero), in the widest chunks its alignment allows.
+  // initialization is zero), using bulk memory ops on WebAssembly or a compact counted loop on
+  // native targets for large objects.
   ValueId zero(ValueId s, ValueId p, const TypeLayout& l, std::uint64_t alias) {
+    if (l.size == 0) return s;
     std::uint64_t off = 0;
+    if (should_use_bulk(l.size, l.align)) {
+      if (config_.wasm_abi) {
+        return emit1(Op2::wasm_memory_fill, T::state,
+                     {s, p, constant(T::i32, 0), constant(ptr_int(), std::int64_t(l.size))});
+      }
+      const std::uint64_t step = bulk_step(l.align);
+      const std::uint64_t bulk_bytes = (l.size / step) * step;
+      const T t = *l2::int_of_bits(step * 8);
+      const T pi = ptr_int();
+      const auto o = origin();
+      const ValueId zero_off = constant(pi, 0);
+      const ValueId step_v = constant(pi, std::int64_t(step));
+      const ValueId limit_v = constant(pi, std::int64_t(bulk_bytes));
+      const ValueId zero_val = constant(t, 0);
+      const BlockId hdr_id{std::uint32_t(b_.peek().blocks.size())};
+      const BlockId cont_id{raw(hdr_id) + 1};
+      const l2::Builder::SuccArgs enter[] = {{hdr_id, {s, zero_off}}};
+      b_.emit(Op2::br, {}, {}, {}, 0, enter, o);
+      const T hdr_params[] = {T::state, pi};
+      const BlockId hdr = b_.begin_block(hdr_params);
+      const ValueId cur_s = b_.param(hdr, 0);
+      const ValueId cur_off = b_.param(hdr, 1);
+      const ValueId at = emit1(Op2::ptradd, T::ptr, {p, cur_off});
+      const T st[] = {T::state};
+      const ValueId store_ops[] = {cur_s, at, zero_val};
+      const std::uint64_t im[] = {alias};
+      const ValueId next_s = b_.peek().result(b_.emit(Op2::store, st, store_ops, im, 0, {}, o));
+      const ValueId next_off = emit1(Op2::add, pi, {cur_off, step_v});
+      const ValueId more = emit1(Op2::icmp, T::i1, {next_off, limit_v}, {std::to_underlying(Pred::ult)});
+      const l2::Builder::SuccArgs loop_edges[] = {{hdr, {next_s, next_off}}, {cont_id, {next_s}}};
+      b_.emit(Op2::cond_br, {}, std::span(&more, 1), {}, 0, loop_edges, o);
+      const T cont_params[] = {T::state};
+      const BlockId after = b_.begin_block(cont_params);
+      s = b_.param(after, 0);
+      off = bulk_bytes;
+    }
     while (off < l.size) {
       std::uint64_t w = 8;
       while (w > 1 && (w > l.size - off || off % w || w > l.align)) w /= 2;

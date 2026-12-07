@@ -425,6 +425,7 @@ export class Builder {
   void set_arg(std::uint32_t succ_index, std::uint32_t i, ValueId v) {
     f_.operands[f_.succs[succ_index].arg0 + i] = v;
   }
+  void set_target(std::uint32_t succ_index, BlockId target) { f_.succs[succ_index].target = target; }
   const Function& peek() const { return f_; }
   void set_pointer_bytes(std::uint8_t n) { f_.pointer_bytes = n; }
 
@@ -668,6 +669,14 @@ std::expected<void, std::string> verify(const Function& f) {
             if (t(i) != f.results[i - 1]) return at("returns a value of the wrong type");
           break;
         }
+        case Op::wasm_memory_copy:
+          if (t(1) != Type::ptr || t(2) != Type::ptr || t(3) != ptr_int(f))
+            return at(std::format("takes dst ptr, src ptr, and {} length", name_of(ptr_int(f))));
+          break;
+        case Op::wasm_memory_fill:
+          if (t(1) != Type::ptr || t(2) != Type::i32 || t(3) != ptr_int(f))
+            return at(std::format("takes dst ptr, i32 value, and {} length", name_of(ptr_int(f))));
+          break;
         default: break;
       }
       for (std::uint32_t i = 0; i < nd.nsucc; ++i) {

@@ -2,9 +2,12 @@
 """End-to-end freestanding WebAssembly execution & ABI regression tests (wasm32 & wasm64)."""
 
 import argparse
+import hashlib
+import os
 import pathlib
 import subprocess
 import tempfile
+import time
 
 
 def run(cmd, cwd=None):
@@ -279,6 +282,142 @@ struct BadFieldExport {
 };
 """
 
+LARGE_AGGREGATE_SRC = r"""
+struct Empty {};
+
+template <unsigned N>
+struct ByteStruct {
+  unsigned char b[N];
+};
+
+static ByteStruct<65> g_src65{{4, 5, 6}};
+static ByteStruct<65> g_dst65;
+static ByteStruct<10500> g_src10500{{1, 2, 3}};
+static ByteStruct<10500> g_dst10500;
+static ByteStruct<20000> g_src20000{{9, 8, 7}};
+static ByteStruct<20000> g_dst20000;
+
+template <unsigned N>
+__attribute__((noinline)) static int check_arr_zero() {
+  unsigned char buf[N] = {};
+  if (buf[0] != 0 || buf[N - 1] != 0) return -1;
+  buf[0] = 3;
+  buf[N - 1] = 7;
+  return N == 1 ? (buf[0] == 7 ? 10 : -2) : (buf[0] + buf[N - 1]);
+}
+
+template <unsigned N>
+__attribute__((noinline)) static int check_arr_erroneous() {
+  unsigned char buf[N];
+  buf[0] = 1;
+  buf[N - 1] = 2;
+  return buf[0] + buf[N - 1];
+}
+
+__attribute__((noinline)) static int check_volatile_20k() {
+  volatile unsigned char buf[20000];
+  buf[0] = 5;
+  buf[19999] = 6;
+  return buf[0] + buf[19999];
+}
+
+__attribute__((noinline)) static int check_aligned_96k() {
+  alignas(16) volatile unsigned char buf[98304];
+  buf[0] = 11;
+  buf[98303] = 22;
+  return buf[0] + buf[98303];
+}
+
+__attribute__((noinline)) static ByteStruct<65> make_struct65() {
+  ByteStruct<65> s{};
+  s.b[0] = 10;
+  s.b[64] = 20;
+  return s;
+}
+
+extern "C" __attribute__((export_name("test_large"))) int test_large() {
+  Empty e1{}, e2{};
+  e2 = e1;
+  if (check_arr_zero<1>() != 10) return 1;
+  if (check_arr_zero<7>() != 10) return 2;
+  if (check_arr_zero<16>() != 10) return 3;
+  if (check_arr_zero<17>() != 10) return 4;
+  if (check_arr_zero<63>() != 10) return 5;
+  if (check_arr_zero<64>() != 10) return 6;
+  if (check_arr_zero<65>() != 10) return 7;
+  if (check_arr_erroneous<16665>() != 3) return 8;
+  if (check_arr_zero<20000>() != 10) return 9;
+  if (check_arr_zero<65536>() != 10) return 10;
+  if (check_volatile_20k() != 11) return 11;
+  if (check_aligned_96k() != 33) return 12;
+
+  g_src65.b[64] = 99;
+  g_dst65 = g_src65;
+  if (g_dst65.b[0] != 4 || g_dst65.b[64] != 99) return 13;
+
+  g_src10500.b[10499] = 42;
+  g_dst10500 = g_src10500;
+  g_dst10500 = g_dst10500;
+  if (g_dst10500.b[0] != 1 || g_dst10500.b[2] != 3 || g_dst10500.b[10499] != 42) return 14;
+
+  g_src20000.b[19999] = 77;
+  g_dst20000 = g_src20000;
+  if (g_dst20000.b[0] != 9 || g_dst20000.b[19999] != 77) return 15;
+
+  ByteStruct<65> r = make_struct65();
+  if (r.b[0] != 10 || r.b[64] != 20) return 16;
+  return 0;
+}
+"""
+
+COMPACT_ZERO_20K_SRC = r"""
+extern "C" __attribute__((export_name("f"))) int f() {
+  unsigned char buf[20000] = {};
+  buf[0] = 1;
+  return buf[0] + buf[19999];
+}
+"""
+
+ATEXIT_DETERMINISM_SRC = r"""
+struct S { int x; ~S() {} };
+namespace { struct Anon { int y; ~Anon() {} }; }
+struct Outer { struct Inner { int z; ~Inner() {} }; };
+template <class T> struct Box { T v; ~Box() {} };
+
+static S g_s{1};
+static Anon g_a{2};
+static Outer::Inner g_i{3};
+static Box<int> g_bi{4};
+static Box<long> g_bl{5};
+
+int f() {
+  struct Local { int k; ~Local() {} };
+  static Local l1{10};
+  {
+    struct Local { int k; ~Local() {} };
+    static Local l2{20};
+    return l1.k + l2.k;
+  }
+}
+
+int g() {
+  struct Local { int k; ~Local() {} };
+  static Local l3{30};
+  return l3.k + g_s.x + g_a.y + g_i.z + g_bi.v + static_cast<int>(g_bl.v);
+}
+"""
+
+ATEXIT_SHIFT_SRC = r"""
+struct A { int a; };
+struct B { int b; };
+struct C { int c; };
+struct D { int d; ~D() {} };
+int shift_entities(A x, B y, C z) {
+  static D d{1};
+  return x.a + y.b + z.c + d.d;
+}
+"""
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -424,6 +563,132 @@ def main():
             validate(args.wasm_validate, wasi_wasm, is_64)
             got_w = invoke(args.wasmtime, wasi_wasm, "ext_helper", (100,))
             assert got_w == "123", f"{triple} (-nostdlib): expected 123, got {got_w!r}"
+
+        # Verify large local byte arrays and large trivial byte-aligned struct copies emit compact,
+        # valid WebAssembly (well below Wasm's 50,000-local limit) and execute accurately.
+        large_src = tmp / "large_agg.cpp"
+        large_src.write_text(LARGE_AGGREGATE_SRC)
+        compact_src = tmp / "compact_zero_20k.cpp"
+        compact_src.write_text(COMPACT_ZERO_20K_SRC)
+        for triple, is_64 in [("wasm32-unknown-unknown", False), ("wasm64-unknown-unknown", True)]:
+            tag = "wasm64" if is_64 else "wasm32"
+            compact_o = tmp / f"compact_zero_20k_{tag}.o"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-c", str(compact_src), "-o", str(compact_o),
+            ])
+            validate(args.wasm_validate, compact_o, is_64)
+            compact_size = compact_o.stat().st_size
+            assert compact_size < 4096, f"{triple}: 20 KiB zero-init .o bloated to {compact_size} bytes"
+
+            large_o = tmp / f"large_agg_{tag}.o"
+            large_wasm = tmp / f"large_agg_{tag}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-c", str(large_src), "-o", str(large_o),
+            ])
+            validate(args.wasm_validate, large_o, is_64)
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", "-Wl,-z,stack-size=131072", "-Wl,--export=test_large",
+                str(large_o), "-o", str(large_wasm),
+            ])
+            validate(args.wasm_validate, large_wasm, is_64)
+            got_large = invoke(args.wasmtime, large_wasm, "test_large")
+            assert got_large == "0", f"{triple} (large aggregates): expected 0, got {got_large!r}"
+
+        # Verify Wasm .o determinism across consecutive cold runs and cold-vs-resident daemon runs
+        # for TUs with static-local & global destructors (including duplicate local class names).
+        work_dir = tmp / "daemon_work"
+        rt_dir = tmp / "daemon_rt"
+        work_dir.mkdir(mode=0o700)
+        rt_dir.mkdir(mode=0o700)
+        det_src = work_dir / "atexit_det.cpp"
+        det_src.write_text(ATEXIT_DETERMINISM_SRC)
+        shift_src = work_dir / "atexit_shift.cpp"
+        shift_src.write_text(ATEXIT_SHIFT_SRC)
+        daemon_env = dict(os.environ)
+        daemon_env["XDG_RUNTIME_DIR"] = str(rt_dir)
+        daemon_proc = subprocess.Popen(
+            [args.ycxx, "daemon", "--root", str(work_dir), "--idle-exit", "60"],
+            env=daemon_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            ready = False
+            for _ in range(50):
+                st = subprocess.run(
+                    [args.ycxx, "ctl", "status", "--root", str(work_dir)],
+                    env=daemon_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if st.returncode == 0:
+                    ready = True
+                    break
+                time.sleep(0.1)
+            assert ready, "isolated probe daemon did not become ready"
+
+            def sha256_of(path):
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+
+            for triple, is_64 in [
+                ("wasm32-unknown-unknown", False),
+                ("wasm64-unknown-unknown", True),
+                ("wasm32-wasip1", False),
+                ("wasm64-wasip1", True),
+            ]:
+                tag = triple.replace("-", "_")
+                cold1 = tmp / f"det_c1_{tag}.o"
+                cold2 = tmp / f"det_c2_{tag}.o"
+                shift_o = tmp / f"det_shift_{tag}.o"
+                warm1 = tmp / f"det_w1_{tag}.o"
+                run([
+                    args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                    "-std=c++26", "-fno-exceptions", "-fno-rtti",
+                    "-c", str(det_src), "-o", str(cold1),
+                ])
+                run([
+                    args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                    "-std=c++26", "-fno-exceptions", "-fno-rtti",
+                    "-c", str(det_src), "-o", str(cold2),
+                ])
+                # Compile a different TU in the resident daemon first to shift internal EntityIds.
+                p_shift = subprocess.run(
+                    [
+                        args.ycxx, "cxx", "--daemon=require", f"--target={triple}",
+                        "-std=c++26", "-fno-exceptions", "-fno-rtti",
+                        "-c", str(shift_src), "-o", str(shift_o),
+                    ],
+                    env=daemon_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                assert p_shift.returncode == 0, f"{triple} daemon shift failed:\n{p_shift.stderr}"
+                p_warm = subprocess.run(
+                    [
+                        args.ycxx, "cxx", "--daemon=require", f"--target={triple}",
+                        "-std=c++26", "-fno-exceptions", "-fno-rtti",
+                        "-c", str(det_src), "-o", str(warm1),
+                    ],
+                    env=daemon_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                assert p_warm.returncode == 0, f"{triple} daemon det failed:\n{p_warm.stderr}"
+                validate(args.wasm_validate, cold1, is_64)
+                h_c1, h_c2, h_w1 = sha256_of(cold1), sha256_of(cold2), sha256_of(warm1)
+                assert h_c1 == h_c2, f"{triple}: non-deterministic cold .o ({h_c1} != {h_c2})"
+                assert h_c1 == h_w1, f"{triple}: cold vs daemon .o mismatch ({h_c1} != {h_w1})"
+        finally:
+            subprocess.run(
+                [args.ycxx, "ctl", "shutdown", "--root", str(work_dir)],
+                env=daemon_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            try:
+                daemon_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                daemon_proc.kill()
+                daemon_proc.wait(timeout=5)
 
     print("unit.wasm_freestanding: PASS")
 

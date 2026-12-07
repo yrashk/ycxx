@@ -699,16 +699,29 @@ int main(int argc, char** argv) {
     check(found_guard, std::format("{}: static local guard variable present", target.triple));
   }
 
-  // Verify synthesized __cxx_atexit_dtor wrapper exists and returns void (not ptr!).
+  // Verify synthesized __cxx_atexit_dtor wrapper exists, returns void (not ptr!), and carries
+  // Special::wasm_atexit_wrapper rather than a non-deterministic EntityId in its name/asm_label.
   bool found_wrapper = false;
   for (const auto& [name, fn] : u.functions) {
-    if (name.starts_with("__cxx_atexit_dtor.")) {
+    if (name == "__cxx_atexit_dtor") {
       found_wrapper = true;
       check(value_params(fn) == std::vector<T>{T::ptr}, "atexit wrapper takes (ptr)");
       check(fn.results.empty(), "atexit wrapper returns void");
     }
   }
   check(found_wrapper, std::format("{}: synthesized __cxx_atexit_dtor wrapper present", target.triple));
+  {
+    const pl::TranslationUnit& unit = u.session->get<pl::TuUnit>(tu);
+    bool found_special = false;
+    for (const auto& e : unit.entities) {
+      if (e.special == pl::Special::wasm_atexit_wrapper) {
+        found_special = true;
+        check(e.name == "__cxx_atexit_dtor", "atexit wrapper entity name has no EntityId suffix");
+        check(e.asm_label.empty(), "atexit wrapper leaves symbol naming to back.cppm mangler");
+      }
+    }
+    check(found_special, std::format("{}: Special::wasm_atexit_wrapper entity present", target.triple));
+  }
 
   // Verify zero __cxa_guard_acquire / __cxa_guard_release symbols on single-threaded Wasm.
   check(!u.entities.contains("__cxa_guard_acquire"), "no __cxa_guard_acquire on single-threaded Wasm");

@@ -447,8 +447,7 @@ struct Runtime {
     const QualType void_t = world.types.builtin(sema::Builtin::void_);
     const QualType vptr = vp();
     const QualType fn_type = world.types.function(void_t, std::span(&vptr, 1), false, ast::LangLinkage::c);
-    const std::string name = std::format("__cxx_atexit_dtor.{}", std::to_underlying(dtor));
-    sema::EntityRec wr{sema::EntityKind::function, ins.names.intern(name), fn_type,
+    sema::EntityRec wr{sema::EntityKind::function, ins.names.intern("__cxx_atexit_dtor"), fn_type,
                        ast::LangLinkage::c, ast::Linkage::internal, {}, dtor};
     wr.head = ast::seed("ycxx.pipeline.wasm-atexit-wrapper");
     const EntityId wrapper = world.entities.entity(std::move(wr));
@@ -472,7 +471,8 @@ struct Runtime {
     d.template_params = ins.intern_seq(std::span<const ast::TemplateParamSema>{});
     d.entity = wrapper;
     declare(d, std::nullopt);
-    tu.entities.back().asm_label = name;
+    tu.entities.back().special = Special::wasm_atexit_wrapper;
+    tu.entities.back().scope = dtor;
     ast::Builder b(ins);
     const auto prvalue = [](QualType t) { return ast::ExprInfo{t, ast::ValueCategory::prvalue, 0}; };
     const ast::Child param_lval{b.add(ast::LocalRef{{vptr, ast::ValueCategory::lvalue, 0}, 0}, 0), 0};

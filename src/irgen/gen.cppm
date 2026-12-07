@@ -1790,6 +1790,15 @@ class Gen {
           // field's reference type tells initialize to store its address ([dcl.init.ref]).
           if (!array)
             if (auto field = facts_.field_type(owner, index); field && facts_.is_reference(*field)) type = *field;
+          // When the enclosing array was already allocated zeroed and this element's ValueInit or
+          // DefaultInit is a no-op (no subobject-init tracking, no destructor, not a -1 PMD null),
+          // skip emitting a dead `ptr_member` node per element.
+          if (array && zeroed && p.subobject_init == SubobjectInit::none &&
+              (is<ast::ValueInit>(x) || is<ast::DefaultInit>(x)) &&
+              destructor_of(type) == ast::EntityId::none && !is_wasm_pmd(type)) {
+            ++i;
+            continue;
+          }
           Place destination = subobject(p, array ? ir::Step::elem : ir::Step::field, index, type);
           const bool select_element = select_class && (array || !facts_.potentially_overlapping_field(owner, index));
           if (is<ast::DefaultMemberInit>(x)) {
