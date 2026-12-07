@@ -34,6 +34,7 @@ struct OwnershipBody {
 
 enum class OwnershipEvent { branch, initialize, borrow, observe, consume, transfer, leave, may_unwind, variant_test, unsupported };
 enum class OwnershipControl { none, jump, label, switch_, try_, if_consteval, if_not_consteval, expansion };
+enum class OwnershipBorrowIssue : ast::u8 { none, initializer, temporary, conditional, self, missing_owner };
 enum class OwnershipExit {
   none, scope, operation, explicit_throw, destructor, indirect_call, allocation, deallocation,
   default_argument, default_member_initializer,
@@ -58,6 +59,13 @@ struct OwnershipVariantFinding {
   std::optional<OwnershipSpan> extracted_at;
 };
 
+struct OwnershipBorrowFinding {
+  OwnershipBorrowIssue issue;
+  std::string reference;
+  ast::NameId name;
+  std::optional<OwnershipSpan> declaration;
+};
+
 struct OwnershipFinding {
   ast::u32 offset;
   std::string message;
@@ -71,6 +79,7 @@ struct OwnershipFinding {
   std::optional<OwnershipSpan> owner_initialization{};
   bool owner_parameter = false;
   std::optional<OwnershipVariantFinding> variant{};
+  std::optional<OwnershipBorrowFinding> borrow{};
 };
 
 struct OwnershipBodyCheck {
@@ -141,8 +150,9 @@ struct OwnershipFlow {
     VariantSide source_alternative = VariantSide::none;
     OwnershipControl control = OwnershipControl::none;
     OwnershipExit unwind_kind = OwnershipExit::none;
+    OwnershipBorrowIssue borrow_issue = OwnershipBorrowIssue::none;
     ast::u32 width = 1;
-    std::optional<OwnershipSpan> variant_use{};
+    std::optional<OwnershipSpan> operation_span{};
   };
 
   std::vector<Local> locals;
@@ -728,11 +738,11 @@ class OwnershipFlowBuilder {
     return add({.event = Event::unsupported, .offset = node.offset(), .control = control});
   }
 
-  Point bind_reference(ast::u32 local, ast::u32 source, ast::u32 offset, Point next,
-                       VariantSide alternative = VariantSide::none, std::optional<OwnershipSpan> variant_use = {}) {
+  Point bind_reference(ast::u32 local, ast::u32 source, ast::u32 offset, Point next, const ast::Red& initializer,
+                       VariantSide alternative = VariantSide::none) {
     flow_.locals[local].borrow = Flow::Borrow{source, offset, alternative};
     const Point point = add({.event = Event::borrow, .offset = offset, .next = next, .local = local,
-                             .source = source, .variant_use = variant_use});
+                             .source = source, .operation_span = OwnershipSpan{initializer.offset(), initializer.width()}});
     borrow_bindings_.push_back(point);
     return point;
   }
@@ -766,7 +776,7 @@ class OwnershipFlowBuilder {
       chain.clear();
       if (!flow_.locals[step.local].borrow) {
         step.event = Event::unsupported;
-        step.problem = "a shared reborrow must resolve to a named owner";
+        step.borrow_issue = step.local == step.source ? OwnershipBorrowIssue::self : OwnershipBorrowIssue::missing_owner;
       }
     }
   }
@@ -979,7 +989,7 @@ class OwnershipFlowBuilder {
                               std::optional<OwnershipSpan> variant_use = {}) {
       return add({.event = Event::transfer, .offset = initializer.offset(), .next = next, .local = slot,
                   .source = source, .alternative = alternative, .source_alternative = source_alternative,
-                  .variant_use = variant_use});
+                  .operation_span = variant_use});
     };
     if (initializer.is<ast::CtorCall>()) {
       if (const auto source = move_construction_source(initializer)) {
@@ -1032,14 +1042,26 @@ class OwnershipFlowBuilder {
       if (var.init.id != ast::NodeId::none) {
         const auto init = unparenthesized(at(node, var.init));
         if (const auto use = variant_member(init); use && use->operation == VariantOperation::access)
-          return bind_reference(var.local, use->slot, node.offset(), next, use->side,
-                                OwnershipSpan{init.offset(), init.width()});
+          return bind_reference(var.local, use->slot, node.offset(), next, init, use->side);
         if (const auto source = named_local(init, false); source &&
             (flow_.locals[*source].ownership != Ownership::ordinary ||
              (flow_.locals[*source].shared_reference && !flow_.locals[*source].parameter)))
-          return bind_reference(var.local, *source, node.offset(), next);
+          return bind_reference(var.local, *source, node.offset(), next, init);
+
+        auto expression = init;
+        while (expression.is<ast::ImplicitConversion>()) {
+          const auto cast = expression.get<ast::ImplicitConversion>();
+          if (cast.conversion != ast::ConversionKind::qualification) break;
+          expression = unparenthesized(at(expression, cast.operand));
+        }
+        auto issue = OwnershipBorrowIssue::initializer;
+        if (expression.is<ast::Materialize>()) issue = OwnershipBorrowIssue::temporary;
+        else if (expression.is<ast::Conditional>()) issue = OwnershipBorrowIssue::conditional;
+        return add({.event = Event::unsupported, .offset = node.offset(), .local = var.local, .borrow_issue = issue,
+                    .operation_span = OwnershipSpan{init.offset(), init.width()}});
       }
-      return unsupported(node.offset(), "a shared borrow must bind directly to a named owner or local shared reference");
+      return add({.event = Event::unsupported, .offset = node.offset(), .local = var.local,
+                  .borrow_issue = OwnershipBorrowIssue::initializer});
     }
     if (const auto it = field_slots_.find(var.local); it != field_slots_.end())
       return initialize_fields(node, var.init, it->second, next, context);
@@ -1134,7 +1156,7 @@ class OwnershipFlowBuilder {
           if (const auto use = variant_member(argument); use && use->operation == expected)
             return add({.event = consumes ? Event::consume : Event::observe, .offset = node.offset(),
                         .next = next, .local = use->slot, .observer = observer, .alternative = use->side,
-                        .variant_use = OwnershipSpan{argument.offset(), argument.width()}});
+                        .operation_span = OwnershipSpan{argument.offset(), argument.width()}});
         }
         return unsupported(node.offset(), "an ownership protocol operation requires a named owner");
       }
@@ -1376,8 +1398,8 @@ class OwnershipAnalysis {
     const auto other_type = requires_first ? variant.second : variant.first;
     const auto operation = take ? (requires_first ? "take_first()" : "take_second()")
                                 : (requires_first ? "first()" : "second()");
-    const auto span = step.variant_use.value_or(OwnershipSpan{step.offset, 1});
-    const auto requiring_operation = step.variant_use ? std::format("'{}'", operation) : "this borrow";
+    const auto span = step.operation_span.value_or(OwnershipSpan{step.offset, 1});
+    const auto requiring_operation = step.operation_span ? std::format("'{}'", operation) : "this borrow";
     const bool possibly_taken = (slot.possible & spent) != 0;
     OwnershipVariantFinding variant_finding{
         .required = required,
@@ -1464,6 +1486,15 @@ class OwnershipAnalysis {
   std::optional<OwnershipFinding> apply(Point point, State& state) const {
     const auto& step = flow_.steps[point];
     if (step.event == Event::unsupported) {
+      if (step.borrow_issue != OwnershipBorrowIssue::none) {
+        const auto span = step.operation_span.value_or(OwnershipSpan{step.offset, 1});
+        std::optional<OwnershipSpan> declaration;
+        if (step.borrow_issue == OwnershipBorrowIssue::self)
+          declaration = OwnershipSpan{step.offset, span.offset > step.offset ? span.offset - step.offset : 1u};
+        return OwnershipFinding{.offset = span.offset, .message = {}, .width = std::max(1u, span.width),
+                                .borrow = OwnershipBorrowFinding{step.borrow_issue, description(step.local),
+                                                                 flow_.locals[step.local].name, declaration}};
+      }
       OwnershipFinding finding{.offset = step.offset, .message = step.problem, .control = step.control};
       if (step.control != OwnershipControl::none) {
         for (ast::u32 i = 0; i < flow_.locals.size(); ++i) {
@@ -1498,12 +1529,12 @@ class OwnershipAnalysis {
     case Event::consume:
       if (auto problem = require_live(step, step.local, slot, step.alternative)) return problem;
       if (auto problem = require_unborrowed(point, step.local, state)) return problem;
-      slot = {spent, step.variant_use.value_or(OwnershipSpan{step.offset, 1})};
+      slot = {spent, step.operation_span.value_or(OwnershipSpan{step.offset, 1})};
       break;
     case Event::transfer:
       if (auto problem = require_live(step, step.source, state[step.source], step.source_alternative)) return problem;
       if (auto problem = require_unborrowed(point, step.source, state)) return problem;
-      state[step.source] = {spent, step.variant_use.value_or(OwnershipSpan{step.offset, 1}), true};
+      state[step.source] = {spent, step.operation_span.value_or(OwnershipSpan{step.offset, 1}), true};
       [[fallthrough]];
     case Event::initialize:
       if (live_linear(flow_.locals[step.local], slot))
@@ -2607,6 +2638,27 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
     return Message{.offset = at ? std::optional(at->offset) : std::nullopt, .text = std::move(text),
                    .where = at ? at->where : "", .source = range(locations, loc, width)};
   };
+  const auto borrow_declaration = [&](const FunctionDef& def, OwnershipSpan declarator, ast::NameId name) {
+    const auto spelling = in.names.spelling(name);
+    auto span = declarator;
+    for (const auto& item : items.items) {
+      if (item.id != in.items.fp(def.item)) continue;
+      const auto start = item.begin + def.body_offset + declarator.offset;
+      const auto end = std::min(start + declarator.width, item.end);
+      std::optional<ast::u32> match;
+      for (auto index = start; index < end; ++index) {
+        const auto& token = region.tokens[index];
+        if (token.kind != lex::Tk::identifier || region.name(token) != spelling) continue;
+        // If more than one token has this spelling (for example inside an attribute),
+        // use the declarator extent instead of guessing which token introduced the name.
+        if (match) return declarator;
+        match = declarator.offset + index - start;
+      }
+      if (match) span = {*match, 1};
+      break;
+    }
+    return span;
+  };
   for (const auto& problem : problems) {
     const auto at = locations.at(in, problem.origin.at);
     Message message{at ? std::optional(at->offset) : std::nullopt, true, problem.message, at ? at->where : ""};
@@ -2623,6 +2675,44 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
     if (!found) continue;
     const auto& finding = *found;
     const auto& def = *definitions[i];
+    if (const auto& borrow = finding.borrow) {
+      std::string cause;
+      std::string_view help;
+      switch (borrow->issue) {
+      case OwnershipBorrowIssue::none: std::unreachable();
+      case OwnershipBorrowIssue::initializer:
+        cause = std::format("ownership checking cannot trace the initializer of {} to a named owner", borrow->reference);
+        help = "bind the reference to a live named owner or to a local shared reference already bound to one";
+        break;
+      case OwnershipBorrowIssue::temporary:
+        cause = std::format("this temporary cannot be the source of {} during ownership checking", borrow->reference);
+        help = "give the result a local owner name first, then bind the reference to that owner";
+        break;
+      case OwnershipBorrowIssue::conditional:
+        cause = "ownership checking cannot use a conditional expression as the source of a shared borrow";
+        help = "branch first and bind the reference to the selected owner inside each branch";
+        break;
+      case OwnershipBorrowIssue::self:
+        cause = borrow->reference + " names itself in its initializer";
+        help = "initialize the reference from a live named owner or a different local shared reference to that owner";
+        break;
+      case OwnershipBorrowIssue::missing_owner:
+        cause = std::format("ownership checking cannot trace {} through its source reference to a named owner", borrow->reference);
+        help = "initialize each reference in the chain from the owner or from a reference already bound to it";
+        break;
+      }
+      auto message = body_message(def, finding.offset, finding.width, std::move(cause));
+      message.code = "policy.ownership.borrow_binding";
+      message.help = help;
+      message.documentation_url = "https://ycxx.org/guides/editors/#check-ycxx-policies";
+      if (const auto declaration = borrow->declaration) {
+        const auto span = borrow_declaration(def, *declaration, borrow->name);
+        message.notes.push_back(related(locations, {def.item, def.body_offset + span.offset}, span.width,
+                                        "this declares the same reference named in the initializer"));
+      }
+      messages.push_back(std::move(message));
+      continue;
+    }
     const ast::Red body(in.ast, def.body.tree);
     const auto width = [&](ast::u32 offset) {
       ast::u32 tokens = 1;
