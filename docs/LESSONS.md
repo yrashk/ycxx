@@ -4293,3 +4293,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Test the same nested atomic and runtime inquiry on standalone and combined
   worksharing in every compatibility mode.
   - Learned on #2910.
+
+- **Deferrable OpenMP tasks may still execute on one worker.** Check that a false
+  taskloop `if` runs chunks on the encounterer and that a true condition visits every
+  iteration. A published scheduler-sensitive witness can pass or fail on the same
+  reference runtime without an implementation change.
+  - Learned on #2912.

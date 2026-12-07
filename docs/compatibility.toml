@@ -3948,15 +3948,15 @@ evidence = ["tests/own/openmp/task-final-serialized-spec.run.cpp", "tests/own/op
 id = "openmp-task-bare-final"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "OpenMP 6.1 §20.7, https://www.openmp.org/spec-html/6.1/openmpsu127.html, #2853"
+reference = "OpenMP 6.1 §20.7, https://www.openmp.org/spec-html/6.1/openmpse127.html, #2853, #2912"
 prior = "The host did not implement final state on tasks."
 spec = "Treat the final clause without an operand as final(true)."
 gcc = "Require a parenthesized final operand."
-gcc_observed = "GCC 16.2 diagnoses bare final and executes the same task with final(true)."
+gcc_observed = "GCC 16.2 diagnoses bare final on task and taskloop and executes the tested explicit task with final(true)."
 clang = "Require a parenthesized final operand."
-clang_observed = "Clang 23.1.7 with -fopenmp-version=61 diagnoses bare final and executes the same task with final(true)."
-limits = "Hosted tied tasks and the supported literal or named integer final operands."
-evidence = ["tests/own/openmp/task-final-bare.run.cpp", "tests/own/openmp/task-final-bare-gcc.reject.cpp", "tests/own/openmp/task-final-bare-clang.reject.cpp"]
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 diagnoses bare final on task and taskloop and executes the tested explicit task with final(true)."
+limits = "Hosted tied tasks and taskloops."
+evidence = ["tests/own/openmp/task-final-bare.run.cpp", "tests/own/openmp/task-final-bare-gcc.reject.cpp", "tests/own/openmp/task-final-bare-clang.reject.cpp", "tests/own/openmp/taskloop-condition-bare-final-spec.run.cpp", "tests/own/openmp/taskloop-condition-bare-final-gcc.reject.cpp", "tests/own/openmp/taskloop-condition-bare-final-clang.reject.cpp"]
 
 [[divergence]]
 id = "openmp-taskyield-parenthesized-tokens"
