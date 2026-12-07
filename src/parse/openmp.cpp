@@ -873,10 +873,12 @@ Ex Parser::openmp_statement() {
   bool schedule = false;
   bool nowait = false;
   bool clauses_ok = true;
-  std::optional<OpenMpUnrollClauses> unroll;
+  OpenMpUnrollClauses unroll{OpenMpUnrollMode::bare, 1};
+  bool has_unroll = serial_unroll;
   if (serial_unroll) {
-    unroll = openmp_unroll_clauses(begin, std::span(directive).subspan(next));
-    if (!unroll) return is(Tk::kw_for) ? for_statement() : s_->node(ast::ExprStmt{}, begin, pos());
+    const auto parsed = openmp_unroll_clauses(begin, std::span(directive).subspan(next));
+    if (!parsed) return is(Tk::kw_for) ? for_statement() : s_->node(ast::ExprStmt{}, begin, pos());
+    unroll = *parsed;
     next = directive.size();
   }
   while (next < directive.size() && clauses_ok) {
@@ -932,15 +934,17 @@ Ex Parser::openmp_statement() {
     if (!associated.empty() && associated.front().spelling == "unroll") {
       const auto transform = pos();
       bump();
-      unroll = openmp_unroll_clauses(transform, std::span(associated).subspan(1));
-      if (!unroll || unroll->mode != OpenMpUnrollMode::partial || lastprivate_name) {
-        if (unroll) s_->diag(transform, lastprivate_name ? Diag::openmp_unroll_lastprivate : Diag::openmp_unroll_association);
+      const auto parsed = openmp_unroll_clauses(transform, std::span(associated).subspan(1));
+      if (!parsed || parsed->mode != OpenMpUnrollMode::partial || lastprivate_name) {
+        if (parsed) s_->diag(transform, lastprivate_name ? Diag::openmp_unroll_lastprivate : Diag::openmp_unroll_association);
         return is(Tk::kw_for) ? for_statement() : s_->node(ast::ExprStmt{}, begin, pos());
       }
+      unroll = *parsed;
+      has_unroll = true;
     }
   }
   if (!is(Tk::kw_for)) {
-    s_->diag(serial_unroll || unroll ? pos() : begin, Diag::openmp_loop);
+    s_->diag(has_unroll ? pos() : begin, Diag::openmp_loop);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   if (!clauses_ok) {
@@ -1103,13 +1107,13 @@ Ex Parser::openmp_statement() {
                                         serial_unroll ? OpenMpRegion::unroll
                                                       : combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary);
   const u32 bound_at = loop.begin + f.condition.at + condition.rhs.at;
-  if (serial_unroll && unroll->mode == OpenMpUnrollMode::bare) return loop;
+  if (serial_unroll && unroll.mode == OpenMpUnrollMode::bare) return loop;
   if (serial_unroll && !tree.is<ast::DeclStmt>(f.init.id)) return canonical_error();
   const auto bound_end = bound_at + tree.width(condition.rhs.id);
   const auto bound_expr = builder.adopt(condition.rhs.id);
   const auto initial_expr = builder.adopt(initializer);
   u32 full_count = 0;
-  const bool full = unroll && unroll->mode == OpenMpUnrollMode::full;
+  const bool full = unroll.mode == OpenMpUnrollMode::full;
   if (full) {
     const auto difference = openmp_constant_loop_difference(
         {initial_expr, initial_at, initial_at + tree.width(initializer), initial_info},
@@ -1118,7 +1122,7 @@ Ex Parser::openmp_statement() {
       s_->diag(begin, Diag::openmp_unroll_full_bound);
       return loop;
     }
-    if (!unroll->fully_unroll) return loop;
+    if (!unroll.fully_unroll) return loop;
     const auto count = std::max<std::int64_t>(0, *difference + inclusive);
     if (count > max_openmp_unroll_copies) {
       s_->diag(begin, Diag::openmp_unroll_expansion);
@@ -1126,15 +1130,13 @@ Ex Parser::openmp_statement() {
     }
     full_count = static_cast<u32>(count);
   }
-  if (unroll) {
-    const auto copies = full ? full_count : unroll->factor;
-    if (copies > 1 && !openmp_unroll_budget(ast::Red(tree, f.body.id, loop.begin + f.body.at), copies))
-      return loop;
-  }
+  const auto copies = full ? full_count : unroll.factor;
+  if (copies > 1 && !openmp_unroll_budget(ast::Red(tree, f.body.id, loop.begin + f.body.at), copies))
+    return loop;
   const Ex loop_control = s_->node(ast::OpenMpLoop{{initial_expr, 0}, {bound_expr, bound_at - initial_at}, *induction,
                                                  reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,
                                                  inclusive, lastprivate_index,
-                                                 static_cast<std::uint16_t>(unroll ? unroll->factor : 1)},
+                                                 static_cast<std::uint16_t>(unroll.factor)},
                                    initial_at, bound_end);
   const auto control = sema::Sema::at(loop_control, begin);
   const ast::Child body{builder.adopt(f.body.id), loop.begin + f.body.at - begin};
