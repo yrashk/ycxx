@@ -4195,3 +4195,45 @@ clang = "Accept repetition and copy back each distinct item once."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts a repeated item and copies back the terminal task's value."
 limits = "Nonconditional lastprivate on supported scalar taskloop captures."
 evidence = ["tests/own/openmp/taskloop-lastprivate-duplicate-spec.reject.cpp", "tests/own/openmp/taskloop-lastprivate-duplicate-gcc.reject.cpp", "tests/own/openmp/taskloop-lastprivate-duplicate-clang.run.cpp"]
+
+[[divergence]]
+id = "openmp-requires-repeat-atomic-default-order"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §16.5.1.1, https://www.openmp.org/spec-html/6.1/openmpsu104.html, #2908"
+prior = "The hosted compiler did not accept an OpenMP atomic_default_mem_order requirement."
+spec = "Allow separate requirements with the same order before affected atomic constructs. Diagnose conflicting orders."
+gcc = "Reject any second atomic default requirement in a translation unit."
+gcc_observed = "GCC 16.2 rejects separate matching requirements as well as conflicting requirements and repeated clauses."
+clang = "Reject repetition as in GCC mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 rejects all three forms."
+limits = "Direct single-clause atomic_default_mem_order on requires."
+evidence = ["tests/own/openmp/atomic-default-repeat-spec.accept.cpp", "tests/own/openmp/atomic-default-repeat-gcc.reject.cpp", "tests/own/openmp/atomic-default-repeat-clang.reject.cpp", "tests/own/openmp/atomic-default-conflict.reject.cpp"]
+
+[[divergence]]
+id = "openmp-requires-after-explicit-atomic-order"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §16.5.1.1, https://www.openmp.org/spec-html/6.1/openmpsu104.html, #2908"
+prior = "The hosted compiler did not accept an OpenMP atomic_default_mem_order requirement."
+spec = "Allow a requirement after atomics that specify their own order. Diagnose a requirement after an atomic that omits its order."
+gcc = "Apply the same lexical restriction as spec mode."
+gcc_observed = "GCC 16.2 accepts a requirement after an atomic update with explicit relaxed order and rejects one after an update without an order."
+clang = "Require the directive to precede all atomics in the translation unit."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 diagnoses the requirement after either update form."
+limits = "Expanded pragma directives in the current translation unit."
+evidence = ["tests/own/openmp/atomic-default-after-implicit.reject.cpp", "tests/own/openmp/atomic-default-after-explicit-spec.accept.cpp", "tests/own/openmp/atomic-default-after-explicit-gcc.accept.cpp", "tests/own/openmp/atomic-default-after-explicit-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-requires-acquire-release-defaults"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §16.5.1.1 and §23.8.5, https://www.openmp.org/spec-html/6.1/openmpsu104.html, #2908"
+prior = "The hosted compiler did not accept an OpenMP atomic_default_mem_order requirement."
+spec = "Accept acquire and release. Retain relaxed on forms that cannot accept the selected order."
+gcc = "Accept acquire and release. Diagnose an atomic write under an acquire default or an atomic read under a release default when no explicit order is supplied."
+gcc_observed = "GCC 16.2 accepts both requirements and diagnoses the incompatible implicit orders when compiling the tested atomic reads and writes."
+clang = "Accept relaxed, acq_rel, and seq_cst as defaults. Diagnose acquire and release arguments."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 rejects acquire and release in the requirement and accepts the other three tested arguments."
+limits = "The supported hosted atomic forms and direct atomic_default_mem_order arguments."
+evidence = ["tests/own/openmp/atomic-default-acquire-spec.accept.cpp", "tests/own/openmp/atomic-default-acquire-gcc.reject.cpp", "tests/own/openmp/atomic-default-acquire-clang.reject.cpp", "tests/daemon/openmp_cpu.py"]

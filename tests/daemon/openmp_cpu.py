@@ -477,6 +477,34 @@ int main() {
 }
 '''
 
+ATOMIC_DEFAULT_SOURCE = '''\
+#include "atomic-default.h"
+
+int default_read(int* p) {
+    int value;
+#pragma omp atomic read
+    value = *p;
+    return value;
+}
+
+void default_write(int* p) {
+#pragma omp atomic write
+    *p = 11;
+}
+
+void default_update(int* p) {
+#pragma omp atomic update
+    ++*p;
+}
+
+int explicit_read(int* p) {
+    int value;
+#pragma omp atomic read relaxed
+    value = *p;
+    return value;
+}
+'''
+
 
 def build(world, env, *args, host_flags=HOSTED):
     result = world.cxx([*host_flags, *args], world.scope, env, timeout=60)
@@ -757,6 +785,39 @@ def check_ordinary_call_link(world):
         assert artifacts['cold'] == artifacts['resident'], profile
 
 
+def check_atomic_default_edit(world):
+    (world.scope / 'atomic-default.cpp').write_text(ATOMIC_DEFAULT_SOURCE)
+    header = world.scope / 'atomic-default.h'
+    cases = (
+        ('relaxed', 'relaxed', 'relaxed'),
+        ('acq_rel', 'acquire', 'release'),
+        ('seq_cst', 'seq_cst', 'seq_cst'),
+        ('release', 'relaxed', 'release'),
+        ('acquire', 'acquire', 'relaxed'),
+    )
+    for default_order, read, write in cases:
+        header.write_text(f'#pragma omp requires atomic_default_mem_order({default_order})\n')
+        args = (OPENMP, '--trace-engine=json', '-c', 'atomic-default.cpp')
+        expected = {'default_read': ('load', read), 'default_write': ('store', write),
+                    'default_update': ('rmw', default_order)}
+        for env, lane in ((world.cold, 'cold'), (world.daemon, 'resident')):
+            log = build(world, env, *args, '-o', f'atomic-default-{lane}.o')
+            functions = {}
+            for line in log.splitlines():
+                if line.startswith(b'{'):
+                    event = json.loads(line)
+                    if event.get('kind') == 'FunctionIr' and event.get('value'):
+                        functions[event['key']] = event['value']
+            for name, (operation, order) in expected.items():
+                pattern = rf'\batomic\.{operation}\b[^\n]*\b{order}\]'
+                assert re.search(pattern, functions.get(name, '')), (default_order, lane, name, functions)
+            if lane == 'cold' or 'explicit_read' in functions:
+                assert re.search(r'\batomic\.load\b[^\n]*\brelaxed\]', functions['explicit_read']), functions
+        cold = world.scope / 'atomic-default-cold.o'
+        resident = world.scope / 'atomic-default-resident.o'
+        assert cold.read_bytes() == resident.read_bytes(), default_order
+
+
 def main(ycxx, host):
     # PARITY: #2723. The first OpenMP CPU slice runs on hosted x86-64 Linux.
     if not NATIVE_LINUX:
@@ -775,6 +836,7 @@ def main(ycxx, host):
         check_data_clause_edit(world)
         check_schedule_edit(world)
         check_ordinary_call_link(world)
+        check_atomic_default_edit(world)
         check_diagnostic_range(world)
         world.same_daemon('OpenMP macro edit and diagnostics', pid)
     finally:
