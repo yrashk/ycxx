@@ -61,6 +61,12 @@ coverage_tests = [
     "own/openmp/loop-default-parallel.run.cpp",
     "own/openmp/loop-order-atomic.run.cpp",
     "own/openmp/loop-orphan-bind-parallel.run.cpp",
+    "own/openmp/sections-empty-spec.run.cpp",
+    "own/openmp/sections-leading-alias-clang.run.cpp",
+    "own/openmp/sections-nowait.run.cpp",
+    "own/openmp/sections-structured.run.cpp",
+    "own/openmp/sections-unbraced-gcc.run.cpp",
+    "own/openmp/sections-unbraced-spec.run.cpp",
 ]
 
 [[feature]]
