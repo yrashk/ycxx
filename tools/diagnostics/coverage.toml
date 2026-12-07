@@ -3649,14 +3649,15 @@ anchors = ["src/parse/parser.cppm:8211:59 catalog-use", "src/sema/diag.cppm:220:
 commit = "eb05d1399725f23a64657d61c0d6f04640479b28"
 regression = "tests/daemon/constant_diagnostics.py"
 assertions = [
-   '''        assertion_reports(env)''',
-   '''plain_text = 'static_assert(1 + 1 == 3);\n'''',
-   '''assert plain_marker.encode() in plain_report and b'[dcl.pre]' in plain_report, plain_report''',
+    '''        assertion_reports(env)''',
+    '''plain_text = 'static_assert(1 + 1 == 3);\n'''',
+    '''assert plain_marker.encode() in plain_report and b'[dcl.pre]' in plain_report, plain_report''',
     '''re.sub(rb'\x1b\[[0-9;]*m', b'', styled_plain) == plain_report''',
-   '''for arguments, expected in ((plain_flags, plain_report), (flags, report)):''',
-   '''assert plain_error['range'] == {'start': {'line': 0, 'character': plain_column},''',
-   '''assert not plain_error.get('relatedInformation'), plain_error''',
-   '''check_trace(plain_flags, shows_plain_assertion)''',
+    '''for arguments, expected in ((plain_flags, plain_report), (flags, report)):''',
+    '''origin['errors'] == result['diagnostics'] == expected.decode()''',
+    '''assert plain_error['range'] == {'start': {'line': 0, 'character': plain_column},''',
+    '''assert not plain_error.get('relatedInformation'), plain_error''',
+    '''check_trace(plain_flags, shows_plain_assertion)''',
 ]
 surfaces = ["terminal", "json", "lsp", "interactive"]
 
@@ -3668,17 +3669,18 @@ anchors = ["src/parse/parser.cppm:8212:28 catalog-use", "src/sema/diag.cppm:221:
 commit = "eb05d1399725f23a64657d61c0d6f04640479b28"
 regression = "tests/daemon/constant_diagnostics.py"
 assertions = [
-   '''        assertion_reports(env)''',
-   '''condition = 'sizeof(T) > 4'''',
-   '''invocation = 'Gate<int>{1}'''',
-   '''assert all(text.encode() in report for text in (primary, primary_marker, use_marker, '[dcl.pre]')), report''',
+    '''        assertion_reports(env)''',
+    '''condition = 'sizeof(T) > 4'''',
+    '''invocation = 'Gate<int>{1}'''',
+    '''assert all(text.encode() in report for text in (primary, primary_marker, use_marker, '[dcl.pre]')), report''',
     '''re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report''',
-   '''for arguments, expected in ((plain_flags, plain_report), (flags, report)):''',
-   '''assert note['location'] == {'uri': unit.as_uri(), 'range': {'start': {'line': 1, 'character': use_column},''',
-   '''check_trace(flags, shows_assertion)''',
-   '''for expression in (f'Gate<int>{{{invocation}}}', f'Gate<int>{{Gate<int>{{{invocation}}}}}',''',
-   '''specialized = 'ConstructorTemplate<int>{1}'''',
-   '''unit.write_text('#include "gate.hpp"\nusing DeclaredOnly = decltype(Gate<int>{1});\n')''',
+    '''for arguments, expected in ((plain_flags, plain_report), (flags, report)):''',
+    '''origin['errors'] == result['diagnostics'] == expected.decode()''',
+    '''assert note['location'] == {'uri': unit.as_uri(), 'range': {'start': {'line': 1, 'character': use_column},''',
+    '''check_trace(flags, shows_assertion)''',
+    '''for expression in (f'Gate<int>{{{invocation}}}', f'Gate<int>{{Gate<int>{{{invocation}}}}}',''',
+    '''specialized = 'ConstructorTemplate<int>{1}'''',
+    '''unit.write_text('#include "gate.hpp"\nusing DeclaredOnly = decltype(Gate<int>{1});\n')''',
 ]
 surfaces = ["terminal", "json", "lsp", "interactive"]
 
