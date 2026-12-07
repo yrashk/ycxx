@@ -8971,7 +8971,7 @@ public:
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
   EntityId openmp_runtime_entity(std::string_view name, QualType result, std::span<const QualType> params);
   enum class OpenMpDataConstruct {
-    parallel, combined_loop, combined_sections, worksharing_loop, sections, task, taskloop
+    parallel, combined_loop, combined_sections, worksharing_loop, sections, task, taskloop, simd
   };
   struct OpenMpParallelContext {
     u32 first_local;

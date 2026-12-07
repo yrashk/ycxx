@@ -4402,3 +4402,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   loop. Check each thread's original indices afterward. Empty combined loops
   need a separate probe because pinned GCC produced an unstable value there.
   - Learned on #2933.
+
+- **Separate explicit SIMD index privacy from its default treatment.** GCC
+  keeps the original index when `private` names it explicitly. Pinned Clang
+  still publishes the final index for a nonempty loop. Test both modes and
+  the empty range alongside ordinary implicit index copy-out.
+  - Learned on #2936.
