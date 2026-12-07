@@ -3812,6 +3812,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
   - Learned on #2546.
 
+- **Template template argument checking already knows which inner argument failed.** Keep
+  that evidence when reporting a committed rejection. The number of declared parameters alone
+  cannot establish a mismatch because template defaults and packs can accept a different arity.
+  - Learned on #3232.
+
 - **A floating literal's type and value come from its spelling and target (#2701).** Keep
   lexer and target-specific sema warnings on their current paths. Name the actual literal type
   and the resulting infinity or zero, and check each compatibility mode's warning controls.

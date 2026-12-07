@@ -757,6 +757,10 @@ enum class Diag : std::uint32_t {
   template_argument_parameter [[=message{Severity::error, "the selected declaration of '{1:n}' names parameter {0} '{2:n}'"}]],
   template_argument_value_help [[=message{Severity::error, "replace this argument with a constant expression that satisfies the parameter's declaration"}]],
   template_argument_typed_value_help [[=message{Severity::error, "supply a constant template argument for parameter type '{0:t}'"}]],
+  template_argument_head_missing [[=message{Severity::error, "template '{0:n}' needs an argument for parameter {1}, but the receiving parameter does not supply one"}]],
+  template_argument_head_extra [[=message{Severity::error, "template '{0:n}' has no parameter for argument {1} supplied by the receiving parameter"}]],
+  template_argument_head_kind [[=message{Severity::error, "template '{0:n}' takes {2:n} at parameter {1}, but the receiving parameter supplies {3:n}"}]],
+  template_argument_head_help [[=message{Severity::error, "supply a template that accepts the argument list declared in '{0:n}'"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
@@ -775,7 +779,10 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::template_argument_needs_type: return {"template.argument_kind", "temp.arg.type"};
     case Diag::template_argument_needs_value: return {"template.argument_kind", "temp.arg.nontype"};
     case Diag::template_argument_needs_template: return {"template.argument_kind", "temp.arg.template"};
-    case Diag::template_argument_head: return {"template.argument_compatibility", "temp.arg.template"};
+    case Diag::template_argument_head:
+    case Diag::template_argument_head_missing:
+    case Diag::template_argument_head_extra:
+    case Diag::template_argument_head_kind: return {"template.argument_compatibility", "temp.arg.template"};
     case Diag::template_argument_value:
     case Diag::template_argument_conversion: return {"template.argument_conversion", "temp.arg.nontype"};
     case Diag::class_deduction_failed: return {"ctad.no_viable_guide", "over.match.class.deduct"};
