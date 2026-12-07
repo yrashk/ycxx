@@ -4,7 +4,7 @@
 <defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#4a4a46"/><line x1="0" y1="0" x2="0" y2="6" stroke="#76746d" stroke-width="2"/></pattern></defs>
 <rect width="1280" height="860" rx="8" fill="#0d1117"/>
 <text x="16" y="30" font-size="20" font-weight="600" fill="#f0f6fc">Impact-weighted coverage: 81%</text>
-<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 97 partial, 14 missing · unmeasured partial rows (hatched) count as ½: 80.8% to 80.8% if all 0 or all 1 · numbers are the table's #</text>
+<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 97 partial, 14 missing · unmeasured partial rows (hatched) count as ½: 80.7% to 80.7% if all 0 or all 1 · numbers are the table's #</text>
 <rect x="830" y="20" width="4.5" height="10" fill="#e66767"/>
 <rect x="834" y="20" width="4.5" height="10" fill="#de6665"/>
 <rect x="838" y="20" width="4.5" height="10" fill="#d66564"/>
@@ -1236,7 +1236,7 @@
 <rect x="1159.4" y="695.1" width="15.5" height="33.8" rx="2" fill="#e66767"/>
 <text x="1167.1" y="714.6" font-size="7.2" font-weight="600" text-anchor="middle" fill="#ffffff">178</text>
 </g>
-<text x="1014.3" y="745.9" font-size="11" font-weight="600" fill="#f0f6fc">Exceptions<tspan dx="5" font-weight="400" fill="#9198a1">62%</tspan></text>
+<text x="1014.3" y="745.9" font-size="11" font-weight="600" fill="#f0f6fc">Exceptions<tspan dx="5" font-weight="400" fill="#9198a1">56%</tspan></text>
 <g><title>#32 `noexcept` specifier and operator, `noexcept` in the type system: partial, coverage 67% (draft examples 2/3), usage 4.97</title>
 <rect x="1014.3" y="750.9" width="86.8" height="66.1" rx="2" fill="#495f79"/>
 <text x="1017.3" y="765.9" font-size="13.0" font-weight="600" fill="#ffffff">32</text>
@@ -1245,8 +1245,8 @@
 <text x="1017.3" y="799.9" font-size="10" fill="#ffffff">operator,</text>
 <text x="1017.3" y="810.9" font-size="10" fill="#ffffff">noexcept in …</text>
 </g>
-<g><title>#44 `throw`, `try`/`catch`, function-try-blocks, stack unwinding: partial, coverage 57% (draft examples 4/7), usage 4.13</title>
-<rect x="1103.1" y="750.9" width="71.7" height="66.1" rx="2" fill="#4a535c"/>
+<g><title>#44 `throw`, `try`/`catch`, function-try-blocks, stack unwinding: partial, coverage 43% (draft examples 3/7), usage 4.13</title>
+<rect x="1103.1" y="750.9" width="71.7" height="66.1" rx="2" fill="#60504b"/>
 <text x="1106.1" y="765.9" font-size="13.0" font-weight="600" fill="#ffffff">44</text>
 <text x="1106.1" y="777.9" font-size="10" fill="#ffffff">throw,</text>
 <text x="1106.1" y="788.9" font-size="10" fill="#ffffff">try/catch,</text>
