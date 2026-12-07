@@ -1867,7 +1867,8 @@ auto ItemAnalysis::class_template_decl(NameId name, bool definition, EntityId ow
   // template of one name, which [temp.pre]/7 forbids.
   for (DeclId d : q_.visible_decls(name)) {
     auto prior = p_->decl_sema(d);
-    if (!prior || prior->kind != ast::DeclKind::class_ || !same_scope(*prior) || !(prior->flags & sema::decl_flag::template_))
+    if (!prior || prior->kind != ast::DeclKind::class_ || !(prior->flags & sema::decl_flag::template_) ||
+        s_.world().entities.rec(prior->entity).scope != t.scope)
       continue;
     if (prior->entity != templ) {
       s_.diag(0, Diag::conflicting_declaration, name);
