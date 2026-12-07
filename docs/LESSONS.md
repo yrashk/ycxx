@@ -3877,6 +3877,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     for hosted reports, default traps, and disabled checks.
   - Learned on #2728.
 
+- **An evaluated ownership annotation still needs its written expression.** Store its token
+  width with the evaluated value. Check the second expression of an annotation list to verify
+  that the registry highlights the offending declaration annotation.
+  - Learned on #3294.
+
 - **A missing command argument and a missing manifest reference have different locations.**
   The target lookup once attached both reports to the manifest's first line or a single point.
   - Do: report an unknown command target with invocation context and instructions to list targets.

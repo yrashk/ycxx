@@ -40,8 +40,6 @@ permit every effect listed by that contract. If a call fails this check, the dia
 call and points to the contracts that establish the obligation. When the call goes through a
 scoped handler, it also points to the argument that selected the handler's implementation.
 
-Applications can compose typed C++ declarations and reflection annotations.
-
 For a checked link, compile each explicit object with `-fcheck-policies` as well.
 If verification fails, the diagnostic names the object with missing or invalid evidence,
 or identifies the requiring object and the provider whose contract differs. Use the reported
@@ -59,3 +57,14 @@ YCXX shows the values used by a failed capability constraint next to its source 
 each requested bit must also appear in the granted mask.
 
 See the [YCXX Policies package](../../packages/ycxx-policies/README.md).
+
+### Declare ownership with annotations
+
+Applications can compose typed C++ declarations and reflection annotations. Place
+`resource_mode::affine` or `resource_mode::linear` on the class that owns the resource.
+An affine resource can be consumed at most once. A linear resource must be consumed or
+transferred along every checked path.
+
+Place `move_constructor::transfers` on a class whose move constructor transfers ownership.
+For functions, choose `operation::creates`, `operation::observes`, `operation::consumes`,
+`operation::transfers`, or `operation::verified_observes` to match the function's contract.

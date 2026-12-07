@@ -43,6 +43,7 @@ struct PolicyAnnotationSite {
   QualType annotation_type;
   ast::ConstId value;
   ast::Loc at;
+  ast::u32 width = 1;
 };
 
 struct PolicyOrigin {
@@ -61,6 +62,8 @@ struct PolicyProblem {
   std::string code = "policy.invalid_declaration";
   std::string help{};
   std::vector<PolicyProblemNote> notes{};
+  ast::u32 width = 1;
+  std::string documentation_url{};
 };
 
 // An internal-linkage declaration in a shared header can have the same entity handle in
@@ -602,6 +605,18 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
   auto report = [&](ast::Loc at, std::string message) {
     out.problems.push_back({{unit, at}, std::move(message)});
   };
+  auto report_annotation = [&](const PolicyAnnotationSite& annotation, std::string message,
+                               std::string code, std::string help) {
+    auto at = annotation.at;
+    auto width = annotation.width;
+    if (width > 1) {
+      ++at.offset;
+      --width;
+    }
+    out.problems.push_back({.origin = {unit, at}, .message = std::move(message), .code = std::move(code),
+                            .help = std::move(help), .width = width,
+                            .documentation_url = "https://ycxx.org/guides/editors/#declare-ownership-with-annotations"});
+  };
   auto resource = [&](QualType type, Ownership mode, ast::Loc at) {
     out.resources.emplace_back(type, mode, PolicyOrigin{unit, at});
   };
@@ -633,18 +648,31 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
     if (kind == AnnotationKind::resource || kind == AnnotationKind::move_constructor) {
       const auto type = world.types.canonical(annotation.declaration_type);
       if (class_entity(world, type) != annotation.declaration) {
-        report(annotation.at, kind == AnnotationKind::resource
-                                ? "an ownership resource annotation applies to a class declaration"
-                                : "a move-transfer annotation applies to a class declaration");
+        if (kind == AnnotationKind::resource)
+          report_annotation(annotation, "an ownership resource annotation applies to a class declaration",
+                            "policy.ownership_resource_placement",
+                            "attach 'resource_mode::affine' or 'resource_mode::linear' to the class that owns the resource");
+        else
+          report_annotation(annotation, "a move-transfer annotation applies to a class declaration",
+                            "policy.ownership_move_placement",
+                            "attach 'move_constructor::transfers' to the class whose move constructor transfers ownership");
       } else if (kind == AnnotationKind::move_constructor) {
-        if (value.hi != 0 || value.lo != 1) report(annotation.at, "unknown move-transfer annotation");
+        if (value.hi != 0 || value.lo != 1)
+          report_annotation(annotation, "unsupported value for a move-constructor annotation",
+                            "policy.ownership_move_value",
+                            "use 'move_constructor::transfers' on a class whose move constructor transfers ownership");
         else out.move_transfers.emplace_back(type, PolicyOrigin{unit, annotation.at});
       } else if (value.hi != 0 || (value.lo != 1 && value.lo != 2)) {
-        report(annotation.at, "unknown ownership resource annotation");
+        report_annotation(annotation, "unsupported value for an ownership resource annotation",
+                          "policy.ownership_resource_value",
+                          "use 'resource_mode::affine' for at-most-once consumption or 'resource_mode::linear' "
+                          "when every checked path must consume or transfer the resource");
       } else resource(type, value.lo == 1 ? Ownership::affine : Ownership::linear, annotation.at);
     } else if (kind == AnnotationKind::operation) {
       if (value.hi != 0 || value.lo < 1 || value.lo > static_cast<ast::u64>(OwnershipEffect::verified_observe)) {
-        report(annotation.at, "unknown ownership operation annotation");
+        report_annotation(annotation, "unsupported value for an ownership operation annotation",
+                          "policy.ownership_operation_value",
+                          "use a named 'operation' value such as 'operation::observes', matching how the function handles the resource");
       } else operation(annotation.declaration, static_cast<OwnershipEffect>(value.lo), annotation.at);
     }
   }
