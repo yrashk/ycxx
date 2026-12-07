@@ -10,7 +10,7 @@ struct Item {
 };
 union Storage {
   Item item;
-  Storage(int* count) : item{count} {}
+  Storage(int* count) noexcept : item{count} {}
   ~Storage() {}
 };
 
