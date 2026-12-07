@@ -4033,3 +4033,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   handshakes to show that a peer can reach the construct after the selected thread has
   entered and can leave while the selected thread is still executing its body.
   - Learned on #2797.
+
+- **A worksharing region must restore the enclosing item's storage at exit.** Use an
+  orphaned loop with task-local originals, then use a second worksharing loop to observe
+  the originals. This catches a leaked private binding without introducing a race if
+  the first loop accidentally accesses its original objects.
+  - Learned on #2798.

@@ -2552,10 +2552,16 @@ class Gen {
     const auto threads = *call_fn(directive.threads, integer, {});
     const auto index = begin_object(integer, ir::Init::indeterminate);
     start_lifetime(index);
-    const auto enclosing = slots_[loop.induction];
+    const auto enclosing_index = slots_[loop.induction];
     slots_[loop.induction] = index;
+    const auto private_locals = in_.seqs.elements(directive.private_locals);
+    std::vector<std::optional<Place>> enclosing;
+    enclosing.reserve(private_locals.size());
+    for (const auto local : private_locals) enclosing.push_back(slots_[local]);
+    openmp_bind_private(directive.private_locals);
     openmp_partition(child(a, directive.body), index, count, rank, threads, loop);
-    slots_[loop.induction] = enclosing;
+    for (std::size_t i = 0; i < private_locals.size(); ++i) slots_[private_locals[i]] = enclosing[i];
+    slots_[loop.induction] = enclosing_index;
     pop_scope();
     if (directive.barrier != ast::EntityId::none)
       call_fn(directive.barrier, integer, {}, ImplicitObject::none, true);
@@ -2593,7 +2599,8 @@ class Gen {
 
   void openmp_bind_private(ast::SeqId<std::uint32_t> locals) {
     for (const auto local : in_.seqs.elements(locals)) {
-      const auto object = begin_object(facts_.int_type(), ir::Init::indeterminate);
+      const auto type = in_.seqs.at(fn_.body.locals, local).type;
+      const auto object = begin_object(type, ir::Init::indeterminate);
       start_lifetime(object);
       slots_[local] = object;
     }

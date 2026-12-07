@@ -561,6 +561,7 @@ struct OpenMpFor {
 struct OpenMpWorkshare {
   Child loop;
   Child body;
+  SeqId<u32> private_locals;
   EntityId rank;
   EntityId threads;
   EntityId barrier = EntityId::none;

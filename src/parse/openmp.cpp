@@ -174,27 +174,31 @@ EntityId Parser::openmp_worker_entity() {
                                       ast::Linkage::internal, {}, s_->current_function});
 }
 
-std::optional<Parser::OpenMpParallelClauses> Parser::openmp_parallel_clauses(
-    u32 begin, std::span<const pp::OpenMpToken> clauses, bool combined) {
+std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
+    u32 begin, std::span<const pp::OpenMpToken> clauses, OpenMpDataConstruct construct) {
+  const bool workshare = construct == OpenMpDataConstruct::worksharing_loop;
   const auto take = [&](std::string_view token) {
     if (clauses.empty() || clauses.front().spelling != token) return false;
     clauses = clauses.subspan(1);
     return true;
   };
   const auto malformed = [&] {
-    s_->diag(begin, Diag::openmp_parallel_clause);
+    s_->diag(begin, workshare ? Diag::openmp_workshare_clause : Diag::openmp_parallel_clause);
     return std::nullopt;
   };
-  OpenMpParallelClauses result;
+  OpenMpDataClauses result;
   bool default_seen = false;
   constexpr u8 shared_attribute = 1;
   constexpr u8 private_attribute = 2;
-  const bool split_attributes = combined && s_->compatibility() == ast::Compatibility::spec;
+  const bool split_attributes = construct == OpenMpDataConstruct::combined_loop &&
+                                s_->compatibility() == ast::Compatibility::spec;
   std::map<u32, u8> listed;
   const auto integer = s_->builtin(sema::Builtin::int_);
+  const auto single_precision = s_->builtin(sema::Builtin::float_);
+  const auto double_precision = s_->builtin(sema::Builtin::double_);
   while (!clauses.empty()) {
     take(",");
-    if (!result.threads && take("num_threads")) {
+    if (!workshare && !result.threads && take("num_threads")) {
       if (!take("(") || clauses.empty()) return malformed();
       const auto count = positive_decimal(clauses.front().spelling);
       clauses = clauses.subspan(1);
@@ -202,13 +206,13 @@ std::optional<Parser::OpenMpParallelClauses> Parser::openmp_parallel_clauses(
       result.threads = *count;
       continue;
     }
-    if (take("default")) {
+    if (!workshare && take("default")) {
       if (default_seen || !take("(") || !take("shared") || !take(")")) return malformed();
       default_seen = true;
       continue;
     }
     const bool privatize = take("private");
-    if ((!privatize && !take("shared")) || !take("(")) return malformed();
+    if ((!privatize && (workshare || !take("shared"))) || !take("(")) return malformed();
     do {
       if (clauses.empty() || clauses.front().kind != Tk::identifier) return malformed();
       const auto name = s_->ins().names.intern(clauses.front().spelling);
@@ -227,7 +231,8 @@ std::optional<Parser::OpenMpParallelClauses> Parser::openmp_parallel_clauses(
         return std::nullopt;
       }
       attributes |= attribute;
-      if (privatize && s_->types().canonical(s_->local(ref->local).type) != integer) {
+      const auto type = s_->types().canonical(s_->local(ref->local).type);
+      if (privatize && type != integer && type != single_precision && type != double_precision) {
         s_->diag(begin, Diag::openmp_private_type);
         return std::nullopt;
       }
@@ -249,7 +254,7 @@ bool Parser::openmp_has_structured_body(NodeId root) {
 }
 
 Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
-  const auto parsed = openmp_parallel_clauses(begin, clauses);
+  const auto parsed = openmp_data_clauses(begin, clauses, OpenMpDataConstruct::parallel);
   if (is(Tk::r_brace) || is(Tk::eof) || (!parsed && !is(Tk::l_brace))) {
     if (parsed) s_->diag(begin, Diag::openmp_parallel_body);
     return s_->node(ast::ExprStmt{}, begin, pos());
@@ -540,7 +545,7 @@ Ex Parser::openmp_statement() {
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   std::optional<std::string_view> reduction_name;
-  std::vector<pp::OpenMpToken> parallel_clauses;
+  std::vector<pp::OpenMpToken> data_clauses;
   u32 chunk = 0;
   bool schedule = false;
   bool nowait = false;
@@ -567,16 +572,16 @@ Ex Parser::openmp_statement() {
         reduction_name = directive[next++].spelling;
         clauses_ok = word(")");
       }
-    } else if (combined && next < directive.size() && (directive[next].spelling == "num_threads" ||
-               directive[next].spelling == "shared" || directive[next].spelling == "private" ||
-               directive[next].spelling == "default")) {
+    } else if (next < directive.size() && (directive[next].spelling == "private" ||
+               (combined && (directive[next].spelling == "num_threads" || directive[next].spelling == "shared" ||
+                             directive[next].spelling == "default")))) {
       const auto clause_begin = next++;
       clauses_ok = word("(");
       while (clauses_ok && next < directive.size() && directive[next].spelling != ")") ++next;
       clauses_ok = clauses_ok && word(")");
       if (clauses_ok) {
         const auto clause = std::span(directive).subspan(clause_begin, next - clause_begin);
-        parallel_clauses.insert(parallel_clauses.end(), clause.begin(), clause.end());
+        data_clauses.insert(data_clauses.end(), clause.begin(), clause.end());
       }
     } else clauses_ok = false;
   }
@@ -592,9 +597,10 @@ Ex Parser::openmp_statement() {
     s_->diag(begin, Diag::openmp_context);
     return for_statement();
   }
-  auto parallel = openmp_parallel_clauses(begin, parallel_clauses, combined);
-  if (!parallel) return for_statement();
-  if (reduction_name && parallel->threads) {
+  auto data = openmp_data_clauses(begin, data_clauses, combined ? OpenMpDataConstruct::combined_loop
+                                                              : OpenMpDataConstruct::worksharing_loop);
+  if (!data) return for_statement();
+  if (reduction_name && data->threads) {
     s_->diag(begin, Diag::openmp_reduction_num_threads);
     return for_statement();
   }
@@ -608,11 +614,11 @@ Ex Parser::openmp_statement() {
       if (expression.ok()) s_->diag(begin, Diag::openmp_reduction);
       return for_statement();
     }
-    if (std::ranges::binary_search(parallel->shared_locals, local->local)) {
+    if (std::ranges::binary_search(data->shared_locals, local->local)) {
       s_->diag(begin, Diag::openmp_shared_reduction);
       return for_statement();
     }
-    if (std::ranges::binary_search(parallel->private_locals, local->local)) {
+    if (std::ranges::binary_search(data->private_locals, local->local)) {
       s_->diag(begin, Diag::openmp_private_reduction);
       return for_statement();
     }
@@ -659,7 +665,7 @@ Ex Parser::openmp_statement() {
   if (start.hi != 0 || start.lo > static_cast<u64>(std::numeric_limits<int>::max())) return canonical_error();
   if (reduction == induction ||
       (s_->compatibility() != ast::Compatibility::gcc &&
-       std::ranges::binary_search(parallel->shared_locals, *induction))) {
+       std::ranges::binary_search(data->shared_locals, *induction))) {
     s_->diag(loop.begin, Diag::openmp_index_data);
     return loop;
   }
@@ -672,7 +678,7 @@ Ex Parser::openmp_statement() {
       s_->types().canonical(bound.type) != int_type || (reduction && bound_local == reduction) ||
       bound_local == induction ||
       (!bound_local && !tree.is<ast::Literal>(condition.rhs.id))) return canonical_error();
-  if (bound_local && std::ranges::binary_search(parallel->private_locals, *bound_local)) {
+  if (bound_local && std::ranges::binary_search(data->private_locals, *bound_local)) {
     s_->diag(loop.begin, Diag::openmp_private_bound);
     return loop;
   }
@@ -683,25 +689,25 @@ Ex Parser::openmp_statement() {
   if ((increment.op != ast::UnaryOp::pre_inc && increment.op != ast::UnaryOp::post_inc) ||
       openmp_local_ref(increment.operand.id) != induction) return canonical_error();
 
-  std::erase(parallel->private_locals, *induction);
+  std::erase(data->private_locals, *induction);
   const auto shared = openmp_shared(f.body.id, loop.begin + f.body.at, combined ? std::optional(first_local) : std::nullopt,
-                                    OpenMpLoopLocals{*induction, reduction, bound_local}, parallel->private_locals);
+                                    OpenMpLoopLocals{*induction, reduction, bound_local}, data->private_locals);
   const u32 bound_at = loop.begin + f.condition.at + condition.rhs.at;
-  const Ex data = s_->node(ast::OpenMpLoop{{builder.adopt(condition.rhs.id), 0}, *induction,
-                                         reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,
-                                         static_cast<u32>(start.lo), inclusive},
-                           bound_at, bound_at + tree.width(condition.rhs.id));
-  const auto control = sema::Sema::at(data, begin);
+  const Ex loop_control = s_->node(ast::OpenMpLoop{{builder.adopt(condition.rhs.id), 0}, *induction,
+                                                 reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,
+                                                 static_cast<u32>(start.lo), inclusive},
+                                   bound_at, bound_at + tree.width(condition.rhs.id));
+  const auto control = sema::Sema::at(loop_control, begin);
   const ast::Child body{builder.adopt(f.body.id), loop.begin + f.body.at - begin};
+  const auto private_locals = builder.seq(std::span<const u32>(data->private_locals));
   if (combined) {
-    const auto private_locals = builder.seq(std::span<const u32>(parallel->private_locals));
-    return s_->node(ast::OpenMpFor{control, body, shared, private_locals, openmp_worker_entity(), parallel->threads},
+    return s_->node(ast::OpenMpFor{control, body, shared, private_locals, openmp_worker_entity(), data->threads},
                     begin, pos());
   }
   const auto rank = openmp_runtime_entity("omp_get_thread_num", sema::Builtin::int_);
   const auto threads = openmp_runtime_entity("omp_get_num_threads", sema::Builtin::int_);
   const auto barrier = nowait ? EntityId::none : openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
-  return s_->node(ast::OpenMpWorkshare{control, body, rank, threads, barrier}, begin, pos());
+  return s_->node(ast::OpenMpWorkshare{control, body, private_locals, rank, threads, barrier}, begin, pos());
 }
 
 }  // namespace ycxx::parse
