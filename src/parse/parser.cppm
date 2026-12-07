@@ -712,10 +712,10 @@ public:
         kind(token - 1) == Tk::kw_template)
       return false;
     const NameId name = name_of(tok(token));
-    if (const auto binding = s_->block_type_template(name); binding.found) return !binding.declaration;
     if (const auto* parameter = s_->template_param(name)) return parameter->kind == ast::TemplateArgKind::value;
-    return s_->scope_names_object(sema::Sema::global_scope(), name) && !s_->variable_template(name) &&
-           !s_->named_template(name, ast::DeclKind::function);
+    if (s_->names_type_template(name) || s_->variable_template(name) || s_->named_template(name, ast::DeclKind::function))
+      return false;
+    return s_->block_type_template(name).found || s_->scope_names_object(sema::Sema::global_scope(), name);
   }
 
   // Balance angles outside delimiters. For syntactic classification, verify nested
@@ -731,7 +731,8 @@ public:
         else if (stop_at_enclosing_delimiter) break;
       }
       else if (parens == 0 && k == Tk::less) {
-        if (j != list && stop_at_enclosing_delimiter && recovery_comparison_operand(j - 1, list)) continue;
+        if (j != list && stop_at_enclosing_delimiter && !verify_openers && recovery_comparison_operand(j - 1, list))
+          continue;
         if (verify_openers && j != list && !type_template_before(j, list)) {
           if (lex::is_literal(kind(j - 1))) continue;
           break;

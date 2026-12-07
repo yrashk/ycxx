@@ -162,6 +162,13 @@ static_assert(Value<long, 3>::n == 3);
 template<class T> concept HasMember = requires { T::n; };
 struct Empty {};
 static_assert(HasMember<Value<int, 3>> && !HasMember<Empty>);
+
+int Inner;
+namespace shadowing {
+  template<class> struct Inner {};
+  template<class> struct Outer { static constexpr int n = 1; };
+  static_assert(Outer<Inner<int>>::n == 1);
+}
 ''')
     result = env.cxx(['-ffreestanding', '-fsyntax-only', path.name], env.scope, env.cold)
     assert result == (0, b'', b''), result
