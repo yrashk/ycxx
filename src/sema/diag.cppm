@@ -678,6 +678,9 @@ enum class Diag : std::uint32_t {
   candidate_list_conversion [[=message{Severity::error, "candidate '{0:n}': initializer list for argument {1} cannot initialize '{2:t}'"}]],
   candidate_ambiguity [[=message{Severity::error, "no viable candidate is better than every other candidate"}]],
   candidate_omitted [[=message{Severity::error, "{0} more candidates omitted"}]],
+  selected_deleted_constructor [[=message{Severity::error, "overload resolution selected this deleted constructor"}]],
+  selected_deleted_copy_constructor [[=message{Severity::error, "overload resolution selected the deleted copy constructor"}]],
+  selected_deleted_move_constructor [[=message{Severity::error, "overload resolution selected the deleted move constructor"}]],
   concept_failed [[=message{Severity::error, "constraint '{1:n}<{0:t}>' is not satisfied"}]],
   requirement_operator [[=message{Severity::error, "operator '{0:k}' cannot be used with '{1:t}' and '{2:t}'"}]],
   requirement_help [[=message{Severity::error, "pass a type that satisfies the constraint, or provide the required operation if it makes sense for this type"}]],
@@ -704,6 +707,7 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::no_viable_constructor: return {"overload.no_viable", "over.match.viable"};
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
+    case Diag::deleted_constructor: return {"overload.deleted_constructor", "dcl.fct.def.delete"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
     case Diag::constraints_not_satisfied: return {"constraint.unsatisfied", "temp.constr"};
     case Diag::class_deduction_failed: return {"ctad.no_viable_guide", "over.match.class.deduct"};

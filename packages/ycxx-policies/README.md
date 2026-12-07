@@ -44,6 +44,14 @@ note: this budget allows at most 1 use
 help: reduce the number of calls that spend this budget, or raise the limit if the contract permits it
 ```
 
+## Share or transfer a guarded object
+
+Pass a token or owner by reference when a callee only needs to use it during the call.
+Move it when the callee takes over its authority or ownership. Keep a budget, scoped handler,
+or variant in its original scope and share it by reference. A variant can transfer its active
+value through `take_first()` or `take_second()`. The C++ copy and move restrictions apply in
+both runtime guard modes.
+
 ## Compile out runtime guards
 
 Runtime guards are enabled by default. Configure an installed or vendored CMake

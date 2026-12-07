@@ -327,6 +327,17 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
                                 relocated / "include", root)
         check_runtime_budget_constraint([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],
                                         relocated / "include", root)
+        deleted = pathlib.Path(__file__).with_name("policies_deleted_constructors.cpp")
+        flags = [compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}",
+                 "-I", str(relocated / "include"), "-fsyntax-only", str(deleted)]
+        subprocess.run([*flags, "-DSHARE_OR_TRANSFER"], check=True, timeout=30)
+        rejected = subprocess.run(flags, capture_output=True, text=True, timeout=30)
+        assert rejected.returncode == 1, rejected
+        errors = [line for line in rejected.stderr.splitlines() if " error:" in line]
+        assert len(errors) == 8 and all("deleted" in line for line in errors), rejected
+        for header in ("capabilities.hpp", "ownership/runtime.hpp", "effects/handler.hpp", "effects/runtime.hpp",
+                       "ownership/variant.hpp"):
+            assert f"{relocated / 'include' / 'ycxx' / header}:" in rejected.stderr, rejected
         if checks:
             subprocess.run([compiler, "-std=c++20", "-DYCXX_POLICIES_HOSTED_DIAGNOSTICS=1",
                             "-I", relocated / "include", "-fsyntax-only", signal_macros], check=True, timeout=30)
