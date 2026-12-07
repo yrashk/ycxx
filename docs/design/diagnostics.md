@@ -43,6 +43,10 @@ report can appear under more than one kind. Producers that use a different const
 an inferred value can escape the search rules. Only a reviewed path with a regression contributes
 to the coverage count.
 
+ELF and Mach-O linker helpers can return an error or collect an unresolved symbol before the
+caller renders it. The scan records these caller sites so their separate causes remain visible
+in the inventory.
+
 Run `tools/diagnostics/audit` to see unclassified baseline anchors and reporting paths that need
 verification. `--list-unclassified` includes the exact anchor keys. Use `--require-complete` to
 check that all anchors have a classification and all recorded paths have verification on `main`.
@@ -121,6 +125,11 @@ first invalid requirement or false atomic expression the compiler evaluated. A d
 indeterminate result must keep its existing meaning. Emit candidate notes only on a committed
 overload failure. Attach notes to the primary so syntax recovery, requirement satisfaction,
 warning policy, and error counts still see one diagnostic.
+
+Class deduction can synthesize a candidate without a semantic function entity. Keep its written
+constructor or deduction-guide range independently of that identity. Report a conflicting
+deduction from the actual failed argument match. A failed direct trial is useful only when
+deduction could not recover through a base. List the viable guides when selection is ambiguous.
 
 Order diagnostics by the existing primary location in the translation unit. Bound candidate
 lists and show the number omitted. The requesting translation unit is responsible for adding

@@ -111,16 +111,25 @@ enum class Diag : std::uint32_t {
   module_declaration_kind_unsupported [[=message{Severity::error, "this kind of declaration in a named module is not supported yet"}]],
   module_main [[=message{Severity::error, "'main' cannot be attached to a named module"}]],
   openmp_directive [[=message{Severity::error, "this OpenMP directive is not supported yet"}]],
-  openmp_clause [[=message{Severity::error, "expected OpenMP static scheduling, shared data, num_threads, or integer reduction(+:variable)"}]],
+  openmp_clause [[=message{Severity::error, "expected OpenMP static scheduling, data sharing, num_threads, or integer reduction(+:variable)"}]],
   openmp_loop [[=message{Severity::error, "expected an OpenMP int loop with a nonnegative literal start, '<', '<=' or '!=' bound, and unit increment"}]],
   openmp_reduction_num_threads [[=message{Severity::error, "num_threads is not supported yet with an OpenMP reduction"}]],
   openmp_shared_reduction [[=message{Severity::error, "an OpenMP variable cannot be both shared and reduced on the same combined loop"}]],
+  openmp_private_reduction [[=message{Severity::error, "an OpenMP variable cannot be both private and reduced on the same loop"}]],
+  openmp_reduction_nowait [[=message{Severity::error, "nowait is not supported yet with a standalone OpenMP loop reduction"}]],
+  openmp_reduction_original_private [[=message{Severity::error, "an OpenMP worksharing reduction variable must be shared in the enclosing context in GCC compatibility mode"}]],
+  openmp_private_bound [[=message{Severity::error, "a private OpenMP combined-loop bound is not supported yet"}]],
   openmp_index_data [[=message{Severity::error, "the OpenMP loop index is private and cannot be shared or reduced"}]],
   openmp_atomic_clause [[=message{Severity::error, "expected atomic read, write, or update and at most one memory-order clause"}]],
   openmp_atomic_assignment [[=message{Severity::error, "expected a scalar assignment for OpenMP atomic read or write"}]],
-  openmp_atomic_update [[=message{Severity::error, "expected a supported integral update expression for OpenMP atomic"}]],
+  openmp_atomic_update [[=message{Severity::error, "expected a supported scalar update expression for OpenMP atomic"}]],
   openmp_atomic_order [[=message{Severity::error, "the memory-order clause is invalid for this OpenMP atomic operation"}]],
   openmp_atomic_hint [[=message{Severity::error, "expected one OpenMP atomic hint with a valid constant synchronization hint"}]],
+  openmp_critical_clause [[=message{Severity::error, "expected an optional OpenMP critical name and one hint clause"}]],
+  openmp_critical_hint [[=message{Severity::error, "expected a valid constant OpenMP critical hint"}]],
+  openmp_critical_hint_name [[=message{Severity::error, "this OpenMP critical hint requires a region name"}]],
+  openmp_critical_body [[=message{Severity::error, "expected a structured statement after the OpenMP critical directive"}]],
+  openmp_critical_nesting [[=message{Severity::error, "an OpenMP critical region cannot be nested inside a critical region of the same name"}]],
   openmp_reduction [[=message{Severity::error, "the OpenMP reduction variable must be a mutable automatic 'int'"}]],
   openmp_context [[=message{Severity::error, "experimental OpenMP regions require an ordinary non-constexpr free function"}]],
   openmp_region [[=message{Severity::error, "this statement or expression is not supported inside an OpenMP structured block"}]],
@@ -128,13 +137,17 @@ enum class Diag : std::uint32_t {
   openmp_parallel_clause [[=message{Severity::error, "expected an OpenMP parallel clause num_threads(positive int literal), shared(list), private(list), or default(shared)"}]],
   openmp_data_item [[=message{Severity::error, "the experimental OpenMP data clause requires a named automatic variable"}]],
   openmp_data_conflict [[=message{Severity::error, "an OpenMP variable cannot be both shared and private in the same region"}]],
-  openmp_private_type [[=message{Severity::error, "the experimental OpenMP private clause requires a variable of type int"}]],
+  openmp_private_type [[=message{Severity::error, "the experimental OpenMP private clause requires a variable of type int, float, or double"}]],
   openmp_barrier_operands [[=message{Severity::error, "the OpenMP barrier directive takes no operands"}]],
   openmp_barrier_nesting [[=message{Severity::error, "an OpenMP barrier cannot be closely nested in a worksharing region"}]],
-  openmp_workshare_clause [[=message{Severity::error, "the experimental OpenMP for directive accepts static scheduling and bare nowait"}]],
+  openmp_workshare_clause [[=message{Severity::error, "expected OpenMP static scheduling, private(list), integer reduction(+:variable), or nowait"}]],
   openmp_workshare_nesting [[=message{Severity::error, "an OpenMP worksharing region cannot be closely nested in another worksharing region"}]],
   openmp_single_body [[=message{Severity::error, "expected a structured statement after the OpenMP single directive"}]],
   openmp_single_clause [[=message{Severity::error, "the experimental OpenMP single directive accepts only the bare nowait clause"}]],
+  openmp_masked_body [[=message{Severity::error, "expected a structured statement after the OpenMP masked directive"}]],
+  openmp_masked_clause [[=message{Severity::error, "the experimental OpenMP masked directive accepts only filter with a signed decimal int value"}]],
+  openmp_masked_nesting [[=message{Severity::error, "an OpenMP masked region cannot be closely nested in a worksharing region in this compatibility mode"}]],
+  openmp_masked_team_nesting [[=message{Severity::error, "team-executed regions inside OpenMP masked are not supported yet"}]],
   extended_float_not_supported [[=message{Severity::error, "extended floating-point types are not supported yet"}]],
   float_literal_out_of_range [[=message{Severity::warning, "floating-point literal overflows '{0:t}' and becomes infinity"}]],
   float_literal_underflow_gcc [[=message{Severity::warning, "floating-point literal is too small for '{0:t}' and rounds to zero", lex::Warning::overflow}]],
@@ -156,6 +169,7 @@ enum class Diag : std::uint32_t {
   class_deduction_declarator [[=message{Severity::error, "the deduced class type '{0:t}' is not the whole declared type of '{1:n}'"}]],
   class_deduction_context [[=message{Severity::error, "use of class template '{0:n}' requires template arguments here"}]],
   class_deduction_failed [[=message{Severity::error, "no deduction guide of class template '{0:n}' matches the initializer"}]],
+  class_deduction_ambiguous [[=message{Severity::error, "deduction for class template '{0:n}' is ambiguous"}]],
   class_deduction_explicit [[=message{Severity::error, "copy-list-initialization of '{0:n}' selects an explicit deduction guide"}]],
   class_deduction_inconsistent [[=message{Severity::error, "'{0:n}' deduced as '{1:t}' here and as '{2:t}' before"}]],
   deduction_guide_result [[=message{Severity::error, "a deduction guide for '{0:n}' must return a specialization of it"}]],
@@ -245,6 +259,7 @@ enum class Diag : std::uint32_t {
   allocation_template_arity [[=message{Severity::error, "a template '{0:n}' must have two or more parameters"}]],
   allocation_member_static [[=message{Severity::error, "'{0:n}' is a static member function: it cannot be virtual or qualified"}]],
   class_deallocation_missing [[=message{Severity::error, "the class of '{0:t}' declares no single usual '{1:n}'"}]],
+  placement_matches_usual_delete [[=message{Severity::error, "usual deallocation function '{0:n}' matches a placement allocation function"}]],
   negative_new_bound [[=message{Severity::error, "array new bound is negative"}]],
   oversized_new_bound [[=message{Severity::error, "array new bound exceeds the maximum allocation size"}]],
   array_too_large [[=message{Severity::error, "array exceeds the maximum object size"}]],
@@ -652,6 +667,14 @@ enum class Diag : std::uint32_t {
   builtin_nansl_string [[=message{Severity::error, "the supported form of '__builtin_nansl' requires an empty ordinary string literal"}]],
 
   // Attached notes, never emitted as standalone errors.
+  guide_deduction_argument [[=message{Severity::error, "candidate '{0:n}': template arguments could not be deduced from argument {1} of type '{2:t}'"}]],
+  guide_deduction_untyped_argument [[=message{Severity::error, "candidate '{0:n}': template arguments could not be deduced from argument {1}"}]],
+  guide_deduction_conflict [[=message{Severity::error, "candidate '{0:n}': argument {1} deduces '{2:t}', conflicting with '{3:t}' for the same template parameter"}]],
+  guide_explicit_copy [[=message{Severity::error, "candidate '{0:n}' is explicit and cannot be used in copy-initialization"}]],
+  guide_explicit_substitution [[=message{Severity::error, "candidate '{0:n}': the deduced template arguments could not be substituted into the explicit specifier"}]],
+  guide_explicit_selected [[=message{Severity::error, "this explicit deduction guide was selected"}]],
+  guide_deduction_help [[=message{Severity::error, "pass arguments accepted by a deduction guide, or write the template arguments explicitly if you know the intended type"}]],
+  guide_direct_list_help [[=message{Severity::error, "to allow an explicit deduction guide, use direct-list-initialization by removing '='"}]],
   candidate_viable [[=message{Severity::error, "viable candidate: '{0:n}' has type '{1:t}'"}]],
   candidate_deduction [[=message{Severity::error, "candidate '{0:n}': template argument deduction failed"}]],
   candidate_substitution [[=message{Severity::error, "candidate '{0:n}': substituting the template arguments produced an invalid signature"}]],
@@ -709,6 +732,9 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
     case Diag::constraints_not_satisfied: return {"constraint.unsatisfied", "temp.constr"};
+    case Diag::class_deduction_failed: return {"ctad.no_viable_guide", "over.match.class.deduct"};
+    case Diag::class_deduction_ambiguous: return {"ctad.ambiguous_guide", "over.match.best.general"};
+    case Diag::class_deduction_explicit: return {"ctad.explicit_guide", "over.match.list"};
     case Diag::float_literal_out_of_range: return {"literal.float_overflow", "lex.fcon"};
     case Diag::float_literal_underflow_gcc:
     case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};
@@ -818,6 +844,12 @@ constexpr bool survives_substitution(engine::DiagId id) {
          id == diag_id(Diag::destructibility_incomplete) || id == diag_id(Diag::virtual_class_trait_incomplete) ||
          id == diag_id(Diag::standard_layout_incomplete) || id == diag_id(Diag::implicit_lifetime_incomplete) ||
          id == diag_id(Diag::unique_object_representations_incomplete) || id == diag_id(Diag::trivial_or_pod_incomplete);
+}
+
+// Class deduction and ordinary overload selection fail for the same reason when neither
+// finds a unique best candidate. The distinct codes only affect how the error is presented.
+constexpr bool is_overload_ambiguity(engine::DiagId id) {
+  return id == diag_id(Diag::ambiguous_call) || id == diag_id(Diag::class_deduction_ambiguous);
 }
 
 constexpr std::string_view diag_name(Diag d) {

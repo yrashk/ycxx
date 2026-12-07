@@ -8,7 +8,7 @@ import shlex
 import sys
 import tempfile
 
-from project_build import check_program, env_for, run_client, terminal_build, traced_build, tu_outcomes
+from project_build import check_program, check_wire_output_terminal, env_for, run_client, terminal_build, traced_build, tu_outcomes
 from project_build_watch import Watch, replace_source
 from runtime_dir import runtime_root
 from trace_tui import Tui, plain_lines
@@ -51,6 +51,14 @@ REJECTED_EXPANSIONS = (
      "private action 'wire/private' conflicts with a workspace declaration", 'the conflicting generated declaration is here',
      'give the emitted private action a different local name'),
 )
+COLLECTION_FAILURES = (
+    ('missing-output', 'exit 0', 'did not produce required output',
+     'help: make the tool write to "outputs/wire.side" before returning successfully'),
+    ('directory-output', '/bin/mkdir "$2"', 'could not collect required output',
+     'help: make the tool write a regular file at "outputs/wire.side"'),
+    ('alias-output', '/bin/ln "$1" "$2"', 'could not collect required output',
+     'help: make the tool write each declared output to a separate regular file'),
+)
 
 
 def generator_declaration(kind, target, source):
@@ -68,6 +76,17 @@ def generator_plan(value):
     return generator_declaration('action.generate', 'wire', f'int wire_answer() {{ return {value}; }}')
 
 
+def collection_plan(command):
+    shell_command = json.dumps("printf 'int wire_answer() { return 17; }\\n' > \"$1\" || exit 5\n" + command)
+    return f'''\
+action.generate "wire" {{
+    tool = "/bin/sh"
+    args = ["-c", {shell_command}, "generator", output("source"), output("side")]
+    outputs = {{ source = "wire.cc" side = "wire.side" }}
+}}
+'''
+
+
 def plugin_source(generation):
     declarations = '\n'.join(
         f'constexpr char plan_{value}[] = R"plan({generator_plan(value)})plan";'
@@ -78,6 +97,10 @@ def plugin_source(generation):
     rejected = '\n'.join(
         f'    if (setting == "{setting}\\n")\n        return emit(host, R"plan({definition})plan");'
         for setting, definition, *_ in REJECTED_EXPANSIONS
+    )
+    rejected += '\n' + '\n'.join(
+        f'    if (setting == "{setting}\\n")\n        return emit(host, R"plan({collection_plan(command)})plan");'
+        for setting, command, *_ in COLLECTION_FAILURES
     )
     return (r'''
 #include "ycxx_rule_api.h"
@@ -643,6 +666,24 @@ def check_package(ycxx, scope, env, compiler):
     assert 'did you mean' not in event['errors'], event
     assert event['errors'] in summary['diagnostics'], summary
     assert executable.read_bytes() == before_failure, 'an invalid expansion replaced the last successful output'
+
+    for setting, _, cause, help_line in COLLECTION_FAILURES:
+        settings.write_text(setting + '\n', encoding='utf-8')
+        summary, events = traced_build(ycxx, scope, env, setting, succeeds=False)
+        [report] = summary['diagnostics']
+        [action] = [event for event in events if event.get('kind') == 'ExternalAction' and event.get('error_here')]
+        assert report.startswith(f"ycxx: error: generator 'wire' {cause} 'side' (\"wire.side\")"), report
+        assert action['errors'] == report and 'span' not in action, action
+        assert f'{help_line}\n' in report, report
+        if setting == 'alias-output':
+            assert 'note: the same file also supplies output \'source\' ("wire.cc")\n' in report, report
+        check_event_keys(events, 'RuleWorker', 'wire')
+        cached, cached_events = traced_build(ycxx, scope, env, f'cached rule for {setting}', succeeds=False)
+        [cached_action] = [event for event in cached_events if event.get('error_here') and event['kind'] == 'ExternalAction']
+        assert cached['diagnostics'] == [report] and cached_action['errors'] == report, (cached, cached_action)
+        assert 'span' not in cached_action and not event_keys(cached_events, 'RuleWorker'), cached_events
+        check_wire_output_terminal(ycxx, scope, env, report, has_source=False)
+        assert executable.read_bytes() == before_failure, 'a failed generated action replaced the last successful output'
 
     settings.write_text('17\n', encoding='utf-8')
     summary, events = traced_build(ycxx, scope, env, 'worker recovery')

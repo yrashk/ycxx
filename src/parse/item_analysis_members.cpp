@@ -3069,7 +3069,7 @@ auto ItemAnalysis::deduce_variable(parse::Declarator& d, std::unique_ptr<sema::B
     }
     auto in = ps_.deduced_initializer();
     if (!in.ok) return false;
-    auto t = s_.deduce_class_type(templ, in.args, in.list.get(), in.form, in.open);
+    auto t = s_.deduce_class_type(templ, in.args, in.list.get(), in.form, in.open, ps_.pos());
     if (!t) return false;
     if (pattern && types.is_dependent(*t)) return true;
     // Every declarator deduces the same type ([dcl.type.class.deduct]/1, [dcl.type.auto.deduct]/2).

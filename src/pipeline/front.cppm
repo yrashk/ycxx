@@ -2348,12 +2348,18 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if (node.is<ast::OpenMpBarrier>()) declare_runtime(node.get<ast::OpenMpBarrier>().runtime);
       if (node.is<ast::OpenMpWorkshare>()) {
         const auto workshare = node.get<ast::OpenMpWorkshare>();
-        for (const auto entity : {workshare.rank, workshare.threads, workshare.barrier}) declare_runtime(entity);
+        for (const auto entity : {workshare.rank, workshare.threads, workshare.completion}) declare_runtime(entity);
       }
       if (node.is<ast::OpenMpSingle>()) {
         const auto single = node.get<ast::OpenMpSingle>();
         declare_runtime(single.rank);
         declare_runtime(single.barrier);
+      }
+      if (node.is<ast::OpenMpMasked>()) declare_runtime(node.get<ast::OpenMpMasked>().rank);
+      if (node.is<ast::OpenMpCritical>()) {
+        const auto critical = node.get<ast::OpenMpCritical>();
+        declare_runtime(critical.enter);
+        declare_runtime(critical.leave);
       }
       node.for_each_child(self);
       const bool loop = node.is<ast::OpenMpFor>();

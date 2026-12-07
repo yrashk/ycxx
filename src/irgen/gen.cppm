@@ -1500,6 +1500,14 @@ class Gen {
     } else if (is<ast::OpenMpSingle>(a)) {
       if constexpr (!F::evaluating_constants) openmp_single(a);
       else unsupported(a, "an OpenMP single region outside native compilation");
+    } else if (is<ast::OpenMpMasked>(a)) {
+      if constexpr (!F::evaluating_constants) {
+        const auto masked = get<ast::OpenMpMasked>(a);
+        openmp_selected_thread(child(a, masked.body), masked.rank, masked.filter);
+      } else unsupported(a, "an OpenMP masked region outside native compilation");
+    } else if (is<ast::OpenMpCritical>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_critical(a);
+      else unsupported(a, "an OpenMP critical region outside native compilation");
     } else if (is<ast::StaticInit>(a)) {
       static_init(a);
     } else if (is<ast::Break>(a) || is<ast::Continue>(a)) {
@@ -2544,29 +2552,84 @@ class Gen {
     const auto threads = *call_fn(directive.threads, integer, {});
     const auto index = begin_object(integer, ir::Init::indeterminate);
     start_lifetime(index);
-    const auto enclosing = slots_[loop.induction];
+    const auto enclosing_index = slots_[loop.induction];
     slots_[loop.induction] = index;
+    const auto private_locals = in_.seqs.elements(directive.private_locals);
+    std::vector<std::optional<Place>> enclosing;
+    enclosing.reserve(private_locals.size());
+    for (const auto local : private_locals) enclosing.push_back(slots_[local]);
+    openmp_bind_private(directive.private_locals);
+
+    std::optional<Place> original, accumulator;
+    if (loop.has_reduction()) {
+      original = slots_[loop.reduction];
+      if (!original) unsupported(a, "an OpenMP reduction without original storage");
+      accumulator = openmp_int_slot(loop.reduction);
+    }
     openmp_partition(child(a, directive.body), index, count, rank, threads, loop);
-    slots_[loop.induction] = enclosing;
+
+    std::optional<ValueId> partial;
+    if (accumulator) {
+      partial = load(*accumulator);
+      slots_[loop.reduction] = original;
+    }
+    for (std::size_t i = 0; i < private_locals.size(); ++i) slots_[private_locals[i]] = enclosing[i];
+    slots_[loop.induction] = enclosing_index;
     pop_scope();
-    if (directive.barrier != ast::EntityId::none)
-      call_fn(directive.barrier, integer, {}, ImplicitObject::none, true);
+    if (partial) {
+      const ValueId args[] = {original->ptr, *partial};
+      call_fn(directive.completion, integer, args, ImplicitObject::none, true);
+    } else if (directive.completion != ast::EntityId::none) {
+      call_fn(directive.completion, integer, {}, ImplicitObject::none, true);
+    }
   }
 
-  void openmp_single(At a) {
-    const auto single = get<ast::OpenMpSingle>(a);
+  void openmp_selected_thread(At statement, ast::EntityId rank_query, int filter) {
     const auto integer = facts_.int_type();
-    const auto rank = *call_fn(single.rank, integer, {});
-    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, int_constant(integer, 0)},
+    const auto rank = *call_fn(rank_query, integer, {});
+    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, int_constant(integer, filter)},
                                {std::to_underlying(ir::Pred::eq)});
     const auto body = new_block(), join = new_block();
     cond_br(selected, edge(body), edge(join));
     enter(body);
-    substmt(child(a, single.body));
+    substmt(statement);
     if (live_) br(join);
     enter(join);
+  }
+
+  void openmp_single(At a) {
+    const auto single = get<ast::OpenMpSingle>(a);
+    openmp_selected_thread(child(a, single.body), single.rank, 0);
     if (single.barrier != ast::EntityId::none)
-      call_fn(single.barrier, integer, {}, ImplicitObject::none, true);
+      call_fn(single.barrier, facts_.int_type(), {}, ImplicitObject::none, true);
+  }
+
+  void openmp_critical(At a) {
+    const auto critical = get<ast::OpenMpCritical>(a);
+    const ValueId name[] = {rvalue(child(a, critical.argument))};
+    const auto handle = *call_fn(critical.enter, facts_.void_pointer_type(), name);
+    substmt(child(a, critical.body));
+    if (!live_) return;
+    const ValueId argument[] = {handle};
+    call_fn(critical.leave, facts_.int_type(), argument, ImplicitObject::none, true);
+  }
+
+  void openmp_bind_private(ast::SeqId<std::uint32_t> locals) {
+    for (const auto local : in_.seqs.elements(locals)) {
+      const auto type = in_.seqs.at(fn_.body.locals, local).type;
+      const auto object = begin_object(type, ir::Init::indeterminate);
+      start_lifetime(object);
+      slots_[local] = object;
+    }
+  }
+
+  Place openmp_int_slot(std::uint32_t local) {
+    const auto integer = facts_.int_type();
+    const auto place = begin_object(integer, ir::Init::indeterminate);
+    store(place, int_constant(integer, 0));
+    start_lifetime(place);
+    slots_[local] = place;
+    return place;
   }
 
   void openmp_worker(At a, std::uint32_t first) {
@@ -2577,11 +2640,7 @@ class Gen {
     if (is<ast::OpenMpParallel>(region)) {
       const auto parallel = get<ast::OpenMpParallel>(region);
       openmp_bind_shared(environment, parallel.shared, 0);
-      for (const auto local : in_.seqs.elements(parallel.private_locals)) {
-        const auto object = begin_object(integer, ir::Init::indeterminate);
-        start_lifetime(object);
-        slots_[local] = object;
-      }
+      openmp_bind_private(parallel.private_locals);
       substmt(child(region, parallel.body));
       if (live_) ret_(int_constant(integer, 0));
       return;
@@ -2592,16 +2651,10 @@ class Gen {
     const auto threads = b_.param(block_, first + 2);
     const auto count = openmp_count(load(openmp_capture(environment, 0, integer)), loop);
     openmp_bind_shared(environment, directive.shared, 1);
-    const auto bind = [&](std::uint32_t index) {
-      const auto place = begin_object(integer, ir::Init::indeterminate);
-      store(place, int_constant(integer, 0));
-      start_lifetime(place);
-      slots_[index] = place;
-      return place;
-    };
+    openmp_bind_private(directive.private_locals);
     std::optional<Place> reduction;
-    if (loop.has_reduction()) reduction = bind(loop.reduction);
-    const auto index = bind(loop.induction);
+    if (loop.has_reduction()) reduction = openmp_int_slot(loop.reduction);
+    const auto index = openmp_int_slot(loop.induction);
     openmp_partition(child(region, directive.body), index, count, rank, threads, loop);
     ret_(reduction ? load(*reduction) : int_constant(integer, 0));
   }
@@ -3205,6 +3258,10 @@ class Gen {
 
     const ast::QualType object = facts_.pointee(info(child(a, args[0])).type);
     const ast::QualType element = ast::without_cv(ty(object));
+    if (operation.op == ast::AtomicOp::floating_update) {
+      openmp_floating_update(operation, object, element, info(child(a, args[1])).type, values[0], values[1]);
+      return std::nullopt;
+    }
     // A pointer object is accessed as the integer of its width, and its arithmetic counts bytes
     // (GNU's `__atomic` builtins on pointers, as by `uintptr_t`).
     const bool pointer = cls(element) == TypeClass::pointer;
@@ -3259,9 +3316,36 @@ class Gen {
         // The GNU operations use modular arithmetic even for signed operands.
         return as_element(pure(arithmetic, integer, {old, values[1]}));
       }
-      case ast::AtomicOp::fence: std::unreachable();
+      case ast::AtomicOp::fence:
+      case ast::AtomicOp::floating_update: std::unreachable();
     }
     std::unreachable();
+  }
+
+  void openmp_floating_update(ast::AtomicCall operation, ast::QualType object, ast::QualType storage,
+                              ast::QualType computation, ValueId address, ValueId operand) {
+    const auto bits = facts_.float_bits_type(storage, false);
+    if (!bits) throw Unsupported{"an OpenMP atomic update on this floating representation"};
+    const auto flags = access_flags(object);
+    const ir::Ty load_results[]{vty(*bits)};
+    const ValueId load_args[]{address};
+    const std::uint64_t access[]{word(*bits), std::to_underlying(ir::MemOrder::relaxed)};
+    const auto read = stateful(ir::Op::atomic__load, load_results, load_args, access, flags);
+    const auto retry = new_block({*bits}), done = new_block();
+    br(retry, {b_.result(read, 1)});
+    enter(retry);
+    const auto expected = b_.param(retry, 1);
+    const auto old = arithmetic(storage, computation, pure(ir::Op::bit_cast, storage, {expected}));
+    const auto op = ir::Rmw(operation.update) == ir::Rmw::add ? ast::BinaryOp::add : ast::BinaryOp::sub;
+    const auto value = operation.reverse_operands ? arith(op, computation, operand, old)
+                                                  : arith(op, computation, old, operand);
+    const auto desired = pure(ir::Op::bit_cast, *bits, {arithmetic(computation, storage, value)});
+    const ir::Ty results[]{vty(*bits), vty(facts_.bool_type())};
+    const ValueId args[]{address, expected, desired};
+    const std::uint64_t orders[]{word(*bits), operation.order, operation.failure_order};
+    const auto cas = stateful(ir::Op::atomic__cmpxchg, results, args, orders, flags);
+    cond_br(b_.result(cas, 2), edge(done), edge(retry, {b_.result(cas, 1)}));
+    enter(done);
   }
 
   // Sema proved that the fields fill both representations in target byte order. Use

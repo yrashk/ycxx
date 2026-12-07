@@ -3,7 +3,7 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
-## Enumerating and destructuring expansion statements (#325, 2026-12-06)
+## Expansion statements (#325, 2026-12-07)
 
 - `template for` enumerates expression lists and parameter packs. It also destructures arrays
   and records with public data members. Each element gets a fresh block, and a destructuring
@@ -11,8 +11,12 @@ What is true of the code today. Work in progress and its owners are tracked in
 - The parser checks the body pattern before replay and discards unselected `if constexpr`
   arms during replay. The expansion's `continue` advances to the next body and its `break`
   exits the expansion. Tests cover temporary bindings, empty ranges, and returning from an arm.
-- Iterating ranges and tuple-like decomposition remain tracked in #325. Entities that require
-  distinct identities in each instance remain tracked in #80.
+- In `spec` and `gcc` modes, supported class ranges use member or ADL `begin` and `end` to
+  determine the iteration count in constant evaluation. Each instance computes its iterator and
+  binds its own element. `clang` mode diagnoses iterating expansions as unsupported.
+- Tuple-like decomposition remains tracked in #325. Using a local `constexpr std::array` in the
+  pinned iterator example depends on #1906. Entities that require distinct identities in each
+  instance remain tracked in #80.
 
 ## Experimental OpenMP on x86-64 Linux (#2722, #2739, 2026-12-06)
 
@@ -21,6 +25,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   `num_threads` literal. Both forms use native outlined workers and POSIX thread teams.
 - `schedule(static, chunk)` on the combined loop assigns contiguous chunks cyclically. The
   chunk is a positive decimal `int` literal. [#2746](https://github.com/yrashk/ycxx/issues/2746)
+- Standalone and combined loops accept invariant `int` upper bounds with addition, subtraction,
+  and parentheses, such as `n - 1`. [#2804](https://github.com/yrashk/ycxx/issues/2804)
 - `<omp.h>` provides team and region inquiries, plus task-local control of the requested team
   size and active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and
   `OMP_MAX_ACTIVE_LEVELS`. It restores the caller's state after nested entry through a
@@ -28,12 +34,21 @@ What is true of the code today. Work in progress and its owners are tracked in
 - The runtime enforces `OMP_THREAD_LIMIT` across concurrently active teams in each contention
   group. `OMP_DYNAMIC` and `omp_set_dynamic` control the task-local cap based on online processors.
   [#2747](https://github.com/yrashk/ycxx/issues/2747)
+- `omp_get_wtime` and `omp_get_wtick` report elapsed seconds and resolution from the hosted
+  monotonic clock. [#2806](https://github.com/yrashk/ycxx/issues/2806)
 - `#pragma omp barrier` synchronizes the current team, including when encountered by a helper
   called from the parallel region. [#2748](https://github.com/yrashk/ycxx/issues/2748)
-- Standalone `parallel` accepts named automatic variables in `shared` and unqualified `int`
-  variables in `private`. Each implicit task gets its own private storage. [#2753](https://github.com/yrashk/ycxx/issues/2753)
+- `#pragma omp masked` selects the current team's primary thread or a rank named by a signed
+  decimal `filter` value, with no entry or exit barrier. [#2797](https://github.com/yrashk/ycxx/issues/2797)
+- Standalone `parallel` accepts named automatic variables in `shared`. Standalone `parallel`
+  and `for`, and combined `parallel for`, accept unqualified automatic `int`, `float`, and
+  `double` objects in `private`. Each implicit task gets its own private storage.
+  [#2753](https://github.com/yrashk/ycxx/issues/2753) · [#2798](https://github.com/yrashk/ycxx/issues/2798)
 - The canonical combined loop can omit the reduction and schedule clauses. The default schedule
   partitions the range into contiguous chunks. [#2752](https://github.com/yrashk/ycxx/issues/2752)
+- Standalone `for` accepts a single `int` addition reduction with its implicit barrier. The
+  binding team combines partial results and updates the enclosing objects before continuing.
+  [#2803](https://github.com/yrashk/ycxx/issues/2803)
 - Standalone `parallel` also accepts expression, iteration and selection statements as its
   associated body. [#2755](https://github.com/yrashk/ycxx/issues/2755)
 - Outlined regions can call supported ordinary free functions whose declarations omit
@@ -1689,6 +1704,7 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   accepts the supported x86-64 `ET_REL` subset emitted by ycxx. The native ELF linker consumes
   the same in-memory objects, resolves absolute and PC-relative relocations, and writes a static
   `ET_EXEC` image with load segments and a non-executable stack.
+  Duplicate strong definitions identify both input objects or archive members (#2926).
 - A hosted peer's exception can unwind through cleanup-free ycxx functions on x86-64 Linux.
   The compiler certifies ordinary strong definitions with fixed scalar parameters using all
   resolved declarations and the typed body. The proof visits selected default member initializers
@@ -2599,6 +2615,12 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   The fallback binding uses the chosen conversion function's result with its original type and
   value category ([dcl.init.ref]/5.4.1, #2694). Simple class value-initialization retains
   top-level cv-qualifiers in a functional cast (#2838).
+  An overload taking an rvalue reference is nonviable when the selected fallback conversion
+  yields a related lvalue, including a result from a conversion function template (#2841).
+  A related result that drops qualifiers makes the overload nonviable in `spec` and `gcc` modes.
+  In `clang` mode the selected call diagnoses the rejected binding (#2957).
+  References bind directly through same-bound array and pointer qualification, preserving
+  the array storage and the lifetime of a materialized array prvalue (#2935).
 - **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
   `constructor_ics` ranks the converting constructors of an ordinary class without constructor
   templates. For a class template specialization, or a class with constructor templates, a
@@ -7830,18 +7852,21 @@ for calls and for selection against a static function-pointer target.
   before the global ones ([expr.new]/12, [expr.delete]/9):
   - `new` passes the size and then the new-placement's arguments;
   - a throwing initializer releases the storage through the class's matching deallocation
-    function ([expr.new]/28);
+    function ([expr.new]/28–31). A placement allocation whose match is a usual deallocator is
+    ill-formed. For a deleted usual cleanup function, `gcc` mode permits the new-expression
+    and omits the cleanup call. `spec` and `clang` diagnose the deleted selection (#2719).
   - `delete` selects the class's usual deallocation function, the one without a `size_t`
-    when there are both ([expr.delete]/10).
+    when there are both ([expr.delete]/10). Selecting a deleted deallocator is ill-formed.
   - an unqualified `operator new(n)` or `operator delete(p)` in a member function finds the
     class's own by unqualified lookup ([basic.lookup.unqual]);
+  - `Base::operator new(n)` and `Base::operator delete(p)` use qualified lookup, including the
+    explicit `new[]` and `delete[]` names (#2719).
   - a virtual destructor's deleting entry calls the usual deallocation function its class's
     scope declares ([class.dtor]/16), which sema records on the destructor's body
     (`ast::Destructor::deallocation`).
   The symbols match Itanium's (`_ZN1SnwEm`). A destroying `operator delete` and the
-  `std::align_val_t` forms are diagnosed as not supported yet (#293, #303). A qualified
-  `S::operator new(n)` call, a deleted usual `operator delete` and a placement form matching a
-  usual one are mishandled (#2719). Tests: `tests/own/class-allocation/member-*.cpp`,
+  `std::align_val_t` forms are diagnosed as not supported yet (#293, #303).
+  Tests cover `tests/own/class-allocation/member-*.cpp`, `qualified-calls.run.cpp`,
   `deleting-destructor.run.cpp` (a Clang peer deletes through the virtual destructor),
   `unqualified-call.run.cpp`.
   `tests/own/class-allocation/` runs on Darwin, and `unit.linux_class_new` runs the same

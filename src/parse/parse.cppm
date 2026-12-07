@@ -9147,7 +9147,7 @@ Program::Classified Program::classify_special_member(u32 item, EntityId cls, con
   const auto failure = [&](std::size_t before) {
     constexpr std::array invalid{
         Diag::no_viable_constructor, Diag::ambiguous_constructor, Diag::deleted_constructor, Diag::no_viable_function,
-        Diag::ambiguous_call, Diag::deleted_function, Diag::private_member, Diag::protected_member,
+        Diag::ambiguous_call, Diag::class_deduction_ambiguous, Diag::deleted_function, Diag::private_member, Diag::protected_member,
         Diag::inaccessible_base, Diag::const_member_assign, Diag::const_member_call, Diag::not_assignable,
         Diag::bind_drops_qualifiers, Diag::bind_to_rvalue, Diag::no_conversion, Diag::object_unusable_destructor,
         Diag::base_unusable_destructor, Diag::closure_assignment, Diag::abstract_object};
@@ -10517,7 +10517,8 @@ void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec) 
     // other diagnostic is ycxx's own limitation: the operator stays declared, and analysing its
     // body reports it. Failure to initialize the return value is diagnosed in the body too.
     const bool deleted = !invalid_return && (diags.empty() ? !usable : std::ranges::all_of(diags, [](const engine::Diagnostic& g) {
-      return std::ranges::any_of(std::array{Diag::invalid_operands, Diag::ambiguous_call, Diag::deleted_function,
+      return std::ranges::any_of(std::array{Diag::invalid_operands, Diag::ambiguous_call, Diag::class_deduction_ambiguous,
+                                            Diag::deleted_function,
                                             Diag::private_member, Diag::protected_member, Diag::inaccessible_base,
                                             Diag::ambiguous_base, Diag::ambiguous_member},
                                  [&](Diag k) { return g.id == sema::diag_id(k); });

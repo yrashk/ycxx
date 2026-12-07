@@ -203,6 +203,18 @@ parameters. A `private` item is initially an unqualified `int` object. Giving on
 both attributes is invalid. Repeated names with the same attribute have the same effect
 as one name.
 
+[#2794](https://github.com/yrashk/ycxx/issues/2794) applies the same private storage
+to automatic `int` list items on a combined `parallel for`. The canonical induction
+variable already has private storage, so an explicit entry uses that same object.
+Other private names receive separate worker storage and their enclosing objects keep
+their values. A reduction item cannot also appear in the private list. Spec mode
+accepts an ordinary temporary in both lists because `shared` applies to the enclosing
+`parallel` and `private` to the worksharing loop. GCC and Clang modes diagnose that
+combination. The supported invariant bound is evaluated before the workers launch
+and cannot be a private list item.
+[List item privatization](https://www.openmp.org/spec-html/6.1/openmpse35.html) ·
+[Clauses on compound constructs](https://www.openmp.org/spec-html/6.1/openmpse159.html)
+
 [#2759](https://github.com/yrashk/ycxx/issues/2759) accepts one explicit `default(shared)` on
 standalone `parallel`. It selects the same capture behavior as the implicit default. Explicit
 `private` list items still use the worker's private storage.
@@ -245,6 +257,21 @@ the default and static schedules and one positive literal chunk size. The iterat
 may be declared in the loop initializer or refer to an existing automatic `int` assigned zero
 there. Its enclosing storage remains available after the worksharing statement.
 [Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
+
+### Standalone integer addition reduction
+
+For `omp for reduction(+:item)`, each implicit task initializes a private integer accumulator
+to zero. The compiler preserves the original storage binding and submits its address and the
+partial value to `__ycxx_omp_for_reduce_add_int_v1` at the implicit barrier. The clause introduces
+an implicit reference in enclosing constructs, including when the loop body omits the variable.
+
+For teams with multiple threads, the first rendezvous publishes the participants' partial values
+and original addresses. The primary combines the partials in rank order. Equal original addresses
+identify one shared original, which the primary updates once. For private originals, each object
+receives the same combined contribution and retains its own starting value. The second rendezvous
+publishes the updated values and permits reuse of the participants' storage by the next reduction.
+The one-thread case updates directly.
+[#2803](https://github.com/yrashk/ycxx/issues/2803) · [Reduction clause](https://www.openmp.org/spec-html/6.1/openmpse48.html)
 
 ## Single regions
 
@@ -303,6 +330,56 @@ The GCC and Clang modes accept other nonnegative values as observed in the host 
 The native atomic operation has identical semantics for each accepted hint.
 [Hint clause](https://www.openmp.org/spec-html/6.1/openmpse144.html) ·
 [Synchronization hint type](https://www.openmp.org/spec-html/6.1/openmpsu186.html)
+
+## Host floating atomic updates
+
+[#2790](https://github.com/yrashk/ycxx/issues/2790) extends host addition and subtraction
+updates to naturally aligned `float` and `double` objects. The frontend retains the
+C++ arithmetic type and the position of the accessed object in a simple assignment.
+Evaluate the address and non-atomic operand once. Read the old representation with a
+relaxed integer atomic load. Compute and convert the new value in the ordinary
+floating-point types, then attempt an integer compare-and-exchange with the requested
+success order. Use the returned representation for retries with relaxed failure order.
+The existing native atomic operations supply ordering and compare the representation
+even for NaNs and signed zero.
+This path uses the ordinary floating environment. An observable strict floating
+environment needs a model for flags raised by unsuccessful CAS attempts. The
+frontend currently matches repeated locators by their typed syntax after peeling
+parentheses and implicit conversions.
+[OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
+
+## Host critical regions
+
+Each initial pthread owns one contention group through a POSIX thread-specific key.
+Nested teams borrow the group and join before the initial thread releases it. The group
+owns one unnamed mutex and a list of named mutexes. Compare names by spelling across
+translation units. Hold the group mutex for lookup and insertion, then release it before
+waiting on the selected mutex. The enter call returns the acquired mutex as an opaque
+handle for the leave call. POSIX mutex operations provide the acquire and release
+effects. The key destructor frees the group's locks when its initial thread exits.
+This uses the existing hosted runtime and retains separate linking under `-nostdlib++`.
+The parser rejects direct same-name nesting and invalid hint values. An unnamed
+critical region can carry the none hint in spec and GCC modes. Clang mode requires a
+name whenever a hint is present. Program-wide hint consistency and indirect nesting
+checks remain part of [#2723](https://github.com/yrashk/ycxx/issues/2723).
+Design reviewed for [#2784](https://github.com/yrashk/ycxx/issues/2784).
+[Critical construct](https://www.openmp.org/spec-html/6.1/openmpse145.html)
+
+## Host simple locks
+
+[#2792](https://github.com/yrashk/ycxx/issues/2792) gives each initialized `omp_lock_t`
+an opaque handle to one allocated POSIX mutex. Blocking acquisition uses the mutex
+lock, and the test routine tries once and returns one on success or zero on contention.
+Unlocking releases the mutex. Destruction tears it down and clears the handle so
+the same storage can be initialized again. Initialization hints are advisory and
+use the same mutex implementation. The header includes the older hint type alias
+used by the pinned OpenMP 5.0 example.
+
+The hosted subset executes each implicit task on its assigned pthread. Extending
+locks to migration or explicit task scheduling can replace the private lock state
+without changing the public handle. The implementation uses libc and POSIX
+threads and links with `-nostdlib++`.
+[OpenMP lock routines](https://www.openmp.org/spec-html/6.1/openmpch35.html)
 
 ## Unbraced structured statements
 

@@ -213,6 +213,11 @@ public:
 
   Evaluated evaluate(Ex e) { return evaluate(e, false); }
   Evaluated evaluate_reference_initializer(Ex e) { return evaluate(e, true); }
+  // Evaluate the synthesized statements in the same frame as their result. A local iterator
+  // may point into that frame even when the result is an exportable value.
+  Evaluated evaluate_after(Ex e, std::span<const Ex> statements, bool reference_initializer = false) {
+    return evaluate(e, reference_initializer, {}, nullptr, EntityId::none, false, statements);
+  }
   Evaluated evaluate_immediate(Ex e) {
     return evaluate(e, false, {}, nullptr, EntityId::none, /*record_failure_location=*/true);
   }
@@ -305,10 +310,11 @@ private:
   // ([expr.const]). The result for a reference initializer is a pointer to the bound object.
   Evaluated evaluate(Ex e, bool reference_initializer,
                      irgen::FunctionInput::InitializedFields initialized_fields = {}, ByteEvaluation* bytes = nullptr,
-                     EntityId constant_destructor = EntityId::none, bool record_failure_location = false) {
+                     EntityId constant_destructor = EntityId::none, bool record_failure_location = false,
+                     std::span<const Ex> statements = {}) {
     if (!e.ok()) return {};
     if (s_->dependent(e)) return {std::nullopt, reason_unsupported, false, true};
-    if (!reference_initializer)
+    if (!reference_initializer && statements.empty())
       if (auto value = tag_initializer_constant(e)) return {*value, 0, true};
     if (reference_initializer) {
       if (!e.glvalue()) return {};
@@ -340,6 +346,22 @@ private:
     if (reference_initializer && irgen::materializes_temporary(in.ast, root.id))
       return {std::nullopt, reason_arg({interp::Reason::local_address, 0, {}})};
     NodeId ret = in.intern(ast::Return{root}, e.width());
+    NodeId body_root = ret;
+    u32 body_offset = 0;
+    if (!statements.empty()) {
+      body_offset = e.begin;
+      u32 body_end = e.end;
+      for (const Ex& statement : statements) {
+        body_offset = std::min(body_offset, statement.begin);
+        body_end = std::max(body_end, statement.end);
+      }
+      std::vector<ast::Child> body;
+      for (const Ex& statement : statements) body.push_back(Sema::at(statement, body_offset));
+      const Ex return_value = s_->node(ast::Return{Sema::at(e, e.begin)}, e.begin, e.end);
+      body.push_back(Sema::at(return_value, body_offset));
+      const Ex compound = s_->node(ast::Compound{s_->builder().list(body)}, body_offset, body_end);
+      body_root = s_->builder().commit(Sema::at(compound, body_offset)).id;
+    }
     std::vector<ast::LocalRec> locals(s_->locals().begin(), s_->locals().end());
     auto local_values = s_->local_values();
     std::vector<std::optional<ConstId>> filtered_values;
@@ -351,7 +373,7 @@ private:
     // ([temp.dep.type]); `if constexpr (true)` there names none of them (#2564).
     std::vector<bool> named(locals.size());
     std::vector<bool> member_receivers(locals.size());
-    [&](this const auto& self, const ast::Red& node) -> void {
+    const auto mark_named = [&](this const auto& self, const ast::Red& node) -> void {
       if (node.is<ast::LocalRef>())
         if (const u32 local = node.get<ast::LocalRef>().local; local < named.size()) named[local] = true;
       if (s_->in_function_body && node.is<ast::MemberCall>()) {
@@ -360,7 +382,9 @@ private:
           member_receivers[*local] = true;
       }
       node.for_each_child(self);
-    }(expression);
+    };
+    if (statements.empty()) mark_named(expression);
+    else mark_named(ast::Red(in.ast, body_root, body_offset));
     for (std::size_t i = 0; i < locals.size(); ++i) {
       auto& l = locals[i];
       const bool parameter = (l.flags & local_flag::parameter) &&
@@ -401,10 +425,10 @@ private:
     thunk.params = in.intern_seq(std::span<const ast::ParamSema>{});
     thunk.template_params = in.intern_seq(std::span<const ast::TemplateParamSema>{});
     irgen::FunctionInput input{EntityId::none, thunk,
-                               ast::BodySema{ret, in.intern_seq(std::span<const ast::LocalRec>(locals)),
+                               ast::BodySema{body_root, in.intern_seq(std::span<const ast::LocalRec>(locals)),
                                              in.intern_seq(std::span<const ast::ExpansionRec>{}), in.intern_seq(std::span<const u32>{}),
                                              ast::QualType{}, 0, in.intern_seq(std::span<const ast::ClosureDef>{})},
-                               s_->item(), 0, true, local_values};
+                               s_->item(), body_offset, true, local_values};
     input.initialized_fields = initialized_fields;
     input.opaque_record_locals = opaque_record_locals;
     input.discardable_reference_parameters = discardable_reference_parameters;

@@ -54,8 +54,11 @@ member.cpp:3:20: note: instantiation of 'send_all<::Request>' required here
 ```
 
 Long chains can omit intermediate sites while retaining the outermost call. For a failed
-overload, candidate notes can explain the relevant deduction, conversion, or constraint.
-[Template support](templates.md) · [C++ working draft [temp.inst]](https://eel.is/c++draft/temp.inst)
+overload, candidate notes can explain the relevant deduction, conversion, or constraint. When
+class template argument deduction rejects an initializer such as `Pair conflicting(1, 'x')`,
+look for the note on the constructor or explicit guide. Here `Pair(T, T)` needs both arguments
+to deduce the same type, and the note identifies `int` and `char` as the conflicting deductions.
+[Template support](templates.md) · [C++ working draft [temp.inst]](https://eel.is/c++draft/temp.inst) · [C++ working draft [over.match.class.deduct]](https://eel.is/c++draft/over.match.class.deduct)
 
 ## Read YCXX Policies reports
 

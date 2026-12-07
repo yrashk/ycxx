@@ -236,7 +236,7 @@ struct BuiltinCall {
 };
 
 // Native atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
-enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence };
+enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence, floating_update };
 struct AtomicCall {
   ExprInfo info;
   AtomicOp op;
@@ -245,6 +245,7 @@ struct AtomicCall {
   u8 update;
   bool returns_new;
   bool rhs_before_address;
+  bool reverse_operands;
   [[=indeterminately_sequenced]] ChildList args;
 };
 
@@ -552,6 +553,7 @@ struct OpenMpFor {
   Child loop;
   Child body;
   SeqId<u32> shared;
+  SeqId<u32> private_locals;
   EntityId worker;
   u32 threads;  // Zero uses the runtime's default request.
 };
@@ -559,15 +561,30 @@ struct OpenMpFor {
 struct OpenMpWorkshare {
   Child loop;
   Child body;
+  SeqId<u32> private_locals;
   EntityId rank;
   EntityId threads;
-  EntityId barrier = EntityId::none;
+  EntityId completion = EntityId::none;
 };
 
 struct OpenMpSingle {
   Child body;
   EntityId rank;
   EntityId barrier = EntityId::none;
+};
+
+struct OpenMpMasked {
+  Child body;
+  EntityId rank;
+  int filter;
+};
+
+struct OpenMpCritical {
+  Child body;
+  Child argument;
+  NameId name;
+  EntityId enter;
+  EntityId leave;
 };
 
 struct OpenMpParallel {
@@ -884,7 +901,8 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpWorkshare, OpenMpSingle>;
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpWorkshare, OpenMpSingle,
+                          OpenMpCritical, OpenMpMasked>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

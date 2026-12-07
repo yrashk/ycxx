@@ -1,16 +1,23 @@
 // The hosted CPU team and integer reduction ABI (docs/design/openmp-cpu.md).
 #include "../../resources/linux/include/omp.h"
 #include <ctype.h>
+#include <errno.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 
 extern "C" {
 using Worker = int(void* environment, unsigned rank, unsigned team_size) noexcept;
 }
+
+struct __ycxx_omp_simple_lock {
+  pthread_mutex_t mutex;
+};
 
 namespace {
 
@@ -32,10 +39,20 @@ struct Controls {
   bool dynamic;
 };
 
+struct NamedCritical {
+  pthread_mutex_t mutex;
+  char* name;
+  NamedCritical* next;
+};
+
 struct ContentionGroup {
   pthread_mutex_t mutex;
   unsigned busy;
+  pthread_mutex_t unnamed_critical;
+  NamedCritical* named_critical;
 };
+
+struct Participant;
 
 struct Team {
   void* environment;
@@ -44,6 +61,7 @@ struct Team {
   int level;
   int active_level;
   ContentionGroup* group;
+  Participant* participants = nullptr;
   pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
   pthread_cond_t formation = PTHREAD_COND_INITIALIZER;
   pthread_barrier_t barrier{};
@@ -56,12 +74,14 @@ struct Participant {
   Team* team;
   unsigned rank;
   int partial;
+  int* reduction_original;
   Controls controls;
 };
 
 thread_local Participant* current_participant;
 thread_local Controls initial_task;
-thread_local ContentionGroup initial_group{PTHREAD_MUTEX_INITIALIZER, 1};
+pthread_key_t group_key;
+pthread_once_t group_key_once = PTHREAD_ONCE_INIT;
 pthread_once_t environment_once = PTHREAD_ONCE_INIT;
 Controls environment_controls;
 unsigned online_threads;
@@ -73,6 +93,63 @@ unsigned online_threads;
 
 void check(int result, const char* operation) noexcept {
   if (result != 0) fail(operation);
+}
+
+double seconds(const timespec& time) noexcept {
+  return static_cast<double>(time.tv_sec) + static_cast<double>(time.tv_nsec) * 1e-9;
+}
+
+pthread_mutex_t* simple_mutex(omp_lock_t* lock) noexcept {
+  return &(*lock)->mutex;
+}
+
+void destroy_group(void* value) noexcept {
+  auto* group = static_cast<ContentionGroup*>(value);
+  while (auto* lock = group->named_critical) {
+    group->named_critical = lock->next;
+    check(pthread_mutex_destroy(&lock->mutex), "destroying a named critical mutex");
+    free(lock->name);
+    free(lock);
+  }
+  check(pthread_mutex_destroy(&group->unnamed_critical), "destroying the unnamed critical mutex");
+  check(pthread_mutex_destroy(&group->mutex), "destroying the contention group mutex");
+  free(group);
+}
+
+void create_group_key() noexcept {
+  check(pthread_key_create(&group_key, destroy_group), "creating the contention group key");
+}
+
+ContentionGroup& current_group() noexcept {
+  if (current_participant) return *current_participant->team->group;
+  check(pthread_once(&group_key_once, create_group_key), "initializing the contention group key");
+  if (auto* group = static_cast<ContentionGroup*>(pthread_getspecific(group_key))) return *group;
+  auto* group = static_cast<ContentionGroup*>(malloc(sizeof(ContentionGroup)));
+  if (!group) fail("allocating the contention group");
+  check(pthread_mutex_init(&group->mutex, nullptr), "creating the contention group mutex");
+  check(pthread_mutex_init(&group->unnamed_critical, nullptr), "creating the unnamed critical mutex");
+  group->busy = 1;
+  group->named_critical = nullptr;
+  check(pthread_setspecific(group_key, group), "assigning the contention group");
+  return *group;
+}
+
+pthread_mutex_t& critical_mutex(ContentionGroup& group, const char* name) noexcept {
+  if (!name) return group.unnamed_critical;
+  check(pthread_mutex_lock(&group.mutex), "locking the contention group");
+  auto* lock = group.named_critical;
+  while (lock && strcmp(lock->name, name) != 0) lock = lock->next;
+  if (!lock) {
+    lock = static_cast<NamedCritical*>(malloc(sizeof(NamedCritical)));
+    if (!lock) fail("allocating a named critical mutex");
+    lock->name = strdup(name);
+    if (!lock->name) fail("copying a critical name");
+    check(pthread_mutex_init(&lock->mutex, nullptr), "creating a named critical mutex");
+    lock->next = group.named_critical;
+    group.named_critical = lock;
+  }
+  check(pthread_mutex_unlock(&group.mutex), "unlocking the contention group");
+  return lock->mutex;
 }
 
 const char* parse_number(const char* text, long& number) noexcept {
@@ -185,7 +262,7 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   const Controls parent = current_controls();
   unsigned size = active_level >= parent.max_active_level ? 1u : requested != 0 ? requested : parent.threads.first;
   if (parent.dynamic && size > online_threads) size = online_threads;
-  ContentionGroup& group = current_participant ? *current_participant->team->group : initial_group;
+  ContentionGroup& group = current_group();
   size = reserve_workers(group, size, parent.thread_limit);
   const Controls child{parent.threads.nested(), parent.max_active_level, parent.thread_limit, parent.dynamic};
   Team team{.environment = environment, .worker = worker, .size = size,
@@ -193,6 +270,7 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   if (size > 1) check(pthread_barrier_init(&team.barrier, nullptr, size), "creating the team barrier");
   auto* participants = static_cast<Participant*>(calloc(team.size, sizeof(Participant)));
   if (!participants) fail("allocating the team");
+  team.participants = participants;
   participants[0].team = &team;
   participants[0].controls = child;
   unsigned started = 1;
@@ -285,10 +363,91 @@ extern "C" int omp_get_dynamic() noexcept {
   return current_controls().dynamic;
 }
 
+extern "C" double omp_get_wtime() noexcept {
+  timespec time;
+  check(clock_gettime(CLOCK_MONOTONIC, &time), "reading the OpenMP wall clock");
+  return seconds(time);
+}
+
+extern "C" double omp_get_wtick() noexcept {
+  timespec resolution;
+  check(clock_getres(CLOCK_MONOTONIC, &resolution), "reading the OpenMP clock resolution");
+  return seconds(resolution);
+}
+
+extern "C" void omp_init_lock(omp_lock_t* lock) noexcept {
+  auto* handle = static_cast<omp_lock_t>(malloc(sizeof(__ycxx_omp_simple_lock)));
+  if (!handle) fail("allocating a simple lock");
+  check(pthread_mutex_init(&handle->mutex, nullptr), "initializing a simple lock");
+  *lock = handle;
+}
+
+extern "C" void omp_init_lock_with_hint(omp_lock_t* lock, omp_sync_hint_t) noexcept {
+  omp_init_lock(lock);
+}
+
+extern "C" void omp_destroy_lock(omp_lock_t* lock) noexcept {
+  check(pthread_mutex_destroy(simple_mutex(lock)), "destroying a simple lock");
+  free(*lock);
+  *lock = nullptr;
+}
+
+extern "C" void omp_set_lock(omp_lock_t* lock) noexcept {
+  check(pthread_mutex_lock(simple_mutex(lock)), "acquiring a simple lock");
+}
+
+extern "C" void omp_unset_lock(omp_lock_t* lock) noexcept {
+  check(pthread_mutex_unlock(simple_mutex(lock)), "releasing a simple lock");
+}
+
+extern "C" int omp_test_lock(omp_lock_t* lock) noexcept {
+  const int status = pthread_mutex_trylock(simple_mutex(lock));
+  if (status == EBUSY) return 0;
+  check(status, "testing a simple lock");
+  return 1;
+}
+
 extern "C" void __ycxx_omp_barrier_v1() noexcept {
   if (!current_participant || current_participant->team->size == 1) return;
   const int status = pthread_barrier_wait(&current_participant->team->barrier);
   if (status != PTHREAD_BARRIER_SERIAL_THREAD) check(status, "waiting at the team barrier");
+}
+
+extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noexcept {
+  auto* participant = current_participant;
+  if (!participant || participant->team->size == 1) {
+    *original += partial;
+    return;
+  }
+
+  const Team& team = *participant->team;
+  participant->partial = partial;
+  participant->reduction_original = original;
+  __ycxx_omp_barrier_v1();
+  if (participant->rank == 0) {
+    int sum = 0;
+    bool shared = true;
+    for (unsigned rank = 0; rank < team.size; ++rank) {
+      sum += team.participants[rank].partial;
+      shared &= team.participants[rank].reduction_original == original;
+    }
+    if (shared) {
+      *original += sum;
+    } else {
+      for (unsigned rank = 0; rank < team.size; ++rank) *team.participants[rank].reduction_original += sum;
+    }
+  }
+  __ycxx_omp_barrier_v1();
+}
+
+extern "C" void* __ycxx_omp_critical_enter_v1(const char* name) noexcept {
+  auto& mutex = critical_mutex(current_group(), name);
+  check(pthread_mutex_lock(&mutex), "entering a critical region");
+  return &mutex;
+}
+
+extern "C" void __ycxx_omp_critical_leave_v1(void* handle) noexcept {
+  check(pthread_mutex_unlock(static_cast<pthread_mutex_t*>(handle)), "leaving a critical region");
 }
 
 extern "C" void __ycxx_omp_parallel_v1(void* environment, Worker* worker, unsigned requested) noexcept {

@@ -2285,6 +2285,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Use the declaration's semantic replay to reach the later initializer. Cover a recursive
     omission and an omission that selects a different default. Learned on #2865.
 
+- **Class deduction uses candidates with no function entity.** A guide's underlying overload
+  candidate can have no entity even when a constructor or explicit deduction guide was written.
+  - Carry the source of the candidate independently of its semantic identity. Count tokens in
+    semantic ranges, and preserve the initializer and guide locations when the source moves.
+  - Report crossed conversion rankings as ambiguous deduction. Learned on #2632.
+
 ## Evidence and tests
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
@@ -3286,14 +3292,29 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
+- **The cached trace can move a front-end error to the build cell.** A cold trace points to
+  `TuFront`, and a repeated build can point to `Build` because its children did not run again.
+  Check the report at each selected origin in the stream, JSON, and the interactive pane.
+  Learned on #2992.
 - **Writing compiler outputs can fail after the engine has finished (#2508).** Keep the requested
   destination and system error when intermediate I/O uses a temporary path. Emit the client-side
   diagnostic before closing the trace so it remains visible in the browser.
+
+- **Keep both inputs when reporting a duplicate definition.** Two selected archive members can
+  share a name. Use their input order to distinguish them and verify the name of each defining
+  object in the cold and reused linker reports. Compare the visible labels when deciding whether
+  to add ordinals. A raw filename byte and its written escape can display identically.
+  - Learned on #2926.
 
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
   exit status, signal, or missing required output in the headline even when the tool prints its own
   message. Resolve a written generator's location against the manifest that produced the action so
   the receipt stays valid when the declaration moves.
+
+- **A generator can fail while preparing a rule's inputs.** The action trace already knows which
+  required output failed. Preserve that diagnostic through staging and guard revalidation, and
+  use the failed action as the trace origin. An obsolete action must not become the final error
+  after the manifest has changed. Learned on #2975.
 
 - **Keep the manifest bytes that produced an inspection error (#2496).** Use the same parser
   evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
@@ -3302,6 +3323,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **A failed manifest parse still belongs to the planning trace (#2613).** Carry its exact
   snapshot and related ranges through build and watch as well as inspection. Compare the
   diagnostic text inside each command's output format, and test that repair resumes the build.
+
+- **A library cycle closes at a dependency, away from the declaration header.** Keep the
+  traversed edges in order and carry their authored tokens to the planning report. Identify the
+  rule output for an edge whose authored token is uncertain.
+  - Learned on #2946.
 
 - **A rule package has its own authored manifest (#2700).** Render parser spans against the
   package's workspace-relative filename and mention the rule that required the package. Check
@@ -3950,6 +3976,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the source. Keep stdout and warning policy the same in regular, JSON, and interactive requests.
   - Learned on #2885.
 
+- **An unresolved C++ symbol needs its referring object and requested signature.** A link-time
+  failure may have no reliable source expression. Carry the raw symbol and referring object from
+  resolution, then render the demangled name, link output, and repair in the shared diagnostic.
+  - Do: link a mismatched declaration and definition, then repair the signature and link again.
+    Check the `Link` event and the reused `Build`, which owns the same report on a cache hit.
+  - Learned on #2873.
+
 - **A reused project failure can hide the query that reported it.** The final build summary
   still has the link errors even when the trace contains only the reused workspace query.
   - Do: keep the shared linker report on the failed workspace result. Let the trace select the
@@ -3961,6 +3994,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: pass the shared records through the daemon and render them in the client. Preserve the
     order and boundaries of the existing JSON entries, and keep tool output in its text stream.
   - Learned on #2900.
+
+- **A successful tool can still leave an invalid project output.** A missing file, a directory,
+  and a file shared by two output names require different repairs.
+  - Do: retain the collection failure and earlier output's identity. Place the written filename
+    ranges against the manifest bytes used for planning and carry the same range into the trace.
+  - Learned on #2965.
 
 - **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
   a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
@@ -3989,3 +4028,60 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   an object. Probe the object stage and check the enclosing object's value when an oracle accepts
   an explicit `shared` clause.
   - Learned on #2775.
+
+- **Critical names are global and the locks are local to a contention group.** Separate
+  translation units must resolve the same spelling to the same group lock. An
+  independent pthread can enter a critical region under that spelling while the first
+  group holds its lock. Drop the group metadata mutex before waiting on any region lock.
+  - Learned on #2784.
+
+- **A floating atomic update can compute at a wider type than it stores.** Preserve
+  the ordinary C++ arithmetic conversions and narrow the result at the write.
+  Retry compare-and-exchange with the observed representation and keep the user
+  operand and address outside the loop.
+  - Learned on #2790.
+
+- **Lock syntax acceptance and runtime availability can differ.** Both reference
+  compilers accept the hinted initializer, while the installed GCC runtime lacks its
+  symbol. Check linking separately from syntax and keep a blocking-versus-testing
+  witness with another worker holding the lock.
+  - Learned on #2792.
+
+- **A conforming opaque handle can use a native pointer type.** A wrapper class can introduce
+  class-array allocation requirements even though the underlying object is allocated by the runtime.
+  Test the published array-based lock examples with the project's public header.
+  - Learned on #2792 and #2794.
+
+- **A combined OpenMP directive can apply data clauses to different constituents.**
+  Check which directives receive each clause before diagnosing a duplicate attribute.
+  Probe the equivalent nested spelling separately when an oracle rejects the combined
+  spelling.
+  - Learned on #2794.
+
+- **A rank filter does not add a synchronization point.** Use separate release/acquire
+  handshakes to show that a peer can reach the construct after the selected thread has
+  entered and can leave while the selected thread is still executing its body.
+  - Learned on #2797.
+
+- **A worksharing region must restore the enclosing item's storage at exit.** Use an
+  orphaned loop with task-local originals, then use a second worksharing loop to observe
+  the originals. This catches a leaked private binding without introducing a race if
+  the first loop accidentally accesses its original objects.
+  - Learned on #2798.
+
+- **A reduction clause alone can require an enclosing capture.** Include a case whose body
+  never names the reduction variable, and pair it with private originals initialized to
+  different values. The first test checks the clause's implicit reference. The second checks
+  that the common contribution is applied to every original once.
+  - Learned on #2803.
+
+- **An invariant bound expression can read more than one local.** Test direct writes to every
+  operand, and exercise a valid expression with a negative intermediate and positive inclusive
+  bound. The whole bound still uses native C++ expression semantics before the loop computes its
+  widened trip count.
+  - Learned on #2804.
+
+- **An OpenMP wall-clock origin can vary between threads.** Test elapsed time and positive
+  resolution independently within each participating thread. Use an interruptible short
+  sleep and handle interruptions so scheduler delays do not invalidate the test.
+  - Learned on #2806.

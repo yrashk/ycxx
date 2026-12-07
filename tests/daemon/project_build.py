@@ -32,10 +32,13 @@ case "$value" in
     quiet) exit 7 ;;
     signal) kill -TERM "$$" ;;
     missing) printf 'int wire() { return 0; }\n' > "$2"; exit 0 ;;
+    directory) printf 'int wire() { return 0; }\n' > "$2"; /bin/mkdir "$3"; exit $? ;;
+    alias) printf 'int wire() { return 0; }\n' > "$2"; /bin/ln "$2" "$3"; exit $? ;;
 esac
 printf 'int wire() { return %s; }\n' "$value" > "$2" || exit 5
 printf 'inline int header_value() { return 5; }\n' > "$3"
 '''
+WIRE_OUTPUTS = '    outputs = { source = "wire.cc" header = "wire.h" }'
 
 
 def run_client(ycxx, cwd, env, *args):
@@ -95,7 +98,7 @@ generate "wire" {{
     args = ["-c", {json.dumps(GENERATOR)}, "generator",
             input("input"), output("source"), output("header")]
     inputs = {{ input = "schema.txt" }}
-    outputs = {{ source = "wire.cc" header = "wire.h" }}
+{WIRE_OUTPUTS}
 }}
 cpp.library "core" {{
     sources = ["core.cc"]
@@ -154,17 +157,86 @@ def check_wire_action(summary, events, outcome='executed'):
     assert action_keys(events, 'ExternalAction', outcome) == ['wire'], events
 
 
-def check_wire_failure(summary, events, status, cause, *evidence, line=1):
+def check_wire_failure(summary, events, status, cause, *evidence, line=1, output=None):
     check_wire_action(summary, events, 'failed')
     assert summary['status'] == status, summary
     event, = [event for event in events if event.get('kind') == 'ExternalAction' and event.get('outcome') == 'failed']
-    headline = f"build.ycxx:{line}:1: error: generator 'wire' {cause}"
+    source, token = (WIRE_OUTPUTS, f'"{output}"') if output else ('generate "wire" {', 'generate')
+    column = source.index(token) + 1
+    headline = f"build.ycxx:{line}:{column}: error: generator 'wire' {cause}"
     report, = [diagnostic for diagnostic in summary['diagnostics'] if diagnostic.startswith(headline)]
     assert event['errors'] == report, (event, report)
-    assert event['span']['file'] == 'build.ycxx' and event['span']['line'] == line, event
-    assert f'  {line} | generate "wire" {{' in report and '^~~~~~~~' in report, report
+    assert event['span'] == {'file': 'build.ycxx', 'line': line, 'column': column,
+                             'end_line': line, 'end_column': column + len(token)}, event
+    marker = ' ' * (column - 1) + '^' + '~' * (len(token) - 1)
+    assert f'  {line} | {source}\n    | {marker}\n' in report, report
     assert 'note: tool "/bin/sh" for build target "app"' in report, report
     assert all(text in report for text in evidence), report
+    return report
+
+
+def check_wire_output_terminal(ycxx, scope, env, report, *, has_source=True, generator='wire'):
+    plain = run_client(ycxx, scope, env, 'build', 'app')
+    assert plain.returncode == 1 and not plain.stdout and report in plain.stderr, plain
+    colored_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+    status, stdout, ansi = terminal_build(ycxx, scope, colored_env)
+    assert status == 1 and not stdout, (status, stdout, ansi)
+    assert all(style in ansi for style in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), ansi
+    assert report.rstrip() in '\n'.join(plain_lines(ansi.decode().splitlines())), ansi
+
+    headline = report.splitlines()[0]
+    note = next(line for line in report.splitlines() if 'note: ' in line)
+    help_line = next(line for line in report.splitlines() if line.startswith('help: '))
+    browser = Tui(str(ycxx), scope, colored_env, size=(39, 340), command=['build', 'app', '--trace-engine=interactive'])
+
+    def generator_has_failed(out):
+        tree = [row.partition('│')[0] for row in Tui.frame_of(out)]
+        return any(f'ExternalAction({generator}) failed' in row for row in plain_lines(tree))
+
+    def output_is_visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        caret = any('\x1b[1;31m' in row and '^~~~~~~~' in row for row in pane)
+        return ('ExternalAction' in [line.strip() for line in plain_lines(pane)]
+                and any(f'\x1b[1;31m{headline}\x1b[0m' in row for row in pane)
+                and any(f'\x1b[1;36m{note}\x1b[0m' in row for row in pane)
+                and any(f'\x1b[1;32m{help_line}\x1b[0m' in row for row in pane)
+                and caret == has_source)
+
+    try:
+        assert browser.read_until(generator_has_failed, timeout=15), plain_lines(browser.last_frame())
+        browser.send(b'x')
+        assert browser.read_until(output_is_visible, timeout=15), plain_lines(browser.last_frame())
+    finally:
+        browser.send(b'q')
+        status, cooked = browser.wait()
+        os.close(browser.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
+def check_wire_output_escaping(ycxx, scope, env):
+    manifest = scope / 'build.ycxx'
+    original = manifest.read_bytes()
+    try:
+        renamed = (original.replace(b'source = "wire.cc"', b'"first\\noutput" = "wire.cc"')
+                   .replace(b'output("source")', b'output("first\\noutput")')
+                   .replace(b'artifact("wire", "source")', b'artifact("wire", "first\\noutput")'))
+        manifest.write_bytes(renamed)
+        (scope / 'schema.txt').write_text('alias\n')
+        summary, events = traced_build(ycxx, scope, env, 'quoted alias binding', succeeds=False)
+        [report] = summary['diagnostics']
+        assert r"note: the same file also supplies output 'first\u{a}output' (" in report, report
+        assert "first\noutput" not in report, report
+        assert any(event.get('kind') == 'ExternalAction' and event.get('errors') == report for event in events), events
+
+        manifest.write_bytes(original.replace(b'header = "wire.h"', b'header = "wire\\n.h"'))
+        (scope / 'schema.txt').write_text('directory\n')
+        summary, events = traced_build(ycxx, scope, env, 'quoted output filename', succeeds=False)
+        [report] = summary['diagnostics']
+        assert r'note: action output is not a regular file: wire\u{a}.h' in report, report
+        assert 'wire\n.h' not in report, report
+        assert any(event.get('kind') == 'ExternalAction' and event.get('errors') == report for event in events), events
+    finally:
+        manifest.write_bytes(original)
 
 
 def check_program(executable, expected):
@@ -255,13 +327,34 @@ def check_edit_sequence(ycxx, scope, env):
         ('rejected', 7, 'exited with status 7', ('note: tool stderr: "schema rejected"',)),
         ('quiet', 7, 'exited with status 7', ()),
         ('signal', 128 + signal.SIGTERM, 'was terminated by SIGTERM', ()),
-        ('missing', 1, 'did not produce required output \'header\' ("wire.h")',
-         ('help: make the tool write to "outputs/wire.h" before returning successfully',)),
     ):
         schema.write_text(value + '\n')
         summary, events = traced_build(ycxx, scope, env, value, succeeds=False)
         check_wire_failure(summary, events, status, cause, *evidence, line=3)
         assert executable.read_bytes() == incremental, 'failed generator replaced the last successful output'
+
+    other_output_column = WIRE_OUTPUTS.index('"wire.cc"') + 1
+    other_output_marker = ' ' * (other_output_column - 1) + '^~~~~~~~~'
+    for value, cause, evidence in (
+        ('missing', 'did not produce required output',
+         ('help: make the tool write to "outputs/wire.h" before returning successfully',)),
+        ('directory', 'could not collect required output',
+         ('note: action output is not a regular file: wire.h',
+          'help: make the tool write a regular file at "outputs/wire.h"')),
+        ('alias', 'could not collect required output',
+         (f'build.ycxx:8:{other_output_column}: '
+          'note: the same file also supplies output \'source\' ("wire.cc")',
+          f'  8 | {WIRE_OUTPUTS}\n    | {other_output_marker}\n',
+          'help: make the tool write each declared output to a separate regular file')),
+    ):
+        schema.write_text(value + '\n')
+        summary, events = traced_build(ycxx, scope, env, value, succeeds=False)
+        report = check_wire_failure(summary, events, 1, f"{cause} 'header' (\"wire.h\")", *evidence,
+                                    line=8, output='wire.h')
+        check_wire_output_terminal(ycxx, scope, env, report)
+        assert executable.read_bytes() == incremental, 'failed output collection replaced the last successful output'
+    check_wire_output_escaping(ycxx, scope, env)
+    assert executable.read_bytes() == incremental, 'failed output collection replaced the last successful output'
     check_program(executable, 31)
     schema.write_text('slow\n')
     terminal_env = dict(env, TERM='xterm')

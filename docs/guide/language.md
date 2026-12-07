@@ -47,7 +47,10 @@ On macOS, ranges can be arrays or classes with member `begin` and `end` or free 
 found by argument-dependent lookup.
 
 `template for` supports enumerating lists and packs and destructuring arrays and records with
-public data members. Each element has its own scope. [#325](https://github.com/yrashk/ycxx/issues/325)
+public data members. In `spec` and `gcc` modes, it also accepts supported class ranges whose
+iterator distance can be evaluated at compile time. Member `begin` and `end` or argument-dependent
+lookup supply the endpoints. Each element has its own scope.
+[#325](https://github.com/yrashk/ycxx/issues/325)
 
 On hosted x86-64 Linux, compile and link with `ycxx cxx -fopenmp=experimental` to use standalone
 `#pragma omp parallel` with an optional positive decimal `num_threads` literal. Its body can be
@@ -55,8 +58,17 @@ a block, an expression statement, or a selection or iteration statement. A paral
 call ordinary free functions, including definitions in separately compiled objects. Include
 `<omp.h>` for team and parallel level inquiries and to adjust the current task's thread request
 or active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and `OMP_MAX_ACTIVE_LEVELS`.
+Use `omp_get_wtime()` on the same thread to measure elapsed seconds and `omp_get_wtick()`
+to query the timer's resolution in seconds.
 The same mode supports combined `parallel for` with static scheduling and an optional integer
 addition reduction. A positive decimal chunk size selects cyclic distribution of chunks.
+An invariant upper bound can use integer addition, subtraction, and parentheses, as in `i < n - 1`.
+Specify automatic `int`, `float`, or `double` variables in a `private` list on `parallel`, `for`,
+or `parallel for` to give each implicit task its own storage during the construct.
+Use `reduction(+:sum)` on a standalone `for` to add the team's partial sums to an enclosing
+`int` variable at the implicit barrier.
+Use `#pragma omp masked` to select the current team's primary thread, or `filter(1)` to select
+rank 1 when it exists. The supported filters are signed decimal `int` values.
 [Experimental host coverage](../design/openmp-host-coverage.md)
 
 ## Functions, overloading and lookup
@@ -107,6 +119,16 @@ to, also when the argument is an lvalue. With both overloads, `T&&` wins, so
 `std::vector<std::string>::push_back("hello")` moves the new string in. The converting
 constructors of class template specializations, and constructor templates, take part in
 overload resolution. [#2129](https://github.com/yrashk/ycxx/issues/2129)
+
+- A conversion function returning `int&` leaves an `int&&` parameter overload nonviable.
+  The same rule applies when the conversion returns a related class lvalue.
+  [#2841](https://github.com/yrashk/ycxx/issues/2841)
+- A selected conversion function returning `const int&&` leaves an `int&&` parameter overload
+  nonviable in `spec` and `gcc` modes. In `clang` mode the call diagnoses the rejected binding.
+  [#2957](https://github.com/yrashk/ycxx/issues/2957)
+- A reference can bind directly to a same-bound array through pointer qualification. An
+  `int*[3]` array can bind to a reference to `const int* const[3]`, and a temporary array
+  can have its lifetime extended. [#2935](https://github.com/yrashk/ycxx/issues/2935)
 
 ### Subscript and call operators
 
@@ -302,16 +324,18 @@ them.
 - A new-placement's arguments follow the size.
 - A throwing constructor releases the storage through the class's matching deallocation function.
 - With both `operator delete(void*)` and `operator delete(void*, std::size_t)`, `delete` calls
-  the one without the size.
+  the one without the size. Selecting a deleted deallocation function is ill-formed.
 - In a member function, an unqualified `operator new(n)` or `operator delete(p)` calls the
   class's own, as other names are found in the class first.
+- Explicit calls such as `Base::operator new(n)` and `Base::operator delete(p)` use qualified
+  lookup. A placement allocation must select a placement deallocator when it has a match.
+  [#2719](https://github.com/yrashk/ycxx/issues/2719)
 - A virtual destructor's deleting entry, which a `delete` compiled by GCC or Clang calls,
   releases the storage through the class's own `operator delete`.
 
-Not yet: a destroying `operator delete`, `delete` through a virtual destructor in code ycxx
-compiles ([#931](https://github.com/yrashk/ycxx/issues/931)), a qualified call such as
-`Base::operator new(n)` ([#2719](https://github.com/yrashk/ycxx/issues/2719)), class arrays and
-over-aligned classes.
+The remaining allocation work covers destroying `operator delete`, `delete` through a virtual
+destructor in ycxx code, class arrays and over-aligned classes.
+[#931](https://github.com/yrashk/ycxx/issues/931) · [#293](https://github.com/yrashk/ycxx/issues/293)
 
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
 

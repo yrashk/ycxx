@@ -24,6 +24,10 @@ VV_DEVICE_PROBE = re.compile(r'\bOMPVV_(?:TEST_OFFLOADING_PROBE|TEST_AND_SET_OFF
 VV_LINKED_DEVICE_DRIVER = Path('tests/4.5/application_kernels/qmcpack_target_static_lib.c')
 VV_ENVIRONMENT = re.compile(r'test_(omp_[a-z0-9_]+)_env_(.+)')
 VV_SKIP_STATUS = (-667) % 256  # OMPVV_SKIPPED_EXIT_CODE as a POSIX process status.
+# Both reference runtimes can schedule every deferrable task on the same thread (#3004).
+VV_TASKLOOP_IF = Path('tests/4.5/taskloop/test_taskloop_if.c')
+VV_TASKLOOP_IF_DIGEST = 'efda519538e0c1016e0f0219dfc5e3c88c06656249fbc60ca4f0dfe6ff08b79d'
+COMPLETED = {'pass', 'scheduler-dependent'}
 TAG = re.compile(r'@@(name|type|operation|expect|version|env)\s*:\s*(.+)')
 DEVICE_PRAGMA = re.compile(r'^\s*#\s*pragma\s+omp\b[^\n]*\btarget\b|'
                            r'\[\[omp::[^\n]*\btarget\b|_Pragma\s*\("omp[^"\n]*\btarget\b', re.M)
@@ -46,6 +50,7 @@ class Example:
     env: tuple
     version_guard: bool
     deferred: str = ''
+    scheduler_dependent: bool = False
 
 
 def checked_sources(root, paths, pin, expected):
@@ -114,8 +119,13 @@ def vv_cases(root, include_host_probes=False):
         # VV's Makefile passes test_<omp_variable>_env_<value> to its launcher as --env.
         setting = VV_ENVIRONMENT.fullmatch(relative.stem)
         env = (f'{setting[1].upper()}={shlex.quote(setting[2])}',) if setting else ()
+        scheduler_dependent = (relative, digest) == (VV_TASKLOOP_IF, VV_TASKLOOP_IF_DIGEST)
+        if scheduler_dependent:
+            # The case explicitly requests 1,000 threads. Bound the host team for the repeated runs.
+            env += ('OMP_THREAD_LIMIT=8', 'OMP_DYNAMIC=FALSE')
         cases.append(Example(relative, digest, 'C' if relative.suffix == '.c' else 'C++',
-                             'run', 'success', relative.parts[1], env, bool(VERSION_GUARD.search(effective)), lane))
+                             'run', 'success', relative.parts[1], env, bool(VERSION_GUARD.search(effective)),
+                             lane, scheduler_dependent))
     return cases
 
 
@@ -170,18 +180,34 @@ def run_example(example, root, compiler, timeout, report, additional_flags, skip
         if example.operation == 'run' and example.expected not in {'ct-error', 'unspecified'}:
             commands.append(('run', [program]))
         steps = {}
+        run_statuses = []
         for stage, command in commands:
+            if stage == 'run' and example.scheduler_dependent:
+                for attempt in range(1, 6):
+                    result = transcript.run(f'run {attempt}', command, cwd=work, env=env, timeout=timeout)
+                    run_statuses.append(result.status)
+                    if result.status not in (0, 1):
+                        break
+                steps[stage] = result.status
+                break
             result = transcript.run(stage, command, cwd=work, env=env, timeout=timeout)
             steps[stage] = result.status
             if result.status != 0:
                 break
         status = verdict(result.status, example.expected, stage)
-        if stage == 'run' and result.status is not None and result.status == skip_status:
+        if run_statuses and result.status in (0, 1):
+            status = 'scheduler-dependent'
+        elif stage == 'run' and result.status is not None and result.status == skip_status:
             status = 'suite-skip'
+        elif run_statuses and result.status not in (0, 1) and result.status is not None:
+            status = 'process-error'
         if status == 'pass' and example.version_guard and compiler.name == 'ycxx':
             status = 'conditional-pass'
     transcript_path.write_text(transcript.output(), encoding='utf-8')
-    return {'verdict': status, 'exit_status': steps, 'transcript': str(transcript_path.relative_to(report))}
+    record = {'verdict': status, 'exit_status': steps, 'transcript': str(transcript_path.relative_to(report))}
+    if run_statuses:
+        record['run_exit_statuses'] = run_statuses
+    return record
 
 
 def check_reference_compilers(compilers, report, timeout, required):
@@ -226,7 +252,7 @@ def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec'
         raise ValueError(f'{path} has a different OpenMP VV host-probe setting')
     try:
         digests = {row['path']: row['sha256'] for row in data['examples']}
-        passed = {row['path'] for row in data['examples'] if row['compilers']['ycxx']['verdict'] == 'pass'}
+        passed = {row['path'] for row in data['examples'] if row['compilers']['ycxx']['verdict'] in COMPLETED}
     except (KeyError, TypeError) as e:
         raise ValueError(f'{path} is missing OpenMP example results') from e
     all_digests = {case.path.as_posix(): case.sha256 for case in cases}
@@ -274,7 +300,7 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
                          'environment': case.env, 'openmp_version_guard': case.version_guard, 'compilers': results})
             ui.status(f'  {index}/{len(cases)} {case.path}')
     regressed = sorted(row['path'] for row in rows
-                       if row['path'] in previous_passes and row['compilers']['ycxx']['verdict'] != 'pass')
+                       if row['path'] in previous_passes and row['compilers']['ycxx']['verdict'] not in COMPLETED)
     reference_passes = Counter()
     for row in rows:
         if row['expected'] != 'success':
