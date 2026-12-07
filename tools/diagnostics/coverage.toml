@@ -1566,6 +1566,72 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
+name = "project.workspace_directory.rule_package_entry_type"
+anchors = ["src/project_build/publication.cppm:467:14 error-result"]
+inapplicable = { lsp = "The C++ editor request does not execute project rule packages." }
+
+[[route.verification]]
+commit = "9fa70b35c3add9cf36a96a458b690f84794a644e"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_blocked_build_directory(ycxx)''',
+    '''headline = f'ycxx: error: build directory "{directory}" is occupied by a regular file'''',
+    '''assert plain.stderr.count('build directory') == 1 and 'RulePackage' not in plain.stderr, plain''',
+    '''assert (origin['kind'], origin['key'], origin['outcome']) == ('BuildDirectory', 'app', 'failed'), origin''',
+    '''assert summary['diagnostics'] == [report] and summary['actions_executed'] == 0, summary''',
+    '''            check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line)''',
+    '''assert trace.read_until(setup_has_failed, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert trace.read_until(selected_setup, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert directory.readlink() == original and original.read_bytes() == data''',
+    '''assert not repaired['diagnostics'] and original.read_bytes() == data, repaired''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.workspace_directory.capability_package_entry_type"
+anchors = ["src/project_build/publication.cppm:467:14 error-result"]
+inapplicable = { lsp = "The C++ editor request does not execute project rule packages." }
+
+[[route.verification]]
+commit = "9fa70b35c3add9cf36a96a458b690f84794a644e"
+regression = "tests/daemon/project_capability_header.py"
+assertions = [
+    '''    check_blocked_capability_package(ycxx, scope, env, wrapper, log, executable)''',
+    '''wrapper.write_bytes(compiler + b'\n# change the capability compiler fingerprint\n')''',
+    '''assert origin['kind'] == 'BuildDirectory' and origin['outcome'] == 'failed', origin''',
+    '''assert summary['diagnostics'] == [origin['errors']] and summary['actions_executed'] == 0, summary''',
+    '''        check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line)''',
+    '''assert log.read_bytes() == journal and executable.read_bytes() == program''',
+    '''assert jobs.read_bytes() == marker''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.workspace_directory.rule_package_permission_denied"
+anchors = ["src/project_build/publication.cppm:467:14 error-result"]
+inapplicable = { lsp = "The C++ editor request does not execute project rule packages." }
+
+[[route.verification]]
+commit = "9fa70b35c3add9cf36a96a458b690f84794a644e"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_blocked_build_directory(ycxx)''',
+    '''directory.chmod(0o500)''',
+    '''read_only, events = traced_build(ycxx, scope, env, 'workspace prohibits creating jobs', succeeds=False)''',
+    '''assert 'check the permissions on this path and its parent directory' in repair, permission_report''',
+    '''assert origin['kind'] == 'BuildDirectory' and origin['errors'] == permission_report, origin''',
+    '''                    check_workspace_directory_trace(ycxx, scope, env, headline, related, repair)''',
+    '''assert trace.read_until(setup_has_failed, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert trace.read_until(selected_setup, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.workspace_directory.rule_package_other_filesystem_errors"
+anchors = ["src/project_build/publication.cppm:467:14 error-result"]
+inapplicable = { lsp = "The C++ editor request does not execute project rule packages." }
+
+[[route]]
 name = "project.rule_witness.timeout"
 anchors = ["src/project_build/project.cppm:1994:7 direct-error-buffer"]
 
