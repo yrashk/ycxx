@@ -241,12 +241,20 @@ struct LibraryDependencyCycle {
   std::optional<std::string> host;
 };
 
+struct InvalidSourcePath {
+  SourceLocation location;
+  std::optional<SourceRange> written;
+  std::string cause;
+  std::string help;
+};
+
 struct PlanningError {
   std::string message;
   std::optional<UnknownManifestField> field{};
   std::optional<ExpansionFailure> expansion{};
   std::optional<MissingTarget> missing_target{};
   std::optional<LibraryDependencyCycle> library_cycle{};
+  std::optional<InvalidSourcePath> source_path{};
 };
 
 struct WatchObservations {
@@ -359,15 +367,56 @@ void add_input_path(std::set<std::string>& paths, const std::string& path, Sourc
   paths.insert(path);
 }
 
-fs::path relative_path(std::string_view text, SourceLocation at, bool allow_root = false) {
+enum class WorkspacePathProblem { empty, null_byte, absolute, parent, no_filename, reserved };
+
+std::expected<fs::path, WorkspacePathProblem> check_relative_path(std::string_view text, bool allow_root) {
+  using enum WorkspacePathProblem;
   const fs::path path(text);
-  if (text.empty() || text.contains('\0') || !path.is_relative() ||
-      std::ranges::any_of(path, [](const auto& part) { return part == ".."; }))
-    fail(at, std::format("expected a workspace-relative path, got '{}'", text));
-  const auto normal = path.lexically_normal();
-  if ((!allow_root && (normal == "." || normal.filename().empty())) || *normal.begin() == ".ycxx")
-    fail(at, std::format("invalid workspace path '{}'", text));
+  if (text.empty()) return std::unexpected(empty);
+  if (text.contains('\0')) return std::unexpected(null_byte);
+  if (!path.is_relative()) return std::unexpected(absolute);
+  if (std::ranges::any_of(path, [](const auto& part) { return part == ".."; })) return std::unexpected(parent);
+  auto normal = path.lexically_normal();
+  if (!allow_root && (normal == "." || normal.filename().empty())) return std::unexpected(no_filename);
+  if (*normal.begin() == ".ycxx") return std::unexpected(reserved);
   return normal;
+}
+
+fs::path relative_path(std::string_view text, SourceLocation at, bool allow_root = false) {
+  auto path = check_relative_path(text, allow_root);
+  if (path) return std::move(*path);
+  if (path.error() != WorkspacePathProblem::no_filename && path.error() != WorkspacePathProblem::reserved)
+    fail(at, std::format("expected a workspace-relative path, got '{}'", text));
+  fail(at, std::format("invalid workspace path '{}'", text));
+}
+
+std::string source_path_cause(std::string_view path, WorkspacePathProblem problem) {
+  using enum WorkspacePathProblem;
+  switch (problem) {
+    case empty: return "a C++ source path is empty";
+    case null_byte: return "a C++ source path contains a null byte";
+    case absolute: return std::format("C++ source path '{}' is absolute", path);
+    case parent: return std::format("C++ source path '{}' contains a '..' component", path);
+    case no_filename: return std::format("C++ source path '{}' does not name a file", path);
+    case reserved: return std::format("C++ source path '{}' uses '.ycxx', which is reserved for build state", path);
+  }
+  std::unreachable();
+}
+
+std::string_view source_path_help(WorkspacePathProblem problem) {
+  using enum WorkspacePathProblem;
+  switch (problem) {
+    case absolute:
+      return "write the path from the workspace root. If the file is outside the workspace, move it inside first";
+    case parent:
+      return "write the path from the workspace root without '..' components. "
+             "If the file is outside the workspace, move it inside first";
+    case reserved: return "move the source out of '.ycxx' or use artifact(...) for a declared generator output";
+    case empty:
+    case null_byte:
+    case no_filename: return "write a path from the workspace root that names a C++ source file";
+  }
+  std::unreachable();
 }
 
 RulePackageRef workspace_package(std::string_view text, SourceLocation at) {
@@ -690,9 +739,15 @@ RuleDemand rule_demand(const TargetDecl& decl, std::string_view rule, const Rule
 enum class Primitive { unknown, executable, library, generator, observer, host_action, host_executable };
 constexpr std::string_view host_executable_output = "executable";
 
+struct GeneratedSourceList {
+  const RuleExpansion* expansion;
+  std::vector<std::optional<SourceRange>> entries;
+};
+
 struct LoweredTarget {
   TargetDecl declaration;
   Primitive kind;
+  std::optional<GeneratedSourceList> generated_sources{};
 };
 
 struct ResolvedTarget {
@@ -784,6 +839,7 @@ std::vector<LoweredTarget> primitives(const TargetDecl& original, const RuleExpa
                          ManifestNote{decl.header, "the invalid private declaration is here"});
       decl.name = original.name + '/' + decl.name;
     }
+    std::optional<GeneratedSourceList> generated_sources;
     for (auto& [key, value] : decl.fields) {
       if (const auto* authored = is_public ? field(original, key) : nullptr) {
         std::string declared, emitted;
@@ -794,9 +850,16 @@ std::vector<LoweredTarget> primitives(const TargetDecl& original, const RuleExpa
           continue;
         }
       }
+      if (is_public && key == "sources") {
+        if (const auto* entries = std::get_if<List>(&value.data)) {
+          auto& written = generated_sources.emplace(&expansion, std::vector<std::optional<SourceRange>>{}).entries;
+          written.reserve(entries->size());
+          for (const auto& entry : *entries) written.push_back(entry.written_string);
+        }
+      }
       set_location(value, original.location);
     }
-    lowered.push_back({std::move(decl), kind});
+    lowered.push_back({std::move(decl), kind, std::move(generated_sources)});
   }
   return lowered;
 }
@@ -926,7 +989,8 @@ class Planner {
     const auto original = declarations_.find(demand.target);
     if (original == declarations_.end()) fail({}, std::format("unknown target '{}'", demand.target));
     const auto lowered = primitives(*original->second, expansion);
-    const auto& [decl, kind] = lowered.front();
+    const auto& decl = lowered.front().declaration;
+    const auto kind = lowered.front().kind;
     require_value_export(decl, kind, *demand.value_export, decl.location);
     const auto schema = observation_schema(decl);
     // A producer may reach this observer through another rule's value bindings.
@@ -1546,6 +1610,28 @@ class Planner {
     }
   }
 
+  [[noreturn]] void invalid_source_path(const TargetDecl& decl, const Value& value, std::size_t index,
+                                       std::string_view path, WorkspacePathProblem problem) const {
+    auto cause = source_path_cause(path, problem);
+    if (!value.written_string) {
+      const auto lowered = primitives_.find(decl.name);
+      if (lowered != primitives_.end() && lowered->second.generated_sources) {
+        const auto& source = *lowered->second.generated_sources;
+        std::optional<ManifestNote> generated;
+        if (const auto& range = source.entries[index])
+          generated = ManifestNote{*range, "the rule emitted the invalid source path here"};
+        reject_expansion(*declarations_.at(decl.name), *source.expansion, std::move(cause),
+                         "change the rule to emit a path from the workspace root to a C++ source file",
+                         std::move(generated));
+      }
+    }
+    const auto at = value.location;
+    auto message = std::format("build.ycxx:{}:{}: {}", at.line, at.column, cause);
+    throw PlanningError{.message = std::move(message),
+                        .source_path = InvalidSourcePath{at, value.written_string, std::move(cause),
+                                                        std::string(source_path_help(problem))}};
+  }
+
   void append_sources(const TargetDecl& decl, const std::vector<std::string>& includes, proposals::Set proposal_set,
                       ast::Compatibility compatibility, std::vector<SourcePlan>& sources, HostExecutablePlan* host, bool emit_facts,
                       bool emit_generated_facts, bool allow_role_bindings) {
@@ -1576,9 +1662,11 @@ class Planner {
       if (const auto* glob = std::get_if<Glob>(&files->data)) {
         add_glob(*glob, files->location);
       } else {
-        for (const auto& value : as<List>(*files, "a list of C++ sources or a glob")) {
+        for (const auto& [index, value] : as<List>(*files, "a list of C++ sources or a glob") | std::views::enumerate) {
           if (const auto* path = std::get_if<std::string>(&value.data)) {
-            const auto absolute = cwd_ / relative_path(*path, value.location);
+            const auto checked = check_relative_path(*path, false);
+            if (!checked) invalid_source_path(decl, value, static_cast<std::size_t>(index), *path, checked.error());
+            const auto absolute = cwd_ / *checked;
             observe(absolute);
             add(path_text(absolute), value.location, "declared in sources");
           } else if (const auto* glob = std::get_if<Glob>(&value.data)) {
@@ -1908,6 +1996,22 @@ struct ManifestDiagnosticSource {
 void capture_planning_error(std::optional<diagnostics::Message>* diagnostic, const PlanningError& error,
                             std::string_view snapshot) {
   if (!diagnostic) return;
+  if (const auto& path = error.source_path) {
+    const auto at = path->location;
+    diagnostics::Message message{
+        .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(path->cause),
+        .where = std::format("build.ycxx:{}:{}", at.line, at.column), .code = "build.invalid_source_path",
+        .help = path->help, .documentation_url = "https://ycxx.org/guides/projects/#source-paths"};
+    if (path->written && std::in_range<std::uint32_t>(snapshot.size())) {
+      const ManifestDiagnosticSource source{snapshot, "build.ycxx"};
+      message.offset = static_cast<std::uint32_t>(path->written->first);
+      message.source = source.range(*path->written);
+      const auto first = message.source->first;
+      message.where = std::format("build.ycxx:{}:{}", first.line, first.column);
+    }
+    *diagnostic = std::move(message);
+    return;
+  }
   if (const auto& cycle = error.library_cycle) {
     const auto& closing = cycle->edges.back();
     diagnostics::Message message{

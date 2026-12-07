@@ -118,6 +118,8 @@ add_test(NAME daemon.project_build COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/p
 add_test(NAME daemon.project_build_watch COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/project_build_watch.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.project_library_cycle
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_library_cycle.py $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
+add_test(NAME daemon.project_source_path
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_source_path.py $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
 
 add_test(NAME daemon.project_targets
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_targets.py $<TARGET_FILE:ycxxc>)
