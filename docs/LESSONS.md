@@ -3832,6 +3832,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Test the actual blocking statement in the editor and trace. For a callee with no limit, check
   that the report retains the contract in the caller as well as the one in the callee's file.
 
+- **An omitted argument can call an effectful function before the named callee runs.** Verify
+  that the diagnostic connects the authored call to the omitted argument and shows the
+  applicable contracts. A repair using an explicit argument exercises the same named callee.
+  - Learned on #3284.
+
 - **An unfinished linear obligation can have two different source locations.** Carry the
   operation or scope exit as the primary span. Keep the owner's initialization as related
   evidence. For a call nested inside a non-throwing expression, retain the inner operation
