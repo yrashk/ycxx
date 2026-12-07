@@ -241,9 +241,9 @@ std::string unified_diff(std::string_view name, std::string_view a_text, std::st
 }  // namespace
 
 export int run_rewrite(std::span<const std::string_view> args) {
-  const auto fail = [](std::string text, int status, std::string help = {}) {
+  const auto fail = [](std::string_view code, std::string text, int status, std::string help = {}) {
     show_rewrite_error({.offset = std::nullopt, .text = std::move(text), .where = "ycxx rewrite",
-                        .help = std::move(help)});
+                        .code = std::string(code), .help = std::move(help)});
     return status;
   };
   proposals::Set set;
@@ -262,13 +262,13 @@ export int run_rewrite(std::span<const std::string_view> args) {
         std::println("{}", *dir);
         return 0;
       }
-      return fail("cannot find the proposal support headers", 1,
+      return fail("driver.rewrite_support", "cannot find the proposal support headers", 1,
                   "use a YCXX installation that includes ycxx/proposals/p2688.hpp");
     }
     if (a.starts_with("-fproposal=")) {
       auto parsed = proposals::parse_list(a.substr(11), set);
       if (!parsed)
-        return fail(diagnostics::display_diagnostic_text(parsed.error()), 2,
+        return fail("driver.rewrite_proposal", diagnostics::display_diagnostic_text(parsed.error()), 2,
                     "run 'ycxx rewrite --help' for the supported proposal names");
       set = *parsed;
     } else if (a == "-i" || a == "--in-place") in_place = true;
@@ -281,35 +281,42 @@ export int run_rewrite(std::span<const std::string_view> args) {
     else if (a == "--support=inline") inline_support = true;
     else if (a == "-o") {
       if (i + 1 == args.size())
-        return fail("'-o' requires an output file name", 2, "pass an output path after '-o'");
+        return fail("driver.rewrite_output_option", "'-o' requires an output file name", 2,
+                    "pass an output path after '-o'");
       output = std::string(args[++i]);
     } else if (a != "-" && a.starts_with("-")) {
-      fail("unknown option " + quoted_argument(a), 2);
+      fail("driver.rewrite_unknown_option", "unknown option " + quoted_argument(a), 2);
       rewrite_usage(std::cerr);
       return 2;
     } else files.emplace_back(a);
   }
   if (set.empty() && !restore)
-    return fail("no proposal was selected to rewrite", 2, "select a proposal with '-fproposal=p2688r6'");
+    return fail("driver.rewrite_proposal", "no proposal was selected to rewrite", 2,
+                "select a proposal with '-fproposal=p2688r6'");
   if (files.empty()) files.emplace_back("-");
   if (int modes = in_place + diff + check + output.has_value(); modes > 1)
-    return fail("'-i', '-o', '--diff' and '--check' cannot be combined", 2, "choose one output mode");
+    return fail("driver.rewrite_output_mode", "'-i', '-o', '--diff' and '--check' cannot be combined", 2,
+                "choose one output mode");
   if (output && files.size() != 1)
-    return fail("'-o' takes one input file", 2, "pass one input or run a separate rewrite for each output");
+    return fail("driver.rewrite_output_inputs", "'-o' takes one input file", 2,
+                "pass one input or run a separate rewrite for each output");
   if (files.size() > 1 && !(in_place || diff || check))
-    return fail("several input files require a file-by-file output mode", 2, "use '-i', '--diff' or '--check'");
+    return fail("driver.rewrite_multiple_inputs", "several input files require a file-by-file output mode", 2,
+                "use '-i', '--diff' or '--check'");
   if (in_place && std::ranges::contains(files, std::string("-")))
-    return fail("'-i' cannot rewrite standard input", 2, "omit '-i' or pass the name of a file to edit");
+    return fail("driver.rewrite_stdin", "'-i' cannot rewrite standard input", 2,
+                "omit '-i' or pass the name of a file to edit");
   std::string support_text;
   if (inline_support) {
     const auto dir = support_dir();
     if (!dir)
-      return fail("cannot find the header required by '--support=inline'", 1,
+      return fail("driver.rewrite_support", "cannot find the header required by '--support=inline'", 1,
                   "use a YCXX installation that includes ycxx/proposals/p2688.hpp");
     const auto path = (std::filesystem::path(*dir) / proposals::p2688_support_header).generic_string<char>();
     auto text = read_file(path);
     if (!text)
-      return fail(std::format("cannot read proposal support header {}: {}", quoted_argument(path), io_cause(text.error())),
+      return fail("driver.rewrite_support_read",
+                  std::format("cannot read proposal support header {}: {}", quoted_argument(path), io_cause(text.error())),
                   1, "check that the header is readable or choose '--support=include'");
     support_text = std::move(*text);
   }
@@ -320,7 +327,8 @@ export int run_rewrite(std::span<const std::string_view> args) {
     if (!text) {
       const auto help = text.error() == std::errc::is_a_directory ? "pass the path of a source file in this directory"
                                                                : "check the input path and whether it is readable";
-      status = fail(std::format("cannot read source {}: {}", quoted_argument(shown), io_cause(text.error())), 1, help);
+      status = fail("driver.rewrite_source_read",
+                    std::format("cannot read source {}: {}", quoted_argument(shown), io_cause(text.error())), 1, help);
       continue;
     }
     proposals::Options options = proposals::options_for(proposals::mode::source);
@@ -335,6 +343,7 @@ export int run_rewrite(std::span<const std::string_view> args) {
         show_rewrite_error({.offset = d.offset, .text = diagnostics::display_diagnostic_text(d.message),
                             .where = std::format("{}:{}:{}", diagnostics::display_diagnostic_text(shown), at.line, at.column),
                             .source = source.range(d.offset, d.offset, false),
+                            .code = "driver.rewrite_proposal_source",
                             .documentation_url = "https://wg21.link/p2688r6"});
       }
       status = 1;
@@ -364,6 +373,7 @@ export int run_rewrite(std::span<const std::string_view> args) {
               .text = std::format("cannot write rewritten source {}: {}", quoted_argument(destination),
                                   io_cause(failure.error)),
               .where = "ycxx rewrite",
+              .code = "driver.rewrite_output_write",
               .help = "check that the output directory exists and that you can write there"};
           if (failure.staging) message.notes.push_back({"while preparing the temporary output at " + quoted_argument(path)});
           std::error_code ignored;
