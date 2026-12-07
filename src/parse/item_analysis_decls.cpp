@@ -4637,7 +4637,7 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
   std::vector<ast::DeclSema> found;
   if (member_owner) {
     auto member = s_.member_alias_template(*member_owner, name);
-    if (!member) member = q_.enclosing_earlier_member(*member_owner, name, /*type_only=*/true);
+    if (!member) member = q_.enclosing_earlier_member(*member_owner, name, /*type_only=*/true, nullptr);
     if (member && member->entity != EntityId::none && s_.world().entities.rec(member->entity).scope == *member_owner)
       found.push_back(*member);
   } else {
