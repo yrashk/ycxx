@@ -3322,10 +3322,13 @@ anchors = [
 ]
 
 [[route.verification]]
-commit = "e9c4676a4105f5d2717e1a3c50435eff95cc608b"
+commit = "ca539e3ee31e854bc4794baac1eb7d95e2f5cde3"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            policy_deleted_constructor_reports(env)''',
+    '''for case in cases[4:6]:''',
+    '''start_column = statement.rindex(expression)''',
+    '''and any(row.strip() == marker for row in red_rows)''',
     '''for (name, header, signature, expression), error, end in zip(cases, errors, boundaries):''',
     '''assert f'{declared}:{declared_line}:{declared_column}: note: {note}' in diagnostic, diagnostic''',
     '''assert env.cxx([*flags[:-1], '-DSHARE_OR_TRANSFER', unit.name], scope, env.daemon) == (0, b'', b'')''',
