@@ -1310,10 +1310,12 @@ def explicit_template_argument(env):
     assert cold == warm and cold[0] == 1, (cold, warm)
     report = cold[2].decode()
     headline = f"{source.name}:2:{column + 1}: error: argument 2 to template 'cells' must be a constant value"
+    repair = "replace this argument with a constant expression convertible to 'int'"
     assert report.startswith(headline + '\n'), report
     assert '| ' + ' ' * column + '^~~~\n' in report, report
     assert "note: template 'cells' is declared here" in report and f'{header.name}:2:' in report, report
     assert "names parameter 2 'Count'" in report and '[temp.arg.nontype]' in report, report
+    assert f'help: {repair}' in report, report
 
     for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
         status, out, traced = env.cxx(['--trace-engine=json', *flags], scope, execution)
@@ -1325,6 +1327,7 @@ def explicit_template_argument(env):
 
     status, colored = terminal(env, flags)
     assert status == 1 and b'\x1b[1;31m^~~~' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert b'\x1b[1;32mhelp\x1b[0m: ' + repair.encode() in colored, colored
     assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
 
     editor = Editor(env, scope)
@@ -1335,6 +1338,7 @@ def explicit_template_argument(env):
                                     'wrong explicit template argument')
             [diagnostic] = published['params']['diagnostics']
             assert diagnostic['code'] == 'template.argument_kind', diagnostic
+            assert f'help: {repair}' in diagnostic['message'], diagnostic
             assert diagnostic['range'] == {
                 'start': {'line': source_line, 'character': column},
                 'end': {'line': source_line, 'character': column + len('char')},
@@ -1356,6 +1360,17 @@ def explicit_template_argument(env):
         assert editor.diagnostics(source, 3, 'corrected explicit template argument') == []
     finally:
         assert editor.finish() == 0
+
+    fallback = "help: replace this argument with a constant expression that satisfies the parameter's declaration"
+    for header_source, arguments in (('template<auto Count> constexpr auto slots = Count;\n', 'char'),
+                                     ('template<class T, T Count> constexpr T slots = Count;\n', 'int, char')):
+        header.write_text(header_source)
+        bad = f'int result = slots<{arguments}>;\n'
+        source.write_text(include + bad)
+        status, _, stderr = env.cxx(flags, scope, env.cold)
+        assert status == 1 and fallback.encode() in stderr, stderr
+        source.write_text(include + bad.replace('char', '3'))
+        assert env.cxx(flags, scope, env.cold) == (0, b'', b'')
 
 
 def editor_snapshot(env):

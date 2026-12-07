@@ -938,6 +938,13 @@ void Sema::report_template_argument_failure(NameId name, EntityId entity,
         diagnostic.notes.push_back({supplied_range, diag_id(Diag::template_argument_declared),
                                     {arg(w_->entities.rec(supplied).name)}});
     }
+    if (id == Diag::template_argument_needs_value) {
+      const auto& parameter = params[rejected.parameter];
+      if (parameter.placeholder == ast::Placeholder::none && !types().is_dependent(parameter.type))
+        diagnostic.notes.push_back({{}, diag_id(Diag::template_argument_typed_value_help), {arg(parameter.type)}, true});
+      else
+        diagnostic.notes.push_back({{}, diag_id(Diag::template_argument_value_help), {}, true});
+    }
     emit_diagnostic(std::move(diagnostic));
   };
   const auto argument = u64(rejected.argument + 1);

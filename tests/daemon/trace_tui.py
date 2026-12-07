@@ -615,7 +615,9 @@ def main(ycxx):
                 and any(row == f'2 | {EXPLICIT_TEMPLATE_USE.rstrip()}' and rows[i + 1] == caret
                         and '\x1b[1;31m' in pane[i + 1] for i, row in enumerate(rows[:-1]))
                 and any('template-parameters.hpp:2:' in row and '\x1b[1;36m' in row for row in pane)
-                and any("names parameter 2 'Count'" in row and '\x1b[1;36m' in row for row in pane))
+                and any("names parameter 2 'Count'" in row and '\x1b[1;36m' in row for row in pane)
+                and any("help: replace this argument with a constant expression convertible to 'int'" in row
+                        and '\x1b[1;32m' in row for row in pane))
 
     try:
         check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the wrong template argument ends the build')
