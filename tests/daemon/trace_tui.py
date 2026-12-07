@@ -22,7 +22,8 @@ The model behind the frames is unit-tested (`unit.trace`); this checks the termi
 import base64, fcntl, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
-from diagnostics import (MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
+from diagnostics import (EXPLICIT_TEMPLATE_DECLARATION, EXPLICIT_TEMPLATE_USE,
+                         MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
                          MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
                          OWNERSHIP_CONTROL_FLAGS, OWNERSHIP_EXIT_CASES, OWNERSHIP_INITIALIZATION,
                          OWNERSHIP_INITIALIZATION_NOTE, POLICIES_INCLUDE, POLICY_BUDGET,
@@ -600,6 +601,36 @@ def main(ycxx):
         os.close(t.fd)
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the rejected budget returns the compile error and restores the terminal')
+
+    (scope / 'template-parameters.hpp').write_text(EXPLICIT_TEMPLATE_DECLARATION)
+    (scope / 'explicit-template-argument.cpp').write_text('#include "template-parameters.hpp"\n' + EXPLICIT_TEMPLATE_USE)
+    t = Tui(ycxx, scope, env, 'explicit-template-argument.cpp', size=(44, 320))
+
+    def explicit_argument_visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        rows = [row.strip() for row in plain_lines(pane)]
+        caret = '| ' + ' ' * EXPLICIT_TEMPLATE_USE.index('char') + '^~~~'
+        return ('TuFront' in rows
+                and any("argument 2 to template 'cells' must be a constant value" in row and '\x1b[1;31m' in row
+                        for row in pane)
+                and any(row == f'2 | {EXPLICIT_TEMPLATE_USE.rstrip()}' and rows[i + 1] == caret
+                        and '\x1b[1;31m' in pane[i + 1] for i, row in enumerate(rows[:-1]))
+                and any('template-parameters.hpp:2:' in row and '\x1b[1;36m' in row for row in pane)
+                and any("names parameter 2 'Count'" in row and '\x1b[1;36m' in row for row in pane)
+                and any("help: supply a constant template argument for parameter type 'int'" in row
+                        and '\x1b[1;32m' in row for row in pane))
+
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the wrong template argument ends the build')
+        t.send(b'x')
+        check(t.read_until(explicit_argument_visible, timeout=15),
+              f'the template argument and declaration appear in color: {plain_lines(t.last_frame())}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the wrong template argument returns the compile error and restores the terminal')
 
     arithmetic_cases = (
         (POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10',
