@@ -204,11 +204,21 @@ bool materializes_temporary(const ast::Ast& ast, ast::NodeId n) {
   return found;
 }
 
+enum class UnwindCleanupOperation : std::uint8_t { direct_call, indirect_call, allocation };
+
+struct UnwindCleanupEvidence {
+  UnwindCleanupOperation operation;
+  std::uint32_t operation_tokens = 0;
+  // Item-relative token offset and width of a local object that needs destruction.
+  std::optional<std::pair<std::uint32_t, std::uint32_t>> local{};
+};
+
 // What IR generation refuses, and where: the function's body unless `at` names the construct's
 // own item-relative offset (as `ast::Loc`'s).
 struct Refusal {
   std::string message;
   std::optional<std::uint32_t> at{};
+  std::optional<UnwindCleanupEvidence> unwind_cleanup{};
 };
 
 // Fails, naming the construct, on what the α slice does not generate yet.
@@ -247,6 +257,7 @@ struct At {
 struct Unsupported {
   std::string what;
   std::optional<uint32_t> at{};  // `Refusal::at`
+  std::optional<UnwindCleanupEvidence> unwind_cleanup{};
 };
 
 template <Facts F>
@@ -267,7 +278,8 @@ class Gen {
     try {
       body();
     } catch (const Unsupported& u) {
-      return std::unexpected(Refusal{std::format("function_ir: {} is not supported yet", u.what), u.at});
+      return std::unexpected(Refusal{std::format("function_ir: {} is not supported yet", u.what), u.at,
+                                     u.unwind_cleanup});
     }
     if (unwind_incomplete_) {
       // A handler needs the frame's unwind information, which the function without pads lacks.
@@ -456,6 +468,7 @@ class Gen {
     // A handler's exception (`place.ptr`, its `!exn`): every exit from the handler, normal or by
     // an exception, ends the catch (`catch.end`, Itanium C++ ABI §2.5.4, [except.handle]/16).
     bool end_catch = false;
+    std::optional<At> declaration{};  // authored local declaration, when this scope owns one
   };
   void begin_lifetime(const Place& p, ir::Flags flags = 0) {
     ValueId ops[] = {p.ptr};
@@ -1611,6 +1624,7 @@ class Gen {
     bool vacuous = v.destructor == ast::EntityId::none && (!has_init || is<ast::DefaultInit>(child(a, v.init)));
     if (selection) scopes_.back().push_back({p, v.destructor});
     else start_lifetime(p, v.destructor, vacuous ? std::optional(v.local) : std::nullopt);
+    if (!pinned_ && v.destructor != ast::EntityId::none) scopes_.back().back().declaration = a;
   }
 
   bool class_selection(At e) {
@@ -4372,15 +4386,24 @@ class Gen {
                                    !fn_.thunk && recording();
     std::vector<ValueId> placement_args;
     ValueId storage;
-    if (placement_release) {
-      if (!is<ast::Call>(allocation)) unsupported(allocation, "as an allocation");
-      for (ast::Child written : ast_.children(get<ast::Call>(allocation).args))
-        if (argument_object(child(allocation, written)))
-          unsupported(child(allocation, written), "as a new-placement argument of class type whose release follows");
-      Position here(*this, allocation.offset);
-      storage = *call(allocation, std::nullopt, &placement_args);
-    } else {
-      storage = rvalue(allocation);
+    {
+      // The implicit scalar allocator call has no written tokens of its own. Tag just
+      // that call, leaving authored calls in its placement arguments and initializer alone.
+      struct RestoreAllocation {
+        std::optional<AllocationSite>& current;
+        std::optional<AllocationSite> saved;
+        ~RestoreAllocation() { current = saved; }
+      } restore{allocation_site_, std::exchange(allocation_site_, AllocationSite{allocation, a})};
+      if (placement_release) {
+        if (!is<ast::Call>(allocation)) unsupported(allocation, "as an allocation");
+        for (ast::Child written : ast_.children(get<ast::Call>(allocation).args))
+          if (argument_object(child(allocation, written)))
+            unsupported(child(allocation, written), "as a new-placement argument of class type whose release follows");
+        Position here(*this, allocation.offset);
+        storage = *call(allocation, std::nullopt, &placement_args);
+      } else {
+        storage = rvalue(allocation);
+      }
     }
     if (n.reuses_storage) {
       ValueId objects[] = {storage};
@@ -4500,7 +4523,9 @@ class Gen {
       args.push_back(argument(x));
     }
     const bool may_throw = allocation_may_throw(allocation);
-    if (may_throw && unwind_cleanup_pending()) refuse_unwind_cleanup(a);
+    if (may_throw)
+      if (const auto* cleanup = pending_unwind_cleanup())
+        refuse_unwind_cleanup(a, *cleanup, UnwindCleanupOperation::allocation);
     const ast::QualType void_pointer = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
     const ValueId storage = *call_fn(call.function, void_pointer, args);
     // Scalar default-initialization leaves the bytes alone; value-initialization zeroes them
@@ -4785,34 +4810,43 @@ class Gen {
     return n;
   }
 
-  // Whether a potentially throwing call here would need to destroy a local object, which the
-  // frame's unwind information cannot do yet.
-  bool unwind_cleanup_pending() {
-    if (unwinding_) return false;  // landing pads destroy them, or the function is generated again
+  // One live object whose destructor the frame's unwind information cannot call yet.
+  const Ending* pending_unwind_cleanup() {
+    if (unwinding_) return nullptr;  // landing pads destroy them, or the function is generated again
 
     const auto checks = fn_.unwind_cleanup_checks;
     // An exception terminates in a noexcept function ([except.spec]), and for now in a coroutine
     // (#318); its locals need no cleanup.
-    if (noexcept_function() || coroutine_function_) return false;
+    if (noexcept_function() || coroutine_function_) return nullptr;
     const bool check_unwind = checks == UnwindCleanupChecks::all_calls ||
                               (checks == UnwindCleanupChecks::aggregate_defaults && in_aggregate_default_);
-    return check_unwind && std::ranges::any_of(scopes_, [](const auto& scope) {
-      return std::ranges::any_of(scope, [](const Ending& e) { return e.destructor != ast::EntityId::none; });
-    });
+    if (!check_unwind) return nullptr;
+    for (const auto& scope : scopes_ | std::views::reverse)
+      for (const auto& cleanup : scope | std::views::reverse)
+        if (cleanup.destructor != ast::EntityId::none) return &cleanup;
+    return nullptr;
   }
-  // At the call itself, so that the diagnostic shows which call it refuses.
-  [[noreturn]] void refuse_unwind_cleanup(At call) {
-    throw Unsupported{"a potentially throwing call with an unsupported local unwind cleanup", pinned_ ? loc_ : call.offset};
+  [[noreturn]] void refuse_unwind_cleanup(At operation, const Ending& cleanup, UnwindCleanupOperation kind) {
+    UnwindCleanupEvidence evidence{kind};
+    if (!pinned_) evidence.operation_tokens = in_.ast.width(operation.id);
+    if (cleanup.declaration)
+      evidence.local = std::pair{cleanup.declaration->offset, in_.ast.width(cleanup.declaration->id)};
+    throw Unsupported{"a potentially throwing call with an unsupported local unwind cleanup",
+                      pinned_ ? loc_ : operation.offset, evidence};
   }
   void check_unwind_cleanup(At a, const ast::Call& c) {
-    if (unwind_cleanup_pending()) {
+    if (const auto* cleanup = pending_unwind_cleanup()) {
       ast::QualType callee = info(child(a, c.callee)).type;
       if (c.function == ast::EntityId::none) callee = facts_.pointee(callee);
       const auto function = in_.types.canon(callee);
       if (in_.types.is<ast::TFunction>(function)) {
         const auto spec = in_.types.get<ast::TFunction>(function).noexcept_;
-        if (spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0)
-          refuse_unwind_cleanup(a);
+        if (spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0) {
+          if (allocation_site_ && allocation_site_->call.id == a.id && allocation_site_->call.offset == a.offset)
+            refuse_unwind_cleanup(allocation_site_->expression, *cleanup, UnwindCleanupOperation::allocation);
+          refuse_unwind_cleanup(a, *cleanup, c.function == ast::EntityId::none ? UnwindCleanupOperation::indirect_call
+                                                                            : UnwindCleanupOperation::direct_call);
+        }
       }
     }
   }
@@ -5402,6 +5436,8 @@ class Gen {
   bool live_ = false;
   uint32_t loc_ = 0;
   std::vector<std::vector<Ending>> scopes_;
+  struct AllocationSite { At call, expression; };
+  std::optional<AllocationSite> allocation_site_;
   std::vector<std::uint32_t> scope_ids_;  // parallel to scopes_, for jumps (`LabelInfo`)
   std::uint32_t next_scope_ = 0;
   std::vector<Loop> loops_;
