@@ -140,6 +140,7 @@ coverage_tests = [
     "own/openmp/for-alternative-reduction-tokens.run.cpp",
     "own/openmp/for-bit-logical-reductions.run.cpp",
     "own/openmp/loop-bit-logical-reductions.run.cpp",
+    "own/openmp/legacy-subtract-gcc.run.cpp",
 ]
 
 [[feature]]
