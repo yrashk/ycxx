@@ -146,7 +146,7 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
     bool unsupported = node.is<ast::Return>() || node.is<ast::Goto>() || node.is<ast::Label>() ||
                        node.is<ast::Throw>() || node.is<ast::TryBlock>() || node.is<ast::CoReturn>() ||
                        node.is<ast::CoAwait>() || node.is<ast::Lambda>() || node.is<ast::OpenMpFor>() ||
-                       node.is<ast::OpenMpParallel>() || node.is<ast::NewObject>() || node.is<ast::DeleteObject>() ||
+                       node.is<ast::OpenMpParallel>() || node.is<ast::NewObject>() || node.is<ast::DeleteObject>() || node.is<ast::VirtualDelete>() ||
                        node.is<ast::NewArray>() || node.is<ast::DeleteArray>() || node.is<ast::CtorCall>() ||
                        node.is<ast::MemberCall>() || node.is<ast::VirtualMemberCall>() || node.is<ast::StaticInit>();
     if (node.is<ast::LocalVar>()) unsupported |= node.get<ast::LocalVar>().destructor != ast::EntityId::none;

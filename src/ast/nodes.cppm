@@ -179,6 +179,14 @@ struct DeleteObject {
   EntityId destructor = EntityId::none;
 };
 
+// Scalar delete through a nonthrowing virtual destructor of a native class ([expr.delete]).
+// A non-null operand supplies the receiver for its deleting destructor's table slot.
+struct VirtualDelete {
+  ExprInfo info;
+  [[=sequenced(0)]] Child address;
+  u32 slot;
+};
+
 // One-dimensional array new ([expr.new]). The bound is converted to size_t, a literal when sema
 // folded written literal arithmetic, and the initializer describes each element. A cookie-free
 // allocation is the call `allocation` (none: not supported yet) of the selected operator new[]:
@@ -899,7 +907,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           IfConsteval, StaticAssert, Member, InitList, ValueInit, DefaultInit, This,
                           MemberCall, Materialize, CtorCall, MemberInit, Destructor, DestroyMember, Dependent,
                           DepName, CondDecl, Switch, Case, Default, Label, Goto, BuiltinCall, Lambda, DefaultArg,
-                          StaticInit, StaticVar, NewObject, DeleteObject, VariadicBuiltin, AssignmentCall,
+                          StaticInit, StaticVar, NewObject, DeleteObject, VirtualDelete, VariadicBuiltin, AssignmentCall,
                           NewArray, DeleteArray, DelegatingInit, VirtualMemberCall, Throw, TryBlock, Handler,
                           DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer, Asm,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,

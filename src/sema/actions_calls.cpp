@@ -2302,6 +2302,7 @@ auto Sema::operand_throwing(Ex operand, bool result_destroyed) -> Throwing {
     // selects it without naming it.
     if (node.is<ast::NewArray>() && node.get<ast::NewArray>().allocation.id == NodeId::none)
       return function_throwing(w_->allocation_function(AllocationFunction::allocate, /*array=*/true).entity);
+    if (node.is<ast::VirtualDelete>()) return false;
     if (node.is<ast::DeleteObject>()) {
       // [expr.unary.noexcept]: the destructor is potentially invoked, then the deallocation.
       const auto d = node.get<ast::DeleteObject>();

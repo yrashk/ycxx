@@ -1180,7 +1180,8 @@ class OwnershipFlowBuilder {
         return throwing_destructor(expr.destructor) ? OwnershipExit::destructor : OwnershipExit::none;
       else if constexpr (std::is_same_v<T, ast::Throw>) return OwnershipExit::explicit_throw;
       else if constexpr (std::is_same_v<T, ast::NewObject> || std::is_same_v<T, ast::NewArray>) return OwnershipExit::allocation;
-      else if constexpr (std::is_same_v<T, ast::DeleteObject> || std::is_same_v<T, ast::DeleteArray>) return OwnershipExit::deallocation;
+      else if constexpr (std::is_same_v<T, ast::DeleteObject> || std::is_same_v<T, ast::VirtualDelete> ||
+                         std::is_same_v<T, ast::DeleteArray>) return OwnershipExit::deallocation;
       else return OwnershipExit::none;
     });
     if (kind != OwnershipExit::none) return OwnershipUnwind{{node.offset(), node.width()}, kind};
