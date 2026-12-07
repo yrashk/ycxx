@@ -463,6 +463,38 @@ def check_publication_tui(ycxx, scope, env, cause, repair):
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
 
+def check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line):
+    colored_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+    report = f'{headline}\n{note}\n{help_line}\n'
+    status, output, ansi = terminal_build(ycxx, scope, colored_env)
+    assert status == 1 and not output, (status, output, ansi)
+    assert all(style in ansi for style in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), ansi
+    assert report.rstrip() in '\n'.join(plain_lines(ansi.decode().splitlines())), ansi
+
+    trace = Tui(str(ycxx), scope, colored_env, size=(35, 400), command=['build', 'app', '--trace-engine=interactive'])
+
+    def setup_has_failed(output):
+        tree = [row.partition('│')[0] for row in Tui.frame_of(output)]
+        return any('BuildDirectory(app) failed' in row for row in plain_lines(tree))
+
+    def selected_setup(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return ('BuildDirectory' in [row.strip() for row in plain_lines(pane)]
+                and any(f'\x1b[1;31m{headline}\x1b[0m' in row for row in pane)
+                and any(f'\x1b[1;36m{note}\x1b[0m' in row for row in pane)
+                and any(f'\x1b[1;32m{help_line}\x1b[0m' in row for row in pane))
+
+    try:
+        assert trace.read_until(setup_has_failed, timeout=15), plain_lines(trace.last_frame())
+        trace.send(b'x')
+        assert trace.read_until(selected_setup, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
 def check_blocked_build_directory(ycxx):
     with (tempfile.TemporaryDirectory(prefix='ycxx-blocked-build-') as workspace,
           tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime):
@@ -479,7 +511,6 @@ def check_blocked_build_directory(ycxx):
         note = 'note: while preparing to run tools for build target "app"'
         help_line = 'help: move the existing entry aside so ycxx can create the directory, then retry the build'
         report = f'{headline}\n{note}\n{help_line}\n'
-        colored_env = dict(env, TERM='xterm-256color', NO_COLOR='')
         try:
             plain = run_client(ycxx, scope, env, 'build', 'app')
             assert plain.returncode == 1 and not plain.stdout and plain.stderr.startswith(report), plain
@@ -492,33 +523,7 @@ def check_blocked_build_directory(ycxx):
             assert summary['diagnostics'] == [report] and summary['actions_executed'] == 0, summary
             assert not any(event.get('kind') == 'RulePackage' for event in events), events
 
-            status, output, ansi = terminal_build(ycxx, scope, colored_env)
-            assert status == 1 and not output, (status, output, ansi)
-            assert all(style in ansi for style in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), ansi
-            assert report.rstrip() in '\n'.join(plain_lines(ansi.decode().splitlines())), ansi
-
-            trace = Tui(str(ycxx), scope, colored_env, size=(35, 400), command=['build', 'app', '--trace-engine=interactive'])
-
-            def setup_has_failed(output):
-                tree = [row.partition('│')[0] for row in Tui.frame_of(output)]
-                return any('BuildDirectory(app) failed' in row for row in plain_lines(tree))
-
-            def selected_setup(output):
-                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-                return ('BuildDirectory' in [row.strip() for row in plain_lines(pane)]
-                        and any(f'\x1b[1;31m{headline}\x1b[0m' in row for row in pane)
-                        and any(f'\x1b[1;36m{note}\x1b[0m' in row for row in pane)
-                        and any(f'\x1b[1;32m{help_line}\x1b[0m' in row for row in pane))
-
-            try:
-                assert trace.read_until(setup_has_failed, timeout=15), plain_lines(trace.last_frame())
-                trace.send(b'x')
-                assert trace.read_until(selected_setup, timeout=15), plain_lines(trace.last_frame())
-            finally:
-                trace.send(b'q')
-                status, cooked = trace.wait()
-                os.close(trace.fd)
-            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+            check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line)
             assert directory.read_bytes() == data
 
             directory.rename(original)
