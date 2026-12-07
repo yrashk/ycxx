@@ -708,13 +708,16 @@ public:
 
   // Balance angles outside delimiters. For syntactic classification, verify nested
   // openers before relying on the extent ([temp.names]/4).
-  TemplateArgumentEnd template_argument_end(u32 j, bool verify_openers = false) {
+  TemplateArgumentEnd template_argument_end(u32 j, bool verify_openers = false, bool stop_at_enclosing_delimiter = false) {
     const u32 list = j;
     int angles = 0, parens = 0;
     for (; i_ + j < end_; ++j) {
       Tk k = kind(j);
       if (k == Tk::l_paren || k == Tk::l_square || k == Tk::l_brace) ++parens;
-      else if ((k == Tk::r_paren || k == Tk::r_square || k == Tk::r_brace) && parens > 0) --parens;
+      else if (k == Tk::r_paren || k == Tk::r_square || k == Tk::r_brace) {
+        if (parens > 0) --parens;
+        else if (stop_at_enclosing_delimiter) break;
+      }
       else if (parens == 0 && k == Tk::less) {
         if (verify_openers && j != list && !type_template_before(j, list)) {
           if (lex::is_literal(kind(j - 1))) continue;
@@ -2505,8 +2508,8 @@ public:
     if (alias_failed && failed_qualifier) *failed_qualifier = true;
     if (alias_failed && selected && committed_failure && scope && (known_qualifier || closed))
       *committed_failure = (known_qualifier ? extent.next : after) + 1;
-    else if (!t && selected && committed_failure && scope && closed && s_->has_error_since(diags))
-      *committed_failure = after + 1;
+    else if (!t && selected && committed_failure && scope && (known_qualifier || closed) && s_->has_error_since(diags))
+      *committed_failure = (closed ? after : extent.next) + 1;
     const bool probe_failure = args && failed_qualifier && (scope || constrained_alias);
     const bool commit_argument_failure = scope && !args && committed_failure;
     if (!t && closed && (probe_failure || commit_argument_failure)) {
@@ -7367,9 +7370,11 @@ public:
         const bool keyword = accept(Tk::kw_template);
         if (!accept(Tk::identifier)) break;
         if (is(Tk::less)) {
-          const auto extent = template_argument_end(0, /*verify_openers=*/true);
-          if (extent.closed && !extent.half && (keyword || kind(extent.next) == Tk::coloncolon))
+          const auto extent = template_argument_end(0, /*verify_openers=*/!keyword, /*stop_at_enclosing_delimiter=*/true);
+          if (extent.closed && (keyword || (!extent.half && kind(extent.next) == Tk::coloncolon))) {
             for (u32 j = 0; j < extent.next; ++j) bump();
+            if (extent.half) half_ = true;  // the enclosing list consumes the other `>`
+          }
         }
         if (!accept(Tk::coloncolon)) break;
       }

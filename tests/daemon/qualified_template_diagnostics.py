@@ -49,6 +49,16 @@ CASES = (
               'int result = __make_integer_seq<Sequence, int, -1>::n;', '__make_integer_seq', '',
               "the template arguments do not match the parameters of '__make_integer_seq'", None,
               'int result = __make_integer_seq<Sequence, int, 1>::n;'),
+    Rejection('shared-closing-token', 'template<int N> struct Value { static constexpr int member = N; };\n'
+              'template<class T, int Count> struct Box { template<class> static constexpr int n = Count; };\n',
+              'int result = Value<Box<int, char>::template n<int>>::member;', 'char', '2',
+              "argument 2 to template 'Box' must be a constant value", 'template.argument_kind'),
+    Rejection('explicit-nested-tail', 'struct Carrier { template<class> struct Member {}; };\n'
+              'template<class T, int Count> struct Box {\n'
+              '  template<class> struct Layer { static constexpr int n = Count; };\n'
+              '};\n',
+              'int result = Box<int, char>::template Layer<Carrier::Member<long>>::n;', 'char', '2',
+              "argument 2 to template 'Box' must be a constant value", 'template.argument_kind'),
 )
 
 
@@ -120,6 +130,19 @@ def check_case(env, editor, case):
     assert env.cxx(flags, env.scope, env.cold) == (0, b'', b'')
 
 
+def enclosing_delimiter(env):
+    path = env.scope / 'enclosing-call.cpp'
+    source = BOX + 'int f(bool);\nint global;\nint result = f(Box<int, char>::n < missing) > ::global;\n'
+    path.write_text(source)
+    flags = ['-ffreestanding', '-fsyntax-only', path.name]
+    status, _, report = env.cxx(flags, env.scope, env.cold)
+    assert status == 1 and report.count(b': error: ') == 2, report
+    assert b"argument 2 to template 'Box' must be a constant value" in report, report
+    assert any(b'undeclared' in row and b"'missing'" in row for row in report.splitlines()), report
+    path.write_text(source.replace('char', '2').replace('missing', '0'))
+    assert env.cxx(flags, env.scope, env.cold) == (0, b'', b'')
+
+
 def valid_controls(env):
     path = env.scope / 'valid.cpp'
     path.write_text('''\
@@ -141,6 +164,7 @@ def main():
     try:
         for case in CASES:
             check_case(env, editor, case)
+        enclosing_delimiter(env)
         valid_controls(env)
     finally:
         try:
