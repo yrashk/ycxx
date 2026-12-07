@@ -310,6 +310,12 @@ def terminal(env, args, *, front='cxx', **variables):
         os.close(master)
 
 
+def colored_trace_text(pane, color):
+    # Reassemble consecutive colored fragments while retaining spaces at wrap boundaries.
+    span = re.compile(rf'^(?:\x1b\[0m)? \x1b\[1;{color}m([^\x1b]*)\x1b\[0m')
+    return ''.join(match.group(1) if (match := span.match(row)) else '\n' for row in pane)
+
+
 def archive_invocation(env):
     def run(*args):
         return subprocess.run([env.ycxx, 'archive', *args], cwd=env.scope, env=dict(env.cold, LC_ALL='C'),
@@ -2026,8 +2032,14 @@ def policy_deleted_constructor_reports(env):
 
     def selected_report(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-        return (any(headline in row for row in plain_lines([row for row in pane if '\x1b[1;31m' in row]))
-                and any(note_location in row for row in plain_lines([row for row in pane if '\x1b[1;36m' in row])))
+        marker = '^' + '~' * (len(expression) - 1)
+        rows = plain_lines(pane)
+        red_rows = plain_lines([row for row in pane if '\x1b[1;31m' in row])
+        return ('TuFront' in [row.strip() for row in rows]
+                and any(headline in row for row in red_rows)
+                and any(marker in row for row in red_rows)
+                and any(statement in row for row in rows)
+                and note_location in colored_trace_text(pane, 36))
 
     try:
         assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
@@ -2078,7 +2090,6 @@ def policy_capability_constraint_cases(env):
          'detail::missing_requested_rights(Granted, Required) == 0', ('Granted = 1', 'Required = 2')),
     )
     flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
-    cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')
     (scope / 'compile_commands.json').write_text(json.dumps([
         {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, name]} for name, *_ in cases
     ]))
@@ -2117,7 +2128,7 @@ def policy_capability_constraint_cases(env):
 
         def selected_constraint(out):
             pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-            cyan = ''.join(match.group(1) if (match := cyan_span.match(row)) else '\n' for row in pane)
+            cyan = colored_trace_text(pane, 36)
             return ('TuFront' in [row.strip() for row in plain_lines(pane)]
                     and any('\x1b[1;31m' in row and headline in row for row in pane)
                     and all('note: ' + message in cyan for message in [note, *bindings])
