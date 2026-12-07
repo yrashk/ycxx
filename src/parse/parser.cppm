@@ -8981,6 +8981,7 @@ public:
     std::span<const u32> private_locals;
     std::span<const u32> firstprivate_locals;
     std::optional<u32> reduction;
+    bool simd;
   };
   struct OpenMpWorkshareContext {
     const OpenMpWorkshareContext* parent;
@@ -9040,7 +9041,7 @@ public:
                                                                   bool allow_predeclared);
   Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
                            std::span<const std::string_view> lastprivate_names);
-  Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop);
+  Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop, bool simd = false);
   Ex openmp_taskgroup_body(u32 begin, Ex body, std::optional<ast::OpenMpTaskReductionItem> reduction = std::nullopt);
   Ex openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_taskyield_statement(u32 begin, std::span<const pp::OpenMpToken> operands);
@@ -9051,7 +9052,7 @@ public:
   Ex openmp_masked_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_masked_body(u32 begin, int filter, Ex body);
   Ex openmp_masked_combination(u32 begin, std::span<const pp::OpenMpToken> clauses,
-                              bool parallel, bool taskloop, bool legacy);
+                              bool parallel, bool taskloop, bool legacy, bool simd);
   std::optional<u64> openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses);
   Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, pp::OpenMpMemoryOrder atomic_default);
   Ex openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);

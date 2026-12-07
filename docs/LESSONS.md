@@ -4384,3 +4384,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Plain masked and parallel masked selected the requested rank. Keep the
   compatibility rule scoped to the compound taskloop and test completion
   after the implicit taskgroup. [#2927](https://github.com/yrashk/ycxx/issues/2927)
+
+- **Check the object-compilation verdict for prohibited SIMD nesting.** GCC 16.2
+  accepts a nested task under `taskloop simd` with `-fsyntax-only` and diagnoses
+  it when compiling an object. Keep that diagnostic in the native checks and use
+  the unchanged executable witnesses for shared updates and reductions.
+  - Learned on #2930.
