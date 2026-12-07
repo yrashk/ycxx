@@ -113,9 +113,12 @@ def check_default(env, editor, filename, contract, cause, help_text, obligation)
     expected = {IMPLICIT: (4, 9), obligation: (3, 2)}
     if contract:
         expected[CALLEE] = (1, 2)
+    assert related.keys() == expected.keys() and len(diagnostic['relatedInformation']) == len(expected), related
     for note, (line, column) in expected.items():
         assert related[note]['uri'] == unit.as_uri(), related
-        assert related[note]['range']['start'] == {'line': line, 'character': column}, related
+        span = diagnostic['range'] if note == IMPLICIT else {'start': {'line': line, 'character': column},
+                                                             'end': {'line': line, 'character': column + 1}}
+        assert related[note]['range'] == span, related
 
     explicit = source.replace('return callee();', 'return callee(0);')
     editor.change(unit, explicit, 2)
