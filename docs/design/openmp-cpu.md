@@ -676,12 +676,22 @@ When a predeclared index appears in `lastprivate`, the terminal task copies the
 sequential post-loop index. Spec mode copies the initializer on an empty range. GCC
 and Clang modes preserve the original on that path.
 
-A signed integer addition reduction gives each generated task a zero accumulator.
-The task adds its partial result into a separate group accumulator with a relaxed
-atomic update. The encounterer adds the group result to the original after the
-taskgroup completes. The bounds and task conditions still read the original
-binding. The standard leaves the number of task reduction copies unspecified.
-[Task reduction](https://www.openmp.org/spec-html/6.1/openmpse49.html)
+A signed integer addition reduction on taskloop uses the same runtime group as
+an explicit `taskgroup task_reduction(+: item)`. Explicit tied tasks and taskloops
+can participate through `in_reduction(+: item)`. The encounterer finds the nearest
+matching taskgroup by the original address or the address of a participant's
+reduction copy. The copied task environment retains the group accumulator address.
+The worker initializes its private value to zero, registers its address for nested
+participants, and adds its partial result to the group with a relaxed atomic
+update before completing. After the group joins all descendants, the runtime
+adds the sum to the original. Bounds and task conditions still see the
+encounterer's binding. The standard leaves the number of copies unspecified.
+[Task reduction](https://www.openmp.org/spec-html/6.1/openmpse49.html) · [In reduction](https://www.openmp.org/spec-html/6.1/openmpse50.html)
+
+A participating worker redirects direct reads, writes, and address-taking for a
+listed mutable namespace-scope `int` to its private value. A helper that directly
+names the namespace-scope object still supplies its original address, which
+resolves through the active taskgroup chain.
 
 ### Rectangular collapse
 

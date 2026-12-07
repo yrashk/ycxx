@@ -2494,6 +2494,19 @@ class Gen {
     return pure(ir::Op::ptr_cast, pointer, {value}, {word(ty(pointer))});
   }
 
+  Place global_place(ast::EntityId entity, ast::QualType type) {
+    if (openmp_reduction_global_ && openmp_reduction_global_->first == entity)
+      return openmp_reduction_global_->second;
+    return {pure(ir::Op::global, facts_.pointer_to(type), {}, {word(entity)}), type};
+  }
+
+  Place openmp_task_reduction_original(At a, ast::OpenMpTaskReductionItem item) {
+    if (item.global != ast::EntityId::none) return global_place(item.global, facts_.int_type());
+    const auto original = slots_[item.local];
+    if (!original) unsupported(a, "an OpenMP task reduction without original storage");
+    return *original;
+  }
+
   ValueId openmp_environment(At a, std::span<const std::uint32_t> captures, std::optional<Place> controls = std::nullopt,
                              std::span<const std::uint32_t> firstprivate = {}) {
     const auto opaque = facts_.void_pointer_type();
@@ -2595,9 +2608,12 @@ class Gen {
     pop_scope();
   }
 
-  void openmp_task(At a, std::optional<Place> reduction = std::nullopt) {
+  void openmp_task(At a) {
     const auto task = get<ast::OpenMpTask>(a);
-    const auto body = child(a, task.body);
+    auto body = child(a, task.body);
+    const auto reduction = is<ast::OpenMpTaskReductionBody>(body) ? std::optional(get<ast::OpenMpTaskReductionBody>(body))
+                                                                   : std::nullopt;
+    if (reduction) body = child(body, reduction->body);
     const auto final_body = is<ast::OpenMpTaskFinalBody>(body) ? std::optional(get<ast::OpenMpTaskFinalBody>(body))
                                                              : std::nullopt;
     const auto taskloop = is<ast::OpenMpTaskloopBody>(body) ? std::optional(get<ast::OpenMpTaskloopBody>(body))
@@ -2667,8 +2683,12 @@ class Gen {
         store(openmp_task_slot(environment, i++, opaque), openmp_pointer(slots_[local]->ptr, opaque_pointee));
       }
     }
-    if (reduction)
-      store(openmp_task_slot(environment, i, opaque), openmp_pointer(reduction->ptr, opaque_pointee));
+    if (reduction) {
+      const auto original = openmp_task_reduction_original(a, reduction->item);
+      const ValueId argument[] = {original.ptr};
+      const auto sum = *call_fn(reduction->find, facts_.pointer_to(facts_.int_type()), argument);
+      store(openmp_task_slot(environment, i, opaque), openmp_pointer(sum, opaque_pointee));
+    }
     std::array<ValueId, 9> args{
         openmp_pointer(environment.ptr, opaque_pointee),
         int_constant(facts_.size_type(), static_cast<std::int64_t>(count * facts_.pointer_size())),
@@ -3196,29 +3216,19 @@ class Gen {
 
   void openmp_taskgroup(At a) {
     const auto group = get<ast::OpenMpTaskgroup>(a);
-    const auto handle = *call_fn(group.enter, facts_.void_pointer_type(), {});
-    const auto integer = facts_.int_type();
-    std::optional<Place> accumulator;
-    if (group.reduction == ast::OpenMpLoop::no_reduction) {
-      substmt(child(a, group.body));
-    } else {
-      if (!slots_[group.reduction]) unsupported(a, "an OpenMP taskloop reduction without original storage");
-      push_scope();
-      accumulator = begin_object(integer, ir::Init::zero);
-      start_lifetime(*accumulator);
-      openmp_task(child(a, group.body), accumulator);
-    }
+    const auto opaque = facts_.void_pointer_type();
+    const auto handle = [&] {
+      if (group.reduction.local == ast::OpenMpLoop::no_reduction && group.reduction.global == ast::EntityId::none)
+        return *call_fn(group.enter, opaque, {});
+      const auto original = openmp_task_reduction_original(a, group.reduction);
+      const ValueId argument[] = {original.ptr};
+      return *call_fn(group.enter, opaque, argument);
+    }();
+    substmt(child(a, group.body));
     if (live_) {
       const ValueId argument[] = {handle};
-      call_fn(group.leave, integer, argument, ImplicitObject::none, true);
-      if (accumulator) {
-        const auto original = *slots_[group.reduction];
-        const auto initial = load(original);
-        const auto contribution = load(*accumulator);
-        store(original, arith(ast::BinaryOp::add, integer, initial, contribution));
-      }
+      call_fn(group.leave, facts_.int_type(), argument, ImplicitObject::none, true);
     }
-    if (accumulator) pop_scope();
   }
 
   void openmp_bind_private(ast::SeqId<std::uint32_t> locals) {
@@ -3264,6 +3274,9 @@ class Gen {
     if (is<ast::OpenMpTask>(region)) {
       const auto task = get<ast::OpenMpTask>(region);
       auto body = child(region, task.body);
+      const auto reduction = is<ast::OpenMpTaskReductionBody>(body) ? std::optional(get<ast::OpenMpTaskReductionBody>(body))
+                                                                     : std::nullopt;
+      if (reduction) body = child(body, reduction->body);
       const auto taskloop = is<ast::OpenMpTaskloopBody>(body) ? std::optional(get<ast::OpenMpTaskloopBody>(body))
                                                             : std::nullopt;
       const auto lastprivate = taskloop ? in_.seqs.elements(taskloop->lastprivate_locals)
@@ -3279,32 +3292,41 @@ class Gen {
         start_lifetime(object);
         slots_[local] = object;
       }
+      std::optional<Place> partial, accumulator;
+      if (reduction) {
+        if (reduction->item.global != ast::EntityId::none) {
+          partial = begin_object(integer, ir::Init::zero);
+          start_lifetime(*partial);
+          openmp_reduction_global_.emplace(reduction->item.global, *partial);
+        } else {
+          partial = openmp_scalar_slot(reduction->item.local, integer);
+        }
+        accumulator = openmp_capture(environment, index + static_cast<std::uint32_t>(lastprivate.size()), integer);
+        const ValueId arguments[] = {partial->ptr, accumulator->ptr};
+        call_fn(reduction->bind, integer, arguments, ImplicitObject::none, true);
+      }
       if (taskloop) {
         const auto controls = child(body, taskloop->control);
         const auto loop = get<ast::OpenMpLoop>(child(controls, get<ast::OpenMpTaskloopControl>(controls).loop));
         const auto wide = facts_.ptrdiff_type();
         const auto induction = openmp_scalar_slot(loop.induction, integer);
-        std::optional<Place> partial;
-        if (taskloop->reduction != ast::OpenMpLoop::no_reduction)
-          partial = openmp_scalar_slot(taskloop->reduction, integer);
         const auto begin = load(openmp_task_slot(environment, 0, wide));
         const auto end = load(openmp_task_slot(environment, 1, wide));
         openmp_iterations(child(body, taskloop->body), induction, begin, end, int_constant(wide, 0));
         if (!lastprivate.empty()) openmp_copy_taskloop_lastprivate(environment, index, lastprivate, loop.induction, end);
-        if (partial) {
-          const auto accumulator = openmp_capture(environment, index + static_cast<std::uint32_t>(lastprivate.size()),
-                                                  integer);
-          const ValueId values[] = {accumulator.ptr, load(*partial)};
-          const ir::Ty result[] = {vty(integer)};
-          const std::uint64_t update[] = {word(integer), std::to_underlying(ir::Rmw::add),
-                                          std::to_underlying(ir::MemOrder::relaxed)};
-          stateful(ir::Op::atomic__rmw, result, values, update, access_flags(accumulator.type));
-        }
       } else {
         if (is<ast::OpenMpTaskFinalBody>(body)) body = child(body, get<ast::OpenMpTaskFinalBody>(body).body);
         substmt(body);
       }
+      if (live_ && partial) {
+        const ValueId values[] = {accumulator->ptr, load(*partial)};
+        const ir::Ty result[] = {vty(integer)};
+        const std::uint64_t update[] = {word(integer), std::to_underlying(ir::Rmw::add),
+                                        std::to_underlying(ir::MemOrder::relaxed)};
+        stateful(ir::Op::atomic__rmw, result, values, update, access_flags(accumulator->type));
+      }
       if (live_) ret_(int_constant(integer, 0));
+      openmp_reduction_global_.reset();
       return;
     }
     if (is<ast::OpenMpParallel>(region)) {
@@ -5773,7 +5795,7 @@ class Gen {
       // A function designator's address is the function's ([conv.func], [expr.unary.op]).
       if (cls(t) == TypeClass::function) return {pure(ir::Op::func_addr, ptr, {}, {word(d.entity)}), t};
       // A namespace-scope variable: its address is a constant of the entity ([basic.stc.static]).
-      return {pure(ir::Op::global, ptr, {}, {word(d.entity)}), t};
+      return global_place(d.entity, t);
     }
     if (is<ast::Literal>(a)) {
       // A string literal names a static array object ([lex.string]).
@@ -5932,6 +5954,7 @@ class Gen {
   std::map<ast::NameId, LabelInfo> labels_;
   std::vector<PendingGoto> gotos_;                 // before their labels
   std::vector<std::optional<Place>> slots_;  // by local index
+  std::optional<std::pair<ast::EntityId, Place>> openmp_reduction_global_;
   const std::set<uint32_t>* planned_bypasses_;
   ConstantByteCapture* capture_;
   std::set<uint32_t> bypassed_locals_;       // discovered from scope transitions during first emission

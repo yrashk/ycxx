@@ -648,6 +648,18 @@ struct OpenMpTask {
   EntityId submit;
 };
 
+struct OpenMpTaskReductionItem {
+  u32 local = OpenMpLoop::no_reduction;
+  EntityId global = EntityId::none;
+};
+
+struct OpenMpTaskReductionBody {
+  Child body;
+  OpenMpTaskReductionItem item;
+  EntityId find;
+  EntityId bind;
+};
+
 struct OpenMpTaskFinalBody {
   Child body;
   Child condition;
@@ -676,7 +688,6 @@ struct OpenMpTaskloopBody {
   Child body;
   SeqId<u32> lastprivate_locals;
   u32 grainsize;
-  u32 reduction = OpenMpLoop::no_reduction;
   OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
 };
 
@@ -684,7 +695,7 @@ struct OpenMpTaskgroup {
   Child body;
   EntityId enter;
   EntityId leave;
-  u32 reduction = OpenMpLoop::no_reduction;
+  OpenMpTaskReductionItem reduction;
 };
 
 // The outlined definition reuses the enclosing part's local indices and source offsets.
@@ -989,7 +1000,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait, OpenMpTaskgroup,
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskReductionBody, OpenMpTaskwait, OpenMpTaskgroup,
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
                           OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop>;

@@ -4353,3 +4353,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   clause lists on a rebased release branch, keep the combined taskloop message
   within the diagnostic type’s 120-byte buffer and rebuild the exact branch.
   Learned on #2917.
+
+- **Task reduction participation matches storage in an enclosing region.** A
+  participating task may be generated in a helper through a reference, and a
+  descendant may name an ancestor's reduction copy. Resolve the target when
+  the task is generated and retain the group through descendant completion.
+  - Learned on #2920.
+
+- **File-scope task reduction items have both original and private addresses.**
+  Resolve direct access in the participating body to its private address. A
+  separate helper naming the object uses its namespace-scope address and the
+  runtime finds the enclosing reduction. Test the lifetime of helper-generated
+  children at the implicit taskgroup.
+  - Learned on #2922.

@@ -2328,6 +2328,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if (node.is<ast::OpenMpTaskwait>()) declare_runtime(node.get<ast::OpenMpTaskwait>().runtime);
       if (node.is<ast::OpenMpTaskyield>()) declare_runtime(node.get<ast::OpenMpTaskyield>().runtime);
       if (node.is<ast::OpenMpTaskloopControl>()) declare_runtime(node.get<ast::OpenMpTaskloopControl>().threads);
+      if (node.is<ast::OpenMpTaskReductionBody>()) {
+        const auto reduction = node.get<ast::OpenMpTaskReductionBody>();
+        declare_runtime(reduction.find);
+        declare_runtime(reduction.bind);
+      }
       if (node.is<ast::OpenMpTaskgroup>()) {
         const auto taskgroup = node.get<ast::OpenMpTaskgroup>();
         declare_runtime(taskgroup.enter);
