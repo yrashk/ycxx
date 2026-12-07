@@ -330,6 +330,85 @@ def terminal(env, args, *, front='cxx', **variables):
         os.close(master)
 
 
+def rewrite_invocation(env):
+    scope = env.scope.resolve()
+    proposal = '-fproposal=p2688r6'
+    invalid = b'void f(int count) {\n  match (count) {\n    case 1 return;\n  }\n}\n'
+    good = b'int f(int value) { return match (value) { case _ => 0; }; }\n'
+    (scope / 'missing-arrow.cpp').write_bytes(invalid)
+    (scope / 'rewrite-valid.cpp').write_bytes(good)
+    (scope / 'rewrite-clean.cpp').write_text('int already_standard;\n')
+
+    def run(*args, input=None):
+        return subprocess.run([env.ycxx, 'rewrite', *args], cwd=scope, env=dict(env.cold, LC_ALL='C'),
+                              input=input, capture_output=True, timeout=30)
+
+    source_error = b"3:18: error: expected '=>' after the pattern of a match case"
+    for name, arguments, data in (
+        (b'missing-arrow.cpp', ('missing-arrow.cpp',), None),
+        (b'<stdin>', (), invalid),
+    ):
+        rejected = run(proposal, *arguments, input=data)
+        assert rejected.returncode == 1 and rejected.stdout == invalid, rejected
+        assert name + b':' + source_error in rejected.stderr, rejected
+        assert b'3 |     case 1 return;' in rejected.stderr and b'^' in rejected.stderr, rejected
+        assert b'see: https://wg21.link/p2688r6' in rejected.stderr, rejected
+
+    plain = run(proposal, '--check', 'missing-arrow.cpp')
+    status, ansi = terminal(env, (proposal, '--check', 'missing-arrow.cpp'), front='rewrite')
+    assert status == plain.returncode == 1 and not plain.stdout, plain
+    assert b'\x1b[1;31merror' in ansi and b'\x1b[1;31m^' in ansi, ansi
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == plain.stderr, (ansi, plain)
+
+    for arguments, headline, help_text in (
+        ((proposal, '-o'), b"'-o' requires an output file name", b"pass an output path after '-o'"),
+        (('rewrite-valid.cpp',), b'no proposal was selected to rewrite', b"'-fproposal=p2688r6'"),
+        (('-fproposal=unsupported', 'rewrite-valid.cpp'), b'unsupported', b'the supported proposal names'),
+        ((proposal, '--diff', '--check', 'rewrite-valid.cpp'), b'cannot be combined', b'choose one output mode'),
+        ((proposal, '-o', 'target.cpp', 'rewrite-valid.cpp', 'rewrite-clean.cpp'),
+         b"'-o' takes one input file", b'pass one input'),
+        ((proposal, 'rewrite-valid.cpp', 'rewrite-clean.cpp'), b'several input files require', b"'--diff'"),
+        ((proposal, '-i', '-'), b"'-i' cannot rewrite standard input", b"omit '-i'"),
+    ):
+        rejected = run(*arguments)
+        assert rejected.returncode == 2 and not rejected.stdout, rejected
+        assert b'ycxx rewrite: error:' in rejected.stderr and headline in rejected.stderr, rejected
+        assert b'help: ' in rejected.stderr and help_text in rejected.stderr, rejected
+    unknown = run(proposal, '--unknown-rewrite-option')
+    assert unknown.returncode == 2 and b'unknown option "--unknown-rewrite-option"' in unknown.stderr, unknown
+    assert b'usage: ycxx rewrite' in unknown.stderr, unknown
+
+    missing = run(proposal, 'missing-source.cpp')
+    assert missing.returncode == 1 and not missing.stdout, missing
+    assert b'cannot read source "missing-source.cpp":' in missing.stderr, missing
+    assert b'help: check the input path and whether it is readable' in missing.stderr, missing
+    directory = scope / 'rewrite-directory'
+    directory.mkdir()
+    rejected_directory = run(proposal, directory.name)
+    assert rejected_directory.returncode == 1 and not rejected_directory.stdout, rejected_directory
+    assert b'cannot read source "rewrite-directory":' in rejected_directory.stderr, rejected_directory
+    assert b'help: pass the path of a source file in this directory' in rejected_directory.stderr, rejected_directory
+
+    marker = directory / 'keep.txt'
+    marker.write_text('keep this directory\n')
+    for destination in ('missing-parent/rewrite.cpp', directory.name):
+        failed_write = run(proposal, '-o', destination, 'rewrite-valid.cpp')
+        assert failed_write.returncode == 1 and not failed_write.stdout, failed_write
+        assert f'cannot write rewritten source "{destination}":'.encode() in failed_write.stderr, failed_write
+        assert b'help: check that the output directory exists and that you can write there' in failed_write.stderr, failed_write
+        assert not (scope / (destination + '.ycxx-rewrite.tmp')).exists()
+    assert marker.read_text() == 'keep this directory\n'
+    assert (scope / 'rewrite-valid.cpp').read_bytes() == good and (scope / 'missing-arrow.cpp').read_bytes() == invalid
+
+    changed = run(proposal, '--check', 'rewrite-valid.cpp')
+    assert changed.returncode == 1 and not changed.stdout and changed.stderr == b'rewrite-valid.cpp: would be rewritten\n', changed
+    unchanged = run(proposal, '--check', 'rewrite-clean.cpp')
+    assert unchanged.returncode == 0 and not unchanged.stdout and not unchanged.stderr, unchanged
+    output = run(proposal, '-o', 'successful-rewrite.cpp', 'rewrite-valid.cpp')
+    assert output.returncode == 0 and not output.stdout and not output.stderr, output
+    assert b'ycxx_pm::analyze' in (scope / 'successful-rewrite.cpp').read_bytes()
+
+
 def archive_invocation(env):
     def run(*args):
         return subprocess.run([env.ycxx, 'archive', *args], cwd=env.scope, env=dict(env.cold, LC_ALL='C'),
@@ -2356,6 +2435,7 @@ def main():
             driver_invocations(env)
             unreadable_link_inputs(env)
             archive_invocation(env)
+            rewrite_invocation(env)
             editor_snapshot(env)
             instantiation_paths(env)
             editor_quick_fix(env)

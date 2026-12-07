@@ -3,10 +3,14 @@
 // (docs/design/p2688-match.md). The interface follows clang-format: the result goes to standard
 // output, or back into the files with `-i`; `--diff` shows the change and `--check` only reports
 // whether there is one.
+module;
+#include <errno.h>
 export module ycxx.driver.rewrite;
 
 import std;
 import ycxx.ast.target;
+import ycxx.compile;
+import ycxx.diagnostics;
 import ycxx.pp;
 import ycxx.proposals;
 
@@ -49,29 +53,66 @@ Exit status: 0 on success, 1 on an error or (with --check) a change, 2 on a usag
              proposals::p2688_support_header);
 }
 
-std::optional<std::string> read_file(const std::string& path) {
-  if (path == "-") return std::string(std::istreambuf_iterator<char>(std::cin), {});
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return std::nullopt;
-  return std::string(std::istreambuf_iterator<char>(in), {});
+void show_rewrite_error(const diagnostics::Message& message) {
+  std::string rendered;
+  diagnostics::render_diagnostic(rendered, message, "ycxx rewrite", true, false, compile::diagnostic_terminal());
+  std::cerr << rendered;
 }
 
-bool write_file(const std::string& path, std::string_view text) {
+std::string quoted_argument(std::string_view text) {
+  return diagnostics::display_diagnostic_text(std::format("{:?}", text));
+}
+
+std::string io_cause(const std::error_code& error) {
+  return diagnostics::display_diagnostic_text(error.message());
+}
+
+std::error_code stream_error() {
+  return errno ? std::error_code(errno, std::generic_category()) : std::make_error_code(std::errc::io_error);
+}
+
+std::expected<std::string, std::error_code> read_stream(std::istream& input) {
+  errno = 0;
+  try {
+    return std::string(std::istreambuf_iterator<char>(input), {});
+  } catch (const std::ios_base::failure&) {
+    return std::unexpected(stream_error());
+  }
+}
+
+std::expected<std::string, std::error_code> read_file(const std::string& path) {
+  if (path == "-") return read_stream(std::cin);
+  std::error_code ec;
+  if (std::filesystem::is_directory(path, ec))
+    return std::unexpected(std::make_error_code(std::errc::is_a_directory));
+  errno = 0;
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return std::unexpected(stream_error());
+  return read_stream(in);
+}
+
+std::expected<void, std::error_code> write_file(const std::string& path, std::string_view text) {
   const std::filesystem::path target(path);
   const std::filesystem::path temp = target.parent_path() / (target.filename().generic_string<char>() + ".ycxx-rewrite.tmp");
-  {
-    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out << text;
-    if (!out) return false;
+  errno = 0;
+  std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+  if (!out) return std::unexpected(stream_error());
+  out << text;
+  std::error_code error = out ? std::error_code{} : stream_error();
+  errno = 0;
+  out.close();
+  if (!out && !error) error = stream_error();
+  if (!error) {
+    // Keep the original file's permissions.
+    std::error_code metadata;
+    const auto perms = std::filesystem::status(target, metadata).permissions();
+    if (!metadata) std::filesystem::permissions(temp, perms, metadata);
+    std::filesystem::rename(temp, target, error);
   }
-  std::error_code ec;
-  // Keep the original file's permissions.
-  const auto perms = std::filesystem::status(target, ec).permissions();
-  if (!ec) std::filesystem::permissions(temp, perms, ec);
-  std::filesystem::rename(temp, target, ec);
-  if (ec) std::filesystem::remove(temp, ec);
-  return !ec;
+  if (!error) return {};
+  std::error_code ignored;
+  std::filesystem::remove(temp, ignored);
+  return std::unexpected(error);
 }
 
 // The directory that holds `ycxx/proposals/p2688.hpp` among ycxx's system include directories.
@@ -177,6 +218,11 @@ std::string unified_diff(std::string_view name, std::string_view a_text, std::st
 }  // namespace
 
 export int run_rewrite(std::span<const std::string_view> args) {
+  const auto fail = [](std::string text, int status, std::string help = {}) {
+    show_rewrite_error({.offset = std::nullopt, .text = std::move(text), .where = "ycxx rewrite",
+                        .help = std::move(help)});
+    return status;
+  };
   proposals::Set set;
   bool in_place = false, diff = false, check = false, inline_support = false, keep_lines = false, restore = false,
        keep_original = true;
@@ -193,15 +239,14 @@ export int run_rewrite(std::span<const std::string_view> args) {
         std::println("{}", *dir);
         return 0;
       }
-      std::println(std::cerr, "ycxx rewrite: cannot find the support headers");
-      return 1;
+      return fail("cannot find the proposal support headers", 1,
+                  "use a YCXX installation that includes ycxx/proposals/p2688.hpp");
     }
     if (a.starts_with("-fproposal=")) {
       auto parsed = proposals::parse_list(a.substr(11), set);
-      if (!parsed) {
-        std::println(std::cerr, "ycxx rewrite: {}", parsed.error());
-        return 2;
-      }
+      if (!parsed)
+        return fail(diagnostics::display_diagnostic_text(parsed.error()), 2,
+                    "run 'ycxx rewrite --help' for the supported proposal names");
       set = *parsed;
     } else if (a == "-i" || a == "--in-place") in_place = true;
     else if (a == "--diff") diff = true;
@@ -212,54 +257,47 @@ export int run_rewrite(std::span<const std::string_view> args) {
     else if (a == "--support=include") inline_support = false;
     else if (a == "--support=inline") inline_support = true;
     else if (a == "-o") {
-      if (i + 1 == args.size()) {
-        std::println(std::cerr, "ycxx rewrite: '-o' requires a file name");
-        return 2;
-      }
+      if (i + 1 == args.size())
+        return fail("'-o' requires an output file name", 2, "pass an output path after '-o'");
       output = std::string(args[++i]);
     } else if (a != "-" && a.starts_with("-")) {
-      std::println(std::cerr, "ycxx rewrite: unknown option '{}'", a);
+      fail("unknown option " + quoted_argument(a), 2);
       rewrite_usage(std::cerr);
       return 2;
     } else files.emplace_back(a);
   }
-  if (set.empty() && !restore) {
-    std::println(std::cerr, "ycxx rewrite: name the proposals to lower with -fproposal=<list>");
-    return 2;
-  }
+  if (set.empty() && !restore)
+    return fail("no proposal was selected to rewrite", 2, "select a proposal with '-fproposal=p2688r6'");
   if (files.empty()) files.emplace_back("-");
-  if (int modes = in_place + diff + check + output.has_value(); modes > 1) {
-    std::println(std::cerr, "ycxx rewrite: -i, -o, --diff and --check are exclusive");
-    return 2;
-  }
-  if (output && files.size() != 1) {
-    std::println(std::cerr, "ycxx rewrite: -o takes one input file");
-    return 2;
-  }
-  if (files.size() > 1 && !(in_place || diff || check)) {
-    std::println(std::cerr, "ycxx rewrite: with several files, use -i, --diff or --check");
-    return 2;
-  }
-  if (in_place && std::ranges::contains(files, std::string("-"))) {
-    std::println(std::cerr, "ycxx rewrite: -i cannot rewrite standard input");
-    return 2;
-  }
+  if (int modes = in_place + diff + check + output.has_value(); modes > 1)
+    return fail("'-i', '-o', '--diff' and '--check' cannot be combined", 2, "choose one output mode");
+  if (output && files.size() != 1)
+    return fail("'-o' takes one input file", 2, "pass one input or run a separate rewrite for each output");
+  if (files.size() > 1 && !(in_place || diff || check))
+    return fail("several input files require a file-by-file output mode", 2, "use '-i', '--diff' or '--check'");
+  if (in_place && std::ranges::contains(files, std::string("-")))
+    return fail("'-i' cannot rewrite standard input", 2, "omit '-i' or pass the name of a file to edit");
   std::string support_text;
   if (inline_support) {
     const auto dir = support_dir();
-    const auto text = dir ? read_file((std::filesystem::path(*dir) / proposals::p2688_support_header).generic_string<char>()) : std::nullopt;
-    if (!text) {
-      std::println(std::cerr, "ycxx rewrite: cannot find the support header for --support=inline");
-      return 1;
-    }
-    support_text = *text;
+    if (!dir)
+      return fail("cannot find the header required by '--support=inline'", 1,
+                  "use a YCXX installation that includes ycxx/proposals/p2688.hpp");
+    const auto path = (std::filesystem::path(*dir) / proposals::p2688_support_header).generic_string<char>();
+    auto text = read_file(path);
+    if (!text)
+      return fail(std::format("cannot read proposal support header {}: {}", quoted_argument(path), io_cause(text.error())),
+                  1, "check that the header is readable or choose '--support=include'");
+    support_text = std::move(*text);
   }
   int status = 0;
   for (const std::string& file : files) {
     const auto text = read_file(file);
+    const std::string shown = file == "-" ? "<stdin>" : file;
     if (!text) {
-      std::println(std::cerr, "ycxx rewrite: cannot read '{}'", file);
-      status = 1;
+      const auto help = text.error() == std::errc::is_a_directory ? "pass the path of a source file in this directory"
+                                                               : "check the input path and whether it is readable";
+      status = fail(std::format("cannot read source {}: {}", quoted_argument(shown), io_cause(text.error())), 1, help);
       continue;
     }
     proposals::Options options = proposals::options_for(proposals::mode::source);
@@ -267,9 +305,15 @@ export int run_rewrite(std::span<const std::string_view> args) {
     options.keep_original = keep_original && !keep_lines;
     if (keep_lines && file != "-") options.path = file;
     auto result = restore ? proposals::restore(*text) : proposals::rewrite(*text, set, options);
-    const std::string shown = file == "-" ? "<stdin>" : file;
-    for (const auto& d : result.diagnostics) {
-      std::println(std::cerr, "{}:{}:{}: error: {}", shown, d.line, d.column, d.message);
+    if (!result.diagnostics.empty()) {
+      diagnostics::DiagnosticFile source(shown, *text, true);
+      for (const auto& d : result.diagnostics) {
+        const auto at = source.at(d.offset);
+        show_rewrite_error({.offset = d.offset, .text = diagnostics::display_diagnostic_text(d.message),
+                            .where = std::format("{}:{}:{}", diagnostics::display_diagnostic_text(shown), at.line, at.column),
+                            .source = source.range(d.offset, d.offset, false),
+                            .documentation_url = "https://wg21.link/p2688r6"});
+      }
       status = 1;
     }
     if (inline_support && result.changed && !restore) {
@@ -282,20 +326,18 @@ export int run_rewrite(std::span<const std::string_view> args) {
     }
     if (check) {
       if (result.changed) {
-        std::println(std::cerr, "{}: would be rewritten", shown);
+        std::println(std::cerr, "{}: would be rewritten", diagnostics::display_diagnostic_text(shown));
         status = 1;
       }
     } else if (diff) {
       if (result.changed) std::cout << unified_diff(shown, *text, result.text);
-    } else if (in_place) {
-      if (result.changed && !write_file(file, result.text)) {
-        std::println(std::cerr, "ycxx rewrite: cannot write '{}'", file);
-        status = 1;
-      }
-    } else if (output) {
-      if (!write_file(*output, result.text)) {
-        std::println(std::cerr, "ycxx rewrite: cannot write '{}'", *output);
-        status = 1;
+    } else if (in_place || output) {
+      if (output || result.changed) {
+        const auto& destination = output ? *output : file;
+        if (const auto written = write_file(destination, result.text); !written)
+          status = fail(std::format("cannot write rewritten source {}: {}", quoted_argument(destination),
+                                    io_cause(written.error())),
+                        1, "check that the output directory exists and that you can write there");
       }
     } else {
       std::cout << result.text;
