@@ -137,6 +137,9 @@ shared-library linking and loading.
   `constexpr` values.
 - A source-built rule package can run its own witness and export a support state or a structured
   fact to a consumer using `value("target", "field")`.
+- If a witness stops on a signal or exceeds its 10-second deadline, the build points to the
+  requesting rule and names the tool. Select the `RuleWitness` error in the interactive trace to
+  see the same report, including captured stderr when available.
 - The plan's **Value bindings** section links each resolved binding to its use in `build.ycxx`.
 - In a saved plan comparison, **Value binding changes** shows which bindings were added or
   removed.

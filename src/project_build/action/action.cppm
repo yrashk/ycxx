@@ -69,6 +69,13 @@ struct RequiredOutputFailure {
   std::optional<ActionOutput> aliases = std::nullopt;
 };
 
+inline constexpr std::size_t action_stderr_preview_limit = 4096;
+
+struct ActionStderrPreview {
+  std::string text;
+  bool truncated;
+};
+
 struct ActionResult {
   int exit_status = 0;
   std::string out;
@@ -76,6 +83,7 @@ struct ActionResult {
   std::vector<NamedArtifact> outputs;
   ActionCompletion completion = ActionCompletion::exited;
   std::optional<RequiredOutputFailure> required_output = std::nullopt;
+  std::optional<ActionStderrPreview> stderr_preview = std::nullopt;
 };
 
 // Runs a tool in a private working directory within the caller's existing scratch root. The
@@ -84,7 +92,7 @@ struct ActionResult {
 // its ambient filesystem, so the caller needs an input contract before reusing its result.
 ActionResult execute(const Action& action, std::span<const ActionInput> inputs,
                      const std::filesystem::path& scratch_root, ycxx::exec::inplace_stop_token stop = {},
-                     std::optional<std::size_t> log_limit = std::nullopt);
+                     std::optional<std::size_t> log_limit = std::nullopt, bool capture_failure_stderr = false);
 
 }  // namespace ycxx::build
 
@@ -283,6 +291,7 @@ using FileIdentity = std::pair<dev_t, ino_t>;
 struct File {
   Artifact contents;
   FileIdentity identity;
+  bool truncated = false;
 };
 
 struct FileReadError {
@@ -291,7 +300,7 @@ struct FileReadError {
 };
 
 std::expected<File, FileReadError> read_file(int dir, const std::string& name,
-                                            std::optional<std::size_t> limit = std::nullopt) {
+                                            std::optional<std::size_t> limit = std::nullopt, bool allow_prefix = false) {
   const Fd fd{::openat(dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
   using enum RequiredOutputFailure::Cause;
   if (fd.value < 0) {
@@ -315,8 +324,15 @@ std::expected<File, FileReadError> read_file(int dir, const std::string& name,
       if (errno == EINTR) continue;
       return std::unexpected(FileReadError{os_error("cannot read action output " + name, errno)});
     }
-    if (limit && static_cast<std::size_t>(n) > *limit - result.contents.bytes.size())
+    if (limit && static_cast<std::size_t>(n) > *limit - result.contents.bytes.size()) {
+      if (allow_prefix) {
+        result.contents.bytes.insert(result.contents.bytes.end(), buffer.begin(),
+                                     buffer.begin() + (*limit - result.contents.bytes.size()));
+        result.truncated = true;
+        return result;
+      }
       return std::unexpected(FileReadError{std::format("action log {} exceeds {} bytes", name, *limit)});
+    }
     result.contents.bytes.insert(result.contents.bytes.end(), buffer.begin(), buffer.begin() + n);
   }
 }
@@ -329,11 +345,18 @@ std::expected<std::string, std::string> read_log(int dir, const std::string& fil
   return std::string(bytes.begin(), bytes.end());
 }
 
+std::optional<ActionStderrPreview> read_stderr_preview(int dir) {
+  auto captured = read_file(dir, ".stderr", action_stderr_preview_limit, true);
+  if (!captured) return std::nullopt;
+  const auto& bytes = captured->contents.bytes;
+  return ActionStderrPreview{std::string(bytes.begin(), bytes.end()), captured->truncated};
+}
+
 }  // namespace
 
 ActionResult execute(const Action& action, std::span<const ActionInput> inputs,
                      const fs::path& scratch_root, ycxx::exec::inplace_stop_token stop,
-                     std::optional<std::size_t> log_limit) {
+                     std::optional<std::size_t> log_limit, bool capture_failure_stderr) {
   auto cmd = prepare(action, inputs);
   if (!cmd) return failed(std::move(cmd.error()));
   if (stop.stop_requested()) return failed("action cancelled", ActionCompletion::cancelled);
@@ -354,15 +377,22 @@ ActionResult execute(const Action& action, std::span<const ActionInput> inputs,
   auto child = spawn(scratch.path, *cmd);
   if (!child) return failed(std::move(child.error()));
   auto status = wait_for(*child, stop);
-  if (stop.stop_requested()) return failed("action cancelled", ActionCompletion::cancelled);
+  if (stop.stop_requested()) {
+    auto result = failed("action cancelled", ActionCompletion::cancelled);
+    if (capture_failure_stderr) result.stderr_preview = read_stderr_preview(cwd.value);
+    return result;
+  }
   if (!status) return failed(std::move(status.error()));
+
+  const bool exited = WIFEXITED(*status);
+  const int code = exited ? WEXITSTATUS(*status) : 128 + WTERMSIG(*status);
+  if (!exited && capture_failure_stderr)
+    return {code, {}, {}, {}, ActionCompletion::signalled, std::nullopt, read_stderr_preview(cwd.value)};
 
   auto out = read_log(cwd.value, ".stdout", log_limit);
   if (!out) return failed(std::move(out.error()), ActionCompletion::output_failed);
   auto err = read_log(cwd.value, ".stderr", log_limit);
   if (!err) return failed(std::move(err.error()), ActionCompletion::output_failed);
-  const bool exited = WIFEXITED(*status);
-  const int code = exited ? WEXITSTATUS(*status) : 128 + WTERMSIG(*status);
   ActionResult result{code, std::move(*out), std::move(*err), {},
                       exited ? ActionCompletion::exited : ActionCompletion::signalled};
   if (code != 0) return result;

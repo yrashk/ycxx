@@ -1,15 +1,21 @@
 """Observe a typed value through a staged artifact executable (#1515)."""
 
 import json
+import os
 from pathlib import Path
 import re
 import shlex
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 
-from project_build import action_keys, check_program, check_wire_output_terminal, env_for, run_client, traced_build, tu_outcomes
+from project_build import (
+    action_keys, check_program, check_wire_output_terminal, env_for, run_client, terminal_build, traced_build,
+    tu_outcomes,
+)
 from project_build_watch import Watch, replace_source
 from project_inspection import (
     check_dependency_graph, check_dependency_html, check_location, check_target_dependencies_html,
@@ -18,6 +24,7 @@ from project_inspection import (
 from project_shader_bundle import check_external_actions, check_native_reused, publication
 from project_staged_tool import journal_bytes
 from runtime_dir import runtime_root
+from trace_tui import Tui, plain_lines
 
 
 EXAMPLE = Path(__file__).resolve().parents[2] / 'examples/project-build/staged-witness'
@@ -267,6 +274,153 @@ def check_missing_witness_producer_output(ycxx, scope, env, journal):
     check_program(executable, 8)
 
 
+def check_witness_failure_report(summary, events, cause, help_text, child_stderr='', truncated=False):
+    [witness] = [event for event in events if (event.get('kind'), event.get('key')) == ('RuleWitness', EXPORT)]
+    span = {'file': 'build.ycxx', 'line': 5, 'column': 15, 'end_line': 5, 'end_column': 25}
+    assert witness['outcome'] == 'failed' and witness['error_here'] and witness['span'] == span, witness
+    assert [event for event in events if event.get('error_here')] == [witness], events
+    expected = (f"build.ycxx:5:15: error: witness '{EXPORT}' {cause}\n"
+                '  5 | tools.observe "observed" {}\n'
+                '    |               ^~~~~~~~~~\n'
+                f'note: tool "{TOOL}" for build target "app"\n')
+    if child_stderr:
+        suffix = ' (truncated after 4096 bytes)' if truncated else ''
+        expected += f'note: tool stderr: "{child_stderr}"{suffix}\n'
+    expected += f'help: {help_text}\n'
+    assert summary['diagnostics'] == [expected] and witness['errors'] == expected, (summary, witness)
+    check_observation(events, fails=True)
+    return expected
+
+
+def check_witness_failure_terminal(ycxx, scope, env, expected, cause, help_text, child_stderr):
+    terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+    status, stdout, colored = terminal_build(ycxx, scope, terminal_env)
+    assert status == 1 and not stdout, (status, stdout, colored)
+    assert b'\x1b[1;31merror' in colored and b'\x1b[1;31m^~~~~~~~~~' in colored, colored
+    assert b'\x1b[1;36mnote' in colored and b'\x1b[1;32mhelp' in colored, colored
+    plain = '\n'.join(plain_lines(colored.decode().splitlines())) + '\n'
+    assert expected in plain, plain
+
+    terminal = Tui(str(ycxx), scope, terminal_env, size=(42, 340),
+                   command=['build', 'app', '--trace-engine=interactive'])
+
+    def styled(pane, sgr, text):
+        pattern = re.compile(r'\x1b\[' + sgr + r'm[^\x1b]*' + re.escape(text) + r'[^\x1b]*\x1b\[0m')
+        return any(pattern.search(row) for row in pane)
+
+    def selected_witness(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        rows = [row.strip() for row in plain_lines(pane)]
+        return ('RuleWitness' in rows
+                and '5 | tools.observe "observed" {}' in rows
+                and '|               ^~~~~~~~~~' in rows
+                and styled(pane, '1;31', f"build.ycxx:5:15: error: witness '{EXPORT}' {cause}")
+                and styled(pane, '1;31', '^~~~~~~~~~')
+                and styled(pane, '1;36', f'note: tool "{TOOL}" for build target "app"')
+                and styled(pane, '1;36', f'note: tool stderr: "{child_stderr}"')
+                and styled(pane, '1;32', 'help: ' + help_text))
+
+    def witness_has_failed(output):
+        tree = [row.partition('│')[0] for row in Tui.frame_of(output)]
+        return any(f'RuleWitness({EXPORT}) failed' in row for row in plain_lines(tree))
+
+    try:
+        assert terminal.read_until(witness_has_failed, timeout=35), plain_lines(terminal.last_frame())
+        terminal.send(b'x')
+        assert terminal.read_until(selected_witness, timeout=15), plain_lines(terminal.last_frame())
+    finally:
+        terminal.send(b'q')
+        status, cooked = terminal.wait()
+        os.close(terminal.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
+def check_superseded_signal(ycxx, scope, env, original, mode, executable, published):
+    started = scope.parent / 'witness-started'
+    finish = scope.parent / 'witness-finish'
+    source = (f'#!/bin/sh\n: > {shlex.quote(str(started))}\n'
+              f'while test ! -e {shlex.quote(str(finish))}; do /bin/sleep 0.05; done\n'
+              'kill -TERM "$$"\n')
+    replace_analyzer(scope, source, mode)
+    with tempfile.TemporaryFile(mode='w+', encoding='utf-8') as trace, subprocess.Popen(
+        [ycxx, 'build', 'app', '--trace-engine=json'], cwd=scope, env=env,
+        stdout=subprocess.DEVNULL, stderr=trace,
+    ) as client:
+        try:
+            try:
+                deadline = time.monotonic() + 15
+                while not started.exists() and client.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                assert started.exists(), 'the staged witness never started'
+                replace_analyzer(scope, original, mode)
+            finally:
+                finish.touch()
+            assert client.wait(timeout=25) == 0, 'an obsolete witness failure became the build result'
+        finally:
+            if client.poll() is None:
+                client.kill()
+                client.wait()
+        trace.seek(0)
+        *events, summary = [json.loads(row) for row in trace if row.strip()]
+    [witness] = [row for row in events if row.get('kind') == 'RuleWitness' and row.get('key') == EXPORT]
+    assert witness['outcome'] == 'stopped' and 'errors' not in witness and not witness.get('error_here'), witness
+    assert not summary['diagnostics'] and not any(event.get('error_here') for event in events), summary
+    check_native_reused(events, executable, published)
+
+
+def check_witness_action_failures(ycxx, scope, env):
+    analyzer = scope / ANALYZER
+    original = analyzer.read_text(encoding='utf-8')
+    mode = stat.S_IMODE(analyzer.stat().st_mode)
+    executable = scope / NATIVE
+    published = publication(executable)
+    signal_help = 'run the witness tool with its declared inputs to reproduce the signal'
+    timeout_help = 'run the witness tool with its declared inputs and make it finish within the deadline'
+    try:
+        for child_stderr in ('bad analyzer input', ''):
+            log = f"printf '%s\\n' '{child_stderr}' >&2\n" if child_stderr else ''
+            replace_analyzer(scope, f'#!/bin/sh\n{log}kill -TERM "$$"\n', mode)
+            summary, events = traced_build(ycxx, scope, env, 'a witness dies by signal', succeeds=False)
+            cause = 'was terminated by SIGTERM'
+            expected = check_witness_failure_report(summary, events, cause, signal_help, child_stderr)
+            if child_stderr:
+                check_witness_failure_terminal(ycxx, scope, env, expected, cause, signal_help, child_stderr)
+
+        prefix = 'analyzer evidence '
+        replace_analyzer(scope, f"#!/bin/sh\nprintf '%s%070000d' '{prefix}' 0 >&2\n"
+                                "printf '%070000d' 0\nkill -TERM \"$$\"\n", mode)
+        summary, events = traced_build(ycxx, scope, env, 'an oversized log preserves the signal', succeeds=False)
+        preview = prefix + '0' * (4096 - len(prefix))
+        check_witness_failure_report(summary, events, 'was terminated by SIGTERM', signal_help, preview, truncated=True)
+
+        replace_analyzer(scope, '#!/bin/sh\nexit 7\n', mode)
+        summary, events = traced_build(ycxx, scope, env, 'a witness exits with an observed status', succeeds=False)
+        assert action_keys(events, 'RuleWitness') == [EXPORT] and action_keys(events, 'RuleClassifier', 'failed') == [EXPORT]
+        assert any('the score analyzer exited unsuccessfully' in diagnostic for diagnostic in summary['diagnostics']), summary
+
+        check_superseded_signal(ycxx, scope, env, original, mode, executable, published)
+        replace_analyzer(scope, original, mode)
+        watch = Watch(ycxx, scope, env)
+        try:
+            watch.build('restore the analyzer before testing an elapsed deadline')
+            replace_analyzer(scope, "#!/bin/sh\nprintf '%s\\n' 'analyzer still scanning' >&2\nexec /bin/sleep 30\n", mode)
+            summary, events, watched = watch.build('witness deadline expires during a rebuild', succeeds=False)
+            assert str(analyzer) in watched, watched
+            cause = 'did not finish within 10 seconds'
+            expected = check_witness_failure_report(summary, events, cause, timeout_help, 'analyzer still scanning')
+            check_native_reused(events, executable, published)
+        finally:
+            watch.close()
+        check_witness_failure_terminal(ycxx, scope, env, expected, cause, timeout_help, 'analyzer still scanning')
+    finally:
+        replace_analyzer(scope, original, mode)
+    summary, events = traced_build(ycxx, scope, env, 'recovered witness')
+    assert not summary['diagnostics'] and summary['actions_executed'] == 0, summary
+    check_observation_reuse(events)
+    check_native_reused(events, executable, published)
+    check_program(executable, 8)
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with (
@@ -279,6 +433,7 @@ def main():
         prepare(scope, journal)
         try:
             check_builds(ycxx, scope, env, journal)
+            check_witness_action_failures(ycxx, scope, env)
             check_rejected_witness_definition(ycxx, scope, env, journal)
             check_missing_witness_producer_output(ycxx, scope, env, journal)
         finally:
