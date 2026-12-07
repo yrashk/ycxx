@@ -1785,7 +1785,7 @@ using Scope = fx::scoped_handler<net::Read, decltype(publish)>;
         assert b'\x1b[1;31m' + call_caret.encode() in ansi and b'\x1b[1;36m' + binding_caret.encode() in ansi, ansi
         assert b'\x1b[1;32mhelp' in ansi, ansi
 
-        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 340),
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 420),
                     command=['cxx', '--trace-engine=interactive', *args])
 
         def shows_binding(output):
@@ -1794,6 +1794,8 @@ using Scope = fx::scoped_handler<net::Read, decltype(publish)>;
             return ('Build' in visible and '10 |     Scope selected(publish);' in visible
                     and any(headline in row and '\x1b[1;31m' in row for row in pane)
                     and any(bound in row and '\x1b[1;36m' in row for row in pane)
+                    and any(call_caret in row and '\x1b[1;31m' in row for row in pane)
+                    and any(binding_caret + '\x1b[0m' in row and '\x1b[1;36m' in row for row in pane)
                     and any(help_line in row and '\x1b[1;32m' in row for row in pane))
 
         try:
