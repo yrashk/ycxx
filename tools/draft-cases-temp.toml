@@ -158,6 +158,30 @@ translation_units = [
 ]
 xfail = 'Named module compilation is unsupported (#319).'
 
+["temp.dep.candidate-4"]
+fingerprint = "79ffb695a0782104"
+reason = 'Check ADL after a textual global-fragment include and after a translated header-unit include. The textual consumer diagnoses dog in A. The header-unit consumer accepts.'
+translation_units = [
+  { blocks = [1], module = 'A', replace = [
+    { from = 'dog(t, t);            // #2', to = 'dog(t, t);            //! error: dog not found at #2 in the textual-header instantiation' },
+  ] },
+  { blocks = [2], module = 'B' },
+  { blocks = [3], header = 'foo.h' },
+  { blocks = [4], module = 'C1', replace = [
+    { from = '#include "foo.h"', to = '#include "temp.dep.candidate-4.foo.h"' },
+  ] },
+  { blocks = [5], diagnostics_from = [1], replace = [
+    { from = '//! error: dog not found at #2', to = '// error reported at #2 in A' },
+  ] },
+  { blocks = [6], header_unit = 'bar.h' },
+  { blocks = [7], module = 'C2', replace = [
+    { from = '#include "bar.h"', to = '#include "temp.dep.candidate-4.bar.h"' },
+  ] },
+  { blocks = [8] },
+]
+xfail = 'Named module compilation and header-unit reachability remain incomplete (#319, #320, #3086).'
+oracle_xfails = { gcc = 'Rejects the header-unit consumer because dog is not found (#3086).', clang = 'Accepts the textual consumer and requires a direct header import in the header-unit consumer (#3086).' }
+
 ["temp.pre-1"]
 fingerprint = "09b9bdcfd08764b6"
 reason = "Define the matrix and imaginary literal and check all three static member templates."

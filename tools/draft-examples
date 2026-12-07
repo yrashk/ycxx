@@ -741,6 +741,10 @@ def case_artifacts(ex, case):
         directives.append('// FLAGS: ' + ' '.join(flags))
     if case.get('xfail'):
         directives.append('// XFAIL: ycxx ' + case['xfail'])
+    for compiler, reason in case.get('oracle_xfails', {}).items():
+        if compiler not in ('clang', 'gcc') or not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f'{ex.id}: invalid oracle XFAIL for {compiler!r}')
+        directives.append(f'// XFAIL: {compiler} {reason}')
     for name in files:
         if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', name) or name.endswith(('.accept.cpp', '.reject.cpp', '.run.cpp', '.pp.cpp')):
             raise ValueError(f'{ex.id}: invalid helper file {name!r}')
