@@ -4277,3 +4277,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   logical end in the worker capture and compare it with the chunk end. Read the
   copied value inside the encountering task immediately after the taskloop.
   - Learned on #2906.
+
+- **Check specified stdout in the upstream OpenMP runner.** An executable can
+  exit successfully after printing a stale task value. Pin the expectation to
+  the reviewed source digest and repeat the original program at different team
+  sizes. [#3318](https://github.com/yrashk/ycxx/issues/3318)

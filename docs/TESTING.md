@@ -100,6 +100,12 @@ and runs executables tagged `run` with a specified outcome. It honors upstream `
 and records the command transcript and status for each attempted phase. Device and view-only
 examples are visible in the report. Device execution belongs to the offload lane.
 
+The pinned ARB transparent-task example `tasking/sources/task_dep.14.c` specifies
+`x = 1, y = 100`. The runner checks stdout on 20 executions at each thread cap
+of 1, 2 and 8. The JSON report records matching outputs and individual exit statuses
+under `stdout_checks`. A successful process with different stdout records
+`output-mismatch`.
+
 The report lists positive passes, negative rejections, unspecified or runtime-error observations,
 and `_OPENMP`-conditional passes separately. A negative rejection records that a diagnostic
 occurred. The independent named fixtures check the intended diagnostic location and runtime
