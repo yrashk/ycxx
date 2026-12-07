@@ -3290,6 +3290,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   read until all required rows have arrived. Keep a slave descriptor open while reading
   short-lived commands because Darwin can discard buffered output at the final slave close.
   Learned on #1857.
+- **A comma-list subscript can depend on compatibility mode.** Describe its evaluation before
+  proposing parentheses. Check the preserved evaluation order and distinguish this extension
+  from an arity error or an invalid index type.
+  - Learned on #3099.
+
 - **Keep diagnostic evidence through rendering (#1857).** When overload resolution rejects a
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
