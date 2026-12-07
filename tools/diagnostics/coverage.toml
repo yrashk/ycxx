@@ -4525,7 +4525,7 @@ assertions = [
     "ownership_source_range(owner_line, owner_column, case.owner_span)",
     "            policy_ownership_exit(env)",
     "assert reused['errors'] == final['diagnostics'] == report, final",
-    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report, (colored, report)\n        status, _, encoded = env.cxx(['--trace-engine=json', *arguments], scope, env.daemon)",
     "assert diagnostics(version + 1) == []",
 ]
 surfaces = ["terminal", "json", "lsp"]
