@@ -1355,17 +1355,29 @@ def builtin_subscript_reports(env):
     status, _, error = env.cxx(promoted, scope, env.daemon)
     assert status == 1 and error == warning.replace(b': warning: ', b': error: '), error
     assert env.cxx(['-w', *promoted], scope, env.daemon) == (0, b'', b'')
-    for execution, kind in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
-        status, _, stderr = env.cxx(['--trace-engine=json', *promoted], scope, execution)
-        records = [json.loads(line) for line in stderr.splitlines()]
-        [origin] = [record for record in records if record.get('error_here')]
-        [final] = [record for record in records if 'exit_status' in record]
-        assert status == 1 and origin['kind'] == kind and origin['errors'] == final['diagnostics'] == error.decode(), records
-        if kind == 'Build':
-            assert origin['outcome'] == 'reused', origin
 
-    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 400),
-                command=['cxx', '--trace-engine=interactive', *promoted])
+    def check_trace_json(flags, report):
+        for execution, kind in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+            status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+            records = [json.loads(line) for line in stderr.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and origin['kind'] == kind and origin['errors'] == final['diagnostics'] == report.decode(), records
+            if kind == 'Build':
+                assert origin['outcome'] == 'reused', origin
+
+    def check_trace_pane(flags, predicate):
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 400),
+                    command=['cxx', '--trace-engine=interactive', *flags])
+        try:
+            assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(predicate, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
     def shows_index(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
@@ -1375,15 +1387,10 @@ def builtin_subscript_reports(env):
                 and any(help_text in row and '\x1b[1;32m' in row for row in pane)
                 and any('[expr.sub]' in line for line in plain_lines(pane)))
 
-    try:
-        assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
-        trace.send(b'x')
-        assert trace.read_until(shows_index, timeout=15), plain_lines(trace.last_frame())
-    finally:
-        trace.send(b'q')
-        status, cooked = trace.wait()
-        os.close(trace.fd)
-    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+    # Restore promotion after the explicit suppression check for the resident trace.
+    assert env.cxx(promoted, scope, env.daemon) == (1, b'', error)
+    check_trace_json(promoted, error)
+    check_trace_pane(promoted, shows_index)
 
     problems = (
         ('int empty(int* table) { return table[]; }', '[]', 'sema.subscript_arity', 'this supplies 0',
@@ -1411,6 +1418,19 @@ def builtin_subscript_reports(env):
         assert f'{number} | {line}\n    | {" " * column}^{"~" * (len(token) - 1)}'.encode() in report, report
         assert reason.encode() in report and f'help: {repair}'.encode() in report, report
     assert report.count(b'[expr.sub]') == len(problems), report
+    check_trace_json(spec, report)
+
+    # Keep the two kinds of hard error visible in the selected pane with both repairs.
+    error_unit = scope / 'index-kinds.cpp'
+    error_unit.write_text(''.join(line + '\n' for line, *_ in problems[:2]))
+
+    def shows_bad_indices(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return all(any(reason in row and '\x1b[1;31m' in row for row in pane)
+                   and any(repair in row and '\x1b[1;32m' in row for row in pane)
+                   for _, _, _, reason, repair in problems[:2])
+
+    check_trace_pane([*spec[:-1], error_unit.name], shows_bad_indices)
 
     pack = scope / 'index-pack.cpp'
     pack_source = problems[3][0] + '\n' + pack_call
@@ -1439,6 +1459,8 @@ def builtin_subscript_reports(env):
         {'directory': str(scope), 'file': path.name, 'arguments': ['c++', *flags]}
         for path, flags in ((unit, gcc), (broken, spec))
     ]))
+    # The editor reuses the resident command for this file, including its warning settings.
+    assert env.cxx(gcc, scope, env.daemon) == (0, b'', warning)
     editor = Editor(env, scope)
     try:
         def published_diagnostics(path, version, description):
