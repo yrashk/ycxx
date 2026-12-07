@@ -2644,6 +2644,7 @@ public:
   // Whether the `(` here begins a parameter-declaration-clause rather than an initializer
   // ([dcl.ambig.res]: what can be a declaration is one).
   bool params_ahead(u32 open = 0, bool statement = false) {
+    const sema::Sema::LookaheadPacks packs{*s_};
     // An explicit object parameter ([dcl.fct]/3): `this` before a decl-specifier, where an
     // expression's `this` is followed by an operator or a delimiter.
     if (kind(open + 1) == Tk::kw_this) {
@@ -4489,6 +4490,7 @@ public:
   // offset of the `(`. When the tokens allow both, `*trial` is set: only a tentative parse can
   // tell (`int(&)[3]` from `bool(&g)`, `bool(S)` from `bool(S{})`).
   bool function_type_argument_ahead(u32 open, bool* trial) {
+    const sema::Sema::LookaheadPacks packs{*s_};
     const u32 close = past_parentheses(open);
     switch (kind(close)) {
     case Tk::comma: case Tk::greater: case Tk::greatergreater: case Tk::ellipsis: case Tk::l_paren:
