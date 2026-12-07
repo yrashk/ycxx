@@ -1294,6 +1294,8 @@ def policy_runtime_budget_constraint(env):
 
 
 def explicit_template_argument(env):
+    from trace_tui import Tui, plain_lines
+
     scope = env.scope.resolve()
     header = scope / 'template-parameters.hpp'
     source = scope / 'explicit-template-argument.cpp'
@@ -1329,6 +1331,29 @@ def explicit_template_argument(env):
     assert status == 1 and b'\x1b[1;31m^~~~' in colored and b'\x1b[1;36mnote' in colored, colored
     assert b'\x1b[1;32mhelp\x1b[0m: ' + repair.encode() in colored, colored
     assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+
+    def visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        lines = [row.strip() for row in plain_lines(pane)]
+        source_row = f'2 | {call.rstrip()}'
+        caret_row = '| ' + ' ' * column + '^~~~'
+        return ('TuFront' in lines
+                and any(lines[i:i + 2] == [source_row, caret_row] and '\x1b[1;31m' in pane[i + 1]
+                        for i in range(len(lines) - 1))
+                and any("template 'cells' is declared here" in row and '\x1b[1;36m' in row for row in pane)
+                and any(repair in row and '\x1b[1;32m' in row for row in pane))
+
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(35, 400),
+                command=['cxx', '--trace-engine=interactive', *flags])
+    try:
+        assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(visible, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
     editor = Editor(env, scope)
     try:
