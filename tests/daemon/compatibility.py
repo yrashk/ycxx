@@ -3745,6 +3745,56 @@ concepts(7, 3L) + count_types(7, 3L) + count_values(7, 3L) + req(7, 3L)
                 subprocess.run([scope / 'fold-constraints'], cwd=scope, check=True, timeout=20)
 
 
+
+def return_type_fold_symbols(world, gxx):
+    scope = world.scope
+    declarations = '''\
+template<class T> struct Width { static constexpr unsigned size() { return sizeof(T); } };
+template<unsigned N> struct Total {};
+template<class... T> Total<(Width<T>::size() + ...)> members(Width<T>...) DEFINITION
+template<class... T> Total<(sizeof(T) + ... + 0)> sizes(Width<T>...) DEFINITION
+template<class... T> Total<(0 + ... + sizeof(T))> left_sizes(Width<T>...) DEFINITION
+'''
+    uses = '''\
+static void exercise() {
+  members(Width<char>{}, Width<long>{});
+  sizes(Width<char>{}, Width<long>{});
+  sizes();
+  left_sizes();
+}
+'''
+    (scope / 'return-fold-provider.cpp').write_text(
+        '#define DEFINITION { return {}; }\n' + declarations + uses + 'void use() { exercise(); }\n')
+    (scope / 'return-fold-caller.cpp').write_text(
+        '#define DEFINITION ;\n' + declarations + uses + 'int main() { exercise(); }\n')
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    for mode in MODES:
+        member = ('_Z7membersIJclEE5TotalIXfrplclsr5WidthIT_E4sizeEEEDpS3_' if mode == 'gcc'
+                  else '_Z7membersIJclEE5TotalIXfrplclsr5WidthIT_EE4sizeEEEDp5WidthIS1_E')
+        names = (member, '_Z5sizesIJclEE5TotalIXfRplstT_Li0EEEDp5WidthIS1_E',
+                 '_Z5sizesIJEE5TotalIXfRplstT_Li0EEEDp5WidthIS1_E',
+                 '_Z10left_sizesIJEE5TotalIXfLplLi0EstT_EEDp5WidthIS1_E')
+        for target in (LINUX, DARWIN):
+            command = [target, '-fcompat=' + mode, '-c', 'return-fold-provider.cpp', '-o', 'return-fold.o']
+            outputs = []
+            for env in (world.cold, world.daemon):
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, target, result)
+                outputs.append((scope / 'return-fold.o').read_bytes())
+            assert outputs[0] == outputs[1], (mode, target)
+            prefix = '_' if target == DARWIN else ''
+            symbols = outputs[0].split(b'\0')
+            for name in names:
+                assert (prefix + name).encode() in symbols, (mode, target, name)
+            if (target == LINUX and NATIVE_LINUX) or (target == DARWIN and sys.platform == 'darwin'):
+                peer = gxx if mode == 'gcc' else clang
+                if peer:
+                    args = ['-fabi-compat-version=0'] if mode == 'gcc' else []
+                    subprocess.run([peer, '-std=c++26', *args, 'return-fold-caller.cpp', 'return-fold.o',
+                                    '-o', 'return-fold'], cwd=scope, check=True, capture_output=True, timeout=40)
+                    subprocess.run([scope / 'return-fold'], cwd=scope, check=True, timeout=20)
+
+
 def fold_constraint_ordering(world):
     scope = world.scope
     (scope / 'fold-ordering.cpp').write_text('''\
@@ -6214,6 +6264,7 @@ def constraint_fold_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     requires_expression_symbols(world, gxx)
     fold_constraint_symbols(world, gxx)
+    return_type_fold_symbols(world, gxx)
     fold_constraint_ordering(world)
     fold_constraint_satisfaction(world)
     binary_fold_constraints(world)
@@ -6246,6 +6297,7 @@ def constraint_mode_tests(world, gxx):
     subscript_constraint_symbols(world, gxx)
     requires_expression_symbols(world, gxx)
     fold_constraint_symbols(world, gxx)
+    return_type_fold_symbols(world, gxx)
     fold_constraint_ordering(world)
     fold_constraint_satisfaction(world)
     binary_fold_constraints(world)
