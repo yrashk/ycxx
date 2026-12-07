@@ -2642,9 +2642,11 @@ class Gen {
     std::optional<ir::BlockId> done;
     std::optional<ValueId> loop_immediate, loop_final;
     std::optional<ast::OpenMpTaskloopControl> taskloop_control;
+    std::uint32_t taskloop_grainsize = 0;
     if (taskloop) {
       const auto controls = child(body, taskloop->control);
       taskloop_control = get<ast::OpenMpTaskloopControl>(controls);
+      taskloop_grainsize = taskloop->grainsize;
       if (taskloop_control->immediate.id != ast::NodeId::none)
         loop_immediate = full_expression([&] { return rvalue(child(controls, taskloop_control->immediate)); });
       if (taskloop_control->final.id != ast::NodeId::none)
@@ -2727,7 +2729,7 @@ class Gen {
       args[argument_count++] = loop_immediate.value_or(disabled);
     }
     const auto arguments = std::span(args).first(argument_count);
-    if (taskloop_control) openmp_submit_taskloop(*taskloop_control, taskloop->grainsize, *range, environment, task.submit, arguments);
+    if (taskloop_control) openmp_submit_taskloop(*taskloop_control, taskloop_grainsize, *range, environment, task.submit, arguments);
     else call_fn(task.submit, facts_.int_type(), arguments, ImplicitObject::none, true);
     pop_scope();
     if (done) {
