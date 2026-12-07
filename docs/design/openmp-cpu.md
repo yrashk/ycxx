@@ -717,6 +717,14 @@ The loop keeps a predeclared induction variable private until copy-out. Spec
 and GCC modes copy its post-loop value even when the body is never entered.
 Clang mode preserves the original value on an empty range.
 
+Standalone SIMD also accepts `private` and `lastprivate` for supported
+automatic scalars and one addition reduction on `int`, `float`, or `double`.
+Private objects use separate storage. The final completed iteration supplies
+`lastprivate` values, and the reduction combines its private accumulator with
+the incoming original. An explicitly private induction variable stays in
+private storage in spec and GCC modes. Clang mode publishes its final value
+when the body runs.
+
 Hosted `for simd` and `parallel for simd` run one lane per thread. They keep
 the underlying worksharing schedule, captures, addition reduction, and atomic
 operations. A standalone `for simd` can also distribute a rectangular

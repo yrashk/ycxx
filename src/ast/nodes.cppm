@@ -591,10 +591,18 @@ struct OpenMpUnroll {
 };
 
 struct OpenMpSimd {
+  static constexpr u32 no_induction = ~0u;
   Child loop;
   Child condition;
+  Child data;
   u32 induction;
   OpenMpLastprivateIndex index;
+};
+
+struct OpenMpSimdData {
+  SeqId<u32> private_locals;
+  SeqId<u32> lastprivate_locals;
+  u32 reduction;
 };
 
 struct OpenMpSingle {
@@ -1010,7 +1018,8 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskReductionBody, OpenMpTaskwait, OpenMpTaskgroup,
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
-                          OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd>;
+                          OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
+                          OpenMpSimdData>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

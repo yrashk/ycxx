@@ -3439,33 +3439,66 @@ class Gen {
         discard(child(a, simd.condition));
         return 0;
       });
-    if (simd.index == ast::OpenMpLastprivateIndex::none) {
+    const bool predeclared = simd.induction != ast::OpenMpSimd::no_induction;
+    if (!predeclared && simd.data.id == NodeId::none) {
       stmt(statement);
       return;
     }
-    // Keep aliases of a predeclared index bound to its original storage until copy-out.
-    const auto original = slots_[simd.induction];
-    if (!original) unsupported(a, "an OpenMP SIMD index without original storage");
     push_scope();
-    const auto index = openmp_scalar_slot(simd.induction, original->type);
+    std::optional<Place> original_index, index;
+    if (predeclared) {
+      // Keep aliases of a predeclared index bound to its original storage until copy-out.
+      original_index = slots_[simd.induction];
+      if (!original_index) unsupported(a, "an OpenMP SIMD index without original storage");
+      index = openmp_scalar_slot(simd.induction, original_index->type);
+    }
+    std::vector<std::pair<std::uint32_t, std::optional<Place>>> originals;
+    std::vector<std::uint32_t> lastprivate;
+    std::optional<Place> original_reduction, partial;
+    auto reduction = ast::OpenMpLoop::no_reduction;
+    if (simd.data.id != NodeId::none) {
+      const auto data = get<ast::OpenMpSimdData>(child(a, simd.data));
+      for (const auto local : in_.seqs.elements(data.private_locals)) originals.emplace_back(local, slots_[local]);
+      openmp_bind_private(data.private_locals);
+      lastprivate = in_.seqs.elements(data.lastprivate_locals);
+      reduction = data.reduction;
+      if (reduction != ast::OpenMpLoop::no_reduction) {
+        original_reduction = slots_[reduction];
+        if (!original_reduction) unsupported(a, "an OpenMP SIMD reduction without original storage");
+        partial = begin_object(original_reduction->type, ir::Init::zero);
+        start_lifetime(*partial);
+        slots_[reduction] = partial;
+      }
+    }
     std::optional<Place> entered;
-    if (simd.index == ast::OpenMpLastprivateIndex::nonempty) {
+    if (simd.index == ast::OpenMpLastprivateIndex::nonempty || !lastprivate.empty() || partial) {
       const auto type = facts_.bool_type();
       entered = begin_object(type, ir::Init::indeterminate);
       store(*entered, int_constant(type, 0));
       start_lifetime(*entered);
     }
     loop(statement, control.init, control.condition, control.increment, control.body, false, entered);
+    if (simd.index == ast::OpenMpLastprivateIndex::including_empty) store(*original_index, load(*index));
     if (entered) {
       const auto copy = new_block();
       const auto done = new_block();
       cond_br(load(*entered), edge(copy), edge(done));
       enter(copy);
-      store(*original, load(index));
+      if (simd.index == ast::OpenMpLastprivateIndex::nonempty) store(*original_index, load(*index));
+      for (const auto& [local, original] : originals) {
+        if (!std::ranges::binary_search(lastprivate, local)) continue;
+        if (!original) unsupported(a, "an OpenMP SIMD lastprivate item without original storage");
+        store(*original, load(*slots_[local]));
+      }
+      if (partial)
+        store(*original_reduction, arith(ast::BinaryOp::add, original_reduction->type,
+                                        load(*original_reduction), load(*partial)));
       br(done);
       enter(done);
-    } else store(*original, load(index));
-    slots_[simd.induction] = original;
+    }
+    for (const auto& [local, original] : originals) slots_[local] = original;
+    if (original_reduction) slots_[reduction] = original_reduction;
+    if (predeclared) slots_[simd.induction] = original_index;
     pop_scope();
   }
 

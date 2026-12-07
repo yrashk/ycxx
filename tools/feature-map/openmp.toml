@@ -96,8 +96,8 @@ id = "simd"
 name = "SIMD and declare simd"
 group = "execution"
 status = "partial"
-note = "One-lane standalone and worksharing SIMD loops with supported scheduling, data clauses, and ordering."
-issues = [2723, 2931, 2933, 3131, 3136]
+note = "One-lane SIMD loops with supported scheduling, scalar private and lastprivate, and addition reductions."
+issues = [2723, 2931, 2933, 2936, 3131, 3136]
 coverage_tests = [
     "own/openmp/simd.run.cpp",
     "own/openmp/simd-concurrent-safelen-clang.run.cpp",
@@ -106,6 +106,10 @@ coverage_tests = [
     "own/openmp/simd-empty-index-gcc.run.cpp",
     "own/openmp/simd-empty-index-spec.run.cpp",
     "own/openmp/worksharing-simd.run.cpp",
+    "own/openmp/simd-data.run.cpp",
+    "own/openmp/simd-data-private-index-clang.run.cpp",
+    "own/openmp/simd-data-private-index-gcc.run.cpp",
+    "own/openmp/simd-data-private-index-spec.run.cpp",
 ]
 
 [[feature]]
