@@ -3405,6 +3405,9 @@ assertions = [
     "assert diagnostic['range'] == token_range(*case.primary)",
     "assert diagnostic['codeDescription']['href'] == case.guide",
     "assert tui.read_until(shows_report, timeout=15)",
+    "assert lines[2].strip() == marker(column, length)",
+    "and colored_excerpt(line, column, length, '\\x1b[1;31m', anchor)",
+    "and any('help' in row and '\\x1b[1;32m' in row for row in pane)",
     "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
@@ -3427,6 +3430,9 @@ assertions = [
     "assert diagnostic['range'] == token_range(*case.primary)",
     "assert diagnostic['codeDescription']['href'] == case.guide",
     "assert tui.read_until(shows_report, timeout=15)",
+    "assert lines[2].strip() == marker(column, length)",
+    "and colored_excerpt(line, column, length, '\\x1b[1;31m', anchor)",
+    "and any('help' in row and '\\x1b[1;32m' in row for row in pane)",
     "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
@@ -3449,6 +3455,9 @@ assertions = [
     "assert diagnostic['range'] == token_range(*case.primary)",
     "assert diagnostic['codeDescription']['href'] == case.guide",
     "assert tui.read_until(shows_report, timeout=15)",
+    "assert lines[2].strip() == marker(column, length)",
+    "and colored_excerpt(line, column, length, '\\x1b[1;31m', anchor)",
+    "and any('help' in row and '\\x1b[1;32m' in row for row in pane)",
     "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
@@ -3471,6 +3480,9 @@ assertions = [
     "assert diagnostic['range'] == token_range(*case.primary)",
     "assert diagnostic['codeDescription']['href'] == case.guide",
     "assert tui.read_until(shows_report, timeout=15)",
+    "assert lines[2].strip() == marker(column, length)",
+    "and colored_excerpt(line, column, length, '\\x1b[1;31m', anchor)",
+    "and any('help' in row and '\\x1b[1;32m' in row for row in pane)",
     "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
@@ -3493,6 +3505,9 @@ assertions = [
     "assert diagnostic['range'] == token_range(*case.primary)",
     "assert diagnostic['codeDescription']['href'] == case.guide",
     "assert tui.read_until(shows_report, timeout=15)",
+    "assert lines[2].strip() == marker(column, length)",
+    "and colored_excerpt(line, column, length, '\\x1b[1;31m', anchor)",
+    "and any('help' in row and '\\x1b[1;32m' in row for row in pane)",
     "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
