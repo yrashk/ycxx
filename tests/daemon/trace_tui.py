@@ -440,6 +440,24 @@ def main(ycxx):
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the rejected invocation returns the error and restores the terminal')
 
+    t = Tui(ycxx, scope, env, size=(40, 240),
+            command=['cxx', '--trace-engine=interactive', '-dumpmachine', '-fcheck-policy'])
+    check(t.read_until(lambda out: b'DriverQuery' in out, timeout=15), 'the failed driver query opens the trace')
+    t.send(b'x')
+
+    def driver_query_is_visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        return ('DriverQuery' in [row.strip() for row in plain_lines(pane)]
+                and any('\x1b[1;31m' in row and "unsupported option '-fcheck-policy'" in row for row in pane)
+                and any('\x1b[1;32m' in row and "use '-fcheck-policies'" in row for row in pane))
+
+    check(t.read_until(driver_query_is_visible, timeout=15),
+          f'the selected driver query shows the error and help in color: {plain_lines(t.last_frame())}')
+    t.send(b'q')
+    status, cooked = t.wait()
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the rejected driver query returns the error and restores the terminal')
+
     link_target = '--target=x86_64-pc-linux-gnu'
     subprocess.run([ycxx, 'cxx', link_target, '-c', 'a.cpp', '-o', 'link-entry.o'], cwd=scope, env=env,
                    check=True, timeout=30)
