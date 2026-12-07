@@ -3,8 +3,8 @@
 // using-declaration ([namespace.udecl]).
 namespace source { template <class> struct Box {}; }
 namespace imported { using source::Box; }
-source::Box<>* a;    //! error: the template arguments do not match the parameters of 'Box'
-imported::Box<>* b;  //! error: the template arguments do not match the parameters of 'Box'
+source::Box<>* a;    //! error: template 'Box' requires an argument for parameter 1
+imported::Box<>* b;  //! error: template 'Box' requires an argument for parameter 1
 namespace source { template <class T = int> struct Box; }
 source::Box<>* c;
 imported::Box<>* d;
