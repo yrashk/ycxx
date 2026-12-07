@@ -601,7 +601,14 @@ Ex Parser::openmp_statement() {
     } else if (!combined && !nowait && word("nowait")) {
       nowait = true;
     } else if (!reduction_name && word("reduction")) {
-      clauses_ok = word("(") && word("+") && word(":") && next < directive.size() &&
+      clauses_ok = word("(");
+      if (clauses_ok && !combined && word("original")) {
+        const auto mode = s_->compatibility();
+        clauses_ok = mode != ast::Compatibility::gcc && word("(") &&
+                     (word("private") || word("shared") || (mode != ast::Compatibility::clang && word("default"))) &&
+                     word(")") && word(",");
+      }
+      clauses_ok = clauses_ok && word("+") && word(":") && next < directive.size() &&
                    directive[next].kind == Tk::identifier;
       if (clauses_ok) {
         reduction_name = directive[next++].spelling;
@@ -648,9 +655,16 @@ Ex Parser::openmp_statement() {
   if (reduction_name) {
     const auto expression = s_->name_expr(s_->ins().names.intern(*reduction_name), begin, begin + 1);
     const auto local = s_->as<ast::LocalRef>(expression);
-    if (!local || s_->local(local->local).entity != ast::EntityId::none ||
-        s_->types().canonical(s_->local(local->local).type) != int_type) {
+    if (!local) {
       if (expression.ok()) s_->diag(begin, Diag::openmp_reduction);
+      return for_statement();
+    }
+    const auto& original = s_->local(local->local);
+    const auto type = s_->types().canonical(original.type);
+    const bool reference = !combined && s_->types().is_reference(type);
+    const auto object = reference ? s_->types().canonical(s_->types().referee(type)) : type;
+    if (original.entity != ast::EntityId::none || object != int_type) {
+      s_->diag(begin, Diag::openmp_reduction);
       return for_statement();
     }
     if (std::ranges::binary_search(data->shared_locals, local->local)) {
@@ -661,7 +675,7 @@ Ex Parser::openmp_statement() {
       s_->diag(begin, Diag::openmp_private_reduction);
       return for_statement();
     }
-    if (!combined && s_->compatibility() == ast::Compatibility::gcc) {
+    if (!combined && !reference && s_->compatibility() == ast::Compatibility::gcc) {
       const auto* context = openmp_parallel_context_;
       if (!context || local->local >= context->first_local ||
           std::ranges::binary_search(context->private_locals, local->local)) {

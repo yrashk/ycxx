@@ -46,9 +46,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   [#2753](https://github.com/yrashk/ycxx/issues/2753) · [#2798](https://github.com/yrashk/ycxx/issues/2798)
 - The canonical combined loop can omit the reduction and schedule clauses. The default schedule
   partitions the range into contiguous chunks. [#2752](https://github.com/yrashk/ycxx/issues/2752)
-- Standalone `for` accepts a single `int` addition reduction with its implicit barrier. The
-  binding team combines partial results and updates the enclosing objects before continuing.
-  [#2803](https://github.com/yrashk/ycxx/issues/2803)
+- Standalone `for` accepts an addition reduction on `int` objects and references. It combines
+  partial results at the implicit barrier and updates the original objects according to sharing.
+  [#2803](https://github.com/yrashk/ycxx/issues/2803) · [#2808](https://github.com/yrashk/ycxx/issues/2808)
 - Standalone `parallel` also accepts expression, iteration and selection statements as its
   associated body. [#2755](https://github.com/yrashk/ycxx/issues/2755)
 - Outlined regions can call supported ordinary free functions whose declarations omit

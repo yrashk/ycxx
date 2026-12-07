@@ -4077,3 +4077,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   resolution independently within each participating thread. Use an interruptible short
   sleep and handle interruptions so scheduler delays do not invalidate the test.
   - Learned on #2806.
+
+- **A reduction on a reference updates its original referent without rebinding the reference.**
+  Use a shared reference with an unambiguous enclosing data attribute, and pass distinct
+  task-local objects by reference to the private-original control.
+  - Learned on #2808.
