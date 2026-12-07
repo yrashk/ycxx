@@ -35,6 +35,7 @@ struct options {
   bool export_all = false;
   bool export_dynamic = false;
   std::vector<std::string> undefined = {};
+  std::optional<std::size_t> direct_object_count = std::nullopt;
   bool operator==(const options&) const = default;
 };
 

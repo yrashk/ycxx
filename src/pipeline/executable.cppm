@@ -803,8 +803,15 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
       co_return out;
     }
   }
+  std::optional<link::wasm::options> wasm_opts_with_direct;
+  const link::wasm::options* wasm_opts_ptr = in.wasm_options ? &*in.wasm_options : nullptr;
+  if (in.archive_link && obj::is_wasm(in.archive_link->target)) {
+    wasm_opts_with_direct = in.wasm_options ? *in.wasm_options : link::wasm::options{};
+    wasm_opts_with_direct->direct_object_count = in.tus.size() + in.objects.size();
+    wasm_opts_ptr = &*wasm_opts_with_direct;
+  }
   auto image = link_executable(objects, in.identifier, in.dynamic ? &*in.dynamic : nullptr, in.darwin_dylibs,
-                               in.wasm_options ? &*in.wasm_options : nullptr);
+                               wasm_opts_ptr);
   if (!image) {
     for (const link::error& e : image.error()) out.errors.push_back(e.message);
     co_return out;

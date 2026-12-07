@@ -755,6 +755,60 @@ void test_init_funcs() {
       check(add_exp != nullptr && add_exp->index == 2,
             "auto-ctor opt-out (" + tag + ") exports unwrapped add_fn directly");
     }
+
+    // Archive-extracted member with init_func and zero live chunks must NOT trigger auto-ctor wrapping
+    // or pull constructor dependencies under --gc-sections (matching wasm-ld), while --no-gc-sections does.
+    {
+      ow::module m_direct;
+      m_direct.types.push_back({{}, {ow::val_type::i32()}});
+      m_direct.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {},
+                                  is_64 ? ow::limits::make_64(0) : ow::limits::make_32(0), {}, {}});
+      m_direct.functions = {0};
+      m_direct.code.push_back({{}, i32_const_expr(7)});
+      m_direct.linking.emplace();
+      m_direct.linking->symbols = {
+          {ow::symbol_kind::function, binding_global | exported, "ping", 0, 0, 0, 0, 0},
+      };
+      auto direct_obj = make_obj("direct_" + tag + ".o", is_64, std::move(m_direct));
+
+      ow::module m_ar;
+      m_ar.types.push_back({{}, {}});
+      m_ar.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {},
+                              is_64 ? ow::limits::make_64(0) : ow::limits::make_32(0), {}, {}});
+      m_ar.functions = {0};
+      m_ar.code.push_back({{}, {0x0B}});
+      m_ar.data.push_back({ow::data_mode::active_mem0, 0, is_64 ? i64_const_expr(0) : i32_const_expr(0), {1, 2, 3, 4}});
+      m_ar.linking.emplace();
+      m_ar.linking->segments = {{".rodata.marker", 2, 0}};
+      m_ar.linking->symbols = {
+          {ow::symbol_kind::function, binding_local, "ar_ctor", 0, 0, 0, 0, 0},
+          {ow::symbol_kind::data, binding_local | no_strip, "ar_marker", 0, 0, 0, 4, 0},
+      };
+      m_ar.linking->init_funcs = {{65535, 0}};
+      auto ar_obj = make_obj("libar.a(ar_" + tag + ".o)", is_64, std::move(m_ar));
+
+      lw::options gc_opts;
+      gc_opts.no_entry = true;
+      gc_opts.direct_object_count = 1;
+      auto gr = link_and_decode(std::array{direct_obj, ar_obj}, gc_opts);
+      check(gr.has_value(), "dead archive init_func (" + tag + ") links cleanly");
+      if (gr) {
+        check(gr->functions.size() == 1,
+              "dead archive init_func (" + tag + ") emits no __wasm_call_ctors or export wrapper under --gc-sections");
+        const auto* ping_exp = find_export(*gr, "ping");
+        check(ping_exp != nullptr && ping_exp->index == 0,
+              "dead archive init_func (" + tag + ") exports unwrapped ping directly");
+      }
+
+      lw::options nogc_opts = gc_opts;
+      nogc_opts.gc_sections = false;
+      auto ngr = link_and_decode(std::array{direct_obj, ar_obj}, nogc_opts);
+      check(ngr.has_value(), "archive init_func --no-gc-sections (" + tag + ") links cleanly");
+      if (ngr) {
+        check(ngr->functions.size() == 4,
+              "archive init_func --no-gc-sections (" + tag + ") emits ping, ar_ctor, __wasm_call_ctors, wrapper");
+      }
+    }
   }
 }
 
@@ -3028,6 +3082,7 @@ int run_cli_link(int argc, char** argv) {
 
   auto selected = lw::select_archive_members(operands, undef_seeds);
   if (!selected) { std::cerr << "select_archive_members failed: " << selected.error() << "\n"; return 1; }
+  opts.direct_object_count = owned_objs.size();
 
   auto linked = lw::link(*selected, opts);
   if (!linked) { std::cerr << "link failed: " << linked.error() << "\n"; return 1; }

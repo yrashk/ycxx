@@ -933,6 +933,10 @@ struct input_object {
   bool has_passive_data = false;
 
   // GC liveness per defined entity.
+  bool is_from_archive = false;
+  bool object_live = false;
+  bool retained_enqueued = false;
+  bool init_funcs_enqueued = false;
   std::vector<bool> func_live;
   std::vector<bool> seg_live;
   std::vector<bool> glob_live;
@@ -1192,6 +1196,8 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     input_object& in = inputs[oi];
     in.obj = &o;
     in.mod = &m;
+    in.is_from_archive = opts.direct_object_count && oi >= *opts.direct_object_count;
+    in.object_live = !in.is_from_archive;
     in.ic = count_imports(m);
     in.sl = ow::compute_section_layout(m);
     in.code_spans = ow::compute_code_layout(m);
@@ -1750,35 +1756,39 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
   bool need_tls_size = false;
   bool need_tls_align = false;
   bool call_ctors_live = false;
-  bool init_funcs_enqueued = false;
 
   auto mark_func = [&](std::uint32_t oi, std::uint32_t d) {
     if (!inputs[oi].comdat_discarded.func[d] && !inputs[oi].func_live[d]) {
       inputs[oi].func_live[d] = true;
+      inputs[oi].object_live = true;
       worklist.push_back({work_kind::func, oi, d});
     }
   };
   auto mark_seg = [&](std::uint32_t oi, std::uint32_t s) {
     if (!inputs[oi].comdat_discarded.data[s] && !inputs[oi].seg_live[s]) {
       inputs[oi].seg_live[s] = true;
+      inputs[oi].object_live = true;
       worklist.push_back({work_kind::seg, oi, s});
     }
   };
   auto mark_glob = [&](std::uint32_t oi, std::uint32_t g) {
     if (!inputs[oi].comdat_discarded.global[g] && !inputs[oi].glob_live[g]) {
       inputs[oi].glob_live[g] = true;
+      inputs[oi].object_live = true;
       worklist.push_back({work_kind::glob, oi, g});
     }
   };
   auto mark_tag = [&](std::uint32_t oi, std::uint32_t t) {
     if (!inputs[oi].comdat_discarded.tag[t] && !inputs[oi].tag_live[t]) {
       inputs[oi].tag_live[t] = true;
+      inputs[oi].object_live = true;
       worklist.push_back({work_kind::tag, oi, t});
     }
   };
   auto mark_tab = [&](std::uint32_t oi, std::uint32_t tb) {
     if (!inputs[oi].comdat_discarded.table[tb] && !inputs[oi].tab_live[tb]) {
       inputs[oi].tab_live[tb] = true;
+      inputs[oi].object_live = true;
       worklist.push_back({work_kind::tab, oi, tb});
     }
   };
@@ -1821,11 +1831,35 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
   };
 
   std::function<std::expected<void, std::string>(std::uint32_t)> mark_global;
-  auto enqueue_init_funcs = [&]() -> std::expected<void, std::string> {
-    if (init_funcs_enqueued) return {};
-    init_funcs_enqueued = true;
+  auto enqueue_retained_for_live = [&]() -> std::expected<void, std::string> {
     for (std::uint32_t oi = 0; oi < inputs.size(); ++oi) {
-      const input_object& in = inputs[oi];
+      input_object& in = inputs[oi];
+      if (!in.object_live || in.retained_enqueued) continue;
+      in.retained_enqueued = true;
+      const ow::module& m = *in.mod;
+      for (std::uint32_t si = 0; si < m.linking->symbols.size(); ++si) {
+        const auto& sym = m.linking->symbols[si];
+        if (in.sym_comdat_discarded[si]) continue;
+        if (!sym.is_undefined() && sym.is_no_strip()) {
+          if (in.sym_to_global[si] != none_idx) {
+            if (auto r = mark_global(in.sym_to_global[si]); !r) return r;
+          } else {
+            if (auto r = mark_local_sym(oi, si); !r) return r;
+          }
+        }
+      }
+      for (std::uint32_t s = 0; s < m.linking->segments.size(); ++s) {
+        if ((m.linking->segments[s].flags & ow::segment_flags::retain) != 0) mark_seg(oi, s);
+      }
+    }
+    return {};
+  };
+
+  auto enqueue_init_funcs = [&]() -> std::expected<void, std::string> {
+    for (std::uint32_t oi = 0; oi < inputs.size(); ++oi) {
+      input_object& in = inputs[oi];
+      if (!in.object_live || in.init_funcs_enqueued) continue;
+      in.init_funcs_enqueued = true;
       for (const auto& init : in.mod->linking->init_funcs) {
         if (init.symbol_index >= in.mod->linking->symbols.size())
           return obj_err(*in.obj, "WASM_INIT_FUNCS symbol index out of range");
@@ -2023,7 +2057,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     for (std::uint32_t si = 0; si < m.linking->symbols.size(); ++si) {
       const auto& sym = m.linking->symbols[si];
       if (in.sym_comdat_discarded[si]) continue;
-      if (!sym.is_undefined() && (sym.is_exported() || sym.is_no_strip())) {
+      if (!sym.is_undefined() && sym.is_exported()) {
         if (in.sym_to_global[si] != none_idx) {
           if (auto r = mark_global(in.sym_to_global[si]); !r) return std::unexpected(std::move(r.error()));
         } else {
@@ -2031,10 +2065,8 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         }
       }
     }
-    for (std::uint32_t s = 0; s < m.linking->segments.size(); ++s) {
-      if ((m.linking->segments[s].flags & ow::segment_flags::retain) != 0) mark_seg(oi, s);
-    }
     if (!opts.gc_sections) {
+      inputs[oi].object_live = true;
       for (std::uint32_t d = 0; d < m.functions.size(); ++d) mark_func(oi, d);
       for (std::uint32_t s = 0; s < m.data.size(); ++s) mark_seg(oi, s);
       for (std::uint32_t g = 0; g < m.globals.size(); ++g) mark_glob(oi, g);
@@ -2042,6 +2074,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
       for (std::uint32_t tb = 0; tb < m.tables.size(); ++tb) mark_tab(oi, tb);
     }
   }
+  if (auto r = enqueue_retained_for_live(); !r) return std::unexpected(std::move(r.error()));
   if (!opts.gc_sections) {
     for (std::uint32_t gid = 0; gid < global_syms.size(); ++gid) {
       if (global_syms[gid].state >= sym_state::defined_common) {
@@ -2051,56 +2084,64 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     if (auto r = enqueue_init_funcs(); !r) return std::unexpected(std::move(r.error()));
   }
 
-  // Run BFS worklist.
+  // Run BFS worklist (repeating until no newly live archive object adds retained chunks or WASM_INIT_FUNCS).
   auto drain_worklist = [&]() -> std::expected<void, std::string> {
-    while (work_head < worklist.size()) {
-      const work_item w = worklist[work_head++];
-      switch (w.kind) {
-        case work_kind::func: {
-          if (auto r = visit_relocs(w.oi, inputs[w.oi].code_relocs[w.idx]); !r)
-            return std::unexpected(std::move(r.error()));
-          if (inputs[w.oi].has_passive_data || inputs[w.oi].mod->data_count.has_value()) {
-            const input_object& in = inputs[w.oi];
-            auto scan = scan_or_rewrite_passive_data_refs(
-                in.mod->code[w.idx].expr, false,
-                [&](std::uint32_t data_idx) -> std::expected<std::uint32_t, std::string> {
-                  if (data_idx >= in.mod->data.size())
-                    return std::unexpected("memory.init/data.drop data segment index out of range");
-                  if (in.comdat_discarded.data[data_idx])
-                    return std::unexpected("live passive data instruction references discarded COMDAT segment");
-                  if (in.mod->data[data_idx].mode != ow::data_mode::passive)
-                    return std::unexpected("memory.init/data.drop targeting non-passive data segment is not supported");
-                  mark_seg(w.oi, data_idx);
-                  return data_idx;
-                });
-            if (!scan) return obj_err(*in.obj, scan.error());
+    while (true) {
+      while (work_head < worklist.size()) {
+        const work_item w = worklist[work_head++];
+        switch (w.kind) {
+          case work_kind::func: {
+            if (auto r = visit_relocs(w.oi, inputs[w.oi].code_relocs[w.idx]); !r)
+              return std::unexpected(std::move(r.error()));
+            if (inputs[w.oi].has_passive_data || inputs[w.oi].mod->data_count.has_value()) {
+              const input_object& in = inputs[w.oi];
+              auto scan = scan_or_rewrite_passive_data_refs(
+                  in.mod->code[w.idx].expr, false,
+                  [&](std::uint32_t data_idx) -> std::expected<std::uint32_t, std::string> {
+                    if (data_idx >= in.mod->data.size())
+                      return std::unexpected("memory.init/data.drop data segment index out of range");
+                    if (in.comdat_discarded.data[data_idx])
+                      return std::unexpected("live passive data instruction references discarded COMDAT segment");
+                    if (in.mod->data[data_idx].mode != ow::data_mode::passive)
+                      return std::unexpected("memory.init/data.drop targeting non-passive data segment is not supported");
+                    mark_seg(w.oi, data_idx);
+                    return data_idx;
+                  });
+              if (!scan) return obj_err(*in.obj, scan.error());
+            }
+            break;
           }
-          break;
+          case work_kind::seg:
+            if (auto r = visit_relocs(w.oi, inputs[w.oi].data_relocs[w.idx]); !r)
+              return std::unexpected(std::move(r.error()));
+            break;
+          case work_kind::glob:
+            if (auto r = visit_init_expr(w.oi, inputs[w.oi].mod->globals[w.idx].init_expr); !r)
+              return std::unexpected(std::move(r.error()));
+            break;
+          case work_kind::tab:
+            if (const auto& ie = inputs[w.oi].mod->tables[w.idx].init_expr) {
+              if (auto r = visit_init_expr(w.oi, *ie); !r) return std::unexpected(std::move(r.error()));
+            }
+            break;
+          case work_kind::tag: break;
         }
-        case work_kind::seg:
-          if (auto r = visit_relocs(w.oi, inputs[w.oi].data_relocs[w.idx]); !r)
-            return std::unexpected(std::move(r.error()));
-          break;
-        case work_kind::glob:
-          if (auto r = visit_init_expr(w.oi, inputs[w.oi].mod->globals[w.idx].init_expr); !r)
-            return std::unexpected(std::move(r.error()));
-          break;
-        case work_kind::tab:
-          if (const auto& ie = inputs[w.oi].mod->tables[w.idx].init_expr) {
-            if (auto r = visit_init_expr(w.oi, *ie); !r) return std::unexpected(std::move(r.error()));
-          }
-          break;
-        case work_kind::tag: break;
       }
+      const std::size_t before = worklist.size();
+      if (auto r = enqueue_retained_for_live(); !r) return std::unexpected(std::move(r.error()));
+      if (call_ctors_live) {
+        if (auto r = enqueue_init_funcs(); !r) return std::unexpected(std::move(r.error()));
+      }
+      if (worklist.size() == before) break;
     }
     return {};
   };
   if (auto r = drain_worklist(); !r) return std::unexpected(std::move(r.error()));
 
   // WebAssembly Tool Conventions command-export wrapper: when non-COMDAT-discarded WASM_INIT_FUNCS
-  // exist alongside exported functions and __wasm_call_ctors is not explicitly referenced or
-  // exported, synthesize __wasm_call_ctors, mark constructors and their dependencies live, and
-  // wrap each exported function entry so internal and indirect calls remain unwrapped.
+  // exist in live objects alongside exported functions and __wasm_call_ctors is not explicitly
+  // referenced or exported, synthesize __wasm_call_ctors, mark constructors and their dependencies
+  // live, and wrap each exported function entry so internal and indirect calls remain unwrapped.
   bool auto_wrap_ctor_exports = false;
   bool call_ctors_explicit = call_ctors_live;
   if (!call_ctors_explicit) {
@@ -2111,6 +2152,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
   if (!call_ctors_explicit) {
     bool has_live_init_funcs = false;
     for (const auto& in : inputs) {
+      if (!in.object_live) continue;
       for (const auto& init : in.mod->linking->init_funcs) {
         if (!in.sym_comdat_discarded[init.symbol_index]) {
           has_live_init_funcs = true;
@@ -3056,6 +3098,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     std::vector<ctor_entry> ctors;
     for (std::uint32_t oi = 0; oi < inputs.size(); ++oi) {
       const input_object& in = inputs[oi];
+      if (!in.object_live) continue;
       for (const auto& init : in.mod->linking->init_funcs) {
         if (in.sym_comdat_discarded[init.symbol_index]) continue;
         // Validate () -> () signature.
