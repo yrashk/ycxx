@@ -181,13 +181,14 @@ def required_daemon_failure_pane(ycxx):
     try:
         scope = world.scope.resolve()
         (scope / 'daemon.cpp').write_text('int value;\n')
-        runtime = scope / 'runtime-file'
+        runtime = scope / 'runtime-\nfile'
         runtime.write_text('this path is occupied\n')
         settings = dict(YCXX_RUNTIME_DIR=str(runtime), YCXX_DAEMON='on')
         invalid = dict(world.base, **settings)
-        flags = ['-ffreestanding', '-fsyntax-only', 'daemon.cpp']
+        flags = ['--target=x86_64-pc-linux-gnu', '-ffreestanding', '-fsyntax-only', 'daemon.cpp']
         required = ['--daemon=require', *flags]
-        cause = f'cannot use the required compilation daemon ({runtime} is not a directory)'
+        shown_runtime = str(runtime).replace('\n', r'\u{a}')
+        cause = f'cannot use the required compilation daemon ({shown_runtime} is not a directory)'
         note = 'requiring the daemon disables the local compiler fallback'
         help_text = 'fix the daemon setup or pass --no-daemon if local compilation is acceptable'
         expected = f'ycxx: error: {cause}\nnote: {note}\nhelp: {help_text}\n'.encode()

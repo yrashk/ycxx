@@ -15,6 +15,7 @@ import ycxx.build.plan;
 import ycxx.build.project;
 import ycxx.compile;
 import ycxx.daemon;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.memory;
 import ycxx.pipeline;
@@ -48,7 +49,8 @@ pipeline::Message launcher_problem(std::string text, std::string code, std::stri
 }
 
 pipeline::Message required_daemon_failure(std::string_view cause) {
-  auto problem = launcher_problem(std::format("cannot use the required compilation daemon ({})", cause),
+  auto problem = launcher_problem(std::format("cannot use the required compilation daemon ({})",
+                                              diagnostics::display_diagnostic_text(cause)),
       "driver.required_daemon", "fix the daemon setup or pass --no-daemon if local compilation is acceptable");
   problem.notes.push_back({"requiring the daemon disables the local compiler fallback"});
   return problem;
