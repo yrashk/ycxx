@@ -2823,17 +2823,29 @@ public:
         // exception specification is non-throwing.
         bool nonthrowing = sema::is_deallocation_name(name) && !s->has_noexcept;
         sema::ConstId noexcept_parameter = sema::ConstId::none;
+        // [temp.deduct.type]: retain a boolean parameter in a function type's exception
+        // specification. A partial specialization can deduce it, and a type alias substitutes it.
+        if (s->has_noexcept && !s->noexcept_tokens && !l.named && d.ok && s->noexcept_condition &&
+            (spells_type || (in_params_ && l.inner && !member_pointer_to_suffix(l)))) {
+          Ex operand = *s->noexcept_condition;
+          while (auto paren = s_->as<ast::Paren>(operand)) operand.id = paren->operand.id;
+          if (auto literal = s_->as<ast::Literal>(operand);
+              literal && s_->types().is(literal->info.type, Builtin::bool_) &&
+              s_->ins().values.is<ast::VDepParam>(literal->value) &&
+              s_->ins().values.get<ast::VDepParam>(literal->value).depth != sema::dependent_depth)
+            noexcept_parameter = literal->value;
+        }
         const bool keep_named_exception = named_exception == NamedExceptionSpec::defaulted_assignment && name == "operator=";
         // Bare `noexcept` does not need substitution when a class template's member is used.
         const bool bare_member_exception = (named_exception == NamedExceptionSpec::class_member ||
                                             named_exception == NamedExceptionSpec::deferred_class_member) &&
                                            l.named && !s->noexcept_condition;
-        if (s->has_noexcept && !s->noexcept_tokens &&
+        if (noexcept_parameter == sema::ConstId::none && s->has_noexcept && !s->noexcept_tokens &&
             (allocation || keep_named_exception || bare_member_exception || member_pointer_to_suffix(l) ||
              (spells_type && !l.inner) || (!s->noexcept_condition && !l.named) ||
              (d.ok && !s_->templated()))) {
           nonthrowing = noexcept_value(s->noexcept_condition, d.ok);
-        } else if (s->has_noexcept && !s->noexcept_tokens && !l.named && d.ok) {
+        } else if (noexcept_parameter == sema::ConstId::none && s->has_noexcept && !s->noexcept_tokens && !l.named && d.ok) {
           // In a templated context, the function type of a pointer, reference or other unnamed
           // declarator with a condition that is not value-dependent is decided here; a dependent
           // one, by the instantiation that replays this declarator ([temp.dep.constexpr]). A named
@@ -2841,17 +2853,6 @@ public:
           bool dependent = false;
           const bool value = noexcept_value(s->noexcept_condition, d.ok, &dependent);
           if (!dependent) nonthrowing = value;
-          if (dependent && in_params_ && l.inner && s->noexcept_condition) {
-            // [temp.deduct.type]: a boolean parameter in a function pointer's exception
-            // specification can be deduced from the argument's function type.
-            Ex operand = *s->noexcept_condition;
-            while (auto paren = s_->as<ast::Paren>(operand)) operand.id = paren->operand.id;
-            if (auto literal = s_->as<ast::Literal>(operand);
-                literal && s_->types().is(literal->info.type, Builtin::bool_) &&
-                s_->ins().values.is<ast::VDepParam>(literal->value) &&
-                s_->ins().values.get<ast::VDepParam>(literal->value).depth != sema::dependent_depth)
-              noexcept_parameter = literal->value;
-          }
         }
         const auto type_linkage = sema::function_type_linkage(linkage_, s_->compatibility());
         t = s_->types().function(t, ps, s->variadic, type_linkage, s->cv, s->ref, nonthrowing, noexcept_parameter);
