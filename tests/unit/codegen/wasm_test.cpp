@@ -2267,6 +2267,60 @@ void test_negative_errors() {
       }
     }
   }
+
+  // 13. [BUG-T5-A1] Caller sext_mask bits >= 32 emit i32.extend8_s (0xC0) / i32.extend16_s (0xC1)
+  //     for both direct call and indirect call_ind (wasm32 and wasm64).
+  for (const std::uint8_t pb : {std::uint8_t{4}, std::uint8_t{8}}) {
+    constexpr auto e_callee = eid(521);
+
+    l2::Builder b;
+    b.set_pointer_bytes(pb);
+    const l2::Type p0[] = {l2::Type::state, l2::Type::i8, l2::Type::i16, l2::Type::ptr};
+    const auto bb0 = b.begin_block(p0);
+    const auto st0 = b.param(bb0, 0);
+    const auto arg_c = b.param(bb0, 1);
+    const auto arg_s = b.param(bb0, 2);
+    const auto fp = b.param(bb0, 3);
+    const auto zero64 = b.value(l2::Op::const_, l2::Type::i64, {}, {0});
+
+    std::vector<ir::ValueId> call_ops;
+    call_ops.push_back(st0);
+    for (int i = 0; i < 32; ++i) call_ops.push_back(zero64);
+    call_ops.push_back(arg_c);  // L2 arg index 32
+    call_ops.push_back(arg_s);  // L2 arg index 33
+
+    constexpr std::uint64_t sext_mask = (std::uint64_t{1} << 32) | (std::uint64_t{1} << 33);
+    const l2::Type cres[] = {l2::Type::state, l2::Type::i32};
+    const std::uint64_t cimms[] = {static_cast<std::uint64_t>(e_callee), sext_mask, 0, 0};
+    const auto cn1 = b.emit(l2::Op::call, cres, call_ops, cimms);
+    const auto st1 = ir::ValueId(b.peek().node(cn1).res0);
+    const auto r1 = ir::ValueId(b.peek().node(cn1).res0 + 1);
+
+    std::vector<ir::ValueId> ind_ops;
+    ind_ops.push_back(st1);
+    ind_ops.push_back(fp);
+    for (int i = 0; i < 32; ++i) ind_ops.push_back(zero64);
+    ind_ops.push_back(arg_c);
+    ind_ops.push_back(arg_s);
+    const std::uint64_t ind_imms[] = {sext_mask, 0, 0};
+    const auto cn2 = b.emit(l2::Op::call_ind, cres, ind_ops, ind_imms);
+    const auto st2 = ir::ValueId(b.peek().node(cn2).res0);
+    const auto r2 = ir::ValueId(b.peek().node(cn2).res0 + 1);
+
+    const auto sum = b.value(l2::Op::add, l2::Type::i32, {r1, r2});
+    const ir::ValueId rops[] = {st2, sum};
+    b.emit(l2::Op::ret, {}, rops);
+    auto fn = b.finish({l2::Type::i32});
+    auto mc = wasm::compile_function(fn);
+    check(mc.has_value(), mc ? "ok" : mc.error());
+    if (mc) {
+      const auto ext8_count = std::ranges::count(mc->expr, std::uint8_t{0xC0});
+      const auto ext16_count = std::ranges::count(mc->expr, std::uint8_t{0xC1});
+      check(ext8_count == 2 && ext16_count == 2,
+            std::format("sext_mask bits 32/33 emit 2x i32.extend8_s and 2x i32.extend16_s (got {}, {})",
+                        ext8_count, ext16_count));
+    }
+  }
 }
 
 void emit_oracle_artifacts(const std::filesystem::path& out_dir) {

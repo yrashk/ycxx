@@ -883,6 +883,127 @@ void test_archive_extraction() {
     auto sel = lw::select_archive_members(ops);
     check(sel.has_value() && sel->size() == 1, "empty 8-byte GNU archive accepted cleanly");
   }
+
+  // Case 6 [BUG-T5-B1]: Earlier override archive wins for transitive dependencies pulled by a later
+  // archive (e.g. libc-printscan-long-double.a before libc.a), on both wasm32 and wasm64, and for
+  // both indexed archives and unindexed fallback archives.
+  for (bool is_64 : {false, true}) {
+    auto caller = make_caller_fn_obj("caller.o", "_start", "base_entry", 0, binding_global,
+                                     binding_global | undefined, is_64);
+    auto base_entry = make_caller_fn_obj("base_entry.o", "base_entry", "helper", 100, binding_global,
+                                         binding_global | undefined, is_64);
+    auto base_helper = make_simple_fn_obj("base_helper.o", "helper", 1, binding_global, is_64);
+    auto ov_helper = make_simple_fn_obj("ov_helper.o", "helper", 42, binding_global, is_64);
+
+    const std::string s_be = encode_member(base_entry);
+    const std::string s_bh = encode_member(base_helper);
+    const std::string s_oh = encode_member(ov_helper);
+
+    std::vector<ycxx::obj::archive::member_input> mems_ov = {{"ov_helper.o", s_oh}};
+    std::vector<ycxx::obj::archive::member_input> mems_base = {{"base_entry.o", s_be}, {"base_helper.o", s_bh}};
+    auto ar_ov_bytes = ycxx::obj::archive::write(mems_ov);
+    auto ar_base_bytes = ycxx::obj::archive::write(mems_base);
+    check(ar_ov_bytes.has_value() && ar_base_bytes.has_value(), "override/base archives build");
+    lw::archive_input ar_ov("liboverride.a", *ar_ov_bytes);
+    lw::archive_input ar_base("libbase.a", *ar_base_bytes);
+
+    std::vector<lw::static_operand> ops = {std::cref(caller), std::cref(ar_ov), std::cref(ar_base)};
+    auto sel = lw::select_archive_members(ops);
+    check(sel.has_value() && sel->size() == 3,
+          is_64 ? "wasm64 override archive extracts caller + base_entry + ov_helper"
+                : "wasm32 override archive extracts caller + base_entry + ov_helper");
+    if (sel) {
+      lw::options opts;
+      opts.exports = {"helper"};
+      auto linked = link_and_decode(*sel, opts);
+      check(linked.has_value(), "override archive selection links cleanly");
+      if (linked) {
+        const auto* h = find_export(*linked, "helper");
+        check(h != nullptr && linked->code[h->index].expr[1] == 42,
+              is_64 ? "wasm64 earlier override archive wins transitive helper (42, not 1)"
+                    : "wasm32 earlier override archive wins transitive helper (42, not 1)");
+      }
+    }
+
+    // Unindexed GNU archive (no `/` symbol table) still honours override archive precedence.
+    auto make_unindexed_ar = [](std::string_view member_name, std::string_view payload) {
+      std::string out = "!<arch>\n";
+      std::string hdr = std::format("{:<16}0           0     0     100644  {:<10}`\n",
+                                    std::string(member_name) + "/", payload.size());
+      out += hdr;
+      out += payload;
+      if (payload.size() % 2 != 0) out.push_back('\n');
+      return out;
+    };
+    lw::archive_input ar_ov_unidx("liboverride_unidx.a", make_unindexed_ar("ov_helper.o", s_oh));
+    std::vector<lw::static_operand> ops_u = {std::cref(caller), std::cref(ar_ov_unidx), std::cref(ar_base)};
+    auto sel_u = lw::select_archive_members(ops_u);
+    check(sel_u.has_value() && sel_u->size() == 3, "unindexed override archive extracts 3 members");
+    if (sel_u) {
+      lw::options opts;
+      opts.exports = {"helper"};
+      auto linked = link_and_decode(*sel_u, opts);
+      check(linked.has_value(), "unindexed override archive links cleanly");
+      if (linked) {
+        const auto* h = find_export(*linked, "helper");
+        check(h != nullptr && linked->code[h->index].expr[1] == 42,
+              "unindexed earlier override archive wins transitive helper (42, not 1)");
+      }
+    }
+  }
+
+  // Case 7 [BUG-T5-A3]: Chained CRT archive (_start -> __main_void -> __main_argc_argv -> main)
+  // extracts user archive defining __main_argc_argv ahead of CRT fallback, and diagnoses missing main.
+  {
+    auto crt_start = make_caller_fn_obj("crt_start.o", "_start", "__main_void", 0, binding_global,
+                                        binding_global | undefined, true);
+    auto crt_mv = make_caller_fn_obj("crt_mv.o", "__main_void", "__main_argc_argv", 0, binding_global,
+                                     binding_global | undefined, true);
+    auto crt_ma = make_caller_fn_obj("crt_ma.o", "__main_argc_argv", "main", 0, binding_global,
+                                     binding_global | undefined, true);
+    auto user_m2 = make_simple_fn_obj("user_m2.o", "__main_argc_argv", 42, binding_global, true);
+
+    const std::string s_cs = encode_member(crt_start);
+    const std::string s_mv = encode_member(crt_mv);
+    const std::string s_ma = encode_member(crt_ma);
+    const std::string s_um = encode_member(user_m2);
+
+    std::vector<ycxx::obj::archive::member_input> crt_mems = {
+        {"crt_start.o", s_cs}, {"crt_mv.o", s_mv}, {"crt_ma.o", s_ma}};
+    std::vector<ycxx::obj::archive::member_input> user_mems = {{"user_m2.o", s_um}};
+    auto ar_crt_b = ycxx::obj::archive::write(crt_mems);
+    auto ar_usr_b = ycxx::obj::archive::write(user_mems);
+    check(ar_crt_b.has_value() && ar_usr_b.has_value(), "chained CRT and user archives build");
+    lw::archive_input ar_crt("libcrt.a", *ar_crt_b);
+    lw::archive_input ar_usr("libmain.a", *ar_usr_b);
+
+    std::vector<std::string> undef = {"_start"};
+    std::vector<lw::static_operand> ops_ok = {std::cref(ar_usr), std::cref(ar_crt)};
+    auto sel_ok = lw::select_archive_members(ops_ok, undef);
+    check(sel_ok.has_value() && sel_ok->size() == 3,
+          "chained CRT extracts crt_start + crt_mv + user libmain.a(__main_argc_argv)");
+    if (sel_ok) {
+      lw::options opts;
+      opts.exports = {"__main_argc_argv"};
+      auto linked = link_and_decode(*sel_ok, opts);
+      check(linked.has_value(), "chained CRT + user archive links cleanly");
+      if (linked) {
+        const auto* ma = find_export(*linked, "__main_argc_argv");
+        check(ma != nullptr && linked->code[ma->index].expr[1] == 42,
+              "user archive __main_argc_argv (42) selected over CRT fallback");
+      }
+    }
+
+    auto helper_only = make_simple_fn_obj("helper.o", "helper_only", 1, binding_global, true);
+    std::vector<lw::static_operand> ops_miss = {std::cref(helper_only), std::cref(ar_crt)};
+    auto sel_miss = lw::select_archive_members(ops_miss, undef);
+    check(sel_miss.has_value(), "missing-main selection succeeds before link check");
+    if (sel_miss) {
+      auto linked_miss = lw::link(*sel_miss);
+      check(!linked_miss.has_value() && linked_miss.error().find("main") != std::string::npos,
+            "missing main produces undefined symbol diagnostic naming 'main'");
+    }
+  }
 }
 
 // ============================================================================

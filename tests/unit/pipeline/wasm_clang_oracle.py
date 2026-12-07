@@ -688,6 +688,131 @@ def main():
                         assert invoke(args.wasmtime, out_y, fn, fargs) == want
                         assert invoke(args.wasmtime, out_l, fn, fargs) == want
 
+            # Regression [BUG-T5-A1 & BUG-T5-A2]:
+            # 1) caller sext_mask at L2 index >= 32 (direct & indirect) against Clang 23 -O2
+            # 2) over-aligned vs naturally-aligned single-field structs (bidirectional ycxx <-> Clang 23)
+            # 3) unapplied __attribute__((packed)) aggregates rejected cleanly (matching x86-64 parity)
+            t5_hdr = tmp / "t5_abi.hpp"
+            t5_hdr.write_text(
+                "#include <stdarg.h>\n"
+                "struct Pair { int a; int b; };\n"
+                "struct S16 { short x; };\n"
+                "struct S4 { int x; };\n"
+                "struct S8 { long long x; };\n"
+                "struct SF { float x; };\n"
+                "struct SD { double x; };\n"
+                "struct SP { int* x; };\n"
+                "struct S128 { __int128 x; };\n"
+                "struct SLD { long double x; };\n"
+                "struct alignas(8) OverInt { int x; };\n"
+                "struct alignas(4) OverChar { signed char c; };\n"
+                "extern \"C\" {\n"
+                "int sext_many_c(__int128,__int128,__int128,__int128,__int128,__int128,__int128,__int128,\n"
+                "                __int128,__int128,__int128,__int128,__int128,__int128,__int128,__int128,signed char);\n"
+                "Pair sext_sret_c(__int128,__int128,__int128,__int128,__int128,__int128,__int128,__int128,\n"
+                "                 __int128,__int128,__int128,__int128,__int128,__int128,__int128,int,signed char,short);\n"
+                "S16 echo_s16(S16 v);\n"
+                "S4 echo_s4(S4 v);\n"
+                "S8 echo_s8(S8 v);\n"
+                "SF echo_sf(SF v);\n"
+                "SD echo_sd(SD v);\n"
+                "SP echo_sp(SP v);\n"
+                "int sum_s128(S128 v);\n"
+                "int sum_sld(SLD v);\n"
+                "OverInt echo_over(OverInt v);\n"
+                "OverChar echo_over_c(OverChar v);\n"
+                "int va_sing_sum(int n, ...);\n"
+                "}\n"
+            )
+            t5_callee = tmp / "t5_callee.cpp"
+            t5_callee.write_text(
+                '#include "t5_abi.hpp"\n'
+                'extern "C" int sext_many_c(__int128,__int128,__int128,__int128,__int128,__int128,__int128,__int128,\n'
+                '    __int128,__int128,__int128,__int128,__int128,__int128,__int128,__int128,signed char c) { return (int)c; }\n'
+                'extern "C" Pair sext_sret_c(__int128,__int128,__int128,__int128,__int128,__int128,__int128,__int128,\n'
+                '    __int128,__int128,__int128,__int128,__int128,__int128,__int128,int,signed char c,short s) { return Pair{(int)c,(int)s}; }\n'
+                'extern "C" S16 echo_s16(S16 v) { return S16{(short)(v.x + 1)}; }\n'
+                'extern "C" S4 echo_s4(S4 v) { return S4{v.x + 2}; }\n'
+                'extern "C" S8 echo_s8(S8 v) { return S8{v.x + 3}; }\n'
+                'extern "C" SF echo_sf(SF v) { return SF{v.x + 0.5f}; }\n'
+                'extern "C" SD echo_sd(SD v) { return SD{v.x + 0.25}; }\n'
+                'extern "C" SP echo_sp(SP v) { return v; }\n'
+                'extern "C" int sum_s128(S128 v) { return (int)(v.x >> 64) + (int)(v.x & 0xff); }\n'
+                'extern "C" int sum_sld(SLD v) {\n'
+                '  union { long double d; unsigned long long w[2]; } u{v.x};\n'
+                '  return (u.w[0] == 0ULL && u.w[1] == 0x4001d00000000000ULL) ? 725 : -1;\n'
+                '}\n'
+                'extern "C" OverInt echo_over(OverInt v) { return OverInt{v.x + 5}; }\n'
+                'extern "C" OverChar echo_over_c(OverChar v) { return OverChar{(signed char)(v.c - 1)}; }\n'
+                'extern "C" int va_sing_sum(int n, ...) {\n'
+                '  va_list ap; va_start(ap, n);\n'
+                '  int a = va_arg(ap, int);\n'
+                '  S8 s8 = va_arg(ap, S8);\n'
+                '  S128 s128 = va_arg(ap, S128);\n'
+                '  va_end(ap);\n'
+                '  return a + (int)s8.x + (int)s128.x;\n'
+                '}\n'
+            )
+            t5_caller = tmp / "t5_caller.cpp"
+            t5_caller.write_text(
+                '#include "t5_abi.hpp"\n'
+                'extern "C" __attribute__((export_name("test_t5_sext"))) int test_t5_sext() {\n'
+                '  int a = sext_many_c(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, (signed char)-7);\n'
+                '  Pair p1 = sext_sret_c(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 1, (signed char)-7, (short)-9);\n'
+                '  auto* volatile fp = &sext_sret_c;\n'
+                '  Pair p2 = fp(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 1, (signed char)-7, (short)-9);\n'
+                '  return (a == -7 && p1.a == -7 && p1.b == -9 && p2.a == -7 && p2.b == -9) ? 100 : -1;\n'
+                '}\n'
+                'extern "C" __attribute__((export_name("test_t5_sing"))) int test_t5_sing() {\n'
+                '  int local = 99;\n'
+                '  S16 r16 = echo_s16(S16{-9});\n'
+                '  S4 r4 = echo_s4(S4{10});\n'
+                '  S8 r8 = echo_s8(S8{100});\n'
+                '  SF rf = echo_sf(SF{2.0f});\n'
+                '  SD rd = echo_sd(SD{3.0});\n'
+                '  SP rp = echo_sp(SP{&local});\n'
+                '  int r128 = sum_s128(S128{((__int128)12 << 64) | 34});\n'
+                '  int rld = sum_sld(SLD{7.25L});\n'
+                '  OverInt ro = echo_over(OverInt{20});\n'
+                '  OverChar roc = echo_over_c(OverChar{-4});\n'
+                '  int rva = va_sing_sum(3, 5, S8{11}, S128{22});\n'
+                '  if (r16.x != -8 || r4.x != 12 || r8.x != 103 || rf.x != 2.5f || rd.x != 3.25) return -1;\n'
+                '  if (rp.x != &local || *rp.x != 99 || r128 != 46 || rld != 725 || ro.x != 25 || roc.c != -5 || rva != 38) return -2;\n'
+                '  return 200;\n'
+                '}\n'
+            )
+            y_t5_callee = tmp / f"y_t5_callee_{tag}.o"
+            y_t5_caller = tmp / f"y_t5_caller_{tag}.o"
+            c_t5_callee = tmp / f"c_t5_callee_{tag}.o"
+            c_t5_caller = tmp / f"c_t5_caller_{tag}.o"
+            compile_ycxx(args.ycxx, triple, t5_callee, y_t5_callee, inc)
+            compile_ycxx(args.ycxx, triple, t5_caller, y_t5_caller, inc)
+            compile_clang(args.clangxx, triple, t5_callee, c_t5_callee, inc + ("-O2",))
+            compile_clang(args.clangxx, triple, t5_caller, c_t5_caller, inc + ("-O2",))
+            for obj in (y_t5_callee, y_t5_caller, c_t5_callee, c_t5_caller):
+                validate_wasm(args.wasm_validate, obj, is_64)
+            t5_exports = ["test_t5_sext", "test_t5_sing"]
+            t5_checks = [("test_t5_sext", (), 100), ("test_t5_sing", (), 200)]
+            link_and_check(
+                args.ycxx, args.wasm_ld, args.wasm_validate, args.wasmtime,
+                triple, is_64, [y_t5_caller, c_t5_callee], t5_exports, tmp, f"{tag}_t5_y2c", t5_checks,
+            )
+            link_and_check(
+                args.ycxx, args.wasm_ld, args.wasm_validate, args.wasmtime,
+                triple, is_64, [c_t5_caller, y_t5_callee], t5_exports, tmp, f"{tag}_t5_c2y", t5_checks,
+            )
+
+            # Unapplied __attribute__((packed)) aggregates must be rejected cleanly (no silent ABI mismatch).
+            packed_bad = tmp / f"packed_bad_{tag}.cpp"
+            packed_bad.write_text('struct __attribute__((packed)) P4 { int x; };\nextern "C" P4 echo_p4(P4 v) { return v; }\n')
+            p_res = subprocess.run(
+                [args.ycxx, "cxx", "--no-daemon", f"--target={triple}", "-c", str(packed_bad), "-o", str(tmp / f"packed_bad_{tag}.o")],
+                capture_output=True, text=True,
+            )
+            assert p_res.returncode != 0 and p_res.returncode < 128 and "unsupported aggregate" in p_res.stderr, (
+                f"{tag} packed reject failed: rc={p_res.returncode} stderr={p_res.stderr}"
+            )
+
     print("unit.wasm_clang_abi_oracle: PASS")
 
 

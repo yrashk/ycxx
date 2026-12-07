@@ -1514,7 +1514,7 @@ ir::TypeLayout QueryLayout::type(QualType q) const {
           }
           if (array_ok) {
             const ir::TypeLayout m = type(leaf);
-            if (r->size == m.size && r->align == m.align) {
+            if (r->size == m.size && r->align <= m.align) {
               switch (m.kind) {
                 case boolean: l.wasm_singleton = l2::Type::i8; break;
                 case pointer: l.wasm_singleton = l2::Type::ptr; break;
@@ -3802,6 +3802,7 @@ std::optional<obj::wasm::func_type> wasm_function_signature(
         has_sret = true;
         break;
       case ir::TypeKind::record:
+        if (rl.layout_uncertain) return std::nullopt;
         if (rl.wasm_empty && rl.trivial_calls) {
           // Empty trivially-copyable record returns 0 values.
         } else if (!rl.wasm_empty && rl.trivial_calls && rl.wasm_singleton != l2::Type::state &&
@@ -3859,6 +3860,7 @@ std::optional<obj::wasm::func_type> wasm_function_signature(
       case ir::TypeKind::member_pointer: sig.params.push_back(ptr_vt); break;
       case ir::TypeKind::complex: sig.params.push_back(ptr_vt); break;
       case ir::TypeKind::record:
+        if (pl.layout_uncertain) return std::nullopt;
         if (pl.wasm_empty && pl.trivial_calls) {
           // Ignored empty aggregate parameter.
         } else if (!pl.wasm_empty && pl.trivial_calls && pl.wasm_singleton != l2::Type::state) {

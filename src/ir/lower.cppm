@@ -738,6 +738,8 @@ class Lowering {
         const TypeLayout object = layout(pc);
         if (object.unusable_class_alignment) return fail(alignment_error);
         if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
+        if (config_.wasm_abi && object.layout_uncertain)
+          return fail(result ? "unsupported aggregate result layout" : "unsupported aggregate parameter layout");
         if (!config_.sysv_amd64 && !config_.wasm_abi && object.contains_explicit_alignment)
           return fail("AAPCS64: explicitly aligned classes by value are not supported yet");
         if (omits_class_transport(object, result)) {  // the parameter or result still has an object in this frame
@@ -958,6 +960,7 @@ class Lowering {
           const TypeLayout object = layout(c);
           if (object.unusable_class_alignment) return fail(alignment_error);
           if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
+          if (object.layout_uncertain) return fail("unsupported aggregate parameter layout");
           if (omits_class_transport(object, false, false)) continue;
           if (object.kind == TypeKind::record && object.wasm_singleton != T::state) {
             const T st = object.wasm_singleton;
@@ -993,6 +996,8 @@ class Lowering {
         const TypeLayout object = layout(c);
         if (object.unusable_class_alignment) return fail(alignment_error);
         if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
+        if (config_.wasm_abi && object.layout_uncertain)
+          return fail(class_result ? "unsupported aggregate result layout" : "unsupported aggregate parameter layout");
         if (!config_.sysv_amd64 && !config_.wasm_abi && object.contains_explicit_alignment)
           return fail("AAPCS64: explicitly aligned classes by value are not supported yet");
         // L1 already has an object for the argument or result. Omit only its transport.
@@ -1042,7 +1047,7 @@ class Lowering {
         auto location = amd64_args.add(std::uint32_t(ops.size()), b_.peek().type(v));
         if (location.kind == Amd64ArgumentKind::integer && signed_arg)
           sext |= std::uint64_t{1} << location.index;
-      } else if (at < 32 && signed_arg) {
+      } else if (at < (config_.wasm_abi ? 64u : 32u) && signed_arg) {
         sext |= std::uint64_t{1} << at;
       }
       ops.push_back(v);
@@ -1673,6 +1678,7 @@ class Lowering {
             const TypeLayout object = layout(fetch_cxx);
             if (object.unusable_class_alignment) return fail(alignment_error);
             if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
+            if (object.layout_uncertain) return fail("unsupported aggregate parameter layout");
             if (omits_class_transport(object, false, false)) {
               out(n, 0, in(n, 0));
               out(n, 1, frame_object(object));

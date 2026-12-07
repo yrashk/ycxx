@@ -1103,8 +1103,9 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(
   bool progress = true;
   while (progress) {
     progress = false;
-    for (auto& pa : parsed_archives) {
+    for (std::size_t ai = 0; ai < parsed_archives.size(); ++ai) {
       if (outstanding.empty()) break;
+      auto& pa = parsed_archives[ai];
       std::priority_queue<candidate, std::vector<candidate>, std::greater<>> queue;
 
       auto enqueue_symbol = [&](std::string_view sym) {
@@ -1123,6 +1124,7 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(
 
       for (const std::string& sym : outstanding) enqueue_symbol(sym);
 
+      bool restart = false;
       while (!queue.empty()) {
         auto [member_idx, sym_name] = queue.top();
         queue.pop();
@@ -1147,8 +1149,15 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(
         pa.member_selected[member_idx] = true;
         progress = true;
         selected.push_back(std::move(member_obj));
+        if (ai > 0 && !added->empty()) {
+          // Offer newly undefined symbols to earlier archives first so override archives
+          // (e.g. libc-printscan-long-double.a before libc.a) win for transitive dependencies.
+          restart = true;
+          break;
+        }
         for (const std::string& newly : *added) enqueue_symbol(newly);
       }
+      if (restart) break;
     }
   }
 

@@ -478,6 +478,22 @@ def run_tier_b(
     p = run_cmd([wasmtime, out_exp32], env=env, check=False)
     assert p.returncode == 7, (p.returncode, p.stdout, p.stderr)
 
+    # 12. [BUG-T5-B1] Earlier libc-printscan-long-double.a overrides libc.a transitive vfprintf
+    # so std::snprintf("%.4Lf", ...) formats binary128 long double without trapping.
+    s_ld32 = tmp / "b_ld_printf.cpp"
+    s_ld32.write_text(
+        '#include <cstdio>\n'
+        'int main() {\n'
+        '  char buf[64];\n'
+        '  std::snprintf(buf, sizeof(buf), "%.4Lf", 3.14159L);\n'
+        '  std::printf("PRINTF_LF=[%s]\\n", buf);\n'
+        '  return 0;\n'
+        '}\n'
+    )
+    out_ld32, _ = build_w32([s_ld32], "b_ld_printf.wasm")
+    p_ld32 = run_cmd([wasmtime, out_ld32], env=env)
+    assert p_ld32.stdout == "PRINTF_LF=[3.1416]\n", p_ld32.stdout
+
     print("  Tier B (hosted wasm32-wasip1): PASS")
 
 
@@ -699,6 +715,37 @@ def run_tier_c(
     validate_wasm(wasm_validate, out_override, is_64=True)
     p_ov = run_cmd([wasmtime, out_override], env=env, check=False)
     assert p_ov.returncode == 41, (p_ov.returncode, p_ov.stdout, p_ov.stderr)
+
+    # 10. [BUG-T5-A3] Hosted wasm64-wasip1 extracts int main() and int main(int, char**) from static
+    # archives (alone and with helper.o), and diagnoses missing main() instead of silently exiting 0.
+    s_ar_m0 = tmp / "c_ar_m0.cpp"
+    s_ar_m0.write_text('#include <cstdio>\nint main() { std::puts("from-ar-m0"); return 42; }\n')
+    s_ar_m2 = tmp / "c_ar_m2.cpp"
+    s_ar_m2.write_text(
+        '#include <cstdio>\n'
+        'int ar_helper();\n'
+        'int main(int argc, char** argv) { (void)argv; std::printf("from-ar-m2 argc=%d h=%d\\n", argc, ar_helper()); return 42; }\n'
+    )
+    s_ar_h = tmp / "c_ar_h.cpp"
+    s_ar_h.write_text('int ar_helper() { return 9; }\n')
+    o_m0, o_m2, o_h = tmp / "c_ar_m0.o", tmp / "c_ar_m2.o", tmp / "c_ar_h.o"
+    for src, dst in ((s_ar_m0, o_m0), (s_ar_m2, o_m2), (s_ar_h, o_h)):
+        run_cmd([ycxx, "cxx", "--no-daemon", "--target=wasm64-wasip1",
+                 "-fno-exceptions", *extra_hdr_flags, "-c", src, "-o", dst], env=env)
+    a_m0, a_m2 = tmp / "libc_ar_m0.a", tmp / "libc_ar_m2.a"
+    run_cmd([ycxx, "archive", "-o", a_m0, o_m0], env=env)
+    run_cmd([ycxx, "archive", "-o", a_m2, o_m2], env=env)
+
+    out_am0, _ = build_w64([a_m0], "c_ar_m0.wasm")
+    p_am0 = run_cmd([wasmtime, out_am0], env=env, check=False)
+    assert p_am0.returncode == 42 and p_am0.stdout == "from-ar-m0\n", (p_am0.returncode, p_am0.stdout, p_am0.stderr)
+
+    out_am2, _ = build_w64([o_h, a_m2], "c_ar_m2.wasm")
+    p_am2 = run_cmd([wasmtime, "--argv0", "p64", out_am2, "x", "y"], env=env, check=False)
+    assert p_am2.returncode == 42 and p_am2.stdout == "from-ar-m2 argc=3 h=9\n", (p_am2.returncode, p_am2.stdout, p_am2.stderr)
+
+    out_nomain, p_nomain = build_w64([o_h], "c_nomain.wasm", check=False)
+    assert p_nomain.returncode != 0 and "main" in p_nomain.stderr and not out_nomain.exists(), p_nomain.stderr
 
     print("  Tier C (hosted wasm64-wasip1): PASS")
 
