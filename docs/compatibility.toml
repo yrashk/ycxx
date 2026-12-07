@@ -3545,6 +3545,19 @@ probe = 'template <class C> int get(C c) { return int(c); } extern template stat
 evidence = ["tests/own/explicit-instantiation/storage-class.reject.cpp"]
 
 [[divergence]]
+id = "numeric-literal-operator-conflict"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[lex.ext]/3, /4, #3227"
+spec = "When no cooked form matches, diagnose a lookup result that contains both a raw literal operator and a numeric literal operator template."
+gcc = "Use the draft rule in every compatibility mode."
+gcc_observed = "GCC 16.2 accepts the tested integer and floating calls when lookup finds the two forms in separate namespaces."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.6 diagnoses both calls against the conflicting lookup result."
+limits = "This rule covers call selection. Calling a numeric literal operator template when it is the only match is tracked in #289."
+evidence = ["tests/own/cooked-literals/numeric-overloads.reject.cpp", "tests/own/cooked-literals/numeric.run.cpp"]
+
+[[divergence]]
 id = "float16-type-name"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

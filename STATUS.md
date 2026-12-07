@@ -3470,20 +3470,21 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   implicit object, including in a lambda that captures `this`. [#219](https://github.com/yrashk/ycxx/issues/219)
 - Tests: `tests/own/operators` and `tests/own/headers`.
 
-## Cooked user-defined literals (#289, #2202)
+## User-defined literals (#289, #2202, #3227)
 
 - A literal operator name has its own lookup spelling derived from the suffix identifier
   ([over.literal]). Compact and deprecated separated spellings name the same function.
-- An integer user-defined literal uses ordinary unqualified lookup at its point of use. When
-  the visible set contains an operator with an `unsigned long long` parameter, the existing
-  integer conversion rules build the argument and ordinary overload resolution builds the
-  call ([lex.ext], [lex.icon]). The call can run or be evaluated as a constant expression.
+- A numeric user-defined literal uses ordinary unqualified lookup at its point of use.
+  A matching `unsigned long long` or `long double` operator takes the cooked argument.
+  The raw `const char*` form receives the original numeric spelling up to the suffix,
+  including digit separators and exponent signs. The call can run or be evaluated as a
+  constant expression ([lex.ext], #3227).
 - A cooked string literal uses ordinary unqualified lookup at the literal and supplies its
   decoded array and the target's `size_t` code-unit count. The count excludes the final null
   terminator and includes embedded nulls. The operator can return a record in constant
   evaluation, including as an element's initializer in a namespace-scope array (#2202).
 - The Itanium mangler emits the `li` operator code followed by the suffix's source-name.
-  Tests in `tests/own/cooked-literals` cover lookup, integer forms, rejection, and a peer object.
+  Tests in `tests/own/cooked-literals` cover lookup, numeric and string forms, rejection, and a peer object.
 - #289 tracks the remaining literal call forms, including string literal operator template selection.
 
 ## Object model, step 1: classes by value (#116, 2026-11-18)

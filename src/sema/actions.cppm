@@ -6778,7 +6778,7 @@ public:
   // [lex.icon]: the first type in the literal's list that can represent its value.
   Ex integer_literal(const lex::Literal& lit, u32 begin, u32 end);
 
-  enum class LiteralOperatorForm { invalid, integer, raw, other };
+  enum class LiteralOperatorForm { invalid, integer, floating, raw, other };
 
   // [over.literal]: check the adjusted parameter types, including types named by aliases.
   LiteralOperatorForm literal_operator_form(QualType t) {
@@ -6794,7 +6794,8 @@ public:
     };
     if (f.params.size() == 1) {
       if (types().is(first, unsigned_long_long)) return integer;
-      if (types().is(first, long_double) || character(first)) return other;
+      if (types().is(first, long_double)) return floating;
+      if (character(first)) return other;
     }
     if (!types().is_pointer(first)) return invalid;
     QualType elem = types().pointee(first);
@@ -6807,8 +6808,8 @@ public:
     return head.size() == 1 && head[0].kind == ast::TemplateArgKind::value && head[0].pack && types().is(head[0].type, Builtin::char_);
   }
 
-  // [lex.ext]: ordinary lookup selects the integer call form before the value is checked as nULL.
-  Ex integer_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end);
+  // [lex.ext]: ordinary lookup selects the numeric call form before evaluating its argument.
+  Ex numeric_user_literal(NameId name, const lex::Literal& lit, lex::Tk number, u32 begin, u32 end);
   Ex string_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end);
 
   // [lex.fcon]: choose the target's representation of `double`, `float` or `long double`.

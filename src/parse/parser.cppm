@@ -6693,15 +6693,17 @@ public:
   Ex primary_expression(bool before_lambda_front_attributes = false) {
     u32 begin = pos();
     switch (kind()) {
-    case Tk::int_lit: {
+    case Tk::int_lit:
+    case Tk::float_lit: {
+      const Tk number = kind();
       const lex::Literal& l = literal();
       bump();
       if (l.bad) return {NodeId::none, begin, pos()};
       if (l.ud_suffix != lex::no_name) {
         auto n = s_->ins().names.intern(lex::literal_operator_name(r_->names[l.ud_suffix]));
-        return immediate(s_->integer_user_literal(n, l, begin, pos()));
+        return immediate(s_->numeric_user_literal(n, l, number, begin, pos()));
       }
-      return s_->integer_literal(l, begin, pos());
+      return number == Tk::int_lit ? s_->integer_literal(l, begin, pos()) : s_->float_literal(l, begin, pos());
     }
     case Tk::char_lit: {
       const lex::Literal& l = literal();
@@ -7016,16 +7018,6 @@ public:
         record_written_operator(r, cast, {written_type(*t), written_atom(e)});
       if (cast == Tk::kw_static_cast) record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_static_cast);
       return {r.id, begin, pos(), r.info};
-    }
-    case Tk::float_lit: {
-      const lex::Literal& l = literal();
-      bump();
-      if (l.ud_suffix != lex::no_name) {
-        s_->diag(begin, Diag::not_supported, Tk::float_lit);
-        return {NodeId::none, begin, pos()};
-      }
-      if (l.bad) return {NodeId::none, begin, pos()};
-      return s_->float_literal(l, begin, pos());
     }
     case Tk::l_square:
       // [dcl.attr.grammar]/7: `[[` begins an attribute-specifier only, never a lambda.
