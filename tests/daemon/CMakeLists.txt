@@ -35,6 +35,8 @@ add_test(NAME daemon.pic
           "${YCXXC_LIBYCXX_SOURCE_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_LINKER}")
 add_test(NAME daemon.lsp COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/lsp.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.deduction_guide_diagnostics
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc> deduction-guides)
 add_test(NAME daemon.link_input_diagnostics
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.undefined_symbol_diagnostics

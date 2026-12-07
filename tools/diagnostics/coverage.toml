@@ -28,6 +28,9 @@ reviewed = [
     "src/link/elf.cppm:896:9 link-error-helper",
     "src/link/elf.cppm:899:22 link-error-helper",
     "src/link/link.cppm:639:12 link-error-helper",
+    "src/sema/actions_calls.cpp:1447:64 catalog-use",
+    "src/sema/actions_calls.cpp:1453:14 catalog-use",
+    "src/sema/diag.cppm:109:3 Diag-error",
 ]
 
 [[route]]
@@ -3357,3 +3360,62 @@ inapplicable = { lsp = "The hosted ELF linker runs after source checking." }
 name = "link.hosted.unresolved_shared_library_symbol"
 anchors = ["src/link/elf_hosted.cpp:862:7 link-error-helper"]
 inapplicable = { lsp = "Checking shared-library imports requires the hosted ELF link inputs." }
+
+[[route]]
+name = "sema.ctad.no_viable_guide"
+anchors = ["src/sema/actions_calls.cpp:1447:64 catalog-use", "src/sema/diag.cppm:108:3 Diag-error"]
+
+[[route.verification]]
+commit = "1e8c51a02c022b7516acdca08f3941e1c5662fc7"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            deduction_guide_reports(env)''',
+    '''conflict = "Pair conflicting(1, 'x');"''',
+    '''assert cause.encode() in report and clause.encode() in report, report''',
+    '''assert marker.encode() in report, report''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_guide, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert error['code'] == 'ctad.no_viable_guide' and error['codeDescription']['href'].endswith('over.match.class.deduct'), error''',
+    '''        check_guide(2, 1)''',
+    '''    assert b'v.ready()' in detail and b"constraint 'Ready<Missing>'" in detail, detail''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.ctad.missing_template_head_fallback"
+anchors = ["src/sema/actions_calls.cpp:1350:14 catalog-use", "src/sema/diag.cppm:108:3 Diag-error"]
+
+[[route]]
+name = "sema.ctad.explicit_guide_selected"
+anchors = ["src/sema/actions_calls.cpp:1453:14 catalog-use", "src/sema/diag.cppm:109:3 Diag-error"]
+
+[[route.verification]]
+commit = "1e8c51a02c022b7516acdca08f3941e1c5662fc7"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            deduction_guide_reports(env)''',
+    '''    selection = prefix + 'Direct copy = {1};\nChoice ambiguous(1, 2);''',
+    '''assert status == 1 and b'this explicit deduction guide was selected' in selected, selected''',
+    '''assert explicit['codeDescription']['href'].endswith('over.match.list'), explicit''',
+    '''assert explicit['relatedInformation'][0]['location']['uri'] == header.as_uri(), explicit''',
+    '''assert status == 1 and origin['outcome'] == 'reused' and origin['errors'] == selected.decode(), origin''',
+    '''assert trace.read_until(lambda out: shows_selection(out, 'this explicit deduction guide was selected'), timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.ctad.ambiguous_guide_selection"
+anchors = ["src/sema/actions.cppm:5764:14 catalog-use"]
+
+[[route.verification]]
+commit = "1e8c51a02c022b7516acdca08f3941e1c5662fc7"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            deduction_guide_reports(env)''',
+    '''assert selected.count(b'note: viable candidate') == 2 and b'better than every other candidate' in selected, selected''',
+    '''assert (explicit['code'], ambiguous['code']) == ('ctad.explicit_guide', 'ctad.ambiguous_guide'), published''',
+    '''assert len(ambiguous['relatedInformation']) == 2, ambiguous''',
+    '''assert status == 1 and origin['outcome'] == 'reused' and origin['errors'] == selected.decode(), origin''',
+    '''assert trace.read_until(lambda out: shows_selection(out, 'better than every other candidate'), timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]

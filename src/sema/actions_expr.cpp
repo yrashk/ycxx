@@ -1950,7 +1950,7 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
         if (std::ranges::any_of(reported, [](const auto& d) { return d.id == diag_id(Diag::not_constant); }))
           return Ex{NodeId::none, begin, end};  // an immediate operand conversion failed ([expr.const])
         member_only_failure = std::ranges::any_of(reported, [](const auto& d) {
-          return d.id == diag_id(Diag::deleted_function) || d.id == diag_id(Diag::ambiguous_call) ||
+          return d.id == diag_id(Diag::deleted_function) || is_overload_ambiguity(d.id) ||
                  d.id == diag_id(Diag::private_member) || d.id == diag_id(Diag::protected_member) ||
                  d.id == diag_id(Diag::ambiguous_member) || d.id == diag_id(Diag::inaccessible_base) ||
                  d.id == diag_id(Diag::ambiguous_base);
@@ -2161,7 +2161,7 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
     bool competing = r.ok();
     for (std::size_t i = n; !competing && i < diags_->size(); ++i)
       competing = (*diags_)[i].id == diag_id(Diag::deleted_function) ||
-                  (*diags_)[i].id == diag_id(Diag::ambiguous_call) || (*diags_)[i].id == diag_id(Diag::not_constant);
+                  is_overload_ambiguity((*diags_)[i].id) || (*diags_)[i].id == diag_id(Diag::not_constant);
     truncate_diags(n);
     if (!competing) return ref_qualified_member;
     diag(op_at, Diag::ref_qualified_operator_candidates);
@@ -2173,7 +2173,7 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
     // immediate invocation that is not constant ([expr.const]); only when no candidate is
     // viable does the built-in operator apply.
     for (std::size_t i = n; i < diags_->size(); ++i)
-      if ((*diags_)[i].id == diag_id(Diag::deleted_function) || (*diags_)[i].id == diag_id(Diag::ambiguous_call) ||
+      if ((*diags_)[i].id == diag_id(Diag::deleted_function) || is_overload_ambiguity((*diags_)[i].id) ||
           (*diags_)[i].id == diag_id(Diag::not_constant))
         return Ex{NodeId::none, begin, end};
     truncate_diags(n);

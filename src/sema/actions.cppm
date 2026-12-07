@@ -172,6 +172,7 @@ struct DeductionGuide {
   // BOOTSTRAP: std::vector<bool>: GCC 16.2 may fail to read an exported struct holding one from a
   // module (#1705); a precaution here, not a confirmed failure. Intended: `std::vector<bool> defaulted;`
   std::vector<std::uint8_t> defaulted;
+  std::optional<engine::DiagnosticRange> source = std::nullopt;
 };
 
 class Questions {
@@ -1868,7 +1869,7 @@ public:
   // non-modifiable or incompatible operand, or no member function for the object's cv-qualifiers. A type trait asking for that initialization
   // is false ([meta.rel], [meta.unary.prop]).
   static bool immediate_initialization_failure(engine::DiagId id) {
-    for (Diag d : {Diag::no_viable_constructor, Diag::no_viable_function, Diag::ambiguous_call,
+    for (Diag d : {Diag::no_viable_constructor, Diag::no_viable_function, Diag::ambiguous_call, Diag::class_deduction_ambiguous,
                    Diag::ambiguous_constructor, Diag::deleted_constructor, Diag::deleted_function,
                    Diag::private_member, Diag::protected_member, Diag::inaccessible_base, Diag::abstract_object,
                    Diag::no_conversion, Diag::bind_to_lvalue, Diag::bind_to_rvalue, Diag::bind_drops_qualifiers,
@@ -5664,6 +5665,8 @@ public:
     GuideKind guide = GuideKind::none;
     // A constructor a base declares, inherited ([namespace.udecl]/3), for [over.match.best.general]/2.7.
     bool inherited = false;
+    EntityId guide_entity = EntityId::none;
+    std::optional<engine::DiagnosticRange> guide_source = std::nullopt;
     // How many arguments a call must give ([over.match.viable]/2.3).
     std::size_t required(std::size_t params) const {
       std::size_t k = params;
@@ -5901,6 +5904,7 @@ public:
       Diag reason;
       std::vector<engine::DiagArg> args;
       ConstId constraint;
+      std::optional<engine::DiagnosticRange> source;
     };
     std::vector<Entry> entries;
     u32 omitted = 0;
@@ -5911,17 +5915,22 @@ public:
   template <class... A>
   void rejected(CandidateRejections* report, EntityId entity, Diag reason, ConstId constraint, const A&... args) {
     if (!report || entity == EntityId::none) return;
-    if (report->entries.size() < CandidateRejections::limit)
-      report->entries.push_back({entity, reason, {arg(args)...}, constraint});
+    record_rejection(*report, {entity, reason, {arg(args)...}, constraint, {}});
+  }
+
+  static void record_rejection(CandidateRejections& report, CandidateRejections::Entry entry) {
+    if (report.entries.size() < CandidateRejections::limit)
+      report.entries.push_back(std::move(entry));
     else
-      ++report->omitted;
+      ++report.omitted;
   }
 
   void add_candidate_notes(engine::Diagnostic& diagnostic, const CandidateRejections& report) {
     bool requirement = false;
     for (const auto& candidate : report.entries) {
-      const auto location = q_->diagnostic_declaration(candidate.entity);
-      const auto range = location ? std::optional(engine::DiagnosticRange{*location, 1}) : std::nullopt;
+      auto range = candidate.source;
+      if (!range && candidate.entity != EntityId::none)
+        if (const auto loc = q_->diagnostic_declaration(candidate.entity)) range = engine::DiagnosticRange{*loc, 1};
       diagnostic.notes.push_back({range, diag_id(candidate.reason), candidate.args});
       if (candidate.constraint != ConstId::none) {
         const auto failure = q_->constraint_failure(candidate.constraint);
@@ -6000,18 +6009,25 @@ public:
       const bool pack = template_list && !fr.params.empty() && types().kind(fr.params.back()) == TypeKind::pack_expansion;
       const std::size_t fixed = fr.params.size() - (pack ? 1 : 0);
       const EntityId declared = cands[i].pattern ? cands[i].pattern->entity : cands[i].entity;
-      const NameId candidate = rejections && declared != EntityId::none ? w_->entities.rec(declared).name : NameId{};
+      const NameId candidate = cands[i].guide != GuideKind::none ? name
+          : rejections && declared != EntityId::none ? w_->entities.rec(declared).name : NameId{};
+      const auto record = [&](Diag reason, const auto&... details) {
+        if (!rejections) return;
+        if (cands[i].guide == GuideKind::none)
+          rejected(rejections, declared, reason, ConstId::none, candidate, details...);
+        else
+          record_rejection(*rejections, {cands[i].guide_entity, reason, {arg(candidate), arg(details)...},
+                                         ConstId::none, cands[i].guide_source});
+      };
       // The explicit object parameter participates in ranking before the written arguments.
       const std::size_t object_parameters = rejections && rejections->explicit_object ? 1 : 0;
       const std::size_t required = cands[i].required(fixed);
       if (args.size() < required) {
-        rejected(rejections, declared, Diag::candidate_too_few, ConstId::none, candidate,
-                 u64(required - object_parameters), u64(args.size() - object_parameters));
+        record(Diag::candidate_too_few, u64(required - object_parameters), u64(args.size() - object_parameters));
         continue;
       }
       if (args.size() > fixed && !fr.variadic && !pack) {
-        rejected(rejections, declared, Diag::candidate_too_many, ConstId::none, candidate,
-                 u64(fixed - object_parameters), u64(args.size() - object_parameters));
+        record(Diag::candidate_too_many, u64(fixed - object_parameters), u64(args.size() - object_parameters));
         continue;
       }
       std::vector<Ics> seq;
@@ -6019,7 +6035,7 @@ public:
       if (!cands[i].no_object && object_cv) {
         Ics object = implicit_object_rank(fr, *object_cv, object_rvalue);
         if (!object.viable) {
-          rejected(rejections, declared, Diag::candidate_object, ConstId::none, candidate);
+          record(Diag::candidate_object);
           continue;
         }
         if (operator_object && *operator_object) {
@@ -6041,10 +6057,9 @@ public:
         ok = c.viable;
         if (!ok) {
           if (k < object_parameters)
-            rejected(rejections, declared, Diag::candidate_object, ConstId::none, candidate);
+            record(Diag::candidate_object);
           else
-            rejected(rejections, declared, Diag::candidate_conversion, ConstId::none, candidate,
-                     u64(k + 1 - object_parameters), args[k].type(), fr.params[k]);
+            record(Diag::candidate_conversion, u64(k + 1 - object_parameters), args[k].type(), fr.params[k]);
         }
         seq.push_back(c);
       }
@@ -6058,8 +6073,7 @@ public:
           auto c = list_ics(*lists[k], fr.params[k]);
           if (c) {
             ok = c->viable;
-            if (!ok) rejected(rejections, declared, Diag::candidate_list_conversion, ConstId::none, candidate,
-                              u64(k + 1), fr.params[k]);
+            if (!ok) record(Diag::candidate_list_conversion, u64(k + 1), fr.params[k]);
             seq[k + 1] = *c;
           } else if (!unknown) {
             unknown = lists[k];
@@ -6086,7 +6100,7 @@ public:
                                     {ctor_of ? arg(Types::unqualified(*ctor_of)) : arg(name)}};
       if (call_end > at) diagnostic.range = engine::DiagnosticRange{location, call_end - at};
       if (evidence) add_candidate_notes(diagnostic, *evidence);
-      if (fn == Diag::ambiguous_call && evidence)
+      if ((fn == Diag::ambiguous_call || fn == Diag::class_deduction_ambiguous) && evidence)
         diagnostic.notes.push_back({{}, diag_id(Diag::candidate_ambiguity), {}});
       emit_diagnostic(std::move(diagnostic));
     };
@@ -6177,11 +6191,16 @@ public:
         for (const auto& [i, conversions] : viable) {
           const auto& c = cands[i];
           const auto declared = c.pattern ? c.pattern->entity : c.entity;
-          if (declared != EntityId::none)
+          if (c.guide != GuideKind::none)
+            record_rejection(evidence, {c.guide_entity, Diag::candidate_viable, {arg(name), arg(c.type)},
+                                        ConstId::none, c.guide_source});
+          else if (declared != EntityId::none)
             rejected(&evidence, declared, Diag::candidate_viable, ConstId::none, w_->entities.rec(declared).name, c.type);
         }
       }
-      report(Diag::ambiguous_call, Diag::ambiguous_constructor, rejections ? &evidence : nullptr);
+      const bool guides = cands[viable.front().first].guide != GuideKind::none;
+      report(guides ? Diag::class_deduction_ambiguous : Diag::ambiguous_call, Diag::ambiguous_constructor,
+             rejections ? &evidence : nullptr);
       return std::unexpected(OverloadFailure::diagnosed);
     }
     std::size_t c = viable[*best].first;
@@ -6219,7 +6238,7 @@ public:
   // before here, those its constructors imply, and the copy deduction candidate.
   // `Builtin::dependent` while an argument is type-dependent; none after a diagnosed failure at `at`.
   std::optional<QualType> deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced* list,
-                                            Construction form, u32 at);
+                                          Construction form, u32 at, u32 end);
 
   // ------------------------------------------------------------ constructors and references
 

@@ -126,6 +126,11 @@ indeterminate result must keep its existing meaning. Emit candidate notes only o
 overload failure. Attach notes to the primary so syntax recovery, requirement satisfaction,
 warning policy, and error counts still see one diagnostic.
 
+Class deduction can synthesize a candidate without a semantic function entity. Keep its written
+constructor or deduction-guide range independently of that identity. Report a conflicting
+deduction from the actual failed argument match. A failed direct trial is useful only when
+deduction could not recover through a base. List the viable guides when selection is ambiguous.
+
 Order diagnostics by the existing primary location in the translation unit. Bound candidate
 lists and show the number omitted. The requesting translation unit is responsible for adding
 its instantiation chain from demand sites, as described in the query-engine design.

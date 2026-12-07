@@ -149,6 +149,7 @@ enum class Diag : std::uint32_t {
   class_deduction_declarator [[=message{Severity::error, "the deduced class type '{0:t}' is not the whole declared type of '{1:n}'"}]],
   class_deduction_context [[=message{Severity::error, "use of class template '{0:n}' requires template arguments here"}]],
   class_deduction_failed [[=message{Severity::error, "no deduction guide of class template '{0:n}' matches the initializer"}]],
+  class_deduction_ambiguous [[=message{Severity::error, "deduction for class template '{0:n}' is ambiguous"}]],
   class_deduction_explicit [[=message{Severity::error, "copy-list-initialization of '{0:n}' selects an explicit deduction guide"}]],
   class_deduction_inconsistent [[=message{Severity::error, "'{0:n}' deduced as '{1:t}' here and as '{2:t}' before"}]],
   deduction_guide_result [[=message{Severity::error, "a deduction guide for '{0:n}' must return a specialization of it"}]],
@@ -645,6 +646,14 @@ enum class Diag : std::uint32_t {
   builtin_nansl_string [[=message{Severity::error, "the supported form of '__builtin_nansl' requires an empty ordinary string literal"}]],
 
   // Attached notes, never emitted as standalone errors.
+  guide_deduction_argument [[=message{Severity::error, "candidate '{0:n}': template arguments could not be deduced from argument {1} of type '{2:t}'"}]],
+  guide_deduction_untyped_argument [[=message{Severity::error, "candidate '{0:n}': template arguments could not be deduced from argument {1}"}]],
+  guide_deduction_conflict [[=message{Severity::error, "candidate '{0:n}': argument {1} deduces '{2:t}', conflicting with '{3:t}' for the same template parameter"}]],
+  guide_explicit_copy [[=message{Severity::error, "candidate '{0:n}' is explicit and cannot be used in copy-initialization"}]],
+  guide_explicit_substitution [[=message{Severity::error, "candidate '{0:n}': the deduced template arguments could not be substituted into the explicit specifier"}]],
+  guide_explicit_selected [[=message{Severity::error, "this explicit deduction guide was selected"}]],
+  guide_deduction_help [[=message{Severity::error, "pass arguments accepted by a deduction guide, or write the template arguments explicitly if you know the intended type"}]],
+  guide_direct_list_help [[=message{Severity::error, "to allow an explicit deduction guide, use direct-list-initialization by removing '='"}]],
   candidate_viable [[=message{Severity::error, "viable candidate: '{0:n}' has type '{1:t}'"}]],
   candidate_deduction [[=message{Severity::error, "candidate '{0:n}': template argument deduction failed"}]],
   candidate_substitution [[=message{Severity::error, "candidate '{0:n}': substituting the template arguments produced an invalid signature"}]],
@@ -684,6 +693,9 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
     case Diag::constraints_not_satisfied: return {"constraint.unsatisfied", "temp.constr"};
+    case Diag::class_deduction_failed: return {"ctad.no_viable_guide", "over.match.class.deduct"};
+    case Diag::class_deduction_ambiguous: return {"ctad.ambiguous_guide", "over.match.best.general"};
+    case Diag::class_deduction_explicit: return {"ctad.explicit_guide", "over.match.list"};
     case Diag::float_literal_out_of_range: return {"literal.float_overflow", "lex.fcon"};
     case Diag::float_literal_underflow_gcc:
     case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};
@@ -793,6 +805,12 @@ constexpr bool survives_substitution(engine::DiagId id) {
          id == diag_id(Diag::destructibility_incomplete) || id == diag_id(Diag::virtual_class_trait_incomplete) ||
          id == diag_id(Diag::standard_layout_incomplete) || id == diag_id(Diag::implicit_lifetime_incomplete) ||
          id == diag_id(Diag::unique_object_representations_incomplete) || id == diag_id(Diag::trivial_or_pod_incomplete);
+}
+
+// Class deduction and ordinary overload selection fail for the same reason when neither
+// finds a unique best candidate. The distinct codes only affect how the error is presented.
+constexpr bool is_overload_ambiguity(engine::DiagId id) {
+  return id == diag_id(Diag::ambiguous_call) || id == diag_id(Diag::class_deduction_ambiguous);
 }
 
 constexpr std::string_view diag_name(Diag d) {

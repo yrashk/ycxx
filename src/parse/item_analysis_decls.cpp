@@ -1755,7 +1755,8 @@ auto ItemAnalysis::deduction_guide() -> void {
                                   : ins.intern_seq(std::span<const ast::TemplateParamSema>{});
   sem.is_explicit = is_explicit;
   sem.explicit_condition = explicit_condition;
-  p_->deduction_guides_.insert_or_assign(k_, Program::DeductionGuide{templ, {sem, std::move(defaulted)}});
+  const engine::DiagnosticRange source{s_.diagnostic_location(name_at), 1};
+  p_->deduction_guides_.insert_or_assign(k_, Program::DeductionGuide{templ, {sem, std::move(defaulted), source}});
 }
 
 auto ItemAnalysis::member_requires_clause(const std::vector<parse::Param>& params, std::optional<QualType> object, bool defer_layout) -> bool {
