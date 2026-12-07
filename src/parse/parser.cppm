@@ -5515,13 +5515,14 @@ public:
     std::optional<Ex> init;
     std::optional<std::vector<Ex>> elems;
     ConstId pattern = ConstId::none;
+    std::optional<ast::TemplateArg> value_pattern;
     FoldConstraintPattern normalized;
     if (is(Tk::ellipsis)) {  // ( ... op pattern ), a unary left fold
       bump();
       op = kind();
       bump();
       left = true;
-      elems = fold_pattern(pattern, normalized);
+      elems = fold_pattern(pattern, normalized, std::nullopt, &value_pattern);
     } else {
       // ( pattern op ... ), ( pattern op ... op init ), or ( init op ... op pattern ).
       // Which operand is the pattern: the one that names a pack, as the definition found.
@@ -5537,7 +5538,7 @@ public:
         i_ = begin_ + first;
       }
       if (a_is_pattern) {
-        elems = fold_pattern(pattern, normalized);
+        elems = fold_pattern(pattern, normalized, std::nullopt, &value_pattern);
       } else {
         init = cast_expression();
         left = true;
@@ -5551,7 +5552,7 @@ public:
           return {NodeId::none, begin, pos()};
         }
         bump();
-        if (left) elems = fold_pattern(pattern, normalized);
+        if (left) elems = fold_pattern(pattern, normalized, std::nullopt, &value_pattern);
         else init = cast_expression();
       }
     }
@@ -5563,6 +5564,19 @@ public:
         const bool initial_first = left && init.has_value();
         written_operators_.insert_or_assign(result.id, s_->ins().intern_value(ast::VWrittenFold{
             u8(op), left, initial_first ? initial : pattern, initial_first ? pattern : initial}));
+      }
+      if (value_pattern) {
+        std::optional<ast::DepOp> operation;
+        if (op == Tk::comma) operation = ast::DepOp::op_comma;
+        else if (auto binary = binary_operator(op)) operation = dependent_operator(binary->op);
+        else if (auto assignment = assignment_operator(op)) operation = dependent_operator(*assignment);
+        const auto initial_value = init ? dependent_operand(*init) : std::optional(
+            ast::TemplateArg{ast::TemplateArgKind::value, s_->builtin(Builtin::dependent), ConstId::none});
+        if (operation && initial_value) {
+          const std::array elements{s_->templates().expansion_of(*value_pattern)};
+          dependent_values_.insert_or_assign(result.id, s_->ins().intern_value(ast::VDepFold{
+              *operation, left, s_->ins().intern_seq(std::span<const ast::TemplateArg>(elements)), *initial_value}));
+        }
       }
       if (normalizing_constraint_atom_ && !normalized.packs.empty() && (op == Tk::ampamp || op == Tk::pipepipe)) {
         normalized.initializer = init;
@@ -5603,7 +5617,8 @@ public:
   // A fold's pattern, a cast-expression: its elements in an instantiation; none in a definition,
   // where the expansion is recorded and the fold is dependent.
   std::optional<std::vector<Ex>> fold_pattern(ConstId& written, FoldConstraintPattern& normalized,
-                                              std::optional<bool> constraint = std::nullopt) {
+                                              std::optional<bool> constraint = std::nullopt,
+                                              std::optional<ast::TemplateArg>* value = nullptr) {
     u32 begin = pos();
     if (const sema::Expansion* x = s_->expansion_at(begin)) {
       sema::Expansion e = *x;
@@ -5654,6 +5669,7 @@ public:
     const Ex pattern = cast_expression();
     auto packs = s_->end_pattern(true, begin, pos());
     if (packs.empty()) s_->diag(begin, Diag::expansion_without_pack);
+    if (value && !packs.empty() && recording_dependent_value()) *value = dependent_operand(pattern);
     if (normalizing_constraint_atom_) {
       normalized.begin = begin;
       normalized.end = pos();

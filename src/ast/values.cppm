@@ -363,6 +363,15 @@ struct [[=dependent]] VDepExpansion {
   ConstId pattern;
 };
 
+// A fold in a value-dependent template argument ([expr.prim.fold]). The elements initially
+// contain one pack expansion; partial substitution can leave concrete operands beside expansions.
+struct [[=dependent]] VDepFold {
+  DepOp op;
+  bool left;
+  SeqId<TemplateArg> elements;
+  TemplateArg initializer;
+};
+
 // `sizeof...(P)` of template parameter pack P ([expr.sizeof]).
 struct [[=dependent]] VDepSizeofPack {
   u16 depth;
@@ -526,7 +535,7 @@ using ValueKinds = closed_list<VInt, VFloat, VNullptr, VString, VLvalue, VEntity
                                VDepSizeofPack, VType, VAtom, VConstraint, VDepOp, VMemberPtr, VDepVariable, VConstraintPack, VConstraintTemplate,
                                VDepCall, VDepMember, VDepConcept, VConceptParameter, VConstraintEnum, VDepField, VDepConditional,
                                VRequiresExpression, VRequiresParameter, VWrittenTrait, VWrittenNew, VWrittenDelete, VWrittenOperator, VWrittenCallee, VWrittenMember,
-                               VWrittenFold, VWrittenLambda, VWrittenThis, VFoldConstraint, VWrittenBuiltin, VDepPackIndex>;
+                               VWrittenFold, VWrittenLambda, VWrittenThis, VFoldConstraint, VWrittenBuiltin, VDepPackIndex, VDepFold>;
 
 template <class T>
 constexpr bool is_value_kind = ValueKinds::contains<T>;
