@@ -278,7 +278,10 @@ def main(ycxx):
                 check_editor(editor, unit, case, 2, added_lines=1)
                 if case.repaired_source is not None:
                     editor.change(unit, case.repaired_source, 3)
-                    assert editor.diagnostics(unit, 3, f'apply the repair for {case.filename}') == []
+                    if case.code == 'policy.effect_limit_conflict':
+                        assert editor.diagnostics(unit, 3, f'apply the intended limit in {case.filename}') == []
+                    else:
+                        assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []
                     unit.write_text(case.repaired_source)
                     args = ['-fsyntax-only', *flags, case.filename]
                     assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
