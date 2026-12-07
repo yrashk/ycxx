@@ -3157,11 +3157,20 @@ public:
                bool extend_reference = false);
 
   Ex list_conversion_extent(Ex result, u32 begin, u32 end) {
-    if (auto ctor = as<ast::CtorCall>(result); ctor && result.begin > begin) {
-      // An elided prvalue belongs to an expression inside the list. Keep the inner operation's
-      // own location. A constructor of the entire list also includes the written type name.
-      if (result.end < end)
-        return node(ast::Paren{result.info, at(result, begin)}, begin, end, result.info);
+    // An elided class prvalue may already wrap another conversion. Keep every enclosing
+    // list's displacement to the original operation, rather than placing its node at `begin`.
+    if (result.ok() && types().is_class(result.type()) && result.begin > begin && result.end < end)
+      return node(ast::Paren{result.info, at(result, begin)}, begin, end, result.info);
+    if (auto ctor = as<ast::CtorCall>(result); ctor && result.begin > begin && result.end == end) {
+      // A constructor of the entire list also includes the written type name. Only change the
+      // diagnostic range on its existing demand, keeping its semantic point of instantiation.
+      if (!demands.empty() && w_->entities.rec(ctor->ctor).templ != EntityId::none) {
+        const engine::DiagnosticRange braces{diagnostic_location(result.begin), result.width()};
+        const auto demand = std::ranges::find_if(demands | std::views::reverse, [&](const auto& d) {
+          return d.spec == ctor->ctor && d.call == braces;
+        });
+        if (demand != demands.rend()) demand->call = engine::DiagnosticRange{diagnostic_location(begin), end - begin};
+      }
       const auto arguments = b_->children(ctor->args);
       std::vector<Child> rebased(arguments.begin(), arguments.end());
       for (auto& argument : rebased) argument.at += result.begin - begin;

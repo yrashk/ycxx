@@ -27,6 +27,11 @@ def assertion_reports(env):
 template<class T> struct Gate {{
   explicit Gate(T value) {{ static_assert({condition}, "{message}"); }}
 }};
+template<class T> struct ConstructorTemplate {{
+  template<class U> explicit ConstructorTemplate(U value) {{
+    static_assert(sizeof(U) > 4, "the constructor needs a larger argument type");
+  }}
+}};
 '''
     invocation = 'Gate<int>{1}'
     use = f'#include "gate.hpp"\nGate<int> make() {{ return {invocation}; }}\n'
@@ -101,18 +106,29 @@ template<class T> struct Gate {{
         os.close(trace.fd)
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
-    elided = use.replace(invocation, f'Gate<int>{{{invocation}}}')
-    unit.write_text(elided)
-    inner_column = elided.splitlines()[1].index(invocation)
-    status, _, report = env.cxx(flags, scope, env.daemon)
-    marker = '    | ' + ' ' * inner_column + '^' + '~' * (len(invocation) - 1)
-    assert status == 1 and f'{unit.name}:2:{inner_column + 1}: note:'.encode() in report and marker.encode() in report, report
+    for expression in (f'Gate<int>{{{invocation}}}', f'Gate<int>{{Gate<int>{{{invocation}}}}}',
+                       f'Gate<int>{{({invocation})}}'):
+        elided = use.replace(invocation, expression)
+        unit.write_text(elided)
+        inner_column = elided.splitlines()[1].rindex(invocation)
+        status, _, report = env.cxx(flags, scope, env.daemon)
+        marker = '    | ' + ' ' * inner_column + '^' + '~' * (len(invocation) - 1)
+        assert status == 1 and f'{unit.name}:2:{inner_column + 1}: note:'.encode() in report and marker.encode() in report, report
 
     deduced = 'Gate{1}'
     unit.write_text(use.replace(invocation, deduced))
     status, _, report = env.cxx(flags, scope, env.daemon)
     marker = '    | ' + ' ' * use_column + '^' + '~' * (len(deduced) - 1)
     assert status == 1 and f'{unit.name}:2:{use_column + 1}: note:'.encode() in report and marker.encode() in report, report
+
+    specialized = 'ConstructorTemplate<int>{1}'
+    constructor_template = f'#include "gate.hpp"\nConstructorTemplate<int> make() {{ return {specialized}; }}\n'
+    unit.write_text(constructor_template)
+    call_column = constructor_template.splitlines()[1].index(specialized)
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    marker = '    | ' + ' ' * call_column + '^' + '~' * (len(specialized) - 1)
+    assert status == 1 and b'the constructor needs a larger argument type' in report, report
+    assert f'{unit.name}:2:{call_column + 1}: note:'.encode() in report and marker.encode() in report, report
 
     unit.write_text('#include "gate.hpp"\nusing DeclaredOnly = decltype(Gate<int>{1});\n')
     assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
