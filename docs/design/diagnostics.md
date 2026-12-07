@@ -70,6 +70,9 @@ checks that every assertion exists at both the proof commit and the target revis
 under `route.inapplicable` when a surface cannot present that report. Classify an anchor with no
 user-facing path as `inapplicable` with a reason, such as a diagnostic catalog reference that
 only filters an already reported error.
+Code and clause lookup, retained diagnostics, and reconstruction of cached text can also refer to
+an existing diagnostic. Keep the source that emitted it and any distinct presentation routes in
+the coverage ledger.
 
 Review how each producer reaches the shared diagnostic and where it can be observed. Check the
 cause and the available source or invocation context. Record conditional notes, help, and edits

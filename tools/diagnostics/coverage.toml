@@ -255,6 +255,60 @@ surfaces = ["json", "interactive"]
 anchors = ["src/pp/unit.cppm:2146:25 catalog-use"]
 reason = "Every successful resolve checks Files::exists, which calls and caches the same Files::content lookup. The synchronous include operation cannot invalidate that generation between resolution and reading the same file ID."
 
+[[inapplicable]]
+anchors = [
+    "src/sema/diag.cppm:583:10 catalog-use",
+    "src/sema/diag.cppm:584:10 catalog-use",
+    "src/sema/diag.cppm:585:10 catalog-use",
+    "src/sema/diag.cppm:586:10 catalog-use",
+    "src/sema/diag.cppm:587:10 catalog-use",
+    "src/sema/diag.cppm:588:10 catalog-use",
+    "src/sema/diag.cppm:589:10 catalog-use",
+]
+reason = "The catalog lookup supplies a code or working-draft clause to a diagnostic the semantic producer already recorded."
+
+[[inapplicable]]
+anchors = [
+    "src/lex/diag.cppm:52:3 LexDiag-error",
+    "src/lex/diag.cppm:74:3 LexDiag-error",
+    "src/sema/diag.cppm:268:3 Diag-error",
+    "src/sema/diag.cppm:350:3 Diag-error",
+]
+reason = "These pinned catalog entries have no emitting reference. The floating-point divide-by-zero flag and the destructor analysis flag use separate declarations."
+
+[[inapplicable]]
+anchors = [
+    "src/pipeline/front.cppm:3157:23 catalog-use",
+    "src/pipeline/front.cppm:3161:30 catalog-use",
+    "src/pipeline/front.cppm:3161:74 catalog-use",
+]
+reason = "The frontend consumes existing lexer diagnostic records and attaches codes, clauses, and help as it places each report."
+
+[[inapplicable]]
+anchors = [
+    "src/pipeline/groups.cpp:378:50 catalog-use",
+]
+reason = "The semantic renderer reads an existing instantiation-depth ID to carry a limit marker into the grouped report."
+
+[[inapplicable]]
+anchors = [
+    "src/pp/pp.cppm:535:69 catalog-use",
+    "src/pp/pp.cppm:536:42 catalog-use",
+]
+reason = "The preprocessor renderer tests an existing macro-arity ID to look up its cached text."
+
+[[inapplicable]]
+anchors = [
+    "src/parse/parse.cppm:10253:69 catalog-use",
+]
+reason = "Template argument replay compares an existing diagnostic ID when deciding whether to retain it after substitution."
+
+[[inapplicable]]
+anchors = [
+    "src/parse/parser.cppm:5188:44 catalog-use",
+]
+reason = "Requirement analysis recognizes an existing invalid-operands diagnostic so it can label the specific operator on the related note."
+
 [[route]]
 name = "pp.directive.preprocess_only.error"
 anchors = ["src/lex/diag.cppm:117:3 LexDiag-error", "src/pp/unit.cppm:1214:31 catalog-use"]
