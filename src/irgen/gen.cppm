@@ -973,13 +973,24 @@ class Gen {
       uint32_t saved_line;
       ast::ConstId& descriptor;
       ast::ConstId saved_descriptor;
+      ast::ConstId& file;
+      ast::ConstId saved_file;
+      ast::ConstId& function;
+      ast::ConstId saved_function;
       ~Restore() {
         line = saved_line;
         descriptor = saved_descriptor;
+        file = saved_file;
+        function = saved_function;
       }
-    } restore{source_line_, source_line_, source_descriptor_, source_descriptor_};
+    } restore{source_line_, source_line_, source_descriptor_, source_descriptor_,
+              source_file_, source_file_, source_function_, source_function_};
     if (source_line_ == 0) source_line_ = context.line;
-    if (source_descriptor_ == ast::ConstId::none) source_descriptor_ = context.descriptor_address;
+    if (in_.seqs.size(context.addresses) != 0) {
+      if (source_descriptor_ == ast::ConstId::none) source_descriptor_ = in_.seqs.at(context.addresses, 0);
+      if (source_file_ == ast::ConstId::none) source_file_ = in_.seqs.at(context.addresses, 1);
+      if (source_function_ == ast::ConstId::none) source_function_ = in_.seqs.at(context.addresses, 2);
+    }
     return f(child(a, context.arg));
   }
 
@@ -3029,6 +3040,11 @@ class Gen {
     if (is<ast::BitCast>(a)) return bit_cast(a);
     if (is<ast::SourceLine>(a))
       return int_constant(t, source_line_ != 0 ? source_line_ : get<ast::SourceLine>(a).lexical_line);
+    if (is<ast::SourceText>(a)) {
+      const auto text = get<ast::SourceText>(a);
+      const auto address = text.kind == ast::SourceTextKind::file ? source_file_ : source_function_;
+      return constant(t, address != ast::ConstId::none ? address : text.lexical_address);
+    }
     if (is<ast::SourceLocation>(a)) {
       if (source_descriptor_ == ast::ConstId::none) unsupported(a, "without a bound source location");
       return constant(t, source_descriptor_);
@@ -5251,6 +5267,8 @@ class Gen {
   int pinned_ = 0;                           // depth inside trees from other items (`Position`)
   uint32_t source_line_ = 0;                 // outermost active default argument's invocation line
   ast::ConstId source_descriptor_ = ast::ConstId::none;  // its descriptor address
+  ast::ConstId source_file_ = ast::ConstId::none;
+  ast::ConstId source_function_ = ast::ConstId::none;
 };
 
 template <Facts F>

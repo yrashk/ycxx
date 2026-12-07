@@ -81,6 +81,17 @@ clang = "Same as spec."
 evidence = ["tests/daemon/compatibility.py", "tests/own/builtins/builtin-line.run.cpp"]
 
 [[divergence]]
+id = "source-file-position"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.line], [dcl.fct.default], #3077"
+spec = "Use the presumed file of the builtin or calling name, including the written member name."
+gcc = "Use the presumed file of the call's opening parenthesis."
+clang = "Same as spec."
+limits = "Direct builtin calls and ordinary function default arguments. Default member initializers are tracked in #3090."
+evidence = ["tests/own/headers/source-text-builtins.run.cpp"]
+
+[[divergence]]
 id = "source-location-position"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

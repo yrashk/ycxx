@@ -2165,7 +2165,7 @@ auto Sema::runtime_default_supported(Ex operand) -> Ex {
       const auto conversion = node.get<ast::ImplicitConversion>().conversion;
       return conversion != ast::ConversionKind::user_defined && conversion != ast::ConversionKind::array_copy;
     }
-    return node.is<ast::Literal>() || node.is<ast::SourceLine>() || node.is<ast::SourceLocation>() ||
+    return node.is<ast::Literal>() || node.is<ast::SourceLine>() || node.is<ast::SourceLocation>() || node.is<ast::SourceText>() ||
            node.is<ast::DefaultSourceContext>() ||
            node.is<ast::DeclRef>() || node.is<ast::LocalRef>() || node.is<ast::This>() ||
            node.is<ast::Paren>() || node.is<ast::Member>() || node.is<ast::Subscript>() ||
@@ -3097,6 +3097,24 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     }
     return literal(type, w_->values.integer(type, line), ValueCategory::prvalue, begin, end);
   }
+  if (b.function == source_file || b.function == source_function) {
+    if (!builtin_arity(0, args.size(), begin)) return {NodeId::none, begin, end};
+    if (!unevaluated && q_->in_default_member_initializer()) {
+      diag(begin, Diag::source_location_default_member);
+      return {NodeId::none, begin, end};
+    }
+    const bool file = b.function == source_file;
+    const auto kind = file ? ast::SourceTextKind::file : ast::SourceTextKind::function;
+    const QualType type = source_string_pointer();
+    const u32 site = compatibility() == ast::Compatibility::gcc ? paren_at : begin;
+    const ConstId address = source_text_address(kind, site);
+    if (default_source_observer_) {
+      if (!unevaluated) (file ? default_source_observer_->file : default_source_observer_->function) = true;
+      const ExprInfo info{type, ValueCategory::prvalue, 0};
+      return node(ast::SourceText{info, kind, address}, begin, end, info);
+    }
+    return literal(type, address, ValueCategory::prvalue, begin, end);
+  }
   if (b.function == trap || b.function == unreachable) {
     // [utility.unreachable]: both are `void` and end the path they are on.
     if (!builtin_arity(0, args.size(), begin)) return {NodeId::none, begin, end};
@@ -3308,6 +3326,8 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case addressof:
     case atomic:
     case source_line:
+    case source_file:
+    case source_function:
     case source_location:
     case trap:
     case unreachable:

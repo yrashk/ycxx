@@ -1297,6 +1297,9 @@ public:
   struct DefaultSourceObservations {
     bool line = false;
     EntityId descriptor_type = EntityId::none;
+    bool file = false;
+    bool function = false;
+    bool any() const { return line || descriptor_type != EntityId::none || file || function; }
   };
   struct DefaultSourceScope {
     Sema& sema;
@@ -6567,9 +6570,13 @@ public:
         ? descriptor : EntityId::none;
   }
 
+  EntityId source_function_entity() const {
+    if (!in_function_or_lambda_body()) return EntityId::none;
+    return lambdas_.empty() ? current_function : lambdas_.back().call;
+  }
+
   std::string source_function_name() {
-    if (!in_function_or_lambda_body()) return {};
-    const EntityId function = lambdas_.empty() ? current_function : lambdas_.back().call;
+    const EntityId function = source_function_entity();
     if (function == EntityId::none) return {};
     const auto& record = w_->entities.rec(function);
     std::string name(ins().names.spelling(record.name));
@@ -6580,19 +6587,28 @@ public:
     return types().spell_declarator(record.type, std::move(name));
   }
 
+  ConstId source_string_address(std::string_view value) {
+    const QualType chars = source_string_pointer();
+    std::vector<u32> units;
+    units.reserve(value.size() + 1);
+    for (unsigned char byte : value) units.push_back(byte);
+    units.push_back(0);
+    const auto array = types().array(types().pointee(chars), units.size());
+    return w_->values.address(chars, w_->values.string(array, units), 0);
+  }
+
+  ConstId source_text_address(ast::SourceTextKind kind, u32 at) {
+    if (kind == ast::SourceTextKind::file)
+      return source_string_address(q_->presumed_source(source_position(at)).file);
+    const EntityId function = source_function_entity();
+    return source_string_address(function == EntityId::none ? std::string_view{}
+                                                             : ins().names.spelling(w_->entities.rec(function).name));
+  }
+
   ConstId source_location_address(EntityId descriptor, u32 at) {
     const auto source = q_->presumed_source(source_position(at));
-    const QualType chars = source_string_pointer();
-    auto string_address = [&](std::string_view value) {
-      std::vector<u32> units;
-      units.reserve(value.size() + 1);
-      for (unsigned char byte : value) units.push_back(byte);
-      units.push_back(0);
-      const auto array = types().array(types().pointee(chars), units.size());
-      return w_->values.address(chars, w_->values.string(array, units), 0);
-    };
     const QualType number = builtin(Builtin::unsigned_int);
-    const ConstId fields[]{string_address(source.file), string_address(source_function_name()),
+    const ConstId fields[]{source_string_address(source.file), source_string_address(source_function_name()),
                            w_->values.integer(number, source.line), w_->values.integer(number, source.column)};
     const QualType type = types().add_cv(types().class_type(descriptor), Cv::const_);
     const auto value = w_->values.aggregate(type, fields);
@@ -8759,9 +8775,22 @@ public:
                                               : ins().ast.get<ast::DefaultSourceContext>(arg.arg.id);
         if (global != NodeId::none) context.arg.id = b_->adopt(context.arg.id);
         const u32 site = invocation.value_or(at_);
+        if ((context.observes_file || context.observes_function) && q_->in_default_member_initializer()) {
+          diag(site, Diag::source_location_default_member);
+          return Ex{NodeId::none, at_, at_};
+        }
         if (context.observes_line) {
           context.line = source_line_at(site);
           if (default_source_observer_) default_source_observer_->line = true;
+        }
+        ConstId file = ConstId::none, function_name = ConstId::none, descriptor = ConstId::none;
+        if (context.observes_file) {
+          file = source_text_address(ast::SourceTextKind::file, site);
+          if (default_source_observer_) default_source_observer_->file = true;
+        }
+        if (context.observes_function) {
+          function_name = source_text_address(ast::SourceTextKind::function, site);
+          if (default_source_observer_) default_source_observer_->function = true;
         }
         if (context.descriptor_type != EntityId::none) {
           if (default_source_observer_) {
@@ -8771,9 +8800,10 @@ public:
               diag(site, Diag::source_location_default_member);
               return Ex{NodeId::none, at_, at_};
             }
-            context.descriptor_address = source_location_address(context.descriptor_type, descriptor_invocation.value_or(site));
+            descriptor = source_location_address(context.descriptor_type, descriptor_invocation.value_or(site));
           }
         }
+        context.addresses = ins().intern_seq({descriptor, file, function_name});
         arg.arg.id = b_->add(context, 0);
         return node(arg, at_, at_, arg.info);
       }
@@ -8912,8 +8942,8 @@ public:
     std::vector<QualType> params = fr.params;  // copied: converting may intern new types
     std::vector<Ex> args(given.begin(), given.end());
     for (std::size_t i = args.size(); i < params.size() && i < defaults.size() && defaults[i] != NodeId::none; ++i) {
-      // GCC uses the opening parenthesis for both builtins. Otherwise the descriptor uses the
-      // call's beginning and __builtin_LINE uses a written member name when present.
+      // GCC uses the opening parenthesis. Otherwise the descriptor uses the call's beginning,
+      // and __builtin_FILE and __builtin_LINE use a written member name when present.
       const bool gcc = q_->compatibility() == ast::Compatibility::gcc;
       auto a = default_argument(defaults[i], paren_at, origin, default_source, params[i],
                                 gcc ? paren_at : invocation_at, gcc ? paren_at : begin, i);

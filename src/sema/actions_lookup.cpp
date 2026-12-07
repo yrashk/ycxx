@@ -929,8 +929,7 @@ auto Sema::variable_template_id(const ast::DeclSema& tmpl, std::span<const Templ
 }
 
 auto Sema::unresolved_default_source(const Ex& expression) -> std::optional<Diag> {
-  if (!default_source_observer_ || (!default_source_observer_->line &&
-      default_source_observer_->descriptor_type == EntityId::none)) return std::nullopt;
+  if (!default_source_observer_ || !default_source_observer_->any()) return std::nullopt;
   const auto root = b_->commit(ast::Child{expression.id, 0});
   const auto& nodes = ins().ast;
   // A literal through parentheses or contextual conversion to bool cannot observe the line.
@@ -958,7 +957,7 @@ auto Sema::unresolved_default_source(const Ex& expression) -> std::optional<Diag
       observed = Diag::default_arg_source_line_immediate;
       return;
     }
-    if (n.is<ast::SourceLocation>()) {
+    if (n.is<ast::SourceLocation>() || n.is<ast::SourceText>()) {
       observed = Diag::default_arg_source_location_immediate;
       return;
     }
