@@ -2,7 +2,7 @@ template<class T> T&& declval();
 void pick() = delete;
 
 template<class T>
-using Alias = decltype(pick(declval<T>()));
+using Alias = decltype(pick(declval<T>()));  //! error
 
 namespace lookup {
 struct Value {};
