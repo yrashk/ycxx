@@ -132,6 +132,7 @@ std::string generated_path(const std::filesystem::path& cwd, std::string_view ge
                            std::string_view filename, std::string_view native_triple = {});
 std::string host_generated_path(const std::filesystem::path& cwd, std::string_view generator,
                                 std::string_view filename);
+std::optional<diagnostics::DiagnosticSource> manifest_diagnostic_source(std::string_view definition, SourceRange range);
 diagnostics::Message manifest_syntax_diagnostic(const ManifestError& error, std::string_view definition,
                                                 std::string_view path = "build.ycxx");
 // Reobserve planning inputs without launching any actions. Native source contents and include
@@ -2035,6 +2036,11 @@ std::expected<ProjectPlan, std::string> read_project(const fs::path& cwd, std::s
 }
 
 }  // namespace
+
+std::optional<diagnostics::DiagnosticSource> manifest_diagnostic_source(std::string_view definition, SourceRange range) {
+  if (!std::in_range<std::uint32_t>(definition.size())) return std::nullopt;
+  return ManifestDiagnosticSource{definition, "build.ycxx"}.range(range);
+}
 
 diagnostics::Message manifest_syntax_diagnostic(const ManifestError& error, std::string_view definition,
                                                 std::string_view path) {
