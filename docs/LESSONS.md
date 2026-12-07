@@ -3288,6 +3288,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   destination and system error when intermediate I/O uses a temporary path. Emit the client-side
   diagnostic before closing the trace so it remains visible in the browser.
 
+- **Keep both inputs when reporting a duplicate definition.** Two selected archive members can
+  share a name. Use their input order to distinguish them and verify the name of each defining
+  object in the cold and reused linker reports.
+  - Learned on #2926.
+
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
   exit status, signal, or missing required output in the headline even when the tool prints its own
   message. Resolve a written generator's location against the manifest that produced the action so
