@@ -42,6 +42,19 @@ and an `::error` annotation per failure.
 **Exit status:** 0 all passed (XFAIL and UNSUPPORTED included); 1 a test or stage failed; 2 usage
 or configuration error; 3 internal driver error; 130 interrupted.
 
+### Shared JSON and JSON Schema vectors
+
+The unit tests run retained upstream vectors directly against ycxx's shared JSON parser and
+Draft 2020-12 validator. Build and run them without network access.
+
+```sh
+tools/build --target unit_json_conformance
+ctest --test-dir build --output-on-failure -R '^unit\.json_(syntax|schema)_vectors$'
+```
+
+The fixture inventory records the upstream pins, strict parsing policies and validator coverage.
+[Fixture inventory](../tests/unit/json/vectors/README.md)
+
 ### Compilers
 
 `--cxx` picks the compiler under test: `ycxx` (default; `$YCXX`, else `build/bin/ycxx`, else

@@ -226,6 +226,15 @@ indeterminate and the original object remains accessible after the region.
 [Shared clause](https://www.openmp.org/spec-html/6.1/openmpsu58.html) ·
 [Private clause](https://www.openmp.org/spec-html/6.1/openmpsu59.html)
 
+[#2826](https://github.com/yrashk/ycxx/issues/2826) accepts automatic `int`, `float`, and
+`double` objects in `firstprivate` on standalone `parallel`. The encountering task
+snapshots each referenced value before team launch. Each implicit task initializes its own
+object from that snapshot. Aliases established before the region still refer to the enclosing
+objects. An item cannot be both firstprivate and shared or private on the same construct.
+Clang compatibility mode accepts repeated firstprivate entries for the same item.
+[Firstprivate clause](https://www.openmp.org/spec-html/6.1/openmpsu60.html) ·
+[List item uniqueness](https://www.openmp.org/spec-html/6.1/openmpsu36.html)
+
 ## Worksharing without a reduction
 
 [#2752](https://github.com/yrashk/ycxx/issues/2752) allows the supported canonical `parallel for`
@@ -420,3 +429,32 @@ The design witness used a hand-written callback and an independently built proto
 GCC 16.2 and Clang 23.1 both ran the logical and physical worker check. A ycxx-compiled caller
 linked the prototype through the native Linux linker and ran its two-worker reduction. This
 checks the linker and callback ABI before integrating pragma lowering.
+
+## List-free host flush
+
+[#2828](https://github.com/yrashk/ycxx/issues/2828) accepts standalone `flush`
+with no order or with `seq_cst`, `acquire`, `release`, or `acq_rel`. It uses the
+existing native thread fence with the same order. The default is sequentially
+consistent. On x86-64, a sequentially consistent fence emits `mfence`. Acquire
+and release orders retain compiler memory ordering and use the ordering the
+CPU already provides.
+[Flush construct](https://www.openmp.org/spec-html/6.1/openmpsu149.html)
+
+## Tied tasks and taskwait
+
+[#2829](https://github.com/yrashk/ycxx/issues/2829) outlines tied `task` bodies using
+the hosted worker calling convention. It copies automatic `int`, `float`, `double`,
+and pointer values in firstprivate storage and retains the addresses of shared
+objects. The runtime owns queued capture storage and snapshots the generating task's
+control variables. Tasks inside standalone worksharing copy the loop's private index
+and private list items unless the task specifies shared storage. An orphaned task outside
+a parallel team executes synchronously.
+
+At a bare `taskwait`, the team worker may execute tasks descended from its current
+task. The wait finishes when the current task's direct children complete. Team workers at
+a barrier may execute any queued tied task in the binding team. The barrier advances only
+after every worker arrives and all tasks for that team complete. The implicit barrier at
+parallel exit uses the same rule.
+[Task construct](https://www.openmp.org/spec-html/6.1/openmpse121.html) ·
+[Task scheduling](https://www.openmp.org/spec-html/6.1/openmpse133.html) ·
+[Taskwait](https://www.openmp.org/spec-html/6.1/openmpse148.html)

@@ -236,7 +236,7 @@ struct BuiltinCall {
 };
 
 // Native atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
-enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence, floating_update };
+enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence, floating_update, integer_conditional_update };
 struct AtomicCall {
   ExprInfo info;
   AtomicOp op;
@@ -537,6 +537,8 @@ struct For {
   Child body;
 };
 
+enum class OpenMpLastprivateIndex : u8 { none, nonempty, including_empty };
+
 // The checked loop bounds, private local indices, and optional static chunk.
 struct OpenMpLoop {
   static constexpr u32 no_reduction = ~0u;
@@ -546,6 +548,7 @@ struct OpenMpLoop {
   u32 chunk;  // Zero selects the contiguous static partition.
   u32 initial;
   bool inclusive;
+  OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
@@ -591,11 +594,25 @@ struct OpenMpParallel {
   Child body;
   SeqId<u32> shared;
   SeqId<u32> private_locals;
+  SeqId<u32> firstprivate_locals;
   EntityId worker;
   u32 threads;  // Zero uses the runtime's default request.
 };
 
 struct OpenMpBarrier {
+  EntityId runtime;
+};
+
+struct OpenMpTask {
+  Child body;
+  SeqId<u32> shared;
+  SeqId<u32> private_locals;
+  SeqId<u32> firstprivate_locals;
+  EntityId worker;
+  EntityId submit;
+};
+
+struct OpenMpTaskwait {
   EntityId runtime;
 };
 
@@ -901,7 +918,8 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpWorkshare, OpenMpSingle,
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait,
+                          OpenMpWorkshare, OpenMpSingle,
                           OpenMpCritical, OpenMpMasked>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;

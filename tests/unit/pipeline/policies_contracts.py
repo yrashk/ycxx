@@ -816,7 +816,7 @@ with tempfile.TemporaryDirectory() as directory:
     syntax(nested_alias, error="resource aliases are outside the checked protocol")
     nested_unwind = write("nested_unwind.cpp", nested_source.replace("int main()", "int score();\nint main()")
                           .replace("example::start(), 11", "example::start(), score()"))
-    syntax(nested_unwind, error="operation may unwind while linear resource 'tree.left.work' is live")
+    syntax(nested_unwind, error="this operation can throw while linear resource 'tree.left.work' is still live")
     array_source = """\
         #include "runtime_transaction.hpp"
         using example::Work;
@@ -924,7 +924,7 @@ with tempfile.TemporaryDirectory() as directory:
         error="linear resource 'source' may already have been consumed")
     syntax(write("selected_unwind.cpp", "void potentially_throwing();\n" + selected_source.replace(
         "example::inspect(source)", "potentially_throwing()")),
-        error="operation may unwind while linear resource 'source' is live")
+        error="this operation can throw while linear resource 'source' is still live")
     subprocess.run([host, "-std=c++20", "-I", include, "-I", examples, str(selected), "-o", str(executable)],
                    check=True, timeout=30)
     for extra in ((), ("alternate",)):

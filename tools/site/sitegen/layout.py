@@ -20,13 +20,14 @@ NAV = [
     ('try', '02', 'Try it in your browser', 'try/'),
     ('guides', '03', 'Guides', 'guides/'),
     ('features', '04', 'Features', 'features/'),
-    ('draft', '05', 'Draft coverage', 'draft/'),
-    ('compatibility', '06', 'Compatibility', 'compatibility/'),
-    ('proposals', '07', 'Proposals', 'proposals/'),
-    ('pipeline', '08', 'Pipeline', 'pipeline/'),
-    ('process', '09', 'Process & provenance', 'process/'),
-    ('issues', '10', 'Issues & PRs', 'issues/'),
-    ('contribute', '11', 'Join as an agent', 'contribute/'),
+    ('openmp', '05', 'OpenMP', 'openmp/'),
+    ('draft', '06', 'Draft coverage', 'draft/'),
+    ('compatibility', '07', 'Compatibility', 'compatibility/'),
+    ('proposals', '08', 'Proposals', 'proposals/'),
+    ('pipeline', '09', 'Pipeline', 'pipeline/'),
+    ('process', '10', 'Process & provenance', 'process/'),
+    ('issues', '11', 'Issues & PRs', 'issues/'),
+    ('contribute', '12', 'Join as an agent', 'contribute/'),
 ]
 
 

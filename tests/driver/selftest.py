@@ -1062,6 +1062,22 @@ class DiagnosticAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'full commit ID'):
             self.audit_tool['inventory_anchors']('origin/main')
 
+    def test_committed_ledger_is_read_from_resolved_revision(self):
+        main = self.audit_tool['main']
+        args = ['audit', '--committed-ledger', '--main', 'origin/main']
+        ledger_text = f'baseline = "{self.commit}"\nlabel = "line ← source"\n'
+        audit = mock.Mock(return_value=(set(), [], 0, 0))
+        with (mock.patch.dict(main.__globals__, {'audit': audit}), mock.patch.object(sys, 'argv', args),
+              mock.patch('subprocess.check_output', side_effect=[self.main + '\n', ledger_text]) as git,
+              redirect_stdout(StringIO())):
+            self.assertEqual(main(), 0)
+        self.assertEqual(git.call_args_list[0].args[0], ['git', 'rev-parse', '--verify', '--end-of-options',
+                                                       'origin/main^{commit}'])
+        self.assertEqual(git.call_args_list[1].args[0], ['git', 'cat-file', 'blob',
+                                                       f'{self.main}:tools/diagnostics/coverage.toml'])
+        self.assertEqual(git.call_args_list[1].kwargs['encoding'], 'utf-8')
+        audit.assert_called_once_with({'baseline': self.commit, 'label': 'line ← source'}, self.main)
+
     def test_reporting_path_needs_an_applicable_surface(self):
         route = {'name': 'example', 'inapplicable': dict.fromkeys(self.audit_tool['SURFACES'], 'reason')}
         with self.assertRaisesRegex(ValueError, 'at least one applicable reporting surface'):

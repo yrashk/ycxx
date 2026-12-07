@@ -1494,6 +1494,11 @@ class Gen {
       else unsupported(a, "an OpenMP region outside native compilation");
     } else if (is<ast::OpenMpBarrier>(a)) {
       call_fn(get<ast::OpenMpBarrier>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
+    } else if (is<ast::OpenMpTask>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_task(a);
+      else unsupported(a, "an OpenMP task outside native compilation");
+    } else if (is<ast::OpenMpTaskwait>(a)) {
+      call_fn(get<ast::OpenMpTaskwait>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
     } else if (is<ast::OpenMpWorkshare>(a)) {
       if constexpr (!F::evaluating_constants) openmp_workshare(a);
       else unsupported(a, "an OpenMP worksharing loop outside native compilation");
@@ -2401,12 +2406,13 @@ class Gen {
     return pure(ir::Op::ptr_cast, pointer, {value}, {word(ty(pointer))});
   }
 
-  ValueId openmp_environment(At a, ast::SeqId<std::uint32_t> shared, std::optional<Place> trip = std::nullopt) {
+  ValueId openmp_environment(At a, ast::SeqId<std::uint32_t> shared, std::optional<Place> trip = std::nullopt,
+                             std::span<const std::uint32_t> firstprivate = {}) {
     const auto captures = in_.seqs.elements(shared);
     const auto opaque = facts_.void_pointer_type();
     const auto opaque_pointee = facts_.pointee(opaque);
     const std::uint32_t prefix = trip ? 1 : 0;
-    const auto size = std::max<std::size_t>(1, captures.size() + prefix);
+    const auto size = std::max<std::size_t>(1, captures.size() + firstprivate.size() + prefix);
     const auto environment = begin_object(facts_.array_type(opaque, size), ir::Init::indeterminate);
     start_lifetime(environment);
     const auto first = subobject(environment, ir::Step::elem, 0, opaque);
@@ -2415,6 +2421,15 @@ class Gen {
       if (!slots_[captures[i]]) unsupported(a, "an OpenMP shared variable without storage");
       const auto entry = subobject(environment, ir::Step::elem, i + prefix, opaque);
       store(entry, openmp_pointer(slots_[captures[i]]->ptr, opaque_pointee));
+    }
+    for (std::uint32_t i = 0; i < firstprivate.size(); ++i) {
+      const auto original = slots_[firstprivate[i]];
+      if (!original) unsupported(a, "an OpenMP firstprivate variable without original storage");
+      const auto snapshot = begin_object(original->type, ir::Init::indeterminate);
+      store(snapshot, load(*original));
+      start_lifetime(snapshot);
+      const auto entry = subobject(environment, ir::Step::elem, i + captures.size() + prefix, opaque);
+      store(entry, openmp_pointer(snapshot.ptr, opaque_pointee));
     }
     return openmp_pointer(first.ptr, opaque_pointee);
   }
@@ -2453,7 +2468,45 @@ class Gen {
   void openmp_parallel(At a) {
     const auto region = get<ast::OpenMpParallel>(a);
     push_scope();
-    openmp_launch(a, openmp_environment(a, region.shared), region.worker, region.threads);
+    const auto environment = openmp_environment(a, region.shared, std::nullopt,
+                                                in_.seqs.elements(region.firstprivate_locals));
+    openmp_launch(a, environment, region.worker, region.threads);
+    pop_scope();
+  }
+
+  Place openmp_task_slot(Place environment, std::uint32_t index, ast::QualType type) {
+    const auto position = indexed_element(environment, int_constant(facts_.ptrdiff_type(), index));
+    return {openmp_pointer(position.ptr, type), type};
+  }
+
+  void openmp_task(At a) {
+    const auto task = get<ast::OpenMpTask>(a);
+    const auto shared = in_.seqs.elements(task.shared);
+    const auto firstprivate = in_.seqs.elements(task.firstprivate_locals);
+    const auto opaque = facts_.void_pointer_type();
+    const auto opaque_pointee = facts_.pointee(opaque);
+    const auto count = shared.size() + firstprivate.size();
+    push_scope();
+    const auto storage = begin_object(facts_.array_type(opaque, std::max<std::size_t>(1, count)),
+                                      ir::Init::indeterminate);
+    start_lifetime(storage);
+    const auto environment = subobject(storage, ir::Step::elem, 0, opaque);
+    std::uint32_t i = 0;
+    for (const auto local : shared) {
+      if (!slots_[local]) unsupported(a, "an OpenMP task shared variable without storage");
+      store(openmp_task_slot(environment, i++, opaque), openmp_pointer(slots_[local]->ptr, opaque_pointee));
+    }
+    // Store copies inline because the runtime retains the buffer past the generating statement.
+    for (const auto local : firstprivate) {
+      if (!slots_[local]) unsupported(a, "an OpenMP task firstprivate variable without original storage");
+      const auto original = *slots_[local];
+      store(openmp_task_slot(environment, i++, original.type), load(original));
+    }
+    const ValueId args[] = {
+        openmp_pointer(environment.ptr, opaque_pointee),
+        int_constant(facts_.size_type(), static_cast<std::int64_t>(count * facts_.pointer_size())),
+        pure(ir::Op::func_addr, opaque, {}, {word(task.worker)})};
+    call_fn(task.submit, facts_.int_type(), args, ImplicitObject::none, true);
     pop_scope();
   }
 
@@ -2541,6 +2594,35 @@ class Gen {
     openmp_iterations(body, index, begin, arith(ast::BinaryOp::add, wide, begin, length), loop.initial);
   }
 
+  void openmp_publish_lastprivate_index(Place original, ValueId count, ValueId rank, ValueId threads,
+                                        const ast::OpenMpLoop& loop) {
+    const auto wide = facts_.ptrdiff_type();
+    rank = pure(ir::Op::iconv, wide, {rank});
+    threads = pure(ir::Op::iconv, wide, {threads});
+    const auto zero = int_constant(wide, 0);
+    const auto one = int_constant(wide, 1);
+    ValueId owner;
+    if (loop.chunk != 0) {
+      const auto last_iteration = arith(ast::BinaryOp::sub, wide, count, one);
+      const auto last_chunk = arith(ast::BinaryOp::div, wide, last_iteration, int_constant(wide, loop.chunk));
+      owner = arith(ast::BinaryOp::rem, wide, last_chunk, threads);
+    } else {
+      const auto participating = pure(ir::Op::select, wide, {openmp_less(count, threads), count, threads});
+      owner = arith(ast::BinaryOp::sub, wide, participating, one);
+    }
+    const auto empty_owner = loop.lastprivate_index == ast::OpenMpLastprivateIndex::including_empty
+                                 ? zero : int_constant(wide, -1);
+    owner = pure(ir::Op::select, wide, {openmp_less(zero, count), owner, empty_owner});
+    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, owner}, {std::to_underlying(ir::Pred::eq)});
+    const auto copy = new_block(), join = new_block();
+    cond_br(selected, edge(copy), edge(join));
+    enter(copy);
+    const auto final = arith(ast::BinaryOp::add, wide, count, int_constant(wide, loop.initial));
+    store(original, pure(ir::Op::iconv, facts_.int_type(), {final}));
+    br(join);
+    enter(join);
+  }
+
   void openmp_workshare(At a) {
     const auto directive = get<ast::OpenMpWorkshare>(a);
     const At control = child(a, directive.loop);
@@ -2567,6 +2649,11 @@ class Gen {
       accumulator = openmp_int_slot(loop.reduction);
     }
     openmp_partition(child(a, directive.body), index, count, rank, threads, loop);
+
+    if (loop.lastprivate_index != ast::OpenMpLastprivateIndex::none) {
+      if (!enclosing_index) unsupported(a, "an OpenMP lastprivate index without original storage");
+      openmp_publish_lastprivate_index(*enclosing_index, count, rank, threads, loop);
+    }
 
     std::optional<ValueId> partial;
     if (accumulator) {
@@ -2637,10 +2724,34 @@ class Gen {
     const auto opaque = facts_.void_pointer_type();
     const auto integer = facts_.int_type();
     const Place environment{openmp_pointer(b_.param(block_, first), opaque), opaque};
+    if (is<ast::OpenMpTask>(region)) {
+      const auto task = get<ast::OpenMpTask>(region);
+      openmp_bind_shared(environment, task.shared, 0);
+      openmp_bind_private(task.private_locals);
+      auto index = static_cast<std::uint32_t>(in_.seqs.elements(task.shared).size());
+      for (const auto local : in_.seqs.elements(task.firstprivate_locals)) {
+        const auto type = in_.seqs.at(fn_.body.locals, local).type;
+        const auto object = begin_object(type, ir::Init::indeterminate);
+        store(object, load(openmp_task_slot(environment, index++, type)));
+        start_lifetime(object);
+        slots_[local] = object;
+      }
+      substmt(child(region, task.body));
+      if (live_) ret_(int_constant(integer, 0));
+      return;
+    }
     if (is<ast::OpenMpParallel>(region)) {
       const auto parallel = get<ast::OpenMpParallel>(region);
       openmp_bind_shared(environment, parallel.shared, 0);
       openmp_bind_private(parallel.private_locals);
+      auto index = static_cast<std::uint32_t>(in_.seqs.elements(parallel.shared).size());
+      for (const auto local : in_.seqs.elements(parallel.firstprivate_locals)) {
+        const auto type = in_.seqs.at(fn_.body.locals, local).type;
+        const auto object = begin_object(type, ir::Init::indeterminate);
+        store(object, load(openmp_capture(environment, index++, type)));
+        start_lifetime(object);
+        slots_[local] = object;
+      }
       substmt(child(region, parallel.body));
       if (live_) ret_(int_constant(integer, 0));
       return;
@@ -3262,6 +3373,17 @@ class Gen {
       openmp_floating_update(operation, object, element, info(child(a, args[1])).type, values[0], values[1]);
       return std::nullopt;
     }
+    if (operation.op == ast::AtomicOp::integer_conditional_update) {
+      if (ir::Rmw(operation.update) == ir::Rmw::xchg) {
+        const ValueId operands[]{values[0], values[2], values[1]};
+        const ir::Ty results[]{vty(element), vty(facts_.bool_type())};
+        const std::uint64_t orders[]{word(element), operation.order, operation.failure_order};
+        stateful(ir::Op::atomic__cmpxchg, results, operands, orders, access_flags(object));
+      } else {
+        openmp_integer_extremum(operation, object, element, values[0], values[1]);
+      }
+      return std::nullopt;
+    }
     // A pointer object is accessed as the integer of its width, and its arithmetic counts bytes
     // (GNU's `__atomic` builtins on pointers, as by `uintptr_t`).
     const bool pointer = cls(element) == TypeClass::pointer;
@@ -3317,9 +3439,34 @@ class Gen {
         return as_element(pure(arithmetic, integer, {old, values[1]}));
       }
       case ast::AtomicOp::fence:
+      case ast::AtomicOp::integer_conditional_update:
       case ast::AtomicOp::floating_update: std::unreachable();
     }
     std::unreachable();
+  }
+
+  void openmp_integer_extremum(ast::AtomicCall operation, ast::QualType object, ast::QualType integer,
+                               ValueId address, ValueId operand) {
+    const auto flags = access_flags(object);
+    const ir::Ty load_results[]{vty(integer)};
+    const ValueId load_args[]{address};
+    const std::uint64_t access[]{word(integer), operation.failure_order};
+    const auto read = stateful(ir::Op::atomic__load, load_results, load_args, access, flags);
+    const auto retry = new_block({integer}), update = new_block(), done = new_block();
+    br(retry, {b_.result(read, 1)});
+    enter(retry);
+    const auto expected = b_.param(retry, 1);
+    const bool maximum = ir::Rmw(operation.update) == ir::Rmw::max;
+    const auto improves = pure(ir::Op::icmp, facts_.bool_type(), {maximum ? expected : operand, maximum ? operand : expected},
+                               {std::to_underlying(ir::Pred::slt)});
+    cond_br(improves, edge(update), edge(done));
+    enter(update);
+    const ir::Ty results[]{vty(integer), vty(facts_.bool_type())};
+    const ValueId args[]{address, expected, operand};
+    const std::uint64_t orders[]{word(integer), operation.order, operation.failure_order};
+    const auto cas = stateful(ir::Op::atomic__cmpxchg, results, args, orders, flags);
+    cond_br(b_.result(cas, 2), edge(done), edge(retry, {b_.result(cas, 1)}));
+    enter(done);
   }
 
   void openmp_floating_update(ast::AtomicCall operation, ast::QualType object, ast::QualType storage,

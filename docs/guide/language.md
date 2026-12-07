@@ -65,9 +65,14 @@ addition reduction. A positive decimal chunk size selects cyclic distribution of
 An invariant upper bound can use integer addition, subtraction, and parentheses, as in `i < n - 1`.
 Specify automatic `int`, `float`, or `double` variables in a `private` list on `parallel`, `for`,
 or `parallel for` to give each implicit task its own storage during the construct.
+On standalone `for`, `lastprivate(i)` copies the final index to the predeclared shared `int`
+variable `i` after the loop.
 Use `reduction(+:sum)` on a standalone `for` to add the team's partial sums to an enclosing
 `int` object or referent at the implicit barrier. In spec mode, `original(private)` explicitly
 selects the case where each implicit task has its own original object.
+Use `#pragma omp atomic compare` with an `if` or conditional assignment for signed `int`
+extrema or an equality update with a literal replacement. `fail(acquire)` selects the memory
+order when the comparison fails.
 Use `#pragma omp masked` to select the current team's primary thread, or `filter(1)` to select
 rank 1 when it exists. The supported filters are signed decimal `int` values.
 [Experimental host coverage](../design/openmp-host-coverage.md)
@@ -315,6 +320,10 @@ placement argument and a visible written reserved allocation function.
   function, for a single object or a scalar array. When the initializer throws, its matching
   placement deallocation function receives the storage and the same arguments
   ([#1135](https://github.com/yrashk/ycxx/issues/1135)).
+- For a single object, the global cleanup can be a function template. Its template arguments
+  can be deduced or defaulted. Spec mode calls the cleanup when exactly one function matches the
+  placement parameter types and satisfies its constraints
+  ([#2987](https://github.com/yrashk/ycxx/issues/2987)).
 
 ### Class-specific allocation functions
 
