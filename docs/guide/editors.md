@@ -37,7 +37,8 @@ Linux or AArch64 Linux. YCXX:
 
 A checked call requires a declared effect contract on the function it calls. The caller must
 permit every effect listed by that contract. If a call fails this check, the diagnostic shows the
-call and points to the contracts that establish the obligation.
+call and points to the contracts that establish the obligation. When the call goes through a
+scoped handler, it also points to the argument that selected the handler's implementation.
 
 Applications can compose typed C++ declarations and reflection annotations.
 
