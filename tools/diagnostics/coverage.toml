@@ -2575,7 +2575,7 @@ assertions = [
 surfaces = ["terminal", "interactive"]
 
 [[route.verification]]
-commit = "22e3ee30f067fa5d36a629ac5f217fe9cd2dcd66"
+commit = "eb5886171e58b51d6e3271b0b9338bde21bae1cf"
 regression = "tests/daemon/project_build_watch.py"
 assertions = [
     '''assert all(piece in terminal.out for piece in colored), terminal.out''',
@@ -2583,7 +2583,10 @@ assertions = [
     "assert has_excerpt(styled_rows, duplicate_line, '31'), output",
     "assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output",
     "return any(before == source_row and marker == caret_row and caret_color.search(styled)",
-    '''armed = browser.read_until(lambda out: request_succeeded(out, 'build 1', watched=True), timeout=15)''',
+    '''assert browser.read_until(watch_ready, timeout=15)''',
+    '''while not any(row.endswith(manifest) for row in detail_rows(browser.out)):''',
+    '''browser.send(b']')''',
+    '''page[0] > window[0]''',
     "and has_excerpt(pane, duplicate_line, '31', ' ')",
     "and has_excerpt(pane, duplicate_line - 1, '36', ' ')",
     '''and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)''',
@@ -2614,7 +2617,7 @@ assertions = [
 surfaces = ["terminal", "interactive"]
 
 [[route.verification]]
-commit = "22e3ee30f067fa5d36a629ac5f217fe9cd2dcd66"
+commit = "eb5886171e58b51d6e3271b0b9338bde21bae1cf"
 regression = "tests/daemon/project_build_watch.py"
 assertions = [
     '''assert all(piece in terminal.out for piece in colored), terminal.out''',
@@ -2622,7 +2625,10 @@ assertions = [
     "assert has_excerpt(styled_rows, duplicate_line, '31'), output",
     "assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output",
     "return any(before == source_row and marker == caret_row and caret_color.search(styled)",
-    '''armed = browser.read_until(lambda out: request_succeeded(out, 'build 1', watched=True), timeout=15)''',
+    '''assert browser.read_until(watch_ready, timeout=15)''',
+    '''while not any(row.endswith(manifest) for row in detail_rows(browser.out)):''',
+    '''browser.send(b']')''',
+    '''page[0] > window[0]''',
     "and has_excerpt(pane, duplicate_line, '31', ' ')",
     "and has_excerpt(pane, duplicate_line - 1, '36', ' ')",
     '''and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)''',
