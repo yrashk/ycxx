@@ -3886,3 +3886,105 @@ surfaces = ["terminal"]
 [[route]]
 name = "policy.ownership.unwind.wrapped_expression_span"
 anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+# Observation and extraction share a primary range builder. The earlier extraction is a separate related span.
+
+[[route]]
+name = "policy.ownership.variant.wrong_borrow"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'wrong-borrow'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "shows the selector, evidence, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.variant.wrong_direct_observation"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'wrong-direct-observation'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "shows the selector, evidence, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.variant.repeated_extraction"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'repeated-extraction'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "shows the selector, evidence, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.variant.repeated_direct_extraction"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'repeated-direct-extraction'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "shows the selector, evidence, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.variant.direct_first_extraction"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'direct-first-extraction'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "shows the selector, evidence, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.variant.narrowed_extraction"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
+
+[[route.verification]]
+commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+regression = "tests/daemon/diagnostics.py"
+assertions = ["'narrowed-extraction'", "case.headline in finding['message'] and case.help in finding['message']", "assert diagnostics(len(cases) + 1) == []"]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "e7a32b59d6e398f121d0a3b7429f63d8355b8afe"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "shows the selector, evidence, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.variant.unavailable_on_reaching_path"
+anchors = ["src/pipeline/policies.cppm:1294:14 policy-finding"]
