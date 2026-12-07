@@ -706,6 +706,18 @@ public:
     bool half;
   };
 
+  bool recovery_comparison_operand(u32 token, u32 list) {
+    if (lex::is_literal(kind(token))) return true;
+    if (kind(token) != Tk::identifier || token <= list || kind(token - 1) == Tk::coloncolon ||
+        kind(token - 1) == Tk::kw_template)
+      return false;
+    const NameId name = name_of(tok(token));
+    if (const auto binding = s_->block_type_template(name); binding.found) return !binding.declaration;
+    if (const auto* parameter = s_->template_param(name)) return parameter->kind == ast::TemplateArgKind::value;
+    return s_->scope_names_object(sema::Sema::global_scope(), name) && !s_->variable_template(name) &&
+           !s_->named_template(name, ast::DeclKind::function);
+  }
+
   // Balance angles outside delimiters. For syntactic classification, verify nested
   // openers before relying on the extent ([temp.names]/4).
   TemplateArgumentEnd template_argument_end(u32 j, bool verify_openers = false, bool stop_at_enclosing_delimiter = false) {
@@ -719,7 +731,7 @@ public:
         else if (stop_at_enclosing_delimiter) break;
       }
       else if (parens == 0 && k == Tk::less) {
-        if (j != list && stop_at_enclosing_delimiter && lex::is_literal(kind(j - 1))) continue;
+        if (j != list && stop_at_enclosing_delimiter && recovery_comparison_operand(j - 1, list)) continue;
         if (verify_openers && j != list && !type_template_before(j, list)) {
           if (lex::is_literal(kind(j - 1))) continue;
           break;

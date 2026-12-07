@@ -63,6 +63,11 @@ CASES = (
               '  template<bool> static constexpr int n = Count;\n};\n',
               'int result = Box<int, char>::template n<1 < 2>;', 'char', '2',
               "argument 2 to template 'Box' must be a constant value", 'template.argument_kind'),
+    Rejection('named-relational-tail', 'template<class T, int Count> struct Box {\n'
+              '  template<bool> static constexpr int n = Count;\n};\n'
+              'constexpr int lo = 1, hi = 2;\n',
+              'int result = Box<int, char>::template n<lo < hi>;', 'char', '2',
+              "argument 2 to template 'Box' must be a constant value", 'template.argument_kind'),
 )
 
 
