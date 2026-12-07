@@ -2605,6 +2605,8 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   top-level cv-qualifiers in a functional cast (#2838).
   An overload taking an rvalue reference is nonviable when the selected fallback conversion
   yields a related lvalue, including a result from a conversion function template (#2841).
+  A related result that drops qualifiers makes the overload nonviable in `spec` and `gcc` modes.
+  In `clang` mode the selected call diagnoses the rejected binding (#2957).
   References bind directly through same-bound array and pointer qualification, preserving
   the array storage and the lifetime of a materialized array prvalue (#2935).
 - **User-defined conversion sequences to a class parameter** ([over.best.ics], [over.match.copy]):
