@@ -3333,6 +3333,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Resolve the output mode before reporting launcher settings (#2526).** Carry option and
   environment diagnostics through mode selection so an invocation can report the effective setting
   and keep every stderr record parseable in JSON mode.
+- **Speculative semantic checks can contain catalog references in decision lists.** Trace the
+  diagnostic through the trial before treating the reference as a producer. A predicate that
+  only returns a language-failure classification has its own audit entry. Keep the original
+  emitters and any later user-facing report in the coverage inventory.
+  - Learned on #3029.
+
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 - **An unreadable input still has an origin.** Keep the operand as written in the per-input build
