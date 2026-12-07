@@ -131,7 +131,7 @@ struct OwnershipFlow {
     VariantSide alternative = VariantSide::none;
     VariantSide source_alternative = VariantSide::none;
     OwnershipControl control = OwnershipControl::none;
-    OwnershipExit exit = OwnershipExit::none;
+    OwnershipExit unwind_kind = OwnershipExit::none;
     ast::u32 width = 1;
   };
 
@@ -1145,7 +1145,7 @@ class OwnershipFlowBuilder {
 
   Point unwind_step(OwnershipUnwind site, Point next) {
     return add({.event = Event::may_unwind, .offset = site.span.offset, .next = next,
-                .exit = site.kind, .width = site.span.width});
+                .unwind_kind = site.kind, .width = site.span.width});
   }
 
   bool nonthrowing_type(QualType type) const {
@@ -1442,7 +1442,7 @@ class OwnershipAnalysis {
       return std::nullopt;
     }
     if (step.event == Event::branch) return std::nullopt;
-    if (step.event == Event::may_unwind) return may_unwind({{step.offset, step.width}, step.exit}, state);
+    if (step.event == Event::may_unwind) return may_unwind({{step.offset, step.width}, step.unwind_kind}, state);
     auto& slot = state[step.local];
     switch (step.event) {
     case Event::borrow: {
