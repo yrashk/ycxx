@@ -1709,6 +1709,129 @@ def policy_effect_call_contracts(env):
     assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')
 
 
+def policy_scoped_effect_handlers(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header = scope / 'scoped-effect-types.hpp'
+    header.write_text('''#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+namespace net { struct Send; struct Read; }
+using Empty = fx::set<>;
+using Send = fx::set<net::Send>;
+''', encoding='utf-8')
+    source = '''#include "scoped-effect-types.hpp"
+#include <ycxx/effects/handler.hpp>
+@CONTRACT@int publish(int n) noexcept { return n; }
+[[=fx::contract<Empty>{}]] int quiet(int n) noexcept { return n; }
+using Scope = fx::scoped_handler<net::Read, decltype(publish)>;
+[[=fx::contract<Empty>{}]] int forward(int n) {
+  Scope outer(quiet);
+  int result = outer.perform(n);
+  {
+    Scope selected(publish);
+    result += selected.perform(n);
+  }
+  return result + outer.perform(n);
+}
+'''
+    cases = (
+        ('handler-forbidden.cpp', '[[=fx::trusted_contract<Send>{}]] ',
+         "scoped handler implementation 'publish' may use effect 'net::Send', which the caller's contract does not allow",
+         "bind an implementation within the declared effects, or allow this effect in the caller's contract",
+         'this contract lists the effects the caller permits'),
+        ('handler-unverified.cpp', '',
+         "cannot verify scoped handler implementation 'publish' because it has no effect contract",
+         "declare the implementation's effects, or bind a function with a known effect contract",
+         "this contract requires each call's effects to be known"),
+    )
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, name]} for name, *_ in cases
+    ]), encoding='utf-8')
+    binding_note = "this argument binds the handler to 'publish'"
+    call = 'selected.perform(n)'
+    binding = 'publish'
+
+    for name, contract, cause, repair, obligation in cases:
+        unit = scope / name
+        contents = source.replace('@CONTRACT@', contract)
+        unit.write_text(contents, encoding='utf-8')
+        args = [*flags, name]
+        headline = f'{name}:11:15: error: {cause}'
+        bound = f'{name}:10:20: note: {binding_note}'
+        help_line = 'help: ' + repair
+        call_caret = '^' + '~' * (len(call) - 1)
+        binding_caret = '^' + '~' * (len(binding) - 1)
+        status, stdout, stderr = env.cxx(args, scope, env.cold)
+        report = stderr.decode()
+        assert status == 1 and not stdout and report.count('error:') == 1, report
+        assert f'{headline}\n  11 |     result += {call};\n     | {" " * 14}{call_caret}\n' in report, report
+        assert f'{bound}\n  10 |     Scope selected({binding});\n     | {" " * 19}{binding_caret}\n' in report, report
+        assert f'{name}:6:3: note: {obligation}' in report and help_line in report, report
+        assert f'see: {POLICY_EFFECT_CALL_GUIDE}' in report, report
+        callee_note = "the called function's contract permits 'net::Send'"
+        assert (f'{name}:3:3: note: {callee_note}' in report) == bool(contract), report
+        for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+            status, _, encoded = env.cxx(['--trace-engine=json', *args], scope, execution)
+            records = [json.loads(row) for row in encoded.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == result['exit_status'] == 1 and result['diagnostics'] == report, result
+            assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin
+
+        status, ansi = terminal(env, args)
+        assert status == 1 and re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == stderr, ansi
+        assert b'\x1b[1;31m' + call_caret.encode() in ansi and b'\x1b[1;36m' + binding_caret.encode() in ansi, ansi
+        assert b'\x1b[1;32mhelp' in ansi, ansi
+
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 340),
+                    command=['cxx', '--trace-engine=interactive', *args])
+
+        def shows_binding(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            visible = [row.strip() for row in plain_lines(pane)]
+            return ('Build' in visible and '10 |     Scope selected(publish);' in visible
+                    and any(headline in row and '\x1b[1;31m' in row for row in pane)
+                    and any(bound in row and '\x1b[1;36m' in row for row in pane)
+                    and any(help_line in row and '\x1b[1;32m' in row for row in pane))
+
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(shows_binding, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+        fixed = contents.replace('Scope selected(publish)', 'Scope selected(quiet)')
+        editor = Editor(env, scope)
+        try:
+            editor.open(unit, contents)
+            packet = editor.wait(lambda row: row.get('method') == 'textDocument/publishDiagnostics'
+                                 and row['params']['uri'] == unit.as_uri() and row['params'].get('version') == 1,
+                                 'the scoped-handler implementation failure')
+            assert packet is not None
+            [diagnostic] = packet['params']['diagnostics']
+            assert diagnostic['code'] == 'policy.effect_call' and diagnostic['severity'] == 1, diagnostic
+            assert diagnostic['codeDescription'] == {'href': POLICY_EFFECT_CALL_GUIDE}, diagnostic
+            assert cause in diagnostic['message'] and help_line in diagnostic['message'], diagnostic
+            assert diagnostic['range'] == {'start': {'line': 10, 'character': 14},
+                                           'end': {'line': 10, 'character': 14 + len(call)}}, diagnostic
+            [note] = [note for note in diagnostic['relatedInformation'] if note['message'] == binding_note]
+            assert note['location'] == {'uri': unit.as_uri(), 'range': {
+                'start': {'line': 9, 'character': 19}, 'end': {'line': 9, 'character': 19 + len(binding)},
+            }}, note
+            editor.change(unit, fixed, 2)
+            assert editor.diagnostics(unit, 2, 'bind a verified implementation') == []
+        finally:
+            assert editor.finish() == 0
+        unit.write_text(fixed, encoding='utf-8')
+        assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+
 def policy_ownership_control(env):
     scope = env.scope.resolve()
     unit = scope / 'ownership-control.cpp'
@@ -2362,6 +2485,7 @@ def main():
             editor_policy_composition(env)
             policy_budget(env)
             policy_effect_call_contracts(env)
+            policy_scoped_effect_handlers(env)
             policy_ownership_control(env)
             policy_ownership_exit(env)
             editor_multicharacter_literal(env)
