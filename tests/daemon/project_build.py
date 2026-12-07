@@ -175,7 +175,7 @@ def check_wire_failure(summary, events, status, cause, *evidence, line=1, output
     return report
 
 
-def check_wire_output_terminal(ycxx, scope, env, report, *, has_source=True):
+def check_wire_output_terminal(ycxx, scope, env, report, *, has_source=True, generator='wire'):
     plain = run_client(ycxx, scope, env, 'build', 'app')
     assert plain.returncode == 1 and not plain.stdout and report in plain.stderr, plain
     colored_env = dict(env, TERM='xterm-256color', NO_COLOR='')
@@ -191,7 +191,7 @@ def check_wire_output_terminal(ycxx, scope, env, report, *, has_source=True):
 
     def generator_has_failed(out):
         tree = [row.partition('│')[0] for row in Tui.frame_of(out)]
-        return any('ExternalAction(wire) failed' in row for row in plain_lines(tree))
+        return any(f'ExternalAction({generator}) failed' in row for row in plain_lines(tree))
 
     def output_is_visible(out):
         pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
