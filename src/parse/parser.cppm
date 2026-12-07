@@ -443,6 +443,11 @@ public:
       return after == Tk::semi || after == Tk::equal || after == Tk::comma || after == Tk::l_square ||
              after == Tk::l_paren || after == Tk::l_brace;
     }
+    if (statement && is(Tk::kw_decltype) && kind(1) == Tk::l_paren) {
+      const u32 next = past_parentheses(1);
+      if (kind(next) == Tk::l_brace) return false;
+      if (kind(next) == Tk::l_paren) return grouped_declaration_ahead(next, statement);
+    }
     if (statement && is(Tk::kw_typename) && qualified_type_ahead(1)) {
       const bool saved_half = qualified_half_;
       auto q = qualified_type(1);
@@ -4543,9 +4548,10 @@ public:
   // ([dcl.ambig.res]/2, `tentative_type_argument`).
   bool starts_type_id(bool template_argument = false, bool* trial = nullptr) {
     if (transform_trait_ahead()) return true;
-    if (template_argument && simple_type_keyword(kind())) {
-      if (kind(1) == Tk::l_brace) return false;
-      if (kind(1) == Tk::l_paren) return function_type_argument_ahead(1, trial);
+    if (template_argument && (simple_type_keyword(kind()) || (is(Tk::kw_decltype) && kind(1) == Tk::l_paren))) {
+      const u32 next = is(Tk::kw_decltype) ? past_parentheses(1) : 1;
+      if (kind(next) == Tk::l_brace) return false;
+      if (kind(next) == Tk::l_paren) return function_type_argument_ahead(next, trial);
     }
     // `typename N::T{1}` and `typename N::T(2)` are functional casts too ([expr.type.conv]/1).
     if (template_argument && is(Tk::kw_typename)) {
@@ -6957,11 +6963,18 @@ public:
       if (!allocation_operator_ahead(1)) return qualified_id(begin, before_lambda_front_attributes);
       bump();
       return allocation_function_id(begin);
-    case Tk::kw_decltype:
-      if (kind(1) == Tk::l_paren && kind(past_parentheses(1)) == Tk::coloncolon)
-        return qualified_id(begin, before_lambda_front_attributes);
+    case Tk::kw_decltype: {
+      if (kind(1) == Tk::l_paren) {
+        const Tk after = kind(past_parentheses(1));
+        if (after == Tk::coloncolon) return qualified_id(begin, before_lambda_front_attributes);
+        if (after == Tk::l_paren || after == Tk::l_brace) {
+          if (auto type = decltype_expression_type()) return type_conversion(*type, begin);
+          return {NodeId::none, begin, pos()};
+        }
+      }
       s_->diag(begin, Diag::expected_expression);
       return {NodeId::none, begin, begin};
+    }
     case Tk::kw_this: bump(); return s_->this_expr(begin, pos());
     case Tk::kw_requires: return requires_expression();
     case Tk::kw_auto:
