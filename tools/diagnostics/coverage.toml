@@ -4535,3 +4535,34 @@ commit = "ffafce276687f39abc100df2cb1aafd810965689"
 regression = "tests/daemon/trace_tui.py"
 assertions = ["for case in variant_cases:", "def variant_selection_is_visible(out):", "and lines[i + 1] == f'| {\" \" * column}{marker}'", "if case.evidence and not any('\\x1b[1;36m' in pane and f'note: {case.evidence}' in pane for pane in panes):", "and any('\\x1b[1;32m' in pane and case.help in pane for pane in panes))"]
 surfaces = ["interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.variable_template.type_for_constant_parameter"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "43d45734a68f007aabfa0c636de2c676360781e3"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "int value = cells<long, char>;",
+    "argument 2 to template 'cells' must be a constant value",
+    "supply a constant template argument for parameter type 'int'",
+    "assert trace.read_until(visible, timeout=15)",
+    "editor.change(source, include + call.replace('char', '3'), 3)",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.variable_template.type_for_placeholder_or_dependent_parameter"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "43d45734a68f007aabfa0c636de2c676360781e3"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "template<auto Count> constexpr auto slots = Count;",
+    "template<class T, T Count> constexpr T slots = Count;",
+    "help: replace this argument with a constant expression that satisfies the parameter's declaration",
+    "source.write_text(include + bad.replace('char', '3'))",
+]
+surfaces = ["terminal"]
