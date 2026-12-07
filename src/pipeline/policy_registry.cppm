@@ -79,12 +79,7 @@ struct EffectBound {
   bool operator==(const EffectBound&) const = default;
 };
 
-struct EffectName {
-  std::string text;
-  bool complete = true;
-};
-
-EffectName effect_name(const sema::World& world, QualType tag) {
+std::string effect_name(const sema::World& world, QualType tag) {
   const auto entity = world.types.rec(tag).entity;
   bool specialized = false;
   std::string name;
@@ -100,8 +95,8 @@ EffectName effect_name(const sema::World& world, QualType tag) {
     }
     scope = part->scope;
   }
-  if (name.empty()) return {world.types.spell(tag), false};
-  if (!specialized) return {std::move(name)};
+  if (name.empty()) return world.types.spell(tag);
+  if (!specialized) return name;
 
   const auto encoding = mangled_type(world.ins, tag, [&](EntityId id) {
     const auto& part = world.entities.rec(id);
@@ -109,8 +104,8 @@ EffectName effect_name(const sema::World& world, QualType tag) {
                      part.kind == sema::EntityKind::class_ || part.kind == sema::EntityKind::class_template};
   }, ast::Compatibility::spec, world.target);
   if (encoding)
-    if (auto decoded = diagnostics::demangle_cxx_type(*encoding)) return {std::move(*decoded)};
-  return {std::move(name), false};
+    if (auto decoded = diagnostics::demangle_cxx_type(*encoding)) return std::move(*decoded);
+  return name;
 }
 
 struct PolicyDeclarations {
@@ -425,7 +420,7 @@ std::vector<PolicyProblemNote> effect_conflict_notes(const sema::World& world, c
   for (const auto tag : tags) {
     auto here = effect_allowance(bound, tag);
     auto there = effect_allowance(previous, tag);
-    if (here != there) differences.emplace_back(effect_name(world, tag).text, std::move(here), std::move(there));
+    if (here != there) differences.emplace_back(effect_name(world, tag), std::move(here), std::move(there));
   }
   if (!differences.empty()) {
     std::ranges::sort(differences);

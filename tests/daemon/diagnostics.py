@@ -1262,7 +1262,7 @@ def policy_effect_call_contracts(env):
     assert '\n  7 |   return external(42);\n    |          ^~~~~~~~~~~~\n' in report, report
     assert 'effect-calls.cpp:3:3: note: this contract lists the effects the caller permits' in report, report
     assert "effect-service.hpp:5:3: note: the called function's contract permits 'Send'" in report, report
-    assert "help: use a call within the declared effects, or add 'Send'" in report, report
+    assert "help: use a call within the declared effects, or allow the effect named by the callee's contract" in report, report
     assert "effect-calls.cpp:6:3: note: this contract requires each call's effects to be known" in report, report
     assert "help: declare the called function's effects" in report, report
     assert report.count('see: ' + POLICY_EFFECT_CALL_GUIDE) == 2, report

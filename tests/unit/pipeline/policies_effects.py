@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as directory:
     wrong_effect = "'step' may use effect 'file::Read', which the caller's contract does not allow"
     different_domain = syntax(wrong_domain, provider, caller, error=wrong_effect)
     assert "the called function's contract permits 'file::Read'" in different_domain, different_domain
-    assert "or add 'file::Read' if this contract should allow it" in different_domain, different_domain
+    assert "or allow the effect named by the callee's contract" in different_domain, different_domain
     # Each target checks the bodies in its own semantic world (#1991).
     for checked in ("--target=arm64-apple-darwin", "--target=x86_64-linux-gnu", "--target=aarch64-unknown-linux-gnu"):
         invoke([*base, "--no-daemon", checked, "-fsyntax-only", *sources])
@@ -199,7 +199,7 @@ with tempfile.TemporaryDirectory() as directory:
     missing_tag = syntax(write("large_missing.cpp", large.replace(", Tag<143>>;", ">;")),
                          error="'tail' may use effect 'Tag<143>'")
     assert "the called function's contract permits 'Tag<143>'" in missing_tag, missing_tag
-    assert "or add 'Tag<143>' if this contract should allow it" in missing_tag, missing_tag
+    assert "or allow the effect named by the callee's contract" in missing_tag, missing_tag
 
     with tempfile.TemporaryDirectory(prefix="yef-", dir=runtime_root("yef-")) as sockets:
         env = {key: value for key, value in os.environ.items() if key not in ("YCXX_DAEMON", "YCXX_NO_DAEMON")}

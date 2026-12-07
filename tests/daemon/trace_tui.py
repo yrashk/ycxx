@@ -646,7 +646,7 @@ def main(ycxx):
             ('36', 'effect-calls.cpp:3:3: note: this contract lists the effects the caller permits'),
             ('36', "effect-service.hpp:5:3: note: the called function's contract permits 'Send'"),
             ('36', "effect-calls.cpp:6:3: note: this contract requires each call's effects to be known"),
-            ('32', "help: use a call within the declared effects, or add 'Send'"),
+            ('32', "help: use a call within the declared effects, or allow the effect named by the callee's contract"),
             ('32', "help: declare the called function's effects"),
         )
         spans = (('4 |   return publish(42);', '|          ^~~~~~~~~~~'),

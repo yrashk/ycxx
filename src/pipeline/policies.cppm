@@ -1645,7 +1645,7 @@ struct EffectBudgetDetails {
 
 struct EffectCallContractDetails {
   EntityId callee;
-  std::optional<EffectName> forbidden_effect;
+  std::optional<std::string> forbidden_effect;
   bool default_argument;
 };
 
@@ -2273,7 +2273,7 @@ struct CheckEffectBody {
       if (missing != callee->tags.end()) {
         const auto effect = effect_name(world, *missing);
         const auto message = std::format("'{}' may use effect '{}', which the caller's contract does not allow",
-                                         name, effect.text);
+                                         name, effect);
         co_return Value{EffectFinding{.offset = site.offset,
                                       .message = message,
                                       .width = site.width,
@@ -2593,11 +2593,8 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
                                         "this contract lists the effects the caller permits"));
         const auto callee = effect_origin(call->callee);
         message.notes.push_back(related(origin_locations(callee), callee.at, 1,
-                                        std::format("the called function's contract permits '{}'", effect->text)));
-        message.help = effect->complete
-            ? std::format("use a call within the declared effects, or add '{}' if this contract should allow it",
-                          effect->text)
-            : "use a call within the declared effects, or allow the callee's effect if the contract should permit it";
+                                        std::format("the called function's contract permits '{}'", *effect)));
+        message.help = "use a call within the declared effects, or allow the effect named by the callee's contract";
       } else {
         message.notes.push_back(related(origin_locations(caller), caller.at, 1,
                                         "this contract requires each call's effects to be known"));
