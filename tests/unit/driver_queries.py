@@ -1,8 +1,11 @@
 """Check target and resource queries outside any project (#970)."""
+import errno
 import json
 import os
 from pathlib import Path
 import platform
+import pty
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,6 +15,30 @@ LINUX = 'x86_64-pc-linux-gnu'
 DARWIN = 'arm64-apple-darwin'
 DUMP_MACHINE = '-dumpmachine'
 PRINT_INCLUDE = '-print-file-name=include'
+
+
+def terminal_query(ycxx, scope, env, flag):
+    master, slave = pty.openpty()
+    try:
+        with os.fdopen(slave, 'wb') as terminal:
+            result = subprocess.run([ycxx, 'cxx', DUMP_MACHINE, flag], cwd=scope,
+                                    env=dict(env, TERM='xterm-256color', NO_COLOR=''),
+                                    stdout=subprocess.PIPE, stderr=terminal, timeout=30)
+        assert result.returncode == 1 and not result.stdout, result
+        output = bytearray()
+        while True:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError as error:
+                if error.errno == errno.EIO:
+                    break  # Linux reports terminal hangup as EIO.
+                raise
+            if not chunk:
+                break
+            output.extend(chunk)
+        return bytes(output)
+    finally:
+        os.close(master)
 
 
 def main():
@@ -68,6 +95,10 @@ def main():
         ):
             report = malformed(flag)
             assert f'ycxx: error: {cause}\nhelp:' in report and all(repair in report for repair in repairs), report
+            colored = terminal_query(ycxx, scope, env, flag)
+            assert b'\x1b[1;31merror\x1b[0m' in colored and b'\x1b[1;32mhelp\x1b[0m' in colored, colored
+            plain = re.sub(rb'\x1b\[[0-9;]*m', b'', colored).replace(b'\r\n', b'\n')
+            assert plain == report.encode(), colored
             records = [json.loads(line) for line in malformed(flag, '--trace-engine=json').splitlines()]
             event, result, summary = records
             assert (event['kind'], event['key'], event['outcome']) == ('DriverQuery', 'ycxx cxx query', 'failed'), event
