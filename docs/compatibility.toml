@@ -3957,3 +3957,17 @@ clang = "Require a parenthesized final operand."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 diagnoses bare final and executes the same task with final(true)."
 limits = "Hosted tied tasks and the supported literal or named integer final operands."
 evidence = ["tests/own/openmp/task-final-bare.run.cpp", "tests/own/openmp/task-final-bare-gcc.reject.cpp", "tests/own/openmp/task-final-bare-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskyield-parenthesized-tokens"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.13.2, https://www.openmp.org/spec-html/6.1/openmpsu135.html, #2856"
+prior = "The host did not implement taskyield."
+spec = "Require the bare directive."
+gcc = "Require the bare directive."
+gcc_observed = "GCC 16.2 rejects parenthesis-led trailing tokens."
+clang = "Warn about and ignore parenthesis-led trailing tokens."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns and ignores a parenthesized suffix, including an undeclared token. It diagnoses the tested named clauses."
+limits = "This compatibility handling is scoped to a trailing sequence that begins with a parenthesis."
+evidence = ["tests/own/openmp/taskyield-parenthesized-spec.reject.cpp", "tests/own/openmp/taskyield-parenthesized-gcc.reject.cpp", "tests/own/openmp/taskyield-parenthesized-clang.accept.cpp", "tests/own/openmp/taskyield-clauses-clang.reject.cpp"]

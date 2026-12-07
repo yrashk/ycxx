@@ -638,6 +638,10 @@ struct OpenMpTaskwait {
   SeqId<OpenMpDependence> dependences;
 };
 
+struct OpenMpTaskyield {
+  EntityId runtime;
+};
+
 struct OpenMpTaskgroup {
   Child body;
   EntityId enter;
@@ -948,7 +952,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
                           OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait, OpenMpTaskgroup,
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
-                          OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody>;
+                          OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

@@ -677,6 +677,14 @@ extern "C" void __ycxx_omp_taskwait_depend_v1(void** reads, size_t read_count, v
   free(dependences.locations);
 }
 
+extern "C" void __ycxx_omp_taskyield_v1() noexcept {
+  if (!current_participant) return;
+  Team& team = *current_participant->team;
+  check(pthread_mutex_lock(&team.mutex), "locking the team for taskyield");
+  if (auto* task = take_task(team, current_task)) run_team_task(team, *task);
+  check(pthread_mutex_unlock(&team.mutex), "unlocking the team after taskyield");
+}
+
 extern "C" void* __ycxx_omp_taskgroup_begin_v1() noexcept {
   auto* group = static_cast<Taskgroup*>(malloc(sizeof(Taskgroup)));
   if (!group) fail("allocating a taskgroup");

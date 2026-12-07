@@ -1500,6 +1500,8 @@ class Gen {
     } else if (is<ast::OpenMpTaskwait>(a)) {
       if constexpr (!F::evaluating_constants) openmp_taskwait(a);
       else unsupported(a, "an OpenMP taskwait outside native compilation");
+    } else if (is<ast::OpenMpTaskyield>(a)) {
+      call_fn(get<ast::OpenMpTaskyield>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
     } else if (is<ast::OpenMpTaskgroup>(a)) {
       if constexpr (!F::evaluating_constants) openmp_taskgroup(a);
       else unsupported(a, "an OpenMP taskgroup outside native compilation");

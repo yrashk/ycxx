@@ -683,6 +683,22 @@ Ex Parser::openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken>
   return s_->node(ast::OpenMpTaskwait{runtime, list}, begin, pos());
 }
 
+Ex Parser::openmp_taskyield_statement(u32 begin, std::span<const pp::OpenMpToken> operands) {
+  if (!s_->openmp_function()) {
+    s_->diag(begin, Diag::openmp_context);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  if (!operands.empty()) {
+    if (s_->compatibility() != ast::Compatibility::clang || operands.front().kind != Tk::l_paren) {
+      s_->diag(begin, Diag::openmp_taskyield_operands);
+      return s_->node(ast::ExprStmt{}, begin, pos());
+    }
+    s_->diag(begin, Diag::openmp_taskyield_extra_tokens);
+  }
+  const auto runtime = openmp_runtime_entity("__ycxx_omp_taskyield_v1", sema::Builtin::void_);
+  return s_->node(ast::OpenMpTaskyield{runtime}, begin, pos());
+}
+
 Ex Parser::openmp_taskgroup_statement(u32 begin, bool has_operands) {
   if (is(Tk::r_brace) || is(Tk::eof)) {
     s_->diag(begin, Diag::openmp_taskgroup_body);
@@ -1012,6 +1028,7 @@ Ex Parser::openmp_statement() {
   if (word("flush")) return openmp_flush_statement(begin, std::span(directive).subspan(next));
   if (word("task")) return openmp_task_statement(begin, std::span(directive).subspan(next));
   if (word("taskwait")) return openmp_taskwait_statement(begin, std::span(directive).subspan(next));
+  if (word("taskyield")) return openmp_taskyield_statement(begin, std::span(directive).subspan(next));
   if (word("taskgroup")) return openmp_taskgroup_statement(begin, next < directive.size());
   if (word("single")) return openmp_single_statement(begin, std::span(directive).subspan(next));
   if (word("masked")) return openmp_masked_statement(begin, std::span(directive).subspan(next));
