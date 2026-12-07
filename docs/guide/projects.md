@@ -29,6 +29,13 @@ uncolored text. Watch mode shows each rebuild result and a count of watched file
 The bundled C++ rule package builds from source. A workspace can replace its C++ rules with
 `use plugin("tools/custom/rules") as cpp`.
 
+### Source paths
+
+Write paths in `sources` from the workspace root. For example, use `"lib/main.cc"` for
+`main.cc` in the workspace's `lib` directory. Absolute paths and `..` components are rejected.
+YCXX reserves `.ycxx` for build state. Refer to a declared generator output with
+`artifact(target, output)`.
+
 ### Preview the next build
 
 Run `ycxx build app --dry-run` to see which known generators would run, which results the

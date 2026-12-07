@@ -3348,6 +3348,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   in the workspace and label the offending output using the exact generated text. Reuse the failed
   plan report when replaying a saved expansion and test that watch preserves the earlier executable.
 
+- **Keep generated source-path spans separate from authored tokens.** A rule can copy the
+  complete `sources` field or emit a different list. Use the written workspace span for a
+  copy. For a changed list, pair the rule invocation with the exact generated entry.
+  - Learned on #3181.
+
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call
