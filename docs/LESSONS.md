@@ -4408,3 +4408,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   still publishes the final index for a nonempty loop. Test both modes and
   the empty range alongside ordinary implicit index copy-out.
   - Learned on #2936.
+
+- **Copy taskloop grainsize under the guard that unwraps its body.** GCC's
+  optimized build warns when submission reads the body through an optional
+  guarded by a separate control node. Save the scalar while the body is present
+  and compile the caller at Release optimization. [#3387](https://github.com/yrashk/ycxx/issues/3387)
