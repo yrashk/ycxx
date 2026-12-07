@@ -26,6 +26,7 @@ from diagnostics import (MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
                          MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
                          OWNERSHIP_CONTROL_FLAGS, POLICIES_INCLUDE, POLICY_BUDGET,
                          POLICY_BUDGET_LOOP, POLICY_BUDGET_UNCAPPED_CALL, POLICY_BUDGET_UNCAPPED_DECLARATION,
+                         POLICY_EFFECT_CALLS, POLICY_EFFECT_CALL_DECLARATIONS, POLICY_EFFECT_CALL_GUIDE,
                          budget_control_reports, ownership_control_source)
 from process import Env
 
@@ -630,6 +631,43 @@ def main(ycxx):
         status, cooked = t.wait()
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
               'the policy failure returns the compile error and restores the terminal')
+
+    (scope / 'effect-service.hpp').write_text(POLICY_EFFECT_CALL_DECLARATIONS)
+    (scope / 'effect-calls.cpp').write_text(POLICY_EFFECT_CALLS)
+    t = Tui(ycxx, scope, env, 'effect-calls.cpp', size=(48, 350),
+            options=('-ffreestanding', '-fcheck-policies', '-I', str(POLICIES_INCLUDE)))
+
+    def effect_contracts_are_visible(out):
+        pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+        lines = [line.strip() for line in plain_lines(pane)]
+        checks = (
+            ('31', "'publish' may use effect 'Send', which the caller's contract does not allow"),
+            ('31', "cannot verify the effects of 'external' because it has no effect contract"),
+            ('36', 'effect-calls.cpp:3:3: note: this contract lists the effects the caller permits'),
+            ('36', "effect-service.hpp:5:3: note: the called function's contract permits 'Send'"),
+            ('36', "effect-calls.cpp:6:3: note: this contract requires each call's effects to be known"),
+            ('32', "help: use a call within the declared effects, or allow the effect named by the callee's contract"),
+            ('32', "help: declare the called function's effects"),
+        )
+        spans = (('4 |   return publish(42);', '|          ^~~~~~~~~~~'),
+                 ('7 |   return external(42);', '|          ^~~~~~~~~~~~'))
+        return ('Build' in lines and lines.count('see: ' + POLICY_EFFECT_CALL_GUIDE) == 2
+                and all(any(lines[i] == excerpt and lines[i + 1] == marker and '\x1b[1;31m' in pane[i + 1]
+                            for i in range(len(lines) - 1)) for excerpt, marker in spans)
+                and all(any(f'\x1b[1;{color}m' in row and text in SGR.sub('', row) for row in pane)
+                        for color, text in checks))
+
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the effect failures end the build')
+        t.send(b'x')
+        check(t.read_until(effect_contracts_are_visible, timeout=15),
+              f'the selected effect report shows both calls and their contracts in color: {plain_lines(t.last_frame())}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the effect contract failures return the compile error and restore the terminal')
 
     (scope / 'uncapped.hpp').write_text(POLICY_BUDGET_UNCAPPED_DECLARATION)
     (scope / 'missing-limit.cpp').write_text(POLICY_BUDGET_UNCAPPED_CALL)

@@ -1643,11 +1643,18 @@ struct EffectBudgetDetails {
   EntityId callee = EntityId::none;
 };
 
+struct EffectCallContractDetails {
+  EntityId callee;
+  std::optional<std::string> forbidden_effect;
+  bool default_argument;
+};
+
 struct EffectFinding {
   ast::u32 offset;
   std::string message;
   ast::u32 width = 1;
   std::optional<EffectBudgetDetails> budget = std::nullopt;
+  std::optional<EffectCallContractDetails> call_contract = std::nullopt;
 };
 
 struct EffectHandlerBinding {
@@ -1795,10 +1802,16 @@ static std::optional<ast::u32> effect_handler_receiver(const ast::Red& node, ast
 }
 
 struct EffectCalls {
+  struct CallSite {
+    ast::u32 offset;
+    ast::u32 width;
+    bool default_argument = false;
+  };
   struct Call {
     EntityId target;
     ast::u32 offset;
     ast::u32 width;
+    std::optional<CallSite> default_at;
   };
   struct Jump {
     ast::u32 offset;
@@ -1829,11 +1842,17 @@ struct EffectCallsFor {
     Value result;
     std::set<EntityId> seen;
     std::map<ast::u32, EffectHandlerBinding> handlers;
-    const auto record_call = [&](EntityId target, const ast::Red& node) {
-      if (seen.insert(target).second) result.calls.push_back({target, node.offset(), node.width()});
-    };
-    auto visit = [&](auto&& self, const ast::Red& node) -> void {
+    auto visit = [&](auto&& self, const ast::Red& node, std::optional<EffectCalls::CallSite> enclosing_call) -> void {
       if (result.unsupported || node.is<ast::StaticAssert>()) return;
+      // A default's tree comes from the declaration. Its widths do not describe the caller's source.
+      if (node.is<ast::DefaultArg>() && enclosing_call) enclosing_call->default_argument = true;
+      const auto default_at = enclosing_call && enclosing_call->default_argument ? enclosing_call : std::nullopt;
+      const auto current_call = [&] {
+        return default_at.value_or(EffectCalls::CallSite{node.offset(), node.width()});
+      };
+      const auto record_call = [&](EntityId target) {
+        if (seen.insert(target).second) result.calls.push_back({target, node.offset(), node.width(), default_at});
+      };
       if (node.is<ast::LocalVar>()) {
         const auto local = node.get<ast::LocalVar>().local;
         if (const auto* handler = scoped_effect_handler(world, locals[local].type)) {
@@ -1853,10 +1872,11 @@ struct EffectCallsFor {
           const auto* method = world.entities.find(call.function);
           if (binding != handlers.end() && method && !sema::Types::is_volatile(call.info.type) &&
               world.ins.names.spelling(method->name) == "perform") {
-            record_call(binding->second.implementation, node);
+            record_call(binding->second.implementation);
             result.handler_operations.emplace_back(call.function, node.offset());
             result.handler_calls.emplace(node.id(), binding->second.implementation);
-            for (auto argument : node.ast().children(call.args)) self(self, effect_child(node, argument));
+            const auto site = current_call();
+            for (auto argument : node.ast().children(call.args)) self(self, effect_child(node, argument), site);
             return;
           }
         }
@@ -1879,7 +1899,7 @@ struct EffectCallsFor {
         if constexpr (std::is_same_v<T, Call>) {
           const auto target = node.get<T>().function;
           if (target == EntityId::none) return "indirect call has no verified effect bound";
-          record_call(target, node);
+          record_call(target);
         } else if constexpr (std::is_same_v<T, LocalVar>) {
           const auto local = node.get<T>();
           const auto type = locals[local.local].type;
@@ -1914,9 +1934,10 @@ struct EffectCallsFor {
         result.unsupported = EffectFinding{node.offset(), std::string(problem)};
         return;
       }
-      node.for_each_child([&](const ast::Red& child) { self(self, child); });
+      if (node.is<ast::Call>()) enclosing_call = current_call();
+      node.for_each_child([&](const ast::Red& child) { self(self, child, enclosing_call); });
     };
-    visit(visit, ast::Red(world.ins.ast, body.tree));
+    visit(visit, ast::Red(world.ins.ast, body.tree), std::nullopt);
     co_return result;
   }
 };
@@ -2084,15 +2105,16 @@ static std::optional<EffectFinding> check_usage_grades(const sema::World& world,
                          limit, limit == 1 ? "use" : "uses", world.types.spell(tag));
     };
     std::map<EntityId, ast::u64> costs;
-    for (const auto& [target, offset, width] : calls.calls) {
+    for (const auto& call : calls.calls) {
+      const auto target = call.target;
       const auto& callee = *bounds.at(target);
       if (!std::ranges::binary_search(callee.tags, tag)) continue;
       const auto grade = std::ranges::lower_bound(callee.grades, tag, {}, &decltype(callee.grades)::value_type::first);
       if (grade == callee.grades.end() || grade->first != tag) {
         const auto name = world.ins.names.spelling(world.entities.rec(target).name);
         return EffectFinding{
-            .offset = offset, .message = allowed() + std::format(", but '{}' declares no limit for this effect", name),
-            .width = width, .budget = EffectBudgetDetails{
+            .offset = call.offset, .message = allowed() + std::format(", but '{}' declares no limit for this effect", name),
+            .width = call.width, .budget = EffectBudgetDetails{
                 .help = "declare a finite limit on the called function if it can guarantee one, or call a bounded alternative",
                 .callee = target}};
       }
@@ -2237,14 +2259,28 @@ struct CheckEffectBody {
     for (const auto& call : calls.calls) {
       const auto& callee = co_await cx.fetch<EffectBoundFor>({key.sources, key.tu, call.target});
       const auto name = world.ins.names.spelling(world.entities.rec(call.target).name);
-      if (!callee)
-        co_return Value{EffectFinding{call.offset, std::format("call to '{}' has no declared effect bound", name)}, {}};
+      const auto site = call.default_at.value_or(EffectCalls::CallSite{call.offset, call.width});
+      if (!callee) {
+        const auto message = std::format("cannot verify the effects of '{}' because it has no effect contract", name);
+        co_return Value{EffectFinding{.offset = site.offset,
+                                      .message = message,
+                                      .width = site.width,
+                                      .call_contract = EffectCallContractDetails{call.target, std::nullopt,
+                                                                                 site.default_argument}}, {}};
+      }
       const auto missing = std::ranges::find_if(callee->tags, [&](QualType tag) {
         return !std::ranges::binary_search(caller->tags, tag);
       });
-      if (missing != callee->tags.end())
-        co_return Value{EffectFinding{call.offset, std::format("effect bound of '{}' exceeds the caller's declared bound (effect '{}')",
-                                                              name, world.types.spell(*missing))}, {}};
+      if (missing != callee->tags.end()) {
+        const auto effect = effect_name(world, *missing);
+        const auto message = std::format("'{}' may use effect '{}', which the caller's contract does not allow",
+                                         name, effect);
+        co_return Value{EffectFinding{.offset = site.offset,
+                                      .message = message,
+                                      .width = site.width,
+                                      .call_contract = EffectCallContractDetails{call.target, effect,
+                                                                                 site.default_argument}}, {}};
+      }
       if (!caller->grades.empty()) bounds.emplace(call.target, &*callee);
       if (!policy_operation(world, call.target, key.tu.n).second) out.callees.push_back(call.target);
     }
@@ -2396,11 +2432,14 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   const auto include_effect_origin = [&](EntityId function) {
     if (const auto origin = effect_origin(function); origin.unit != tu.n) related_units.insert(origin.unit);
   };
-  for (std::size_t i = 0; i < effect_findings.size(); ++i)
-    if (const auto& finding = effect_findings[i].get().finding; finding && finding->budget) {
-      include_effect_origin(effect_definitions[i]->entity);
-      if (finding->budget->callee != EntityId::none) include_effect_origin(finding->budget->callee);
-    }
+  for (std::size_t i = 0; i < effect_findings.size(); ++i) {
+    const auto& finding = effect_findings[i].get().finding;
+    if (!finding || (!finding->budget && !finding->call_contract)) continue;
+    include_effect_origin(effect_definitions[i]->entity);
+    if (finding->budget && finding->budget->callee != EntityId::none) include_effect_origin(finding->budget->callee);
+    if (finding->call_contract && finding->call_contract->forbidden_effect)
+      include_effect_origin(finding->call_contract->callee);
+  }
   std::map<ast::u32, SourceLocations> related_locations;
   for (const auto unit : related_units) {
     const pp::FileId other{unit};
@@ -2540,6 +2579,28 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
                                         std::format("this call may use the effect up to {} {}",
                                                     call->limit, call->limit == 1 ? "time" : "times")));
       message.help = budget->help;
+    }
+    if (const auto& call = finding->call_contract) {
+      message.code = "policy.effect_call";
+      message.documentation_url = "https://ycxx.org/guides/editors/#check-ycxx-policies";
+      if (call->default_argument) {
+        const auto callee_name = world.ins.names.spelling(world.entities.rec(call->callee).name);
+        message.notes.push_back({std::format("this call evaluates a default argument that calls '{}'", callee_name),
+                                 message.source});
+      }
+      const auto caller = effect_origin(def.entity);
+      if (const auto& effect = call->forbidden_effect) {
+        message.notes.push_back(related(origin_locations(caller), caller.at, 1,
+                                        "this contract lists the effects the caller permits"));
+        const auto callee = effect_origin(call->callee);
+        message.notes.push_back(related(origin_locations(callee), callee.at, 1,
+                                        std::format("the called function's contract permits '{}'", *effect)));
+        message.help = "use a call within the declared effects, or allow the effect named by the callee's contract";
+      } else {
+        message.notes.push_back(related(origin_locations(caller), caller.at, 1,
+                                        "this contract requires each call's effects to be known"));
+        message.help = "declare the called function's effects, or call a function with a known effect contract";
+      }
     }
     messages.push_back(std::move(message));
   }

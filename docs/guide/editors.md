@@ -35,6 +35,10 @@ Linux or AArch64 Linux. YCXX:
   contract and contributing calls where available. If a called function supplies no finite limit,
   the diagnostic points to that declaration too.
 
+A checked call requires a declared effect contract on the function it calls. The caller must
+permit every effect listed by that contract. If a call fails this check, the diagnostic shows the
+call and points to the contracts that establish the obligation.
+
 Applications can compose typed C++ declarations and reflection annotations.
 
 For a checked link, compile each explicit object with `-fcheck-policies` as well.
