@@ -53,6 +53,7 @@ coverage_tests = [
     "own/openmp/loop-endpoints.run.cpp",
     "own/openmp/masked-worksharing.run.cpp",
     "own/openmp/masked.run.cpp",
+    "own/openmp/parallel-associated-constructs.run.cpp",
     "own/openmp/single.run.cpp",
     "own/openmp/standalone-worksharing.run.cpp",
     "own/openmp/static-chunks.run.cpp",

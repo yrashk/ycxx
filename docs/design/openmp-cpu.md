@@ -459,6 +459,14 @@ parallel exit uses the same rule.
 [Task scheduling](https://www.openmp.org/spec-html/6.1/openmpse133.html) ·
 [Taskwait](https://www.openmp.org/spec-html/6.1/openmpse148.html)
 
+## Adjacent parallel directives
+
+[#2839](https://github.com/yrashk/ycxx/issues/2839) allows a standalone `parallel` pragma
+to associate directly with a following `single`, `masked`, or `for` pragma. The inner
+construct uses the team created by the outer region. Its rank selection, loop schedule,
+and synchronization follow the same rules as when it appears inside a compound block.
+[OpenMP directive syntax](https://www.openmp.org/spec-html/6.1/openmpse21.html)
+
 ## Canonical loop unrolling
 
 [#2836](https://github.com/yrashk/ycxx/issues/2836) supports bare, full, and partial

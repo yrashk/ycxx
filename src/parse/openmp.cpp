@@ -362,7 +362,8 @@ bool Parser::openmp_has_structured_body(NodeId root) {
   return tree.is<ast::Compound>(root) || tree.is<ast::ExprStmt>(root) || tree.is<ast::If>(root) ||
          tree.is<ast::IfConsteval>(root) || tree.is<ast::Switch>(root) || tree.is<ast::For>(root) ||
          tree.is<ast::While>(root) || tree.is<ast::Do>(root) || tree.is<ast::OpenMpCritical>(root) ||
-         tree.is<ast::OpenMpTask>(root) || tree.is<ast::OpenMpUnroll>(root);
+         tree.is<ast::OpenMpTask>(root) || tree.is<ast::OpenMpUnroll>(root) || tree.is<ast::OpenMpSingle>(root) ||
+         tree.is<ast::OpenMpMasked>(root) || tree.is<ast::OpenMpWorkshare>(root);
 }
 
 bool Parser::openmp_task_shared(u32 local) const {
