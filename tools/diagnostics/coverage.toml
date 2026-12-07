@@ -3318,6 +3318,101 @@ assertion = '''assert broken.returncode in guard_traps, broken'''
 surfaces = ["terminal"]
 
 [[route]]
+name = "sema.template.function_deduction.ordinary_conflict"
+anchors = ["src/sema/actions.cppm:8036:41 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''('mix', "int free_call()''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.template.function_deduction.member_conflict"
+anchors = ["src/sema/actions_calls.cpp:787:38 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''('send', "int member_call(''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.template.function_deduction.explicit_object_argument_conflict"
+anchors = ["src/sema/actions_calls.cpp:653:38 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''('send_from', "int explicit_object(''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.template.function_deduction.member_argument_shape"
+anchors = ["src/sema/actions_calls.cpp:787:38 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''check_deduction('via_pointer', pointer_call,''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.template.function_deduction.explicit_object_receiver_conflict"
+anchors = ["src/sema/actions_calls.cpp:653:38 catalog-use"]
+
+[[route.verification]]
+commit = "61e820bbc55f345a32a113bbb21625b71ee8e985"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            function_deduction_reports(env)''',
+    '''check_deduction('same', receiver_call,''',
+    '''assert status == 1 and located_note.encode() in report, report''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin''',
+    '''assert trace.read_until(shows_deduction, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related''',
+    '''assert editor.diagnostics(unit, 2, 'a call that permits function template deduction') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
 name = "sema.template.member_constraint_bindings"
 anchors = ["src/sema/actions_calls.cpp:581:39 catalog-use", "src/parse/parse.cppm:8337:41 catalog-use"]
 

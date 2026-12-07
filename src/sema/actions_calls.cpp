@@ -705,9 +705,10 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
       continue;
     }
     Templates t = templates_for_use(callee.begin);
-    auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults);
+    CallDeductionFailure deduction;
+    auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults, &deduction);
     if (!targs) {
-      rejected(&evidence, c->entity, Diag::candidate_deduction, ConstId::none, c->name);
+      record_deduction_rejection(evidence, c->entity, std::nullopt, c->name, deduction, shapes);
       continue;
     }
     auto constraints = templates();
@@ -746,7 +747,8 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
   return node(ast::Call{info, fe, at(callee, begin), b_->list(*children)}, begin, end, info);
 }
 
-auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation) -> Ex {
+auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation,
+                       bool implicit_allocation_size) -> Ex {
   if (std::ranges::any_of(bound_.at(std::to_underlying(callee.id)).cands, &MemberDeclRec::explicit_object))
     return explicit_object_call(std::move(callee), std::move(args), end, paren_at);
   u32 begin = callee.begin;
@@ -782,6 +784,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   std::vector<const MemberDeclRec*> recs;
   std::deque<ast::DeclSema> patterns;
   CandidateRejections evidence;
+  evidence.implicit_allocation_size = implicit_allocation_size;
   std::vector<std::vector<TemplateArg>> deduced;  // a generic lambda operator's arguments, by candidate
   const bool lvalue_assignment = object && (m.arrow || object->cat() == ValueCategory::lvalue) &&
                                  ins().names.spelling(bound.cands.front()->name) == "operator=";
@@ -797,9 +800,12 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       td.constraints = w_->entities.rec(c->entity).lambda_constraints;
       td.template_params = ins().intern_seq(std::span<const ast::TemplateParamSema>(c->head));
       Templates t = templates_for_use(callee.begin);
-      auto targs = t.deduce_call(td, shapes, explicit_args);
+      CallDeductionFailure deduction;
+      auto targs = t.deduce_call(td, shapes, explicit_args, {}, &deduction);
       if (!targs) {
-        rejected(&evidence, c->entity, Diag::candidate_deduction, ConstId::none, c->name);
+        // This path does not retain lambda parameter defaults (#300).
+        if (deduction.kind == CallDeductionFailure::Kind::too_few) deduction = {};
+        record_deduction_rejection(evidence, c->entity, std::nullopt, c->name, deduction, shapes);
         continue;
       }
       if (!overload_constraints_satisfied(t, td, *targs, evidence)) continue;
@@ -840,9 +846,10 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       continue;
     }
     Templates t = templates_for_use(callee.begin);
-    auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults);
+    CallDeductionFailure deduction;
+    auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults, &deduction);
     if (!targs) {
-      rejected(&evidence, c->entity, Diag::candidate_deduction, ConstId::none, c->name);
+      record_deduction_rejection(evidence, c->entity, std::nullopt, c->name, deduction, shapes);
       continue;
     }
     if (!overload_constraints_satisfied(t, td, *targs, evidence)) continue;
@@ -1457,6 +1464,47 @@ auto Sema::constructor_template_guide(const ast::DeclSema& ctor, std::span<const
   return g;
 }
 
+void Sema::record_deduction_rejection(CandidateRejections& report, EntityId entity,
+                                      std::optional<engine::DiagnosticRange> source, NameId name,
+                                      const CallDeductionFailure& failure, std::span<const ArgShape> shapes) {
+  const auto reject = [&](Diag reason, const auto&... details) {
+    record_rejection(report, {entity, reason, {arg(name), arg(details)...}, ConstId::none, source});
+  };
+  const auto written_count = [&](std::size_t count) {
+    return u64(report.written_arguments(count));
+  };
+  const bool object = report.explicit_object && failure.index == 0;
+  using enum CallDeductionFailure::Kind;
+  if (report.implicit_allocation_size && failure.index == 0 &&
+      (failure.kind == argument || failure.kind == conflicting_types)) {
+    reject(Diag::candidate_deduction_allocation_size);
+    return;
+  }
+  switch (failure.kind) {
+    case too_few:
+      reject(Diag::candidate_too_few, written_count(failure.index), written_count(shapes.size()));
+      break;
+    case too_many:
+      reject(Diag::candidate_too_many, written_count(failure.index), written_count(shapes.size()));
+      break;
+    case argument:
+      if (object) reject(Diag::candidate_deduction_object);
+      else if (shapes[failure.index].deducible)
+        reject(Diag::candidate_deduction_argument, written_count(failure.index + 1), shapes[failure.index].type);
+      else
+        reject(Diag::candidate_deduction_untyped_argument, written_count(failure.index + 1));
+      break;
+    case conflicting_types:
+      if (object)
+        reject(Diag::candidate_deduction_object_conflict, failure.conflict->earlier, failure.conflict->current);
+      else
+        reject(Diag::candidate_deduction_conflict, written_count(failure.index + 1),
+               failure.conflict->current, failure.conflict->earlier);
+      break;
+    case other: reject(Diag::candidate_deduction); break;
+  }
+}
+
 auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced* list,
                             Construction form, u32 at, u32 end) -> std::optional<QualType> {
   const NameId name = w_->entities.rec(templ).name;
@@ -1551,8 +1599,8 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
   CandidateRejections implicit_evidence;
   std::vector<Candidate> cands;
   for (const Guide& g : guides) {
+    auto& report = g.origin != EntityId::none || g.source ? evidence : implicit_evidence;
     const auto reject = [&](Diag reason, ConstId constraint, const auto&... details) {
-      auto& report = g.origin != EntityId::none || g.source ? evidence : implicit_evidence;
       record_rejection(report, {g.origin, reason, {arg(name), arg(details)...}, constraint, g.source});
     };
     // Copy-initialization excludes a known explicit guide before deduction and constraints
@@ -1567,23 +1615,7 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
       CallDeductionFailure deduction;
       auto targs = t.deduce_call(g.decl, shapes, {}, g.defaults, &deduction);
       if (!targs) {
-        using enum CallDeductionFailure::Kind;
-        switch (deduction.kind) {
-          case too_few: reject(Diag::candidate_too_few, ConstId::none, u64(deduction.index), u64(args.size())); break;
-          case too_many: reject(Diag::candidate_too_many, ConstId::none, u64(deduction.index), u64(args.size())); break;
-          case argument:
-            if (shapes[deduction.index].deducible)
-              reject(Diag::guide_deduction_argument, ConstId::none, u64(deduction.index + 1),
-                     shapes[deduction.index].type);
-            else
-              reject(Diag::guide_deduction_untyped_argument, ConstId::none, u64(deduction.index + 1));
-            break;
-          case conflicting_types:
-            reject(Diag::guide_deduction_conflict, ConstId::none, u64(deduction.index + 1),
-                   deduction.conflict->current, deduction.conflict->earlier);
-            break;
-          case other: reject(Diag::candidate_deduction, ConstId::none); break;
-        }
+        record_deduction_rejection(report, g.origin, g.source, name, deduction, shapes);
         continue;
       }
       // Unsatisfied associated constraints fail deduction ([temp.deduct.general]/5).
