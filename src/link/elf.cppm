@@ -234,7 +234,7 @@ std::expected<void, std::string> register_symbols(const auto& objects, std::size
       auto first_label = first.name.empty() ? std::format("ELF input #{}", first_index + 1)
                                            : diagnostics::display_diagnostic_text(first.name);
       auto second_label = o.name.empty() ? std::format("ELF input #{}", oi + 1) : o.name;
-      if (first.name == o.name || first_label == second_label) {
+      if (first_label == diagnostics::display_diagnostic_text(second_label)) {
         if (!first.name.empty()) first_label += std::format(" (input #{})", first_index + 1);
         if (!o.name.empty()) second_label += std::format(" (input #{})", oi + 1);
       }

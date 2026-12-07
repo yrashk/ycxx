@@ -234,6 +234,19 @@ def check_native_link(world, target, link_options, prefix):
         assert collision.returncode == 1 and f'in {displayed} (input #1) and {displayed} (input #2)' in collision.stderr, collision
         check_json(collision.stderr, *colliding_labels)
 
+        # PARITY: by design: Linux filesystems can preserve raw non-UTF-8 filename bytes.
+        if sys.platform == 'linux':
+            escaped = r'input-\xff.o'
+            raw_name = os.fsdecode(b'input-\xff.o')
+            for name, source in ((escaped, 'first.o'), (raw_name, 'second.o')):
+                (scope / name).write_bytes((scope / source).read_bytes())
+            expected = f"ycxx: error: duplicate symbol {c_symbol} in {escaped} (input #1) and {escaped} (input #2)\n"
+            for left, right in ((escaped, raw_name), (raw_name, escaped)):
+                byte_names = [*link_options, left, right, '-o', 'app']
+                check_json(expected, *byte_names)
+                check_json(expected, *byte_names, resident=True)
+                check_json(expected, *byte_names, resident=True, kind='Build')
+
     (scope / 'missing.cpp').write_text('namespace outbound { int publish(int) noexcept; }\n'
                                       'extern "C" int use() { return outbound::publish(1); }\n'
                                       'int main() { return use(); }\n')
