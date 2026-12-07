@@ -2081,79 +2081,83 @@ def policy_deleted_constructor_reports(env):
             assert f'{declared}:{declared_line}:{declared_column}: note: {note}' in diagnostic, diagnostic
         assert env.cxx([*flags[:-1], '-DSHARE_OR_TRANSFER', unit.name], scope, env.daemon) == (0, b'', b'')
 
-    # A single operation keeps both source excerpts visible in the selected trace pane.
-    _, header, signature, expression = cases[5]
-    declared, line, column = declaration_of(header, signature)
-    headline = "constructing 'budget' calls a deleted constructor"
-    note = selection('move')
-    note_location = f'{declared}:{line}:{column}: note: {note}'
-    statement = next(row for row in source.splitlines() if row.startswith('void move_budget('))
-    text = source.partition('#ifdef SHARE_OR_TRANSFER')[0] + statement + '\n'
-    unit.write_text(text)
-    flags = [*options, unit.name]
-    (scope / 'compile_commands.json').write_text(json.dumps([{
-        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
-    }]))
-    cold = env.cxx(flags, scope, env.cold)
-    assert cold == env.cxx(flags, scope, env.daemon) and cold[0] == 1, cold
-    report = cold[2]
-    assert all(value.encode() in report for value in (headline, note_location, '[dcl.fct.def.delete]')), report
-    status, styled = terminal(env, flags)
-    assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;36mnote' in styled, styled
-    assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
+    def check_surfaces(case):
+        name, header, signature, expression = case
+        declared, line, column = declaration_of(header, signature)
+        headline = "constructing 'budget' calls a deleted constructor"
+        note = selection(name.partition('_')[0])
+        note_location = f'{declared}:{line}:{column}: note: {note}'
+        statement = next(row for row in source.splitlines() if row.startswith(f'void {name}('))
+        start_column = statement.rindex(expression)
+        text = source.partition('#ifdef SHARE_OR_TRANSFER')[0] + statement + '\n'
+        unit.write_text(text)
+        flags = [*options, unit.name]
+        (scope / 'compile_commands.json').write_text(json.dumps([{
+            'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+        }]))
+        cold = env.cxx(flags, scope, env.cold)
+        assert cold == env.cxx(flags, scope, env.daemon) and cold[0] == 1, cold
+        report = cold[2]
+        assert all(value.encode() in report for value in (headline, note_location, '[dcl.fct.def.delete]')), report
+        status, styled = terminal(env, flags)
+        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;36mnote' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
 
-    for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
-        status, _, diagnostics = env.cxx(['--trace-engine=json', *flags], scope, execution)
-        records = [json.loads(row) for row in diagnostics.splitlines()]
-        [origin] = [record for record in records if record.get('error_here')]
-        [final] = [record for record in records if 'exit_status' in record]
-        assert status == 1 and (origin['kind'], origin['outcome']) == (kind, outcome), origin
-        assert origin['errors'] == final['diagnostics'] == report.decode(), (origin, final)
+        for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+            status, _, diagnostics = env.cxx(['--trace-engine=json', *flags], scope, execution)
+            records = [json.loads(row) for row in diagnostics.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and (origin['kind'], origin['outcome']) == (kind, outcome), origin
+            assert origin['errors'] == final['diagnostics'] == report.decode(), (origin, final)
 
-    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(40, 420),
-                command=['cxx', '--trace-engine=interactive', *flags])
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(40, 420),
+                    command=['cxx', '--trace-engine=interactive', *flags])
 
-    def selected_report(output):
-        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-        marker = '^' + '~' * (len(expression) - 1)
-        rows = plain_lines(pane)
-        red_rows = plain_lines([row for row in pane if '\x1b[1;31m' in row])
-        return ('TuFront' in [row.strip() for row in rows]
-                and any(headline in row for row in red_rows)
-                and any(marker in row for row in red_rows)
-                and any(statement in row for row in rows)
-                and note_location in colored_trace_text(pane, 36))
+        def selected_report(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            marker = '| ' + ' ' * start_column + '^' + '~' * (len(expression) - 1)
+            rows = plain_lines(pane)
+            red_rows = plain_lines([row for row in pane if '\x1b[1;31m' in row])
+            return ('TuFront' in [row.strip() for row in rows]
+                    and any(headline in row for row in red_rows)
+                    and any(row.strip() == marker for row in red_rows)
+                    and any(statement in row for row in rows)
+                    and note_location in colored_trace_text(pane, 36))
 
-    try:
-        assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
-        trace.send(b'x')
-        assert trace.read_until(selected_report, timeout=15), plain_lines(trace.last_frame())
-    finally:
-        trace.send(b'q')
-        status, cooked = trace.wait()
-        os.close(trace.fd)
-    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+        try:
+            assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(selected_report, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
-    editor = Editor(env, scope)
-    try:
-        editor.open(unit, text)
-        packet = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
-                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
-                             'the deleted move and its declaration in the package')
-        [error] = packet['params']['diagnostics']
-        assert error['code'] == 'overload.deleted_constructor', error
-        assert error['codeDescription']['href'].endswith('/dcl.fct.def.delete'), error
-        start_line = len(text.splitlines()) - 1
-        start_column = statement.index(expression)
-        assert error['range'] == {'start': {'line': start_line, 'character': start_column},
-                                  'end': {'line': start_line, 'character': start_column + len(expression)}}, error
-        [related] = error['relatedInformation']
-        assert related['message'] == note and related['location']['uri'] == declared.as_uri(), related
-        assert related['location']['range']['start'] == {'line': line - 1, 'character': column - 1}, related
-        editor.change(unit, text.replace(f'Budget moved({expression});', 'Budget& same = budget;'), 2)
-        assert editor.diagnostics(unit, 2, 'share the existing budget by reference') == []
-    finally:
-        assert editor.finish() == 0
+        editor = Editor(env, scope)
+        try:
+            editor.open(unit, text)
+            packet = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                                 m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                                 'the deleted move and its declaration in the package')
+            [error] = packet['params']['diagnostics']
+            assert error['code'] == 'overload.deleted_constructor', error
+            assert error['codeDescription']['href'].endswith('/dcl.fct.def.delete'), error
+            start_line = len(text.splitlines()) - 1
+            assert error['range'] == {'start': {'line': start_line, 'character': start_column},
+                                      'end': {'line': start_line, 'character': start_column + len(expression)}}, error
+            [related] = error['relatedInformation']
+            assert related['message'] == note and related['location']['uri'] == declared.as_uri(), related
+            assert related['location']['range']['start'] == {'line': line - 1, 'character': column - 1}, related
+            editor.change(unit, text.replace(statement, 'void share_budget(Budget& budget) { Budget& same = budget; }'), 2)
+            assert editor.diagnostics(unit, 2, 'share the existing budget by reference') == []
+        finally:
+            assert editor.finish() == 0
+
+    # Exercise both selected overload kinds, one report at a time in the pane.
+    for case in cases[4:6]:
+        check_surfaces(case)
 
 
 def policy_capability_constraint_cases(env):
