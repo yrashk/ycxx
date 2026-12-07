@@ -134,6 +134,12 @@ coverage_tests = [
     "own/openmp/worksharing-reduction-shared.run.cpp",
     "own/openmp/for-signed-int-reductions.run.cpp",
     "own/openmp/loop-signed-int-reductions.run.cpp",
+    "own/openmp/empty-char-logical-clang.run.cpp",
+    "own/openmp/empty-char-logical-gcc.run.cpp",
+    "own/openmp/empty-char-logical-spec.run.cpp",
+    "own/openmp/for-alternative-reduction-tokens.run.cpp",
+    "own/openmp/for-bit-logical-reductions.run.cpp",
+    "own/openmp/loop-bit-logical-reductions.run.cpp",
 ]
 
 [[feature]]

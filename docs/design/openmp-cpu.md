@@ -267,6 +267,13 @@ integer for minimum, and the smallest representable integer for maximum. The
 binding team's worksharing barrier combines each partial with the original value.
 [Implicit reduction identifiers](https://www.openmp.org/spec-html/6.1/openmpse41.html)
 
+[#2875](https://github.com/yrashk/ycxx/issues/2875) uses the same team completion
+for unsigned bitwise reductions and `char` logical reductions. The private
+identities are all one bits for `&`, zero for `|` and `^`, one for `&&`, and zero
+for `||`. Spec and GCC modes apply the character combiner on an empty range.
+Clang mode preserves the original character when the range is empty and still
+synchronizes the team.
+
 ## Predeclared combined-loop indices
 
 [#2775](https://github.com/yrashk/ycxx/issues/2775) accepts a canonical assignment to a predeclared
