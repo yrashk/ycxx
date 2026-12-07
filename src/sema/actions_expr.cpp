@@ -3761,7 +3761,7 @@ auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at,
 // built-in operator takes exactly one initializer-clause that is not a braced-init-list
 // ([expr.sub]/2). GCC reads further operands of the built-in operator as a comma expression.
 // Built-in candidates for a class with a conversion to a pointer are not considered yet.
-Ex Sema::subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_) {
+Ex Sema::subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_, SubscriptList form) {
   const u32 begin = base.begin;
   if (!base.ok() || !std::ranges::all_of(args, &Ex::ok)) return {NodeId::none, begin, end};
   if (dependent(base) || any_dependent(args)) {
@@ -3788,12 +3788,29 @@ Ex Sema::subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_) {
       return member_call(bound, std::move(args), end, at_);
     }
   }
-  if (std::ranges::any_of(args, [&](const Ex& a) { return is_braced(a); })) {
-    diag(at_, Diag::braced_subscript);
+  const auto report_index = [&](Diag kind, u32 first, u32 last, Diag help, std::vector<engine::DiagArg> arguments = {},
+                                std::optional<Diag> note = {}) {
+    const auto loc = diagnostic_location(first);
+    engine::Diagnostic diagnostic{loc, diag_id(kind), std::move(arguments), engine::DiagnosticRange{loc, last - first}};
+    if (note) diagnostic.notes.push_back({{}, diag_id(*note), {}});
+    diagnostic.notes.push_back({{}, diag_id(help), {}, true});
+    emit_diagnostic(std::move(diagnostic));
+  };
+  if (auto braced = std::ranges::find_if(args, [&](const Ex& a) { return is_braced(a); }); braced != args.end()) {
+    report_index(Diag::braced_subscript, braced->begin, braced->end, Diag::subscript_braced_help);
     return {NodeId::none, begin, end};
   }
   if (args.size() > 1 && compatibility() == ast::Compatibility::gcc) {
-    diag(args[1].begin - 1, Diag::comma_subscript);
+    // An overloaded comma operator may produce a value other than its final operand.
+    const bool builtin_comma = std::ranges::none_of(args, [&](const Ex& a) {
+      const QualType t = types().referee(a.type());
+      return types().is_class(t) || types().is_enum(t);
+    });
+    Diag help = Diag::subscript_comma_help;
+    if (form == SubscriptList::single_pack) help = Diag::subscript_pack_comma_help;
+    if (form == SubscriptList::mixed_pack) help = Diag::subscript_mixed_pack_help;
+    report_index(Diag::comma_subscript, at_ + 1, end - 1, help,
+                 {}, builtin_comma ? std::optional(Diag::subscript_comma_evaluation) : std::nullopt);
     Ex index = args.front();
     for (const Ex& next : std::span(args).subspan(1)) {
       index = binary(BinOp::comma, index, next, next.begin - 1);  // the comma before `next`
@@ -3802,7 +3819,12 @@ Ex Sema::subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_) {
     args.assign(1, index);
   }
   if (args.size() != 1) {
-    diag(at_, Diag::subscript_arguments, base.type(), u64(args.size()));
+    const bool empty = at_ + 2 == end;
+    Diag help = empty ? Diag::subscript_empty_help : Diag::subscript_arity_help;
+    if (form == SubscriptList::single_pack) help = Diag::subscript_pack_arity_help;
+    if (form == SubscriptList::mixed_pack) help = Diag::subscript_mixed_pack_help;
+    report_index(Diag::subscript_arguments, empty ? at_ : at_ + 1, empty ? end : end - 1, help,
+                 {arg(base.type()), arg(u64(args.size()))});
     return {NodeId::none, begin, end};
   }
   return subscript(base, args.front(), end, at_);
