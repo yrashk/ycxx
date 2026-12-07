@@ -2106,6 +2106,45 @@ def mixed_class_calls(world, gxx):
     assert result == (0, b'', b'') and (scope / 'calls.o').read_bytes() == objects['-fcompat=spec'], result
 
 
+def global_placement_cleanup_modes(world):
+    scope = world.scope
+    (scope / 'placement-cleanup-modes.cpp').write_text('''\
+using Size = decltype(sizeof(0));
+int released;
+struct Tag { int value; };
+struct Throws {
+  int value;
+  Throws() { throw 13; }
+};
+void* operator new(Size, Tag& tag) { return &tag.value; }
+#if AMBIGUOUS
+template<int = 0> void operator delete(void*, Tag&) { released = 1; }
+void operator delete(void*, Tag&) { released = 2; }
+#else
+template<class T> void operator delete(void*, T) { released = 3; }
+#endif
+int main() {
+  Tag tag{};
+  try { (void) new (tag) Throws; }
+  catch (int value) { return value == 13 ? released : 99; }
+  return 98;
+}
+''')
+    outcomes = {'spec': (0, 0), 'gcc': (3, 2), 'clang': (3, 0)}
+    # PARITY: #1930 covers native Darwin cleanup landing pads.
+    build = ['-o', 'placement-cleanup-modes'] if NATIVE_LINUX else ['-fsyntax-only']
+    for mode, expected_outcomes in outcomes.items():
+        for ambiguous, expected in enumerate(expected_outcomes):
+            args = [LINUX, '-fcompat=' + mode, f'-DAMBIGUOUS={ambiguous}', 'placement-cleanup-modes.cpp']
+            for env in (world.cold, world.daemon):
+                result = world.cxx([*args, *build], scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, ambiguous, result)
+                if NATIVE_LINUX:
+                    run = subprocess.run([scope / 'placement-cleanup-modes'], cwd=scope, capture_output=True,
+                                         timeout=20)
+                    assert run.returncode == expected, (mode, ambiguous, run)
+
+
 def mixed_darwin_class_calls(world, gxx):
     scope = world.scope
     (scope / 'darwin-caller.cpp').write_text(CLASS_DECLARATIONS + CLASS_CALLER)
@@ -5299,6 +5338,7 @@ def historical_syntax_modes(world, gxx):
         ('templates/s3-review-partial-not-more-specialized.reject.cpp', ('gcc',)),
         ('templates/destructor-specialization-after-use.reject.cpp', ('clang',)),
         ('array-allocation-syntax/void-delete.reject.cpp', ()),
+        ('global-placement-deallocation/constraint-filter-order.accept.cpp', ('spec',)),
         ('class-allocation/deleted-cleanup-deallocator.reject.cpp', ('gcc',)),
         ('casts/reinterpret-pointer-integral-discarded.reject.cpp', ('gcc',)),
         ('casts/reinterpret-identity-constexpr.reject.cpp', ('gcc',)),
@@ -5991,6 +6031,7 @@ def abi_call_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     mixed_empty_class_arguments(world, gxx)
     over_width_bit_fields(world, gxx)
+    global_placement_cleanup_modes(world)
     # PARITY: by design: the parameter difference here is the SysV AMD64 MEMORY class.
     if NATIVE_LINUX:
         mixed_class_calls(world, gxx)

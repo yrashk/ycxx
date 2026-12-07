@@ -7595,9 +7595,9 @@ public:
   // size and the new-placement's arguments, or a failure. Only a global function qualifies.
   Ex placement_allocation_call(std::string_view name, Ex size, std::span<const Ex> placement, u32 begin);
 
-  // [expr.new]/28: the placement deallocation function whose parameters after the first are those
-  // of `allocation`'s, when lookup finds exactly one; none otherwise.
-  EntityId matching_placement_deallocation(EntityId allocation, bool array);
+  // [expr.new]/30: the placement deallocation function selected for the global allocation
+  // function, including matching specializations of written function templates.
+  EntityId matching_placement_deallocation(EntityId allocation, bool array, u32 at);
   // The same among the deallocation functions the scope of class `c` declares (/28).
   EntityId matching_member_deallocation(EntityId c, EntityId allocation);
 

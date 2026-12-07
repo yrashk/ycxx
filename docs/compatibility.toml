@@ -1913,6 +1913,19 @@ clang_observed = "Clang 23.1.6 on x86-64 Linux rejects both expressions."
 evidence = ["tests/own/class-allocation/deleted-cleanup-deallocator.reject.cpp", "tests/own/class-allocation/deleted-usual-deallocator.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "placement-deallocation-template-selection"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.new]/30-31, [temp.deduct.call], #2987"
+prior = "Rejected global placement deallocation function template declarations."
+spec = "Deduce from the placement arguments, require identical parameter types after the first, and call the cleanup only when one candidate remains."
+gcc = "Deduce against the placement deallocation function type and rank the remaining candidates."
+clang = "Deduce against the placement deallocation function type and call the cleanup only when one candidate remains."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux selects a matching ordinary function over a template. For a Tag& allocation parameter and a template taking T by value, it deduces T=Tag&."
+clang_observed = "Clang 23.1.6 on x86-64 Linux selects no function when both an ordinary function and a template match. It deduces T=Tag& for the same by-value pattern."
+evidence = ["tests/own/global-placement-deallocation/selection.run.cpp", "tests/own/global-placement-deallocation/constraint-filter-order.accept.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "new-array-constant-unrepresentable-bound"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
