@@ -3156,6 +3156,21 @@ public:
   Ex list_init(QualType t, const Braced& b, Construction form = Construction::direct_list,
                bool extend_reference = false);
 
+  Ex list_conversion_extent(Ex result, u32 begin, u32 end) {
+    if (auto ctor = as<ast::CtorCall>(result); ctor && result.begin > begin) {
+      // An elided prvalue belongs to an expression inside the list. Keep the inner operation's
+      // own location. A constructor of the entire list also includes the written type name.
+      if (result.end < end)
+        return node(ast::Paren{result.info, at(result, begin)}, begin, end, result.info);
+      const auto arguments = b_->children(ctor->args);
+      std::vector<Child> rebased(arguments.begin(), arguments.end());
+      for (auto& argument : rebased) argument.at += result.begin - begin;
+      ctor->args = b_->list(rebased);
+      return node(*ctor, begin, end, result.info);
+    }
+    return {result.id, begin, end, result.info};
+  }
+
   // The elements of aggregate `t` from the clauses of `b` starting at `next`, which advances past
   // those used. Called for a braced list, and for brace elision ([dcl.init.aggr]/16), where the
   // sub-aggregate takes as many clauses as it has elements.

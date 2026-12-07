@@ -101,6 +101,19 @@ template<class T> struct Gate {{
         os.close(trace.fd)
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
+    elided = use.replace(invocation, f'Gate<int>{{{invocation}}}')
+    unit.write_text(elided)
+    inner_column = elided.splitlines()[1].index(invocation)
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    marker = '    | ' + ' ' * inner_column + '^' + '~' * (len(invocation) - 1)
+    assert status == 1 and f'{unit.name}:2:{inner_column + 1}: note:'.encode() in report and marker.encode() in report, report
+
+    deduced = 'Gate{1}'
+    unit.write_text(use.replace(invocation, deduced))
+    status, _, report = env.cxx(flags, scope, env.daemon)
+    marker = '    | ' + ' ' * use_column + '^' + '~' * (len(deduced) - 1)
+    assert status == 1 and f'{unit.name}:2:{use_column + 1}: note:'.encode() in report and marker.encode() in report, report
+
     unit.write_text('#include "gate.hpp"\nusing DeclaredOnly = decltype(Gate<int>{1});\n')
     assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
     unit.write_text(use.replace('Gate<int>', 'Gate<long long>'))
