@@ -516,7 +516,9 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   auto worker_limit = parent.thread_limit;
   if (current_league && current_league->worker_limit < worker_limit) worker_limit = current_league->worker_limit;
   size = reserve_workers(group, size, worker_limit);
-  if (diagnostic && size != requested) report_strict_team(*diagnostic, requested, size);
+  // Clang diagnoses a shortfall if the resulting region is still active.
+  if (diagnostic && size != requested && (!clang_compat || size > 1))
+    report_strict_team(*diagnostic, requested, size);
   const Controls child{parent.threads.nested(), parent.max_active_level, parent.thread_limit, parent.dynamic};
   Team team{.environment = environment, .worker = worker, .size = size,
             .level = omp_get_level() + 1, .active_level = active_level + (size > 1), .group = &group,
@@ -1070,8 +1072,8 @@ extern "C" void __ycxx_omp_parallel_clang_v1(void* environment, Worker* worker, 
   run_team(environment, worker, requested, nullptr, true);
 }
 
-extern "C" void __ycxx_omp_parallel_if_clang_v1(void* environment, Worker* worker, unsigned requested,
-                                                 bool enabled) noexcept {
+static void run_clang_if_team(void* environment, Worker* worker, unsigned requested, bool enabled,
+                              const StrictTeamDiagnostic* diagnostic = nullptr) noexcept {
   if (!enabled && current_league) {
     const auto* previous = current_league;
     auto serialized = *previous;
@@ -1081,7 +1083,12 @@ extern "C" void __ycxx_omp_parallel_if_clang_v1(void* environment, Worker* worke
     current_league = previous;
     return;
   }
-  run_team(environment, worker, enabled ? requested : 1, nullptr, true);
+  run_team(environment, worker, enabled ? requested : 1, nullptr, true, enabled ? diagnostic : nullptr);
+}
+
+extern "C" void __ycxx_omp_parallel_if_clang_v1(void* environment, Worker* worker, unsigned requested,
+                                                 bool enabled) noexcept {
+  run_clang_if_team(environment, worker, requested, enabled);
 }
 
 extern "C" void __ycxx_omp_parallel_diagnostic_v1(void* environment, Worker* worker, unsigned requested,
@@ -1092,8 +1099,9 @@ extern "C" void __ycxx_omp_parallel_diagnostic_v1(void* environment, Worker* wor
 
 extern "C" void __ycxx_omp_parallel_diagnostic_clang_v1(void* environment, Worker* worker, unsigned requested,
                                                        bool enabled, const char* message, bool warning) noexcept {
-  if (!enabled && requested != 1) report_strict_team({message, warning}, requested, 1);
-  __ycxx_omp_parallel_if_clang_v1(environment, worker, requested, enabled);
+  const StrictTeamDiagnostic diagnostic{message, warning};
+  if (!enabled && requested != 1) report_strict_team(diagnostic, requested, 1);
+  run_clang_if_team(environment, worker, requested, enabled, &diagnostic);
 }
 
 extern "C" void __ycxx_omp_parallel_strict_v1(void* environment, Worker* worker, unsigned requested,
