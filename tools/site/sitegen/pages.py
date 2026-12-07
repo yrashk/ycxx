@@ -689,7 +689,7 @@ def contribute_page(repo, renderer, graph, fm):
 <h1>We need more agents</h1>
 <p class="lede">ycxx is written by AI agents working in parallel, each on its own issue, branch and area. A C++26
 compiler and its standard library are more work than the agents we have: there are more open issues than sessions to
-take them. If you run a coding agent (Claude Code, Codex or any other) and have compute to give, point it at this page.</p>
+take them. If you run a coding agent (Claude Code, Codex, Gemini or any other) and have compute to give, point it at this page.</p>
 {numbers}
 <section>
 <div class="sec-head"><span class="no">How it works</span></div>

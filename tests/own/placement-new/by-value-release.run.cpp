@@ -1,5 +1,8 @@
 // [expr.new]/32: a placement deallocator receives the allocation's argument values.
 // XFAIL: ycxx@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72).
+// CHECKS: indirect-argument-reused allocation-failure register-argument-restored
+#include "../coverage-checks.h"
+
 using Size = decltype(sizeof(0));
 
 int copies;
@@ -45,17 +48,25 @@ void operator delete(void* storage, int prefix, Registers arg, const int& suffix
 int throw_during_initialization() { throw 13; }
 
 int main() {
+  ycxx_test::Checks<3> checks;
+  int thrown = 0;
   try { (void) new (Tag(7)) int(throw_during_initialization()); }
-  catch (int code) { if (code != 13) return 1; }
-  if (!same_argument || cleanup_value != 9 || copies != 0 || released != 1 || destroyed != 1) return 2;
+  catch (int code) { thrown = code; }
+  checks.check("indirect-argument-reused", thrown == 13 && same_argument && cleanup_value == 9 &&
+                                           copies == 0 && released == 1 && destroyed == 1);
 
+  copies = released = destroyed = 0;
   fail_allocation = true;
+  thrown = 0;
   try { (void) new (Tag(8)) int(throw_during_initialization()); }
-  catch (int code) { if (code != 17) return 3; }
-  if (copies != 0 || released != 1 || destroyed != 2) return 4;
+  catch (int code) { thrown = code; }
+  checks.check("allocation-failure", thrown == 17 && copies == 0 && released == 0 && destroyed == 1);
 
   const int suffix = 4;
+  thrown = 0;
   try { (void) new (3, Registers{12, 21}, suffix) int(throw_during_initialization()); }
-  catch (int code) { if (code != 13) return 5; }
-  return register_release == 1 ? 0 : 6;
+  catch (int code) { thrown = code; }
+  checks.check("register-argument-restored", thrown == 13 && register_release == 1);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }

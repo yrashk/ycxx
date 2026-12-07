@@ -39,6 +39,16 @@ struct Controls {
   bool dynamic;
 };
 
+struct Task {
+  Controls controls;
+  Task* parent = nullptr;
+  Task* next = nullptr;
+  Worker* worker = nullptr;
+  void* environment = nullptr;
+  size_t children = 0;
+  size_t references = 1;
+};
+
 struct NamedCritical {
   pthread_mutex_t mutex;
   char* name;
@@ -63,8 +73,12 @@ struct Team {
   ContentionGroup* group;
   Participant* participants = nullptr;
   pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
-  pthread_cond_t formation = PTHREAD_COND_INITIALIZER;
-  pthread_barrier_t barrier{};
+  pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+  Task* first_task = nullptr;
+  Task* last_task = nullptr;
+  size_t unfinished = 0;
+  size_t barrier_generation = 0;
+  unsigned barrier_arrivals = 0;
   bool formed = false;
   bool cancelled = false;
 };
@@ -75,10 +89,11 @@ struct Participant {
   unsigned rank;
   int partial;
   int* reduction_original;
-  Controls controls;
+  Task implicit_task;
 };
 
 thread_local Participant* current_participant;
+thread_local Task* current_task;
 thread_local Controls initial_task;
 pthread_key_t group_key;
 pthread_once_t group_key_once = PTHREAD_ONCE_INIT;
@@ -209,12 +224,78 @@ static void read_environment_controls() noexcept {
 }
 
 Controls& current_controls() noexcept {
-  if (current_participant) return current_participant->controls;
+  if (current_task) return current_task->controls;
   if (initial_task.threads.first == 0) {
     check(pthread_once(&environment_once, read_environment_controls), "initializing team controls");
     initial_task = environment_controls;
   }
   return initial_task;
+}
+
+bool is_descendant(const Task& candidate, const Task* ancestor) noexcept {
+  for (auto* parent = candidate.parent; parent; parent = parent->parent)
+    if (parent == ancestor) return true;
+  return false;
+}
+
+Task* take_task(Team& team, const Task* ancestor) noexcept {
+  Task* previous = nullptr;
+  auto* task = team.first_task;
+  while (task && ancestor && !is_descendant(*task, ancestor)) {
+    previous = task;
+    task = task->next;
+  }
+  if (!task) return nullptr;
+  if (previous) previous->next = task->next;
+  else team.first_task = task->next;
+  if (team.last_task == task) team.last_task = previous;
+  return task;
+}
+
+void release_task(Task* task) noexcept {
+  // Keep the parent chain alive until the last descendant drops its reference.
+  while (task && task->worker && --task->references == 0) {
+    auto* parent = task->parent;
+    free(task);
+    task = parent;
+  }
+}
+
+void execute_task(Task& task) noexcept {
+  auto* previous = current_task;
+  current_task = &task;
+  task.worker(task.environment, omp_get_thread_num(), omp_get_num_threads());
+  current_task = previous;
+}
+
+void run_queued_task(Team& team, Task& task) noexcept {
+  check(pthread_mutex_unlock(&team.mutex), "unlocking the team before executing a task");
+  execute_task(task);
+  free(task.environment);
+  check(pthread_mutex_lock(&team.mutex), "locking the team after executing a task");
+  --task.parent->children;
+  --team.unfinished;
+  release_task(&task);
+  check(pthread_cond_broadcast(&team.changed), "publishing completed task");
+}
+
+void wait_at_barrier(Team& team) noexcept {
+  check(pthread_mutex_lock(&team.mutex), "locking the barrier");
+  const auto generation = team.barrier_generation;
+  ++team.barrier_arrivals;
+  while (team.barrier_generation == generation) {
+    if (team.barrier_arrivals == team.size && team.unfinished == 0) {
+      team.barrier_arrivals = 0;
+      ++team.barrier_generation;
+      check(pthread_cond_broadcast(&team.changed), "releasing the barrier");
+    } else if (auto* task = take_task(team, nullptr)) {
+      // A tied task suspended at a barrier imposes no descendant constraint.
+      run_queued_task(team, *task);
+    } else {
+      check(pthread_cond_wait(&team.changed, &team.mutex), "waiting at the team barrier");
+    }
+  }
+  check(pthread_mutex_unlock(&team.mutex), "unlocking the barrier");
 }
 
 unsigned reserve_workers(ContentionGroup& group, unsigned requested, unsigned limit) noexcept {
@@ -235,11 +316,15 @@ void release_workers(ContentionGroup& group, unsigned size) noexcept {
 }
 
 void enter(Participant& participant) noexcept {
-  auto* previous = current_participant;
+  auto* previous_participant = current_participant;
+  auto* previous_task = current_task;
   current_participant = &participant;
-  const Team& team = *participant.team;
+  current_task = &participant.implicit_task;
+  Team& team = *participant.team;
   participant.partial = team.worker(team.environment, participant.rank, team.size);
-  current_participant = previous;
+  wait_at_barrier(team);
+  current_task = previous_task;
+  current_participant = previous_participant;
 }
 
 extern "C" {
@@ -248,7 +333,7 @@ static void* thread_entry(void* data) noexcept {
   Team& team = *participant.team;
   check(pthread_mutex_lock(&team.mutex), "locking the team");
   while (!team.formed) {
-    check(pthread_cond_wait(&team.formation, &team.mutex), "waiting for the team");
+    check(pthread_cond_wait(&team.changed, &team.mutex), "waiting for the team");
   }
   const bool cancelled = team.cancelled;
   check(pthread_mutex_unlock(&team.mutex), "unlocking the team");
@@ -267,18 +352,17 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   const Controls child{parent.threads.nested(), parent.max_active_level, parent.thread_limit, parent.dynamic};
   Team team{.environment = environment, .worker = worker, .size = size,
             .level = omp_get_level() + 1, .active_level = active_level + (size > 1), .group = &group};
-  if (size > 1) check(pthread_barrier_init(&team.barrier, nullptr, size), "creating the team barrier");
   auto* participants = static_cast<Participant*>(calloc(team.size, sizeof(Participant)));
   if (!participants) fail("allocating the team");
   team.participants = participants;
   participants[0].team = &team;
-  participants[0].controls = child;
+  participants[0].implicit_task.controls = child;
   unsigned started = 1;
   for (; started < team.size; ++started) {
     auto& participant = participants[started];
     participant.team = &team;
     participant.rank = started;
-    participant.controls = child;
+    participant.implicit_task.controls = child;
     if (pthread_create(&participant.thread, nullptr, thread_entry, &participant) != 0) break;
   }
 
@@ -287,7 +371,7 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   check(pthread_mutex_lock(&team.mutex), "locking the team");
   team.cancelled = !complete;
   team.formed = true;
-  check(pthread_cond_broadcast(&team.formation), "releasing the team");
+  check(pthread_cond_broadcast(&team.changed), "releasing the team");
   check(pthread_mutex_unlock(&team.mutex), "unlocking the team");
 
   if (complete) enter(participants[0]);
@@ -300,9 +384,8 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
     for (unsigned rank = 0; rank < team.size; ++rank) sum += participants[rank].partial;
     *original = sum;
   }
-  check(pthread_cond_destroy(&team.formation), "destroying the team condition variable");
+  check(pthread_cond_destroy(&team.changed), "destroying the team condition variable");
   check(pthread_mutex_destroy(&team.mutex), "destroying the team mutex");
-  if (size > 1) check(pthread_barrier_destroy(&team.barrier), "destroying the team barrier");
   free(participants);
   if (!complete) fail("creating a worker");
 }
@@ -408,14 +491,55 @@ extern "C" int omp_test_lock(omp_lock_t* lock) noexcept {
 }
 
 extern "C" void __ycxx_omp_barrier_v1() noexcept {
-  if (!current_participant || current_participant->team->size == 1) return;
-  const int status = pthread_barrier_wait(&current_participant->team->barrier);
-  if (status != PTHREAD_BARRIER_SERIAL_THREAD) check(status, "waiting at the team barrier");
+  if (current_participant) wait_at_barrier(*current_participant->team);
+}
+
+extern "C" void __ycxx_omp_task_submit_v1(void* environment, size_t bytes, Worker* worker) noexcept {
+  Task submitted{.controls = current_controls(), .parent = current_task, .worker = worker};
+  if (bytes != 0) {
+    submitted.environment = malloc(bytes);
+    if (!submitted.environment) fail("allocating task captures");
+    memcpy(submitted.environment, environment, bytes);
+  }
+  if (!current_participant) {
+    execute_task(submitted);
+    free(submitted.environment);
+    return;
+  }
+  auto* task = static_cast<Task*>(malloc(sizeof(Task)));
+  if (!task) fail("allocating a task");
+  *task = submitted;
+  Team& team = *current_participant->team;
+  check(pthread_mutex_lock(&team.mutex), "locking the task queue");
+  ++task->parent->children;
+  if (task->parent->worker) ++task->parent->references;
+  ++team.unfinished;
+  if (team.last_task) team.last_task->next = task;
+  else team.first_task = task;
+  team.last_task = task;
+  check(pthread_cond_broadcast(&team.changed), "publishing a new task");
+  check(pthread_mutex_unlock(&team.mutex), "unlocking the task queue");
+}
+
+extern "C" void __ycxx_omp_taskwait_v1() noexcept {
+  if (!current_participant) return;
+  Team& team = *current_participant->team;
+  Task* parent = current_task;
+  check(pthread_mutex_lock(&team.mutex), "locking the team for taskwait");
+  while (parent->children != 0) {
+    if (auto* task = take_task(team, parent)) {
+      // Every other tied task suspended outside a barrier is also an ancestor of parent.
+      run_queued_task(team, *task);
+    } else {
+      check(pthread_cond_wait(&team.changed, &team.mutex), "waiting for child tasks");
+    }
+  }
+  check(pthread_mutex_unlock(&team.mutex), "unlocking the team after taskwait");
 }
 
 extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noexcept {
   auto* participant = current_participant;
-  if (!participant || participant->team->size == 1) {
+  if (!participant) {
     *original += partial;
     return;
   }

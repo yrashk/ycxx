@@ -705,9 +705,10 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
       continue;
     }
     Templates t = templates_for_use(callee.begin);
-    auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults);
+    CallDeductionFailure deduction;
+    auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults, &deduction);
     if (!targs) {
-      rejected(&evidence, c->entity, Diag::candidate_deduction, ConstId::none, c->name);
+      record_deduction_rejection(evidence, c->entity, std::nullopt, c->name, deduction, shapes);
       continue;
     }
     auto constraints = templates();
@@ -746,7 +747,8 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
   return node(ast::Call{info, fe, at(callee, begin), b_->list(*children)}, begin, end, info);
 }
 
-auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation) -> Ex {
+auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation,
+                       bool implicit_allocation_size) -> Ex {
   if (std::ranges::any_of(bound_.at(std::to_underlying(callee.id)).cands, &MemberDeclRec::explicit_object))
     return explicit_object_call(std::move(callee), std::move(args), end, paren_at);
   u32 begin = callee.begin;
@@ -782,6 +784,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   std::vector<const MemberDeclRec*> recs;
   std::deque<ast::DeclSema> patterns;
   CandidateRejections evidence;
+  evidence.implicit_allocation_size = implicit_allocation_size;
   std::vector<std::vector<TemplateArg>> deduced;  // a generic lambda operator's arguments, by candidate
   const bool lvalue_assignment = object && (m.arrow || object->cat() == ValueCategory::lvalue) &&
                                  ins().names.spelling(bound.cands.front()->name) == "operator=";
@@ -797,9 +800,12 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       td.constraints = w_->entities.rec(c->entity).lambda_constraints;
       td.template_params = ins().intern_seq(std::span<const ast::TemplateParamSema>(c->head));
       Templates t = templates_for_use(callee.begin);
-      auto targs = t.deduce_call(td, shapes, explicit_args);
+      CallDeductionFailure deduction;
+      auto targs = t.deduce_call(td, shapes, explicit_args, {}, &deduction);
       if (!targs) {
-        rejected(&evidence, c->entity, Diag::candidate_deduction, ConstId::none, c->name);
+        // This path does not retain lambda parameter defaults (#300).
+        if (deduction.kind == CallDeductionFailure::Kind::too_few) deduction = {};
+        record_deduction_rejection(evidence, c->entity, std::nullopt, c->name, deduction, shapes);
         continue;
       }
       if (!overload_constraints_satisfied(t, td, *targs, evidence)) continue;
@@ -840,9 +846,10 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       continue;
     }
     Templates t = templates_for_use(callee.begin);
-    auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults);
+    CallDeductionFailure deduction;
+    auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults, &deduction);
     if (!targs) {
-      rejected(&evidence, c->entity, Diag::candidate_deduction, ConstId::none, c->name);
+      record_deduction_rejection(evidence, c->entity, std::nullopt, c->name, deduction, shapes);
       continue;
     }
     if (!overload_constraints_satisfied(t, td, *targs, evidence)) continue;
@@ -1457,6 +1464,47 @@ auto Sema::constructor_template_guide(const ast::DeclSema& ctor, std::span<const
   return g;
 }
 
+void Sema::record_deduction_rejection(CandidateRejections& report, EntityId entity,
+                                      std::optional<engine::DiagnosticRange> source, NameId name,
+                                      const CallDeductionFailure& failure, std::span<const ArgShape> shapes) {
+  const auto reject = [&](Diag reason, const auto&... details) {
+    record_rejection(report, {entity, reason, {arg(name), arg(details)...}, ConstId::none, source});
+  };
+  const auto written_count = [&](std::size_t count) {
+    return u64(report.written_arguments(count));
+  };
+  const bool object = report.explicit_object && failure.index == 0;
+  using enum CallDeductionFailure::Kind;
+  if (report.implicit_allocation_size && failure.index == 0 &&
+      (failure.kind == argument || failure.kind == conflicting_types)) {
+    reject(Diag::candidate_deduction_allocation_size);
+    return;
+  }
+  switch (failure.kind) {
+    case too_few:
+      reject(Diag::candidate_too_few, written_count(failure.index), written_count(shapes.size()));
+      break;
+    case too_many:
+      reject(Diag::candidate_too_many, written_count(failure.index), written_count(shapes.size()));
+      break;
+    case argument:
+      if (object) reject(Diag::candidate_deduction_object);
+      else if (shapes[failure.index].deducible)
+        reject(Diag::candidate_deduction_argument, written_count(failure.index + 1), shapes[failure.index].type);
+      else
+        reject(Diag::candidate_deduction_untyped_argument, written_count(failure.index + 1));
+      break;
+    case conflicting_types:
+      if (object)
+        reject(Diag::candidate_deduction_object_conflict, failure.conflict->earlier, failure.conflict->current);
+      else
+        reject(Diag::candidate_deduction_conflict, written_count(failure.index + 1),
+               failure.conflict->current, failure.conflict->earlier);
+      break;
+    case other: reject(Diag::candidate_deduction); break;
+  }
+}
+
 auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced* list,
                             Construction form, u32 at, u32 end) -> std::optional<QualType> {
   const NameId name = w_->entities.rec(templ).name;
@@ -1551,8 +1599,8 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
   CandidateRejections implicit_evidence;
   std::vector<Candidate> cands;
   for (const Guide& g : guides) {
+    auto& report = g.origin != EntityId::none || g.source ? evidence : implicit_evidence;
     const auto reject = [&](Diag reason, ConstId constraint, const auto&... details) {
-      auto& report = g.origin != EntityId::none || g.source ? evidence : implicit_evidence;
       record_rejection(report, {g.origin, reason, {arg(name), arg(details)...}, constraint, g.source});
     };
     // Copy-initialization excludes a known explicit guide before deduction and constraints
@@ -1567,23 +1615,7 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
       CallDeductionFailure deduction;
       auto targs = t.deduce_call(g.decl, shapes, {}, g.defaults, &deduction);
       if (!targs) {
-        using enum CallDeductionFailure::Kind;
-        switch (deduction.kind) {
-          case too_few: reject(Diag::candidate_too_few, ConstId::none, u64(deduction.index), u64(args.size())); break;
-          case too_many: reject(Diag::candidate_too_many, ConstId::none, u64(deduction.index), u64(args.size())); break;
-          case argument:
-            if (shapes[deduction.index].deducible)
-              reject(Diag::guide_deduction_argument, ConstId::none, u64(deduction.index + 1),
-                     shapes[deduction.index].type);
-            else
-              reject(Diag::guide_deduction_untyped_argument, ConstId::none, u64(deduction.index + 1));
-            break;
-          case conflicting_types:
-            reject(Diag::guide_deduction_conflict, ConstId::none, u64(deduction.index + 1),
-                   deduction.conflict->current, deduction.conflict->earlier);
-            break;
-          case other: reject(Diag::candidate_deduction, ConstId::none); break;
-        }
+        record_deduction_rejection(report, g.origin, g.source, name, deduction, shapes);
         continue;
       }
       // Unsatisfied associated constraints fail deduction ([temp.deduct.general]/5).
@@ -2749,15 +2781,24 @@ auto Sema::constant_probe_safe(const ast::Red& expression, bool runtime_invarian
 }
 
 auto Sema::constant_probe_value(Ex operand, bool runtime_invariant) -> std::optional<ConstId> {
-  while (const auto paren = as<ast::Paren>(operand))
-    operand = {paren->operand.id, operand.begin + paren->operand.at, operand.end, paren->info};
-  if (const auto lit = as<ast::Literal>(operand)) return lit->value;
+  if (!operand.ok()) return std::nullopt;
+  // Loop controls can come from a statement tree that the parser already committed.
+  const auto read = [&]<class T>() -> std::optional<T> {
+    if (const auto published = b_->adopted_node(operand.id); published != NodeId::none) {
+      if (ins().ast.is<T>(published)) return ins().ast.get<T>(published);
+      return std::nullopt;
+    }
+    return as<T>(operand);
+  };
+  const auto child = [&](Child expr, ExprInfo info) {
+    const auto id = b_->adopted_node(operand.id) == NodeId::none ? expr.id : b_->adopt(expr.id);
+    return Ex{id, operand.begin + expr.at, operand.end, info};
+  };
+  while (const auto paren = read.operator()<ast::Paren>()) operand = child(paren->operand, paren->info);
+  if (const auto lit = read.operator()<ast::Literal>()) return lit->value;
   if (!types().is_scalar(operand.type()) && !types().is_floating(operand.type())) return std::nullopt;
   const ExprInfo boolean{builtin(Builtin::bool_), ValueCategory::prvalue, 0};
-  const auto child = [&](Child expr, ExprInfo info) {
-    return Ex{expr.id, operand.begin + expr.at, operand.end, info};
-  };
-  if (const auto logical = as<ast::OrderedBinary>(operand);
+  if (const auto logical = read.operator()<ast::OrderedBinary>();
       logical && (logical->op == ast::OrderedOp::logical_and || logical->op == ast::OrderedOp::logical_or)) {
     const auto lhs = constant_probe_value(child(logical->lhs, boolean), runtime_invariant);
     if (lhs && ins().values.is<ast::VInt>(*lhs)) {
@@ -2767,7 +2808,7 @@ auto Sema::constant_probe_value(Ex operand, bool runtime_invariant) -> std::opti
     }
     return std::nullopt;
   }
-  if (const auto cond = as<ast::Conditional>(operand)) {
+  if (const auto cond = read.operator()<ast::Conditional>()) {
     const auto choice = constant_probe_value(child(cond->condition, boolean), runtime_invariant);
     if (!choice || !ins().values.is<ast::VInt>(*choice)) return std::nullopt;
     return constant_probe_value(child(ins().values.get<ast::VInt>(*choice).bits.lo ? cond->then_ : cond->else_, cond->info),
@@ -2919,6 +2960,15 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
   return node(ast::AtomicCall{info, operation, std::to_underlying(order.value_or(MemOrder::seq_cst)),
                              std::to_underlying(failure.value_or(MemOrder::relaxed)), std::to_underlying(update),
                              returns_new, rhs_before_address, false, b_->list(children)}, begin, end, info);
+}
+
+auto Sema::openmp_flush(ir::MemOrder order, u32 begin, u32 end) -> Ex {
+  const auto integer = builtin(Builtin::int_);
+  const auto ordering = literal(integer, w_->values.integer(integer, std::to_underlying(order)),
+                                ValueCategory::prvalue, begin, begin);
+  std::vector<Ex> args{ordering};
+  const auto fence = builtin_atomic_call(lex::AtomicBuiltin::fence, args, begin, end);
+  return node(ast::ExprStmt{at(fence, begin)}, begin, end);
 }
 
 auto Sema::openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin) -> Ex {
@@ -3073,6 +3123,100 @@ auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin) -> Ex {
                                 ValueCategory::prvalue, begin, begin);
   std::vector<Ex> args{address, operand, ordering};
   const auto result = builtin_atomic_call(operation, args, begin, body.end, /*rhs_before_address=*/true);
+  return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
+}
+
+auto Sema::openmp_atomic_compare(Ex body, ir::MemOrder order, std::optional<ir::MemOrder> failure_order, u32 begin) -> Ex {
+  const auto invalid = [&] {
+    diag(begin, Diag::openmp_atomic_compare_form);
+    return body;
+  };
+  const auto unwrapped = [&](Ex expression) {
+    for (;;) {
+      if (const auto paren = as<ast::Paren>(expression)) expression = conversion_operand(expression, paren->operand);
+      else if (const auto conversion = as<ast::ImplicitConversion>(expression))
+        expression = conversion_operand(expression, conversion->operand);
+      else return expression;
+    }
+  };
+  const auto single_statement = [&](Ex statement) {
+    while (const auto compound = as<ast::Compound>(statement)) {
+      const auto statements = b_->children(compound->stmts);
+      if (statements.size() != 1) return Ex{NodeId::none, statement.begin, statement.end};
+      statement = conversion_operand(statement, statements.front());
+    }
+    return statement;
+  };
+  Ex condition{NodeId::none, begin, begin};
+  auto statement = single_statement(body);
+  if (const auto selection = as<ast::If>(statement)) {
+    if (selection->init.id != NodeId::none || selection->else_.id != NodeId::none) return invalid();
+    condition = conversion_operand(statement, selection->condition);
+    const auto then_statement = conversion_operand(statement, selection->then_);
+    if (compatibility() == ast::Compatibility::gcc && !as<ast::Compound>(then_statement)) {
+      diag(begin, Diag::openmp_atomic_compare_braces);
+      return body;
+    }
+    statement = single_statement(then_statement);
+  }
+  const auto expression_stmt = as<ast::ExprStmt>(statement);
+  if (!expression_stmt || expression_stmt->expr.id == NodeId::none) return invalid();
+  const auto expression = unwrapped(conversion_operand(statement, expression_stmt->expr));
+  const auto assignment = as<ast::Assign>(expression);
+  if (!assignment || assignment->op != ast::AssignOp::assign) return invalid();
+  const auto object = conversion_operand(expression, assignment->lhs);
+  auto candidate = conversion_operand(expression, assignment->rhs);
+  const auto locator = [&](Ex value) { return b_->commit(ast::Child{unwrapped(value).id, 0}).id; };
+  const auto destination = locator(object);
+  if (!condition.ok()) {
+    const auto selection_expr = unwrapped(candidate);
+    const auto selection = as<ast::Conditional>(selection_expr);
+    if (!selection || locator(conversion_operand(selection_expr, selection->else_)) != destination) return invalid();
+    condition = conversion_operand(selection_expr, selection->condition);
+    candidate = conversion_operand(selection_expr, selection->then_);
+  }
+  condition = unwrapped(condition);
+  const auto comparison = as<ast::Binary>(condition);
+  if (!comparison) return invalid();
+  const auto left_value = conversion_operand(condition, comparison->lhs);
+  const auto right_value = conversion_operand(condition, comparison->rhs);
+  const auto left = locator(left_value);
+  const auto right = locator(right_value);
+  const auto integer = builtin(Builtin::int_);
+  const bool equality = comparison->op == ast::BinaryOp::eq;
+  auto update = ir::Rmw::xchg;
+  if (equality) {
+    if (left != destination || right == destination || !as<ast::Literal>(unwrapped(candidate)) ||
+        types().canonical(Types::unqualified(right_value.type())) != integer) return invalid();
+  } else {
+    if ((comparison->op != ast::BinaryOp::lt && comparison->op != ast::BinaryOp::gt) ||
+        (left == destination) == (right == destination) ||
+        locator(candidate) != (left == destination ? right : left)) return invalid();
+    const bool maximum = (comparison->op == ast::BinaryOp::lt) == (left == destination);
+    update = maximum ? ir::Rmw::max : ir::Rmw::min;
+  }
+
+  const auto type = types().canonical(object.type());
+  if (!object.glvalue() || Types::is_const(type) || Types::unqualified(type) != integer ||
+      types().canonical(Types::unqualified(candidate.type())) != integer ||
+      layout_of(type, false) != layout_of(type, true)) return invalid();
+  const auto address = builtin_address_of(object, object.begin, object.end, object.begin);
+  const auto value = convert(candidate, integer, candidate.begin);
+  if (!address.ok() || !value.ok()) return body;
+  std::vector<Child> args{at(address, begin), at(value, begin)};
+  if (equality) {
+    const auto expected = convert(right_value, integer, right_value.begin);
+    if (!expected.ok()) return body;
+    args.push_back(at(expected, begin));
+  }
+  using ir::MemOrder;
+  const auto failure = failure_order.value_or(order == MemOrder::release ? MemOrder::relaxed
+                                              : order == MemOrder::acq_rel ? MemOrder::acquire : order);
+  const ExprInfo info{builtin(Builtin::void_), ValueCategory::prvalue, 0};
+  const auto result = node(ast::AtomicCall{info, ast::AtomicOp::integer_conditional_update, std::to_underlying(order),
+                                          std::to_underlying(failure), std::to_underlying(update),
+                                          false, true, false, b_->list(args)},
+                           begin, body.end, info);
   return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
 }
 

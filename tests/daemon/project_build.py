@@ -463,6 +463,111 @@ def check_publication_tui(ycxx, scope, env, cause, repair):
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
 
+def check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line):
+    colored_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+    report = f'{headline}\n{note}\n{help_line}\n'
+    status, output, ansi = terminal_build(ycxx, scope, colored_env)
+    assert status == 1 and not output, (status, output, ansi)
+    assert all(style in ansi for style in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), ansi
+    assert report.rstrip() in '\n'.join(plain_lines(ansi.decode().splitlines())), ansi
+
+    trace = Tui(str(ycxx), scope, colored_env, size=(35, 270), command=['build', 'app', '--trace-engine=interactive'])
+
+    def setup_has_failed(output):
+        tree = [row.partition('│')[0] for row in Tui.frame_of(output)]
+        return any('BuildDirectory(app) failed' in row for row in plain_lines(tree))
+
+    def selected_setup(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+
+        def painted_text(color):
+            start = f'\x1b[1;{color}m'
+            return ''.join(row.partition(start)[2].partition('\x1b[0m')[0] for row in pane)
+
+        # Keep whitespace from inside each color span. The pane may wrap within an absolute path.
+        return ('BuildDirectory' in [row.strip() for row in plain_lines(pane)]
+                and headline in painted_text(31) and note in painted_text(36) and help_line in painted_text(32))
+
+    try:
+        assert trace.read_until(setup_has_failed, timeout=15), plain_lines(trace.last_frame())
+        trace.send(b'x')
+        assert trace.read_until(selected_setup, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
+def check_blocked_build_directory(ycxx):
+    with (tempfile.TemporaryDirectory(prefix='ycxx-blocked-build-') as workspace,
+          tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime):
+        scope = Path(workspace).resolve()
+        env = env_for(runtime)
+        directory = scope / '.ycxx'
+        original = scope / 'saved-marker'
+        data = b'preserve the file that blocks project state\n'
+        directory.write_bytes(data)
+        (scope / 'build.ycxx').write_text('cpp.executable "app" { sources = ["app.cpp"] }\n')
+        (scope / 'app.cpp').write_text('int main() { return 0; }\n')
+
+        headline = f'ycxx: error: build directory "{directory}" is occupied by a regular file'
+        note = 'note: while preparing to run tools for build target "app"'
+        help_line = 'help: move the existing entry aside so ycxx can create the directory, then retry the build'
+        report = f'{headline}\n{note}\n{help_line}\n'
+        try:
+            plain = run_client(ycxx, scope, env, 'build', 'app')
+            assert plain.returncode == 1 and not plain.stdout and plain.stderr.startswith(report), plain
+            assert plain.stderr.count('build directory') == 1 and 'RulePackage' not in plain.stderr, plain
+
+            summary, events = traced_build(ycxx, scope, env, 'file blocks workspace build directory', succeeds=False)
+            [origin] = [event for event in events if event.get('error_here')]
+            assert (origin['kind'], origin['key'], origin['outcome']) == ('BuildDirectory', 'app', 'failed'), origin
+            assert origin['errors'] == report and 'span' not in origin, origin
+            assert summary['diagnostics'] == [report] and summary['actions_executed'] == 0, summary
+            assert not any(event.get('kind') == 'RulePackage' for event in events), events
+
+            check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line)
+            assert directory.read_bytes() == data
+
+            directory.rename(original)
+            directory.symlink_to(original)
+            link = run_client(ycxx, scope, env, 'build', 'app')
+            assert link.returncode == 1 and 'is occupied by a symbolic link' in link.stderr, link
+            assert directory.readlink() == original and original.read_bytes() == data
+            directory.unlink()
+
+            directory.mkdir()
+            jobs = directory / 'jobs'
+            jobs.write_bytes(data)
+            blocked_jobs = run_client(ycxx, scope, env, 'build', 'app')
+            assert blocked_jobs.returncode == 1, blocked_jobs
+            assert f'build directory "{jobs}" is occupied by a regular file' in blocked_jobs.stderr, blocked_jobs
+            assert jobs.read_bytes() == data
+            jobs.unlink()
+
+            # By design, a privileged test process can create the jobs directory despite these permissions.
+            if os.geteuid() != 0:
+                directory.chmod(0o500)
+                try:
+                    read_only, events = traced_build(ycxx, scope, env, 'workspace prohibits creating jobs', succeeds=False)
+                    [permission_report] = read_only['diagnostics']
+                    headline, related, repair = permission_report.splitlines()
+                    assert headline.startswith(f'ycxx: error: cannot prepare build directory "{jobs}"'), permission_report
+                    assert 'check the permissions on this path and its parent directory' in repair, permission_report
+                    [origin] = [event for event in events if event.get('error_here')]
+                    assert origin['kind'] == 'BuildDirectory' and origin['errors'] == permission_report, origin
+                    check_workspace_directory_trace(ycxx, scope, env, headline, related, repair)
+                finally:
+                    directory.chmod(0o700)
+
+            repaired, _ = traced_build(ycxx, scope, env, 'move the blocking file and retry')
+            assert not repaired['diagnostics'] and original.read_bytes() == data, repaired
+            check_program(directory / 'out' / 'app', 0)
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def check_publication_diagnostic(ycxx):
     with tempfile.TemporaryDirectory(prefix='ycxx-publication-') as workspace, \
          tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
@@ -1004,6 +1109,7 @@ def main():
 
     check_nested_scope(ycxx)
     check_manifest_field_diagnostic(ycxx)
+    check_blocked_build_directory(ycxx)
     check_publication_diagnostic(ycxx)
     check_publication_escaped_path(ycxx)
     check_manifest_syntax_diagnostic(ycxx)

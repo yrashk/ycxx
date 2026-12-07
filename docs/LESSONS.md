@@ -2283,6 +2283,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     semantic ranges, and preserve the initializer and guide locations when the source moves.
   - Report crossed conversion rankings as ambiguous deduction. Learned on #2632.
 
+- **The explicit object participates in deduction before the arguments written in the call.**
+  Count the written arguments after the object, and say when deduction failed on the object itself.
+  Use a second viable overload to check that trial failures stay silent. Learned on #2982.
+
 ## Evidence and tests
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
@@ -3054,6 +3058,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `.accept.cpp`, `.reject.cpp` and `.run.cpp` under `tests/unit/` and ran Linux fixtures with the
   default Darwin target, after their Linux CTest passed.
   - Do: give CTest-only C++ fixtures plain `.cpp` names and check discovery before the full gate.
+
+- **Shared JSON readers can have different duplicate-member policies.** Preserve the wire
+  parser's behavior when extracting it from the language server. Validate configuration
+  documents through the strict entry point and test both against the same upstream fixtures.
+  Keep deliberate malformed byte sequences in the repository's binary test input layout.
+  - Learned on #3054.
   - Learned on #196.
 
 - **A harness check must be able to fail: mutate where the data actually flows.** On #19, a
@@ -3288,6 +3298,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `TuFront`, and a repeated build can point to `Build` because its children did not run again.
   Check the report at each selected origin in the stream, JSON, and the interactive pane.
   Learned on #2992.
+- **A cached compiler build receives diagnostics from several stages.** Exercise a backend
+  rejection and a linker rejection separately. The first should keep the signature and its repair
+  guidance. The second should keep both object names and the linker spelling when available.
+  Learned on #2809.
 - **Writing compiler outputs can fail after the engine has finished (#2508).** Keep the requested
   destination and system error when intermediate I/O uses a temporary path. Emit the client-side
   diagnostic before closing the trace so it remains visible in the browser.
@@ -3307,6 +3321,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   required output failed. Preserve that diagnostic through staging and guard revalidation, and
   use the failed action as the trace origin. An obsolete action must not become the final error
   after the manifest has changed. Learned on #2975.
+
+- **Compiler fallback cannot repair a blocked workspace directory.** Keep the filesystem path,
+  entry type or operating-system error with the setup diagnostic. Report it once at workspace
+  setup and keep candidate-specific tool failures in the fallback loop.
+  - Learned on #2697.
 
 - **Keep the manifest bytes that produced an inspection error (#2496).** Use the same parser
   evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
@@ -3343,6 +3362,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Resolve the output mode before reporting launcher settings (#2526).** Carry option and
   environment diagnostics through mode selection so an invocation can report the effective setting
   and keep every stderr record parseable in JSON mode.
+- **Speculative semantic checks can contain catalog references in decision lists.** Trace the
+  diagnostic through the trial before treating the reference as a producer. A predicate that
+  only returns a language-failure classification has its own audit entry. Keep the original
+  emitters and any later user-facing report in the coverage inventory.
+  - Learned on #3029.
+
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 - **An unreadable input still has an origin.** Keep the operand as written in the per-input build
@@ -3375,7 +3400,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   not identify which storage owns it.
   - Pass the storage context when a helper reads both. For a draft that adopts a published node,
     look up the adopted node through the builder before reading it from the interner.
-  - The discarded-cast and `noexcept` probes exercise both paths.
+  - The discarded-cast and `noexcept` probes exercise both paths. OpenMP full unroll in #2836
+    also probes committed loop controls. Read an adopted literal through the interner and
+    adopt an interned child before recursively probing it.
 - **A trait that answers "no conversion" must find every conversion the language provides,
   recorded or not.** The first #1680 version answered `__is_convertible(closure, int (*)(int))`
   false. A closure's conversion function is not a recorded member, so the class looked like it
@@ -3559,6 +3586,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     with direct lowering reports on the same malformed input.
   - Learned on #2547.
 
+- **Pin the committed ledger when verifying a diagnostic release.** A worktree can contain proof
+  for a report that another revision cannot yet verify.
+  - Do: use `tools/diagnostics/audit --committed-ledger --main <revision>` with the inventory
+    scanner at the selected revision. Use the worktree ledger while developing new evidence.
+  - Learned on #2961.
+
 - **An inventory hit is only a starting point for regression coverage.** Reporting paths that
   share a catalog identifier can differ in cause, source mapping, or presentation. A regression
   can verify one surface while a different surface still needs evidence.
@@ -3582,6 +3615,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: carry the limiting contract into both reports. Point at the callee contract or the
     control-flow keyword and give help specific to the reason the check stopped.
   - Learned on #2590.
+
+- **A checked call can fail for different reasons before its effect budget is checked.** A callee
+  may lack a contract, or its contract may allow an effect the caller excludes.
+  - Do: show the call and the declarations that establish the obligation. Explain the repair for
+    each case and link to the project documentation through the shared diagnostic.
+  - Learned on #3064.
 
 - **Check the trace node that owns the diagnostic.** The translation-unit trace had a complete
   macro error while the preprocessing node only had a headline.
@@ -3765,6 +3804,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **A per-call effect limit can fail verification before the checker can count uses (#2710).**
   Test the actual blocking statement in the editor and trace. For a callee with no limit, check
   that the report retains the contract in the caller as well as the one in the callee's file.
+
+- **An unfinished linear obligation can have two different source locations.** Carry the
+  operation or scope exit as the primary span. Keep the owner's initialization as related
+  evidence. For a call nested inside a non-throwing expression, retain the inner operation
+  whose exception ends the checked path. A parameter without a body-relative location still
+  has an incoming obligation that can be named in a note.
+  - Learned on #2999.
 
 - **An ownership checker can stop while a resource is still live.** A generic unsupported-flow
   message hides which construct stopped verification and which ownership evidence the checker had.
@@ -4077,3 +4123,52 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   resolution independently within each participating thread. Use an interruptible short
   sleep and handle interruptions so scheduler delays do not invalidate the test.
   - Learned on #2806.
+
+- **A reduction on a reference updates its original referent without rebinding the reference.**
+  Use a shared reference with an unambiguous enclosing data attribute, and pass distinct
+  task-local objects by reference to the private-original control.
+  - Learned on #2808.
+
+- **An empty loop can still assign to a predeclared induction variable.** Test a sentinel
+  distinct from the initializer and verify both static ownership and the completed sequential
+  value. The OpenMP induction-specific rule applies even when the first condition is false.
+  - Learned on #2812.
+
+- **Atomic extrema checks need signed values and both comparison orientations.** Use disjoint
+  candidate data and a join before checking the result. Include an update whose condition
+  fails and separate that unchanged value from successful compare-and-exchange cases.
+  - Learned on #2817.
+
+- **OpenMP can specify a stronger order on failure than on success.** Test acquire success
+  with sequentially consistent failure. Add a separate publication witness whose acquire
+  ordering comes from a failed comparison.
+  - Learned on #2823.
+
+- **Firstprivate copies use the encountering task's value.** Snapshot referenced items
+  before launching the team, then initialize separate objects from the snapshots. Check
+  private addresses while their lifetimes overlap and check the enclosing values through
+  aliases established before the region.
+  - Learned on #2826.
+
+- **A list-free OpenMP flush has the corresponding C++ thread-fence order.** Use
+  relaxed atomic publication between the writer's release-side fence and the reader's
+  acquire-side fence. Check code generation separately for the full x86-64 fence
+  because native ordering can otherwise let the publication test pass.
+  - Learned on #2828.
+
+- **A taskwait joins direct children and a team barrier drains every bound task.**
+  A completed task can still have descendants. Keep its ancestry available to the tied
+  scheduler until those descendants complete, and retain the parent's task controls
+  independently of the worker that executes a child.
+  - Learned on #2829.
+
+- **A worksharing-private object is firstprivate by default in a nested task.**
+  Use a predeclared index and explicit private list item to distinguish the worksharing
+  environment from the enclosing parallel scope. Include the implicit worksharing barrier
+  of a one-thread reduction, which must still finish the team's tasks.
+  - Learned on #2829.
+
+- **Partial unroll changes the units worksharing assigns to threads.** Check rank ownership
+  with a unit static chunk, then check both the values and visit count of the original iterations
+  across a partial final group.
+  - Learned on #2836.

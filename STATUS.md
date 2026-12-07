@@ -38,6 +38,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   monotonic clock. [#2806](https://github.com/yrashk/ycxx/issues/2806)
 - `#pragma omp barrier` synchronizes the current team, including when encountered by a helper
   called from the parallel region. [#2748](https://github.com/yrashk/ycxx/issues/2748)
+- `#pragma omp atomic compare` supports signed `int` extrema and equality updates with a
+  literal replacement. Specify the failure memory order with `fail(...)`.
+  [#2817](https://github.com/yrashk/ycxx/issues/2817) · [#2823](https://github.com/yrashk/ycxx/issues/2823)
 - `#pragma omp masked` selects the current team's primary thread or a rank named by a signed
   decimal `filter` value, with no entry or exit barrier. [#2797](https://github.com/yrashk/ycxx/issues/2797)
 - Standalone `parallel` accepts named automatic variables in `shared`. Standalone `parallel`
@@ -46,9 +49,11 @@ What is true of the code today. Work in progress and its owners are tracked in
   [#2753](https://github.com/yrashk/ycxx/issues/2753) · [#2798](https://github.com/yrashk/ycxx/issues/2798)
 - The canonical combined loop can omit the reduction and schedule clauses. The default schedule
   partitions the range into contiguous chunks. [#2752](https://github.com/yrashk/ycxx/issues/2752)
-- Standalone `for` accepts a single `int` addition reduction with its implicit barrier. The
-  binding team combines partial results and updates the enclosing objects before continuing.
-  [#2803](https://github.com/yrashk/ycxx/issues/2803)
+- `lastprivate(i)` on standalone `for` copies the final sequential value to a predeclared
+  shared `int` induction variable. [#2812](https://github.com/yrashk/ycxx/issues/2812)
+- Standalone `for` accepts an addition reduction on `int` objects and references. It combines
+  partial results at the implicit barrier and updates the original objects according to sharing.
+  [#2803](https://github.com/yrashk/ycxx/issues/2803) · [#2808](https://github.com/yrashk/ycxx/issues/2808)
 - Standalone `parallel` also accepts expression, iteration and selection statements as its
   associated body. [#2755](https://github.com/yrashk/ycxx/issues/2755)
 - Outlined regions can call supported ordinary free functions whose declarations omit
@@ -7820,6 +7825,11 @@ for calls and for selection against a static function-pointer target.
   `tests/own/placement-new/by-value-release.run.cpp`).
   Class-type placement arguments for arrays are diagnosed as not supported
   yet (#293).
+- A single object's global placement cleanup can name a function template specialization.
+  Sema fills defaults, checks associated constraints, and demands the selected specialization
+  for lowering. Spec mode requires one match with identical parameter types after the first
+  ([expr.new]/30-31, #2987). GCC and Clang modes follow the observed deductions and selection
+  recorded in `docs/compatibility.toml`.
 - A scalar new-initializer may throw: a frame with landing pads releases the storage first, and
   elsewhere, as on arm64 Darwin until #1930, the frame has no unwind information and the
   exception terminates the program there (#1135). Constant evaluation of allocation remains in
