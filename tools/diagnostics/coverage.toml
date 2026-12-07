@@ -3559,7 +3559,7 @@ name = "sema.builtin_subscript.braced_index"
 anchors = ["src/sema/actions_expr.cpp:3399:15 catalog-use", "src/sema/diag.cppm:249:3 Diag-error"]
 
 [[route.verification]]
-commit = "e2b289707c1d9730327e60b350076188d85c332d"
+commit = "472bbd98375bf2ac4bb7e487b09262d5bd1475ca"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            builtin_subscript_reports(env)''',
@@ -3569,7 +3569,7 @@ assertions = [
     '''origin['errors'] == final['diagnostics'] == report.decode()''',
     '''check_trace_pane([*spec[:-1], error_unit.name], shows_bad_index)''',
     '''for number, (line, index, _, reason, repair) in enumerate(problems):''',
-    '''and any(caret in row for row in red)''',
+    '''and any(row.strip() == caret for row in red)''',
     '''expect_diagnostic(diagnostic, number, line.index(token), len(token), code, 1, reason, repair)''',
 ]
 surfaces = ["terminal", "json", "lsp", "interactive"]
@@ -3579,7 +3579,7 @@ name = "sema.builtin_subscript.index_count"
 anchors = ["src/sema/actions_expr.cpp:3412:15 catalog-use", "src/sema/diag.cppm:247:3 Diag-error"]
 
 [[route.verification]]
-commit = "e2b289707c1d9730327e60b350076188d85c332d"
+commit = "472bbd98375bf2ac4bb7e487b09262d5bd1475ca"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            builtin_subscript_reports(env)''',
@@ -3591,7 +3591,7 @@ assertions = [
     '''origin['errors'] == final['diagnostics'] == report.decode()''',
     '''check_trace_pane([*spec[:-1], error_unit.name], shows_bad_index)''',
     '''for number, (line, index, _, reason, repair) in enumerate(problems):''',
-    '''and any(caret in row for row in red)''',
+    '''and any(row.strip() == caret for row in red)''',
     '''expect_diagnostic(diagnostic, number, line.index(token), len(token), code, 1, reason, repair)''',
 ]
 surfaces = ["terminal", "json", "lsp", "interactive"]
@@ -3601,7 +3601,7 @@ name = "sema.builtin_subscript.gcc_comma_expression"
 anchors = ["src/sema/actions_expr.cpp:3403:29 catalog-use", "src/sema/diag.cppm:248:3 Diag-warning"]
 
 [[route.verification]]
-commit = "e2b289707c1d9730327e60b350076188d85c332d"
+commit = "472bbd98375bf2ac4bb7e487b09262d5bd1475ca"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''            builtin_subscript_reports(env)''',
@@ -3610,6 +3610,7 @@ assertions = [
     '''check_trace_json(promoted, error)''',
     '''origin['errors'] == final['diagnostics'] == report.decode()''',
     '''check_trace_pane(promoted, shows_index)''',
+    '''and any(row.strip() == marker.strip() for row in red)''',
     '''expect_diagnostic(diagnostic, 3, start, len(spelling), 'sema.subscript_comma', 2, cause, help_text)''',
     '''assert status == 0 and cause.encode() in report and note.encode() not in report, report''',
     '''assert editor.diagnostics(unit, 3, 'the parenthesized index expression') == []''',
