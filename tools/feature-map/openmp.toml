@@ -133,14 +133,17 @@ id = "transforms"
 name = "Loop transforms"
 group = "execution"
 status = "partial"
-note = "Standalone and worksharing unroll with bare, full, and partial forms."
-issues = [2836, 2837, 2723]
+note = "Standalone and worksharing unroll and rectangular tiling, including partial tiles and stacked grids."
+issues = [2723, 2836, 2837, 2952, 2953, 2956]
 coverage_tests = [
     "own/openmp/unroll-parallel-barrier.run.cpp",
     "own/openmp/unroll-partial-continue.run.cpp",
     "own/openmp/unroll-runtime-endpoints.run.cpp",
     "own/openmp/unroll-standalone.run.cpp",
     "own/openmp/unroll-worksharing.run.cpp",
+    "own/openmp/host-tile.run.cpp",
+    "own/openmp/worksharing-tile.run.cpp",
+    "own/openmp/stacked-tile.run.cpp",
 ]
 
 [[feature]]

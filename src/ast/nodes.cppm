@@ -543,6 +543,7 @@ enum class OpenMpLogicalReduction : u8 { none, normalize_empty, preserve_empty }
 struct OpenMpLoopBounds {
   Child initial;
   Child bound;
+  u32 step = 1;
 };
 
 struct OpenMpCollapsedLoop {
@@ -588,6 +589,18 @@ struct OpenMpUnroll {
   Child body;
   bool full;
   u32 full_count;
+};
+
+struct OpenMpTileSize {
+  u32 rows;
+  u32 columns;
+  constexpr bool operator==(const OpenMpTileSize&) const = default;
+};
+
+struct OpenMpTile {
+  Child loops;
+  Child body;
+  SeqId<OpenMpTileSize> sizes;
 };
 
 struct OpenMpSimd {
@@ -1037,7 +1050,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
                           OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
-                          OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody>;
+                          OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);
