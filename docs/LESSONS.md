@@ -4427,3 +4427,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Check tiled loop order as well as visits.** A stacked transform can visit
   every element and still group tiles in the wrong order. Exercise a partial
   outer grid, unequal tile sizes, and positive strides. [#2956](https://github.com/yrashk/ycxx/issues/2956)
+
+- **Keep new transform oracles scoped by compiler mode.** Register the
+  common rectangular flatten examples and check the additional apply forms
+  against pinned GCC. Exercise ordered visits and the unroll tail in the
+  native fixtures. Preserve the initialized unroll request when composing
+  `flatten` with both full and partial unroll forms. [#2964](https://github.com/yrashk/ycxx/issues/2964)

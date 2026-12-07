@@ -1586,6 +1586,12 @@ class Gen {
       else unsupported(a, "an OpenMP unroll outside native compilation");
     } else if (is<ast::OpenMpTile>(a)) {
       if constexpr (!F::evaluating_constants) openmp_tile(a);
+    } else if (is<ast::OpenMpStripe>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_stripe(a);
+    } else if (is<ast::OpenMpFuse>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_fuse(a);
+    } else if (is<ast::OpenMpFlatten>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_flatten(a);
       else unsupported(a, "an OpenMP tile outside native compilation");
     } else if (is<ast::OpenMpSimd>(a)) {
       if constexpr (!F::evaluating_constants) openmp_simd(a);
@@ -2807,7 +2813,7 @@ class Gen {
   struct OpenMpRange {
     ValueId first;
     ValueId count;
-    std::uint32_t step = 1;
+    std::int64_t step = 1;
   };
 
   struct OpenMpInterval {
@@ -2822,21 +2828,21 @@ class Gen {
     if (live_) br(next);
   }
 
-  ValueId openmp_induction(ValueId first, ValueId iteration, std::uint32_t step) {
+  ValueId openmp_induction(ValueId first, ValueId iteration, std::int64_t step) {
     const auto wide = facts_.ptrdiff_type();
     if (step != 1) iteration = arith(ast::BinaryOp::mul, wide, iteration, int_constant(wide, step));
     return arith(ast::BinaryOp::add, wide, first, iteration);
   }
 
   void openmp_iteration(At statement, Place index, ValueId iteration, ValueId first,
-                        ir::BlockId next, ir::BlockId exit, std::uint32_t step = 1) {
+                        ir::BlockId next, ir::BlockId exit, std::int64_t step = 1) {
     const auto induction = openmp_induction(first, iteration, step);
     store(index, pure(ir::Op::iconv, facts_.int_type(), {induction}));
     openmp_iteration_body(statement, next, exit);
   }
 
   void openmp_iterations(At statement, Place index, ValueId begin, ValueId end, ValueId first,
-                         std::uint32_t step = 1) {
+                         std::int64_t step = 1) {
     const auto wide = facts_.ptrdiff_type();
     const auto head = new_block({wide}), body = new_block(), next = new_block(), exit = new_block();
     br(head, {begin});
@@ -3085,16 +3091,10 @@ class Gen {
     return arith(ast::BinaryOp::mul, wide, outer, inner);
   }
 
-  void openmp_collapsed_iterations(At statement, OpenMpInterval interval, OpenMpRange outer, OpenMpRange inner,
-                                   Place outer_index, Place inner_index) {
+  void openmp_collapsed_iteration(At statement, ValueId iteration, OpenMpRange outer, OpenMpRange inner,
+                                  Place outer_index, Place inner_index, ir::BlockId next, ir::BlockId exit) {
     const auto wide = facts_.ptrdiff_type();
     const auto integer = facts_.int_type();
-    const auto head = new_block({wide}), body = new_block(), next = new_block(), exit = new_block();
-    br(head, {interval.begin});
-    enter(head);
-    const auto iteration = b_.param(head, 1);
-    cond_br(openmp_less(iteration, interval.end), edge(body), edge(exit));
-    enter(body);
     const auto row = arith(ast::BinaryOp::div, wide, iteration, inner.count);
     const auto column = arith(ast::BinaryOp::rem, wide, iteration, inner.count);
     const auto outer_value = openmp_induction(outer.first, row, outer.step);
@@ -3102,14 +3102,26 @@ class Gen {
     store(outer_index, pure(ir::Op::iconv, integer, {outer_value}));
     store(inner_index, pure(ir::Op::iconv, integer, {inner_value}));
     openmp_iteration_body(statement, next, exit);
+  }
+
+  void openmp_collapsed_iterations(At statement, OpenMpInterval interval, OpenMpRange outer, OpenMpRange inner,
+                                   Place outer_index, Place inner_index) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto head = new_block({wide}), body = new_block(), next = new_block(), exit = new_block();
+    br(head, {interval.begin});
+    enter(head);
+    const auto iteration = b_.param(head, 1);
+    cond_br(openmp_less(iteration, interval.end), edge(body), edge(exit));
+    enter(body);
+    openmp_collapsed_iteration(statement, iteration, outer, inner, outer_index, inner_index, next, exit);
     enter(next);
     br(head, {arith(ast::BinaryOp::add, wide, iteration, int_constant(wide, 1))});
     enter(exit);
   }
 
-  ValueId openmp_tile_count(OpenMpRange axis, std::uint32_t size) {
+  ValueId openmp_ceil_count(ValueId count, std::uint32_t size) {
     const auto wide = facts_.ptrdiff_type();
-    const auto rounded = arith(ast::BinaryOp::add, wide, axis.count, int_constant(wide, size - 1));
+    const auto rounded = arith(ast::BinaryOp::add, wide, count, int_constant(wide, size - 1));
     return arith(ast::BinaryOp::div, wide, rounded, int_constant(wide, size));
   }
 
@@ -3162,8 +3174,8 @@ class Gen {
     for (std::size_t level = sizes.size(); level > 0;) {
       --level;
       inputs[level] = grid;
-      grid = {{zero, openmp_tile_count(grid.rows, sizes[level].rows)},
-              {zero, openmp_tile_count(grid.columns, sizes[level].columns)}};
+      grid = {{zero, openmp_ceil_count(grid.rows.count, sizes[level].rows)},
+              {zero, openmp_ceil_count(grid.columns.count, sizes[level].columns)}};
     }
     const auto row_tiles = grid.rows.count;
     const OpenMpInterval column_tiles{zero, grid.columns.count};
@@ -3193,6 +3205,151 @@ class Gen {
       else visit_tiles(openmp_static_interval(row_tiles, rank, threads));
     } else {
       visit_tiles({zero, row_tiles});
+    }
+    slots_[outer_local] = original_outer;
+    slots_[inner_local] = original_inner;
+    pop_scope();
+  }
+
+  void openmp_stripe_axis(OpenMpRange axis, std::uint32_t size, std::function_ref<void(OpenMpRange)> visit) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto zero = int_constant(wide, 0);
+    const auto width = int_constant(wide, size);
+    const auto active = pure(ir::Op::select, wide, {openmp_less(axis.count, width), axis.count, width});
+    const auto head = new_block({wide}), body = new_block(), exit = new_block();
+    br(head, {zero});
+    enter(head);
+    const auto offset = b_.param(head, 1);
+    cond_br(openmp_less(offset, active), edge(body), edge(exit));
+    enter(body);
+    const auto remaining = arith(ast::BinaryOp::sub, wide, axis.count, offset);
+    const auto first = openmp_induction(axis.first, offset, axis.step);
+    visit({first, openmp_ceil_count(remaining, size), axis.step * size});
+    br(head, {arith(ast::BinaryOp::add, wide, offset, int_constant(wide, 1))});
+    enter(exit);
+  }
+
+  void openmp_stripe(At a) {
+    const auto stripe = get<ast::OpenMpStripe>(a);
+    const auto controls = child(a, stripe.loops);
+    const auto statement = child(a, stripe.body);
+    const auto integer = facts_.int_type();
+    const auto zero = int_constant(facts_.ptrdiff_type(), 0);
+    push_scope();
+    if (stripe.sizes.columns == 0) {
+      const auto axis = openmp_range(controls);
+      const auto local = get<ast::OpenMpLoop>(controls).induction;
+      const auto original = slots_[local];
+      const auto index = openmp_scalar_slot(local, integer);
+      openmp_stripe_axis(axis, stripe.sizes.rows, [&](OpenMpRange group) {
+        openmp_iterations(statement, index, zero, group.count, group.first, group.step);
+      });
+      slots_[local] = original;
+    } else {
+      const auto loops = get<ast::OpenMpCollapsedLoop>(controls);
+      const auto outer = child(controls, loops.outer), inner = child(controls, loops.inner);
+      const auto outer_range = openmp_range(outer), inner_range = openmp_range(inner);
+      const auto outer_local = get<ast::OpenMpLoop>(outer).induction;
+      const auto inner_local = get<ast::OpenMpLoop>(inner).induction;
+      const auto original_outer = slots_[outer_local], original_inner = slots_[inner_local];
+      const auto outer_index = openmp_scalar_slot(outer_local, integer);
+      const auto inner_index = openmp_scalar_slot(inner_local, integer);
+      openmp_stripe_axis(outer_range, stripe.sizes.rows, [&](OpenMpRange rows) {
+        openmp_stripe_axis(inner_range, stripe.sizes.columns, [&](OpenMpRange columns) {
+          const auto count = openmp_collapsed_count(rows.count, columns.count);
+          openmp_collapsed_iterations(statement, {zero, count}, rows, columns, outer_index, inner_index);
+        });
+      });
+      slots_[outer_local] = original_outer;
+      slots_[inner_local] = original_inner;
+    }
+    pop_scope();
+  }
+
+  void openmp_fuse(At a) {
+    const auto fuse = get<ast::OpenMpFuse>(a);
+    const auto wide = facts_.ptrdiff_type();
+    const auto integer = facts_.int_type();
+    const auto zero = int_constant(wide, 0);
+    push_scope();
+    for (const auto loop : ast_.children(fuse.before)) stmt(child(a, loop));
+    if (!live_) {
+      pop_scope();
+      return;
+    }
+    struct FusedLoop {
+      At body;
+      OpenMpRange range;
+      std::uint32_t local;
+      std::optional<Place> original;
+      Place index;
+    };
+    std::vector<FusedLoop> loops;
+    auto count = zero;
+    for (const auto edge : ast_.children(fuse.loops)) {
+      const auto loop = child(a, edge);
+      const auto entry = get<ast::OpenMpFuseLoop>(loop);
+      const auto control = child(loop, entry.control);
+      const auto range = openmp_range(control);
+      const auto local = get<ast::OpenMpLoop>(control).induction;
+      const auto original = slots_[local];
+      loops.push_back({child(loop, entry.body), range, local, original, openmp_scalar_slot(local, integer)});
+      count = pure(ir::Op::select, wide, {openmp_less(count, range.count), range.count, count});
+    }
+    const auto head = new_block({wide}), body = new_block(), exit = new_block();
+    br(head, {zero});
+    enter(head);
+    const auto index = b_.param(head, 1);
+    cond_br(openmp_less(index, count), edge(body), edge(exit));
+    enter(body);
+    for (const auto& loop : loops) {
+      const auto visit = new_block(), next = new_block();
+      cond_br(openmp_less(index, loop.range.count), edge(visit), edge(next));
+      enter(visit);
+      openmp_iteration(loop.body, loop.index, index, loop.range.first, next, exit, loop.range.step);
+      enter(next);
+    }
+    br(head, {arith(ast::BinaryOp::add, wide, index, int_constant(wide, 1))});
+    enter(exit);
+    for (const auto& loop : loops) slots_[loop.local] = loop.original;
+    for (const auto loop : ast_.children(fuse.after)) stmt(child(a, loop));
+    pop_scope();
+  }
+
+  void openmp_flatten(At a) {
+    const auto flatten = get<ast::OpenMpFlatten>(a);
+    const auto controls = child(a, flatten.loops);
+    const auto loops = get<ast::OpenMpCollapsedLoop>(controls);
+    const auto outer = child(controls, loops.outer), inner = child(controls, loops.inner);
+    const auto statement = child(a, flatten.body);
+    const auto wide = facts_.ptrdiff_type();
+    const auto integer = facts_.int_type();
+    const auto zero = int_constant(wide, 0);
+    push_scope();
+    const auto outer_range = openmp_range(outer), inner_range = openmp_range(inner);
+    const auto outer_local = get<ast::OpenMpLoop>(outer).induction;
+    const auto inner_local = get<ast::OpenMpLoop>(inner).induction;
+    const auto original_outer = slots_[outer_local], original_inner = slots_[inner_local];
+    const auto outer_index = openmp_scalar_slot(outer_local, integer);
+    const auto inner_index = openmp_scalar_slot(inner_local, integer);
+    const auto count = openmp_collapsed_count(outer_range.count, inner_range.count);
+    if (flatten.unroll_factor == 1) {
+      openmp_collapsed_iterations(statement, {zero, count}, outer_range, inner_range, outer_index, inner_index);
+    } else {
+      const auto head = new_block({wide}), exit = new_block();
+      br(head, {zero});
+      enter(head);
+      const auto group = b_.param(head, 1);
+      for (std::uint32_t lane = 0; lane < flatten.unroll_factor; ++lane) {
+        const auto iteration = lane == 0 ? group : arith(ast::BinaryOp::add, wide, group, int_constant(wide, lane));
+        const auto run = new_block(), next = new_block();
+        cond_br(openmp_less(iteration, count), edge(run), edge(exit));
+        enter(run);
+        openmp_collapsed_iteration(statement, iteration, outer_range, inner_range, outer_index, inner_index, next, exit);
+        enter(next);
+      }
+      br(head, {arith(ast::BinaryOp::add, wide, group, int_constant(wide, flatten.unroll_factor))});
+      enter(exit);
     }
     slots_[outer_local] = original_outer;
     slots_[inner_local] = original_inner;

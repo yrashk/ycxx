@@ -133,8 +133,8 @@ id = "transforms"
 name = "Loop transforms"
 group = "execution"
 status = "partial"
-note = "Standalone and worksharing unroll and rectangular tiling, including partial tiles and stacked grids."
-issues = [2723, 2836, 2837, 2952, 2953, 2956]
+note = "Unroll and rectangular tiling, plus supported host stripe, fuse, and flatten transformations."
+issues = [2723, 2836, 2837, 2952, 2953, 2956, 2958, 2962, 2964]
 coverage_tests = [
     "own/openmp/unroll-parallel-barrier.run.cpp",
     "own/openmp/unroll-partial-continue.run.cpp",
@@ -144,6 +144,14 @@ coverage_tests = [
     "own/openmp/host-tile.run.cpp",
     "own/openmp/worksharing-tile.run.cpp",
     "own/openmp/stacked-tile.run.cpp",
+    "own/openmp/host-stripe.run.cpp",
+    "own/openmp/host-stripe-gcc.run.cpp",
+    "own/openmp/host-stripe-clang.run.cpp",
+    "own/openmp/host-fuse.run.cpp",
+    "own/openmp/host-fuse-gcc.run.cpp",
+    "own/openmp/host-fuse-clang.run.cpp",
+    "own/openmp/host-flatten.run.cpp",
+    "own/openmp/host-flatten-gcc.run.cpp",
 ]
 
 [[feature]]
@@ -243,14 +251,17 @@ id = "mutual-exclusion"
 name = "Critical regions and locks"
 group = "synchronization"
 status = "partial"
-note = "Named and unnamed critical regions, contention-group isolation, and simple locks."
-issues = [2784, 2792]
+note = "Critical regions, contention-group isolation, and simple and nestable host locks."
+issues = [2784, 2792, 2967]
 coverage_tests = [
     "own/openmp/critical-contention-groups.run.cpp",
     "own/openmp/critical-hint-zero.run.cpp",
     "own/openmp/critical.run.cpp",
     "own/openmp/simple-lock-array.run.cpp",
     "own/openmp/simple-locks.run.cpp",
+    "own/openmp/nest-lock.run.cpp",
+    "own/openmp/nest-lock-clang.run.cpp",
+    "own/openmp/nest-lock-hint-clang.run.cpp",
 ]
 
 [[feature]]
