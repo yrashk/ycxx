@@ -82,8 +82,11 @@ class OwnershipExitCase(NamedTuple):
         column = self.line.index(self.span)
         return ownership_source_range(line, column, self.span)
 
+    @property
+    def owner_line(self):
+        return next(line for line in self.source.splitlines() if line.strip() == f'auto {OWNERSHIP_INITIALIZATION};')
 
-OWNERSHIP_INITIALIZATION_LINE = '  auto tx = begin();'
+
 OWNERSHIP_INITIALIZATION = 'tx = begin()'
 OWNERSHIP_INITIALIZATION_NOTE = "linear resource 'tx' is initialized here"
 OWNERSHIP_SCOPE_HEADLINE = "linear resource 'tx' may leave its scope without being consumed or transferred"
@@ -108,6 +111,24 @@ void finish(bool success) {
 ''', '}', '}', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
         ('  if (success) commit(static_cast<Transaction&&>(tx));',
          '  if (success) commit(static_cast<Transaction&&>(tx));\n  else rollback(static_cast<Transaction&&>(tx));')),
+    OwnershipExitCase('break', '''\
+void finish(bool running) {
+  while (running) {
+    auto tx = begin();
+    break;
+  }
+}
+''', '    break;', 'break', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
+        ('    break;', '    rollback(static_cast<Transaction&&>(tx));\n    break;')),
+    OwnershipExitCase('continue', '''\
+void finish(bool running) {
+  while (running) {
+    auto tx = begin();
+    continue;
+  }
+}
+''', '    continue;', 'continue', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
+        ('    continue;', '    rollback(static_cast<Transaction&&>(tx));\n    continue;')),
     OwnershipExitCase('throwing-call', '''\
 int measure();
 void record(int) noexcept;
@@ -142,8 +163,8 @@ void finish() {
         'supply an equivalent non-throwing initializer, or construct the object before acquiring or after consuming the resource',
         ('  auto tx = begin();\n  Audit marker{};', '  Audit marker{};\n  auto tx = begin();'), 'class.mem.general'),
     OwnershipExitCase('nested-default-member-initializer', '''\
-int measure(int, int);
-struct Audit { int value = measure(1, 2); };
+extern int (*read_value)(int, int) noexcept;
+struct Audit { int value = read_value(1, 2); };
 struct Outer { Audit member; };
 void finish() {
   auto tx = begin();
@@ -1304,8 +1325,8 @@ def policy_ownership_exit(env):
         unit.write_text(case.source)
         start = case.source_range['start']
         line, column = start['line'], start['character']
-        owner_line = case.source.splitlines().index(OWNERSHIP_INITIALIZATION_LINE)
-        owner_column = OWNERSHIP_INITIALIZATION_LINE.index(OWNERSHIP_INITIALIZATION)
+        owner_line = case.source.splitlines().index(case.owner_line)
+        owner_column = case.owner_line.index(OWNERSHIP_INITIALIZATION)
         status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
         assert status == 1, stderr
         [build] = [event for event in map(json.loads, stderr.splitlines()) if event.get('error_here')]
