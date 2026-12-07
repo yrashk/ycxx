@@ -396,10 +396,12 @@ assertions = [
 surfaces = ["terminal", "json", "lsp"]
 
 [[route.verification]]
-commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
 regression = "tests/daemon/trace_tui.py"
 assertions = [
     "('float-overflow.cpp', 'float high = 0x1p128f;'",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
     "check(t.read_until(floating_error_visible, timeout=15),",
     "'ordinary floating warning after restoring the terminal'",
 ]
@@ -422,10 +424,12 @@ assertions = [
 surfaces = ["terminal", "json", "lsp"]
 
 [[route.verification]]
-commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
 regression = "tests/daemon/trace_tui.py"
 assertions = [
     "('double-overflow.cpp', 'double high = 1e309;'",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
     "check(t.read_until(floating_error_visible, timeout=15),",
     "'ordinary floating warning after restoring the terminal'",
 ]
@@ -448,10 +452,12 @@ assertions = [
 surfaces = ["terminal", "json", "lsp"]
 
 [[route.verification]]
-commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
 regression = "tests/daemon/trace_tui.py"
 assertions = [
     "('extended-overflow.cpp', 'long double high = 1e5000L;'",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
     "check(t.read_until(floating_error_visible, timeout=15),",
     "'ordinary floating warning after restoring the terminal'",
 ]
@@ -474,10 +480,12 @@ assertions = [
 surfaces = ["terminal", "json", "lsp"]
 
 [[route.verification]]
-commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
 regression = "tests/daemon/trace_tui.py"
 assertions = [
     "('gcc-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=gcc')",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
     "check(t.read_until(floating_error_visible, timeout=15),",
     "'ordinary floating warning after restoring the terminal'",
 ]
@@ -500,10 +508,12 @@ assertions = [
 surfaces = ["terminal", "json", "lsp"]
 
 [[route.verification]]
-commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
 regression = "tests/daemon/trace_tui.py"
 assertions = [
     "('clang-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=clang')",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
     "check(t.read_until(floating_error_visible, timeout=15),",
     "'ordinary floating warning after restoring the terminal'",
 ]
