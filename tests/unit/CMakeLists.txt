@@ -12,6 +12,7 @@ endfunction()
 
 add_test(NAME unit.driver_queries
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/driver_queries.py $<TARGET_FILE:ycxxc>)
+ycxxc_unit_test(driver_resource_query driver_resource_query.cpp ycxxc_compile)
 add_test(NAME unit.version
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/version.py $<TARGET_FILE:ycxxc> ${CMAKE_COMMAND} ${PROJECT_SOURCE_DIR})
 
@@ -27,5 +28,5 @@ foreach(_dir IN LISTS _unit_subdirs)
 endforeach()
 ycxxc_unit_test(build_manifest build_manifest/manifest_test.cpp ycxxc_build_manifest)
 ycxxc_unit_test(build_publication build_publication/publication_test.cpp ycxxc_project_build)
-set_property(TEST unit.driver_queries APPEND PROPERTY LABELS "unit;area:driver")
+set_property(TEST unit.driver_queries unit.driver_resource_query APPEND PROPERTY LABELS "unit;area:driver")
 set_property(TEST unit.build_manifest unit.build_publication APPEND PROPERTY LABELS "unit;area:project_build")

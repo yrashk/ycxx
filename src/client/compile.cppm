@@ -79,8 +79,13 @@ struct Done {
   Report report;
 };
 
+struct DriverQuery {
+  Done done;
+  std::optional<pipeline::Message> problem;
+};
+
 // Answers a driver query without a project or a build session, if argv asks for one.
-std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal, bool json);
+std::optional<DriverQuery> driver_query(std::span<const std::string> argv, bool terminal, bool json);
 
 // Render a command diagnostic when a compiler session could not start.
 Done startup_failure(const Request& request, const pipeline::Message& message);
@@ -792,11 +797,6 @@ bool preprocess_unit(Done& d, pp::Session& ps, pp::Host& host, const Options& op
   return !errors;
 }
 
-std::int32_t fail(Done& d, std::string_view message) {
-  std::format_to(std::back_inserter(d.err), "ycxx: error: {}\n", message);
-  return d.exit_status = 1;
-}
-
 void fail_invocation(Done& d, const InvocationProblem& problem, bool terminal, bool json) {
   pipeline::render_diagnostic(d.err, problem.message, "ycxx", true, problem.plain,
                               !json && !problem.plain && problem.colors.value_or(terminal));
@@ -825,36 +825,47 @@ void trace_driver_failure(pipeline::Session& session, engine::Tracer* tracer, st
   trace_driver_failure(session, tracer, kind, std::move(key), std::move(errors));
 }
 
-Done answer_query(const Options& options) {
-  Done d;
+DriverQuery reject_query(InvocationProblem problem, bool terminal, bool json) {
+  Done done;
+  fail_invocation(done, problem, terminal, json);
+  return {std::move(done), std::move(problem.message)};
+}
+
+DriverQuery answer_query(const Options& options, bool terminal, bool json) {
   std::string_view answer = options.pp.target->triple;
   if (options.query == Options::Query::include) {
     answer = pp::resource_include_dir(*options.pp.target);
     std::error_code ec;
     if (!std::filesystem::is_directory(std::filesystem::path(answer), ec)) {
-      fail(d, std::format("compiler resource include directory is unavailable: '{}'", answer));
-      return d;
+      pipeline::Message problem{.offset = std::nullopt,
+          .text = std::format("cannot use compiler resource include directory '{}': {}",
+                              diagnostics::display_diagnostic_text(answer),
+                              ec ? ec.message() : "expected a directory at this path"),
+          .where = "ycxx", .code = "driver.resource_headers",
+          .help = "repair the YCXX installation so this target's resource headers are at the configured path"};
+      problem.notes.push_back({std::format("this location is configured for target '{}'", options.pp.target->triple)});
+      return reject_query({std::move(problem), options.query, options.plain_diagnostics, options.color_diagnostics},
+                          terminal, json);
     }
   }
-  d.out = std::format("{}\n", answer);
-  return d;
+  Done done;
+  done.out = std::format("{}\n", answer);
+  return {std::move(done), std::nullopt};
 }
 
 }  // namespace
 
-std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal, bool json) {
+std::optional<DriverQuery> driver_query(std::span<const std::string> argv, bool terminal, bool json) {
   if (!std::ranges::any_of(argv, [](std::string_view arg) { return query_option(arg) != Options::Query::none; }))
     return std::nullopt;
   auto opts = parse_options(views(argv));
   if (!opts) {
     // The token scan above is only a shortcut. A query spelling can be another option's operand.
     if (opts.error().query == Options::Query::none) return std::nullopt;
-    Done d;
-    fail_invocation(d, opts.error(), terminal, json);
-    return d;
+    return reject_query(std::move(opts.error()), terminal, json);
   }
   if (opts->query == Options::Query::none) return std::nullopt;
-  return answer_query(*opts);
+  return answer_query(*opts, terminal, json);
 }
 
 Done startup_failure(const Request& request, const pipeline::Message& message) {
@@ -1265,10 +1276,16 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   if (!opts) {
     const auto& problem = opts.error();
     fail_invocation(d, problem, r.color_diagnostics, r.json_diagnostics);
-    trace_driver_failure(session, tracer, "Invocation", "ycxx cxx options", problem.message);
+    const bool query = problem.query != Options::Query::none;
+    trace_driver_failure(session, tracer, query ? "DriverQuery" : "Invocation",
+                         query ? "ycxx cxx query" : "ycxx cxx options", problem.message);
     return d;
   }
-  if (opts->query != Options::Query::none) return answer_query(*opts);
+  if (opts->query != Options::Query::none) {
+    auto answer = answer_query(*opts, r.color_diagnostics, r.json_diagnostics);
+    if (answer.problem) trace_driver_failure(session, tracer, "DriverQuery", "ycxx cxx query", *answer.problem);
+    return std::move(answer.done);
+  }
   if (r.json_diagnostics) opts->color_diagnostics = false;
   pp::Config config = preprocessing_config(std::move(opts->pp), r);
   config.view = units.view;

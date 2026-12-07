@@ -3,15 +3,44 @@ import json
 import os
 from pathlib import Path
 import platform
+import pty
+import re
+import select
 import subprocess
 import sys
 import tempfile
+import time
 
 
 LINUX = 'x86_64-pc-linux-gnu'
 DARWIN = 'arm64-apple-darwin'
 DUMP_MACHINE = '-dumpmachine'
 PRINT_INCLUDE = '-print-file-name=include'
+
+
+def terminal_query(ycxx, scope, env, flag):
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen([ycxx, 'cxx', DUMP_MACHINE, flag], cwd=scope,
+                              env=dict(env, TERM='xterm-256color', NO_COLOR=''),
+                              stdout=subprocess.PIPE, stderr=slave) as child:
+            # Keep the slave open while reading. Darwin can drop output queued at its close.
+            chunks = []
+            deadline = time.monotonic() + 30
+            while child.poll() is None:
+                if time.monotonic() >= deadline:
+                    child.kill()
+                    raise subprocess.TimeoutExpired(child.args, 30)
+                if select.select([master], [], [], 0.1)[0]:
+                    chunks.append(os.read(master, 4096))
+            while select.select([master], [], [], 0)[0]:
+                chunks.append(os.read(master, 4096))
+            stdout, _ = child.communicate()
+            assert child.returncode == 1 and not stdout, (child.returncode, stdout)
+            return b''.join(chunks)
+    finally:
+        os.close(slave)
+        os.close(master)
 
 
 def main():
@@ -56,12 +85,37 @@ def main():
                 assert query(*options, *ignored, *flags) == triple
 
         assert query('--target', 'x86_64-linux-gnu', DUMP_MACHINE) == LINUX
-        malformed = subprocess.run([ycxx, 'cxx', '--trace-engine=json', DUMP_MACHINE, '--target=invalid'],
-                                   cwd=scope, env=env, capture_output=True, text=True, timeout=30)
-        assert malformed.returncode == 1 and not malformed.stdout, malformed
-        report = json.loads(malformed.stderr)
-        assert report['exit_status'] == 1 and "unsupported target 'invalid'\nhelp:" in report['diagnostics'], report
-        assert DARWIN in report['diagnostics'] and LINUX in report['diagnostics'], report
+        def malformed(flag, *trace):
+            result = subprocess.run([ycxx, 'cxx', *trace, DUMP_MACHINE, flag], cwd=scope, env=env,
+                                    capture_output=True, text=True, timeout=30)
+            assert result.returncode == 1 and not result.stdout, result
+            return result.stderr
+
+        for flag, cause, repairs in (
+            ('--target=invalid', "unsupported target 'invalid'", (DARWIN, LINUX)),
+            ('-fcheck-policy', "unsupported option '-fcheck-policy'", ("use '-fcheck-policies'",)),
+        ):
+            report = malformed(flag)
+            assert f'ycxx: error: {cause}\nhelp:' in report and all(repair in report for repair in repairs), report
+            colored = terminal_query(ycxx, scope, env, flag)
+            assert b'\x1b[1;31merror\x1b[0m' in colored and b'\x1b[1;32mhelp\x1b[0m' in colored, colored
+            plain = re.sub(rb'\x1b\[[0-9;]*m', b'', colored).replace(b'\r\n', b'\n')
+            assert plain == report.encode(), colored
+            records = [json.loads(line) for line in malformed(flag, '--trace-engine=json').splitlines()]
+            event, result, summary = records
+            assert (event['kind'], event['key'], event['outcome']) == ('DriverQuery', 'ycxx cxx query', 'failed'), event
+            assert event['error_here'] and event['errors'] == report and 'span' not in event, event
+            assert result == {'exit_status': 1, 'diagnostics': report}, result
+            assert summary['summary']['executed'] == 0 and summary['summary']['events'] == 1, summary
+            streamed = malformed(flag, '--trace-engine=stream')
+            rows = streamed.splitlines()
+            [origin] = [i for i, row in enumerate(rows) if 'DriverQuery(ycxx cxx query) failed' in row]
+            assert rows[origin].endswith('← error here'), streamed
+            detail = ['    ' + line for line in report.splitlines()]
+            assert rows[origin + 1:origin + 1 + len(detail)] == detail, streamed
+            assert '1 failed' in streamed and report in streamed, streamed
+
+        assert query('--trace-engine=json', f'--target={LINUX}', DUMP_MACHINE, '-fcheck-policies') == LINUX
         assert directories[LINUX] != directories[DARWIN], directories
         # PARITY: by design: these build hosts have configured native defaults.
         machine = platform.machine().lower()

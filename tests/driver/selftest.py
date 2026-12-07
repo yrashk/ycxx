@@ -1090,6 +1090,18 @@ class DiagnosticInventory(unittest.TestCase):
             ('src/project_build/project.cppm', 1, 15),
         ])
 
+    def test_tracks_driver_failure_helper_calls(self):
+        scan = runpy.run_path(str(REPO / 'tools/diagnostics/inventory'))
+        sources = dict.fromkeys(scan['CATALOGS'], '')
+        sources['src/client/compile.cppm'] = (
+            'std::int32_t fail(Done& d, std::string_view reason);\n'
+            '  fail(d, reason);\n'
+            '  // fail(d, "not a report");\n'
+        )
+        sources['src/client/client.cppm'] = '  fail(d, reason);\n'
+        found = [row[:3] for row in scan['inventory'](sources) if row[3] == 'driver-failure']
+        self.assertEqual(found, [('src/client/compile.cppm', 2, 3)])
+
 
 class DiagnosticAudit(unittest.TestCase):
     def setUp(self):
