@@ -1701,13 +1701,18 @@ def floating_preprocessor_reports(env):
 
             selected = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(54, 400),
                            command=['cxx', '--trace-engine=interactive', *arguments])
+            selected_owner = 'Preprocess' if front == '-E' else 'TuFront'
 
             def shows_directive_reports(output):
                 pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-                return all(any(f'{directive.name}:{line}:{column + 1}: error: {cause}' in row and '\x1b[1;31m' in row
-                               for row in pane) and
-                           any(f'| {" " * column}{marker}' in row and '\x1b[1;31m' in row for row in pane)
-                           for line, _, column, cause, marker in reports)
+                shown = [row.strip() for row in plain_lines(pane)]
+                return selected_owner in shown and all(
+                    any(f'{directive.name}:{line}:{column + 1}: error: {cause}' in row and '\x1b[1;31m' in row
+                        for row in pane)
+                    and any(shown[i:i + 2] == [f'{line} | {source_row}', f'| {" " * column}{marker}']
+                            and '\x1b[1;31m' in pane[i + 1] for i in range(len(pane) - 1))
+                    for line, source_row, column, cause, marker in reports
+                )
 
             try:
                 assert selected.read_until(lambda output: b'the build has ended' in output, timeout=15)
