@@ -3302,6 +3302,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   use the failed action as the trace origin. An obsolete action must not become the final error
   after the manifest has changed. Learned on #2975.
 
+- **Compiler fallback cannot repair a blocked workspace directory.** Keep the filesystem path,
+  entry type or operating-system error with the setup diagnostic. Report it once at workspace
+  setup and keep candidate-specific tool failures in the fallback loop.
+  - Learned on #2697.
+
 - **Keep the manifest bytes that produced an inspection error (#2496).** Use the same parser
   evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
   and convert the parser's byte position to the displayed line before drawing its caret.
