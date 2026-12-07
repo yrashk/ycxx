@@ -619,8 +619,6 @@ enum.udecl-2	1aff07b9918040db	clang	0
 enum.udecl-2	1aff07b9918040db	gcc	0	
 enum.udecl-3	570fefb5dd75982c	clang	1	5: target of using declaration conflicts with declaration already in scope
 enum.udecl-3	570fefb5dd75982c	gcc	1	5: 'color color::orange' conflicts with a previous declaration
-except.ctor-1	d61eaa0fce91cbf1	clang	0	
-except.ctor-1	d61eaa0fce91cbf1	gcc	0	
 except.handle-2	799e88a49bd5ac89	clang	0	
 except.handle-2	799e88a49bd5ac89	gcc	0	
 except.pre-1	f59b33a3aa72d801	clang	1	10: cannot jump from this goto statement to its label ;; 6: cannot jump from this goto statement to its label ;; 3: cannot jump from this goto statement to its label ;; 2: cannot jump from this goto statement to its label

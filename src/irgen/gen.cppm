@@ -104,6 +104,7 @@ struct FunctionInput {
   std::span<const ast::QualType> handler_types{};
   ast::EntityId terminate = ast::EntityId::none;
   bool exceptions_enabled = true;  // native lowering's language mode
+  ast::Compatibility compatibility = ast::Compatibility::spec;
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
   ast::EntityId openmp_runtime = ast::EntityId::none;
   ast::EntityId openmp_parallel_runtime = ast::EntityId::none;
@@ -457,6 +458,25 @@ class Gen {
     // an exception, ends the catch (`catch.end`, Itanium C++ ABI §2.5.4, [except.handle]/16).
     bool end_catch = false;
   };
+  // A try block protects the scope and full-expression levels opened inside it.
+  struct Try {
+    ir::BlockId dispatch;
+    std::size_t scopes = 0, temps = 0;
+  };
+  using CleanupStack = std::span<const std::vector<Ending>>;
+  // The stacks of a normal exit end at the level being destroyed. Only entries before
+  // `index` at that level remain live if the current destructor throws.
+  struct CleanupCursor {
+    CleanupStack scopes, temps;
+    std::span<const Try> tries;
+    std::size_t index;
+    bool temporary = false;
+  };
+  struct NormalDestruction {
+    const CleanupCursor& cursor;
+    std::optional<Ending> storage;
+    std::span<const Ending> subobjects{};
+  };
   void begin_lifetime(const Place& p, ir::Flags flags = 0) {
     ValueId ops[] = {p.ptr};
     std::uint64_t imms[] = {word(ty(p.type))};
@@ -467,17 +487,25 @@ class Gen {
     begin_lifetime(p);
     scopes_.back().push_back({p, destructor, ir::Storage::automatic, vacuous_local});
   }
-  void end_lifetime(const Ending& e) {
+  void end_lifetime(const Ending& e, const CleanupCursor* cursor = nullptr) {
     if (e.end_catch) {
       const ValueId exception[] = {e.place.ptr};
       stateful(ir::Op::catch__end, {}, exception);
       return;
     }
-    Cleaning cleaning(*this);
     Place p = e.place;
     if (e.vacuous_local)
       if (auto b = jump_bindings_.find(*e.vacuous_local); b != jump_bindings_.end()) p.ptr = load(b->second);
-    if (e.destructor != ast::EntityId::none) destroy(p, e.destructor);
+    if (e.destructor != ast::EntityId::none) {
+      if (cursor) {
+        const NormalDestruction destruction{*cursor, Ending{p, ast::EntityId::none, e.storage}};
+        Cleaning cleaning(*this, &destruction);
+        destroy(p, e.destructor);
+      } else {
+        Cleaning cleaning(*this);
+        destroy(p, e.destructor);
+      }
+    }
     ValueId ops[] = {p.ptr};
     stateful(ir::Op::obj__end, {}, ops);
     std::uint64_t imms[] = {std::to_underlying(e.storage)};
@@ -498,6 +526,16 @@ class Gen {
   void destroy(const Place& p, ast::EntityId destructor) {
     if (cls(p.type) == TypeClass::array) {
       ast::QualType e = facts_.element(p.type);
+      if (normal_destruction_ && (unwinding_ || !normal_destruction_->cursor.tries.empty()) &&
+          !std::ranges::binary_search(fn_.nonthrowing_functions, destructor)) {
+        const NormalDestruction& destruction = *normal_destruction_;
+        std::vector<Ending> pending(destruction.subobjects.begin(), destruction.subobjects.end());
+        const auto outer = pending.size();
+        for (std::uint64_t i = 0; i < facts_.bound(p.type); ++i)
+          pending.push_back(subobject_ending(subobject(p, ir::Step::elem, uint32_t(i), e), destructor));
+        destroy_subobjects(pending, outer, destruction);
+        return;
+      }
       for (std::uint64_t i = facts_.bound(p.type); i-- > 0;) destroy(subobject(p, ir::Step::elem, uint32_t(i), e), destructor);
       return;
     }
@@ -509,11 +547,31 @@ class Gen {
     ValueId self[] = {p.ptr};
     call_fn(destructor, facts_.int_type(), self, ImplicitObject::constructor_or_destructor, true);
   }
+  Ending subobject_ending(Place place, ast::EntityId destructor) {
+    Ending ending{place, destructor};
+    ending.obligation = ++obligations_;
+    return ending;
+  }
+  // End only the subobjects at and after `first`. The older prefix belongs to enclosing
+  // arrays. It remains pending if a destructor in this level throws.
+  void destroy_subobjects(std::span<const Ending> pending, std::size_t first, const NormalDestruction& parent) {
+    for (std::size_t i = pending.size(); i-- > first;) {
+      const Ending& member = pending[i];
+      const NormalDestruction destruction{parent.cursor, parent.storage, pending.first(i)};
+      Cleaning cleaning(*this, &destruction);
+      destroy(member.place, member.destructor);
+    }
+  }
   // Ends the objects of the scopes above `depth`, innermost first; the scopes stay open.
   void exit_scopes(std::size_t depth) {
     for (std::size_t i = scopes_.size(); i-- > depth;)
-      for (auto p = scopes_[i].rbegin(); p != scopes_[i].rend(); ++p)
-        if (!p->obligation) end_lifetime(*p);
+      for (std::size_t j = scopes_[i].size(); j-- > 0;)
+        if (!scopes_[i][j].obligation) end_scope_object(scopes_, temps_, tries_, i, j);
+  }
+  void end_scope_object(CleanupStack scopes, CleanupStack temps, std::span<const Try> tries,
+                        std::size_t level, std::size_t entry) {
+    const CleanupCursor cursor{scopes.first(level + 1), temps, tries, entry};
+    end_lifetime(scopes[level][entry], &cursor);
   }
 
   // Full-expressions ([intro.execution]): the temporaries one materializes are destroyed at its
@@ -522,13 +580,14 @@ class Gen {
   auto full_expression(Body&& f) {
     temps_.emplace_back();
     auto r = f();
-    std::vector<Ending> ts = std::move(temps_.back());
-    temps_.pop_back();
-    for (auto t = ts.rbegin(); t != ts.rend(); ++t) {
-      if (t->obligation) continue;  // its `Obligation` has ended
-      if (t->conditional) if_nonnull(t->place.ptr, [&] { end_lifetime(*t); });
-      else end_lifetime(*t);
+    for (std::size_t j = temps_.back().size(); j-- > 0;) {
+      const Ending& temporary = temps_.back()[j];
+      if (temporary.obligation) continue;  // its `Obligation` has ended
+      const CleanupCursor cursor{scopes_, temps_, tries_, j, true};
+      if (temporary.conditional) if_nonnull(temporary.place.ptr, [&] { end_lifetime(temporary, &cursor); });
+      else end_lifetime(temporary, &cursor);
     }
+    temps_.pop_back();
     return r;
   }
   void push_scope() {
@@ -912,11 +971,15 @@ class Gen {
 
   void ret_(std::optional<ValueId> v) {
     exit_scopes(0);
-    // A destructor's members are destroyed after its body, on every way out ([class.dtor]/13).
-    // A member's destructor that throws leaves the others to destroy in an order no landing pad
-    // here expresses (`Cleaning`).
-    Cleaning cleaning(*this);
-    for (At m : epilogue_) destroy(destroyed_member(m), member_destructor(m));
+    // The destructor body already ended its locals and try blocks. Only the still-live
+    // members and bases remain for the epilogue ([class.dtor]/13, [except.ctor]/3).
+    if (!epilogue_.empty()) {
+      std::vector<Ending> pending;
+      for (auto m = epilogue_.rbegin(); m != epilogue_.rend(); ++m)
+        pending.push_back(subobject_ending(destroyed_member(*m), member_destructor(*m)));
+      const CleanupCursor cursor{{}, {}, {}, 0};
+      destroy_subobjects(pending, 0, NormalDestruction{cursor, std::nullopt});
+    }
     std::vector<ValueId> ops{state_};
     if (v) ops.push_back(*v);
     emit(ir::Op::ret, {}, ops);
@@ -1446,12 +1509,17 @@ class Gen {
           initialize(*result_, value, false, selection || sequence);
           // The selected arm's temporaries join the condition's in this full-expression.
           if (selection) begin_lifetime(*result_);
+          if (fn_.compatibility != ast::Compatibility::clang && recording()) {
+            const auto destructor = destructor_of(result_->type);
+            if (destructor != ast::EntityId::none) abandoned_result_ = subobject_ending(*result_, destructor);
+          }
           return 0;
         });
       } else if (r.value.id != NodeId::none) {
         v = full_expression([&] { return is_lvalue(value) ? std::optional(address(value)) : rvalue_or_void(value); });
       }
       ret_(v);
+      abandoned_result_.reset();
       selecting_initializer_ = was_selecting;
       selecting_return_ = was_selecting_return;
     } else if (is<ast::CoReturn>(a)) {
@@ -1600,6 +1668,7 @@ class Gen {
     // object whose lifetime has not begun.
     slots_[v.local] = Place{p.ptr, p.type};
     if (auto b = jump_bindings_.find(v.local); b != jump_bindings_.end()) store(b->second, p.ptr);
+    bool lifetime_started = false;
     if (has_init && !peer_root) {
       selecting_initializer_ = selection;
       full_expression([&] {
@@ -1609,13 +1678,20 @@ class Gen {
         if (record_array && (ordered_elements || !F::evaluating_constants))
           destination.subobject_init = SubobjectInit::record_array;
         initialize(destination, initializer, zeroed, selection);
-        if (selection) begin_lifetime(p);
+        const bool pending_cleanup = recording() && !temps_.back().empty() &&
+                                     v.destructor != ast::EntityId::none && fn_.compatibility != ast::Compatibility::clang;
+        if (selection || pending_cleanup) {
+          begin_lifetime(p);
+          lifetime_started = true;
+        }
+        if (pending_cleanup) completed_local_ = Ending{p, v.destructor};
         return 0;
       });
+      completed_local_.reset();
       selecting_initializer_ = false;
     }
     bool vacuous = v.destructor == ast::EntityId::none && (!has_init || is<ast::DefaultInit>(child(a, v.init)));
-    if (selection) scopes_.back().push_back({p, v.destructor});
+    if (lifetime_started) scopes_.back().push_back({p, v.destructor});
     else start_lifetime(p, v.destructor, vacuous ? std::optional(v.local) : std::nullopt);
   }
 
@@ -3394,6 +3470,7 @@ class Gen {
     ir::BlockId from;
     std::vector<std::uint32_t> path;
     std::vector<std::vector<Ending>> scopes;
+    std::vector<Try> tries;
     uint32_t loc;
   };
   LabelInfo& label_info(ast::NameId n) {
@@ -3401,12 +3478,13 @@ class Gen {
     if (fresh) it->second.block = new_block();
     return it->second;
   }
-  void jump_scopes(At a, std::span<const std::uint32_t> path, std::span<const std::vector<Ending>> scopes, const LabelInfo& l) {
+  void jump_scopes(At a, std::span<const std::uint32_t> path, CleanupStack scopes,
+                   std::span<const Try> tries, const LabelInfo& l) {
     std::size_t k = 0;
     while (k < path.size() && k < l.path.size() && path[k] == l.path[k]) ++k;
     for (std::size_t i = scopes.size(); i-- > 0;)
       for (std::size_t j = scopes[i].size(); j-- > (i < k ? l.scopes[i].size() : 0);)
-        if (!scopes[i][j].obligation) end_lifetime(scopes[i][j]);
+        if (!scopes[i][j].obligation) end_scope_object(scopes, {}, tries, i, j);
     for (std::size_t i = 0; i < l.scopes.size(); ++i)
       for (std::size_t j = i < k ? scopes[i].size() : 0; j < l.scopes[i].size(); ++j)
         if (!l.scopes[i][j].obligation) begin_bypassed(a, l.scopes[i][j]);
@@ -3415,13 +3493,13 @@ class Gen {
     auto g = get<ast::Goto>(a);
     LabelInfo& l = label_info(g.label);
     if (l.placed) {
-      jump_scopes(a, scope_ids_, scopes_, l);
+      jump_scopes(a, scope_ids_, scopes_, tries_, l);
       br(l.block, {}, ir::bit(ir::Flag::not_constexpr));  // a goto is never constant ([expr.const])
       return;
     }
     ir::BlockId from = new_block();
     br(from, {}, ir::bit(ir::Flag::not_constexpr));
-    gotos_.push_back({a, g.label, from, scope_ids_, scopes_, loc_});
+    gotos_.push_back({a, g.label, from, scope_ids_, scopes_, tries_, loc_});
   }
   void label(At a) {
     auto s = get<ast::Label>(a);
@@ -3439,7 +3517,7 @@ class Gen {
       }
       enter(g->from);
       Position at(*this, g->loc);
-      jump_scopes(g->at, g->path, g->scopes, l);
+      jump_scopes(g->at, g->path, g->scopes, g->tries, l);
       br(l.block);
       g = gotos_.erase(g);
     }
@@ -4956,12 +5034,20 @@ class Gen {
   bool noexcept_function() { return !potentially_throwing_type(fn_.decl.type); }
   bool coroutine_function_ = false;
 
-  // While emitting the end of objects' lifetimes, normally or on an unwind edge, a throwing
-  // destructor would leave the others in an order no landing pad here expresses.
+  // A normal destructor can unwind to the earlier objects the closing level still owns.
+  // Without a cursor, this destruction has no model for that exceptional path yet.
   struct Cleaning {
     Gen& gen;
-    explicit Cleaning(Gen& g) : gen(g) { ++gen.cleaning_; }
-    ~Cleaning() { --gen.cleaning_; }
+    const NormalDestruction* previous;
+    bool unmodeled;
+    explicit Cleaning(Gen& g, const NormalDestruction* destruction = nullptr)
+        : gen(g), previous(std::exchange(g.normal_destruction_, destruction)), unmodeled(!destruction) {
+      gen.cleaning_ += unmodeled;
+    }
+    ~Cleaning() {
+      gen.cleaning_ -= unmodeled;
+      gen.normal_destruction_ = previous;
+    }
   };
   // Code whose partially built objects an exception would also have to destroy or release, and
   // that records no `Obligation` for them: a class array initialized element by element in a
@@ -5035,16 +5121,20 @@ class Gen {
   // among them. Each object is recorded once its initialization has completed ([except.ctor]/2,
   // [class.temporary]).
   // From a try block's: the levels opened inside it (`Try`).
+  static void append_pending(std::vector<Ending>& out, CleanupStack stack, std::size_t from,
+                             std::optional<std::size_t> last_count = {}) {
+    for (std::size_t i = from; i < stack.size(); ++i) {
+      std::span<const Ending> level = stack[i];
+      if (last_count && i + 1 == stack.size()) level = level.first(*last_count);
+      for (const Ending& e : level)
+        if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none || e.free_exception || e.end_catch)
+          out.push_back(e);
+    }
+  }
   std::vector<Ending> pending_cleanups(std::size_t scopes = 0, std::size_t temps = 0) const {
     std::vector<Ending> out;
-    auto add = [&](const std::vector<std::vector<Ending>>& stack, std::size_t from) {
-      for (std::size_t i = from; i < stack.size(); ++i)
-        for (const Ending& e : stack[i])
-          if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none || e.free_exception || e.end_catch)
-            out.push_back(e);
-    };
-    add(scopes_, scopes);
-    add(temps_, temps);
+    append_pending(out, scopes_, scopes);
+    append_pending(out, temps_, temps);
     return out;
   }
   // Whether exceptional obligations are recorded: the frame has landing pads, or a try block's
@@ -5055,7 +5145,10 @@ class Gen {
   // objects, or nowhere when none is pending and the exception leaves the function.
   std::optional<ir::BlockId> unwind_destination(bool may_throw) {
     throws_ = throws_ || may_throw;
-    if (may_throw && !tries_.empty()) {
+    if (!may_throw) return std::nullopt;
+    if (in_unwind_cleanup_) return terminate_pad(/*match_all=*/true);
+    if (normal_destruction_) return destruction_unwind(*normal_destruction_);
+    if (!tries_.empty()) {
       const Try& t = tries_.back();
       if (handler_init_terminate_pad_ == t.dispatch) {
         // In particular, leave any temporary used as a constructor argument alive.
@@ -5069,7 +5162,7 @@ class Gen {
       handled_ = true;
       return landing_pad(pending_cleanups(t.scopes, t.temps), t.dispatch);
     }
-    if (!unwinding_ || !may_throw) return std::nullopt;
+    if (!unwinding_) return std::nullopt;
     if (cleaning_ || unmodeled_) {
       unwind_incomplete_ = true;
       return std::nullopt;
@@ -5077,6 +5170,40 @@ class Gen {
     const auto pending = pending_cleanups();
     if (pending.empty()) return std::nullopt;
     return landing_pad(pending, resume_pad());
+  }
+
+  std::optional<ir::BlockId> destruction_unwind(const NormalDestruction& destruction) {
+    const CleanupCursor& cursor = destruction.cursor;
+    const Try* target = nullptr;
+    for (const Try& t : cursor.tries | std::views::reverse) {
+      if (cursor.temporary ? cursor.temps.size() > t.temps : cursor.scopes.size() > t.scopes) {
+        target = &t;
+        break;
+      }
+    }
+    if (!target && !unwinding_) return std::nullopt;
+    if (cleaning_ || unmodeled_) {
+      if (target)
+        throw Unsupported{"an exception a handler catches here would need cleanup that landing pads do not express"};
+      unwind_incomplete_ = true;
+      return std::nullopt;
+    }
+    if (target) handled_ = true;
+    if (target && handler_init_terminate_pad_ == target->dispatch) return target->dispatch;
+    std::vector<Ending> pending;
+    // GCC destroys the abandoned result after the remaining objects. The draft destroys it
+    // first, following reverse order of construction ([except.ctor]/2).
+    if (abandoned_result_ && fn_.compatibility == ast::Compatibility::gcc) pending.push_back(*abandoned_result_);
+    const std::optional<std::size_t> last = cursor.index;
+    append_pending(pending, cursor.scopes, target ? target->scopes : 0, cursor.temporary ? std::nullopt : last);
+    append_pending(pending, cursor.temps, target ? target->temps : 0, cursor.temporary ? last : std::nullopt);
+    if (!target && pending.empty() && destruction.subobjects.empty() && !abandoned_result_ && !completed_local_)
+      return std::nullopt;
+    if (destruction.storage) pending.push_back(*destruction.storage);
+    pending.insert(pending.end(), destruction.subobjects.begin(), destruction.subobjects.end());
+    if (abandoned_result_ && fn_.compatibility == ast::Compatibility::spec) pending.push_back(*abandoned_result_);
+    if (completed_local_) pending.push_back(*completed_local_);
+    return landing_pad(pending, target ? target->dispatch : resume_pad());
   }
 
   // A landing pad ends the newest pending object, then goes on to the pad of the rest, the last
@@ -5102,6 +5229,7 @@ class Gen {
     enter(pad);
     const ValueId exception = b_.param(pad, 1);
     const Ending& newest = pending.back();
+    const bool saved_unwind_cleanup = std::exchange(in_unwind_cleanup_, true);
     if (newest.free_exception) {
       const ValueId storage[] = {newest.place.ptr};
       stateful(ir::Op::exc__free, {}, storage);
@@ -5111,6 +5239,7 @@ class Gen {
       destroy(newest.place, newest.destructor);
     } else if (newest.conditional) if_nonnull(newest.place.ptr, [&] { end_lifetime(newest); });
     else end_lifetime(newest);
+    in_unwind_cleanup_ = saved_unwind_cleanup;
     br(rest, {exception});
     block_ = saved_block;
     state_ = saved_state;
@@ -5800,6 +5929,8 @@ class Gen {
   std::optional<Coroutine> coroutine_;
   std::vector<std::vector<Ending>> temps_;   // the open full-expressions' temporaries
   std::vector<At> epilogue_;                 // a destructor's DestroyMember statements
+  std::optional<Ending> abandoned_result_;  // a completed result while its return still cleans up
+  std::optional<Ending> completed_local_;    // completed just before its initializer's temporary cleanup
   std::optional<Place> initialized_member_;  // a constructor's exceptional cleanup only
   int branches_ = 0;                         // conditionally evaluated operands entered
   bool selecting_initializer_ = false;      // class initializer selection and its cleanup
@@ -5815,15 +5946,12 @@ class Gen {
   bool unwinding_ = false;                   // calls may unwind to landing pads (FunctionInput)
   bool catching_ = false;                    // try blocks get handlers (`FunctionInput::catches`)
   bool handled_ = false;                     // and a call or throw unwinds to one
-  // An open try block: its handler's block, and the scope and temporary levels opened inside it.
-  struct Try {
-    ir::BlockId dispatch;
-    std::size_t scopes = 0, temps = 0;
-  };
   std::vector<Try> tries_;
   bool throws_ = false;                      // FunctionIr::throws
   bool unwind_incomplete_ = false;           // and something the pads cannot express may throw
   int cleaning_ = 0;                         // ending objects' lifetimes (`Cleaning`)
+  const NormalDestruction* normal_destruction_ = nullptr;
+  bool in_unwind_cleanup_ = false;
   int unmodeled_ = 0;                        // building objects the stacks do not record (`Unmodeled`)
   std::uint32_t obligations_ = 0;            // the last `Obligation` entry's id
   std::map<std::vector<PadKey>, ir::BlockId> pads_;
