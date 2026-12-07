@@ -1148,6 +1148,8 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   bool bind_parallel = false;
   bool order_concurrent = false;
   bool clauses_ok = true;
+  auto clause_error = generic ? Diag::openmp_generic_loop_clause
+                              : combined ? Diag::openmp_clause : Diag::openmp_workshare_clause;
   OpenMpUnrollClauses unroll{OpenMpUnrollMode::bare, 1};
   bool has_unroll = serial_unroll;
   if (serial_unroll) {
@@ -1191,7 +1193,16 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
       }
       if (clauses_ok && next < directive.size()) {
         const auto& token = directive[next];
-        const auto identifier = token.kind == Tk::identifier ? std::string_view(token.spelling) : lex::spelling(token.kind);
+        auto identifier = token.kind == Tk::identifier ? std::string_view(token.spelling) : lex::spelling(token.kind);
+        if (identifier == "-") {
+          if (s_->compatibility() == ast::Compatibility::gcc) {
+            // The legacy reduction adds the private results, whose bodies can subtract.
+            identifier = "+";
+            s_->diag(begin, Diag::openmp_legacy_subtract_deprecated);
+          } else {
+            clause_error = Diag::openmp_legacy_subtract_reduction;
+          }
+        }
         const auto operation = std::ranges::find(openmp_integral_reductions, identifier,
                                                   &OpenMpIntegralReduction::spelling);
         if (operation != std::end(openmp_integral_reductions) && (!combined || operation->spelling == "+")) {
@@ -1236,8 +1247,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
   if (!clauses_ok) {
-    s_->diag(begin, generic ? Diag::openmp_generic_loop_clause
-                            : combined ? Diag::openmp_clause : Diag::openmp_workshare_clause);
+    s_->diag(begin, clause_error);
     return for_statement();
   }
   if (!s_->openmp_function()) {
