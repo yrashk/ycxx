@@ -3395,6 +3395,9 @@ anchors = ["src/pipeline/policy_registry.cppm:524:9 policy-declaration"]
 commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertions = [
+    "cases = CASES + OWNERSHIP_ANNOTATION_CASES",
+    "for case in cases:\n            check_cli(env, scope, case, flags)",
+    "check_editor(editor, unit, case, 1)",
     "'ownership_resource_placement',",
     "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
     "assert build['errors'] == final['diagnostics']",
@@ -3414,6 +3417,9 @@ anchors = ["src/pipeline/policy_registry.cppm:524:9 policy-declaration"]
 commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertions = [
+    "cases = CASES + OWNERSHIP_ANNOTATION_CASES",
+    "for case in cases:\n            check_cli(env, scope, case, flags)",
+    "check_editor(editor, unit, case, 1)",
     "'ownership_move_placement',",
     "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
     "assert build['errors'] == final['diagnostics']",
@@ -3433,6 +3439,9 @@ anchors = ["src/pipeline/policy_registry.cppm:528:45 policy-declaration"]
 commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertions = [
+    "cases = CASES + OWNERSHIP_ANNOTATION_CASES",
+    "for case in cases:\n            check_cli(env, scope, case, flags)",
+    "check_editor(editor, unit, case, 1)",
     "'ownership_move_value',",
     "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
     "assert build['errors'] == final['diagnostics']",
@@ -3452,6 +3461,9 @@ anchors = ["src/pipeline/policy_registry.cppm:531:9 policy-declaration"]
 commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertions = [
+    "cases = CASES + OWNERSHIP_ANNOTATION_CASES",
+    "for case in cases:\n            check_cli(env, scope, case, flags)",
+    "check_editor(editor, unit, case, 1)",
     "'ownership_resource_value',",
     "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
     "assert build['errors'] == final['diagnostics']",
@@ -3471,6 +3483,9 @@ anchors = ["src/pipeline/policy_registry.cppm:535:9 policy-declaration"]
 commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertions = [
+    "cases = CASES + OWNERSHIP_ANNOTATION_CASES",
+    "for case in cases:\n            check_cli(env, scope, case, flags)",
+    "check_editor(editor, unit, case, 1)",
     "'ownership_operation_value',",
     "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
     "assert build['errors'] == final['diagnostics']",
