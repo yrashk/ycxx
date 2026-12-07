@@ -5925,6 +5925,14 @@ public:
     throw TooDeep{};
   }
 
+  Ex spell_discarded_cast(Ex value, u32 begin) {
+    auto conversion = s_->as<ast::ImplicitConversion>(value);
+    if (!conversion || conversion->conversion != ast::ConversionKind::to_void || value.begin <= begin) return value;
+    // The discarded conversion was built at the operand. The written cast starts before it.
+    conversion->operand.at += value.begin - begin;
+    return s_->node(*conversion, begin, pos(), value.info);
+  }
+
   Ex cast_expression() {
     deep_enough();  // parentheses and casts nest through here
     if (is(Tk::l_paren)) {
@@ -5937,7 +5945,7 @@ public:
         auto t = type_id();
         if (t && accept(Tk::r_paren) && !is(Tk::l_brace) && !is(Tk::period) && !is(Tk::arrow)) {
           Ex e = cast_expression();
-          Ex r = s_->c_style_cast_to(e, *t, begin);
+          Ex r = spell_discarded_cast(s_->c_style_cast_to(e, *t, begin), begin);
           if (writing_constraint_atom_) record_written_operator(r, Tk::l_paren, {written_type(*t), written_atom(e)});
           // `(T)e` is `T(e)` ([expr.type.conv]/2), and the ABI spells both `cv` (§5.1.6).
           record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_construct, s_->types().is_void(*t));
@@ -7014,6 +7022,7 @@ public:
       else if (cast == Tk::kw_const_cast) r = s_->const_cast_to(e, *t, begin);
       else if (cast == Tk::kw_reinterpret_cast) r = s_->reinterpret_cast_to(e, *t, begin);
       else r = s_->static_cast_to(e, *t, begin, /*named_static_cast=*/true);
+      r = spell_discarded_cast(r, begin);
       if (writing_constraint_atom_ || (writing_pack_index_ && cast == Tk::kw_static_cast))
         record_written_operator(r, cast, {written_type(*t), written_atom(e)});
       if (cast == Tk::kw_static_cast) record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_static_cast);
