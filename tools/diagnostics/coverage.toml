@@ -906,32 +906,32 @@ anchors = ["src/pipeline/executable.cppm:130:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking and requests no executable." }
 
 [[route.verification]]
-commit = "51e57ea69b1e85e14cdc8516dc77e47cfbbd4e9d"
+commit = "5b7510ba5210a475f32b3c8b476b6a823d75a79e"
 regression = "tests/daemon/policy_link_diagnostics.py"
 assertions = [
-    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"''',
-    '''assert duplicate in plain.stderr and 'second.o' in plain.stderr, plain''',
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name}) in first.o and second.o"''',
+    '''assert duplicate in plain.stderr, plain''',
     '''check_link_stream(invoke(*args, '--trace-engine=stream'), plain.stderr)''',
     '''assert [row.lstrip() for row in rows[origin + 1:origin + 1 + len(expected_lines)]] == expected_lines, streamed''',
 ]
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+commit = "5b7510ba5210a475f32b3c8b476b6a823d75a79e"
 regression = "tests/daemon/policy_link_diagnostics.py"
 assertions = [
-    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"''',
-    '''assert link['errors'] == final['diagnostics'] == expected, (link, final, expected)''',
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name}) in first.o and second.o"''',
+    '''assert origin['kind'] == kind and origin['errors'] == final['diagnostics'] == expected, (origin, final, expected)''',
     '''check_json(plain.stderr, *args, resident=True)''',
 ]
 surfaces = ["json"]
 
 [[route.verification]]
-commit = "4a77d8277e2cd7361c6abc1a4e833d1f8e76aae2"
+commit = "5b7510ba5210a475f32b3c8b476b6a823d75a79e"
 regression = "tests/daemon/policy_link_diagnostics.py"
 assertions = [
-    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name})"''',
-    '''and any('\x1b[1;31m' in row and duplicate in row for row in pane)''',
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name}) in first.o and second.o"''',
+    '''and any(red_report.search(row) for row in pane))''',
     '''and shows_duplicate(output), timeout=15)''',
 ]
 surfaces = ["interactive"]
@@ -1239,6 +1239,45 @@ surfaces = ["terminal", "json", "interactive"]
 [[route]]
 name = "driver.freestanding_link.buffer"
 anchors = ["src/client/compile.cppm:1242:47 direct-error-buffer"]
+
+[[route]]
+name = "driver.freestanding_link.elf_duplicate_symbols"
+anchors = ["src/client/compile.cppm:1242:47 direct-error-buffer"]
+inapplicable = { lsp = "C++ editor requests do not link ELF objects." }
+
+[[route.verification]]
+commit = "5b7510ba5210a475f32b3c8b476b6a823d75a79e"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''check_native_link(world, 'x86_64-linux-gnu', ['-nostdlib'], '')''',
+    '''duplicate = f"duplicate symbol 'outbound::publish(int)' (linker name {linker_name}) in first.o and second.o"''',
+    '''assert plain.returncode == 1 and not plain.stdout and not (scope / 'app').exists(), plain''',
+    '''assert duplicate in plain.stderr, plain''',
+    '''assert b'\x1b[1;31merror' in direct.out and plain.stderr.rstrip() in''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "5b7510ba5210a475f32b3c8b476b6a823d75a79e"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''check_native_link(world, 'x86_64-linux-gnu', ['-nostdlib'], '')''',
+    '''assert origin['kind'] == kind and origin['errors'] == final['diagnostics'] == expected''',
+    '''check_json(plain.stderr, *args)''',
+    '''check_json(plain.stderr, *args, resident=True, kind='Build')''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "5b7510ba5210a475f32b3c8b476b6a823d75a79e"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    '''check_native_link(world, 'x86_64-linux-gnu', ['-nostdlib'], '')''',
+    '''red_report = re.compile(r'\x1b\[1;31m[^\x1b]*' + re.escape(duplicate)''',
+    '''for kind, settings in (('Link', env), ('Build', resident_terminal)):''',
+    '''and any(red_report.search(row) for row in pane))''',
+]
+surfaces = ["interactive"]
 
 [[route]]
 name = "driver.interactive_retry.note"
@@ -3520,3 +3559,22 @@ assertions = [
     '''assert trace.read_until(lambda out: shows_selection(out, 'better than every other candidate'), timeout=15), plain_lines(trace.last_frame())''',
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "driver.freestanding_link.elf_duplicate_display_collision"
+anchors = ["src/client/compile.cppm:1242:47 direct-error-buffer"]
+inapplicable = { lsp = "C++ editor requests do not link ELF objects." }
+
+[[route.verification]]
+commit = "8b32584accb2c826fb206053472f561c9080f65e"
+regression = "tests/daemon/policy_link_diagnostics.py"
+assertions = [
+    "for left, right in ((raw_name, escaped), (escaped, raw_name)):",
+    "and '.encode() + second_spelling + b' (input #2)') in raw_report.stderr",
+    "check_json(expected, *byte_names)",
+    "check_json(expected, *byte_names, resident=True, kind='Build')",
+    "def identifies_both_inputs(output):",
+    "and '(input #1)' in row and '(input #2)' in row for row in pane)",
+    "assert terminal.read_until(identifies_both_inputs, timeout=15)",
+]
+surfaces = ["terminal", "json", "interactive"]
