@@ -3263,10 +3263,14 @@ name = "policy.package.variant.transfer.native_requirement"
 anchors = ["packages/ycxx-policies/include/ycxx/ownership/variant.hpp:45:5 policy-package-constraint", "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:49:5 policy-package-constraint"]
 
 [[route.verification]]
-commit = "c4caa9821321f24ef449ef283b2d0d4a93c57fc7"
+commit = "b8531d081ada56a608b0472522c00a99b3674cea"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''for side, operation, explanation in cases:''',
+    '''predicate = assertion.partition('static_assert(')[2].removesuffix(',')''',
+    '''b'\x1b[1;31m' + caret.encode() in styled''',
+    '''assert error['codeDescription']['href'].endswith('/dcl.pre'), error''',
+    ''''character': column + len(predicate)''',
     '''for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):''',
     '''assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records''',
     '''assert origin['outcome'] == 'reused', origin''',
