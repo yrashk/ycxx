@@ -339,9 +339,9 @@ enum class Diag : std::uint32_t {
   not_assignable [[=message{Severity::error, "expression is not assignable"}]],
   assign_to_const [[=message{Severity::error, "cannot assign to a variable of const-qualified type '{0:t}'"}]],
   invalid_operands [[=message{Severity::error, "invalid operands to binary expression ('{0:t}' and '{1:t}')"}]],
-  subscript_arguments [[=message{Severity::error, "the built-in subscript operator for type '{0:t}' takes exactly one argument, not {1}"}]],
-  comma_subscript [[=message{Severity::warning, "a top-level comma in a built-in subscript is read as a comma expression"}]],
-  braced_subscript [[=message{Severity::error, "a braced-init-list cannot be the index of the built-in subscript operator"}]],
+  subscript_arguments [[=message{Severity::error, "built-in subscripting of '{0:t}' needs one index, but this supplies {1}"}]],
+  comma_subscript [[=message{Severity::warning, "GCC compatibility mode treats these comma-separated operands as a single index expression"}]],
+  braced_subscript [[=message{Severity::error, "a braced initializer cannot be used as a built-in subscript index"}]],
   invalid_operand [[=message{Severity::error, "invalid argument type '{0:t}' to unary expression"}]],
   increment_bool [[=message{Severity::error, "ISO C++17 does not allow incrementing or decrementing a bool"}]],
   not_lvalue_address [[=message{Severity::error, "cannot take the address of an rvalue of type '{0:t}'"}]],
@@ -740,6 +740,16 @@ enum class Diag : std::uint32_t {
   template_argument_parameter [[=message{Severity::error, "the selected declaration of '{1:n}' names parameter {0} '{2:n}'"}]],
   template_argument_value_help [[=message{Severity::error, "replace this argument with a constant expression that satisfies the parameter's declaration"}]],
   template_argument_typed_value_help [[=message{Severity::error, "supply a constant template argument for parameter type '{0:t}'"}]],
+
+  // Notes for built-in subscripting ([expr.sub]).
+  subscript_comma_evaluation [[=message{Severity::error, "the earlier operands are still evaluated, and the last operand supplies the index"}]],
+  subscript_comma_help [[=message{Severity::error, "parenthesize the comma expression to preserve this behavior in standard C++"}]],
+  subscript_pack_comma_help [[=message{Severity::error, "use an explicit left fold with the comma operator if you intend to combine the pack into one index"}]],
+  subscript_empty_help [[=message{Severity::error, "put an index expression inside the brackets"}]],
+  subscript_arity_help [[=message{Severity::error, "use one expression inside the brackets. For a multidimensional array, use brackets for each index"}]],
+  subscript_pack_arity_help [[=message{Severity::error, "make the pack supply one index, or compute one index from its elements before subscripting"}]],
+  subscript_braced_help [[=message{Severity::error, "use an integer or unscoped enumeration expression inside the brackets"}]],
+  subscript_mixed_pack_help [[=message{Severity::error, "compute one index from the entire list before subscripting"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
@@ -767,6 +777,9 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};
     case Diag::bit_field_excess_width:
     case Diag::bit_field_truncated_width: return {"sema.bit_field_excess_width", "class.bit"};
+    case Diag::subscript_arguments: return {"sema.subscript_arity", "expr.sub"};
+    case Diag::comma_subscript: return {"sema.subscript_comma", "expr.sub"};
+    case Diag::braced_subscript: return {"sema.subscript_braced_index", "expr.sub"};
     case Diag::expected_token:
       if (insertion) return {"syntax.missing_class_semicolon", "dcl.pre"};
       break;
