@@ -145,7 +145,7 @@ def vv_cases(root, include_host_probes=False):
     return cases
 
 
-def environment(example):
+def environment(example, thread_limit=None):
     env = {name: value for name, value in os.environ.items() if not name.startswith(('OMP_', 'KMP_', 'GOMP_'))}
     env.update(LC_ALL='C', OMP_NUM_THREADS='4', OMP_TARGET_OFFLOAD='disabled')
     for line in example.env:
@@ -154,6 +154,11 @@ def environment(example):
             if not separator or not re.fullmatch(r'OMP_[A-Z0-9_]+', name):
                 raise ValueError(f'{example.path}: invalid OpenMP environment setting {setting!r}')
             env[name] = value
+    if thread_limit is not None:
+        case_limit = env.get('OMP_THREAD_LIMIT', '')
+        if case_limit.isdecimal() and int(case_limit) > 0:
+            thread_limit = min(thread_limit, int(case_limit))
+        env['OMP_THREAD_LIMIT'] = str(thread_limit)
     return env
 
 
@@ -169,10 +174,10 @@ def verdict(status, expected, stage):
     return 'pass' if status == 0 else f'{stage}-fail'
 
 
-def replay_stdout(transcript, command, expected, cwd, env, timeout):
+def replay_stdout(transcript, command, expected, cwd, env, timeout, caps):
     transcript.check(f'expected stdout {expected!r}')
     checks = {}
-    for threads in (1, 2, 8):
+    for threads in caps:
         settings = dict(env, OMP_NUM_THREADS=str(threads), OMP_THREAD_LIMIT=str(threads), OMP_DYNAMIC='FALSE')
         check = {'matches': 0, 'exit_statuses': []}
         checks[threads] = check
@@ -189,13 +194,13 @@ def replay_stdout(transcript, command, expected, cwd, env, timeout):
     return result, checks
 
 
-def run_example(example, root, compiler, timeout, report, additional_flags, skip_status):
+def run_example(example, root, compiler, timeout, report, additional_flags, skip_status, thread_limit=None):
     if example.deferred:
         return {'verdict': example.deferred}
     if not compiler.available:
         return {'verdict': 'compiler-unavailable', 'reason': compiler.why_missing}
     transcript = Transcript()
-    env = environment(example)
+    env = environment(example, thread_limit)
     transcript.check(f'{example.language} source compiled as C++, expected {example.operation}/{example.expected}')
     transcript.check(' '.join(f'{name}={value!r}' for name, value in sorted(env.items()) if name.startswith('OMP_')))
     transcript_path = report / compiler.name / example.path.with_suffix(example.path.suffix + '.log')
@@ -222,7 +227,9 @@ def run_example(example, root, compiler, timeout, report, additional_flags, skip
         stdout_checks = None
         for stage, command in commands:
             if stage == 'run' and example.expected_stdout is not None:
-                result, stdout_checks = replay_stdout(transcript, command, example.expected_stdout, work, env, timeout)
+                caps = (int(env['OMP_THREAD_LIMIT']),) if thread_limit is not None else (1, 2, 8)
+                result, stdout_checks = replay_stdout(transcript, command, example.expected_stdout, work, env, timeout,
+                                                      caps)
                 steps[stage] = result.status
                 break
             if stage == 'run' and example.scheduler_dependent:
@@ -295,7 +302,8 @@ def select_cases(cases, paths):
     return [case for case in cases if case.path.as_posix() in requested]
 
 
-def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec', host_probes=False):
+def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec', host_probes=False,
+                    thread_limit=None):
     if path is None:
         return set()
     data = json.loads(path.read_text(encoding='utf-8'))
@@ -305,6 +313,8 @@ def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec'
         raise ValueError(f'{path} is from a different ycxx compatibility mode')
     if data.get('vv_host_probes', False) != host_probes:
         raise ValueError(f'{path} has a different OpenMP VV host-probe setting')
+    if data.get('openmp_thread_limit') != thread_limit:
+        raise ValueError(f'{path} has a different OpenMP thread limit')
     try:
         digests = {row['path']: row['sha256'] for row in data['examples']}
         passed = {row['path'] for row in data['examples'] if row['compilers']['ycxx']['verdict'] in COMPLETED}
@@ -318,14 +328,14 @@ def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec'
 
 
 def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_oracles, baseline, paths, compatibility,
-        host_probes):
+        host_probes, thread_limit=None):
     root = root.resolve()
     cases = vv_cases(root, host_probes) if suite == 'vv' else arb_cases(root)
     pin = VV_PIN if suite == 'vv' else ARB_PIN
     flags = ('-I', root / 'ompvv') if suite == 'vv' else ()
     skip_status = VV_SKIP_STATUS if suite == 'vv' else None
     selected = select_cases(cases, paths)
-    previous_passes = baseline_passes(baseline, suite, pin, cases, selected, compatibility, host_probes)
+    previous_passes = baseline_passes(baseline, suite, pin, cases, selected, compatibility, host_probes, thread_limit)
     cases = selected
     if list_only:
         for case in cases:
@@ -338,13 +348,14 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
     check_reference_compilers(compilers, report, timeout, require_oracles)
     for compiler in compilers.values():
         ui.info(compiler.name, compiler.version if compiler.available else compiler.why_missing)
-    ui.info(f'OpenMP {suite.upper()}', f'{len(cases)} files, ycxx {mode}, -fcompat={compatibility}')
+    cap_label = f', worker cap {thread_limit}' if thread_limit is not None else ''
+    ui.info(f'OpenMP {suite.upper()}', f'{len(cases)} files, ycxx {mode}, -fcompat={compatibility}{cap_label}')
 
     ycxx_flags = (*flags, f'-fcompat={compatibility}')
 
     def probe(case):
         return {name: run_example(case, root, compiler, timeout, report,
-                                  ycxx_flags if name == 'ycxx' else flags, skip_status)
+                                  ycxx_flags if name == 'ycxx' else flags, skip_status, thread_limit)
                 for name, compiler in compilers.items()}
 
     rows = []
@@ -367,7 +378,7 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
         if passed:
             reference_passes[' and '.join(passed)] += 1
     data = {'suite': suite, 'upstream_pin': pin, 'ycxx_mode': mode, 'ycxx_compatibility': compatibility,
-            'vv_host_probes': host_probes,
+            'vv_host_probes': host_probes, 'openmp_thread_limit': thread_limit,
             'regressions': regressed,
             'positive_reference_passes': dict(reference_passes),
             'compilers': {name: compiler.version for name, compiler in compilers.items()}, 'examples': rows}

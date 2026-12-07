@@ -102,6 +102,8 @@ def parse_args(argv):
                    help='select an exact suite-relative OpenMP case path (repeatable)')
     p.add_argument('--openmp-compat', choices=('spec', 'gcc', 'clang'),
                    help='select ycxx compatibility mode for external OpenMP cases (default: spec)')
+    p.add_argument('--openmp-thread-limit', type=int, metavar='N',
+                   help='use an explicit worker cap for ycxx and the external OpenMP oracles')
     p.add_argument('--openmp-vv-host-probes', action='store_true',
                    help='include VV host cases with an offload logging probe, with offload disabled')
     p.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 4)
@@ -413,13 +415,18 @@ def _main(argv):
     if args.openmp_vv_host_probes and not args.openmp_vv:
         ui.fail('OpenMP oracles', '--openmp-vv-host-probes requires --openmp-vv')
         return EXIT_USAGE
-    if (args.openmp_baseline or args.openmp_case or args.openmp_compat) and not (args.openmp_arb or args.openmp_vv):
+    openmp_report_options = (args.openmp_baseline, args.openmp_case, args.openmp_compat,
+                             args.openmp_thread_limit is not None)
+    if any(openmp_report_options) and not (args.openmp_arb or args.openmp_vv):
         ui.fail('OpenMP oracles', 'OpenMP report options require --openmp-arb or --openmp-vv')
         return EXIT_USAGE
     if args.openmp_arb or args.openmp_vv:
         from . import openmp_oracles
         suite = 'arb' if args.openmp_arb else 'vv'
         label = f'OpenMP {suite.upper()}'
+        if args.openmp_thread_limit is not None and not 1 <= args.openmp_thread_limit <= 2**31 - 1:
+            ui.fail(label, '--openmp-thread-limit must be a positive 32-bit integer')
+            return EXIT_USAGE
         if args.what or args.quick or args.fast or args.tier or args.target or args.sysroot or args.emulator:
             ui.fail(label, 'run the host oracle report separately from test stages and cross targets')
             return EXIT_USAGE
@@ -437,7 +444,7 @@ def _main(argv):
                 regressed = openmp_oracles.run(args.openmp_arb or args.openmp_vv, REPO, compilers, ui,
                                               args.jobs, args.timeout, args.list, suite, args.require_oracles,
                                               args.openmp_baseline, args.openmp_case, args.openmp_compat or 'spec',
-                                              args.openmp_vv_host_probes)
+                                              args.openmp_vv_host_probes, args.openmp_thread_limit)
             finally:
                 if daemon:
                     daemon.close(compilers['ycxx'].exe)

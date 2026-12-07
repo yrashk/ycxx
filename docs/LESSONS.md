@@ -4325,3 +4325,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   can ignore an unknown pragma and still produce an object or run a program.
   Record the diagnostic or compare the expected output alongside the exit status.
   [#3345](https://github.com/yrashk/ycxx/issues/3345)
+
+- **An OpenMP oracle run takes its worker cap as an argument.** The clean
+  runtime environment drops inherited OpenMP settings. Pass
+  `--openmp-thread-limit N` and check the recorded cap when comparing unchanged
+  cases across cold and resident runs. [#3349](https://github.com/yrashk/ycxx/issues/3349)
