@@ -323,7 +323,19 @@ class Mangler {
       } else if (in_.types.is<ast::TAuto>(in_.types.canon(bare))) {
         // A placeholder, as a template's declared return type keeps it: the builtin types `Da`
         // (auto) and `Dc` (decltype(auto)), not substitution candidates (§5.1.5.2).
-        inner = in_.types.get<ast::TAuto>(in_.types.canon(bare)).decltype_auto ? "Dc" : "Da";
+        const auto placeholder = in_.types.get<ast::TAuto>(in_.types.canon(bare));
+        inner = placeholder.decltype_auto ? "Dc" : "Da";
+        if (placeholder.concept_ != ast::EntityId::none && compatibility_ == ast::Compatibility::clang) {
+          // Clang encodes a constrained placeholder's concept and written arguments as `Dk`.
+          auto concept_ = prefix(placeholder.concept_);
+          if (!concept_) return concept_;
+          if (in_.seqs.size(placeholder.args)) {
+            auto args = template_args(in_.seqs.elements(placeholder.args));
+            if (!args) return args;
+            *concept_ += *args;
+          }
+          inner = "Dk" + delimit_name(*concept_, classes_(placeholder.concept_).scope);
+        }
       } else if (in_.types.is<ast::TDepName>(in_.types.canon(bare))) {
         // `typename Q::n`: <nested-name> N <prefix> <source-name> E, a substitution candidate
         // (§5.1.5.3).

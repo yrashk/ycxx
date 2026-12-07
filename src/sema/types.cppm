@@ -189,20 +189,20 @@ public:
     default: return EntityId::none;
     }
   }
-  // Whether a declared type holds a placeholder still to be deduced ([dcl.type.auto.deduct]): as
-  // the type, or as what it points or refers to, an array's element or a function's return type.
-  bool has_placeholder(QualType q) const {
+  // The placeholder to be deduced in the declared type, if any ([dcl.type.auto.deduct]).
+  std::optional<QualType> placeholder_in(QualType q) const {
     TypeRec r = rec(q);
     switch (r.kind) {
-    case TypeKind::placeholder: return true;
+    case TypeKind::placeholder: return q;
     case TypeKind::pointer:
     case TypeKind::member_pointer:
     case TypeKind::reference:
     case TypeKind::array:
-    case TypeKind::function: return has_placeholder(r.inner);
-    default: return false;
+    case TypeKind::function: return placeholder_in(r.inner);
+    default: return std::nullopt;
     }
   }
+  bool has_placeholder(QualType q) const { return placeholder_in(q).has_value(); }
   // `TT<args>` of a template template parameter, and `__make_integer_seq<args>` while dependent.
   QualType dep_spec(u16 depth, u16 index, bool pack, std::span<const ast::TemplateArg> args) {
     return ins_->intern_type(ast::TDepSpec{depth, index, u8(pack), ins_->intern_seq(args)});

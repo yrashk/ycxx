@@ -1345,8 +1345,9 @@ public:
   bool in_constraint_atom() const { return in_constraint_atom_; }
   // The concept unqualified lookup finds for `name`.
   std::optional<ast::DeclSema> concept_named(NameId name) { return named_template(name, ast::DeclKind::concept_); }
-  // An ordinary unqualified type-constraint on a placeholder ([basic.lookup.unqual], [temp.param]).
-  std::optional<EntityId> placeholder_concept(NameId name, u32 at);
+  // The type-constraint on a placeholder ([basic.lookup], [temp.param]).
+  std::optional<EntityId> placeholder_concept(NameId name, u32 at,
+                                               std::optional<EntityId> namespace_scope = std::nullopt);
   // The type-constraints of the template-head being read, in normal form ([temp.constr.decl]/3).
   std::vector<ConstId> head_constraints;
   // Atoms in a lambda constraint replay in its own declarator scope.

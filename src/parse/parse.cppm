@@ -3976,7 +3976,7 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
     pattern_parser.set_questions(pattern_source);
     pattern_parser.seek(tokens.first);
     try {
-      (void)pattern_parser.type_id(/*placeholder_ok=*/true);
+      (void)pattern_parser.trailing_return_type();
     } catch (const TooDeep&) {
       return std::nullopt;
     }
@@ -4029,7 +4029,7 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
   parser.seek(tokens.first);
   std::optional<QualType> ret;
   try {
-    ret = parser.type_id(/*placeholder_ok=*/true);
+    ret = parser.trailing_return_type();
   } catch (const TooDeep&) {
     return std::nullopt;
   }

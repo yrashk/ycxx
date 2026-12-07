@@ -321,7 +321,7 @@ public:
   }
   // `C<args> auto` ([dcl.spec.auto.general]/2, [temp.param]/2): a concept's template-id followed
   // by `auto`. Its token count, `auto` included.
-  std::optional<u32> constrained_auto_with_arguments_ahead(u32 at = 0) {
+  std::optional<u32> constrained_auto_with_arguments_ahead(u32 at = 0, bool qualified = false) {
     if (kind(at) != Tk::identifier || kind(at + 1) != Tk::less) return std::nullopt;
     u32 j = at + 2;
     int angle = 1, nested = 0;
@@ -335,7 +335,8 @@ public:
       else if (nested == 0 && k == Tk::greater) --angle;
       else if (nested == 0 && k == Tk::greatergreater) angle -= 2;
     }
-    if (angle != 0 || kind(j) != Tk::kw_auto || !s_->concept_named(name_of(tok(at)))) return std::nullopt;
+    if (angle != 0 || kind(j) != Tk::kw_auto || (!qualified && !s_->concept_named(name_of(tok(at)))))
+      return std::nullopt;
     return j + 1 - at;
   }
 
@@ -1227,12 +1228,38 @@ public:
       case Tk::coloncolon:
       case Tk::identifier:
         if (!any_type()) {
+          if (in_type_id && allow_constrained_auto && qualified_ahead()) {
+            u32 next = is(Tk::coloncolon) ? 1 : 0;
+            while (kind(next) == Tk::identifier && kind(next + 1) == Tk::coloncolon) next += 2;
+            const bool simple = constrained_auto_ahead(next);
+            if (simple || constrained_auto_with_arguments_ahead(next, /*qualified=*/true)) {
+              const u32 at = pos() + next;
+              const NameId name = name_of(tok(next));
+              u32 consumed = 0;
+              const auto scope = nested_name(0, consumed);
+              if (!scope || !scope->ns || consumed != next) {
+                s_->diag(at, Diag::not_a_concept, name);
+                d.ok = false;
+                goto done;
+              }
+              for (u32 j = 0; j <= next; ++j) bump();
+              const auto concept_ = s_->placeholder_concept(name, at, scope->ns);
+              auto args = simple ? std::optional{std::vector<ast::TemplateArg>{}} : template_argument_list();
+              if (!concept_ || !args || !expect(Tk::kw_auto)) {
+                d.ok = false;
+                goto done;
+              }
+              cls = s_->types().placeholder(false, *concept_, s_->ins().intern_seq(std::span<const ast::TemplateArg>(*args)));
+              d.constrained_auto_at = at;
+              continue;
+            }
+          }
           if (constrained_auto_ahead()) {
             const u32 at = pos();
             const NameId name = name_of(tok());
             bump();
             bump();
-            if (!allow_constrained_auto || (s_->templated() && !placeholder_params && !inventing())) {
+            if (!allow_constrained_auto || (!in_type_id && s_->templated() && !placeholder_params && !inventing())) {
               s_->diag(at, Diag::constrained_auto_context);
               d.ok = false;
               goto done;
@@ -1256,7 +1283,7 @@ public:
               d.ok = false;
               goto done;
             }
-            if (!allow_constrained_auto || (s_->templated() && !placeholder_params && !inventing())) {
+            if (!allow_constrained_auto || (!in_type_id && s_->templated() && !placeholder_params && !inventing())) {
               s_->diag(at, Diag::constrained_auto_context);
               d.ok = false;
               goto done;
@@ -2199,7 +2226,7 @@ public:
             const auto saved_this = object ? std::exchange(s_->this_type, object) : s_->this_type;
             const bool no_object = l.named && in_params_ == 0 && (static_member_declarator || suffix.explicit_object_at);
             const bool saved_forbidden = std::exchange(s_->implicit_object_forbidden, s_->implicit_object_forbidden || no_object);
-            suffix.trailing = type_id(/*placeholder_ok=*/true);
+            suffix.trailing = trailing_return_type();
             s_->implicit_object_forbidden = saved_forbidden;
             s_->this_type = saved_this;
             writing_trailing_return_ = saved_writing;
@@ -3851,10 +3878,11 @@ public:
   // A type-id ([dcl.name]): a type-specifier-seq and an optional abstract declarator.
   // A placeholder is allowed only where `placeholder_ok` says (a trailing return type,
   // [dcl.spec.auto.general]/3): not in a template argument, a cast or an alias ([dcl.spec.auto.general]/6).
-  std::optional<QualType> type_id(bool placeholder_ok = false, bool retain_alias_checks = false) {
+  std::optional<QualType> type_id(bool placeholder_ok = false, bool retain_alias_checks = false,
+                                   bool allow_return_constraint = false) {
     const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     TypeAliasCheckScope aliases{*this, retain_alias_checks, !type_alias_checks_ || type_alias_checks_->type_default};
-    DeclSpec spec = decl_specifiers(/*in_type_id=*/true);
+    DeclSpec spec = decl_specifiers(/*in_type_id=*/true, nullptr, false, false, allow_return_constraint);
     if (!spec.ok) return std::nullopt;
     Declarator d = declarator(spec.type, true);
     if (!d.ok) return std::nullopt;
@@ -3870,6 +3898,10 @@ public:
     // parsing and lookup through the type it denotes. A nested type-id inside a pack expansion
     // retains its own checks in the expansion pattern.
     return retain_type_alias_checks(d.type, aliases.checks, aliases.type_default);
+  }
+
+  std::optional<QualType> trailing_return_type() {
+    return type_id(/*placeholder_ok=*/true, /*retain_alias_checks=*/false, /*allow_return_constraint=*/true);
   }
 
   QualType retain_type_alias_checks(QualType type, const TypeAliasChecks& checks, bool type_default) {
@@ -7931,7 +7963,7 @@ public:
       skip_attributes();
       if (accept(Tk::arrow)) {
         declarator_scope();
-        auto t = type_id(true);  // `-> auto&`: a placeholder the body deduces ([dcl.spec.auto.general]/3)
+        auto t = trailing_return_type();
         end_declarator_scope();
         if (!t) return fail();
         spec.trailing = *t;

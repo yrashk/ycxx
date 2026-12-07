@@ -982,7 +982,7 @@ auto Sema::unresolved_default_source(const Ex& expression) -> std::optional<Diag
   return observed;
 }
 
-auto Sema::placeholder_concept(NameId name, u32 at) -> std::optional<EntityId> {
+auto Sema::placeholder_concept(NameId name, u32 at, std::optional<EntityId> namespace_scope) -> std::optional<EntityId> {
   auto not_concept = [&]() -> std::optional<EntityId> {
     diag(at, Diag::not_a_concept, name);
     return std::nullopt;
@@ -1001,6 +1001,7 @@ auto Sema::placeholder_concept(NameId name, u32 at) -> std::optional<EntityId> {
     }
     return candidate->entity;
   };
+  if (namespace_scope) return select(q_->namespace_members(*namespace_scope, name, /*type_only=*/false));
   for (std::size_t depth = scopes_.size(); depth-- > 0;) {
     auto names_here = [=](const auto& binding) { return binding.depth == depth && binding.name == name; };
     if (std::ranges::any_of(scopes_[depth], [&](const auto& local) { return local.first == name; }) ||
@@ -1086,11 +1087,13 @@ auto Sema::check_placeholder_constraint(QualType placeholder, QualType deduced, 
   // BOOTSTRAP: -Warray-bounds: reserved and appended, as `parameters` in `member_call` (#748).
   // Without the bug: `std::vector<TemplateArg> args{templates().type_arg(deduced)};` and
   // `args.insert(args.end(), tail.begin(), tail.end());`
-  const auto tail = ins().seqs.elements(p.args);
+  auto tail = templates_for_use(at).substitute_args(ins().seqs.elements(p.args), template_args);
+  if (!tail) return unresolved();
+  if (in_template_definition() && std::ranges::any_of(*tail, [&](const auto& a) { return dependent(a); })) return true;
   std::vector<TemplateArg> args;
-  args.reserve(1 + tail.size());
+  args.reserve(1 + tail->size());
   args.push_back(templates().type_arg(deduced));
-  args.append_range(tail);
+  args.append_range(*tail);
   const std::size_t before = diag_count();
   auto nf = concept_constraint(*c, args, at);
   if (!nf) return has_error_since(before) ? false : unresolved();
