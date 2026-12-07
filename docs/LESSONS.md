@@ -4056,3 +4056,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   different values. The first test checks the clause's implicit reference. The second checks
   that the common contribution is applied to every original once.
   - Learned on #2803.
+
+- **An unfinished linear obligation can have two different source locations.** Carry the
+  operation or scope exit as the primary span. Keep the owner's initialization as related
+  evidence. For a call nested inside a non-throwing expression, retain the inner operation
+  whose exception ends the checked path. A parameter without a body-relative location still
+  has an incoming obligation that can be named in a note.
+  - Learned on #2999.
