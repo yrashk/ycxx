@@ -542,14 +542,14 @@ enum class OpenMpLastprivateIndex : u8 { none, nonempty, including_empty };
 // The checked loop bounds, private local indices, and optional static chunk.
 struct OpenMpLoop {
   static constexpr u32 no_reduction = ~0u;
+  Child initial;
   Child bound;
   u32 induction;
   u32 reduction;
   u32 chunk;  // Zero selects the contiguous static partition.
-  u32 initial;
   bool inclusive;
   OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
-  u32 unroll_factor = 1;
+  u16 unroll_factor = 1;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
@@ -611,17 +611,37 @@ struct OpenMpBarrier {
   EntityId runtime;
 };
 
+struct OpenMpDependence {
+  u32 local;
+  bool writes;
+  constexpr bool operator==(const OpenMpDependence&) const = default;
+};
+
 struct OpenMpTask {
   Child body;
   SeqId<u32> shared;
   SeqId<u32> private_locals;
   SeqId<u32> firstprivate_locals;
+  SeqId<OpenMpDependence> dependences;
   EntityId worker;
   EntityId submit;
 };
 
+struct OpenMpTaskFinalBody {
+  Child body;
+  Child condition;
+  bool immediate;
+};
+
 struct OpenMpTaskwait {
   EntityId runtime;
+  SeqId<OpenMpDependence> dependences;
+};
+
+struct OpenMpTaskgroup {
+  Child body;
+  EntityId enter;
+  EntityId leave;
 };
 
 // The outlined definition reuses the enclosing part's local indices and source offsets.
@@ -926,9 +946,9 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait,
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait, OpenMpTaskgroup,
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
-                          OpenMpCritical, OpenMpMasked>;
+                          OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

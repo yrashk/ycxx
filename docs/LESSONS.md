@@ -4172,3 +4172,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   with a unit static chunk, then check both the values and visit count of the original iterations
   across a partial final group.
   - Learned on #2836.
+
+- **Initialize loop transformation controls before lowering.** Keep the optional parse result
+  local to validation and copy a successful result into controls with a defined default factor.
+  Check GCC 16 Release as well as the development build. Optimization can produce warnings about
+  optional payload reads and the development build disables `-Wmaybe-uninitialized`.
+  - Learned on #3183.
+
+- **Widen canonical loop controls after evaluating the written arithmetic.** Preserve signed
+  `int` division when computing the source start or bound. Check a negative start, a range
+  that becomes empty after division, and a captured variable used only in the initializer.
+  - Learned on #2837.
+
+- **A taskgroup owns transitive members of its binding team.** Record membership at
+  submission and preserve the group until all those tasks finish. In the test, read
+  group effects immediately after group exit and unrelated task effects after the team join.
+  - Learned on #2840.
+
+- **Dependence locators identify storage.** Check a scalar and a C++ reference to it
+  in both lookup directions. Include a one-worker taskgroup whose member waits for an
+  earlier sibling generated before the group.
+  - Learned on #2842.
