@@ -5,6 +5,8 @@
 // whether there is one.
 module;
 #include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
 export module ycxx.driver.rewrite;
 
 import std;
@@ -68,51 +70,71 @@ std::string io_cause(const std::error_code& error) {
 }
 
 std::error_code stream_error() {
-  return errno ? std::error_code(errno, std::generic_category()) : std::make_error_code(std::errc::io_error);
+  const int saved = errno;
+  return saved ? std::error_code(saved, std::generic_category()) : std::make_error_code(std::errc::io_error);
 }
 
-std::expected<std::string, std::error_code> read_stream(std::istream& input) {
-  errno = 0;
-  try {
-    return std::string(std::istreambuf_iterator<char>(input), {});
-  } catch (const std::ios_base::failure&) {
-    return std::unexpected(stream_error());
+std::expected<std::string, std::error_code> read_stream(std::FILE* input) {
+  std::array<char, 64 * 1024> buffer;
+  std::string text;
+  for (;;) {
+    errno = 0;
+    const auto count = std::fread(buffer.data(), 1, buffer.size(), input);
+    if (std::ferror(input)) return std::unexpected(stream_error());
+    if (count == 0) return text;
+    text.append(buffer.data(), count);
   }
 }
 
 std::expected<std::string, std::error_code> read_file(const std::string& path) {
-  if (path == "-") return read_stream(std::cin);
+  if (path == "-") return read_stream(stdin);
   std::error_code ec;
   if (std::filesystem::is_directory(path, ec))
     return std::unexpected(std::make_error_code(std::errc::is_a_directory));
   errno = 0;
-  std::ifstream in(path, std::ios::binary);
+  const auto close = [](std::FILE* file) { std::fclose(file); };
+  const std::unique_ptr<std::FILE, decltype(close)> in(std::fopen(path.c_str(), "rb"), close);
   if (!in) return std::unexpected(stream_error());
-  return read_stream(in);
+  return read_stream(in.get());
 }
 
-std::expected<void, std::error_code> write_file(const std::string& path, std::string_view text) {
+struct WriteFailure {
+  std::filesystem::path path;
+  std::error_code error;
+};
+
+std::expected<void, WriteFailure> write_file(const std::string& path, std::string_view text) {
   const std::filesystem::path target(path);
-  const std::filesystem::path temp = target.parent_path() / (target.filename().generic_string<char>() + ".ycxx-rewrite.tmp");
+  std::error_code metadata;
+  if (std::filesystem::is_directory(std::filesystem::symlink_status(target, metadata)))
+    return std::unexpected(WriteFailure{target, std::make_error_code(std::errc::is_a_directory)});
+
+  // Private staging keeps ordinary creation permissions and never opens another writer's file.
+  auto directory = (target.parent_path() / ".ycxx-rewrite-XXXXXX").native();
+  if (!::mkdtemp(directory.data()))
+    return std::unexpected(WriteFailure{directory, stream_error()});
+  const std::filesystem::path temp = std::filesystem::path(directory) / "source";
   errno = 0;
-  std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-  if (!out) return std::unexpected(stream_error());
-  out << text;
+  std::ofstream out(temp, std::ios::binary);
+  if (out) out << text;
   std::error_code error = out ? std::error_code{} : stream_error();
-  errno = 0;
-  out.close();
-  if (!out && !error) error = stream_error();
+  if (out.is_open()) {
+    errno = 0;
+    out.close();
+    if (!out && !error) error = stream_error();
+  }
   if (!error) {
     // Keep the original file's permissions.
-    std::error_code metadata;
     const auto perms = std::filesystem::status(target, metadata).permissions();
-    if (!metadata) std::filesystem::permissions(temp, perms, metadata);
-    std::filesystem::rename(temp, target, error);
+    if (!metadata) std::filesystem::permissions(temp, perms, error);
   }
-  if (!error) return {};
+  const bool ready = !error;
+  if (ready) std::filesystem::rename(temp, target, error);
   std::error_code ignored;
-  std::filesystem::remove(temp, ignored);
-  return std::unexpected(error);
+  if (error) std::filesystem::remove(temp, ignored);
+  std::filesystem::remove(directory, ignored);
+  if (!error) return {};
+  return std::unexpected(WriteFailure{ready ? target : temp, error});
 }
 
 // The directory that holds `ycxx/proposals/p2688.hpp` among ycxx's system include directories.
@@ -334,10 +356,23 @@ export int run_rewrite(std::span<const std::string_view> args) {
     } else if (in_place || output) {
       if (output || result.changed) {
         const auto& destination = output ? *output : file;
-        if (const auto written = write_file(destination, result.text); !written)
-          status = fail(std::format("cannot write rewritten source {}: {}", quoted_argument(destination),
-                                    io_cause(written.error())),
-                        1, "check that the output directory exists and that you can write there");
+        if (const auto written = write_file(destination, result.text); !written) {
+          const auto& failure = written.error();
+          const auto path = failure.path.generic_string<char>();
+          const bool staging = path != destination;
+          diagnostics::Message message{.offset = std::nullopt,
+              .text = std::format("cannot write rewritten source {}: {}", quoted_argument(destination),
+                                  io_cause(failure.error)),
+              .where = "ycxx rewrite",
+              .help = "check that the output directory exists and that you can write there"};
+          if (staging) message.notes.push_back({"while preparing the temporary output at " + quoted_argument(path)});
+          std::error_code ignored;
+          if (std::filesystem::is_directory(std::filesystem::symlink_status(failure.path, ignored)))
+            message.help = staging ? "move the directory blocking the temporary file, then retry the rewrite"
+                                   : "choose an output file path, or write to a file inside this directory";
+          show_rewrite_error(message);
+          status = 1;
+        }
       }
     } else {
       std::cout << result.text;

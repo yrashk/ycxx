@@ -391,22 +391,45 @@ def rewrite_invocation(env):
 
     marker = directory / 'keep.txt'
     marker.write_text('keep this directory\n')
-    for destination in ('missing-parent/rewrite.cpp', directory.name):
+    for destination, expected_help in (
+        ('missing-parent/rewrite.cpp', b'check that the output directory exists and that you can write there'),
+        (directory.name, b'choose an output file path, or write to a file inside this directory'),
+    ):
         failed_write = run(proposal, '-o', destination, 'rewrite-valid.cpp')
         assert failed_write.returncode == 1 and not failed_write.stdout, failed_write
         assert f'cannot write rewritten source "{destination}":'.encode() in failed_write.stderr, failed_write
-        assert b'help: check that the output directory exists and that you can write there' in failed_write.stderr, failed_write
-        assert not (scope / (destination + '.ycxx-rewrite.tmp')).exists()
+        assert b'help: ' + expected_help in failed_write.stderr, failed_write
+    assert not list(scope.glob('.ycxx-rewrite-*'))
     assert marker.read_text() == 'keep this directory\n'
     assert (scope / 'rewrite-valid.cpp').read_bytes() == good and (scope / 'missing-arrow.cpp').read_bytes() == invalid
+
+    # A privileged process can create a temporary directory here despite the restricted permissions.
+    if os.geteuid() != 0:
+        readonly = scope / 'rewrite-read-only'
+        readonly.mkdir()
+        original = readonly / 'original.cpp'
+        original.write_bytes(good)
+        readonly.chmod(0o500)
+        try:
+            unwritable = run(proposal, '-i', 'rewrite-read-only/original.cpp')
+            assert unwritable.returncode == 1 and not unwritable.stdout, unwritable
+            assert b'cannot write rewritten source "rewrite-read-only/original.cpp":' in unwritable.stderr, unwritable
+            assert b'note: while preparing the temporary output at "rewrite-read-only/.ycxx-rewrite-' in unwritable.stderr
+            assert original.read_bytes() == good and list(readonly.iterdir()) == [original]
+        finally:
+            readonly.chmod(0o700)
 
     changed = run(proposal, '--check', 'rewrite-valid.cpp')
     assert changed.returncode == 1 and not changed.stdout and changed.stderr == b'rewrite-valid.cpp: would be rewritten\n', changed
     unchanged = run(proposal, '--check', 'rewrite-clean.cpp')
     assert unchanged.returncode == 0 and not unchanged.stdout and not unchanged.stderr, unchanged
+    old_temporary_name = scope / 'successful-rewrite.cpp.ycxx-rewrite.tmp'
+    old_temporary_name.symlink_to(marker)
     output = run(proposal, '-o', 'successful-rewrite.cpp', 'rewrite-valid.cpp')
     assert output.returncode == 0 and not output.stdout and not output.stderr, output
     assert b'ycxx_pm::analyze' in (scope / 'successful-rewrite.cpp').read_bytes()
+    assert old_temporary_name.readlink() == marker and marker.read_text() == 'keep this directory\n'
+    assert not list(scope.glob('.ycxx-rewrite-*'))
 
 
 def archive_invocation(env):
