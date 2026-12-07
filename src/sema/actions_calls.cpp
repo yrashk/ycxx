@@ -3076,9 +3076,9 @@ auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin) -> Ex {
   return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
 }
 
-auto Sema::openmp_atomic_extremum(Ex body, ir::MemOrder order, u32 begin) -> Ex {
+auto Sema::openmp_atomic_compare(Ex body, ir::MemOrder order, std::optional<ir::MemOrder> failure_order, u32 begin) -> Ex {
   const auto invalid = [&] {
-    diag(begin, Diag::openmp_atomic_extremum);
+    diag(begin, Diag::openmp_atomic_compare_form);
     return body;
   };
   const auto unwrapped = [&](Ex expression) {
@@ -3127,13 +3127,25 @@ auto Sema::openmp_atomic_extremum(Ex body, ir::MemOrder order, u32 begin) -> Ex 
   }
   condition = unwrapped(condition);
   const auto comparison = as<ast::Binary>(condition);
-  if (!comparison || (comparison->op != ast::BinaryOp::lt && comparison->op != ast::BinaryOp::gt)) return invalid();
-  const auto left = locator(conversion_operand(condition, comparison->lhs));
-  const auto right = locator(conversion_operand(condition, comparison->rhs));
-  if ((left == destination) == (right == destination) ||
-      locator(candidate) != (left == destination ? right : left)) return invalid();
-
+  if (!comparison) return invalid();
+  const auto left_value = conversion_operand(condition, comparison->lhs);
+  const auto right_value = conversion_operand(condition, comparison->rhs);
+  const auto left = locator(left_value);
+  const auto right = locator(right_value);
   const auto integer = builtin(Builtin::int_);
+  const bool equality = comparison->op == ast::BinaryOp::eq;
+  auto update = ir::Rmw::xchg;
+  if (equality) {
+    if (left != destination || right == destination || !as<ast::Literal>(unwrapped(candidate)) ||
+        types().canonical(Types::unqualified(right_value.type())) != integer) return invalid();
+  } else {
+    if ((comparison->op != ast::BinaryOp::lt && comparison->op != ast::BinaryOp::gt) ||
+        (left == destination) == (right == destination) ||
+        locator(candidate) != (left == destination ? right : left)) return invalid();
+    const bool maximum = (comparison->op == ast::BinaryOp::lt) == (left == destination);
+    update = maximum ? ir::Rmw::max : ir::Rmw::min;
+  }
+
   const auto type = types().canonical(object.type());
   if (!object.glvalue() || Types::is_const(type) || Types::unqualified(type) != integer ||
       types().canonical(Types::unqualified(candidate.type())) != integer ||
@@ -3141,15 +3153,19 @@ auto Sema::openmp_atomic_extremum(Ex body, ir::MemOrder order, u32 begin) -> Ex 
   const auto address = builtin_address_of(object, object.begin, object.end, object.begin);
   const auto value = convert(candidate, integer, candidate.begin);
   if (!address.ok() || !value.ok()) return body;
-  const bool maximum = (comparison->op == ast::BinaryOp::lt) == (left == destination);
-  const auto update = maximum ? ir::Rmw::max : ir::Rmw::min;
+  std::vector<Child> args{at(address, begin), at(value, begin)};
+  if (equality) {
+    const auto expected = convert(right_value, integer, right_value.begin);
+    if (!expected.ok()) return body;
+    args.push_back(at(expected, begin));
+  }
   using ir::MemOrder;
-  const auto failure = order == MemOrder::release ? MemOrder::relaxed
-                       : order == MemOrder::acq_rel ? MemOrder::acquire : order;
+  const auto failure = failure_order.value_or(order == MemOrder::release ? MemOrder::relaxed
+                                              : order == MemOrder::acq_rel ? MemOrder::acquire : order);
   const ExprInfo info{builtin(Builtin::void_), ValueCategory::prvalue, 0};
-  const auto result = node(ast::AtomicCall{info, ast::AtomicOp::integer_extremum, std::to_underlying(order),
+  const auto result = node(ast::AtomicCall{info, ast::AtomicOp::integer_conditional_update, std::to_underlying(order),
                                           std::to_underlying(failure), std::to_underlying(update),
-                                          false, true, false, b_->list({at(address, begin), at(value, begin)})},
+                                          false, true, false, b_->list(args)},
                            begin, body.end, info);
   return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
 }

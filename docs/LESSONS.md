@@ -4115,3 +4115,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   candidate data and a join before checking the result. Include an update whose condition
   fails and separate that unchanged value from successful compare-and-exchange cases.
   - Learned on #2817.
+
+- **OpenMP can specify a stronger order on failure than on success.** Test acquire success
+  with sequentially consistent failure. Add a separate publication witness whose acquire
+  ordering comes from a failed comparison.
+  - Learned on #2823.

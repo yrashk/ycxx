@@ -3296,8 +3296,15 @@ class Gen {
       openmp_floating_update(operation, object, element, info(child(a, args[1])).type, values[0], values[1]);
       return std::nullopt;
     }
-    if (operation.op == ast::AtomicOp::integer_extremum) {
-      openmp_integer_extremum(operation, object, element, values[0], values[1]);
+    if (operation.op == ast::AtomicOp::integer_conditional_update) {
+      if (ir::Rmw(operation.update) == ir::Rmw::xchg) {
+        const ValueId operands[]{values[0], values[2], values[1]};
+        const ir::Ty results[]{vty(element), vty(facts_.bool_type())};
+        const std::uint64_t orders[]{word(element), operation.order, operation.failure_order};
+        stateful(ir::Op::atomic__cmpxchg, results, operands, orders, access_flags(object));
+      } else {
+        openmp_integer_extremum(operation, object, element, values[0], values[1]);
+      }
       return std::nullopt;
     }
     // A pointer object is accessed as the integer of its width, and its arithmetic counts bytes
@@ -3355,7 +3362,7 @@ class Gen {
         return as_element(pure(arithmetic, integer, {old, values[1]}));
       }
       case ast::AtomicOp::fence:
-      case ast::AtomicOp::integer_extremum:
+      case ast::AtomicOp::integer_conditional_update:
       case ast::AtomicOp::floating_update: std::unreachable();
     }
     std::unreachable();
