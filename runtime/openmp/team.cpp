@@ -711,10 +711,14 @@ extern "C" void __ycxx_omp_taskgroup_end_v1(void* handle) noexcept {
   free(group);
 }
 
-extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noexcept {
+namespace {
+
+using IntCombiner = int(int, int) noexcept;
+
+void finish_worksharing_reduction(int* original, int partial, IntCombiner* combine) noexcept {
   auto* participant = current_participant;
   if (!participant) {
-    *original += partial;
+    *original = combine(*original, partial);
     return;
   }
 
@@ -723,19 +727,40 @@ extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noe
   participant->reduction_original = original;
   __ycxx_omp_barrier_v1();
   if (participant->rank == 0) {
-    int sum = 0;
+    int result = team.participants[0].partial;
     bool shared = true;
-    for (unsigned rank = 0; rank < team.size; ++rank) {
-      sum += team.participants[rank].partial;
+    for (unsigned rank = 1; rank < team.size; ++rank) {
+      result = combine(result, team.participants[rank].partial);
       shared &= team.participants[rank].reduction_original == original;
     }
     if (shared) {
-      *original += sum;
+      *original = combine(*original, result);
     } else {
-      for (unsigned rank = 0; rank < team.size; ++rank) *team.participants[rank].reduction_original += sum;
+      for (unsigned rank = 0; rank < team.size; ++rank) {
+        int* item = team.participants[rank].reduction_original;
+        *item = combine(*item, result);
+      }
     }
   }
   __ycxx_omp_barrier_v1();
+}
+
+}  // namespace
+
+extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noexcept {
+  finish_worksharing_reduction(original, partial, [](int left, int right) noexcept { return left + right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_multiply_int_v1(int* original, int partial) noexcept {
+  finish_worksharing_reduction(original, partial, [](int left, int right) noexcept { return left * right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_minimum_int_v1(int* original, int partial) noexcept {
+  finish_worksharing_reduction(original, partial, [](int left, int right) noexcept { return left < right ? left : right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_maximum_int_v1(int* original, int partial) noexcept {
+  finish_worksharing_reduction(original, partial, [](int left, int right) noexcept { return left > right ? left : right; });
 }
 
 extern "C" void* __ycxx_omp_critical_enter_v1(const char* name) noexcept {

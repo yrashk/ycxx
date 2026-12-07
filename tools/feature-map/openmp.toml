@@ -132,6 +132,8 @@ coverage_tests = [
     "own/openmp/worksharing-reduction-private.run.cpp",
     "own/openmp/worksharing-reduction-reference.run.cpp",
     "own/openmp/worksharing-reduction-shared.run.cpp",
+    "own/openmp/for-signed-int-reductions.run.cpp",
+    "own/openmp/loop-signed-int-reductions.run.cpp",
 ]
 
 [[feature]]
